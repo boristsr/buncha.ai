@@ -34,6 +34,8 @@ Connection pinning should be supported for prompt caching optimization. When a r
 
 The server should provide SSL termination (Let's Encrypt auto-provisioning) as well as various keep-alive strategies for long running prompts. See the Strata docs for keep-alive details.
 
+the server should also provide some "virtual" models. "any" should point to next available model, "best" should point to the best available model, and "fastest" should point to the cheapest fastest model available. the administration page should allow these virtual profiles to be tweaked to add or remove models from the pool, and change order of the models.
+
 ## Server Connections
 
 Servers are often privately hosted on home networks behind NAT and firewalls. The router must provide a way for these servers to connect without any port forwarding, manual tunnel configuration, or third-party tunneling services.
