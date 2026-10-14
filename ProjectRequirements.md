@@ -1,6 +1,6 @@
 # LLM Router
 
-The goal of this project is to create a router that sits in front of multipl LLM inference endpoints, providing a single API endpoint for clients.
+The goal of this project is to create a router that sits in front of multipl LLM inference endpoints, providing a single API endpoint for clients. This is largely a specialised reverse proxy, and not itself a cluster or inference engine.
 
 The initial version will only support an OpenAI compatible API endpoint, and it will use upstream engines that also provide OpenAI compatible endpoints. No translation is reuqired at this stage for other API standards like anthropic etc, but these may be future goals.
 
@@ -9,6 +9,8 @@ It needs to support images, tool calling, and other such features. The feature s
 ## Routing features
 
 The router should provide load balancing and priorities. High priority requests and client keys should be directed to faster nodes, and get priority over lower priority keys and requests.
+
+the queue is of active client connections that are not yet assigned to an inference engine that is actively answering the request. so the queue is inflight connections. it is not persistent.
 
 Requests may contain a priority, but the client key will always be associated with a priority. These priorities will be low, medium and high. When a task doesn't specify a priority it will be medium/normal. These priorities should be managed appropriately when maintaining a queue of requests. High priorty and normal priority tasks from high priority clients should always get priority over low priority clients. High priority tasks should get priority over lower priority tasks. Low priority tasks from high priority clients should get lower priority than high priority requests from low priority clients.
 
