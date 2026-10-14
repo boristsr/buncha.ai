@@ -67,6 +67,7 @@ Data models:
 - **ServerConnection** — id, server_id, token (hashed), frp_proxy_name, connected_at, last_heartbeat, frp_client_version
 - **RequestLog** — id, key_name, user_id, server_name, model, status_code, latency_ms, tokens_sent, tokens_received, created_at
 - **ServerMetrics** — id, server_id, avg_latency_ms, error_rate, tokens_per_second, active_connections, last_updated
+- **ConnectionPin** — id, key_name, model, server_id, created_at, expires_at (TTL-based, no DB cleanup job needed — just query `WHERE expires_at > NOW()`)
 
 ### 4. Routing Engine
 
@@ -86,12 +87,19 @@ Data models:
 - Queue is non-persistent (inflight connections only)
 - Active requests are never terminated for higher-priority arrivals
 
+**Connection pinning** (prompt caching optimization):
+- When a request from a client using a certain key has recently been routed to a server for a specific model, subsequent requests from that same key for the same model are routed back to that same server within a configurable time window
+- This maximizes KV cache / prompt caching on the inference server
+- If the pinned server is unavailable, the request falls back to normal routing logic
+- Pin entries are invalidated when the server goes offline or the timeout expires
+
 **Load balancing** considers:
 - Server availability (online/offline)
 - Performance metrics (latency, error rate, throughput)
 - Node type (fast/slow)
 - Current concurrency vs. max_concurrent_requests
 - Server share scope (only owner, specific users, or all)
+- Connection pinning (check pinned server before load balancing)
 
 **Model discovery** (`/v1/models`):
 - Returns only models from endpoints the requesting key is authorized to access
@@ -207,7 +215,8 @@ llm_router/
 │   ├── server.py
 │   ├── server_connection.py
 │   ├── request_log.py
-│   └── server_metrics.py
+│   ├── server_metrics.py
+│   └── connection_pin.py
 ├── schemas/                 # Pydantic schemas for API validation
 │   ├── user.py
 │   ├── client_key.py

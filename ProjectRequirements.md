@@ -30,6 +30,8 @@ Endpoints may be available only to the user that registered them, or they may be
 
 Endpoints and models on those endpoints should be monitored for performance — latency, error rate, token throughput, concurrency, and availability — and the router should use this information to inform routing and load balancing decisions.
 
+Connection pinning should be supported for prompt caching optimization. When a request from a client using a certain key has recently been routed to a server for a specific model, subsequent requests from that same key for the same model should be routed back to that same server (within a reasonable time window). This maximizes the use of KV cache / prompt caching on the inference server. If the pinned server is unavailable, the request falls back to the normal routing logic.
+
 The server should provide SSL termination (Let's Encrypt auto-provisioning) as well as various keep-alive strategies for long running prompts. See the Strata docs for keep-alive details.
 
 ## Server Connections
