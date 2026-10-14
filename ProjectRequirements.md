@@ -44,6 +44,6 @@ The main deployment will be deployed via coolify.
 
 ## References
 
-LMStudio API
-oMLX
-strata
+LMStudio API https://lmstudio.ai/docs/developer
+oMLX http://omlx.ai/
+strata https://github.com/Niko1221/Strata
