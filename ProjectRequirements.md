@@ -18,13 +18,21 @@ The router should handle upstream models/endpoints becoming available and unavai
 
 Endpoints may be available only to the user that registered them, or they may be shared.
 
+Endpoints and models on those endpoints should be monitored for performance and then the router should use this information to inform the routing and load balancing decisions.
+
 ## Administration features
 
 There should be a web admin interface where stats/analytics should be viewable on key usage, number of requests over time etc.
 
-From the admin interface i should be able to register users.
+From the admin interface i should be able to register users, and define whether they are administrators or not.
 
 All users (even non-administrator users) should be able to log into the admin panel and register client keys. They should also be able to register servers and the api key for that server. Users should be able to decide whether a registered server is available for use by other users, or only themselves and their keys.
+
+Servers should be able to have some settings, such as maximum concurrent requests and so on provided. The user should also be able to say whether it's a fast or slow node. While online monitoring should make it's own assessment of this, the users initial setting may help with initial routing.
+
+When generating a client key, users should be able to choose whether requests using that key can be routed to other peoples endpoints, allowing more privacy for sensitive tasks.
+
+Users should be able to change their password once logged in.
 
 ## Tech stack
 
@@ -34,7 +42,12 @@ The project should use:
 - FastAPI
 - sqlite database
 - sqlmodel & pydantic
-- 
+
+## Future requirements
+
+Because this is trying to make maximum use of limited hardware, some hardware is fast but has limited ability to handle long context prompts. I would like to add the ability to "pair" models, where 2 instances of a similar model can be merged and a shorter context prompt can be routed to a faster smaller node, but larger prompts can be routed to a larger but perhaps slower node.
+
+In the future i would like to add smart routing capabilities, where a lightning quick assessment can be made about a requests complexity, that can then help inform which engine & model a request is routed to. This will allow efficient usage of the inference engines by applications where the smallest model that has the capability to answer a request is used, keeping the bigger, slower, more exprensive, more capable models free for the tasks that require those capabilities.
 
 ## Deployment
 
