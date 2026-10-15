@@ -352,7 +352,9 @@ ServerModel(server_id→Server, model_id, meta_json, context_length,
 
 RequestLog(id, ts, key_id, user_id, server_id, model_requested, model_resolved,
            virtual_profile, status, error_class, latency_ms, ttft_ms,
-           prompt_tokens, completion_tokens, key_priority, request_priority, streamed)
+           prompt_tokens, completion_tokens, key_priority, request_priority, streamed,
+           client_ip, queue_wait_ms, pin_state[hit|created|renewed|sticky],
+           model_status[ready|loading|unloaded])
 
 ServerMetrics(id, server_id, ts, ewma_ttfb_ms, ewma_latency_ms, ewma_tps,
               error_rate_1h, active, queued)
@@ -451,6 +453,8 @@ Full CRUD for users, client keys, servers (incl. command generation), virtual pr
 - **Logging**: structured JSON (structlog) with header redaction (`authorization`, `x-api-key`, tunnel tokens). **No request/response bodies** in logs or DB. Agent logs metadata only.
 - **Tunnel**: wss:// (TLS), token auth at handshake, 16 MB message cap, one connection per server, in-flight cap per server.
 - **Rate limiting**: optional per-key request-rate cap + queue caps (§6.2), configurable in settings.
+- **Client IP allow list** (§10.1 settings): a runtime-configurable list of client addresses / CIDR ranges (`ip_allowlist`). Empty (the default) accepts every address; when set, every `/v1` inference request is gated in the auth dependency and a disallowed address gets `403 ip_not_allowed`. Matching fails closed (an undeterminable address is rejected once a list exists). `trust_forwarded_for` selects whether the client address comes from the leftmost `X-Forwarded-For` entry (behind a reverse proxy) or the unforgeable direct TCP peer. The admin panel is deliberately **not** gated so a bad list cannot lock an operator out of the page that fixes it.
+- **Routing analytics** (§9 `RequestLog`): each dispatch records `client_ip`, `queue_wait_ms` (time waiting for a slot), `pin_state` (`hit`/`created`/`renewed`/`sticky`), and the chosen server's `model_status`. Analytics derive prefill time (≈ TTFT), decode time (`latency − ttft`), and prefill / decode / output tokens-per-second, and aggregate **pinning effectiveness** (pin hit rate) and **warm-model effectiveness** (ready-dispatch rate) overall and per server / model. A dedicated `/requests` page and `/admin/api/v1/analytics/{routing,routing/servers,routing/models,requests}` endpoints expose the per-request detail (IP, key name, user, model, server, queue wait, total time, tokens, rates).
 - **Priority fairness**: v1 uses **strict** priority (§6.1); under sustained load a low-priority request can wait until the queue timeout (`504`). This is intentional; starvation prevention (aging/boost) is a designed future extension (§15).
 - **CORS**: none on `/v1` (API clients use the Authorization header; browsers are not the target audience). Admin API is same-origin.
 

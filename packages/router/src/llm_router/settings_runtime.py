@@ -17,6 +17,7 @@ from .config import Settings, get_settings
 from .db import get_session_factory
 from .logging_config import get_logger
 from .models import Setting
+from .net import parse_allowlist
 
 # key -> (type, min, max). None bounds are unbounded. Only these keys are runtime-editable.
 RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
@@ -41,6 +42,9 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     "node_fast_tps_threshold": (float, 0.0, 100_000.0),
     "response_state_ttl_s": (int, 1, 86_400),
     "cookie_secure": (bool, None, None),
+    # Client IP allow list (§11): a list of addresses / CIDR ranges. Empty = allow all.
+    "ip_allowlist": (list, None, None),
+    "trust_forwarded_for": (bool, None, None),
 }
 
 
@@ -50,6 +54,8 @@ def _coerce(key: str, value: Any) -> Any:
         if isinstance(value, str):
             return value.strip().lower() in ("1", "true", "yes", "on")
         return bool(value)
+    if typ is list:  # IP allow list: normalize/validate entries to CIDR strings (§11)
+        return parse_allowlist(value)
     if typ is int:
         val = int(value)
     elif typ is float:

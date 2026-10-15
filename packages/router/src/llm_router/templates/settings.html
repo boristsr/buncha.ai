@@ -9,6 +9,19 @@
 
   <form method="post" action="/settings" class="card settings-form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+
+    <div class="allowlist-card">
+      <label for="ip_allowlist"><strong>Client IP allow list</strong></label>
+      <p class="muted">
+        One address or CIDR range per line — e.g. <code>203.0.113.7</code>,
+        <code>192.168.0.0/16</code>, <code>2001:db8::/32</code>. Leave empty to accept
+        every client address. Applies to <code>/v1</code> inference requests only; the
+        admin panel stays reachable so a bad list cannot lock you out.
+      </p>
+      <textarea id="ip_allowlist" name="ip_allowlist" rows="4"
+                placeholder="192.168.0.0/16&#10;203.0.113.7">{{ allowlist | join('\n') }}</textarea>
+    </div>
+
     <table class="data">
       <thead>
         <tr><th>Setting</th><th>Value</th><th>Type</th><th>Range</th></tr>

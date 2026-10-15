@@ -171,18 +171,49 @@ LLM_ROUTER_RATE_LIMIT_PER_KEY_PER_MIN=120   # or set it live on the Settings pag
 
 ---
 
-## 8. Error envelope
+## 8. Client IP allow list
+
+`ip_allowlist` restricts which client addresses may use the `/v1` inference API. It is a list
+of single addresses or CIDR ranges — `203.0.113.7`, `192.168.0.0/16`, `2001:db8::/32` —
+configured on the admin Settings page (one entry per line) or via config import. An **empty
+list (the default) accepts every address**, so enabling it is purely additive.
+
+Enforcement runs in the `/v1` auth dependency, before any routing work, so it covers every
+OpenAI-compatible endpoint. A disallowed address gets a `403` with the OpenAI error envelope
+and code `ip_not_allowed`. Matching **fails closed**: once a list is configured, a request
+whose address cannot be determined is rejected rather than waved through.
+
+`trust_forwarded_for` decides where the client address is read from:
+
+* `false` (default) — the direct TCP peer (`request.client`), which a client cannot forge.
+* `true` — the leftmost `X-Forwarded-For` entry, the correct choice when the router sits
+  behind a reverse proxy. Leave it `false` when the router is reachable directly, because a
+  client can forge that header.
+
+The **admin panel is deliberately not gated** by the allow list: gating it would let a bad
+list lock an operator out of the very page used to fix it. Restrict admin reachability at the
+network / proxy layer if you need it.
+
+```bash
+# Boot-time default (a JSON list); or edit it live on the Settings page.
+LLM_ROUTER_IP_ALLOWLIST='["203.0.113.0/24", "198.51.100.7"]'
+LLM_ROUTER_TRUST_FORWARDED_FOR=true
+```
+
+---
+
+## 9. Error envelope
 
 Every router-generated `/v1` error uses the OpenAI error shape
 (`{"error": {"message", "type", "param", "code"}}`) so OpenAI SDKs work unchanged. Router
-errors cover `400` (bad request), `401` (auth), `404` (`model_not_found`), `429` (rate limit),
+errors cover `400` (bad request), `401` (auth), `403` (`ip_not_allowed`), `404` (`model_not_found`), `429` (rate limit),
 `502`/`503`/`504` (upstream unavailable). Upstream engine errors are forwarded **unchanged**
 — the router does not rewrite or re-serialize an engine's own error body, and it does not
 inject internal detail into client responses.
 
 ---
 
-## 9. Transport security and cookies
+## 10. Transport security and cookies
 
 * Session and CSRF cookies are marked `Secure` when `LLM_ROUTER_COOKIE_SECURE=true`. Set it
   whenever the router is behind TLS (Coolify/Traefik or the compose `tls` profile).
@@ -194,7 +225,7 @@ inject internal detail into client responses.
 
 ---
 
-## 10. Availability and graceful shutdown
+## 11. Availability and graceful shutdown
 
 * `/healthz` is a liveness probe and stays `200` while draining.
 * `/readyz` returns `503 draining` once a SIGTERM begins the drain, so the orchestrator stops
@@ -204,7 +235,7 @@ inject internal detail into client responses.
 
 ---
 
-## 11. Hardening checklist
+## 12. Hardening checklist
 
 For a hostile-admin or multi-tenant deployment:
 
@@ -213,4 +244,6 @@ For a hostile-admin or multi-tenant deployment:
 3. Set `LLM_ROUTER_COOKIE_SECURE=true` and serve only over TLS.
 4. Seed the bootstrap admin (no generated console password) and require strong passwords.
 5. Set a non-zero `LLM_ROUTER_RATE_LIMIT_PER_KEY_PER_MIN`.
-6. Run the router as the non-root container user (uid/gid `10001`) with a dedicated data volume.
+6. Configure `ip_allowlist` to restrict `/v1` to known client ranges (and set
+   `trust_forwarded_for=true` when behind a reverse proxy).
+7. Run the router as the non-root container user (uid/gid `10001`) with a dedicated data volume.

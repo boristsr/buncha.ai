@@ -14,7 +14,7 @@ from sqlalchemy import case, func
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
-from ..models import RequestLog, Server
+from ..models import ClientKey, RequestLog, Server, User
 from ..routing.metrics import metrics_registry
 from ..routing.scheduler import scheduler_registry
 
@@ -142,5 +142,181 @@ async def server_status(db: AsyncSession, *, user_id: int | None, is_admin: bool
             "ewma_latency_ms": round(m.ewma_latency_ms, 1) if m and m.ewma_latency_ms is not None else None,
             "ewma_tps": round(m.ewma_tps, 1) if m and m.ewma_tps is not None else None,
             "error_rate_1h": round(m.error_rate_1h(), 3) if m else 0.0,
+        })
+    return out
+
+
+# --------------------------------------------------------------------------- routing analytics (§11)
+# Columns a routing report aggregates over, in a fixed tuple order.
+_ROUTING_COLS = (
+    RequestLog.status, RequestLog.latency_ms, RequestLog.ttft_ms, RequestLog.queue_wait_ms,
+    RequestLog.prompt_tokens, RequestLog.completion_tokens, RequestLog.pin_state,
+    RequestLog.model_status,
+)
+_ST, _LAT, _TTFT, _QUEUE, _PROMPT, _COMPL, _PIN, _MSTAT = range(8)
+
+
+def _mean(values: list[float]) -> float | None:
+    vals = [v for v in values if v is not None]
+    return round(sum(vals) / len(vals), 1) if vals else None
+
+
+def _derived(*, latency_ms, ttft_ms, queue_wait_ms, prompt_tokens, completion_tokens) -> dict:
+    """Derived per-request timings and rates from the primitives we reliably capture.
+
+    ``prefill_ms`` is the engine-side time to first token (queue wait is measured
+    separately, so TTFT already excludes it). ``decode_ms`` is the generation window
+    (first token → last token). Rates are only produced when their inputs exist, so a
+    stream that omits usage simply leaves the token-based rates as ``None``.
+    """
+    prefill_ms = ttft_ms
+    decode_ms = None
+    if latency_ms is not None and ttft_ms is not None and latency_ms > ttft_ms:
+        decode_ms = latency_ms - ttft_ms
+    prefill_tps = None
+    if prompt_tokens and prefill_ms and prefill_ms > 0:
+        prefill_tps = round(prompt_tokens / (prefill_ms / 1000.0), 1)
+    decode_tps = None
+    if completion_tokens and decode_ms and decode_ms > 0:
+        decode_tps = round(completion_tokens / (decode_ms / 1000.0), 1)
+    output_tps = None
+    if completion_tokens and latency_ms and latency_ms > 0:
+        output_tps = round(completion_tokens / (latency_ms / 1000.0), 1)
+    return {
+        "prefill_ms": prefill_ms, "decode_ms": decode_ms,
+        "prefill_tps": prefill_tps, "decode_tps": decode_tps, "output_tps": output_tps,
+    }
+
+
+def _routing_metrics(rows: list[tuple]) -> dict:
+    """Pin/warmth effectiveness and latency/throughput breakdown over request rows.
+
+    Effectiveness is measured over *served* dispatches (status < 400) so a failed pinned
+    attempt does not masquerade as a warm hit.
+    """
+    served = [r for r in rows if r[_ST] < 400]
+    pin = {"hit": 0, "created": 0, "renewed": 0, "sticky": 0}
+    warm = {"ready": 0, "loading": 0, "unloaded": 0}
+    for r in served:
+        if r[_PIN] in pin:
+            pin[r[_PIN]] += 1
+        if r[_MSTAT] in warm:
+            warm[r[_MSTAT]] += 1
+    prior_pin = pin["hit"] + pin["renewed"]  # requests that had a pin at dispatch
+    warm_total = sum(warm.values())
+    return {
+        "requests": len(rows),
+        "served": len(served),
+        # Pinning effectiveness.
+        "pin_hit": pin["hit"],
+        "pin_renewed": pin["renewed"],
+        "pin_created": pin["created"],
+        "pin_sticky": pin["sticky"],
+        "pin_hit_rate": round(pin["hit"] / prior_pin, 3) if prior_pin else None,
+        # Warm-model effectiveness (keeping models warm).
+        "warm_ready": warm["ready"],
+        "warm_loading": warm["loading"],
+        "warm_unloaded": warm["unloaded"],
+        "warm_ready_rate": round(warm["ready"] / warm_total, 3) if warm_total else None,
+        # Latency / throughput breakdown.
+        "avg_queue_wait_ms": _mean([r[_QUEUE] for r in served]),
+        "avg_ttft_ms": _mean([r[_TTFT] for r in served]),
+        "avg_decode_ms": _mean([
+            (r[_LAT] - r[_TTFT]) if (r[_LAT] is not None and r[_TTFT] is not None and r[_LAT] > r[_TTFT]) else None
+            for r in served
+        ]),
+        "avg_latency_ms": _mean([r[_LAT] for r in served]),
+        "avg_prefill_tps": _mean([
+            (r[_PROMPT] / (r[_TTFT] / 1000.0)) if (r[_PROMPT] and r[_TTFT] and r[_TTFT] > 0) else None
+            for r in served
+        ]),
+        "avg_decode_tps": _mean([
+            (r[_COMPL] / ((r[_LAT] - r[_TTFT]) / 1000.0))
+            if (r[_COMPL] and r[_LAT] is not None and r[_TTFT] is not None and r[_LAT] > r[_TTFT]) else None
+            for r in served
+        ]),
+        "avg_output_tps": _mean([
+            (r[_COMPL] / (r[_LAT] / 1000.0)) if (r[_COMPL] and r[_LAT] and r[_LAT] > 0) else None
+            for r in served
+        ]),
+    }
+
+
+async def _routing_rows(db: AsyncSession, *, since: datetime, user_id: int | None) -> list[tuple]:
+    conds = _window([], since, user_id)
+    return list((await db.exec(select(*_ROUTING_COLS).where(*conds))).all())
+
+
+async def routing_report(db: AsyncSession, *, since: datetime, user_id: int | None = None) -> dict:
+    """Overall pinning + warm-model effectiveness and latency/throughput breakdown."""
+    return _routing_metrics(await _routing_rows(db, since=since, user_id=user_id))
+
+
+async def routing_by_server(
+    db: AsyncSession, *, since: datetime, user_id: int | None = None, limit: int = 20
+) -> list[dict]:
+    """Per-server routing report: pin hit rate, warm-model rate, throughput."""
+    conds = _window([], since, user_id)
+    rows = (await db.exec(select(RequestLog.server_id, *_ROUTING_COLS).where(*conds))).all()
+    groups: dict[int | None, list[tuple]] = defaultdict(list)
+    for row in rows:
+        groups[row[0]].append(row[1:])
+    out = [
+        {"server_id": sid, **_routing_metrics(members)}
+        for sid, members in groups.items()
+    ]
+    out.sort(key=lambda d: d["requests"], reverse=True)
+    return out[:limit]
+
+
+async def routing_by_model(
+    db: AsyncSession, *, since: datetime, user_id: int | None = None, limit: int = 20
+) -> list[dict]:
+    """Per-model routing report: pin hit rate, warm-model rate, throughput."""
+    conds = _window([], since, user_id)
+    rows = (await db.exec(select(RequestLog.model_requested, *_ROUTING_COLS).where(*conds))).all()
+    groups: dict[str, list[tuple]] = defaultdict(list)
+    for row in rows:
+        groups[row[0]].append(row[1:])
+    out = [
+        {"model": model, **_routing_metrics(members)}
+        for model, members in groups.items()
+    ]
+    out.sort(key=lambda d: d["requests"], reverse=True)
+    return out[:limit]
+
+
+async def recent_requests(
+    db: AsyncSession, *, since: datetime, user_id: int | None = None, limit: int = 50
+) -> list[dict]:
+    """Per-request detail: client IP, key name, user, model, server, queue wait, total
+    time, tokens, and derived prefill/decode rates — joined so tombstoned names survive."""
+    conds = _window([], since, user_id)
+    stmt = (
+        select(RequestLog, ClientKey.name, User.username, Server.name)
+        .outerjoin(ClientKey, RequestLog.key_id == ClientKey.id)
+        .outerjoin(User, RequestLog.user_id == User.id)
+        .outerjoin(Server, RequestLog.server_id == Server.id)
+        .where(*conds)
+        .order_by(RequestLog.id.desc())
+        .limit(limit)
+    )
+    out: list[dict] = []
+    for log, key_name, username, server_name in (await db.exec(stmt)).all():
+        derived = _derived(
+            latency_ms=log.latency_ms, ttft_ms=log.ttft_ms, queue_wait_ms=log.queue_wait_ms,
+            prompt_tokens=log.prompt_tokens, completion_tokens=log.completion_tokens,
+        )
+        out.append({
+            "id": log.id, "ts": log.ts,
+            "client_ip": log.client_ip, "key_name": key_name, "username": username,
+            "model": log.model_requested, "model_resolved": log.model_resolved,
+            "server_id": log.server_id, "server_name": server_name,
+            "status": log.status, "error_class": log.error_class,
+            "queue_wait_ms": log.queue_wait_ms, "ttft_ms": log.ttft_ms,
+            "latency_ms": log.latency_ms, "prompt_tokens": log.prompt_tokens,
+            "completion_tokens": log.completion_tokens, "pin_state": log.pin_state,
+            "model_status": log.model_status, "streamed": log.streamed,
+            **derived,
         })
     return out

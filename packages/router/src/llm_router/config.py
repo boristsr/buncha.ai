@@ -53,6 +53,17 @@ class Settings(BaseSettings):
     # blocked regardless of this flag.
     allow_private_engine_urls: bool = True
 
+    # Client IP allow list (§11): empty (the default) accepts connections from any client
+    # address. Each entry is a single address (IPv4/IPv6) or a CIDR range, e.g.
+    # "203.0.113.7" or "192.168.0.0/16". Enforced on every /v1 request; a disallowed
+    # address gets 403. The admin panel is deliberately NOT gated so a bad list cannot
+    # lock an operator out of the page that fixes it.
+    ip_allowlist: list[str] = []
+    # Set True when served behind a reverse proxy so the client address is read from the
+    # leftmost X-Forwarded-For entry instead of the direct TCP peer. Leave False when the
+    # router is reachable directly, because a client can forge that header.
+    trust_forwarded_for: bool = False
+
     # First-boot bootstrap admin (optional; also seedable via data/config.yaml)
     bootstrap_admin_username: str | None = None
     bootstrap_admin_password: str | None = Field(default=None, repr=False)

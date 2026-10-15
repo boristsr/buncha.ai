@@ -71,6 +71,9 @@ class _Ctx:
     request_priority: KeyPriority
     virtual_profile: str | None
     path: str
+    pinned_id: int | None = None  # pin present at dispatch (None = none / sticky)
+    sticky: bool = False  # served via previous_response_id, not the pin table
+    queue_wait_ms: int | None = None  # time spent waiting for a slot on this attempt
 
 
 # --------------------------------------------------------------------------- headers
@@ -104,6 +107,20 @@ def _passthrough_json(resp: httpx.Response, resolved_model: str) -> Response:
 
 
 # --------------------------------------------------------------------------- completion
+def _pin_state(ctx: _Ctx, ch: Choice) -> str:
+    """How this dispatch related to the (key, model) connection pin (§6.4).
+
+    ``hit`` served by the already-pinned server, ``renewed`` had a pin but served
+    elsewhere (expired / offline / saturated / failover), ``created`` no prior pin,
+    ``sticky`` routed by previous_response_id rather than the pin table.
+    """
+    if ctx.sticky:
+        return "sticky"
+    if ctx.pinned_id is None:
+        return "created"
+    return "hit" if ctx.pinned_id == ch.server.id else "renewed"
+
+
 def _log_row(ctx: _Ctx, ch: Choice, resolved: str, *, status: int, error_class: str | None,
              latency_ms: int, ttft_ms: int | None, streamed: bool,
              prompt_tokens: int | None = None, completion_tokens: int | None = None) -> None:
@@ -114,6 +131,10 @@ def _log_row(ctx: _Ctx, ch: Choice, resolved: str, *, status: int, error_class: 
         "prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens,
         "key_priority": ctx.principal.priority, "request_priority": ctx.request_priority,
         "streamed": streamed,
+        # Routing analytics (§11): client address, queue wait, pin outcome, model warmth.
+        "client_ip": ctx.principal.client_ip, "queue_wait_ms": ctx.queue_wait_ms,
+        "pin_state": _pin_state(ctx, ch),
+        "model_status": ch.sm.status.value if ch.sm is not None else None,
     })
 
 
@@ -156,26 +177,44 @@ async def _complete_success(ctx: _Ctx, ch: Choice, resolved: str, start: float,
 
 
 def _make_completion(ctx: _Ctx, ch: Choice, resolved: str, start: float, slot: Slot):
-    """Streaming completion: returns (on_complete, on_first_chunk) hooks."""
-    state = {"ttft_ms": None}
+    """Streaming completion: returns (on_complete, on_first_chunk, on_usage) hooks."""
+    state = {"ttft_ms": None, "prompt_tokens": None, "completion_tokens": None}
 
     def on_first_chunk() -> None:
         if state["ttft_ms"] is None:
             state["ttft_ms"] = int((time.monotonic() - start) * 1000)
 
+    def on_usage(prompt_tokens: int | None, completion_tokens: int | None) -> None:
+        # Best-effort usage from an OpenAI stream that carries a usage chunk
+        # (stream_options.include_usage); engines that omit it leave these None.
+        if prompt_tokens is not None:
+            state["prompt_tokens"] = prompt_tokens
+        if completion_tokens is not None:
+            state["completion_tokens"] = completion_tokens
+
     async def on_complete(*, ok: bool = True, status: int = 200) -> None:
         latency_ms = int((time.monotonic() - start) * 1000)
+        ttft_ms = state["ttft_ms"]
+        completion = state["completion_tokens"]
+        tps = None
+        # Decode throughput = completion tokens over the generation window (first token →
+        # last token); whole-request rate when TTFT is unavailable.
+        if completion and completion > 0:
+            window_ms = (latency_ms - ttft_ms) if (ttft_ms is not None and latency_ms > ttft_ms) else latency_ms
+            if window_ms > 0:
+                tps = completion / (window_ms / 1000.0)
         metrics_registry.get(ch.server.id).update(
-            latency_ms=latency_ms, ttfb_ms=state["ttft_ms"], tps=None, ok=ok
+            latency_ms=latency_ms, ttfb_ms=ttft_ms, tps=tps, ok=ok
         )
         slot.release()
         _log_row(ctx, ch, resolved, status=status if ok else 502,
                  error_class=None if ok else "stream_error",
-                 latency_ms=latency_ms, ttft_ms=state["ttft_ms"], streamed=True)
+                 latency_ms=latency_ms, ttft_ms=ttft_ms, streamed=True,
+                 prompt_tokens=state["prompt_tokens"], completion_tokens=completion)
         if ok:
             await pin_table.set(ctx.principal.key_id, ctx.requested, ch.server.id, get_settings().pin_ttl_s)
 
-    return on_complete, on_first_chunk
+    return on_complete, on_first_chunk, on_usage
 
 
 # --------------------------------------------------------------------------- streaming
@@ -187,8 +226,38 @@ def _sse_error_event(exc: BaseException) -> bytes:
     return ("data: " + json.dumps(payload) + "\n\n").encode("utf-8")
 
 
+def _scan_sse_usage(chunk: bytes) -> tuple[int | None, int | None]:
+    """Best-effort (prompt, completion) token capture from an SSE chunk.
+
+    Only OpenAI streams that emit a usage object (``stream_options.include_usage``)
+    carry it; everything else is skipped defensively so passthrough stays byte-for-byte.
+    """
+    prompt = completion = None
+    for line in chunk.split(b"\n"):
+        line = line.strip()
+        if not line.startswith(b"data:"):
+            continue
+        payload = line[len(b"data:"):].strip()
+        if not payload or payload == b"[DONE]":
+            continue
+        try:
+            obj = json.loads(payload)
+        except (ValueError, json.JSONDecodeError):
+            continue
+        if not isinstance(obj, dict):
+            continue
+        usage = obj.get("usage")
+        if isinstance(usage, dict):
+            p, c = usage.get("prompt_tokens"), usage.get("completion_tokens")
+            if isinstance(p, int):
+                prompt = p
+            if isinstance(c, int):
+                completion = c
+    return prompt, completion
+
+
 async def _sse_stream(resp: httpx.Response, client: httpx.AsyncClient,
-                      on_complete, on_first_chunk) -> AsyncIterator[bytes]:
+                      on_complete, on_first_chunk, on_usage) -> AsyncIterator[bytes]:
     """SSE passthrough: inject a keep-alive comment on upstream silence; emit a terminal
     error event on mid-stream failure; release the slot when the stream ends."""
     keepalive = get_settings().keepalive_interval_s
@@ -210,6 +279,9 @@ async def _sse_stream(resp: httpx.Response, client: httpx.AsyncClient,
                 yield _sse_error_event(exc)
                 break
             on_first_chunk()
+            prompt, completion = _scan_sse_usage(chunk)
+            if prompt is not None or completion is not None:
+                on_usage(prompt, completion)
             yield chunk
             read_task = asyncio.ensure_future(it.__anext__())
     finally:
@@ -245,7 +317,7 @@ def _pin_has_capacity(server: Server) -> bool:
 async def _order_choices(
     cands: list[tuple[Server, ServerModel]], profile, request_priority: KeyPriority,
     principal: KeyPrincipal, requested: str,
-) -> list[Choice]:
+) -> tuple[list[Choice], int | None]:
     if profile is not None:
         choices = [Choice(s, sm.model_id, sm) for (s, sm) in order_pool(cands, profile.strategy)]
     else:
@@ -259,7 +331,7 @@ async def _order_choices(
                 if (ch.sm is None or ch.sm.status == ModelStatus.ready) and _pin_has_capacity(ch.server):
                     choices.insert(0, choices.pop(i))
                 break
-    return choices
+    return choices, pinned_id
 
 
 async def _sticky_choices(db: AsyncSession, prev_id: str, principal: KeyPrincipal) -> list[Choice]:
@@ -302,16 +374,19 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
     rank = priority_rank(principal.priority, request_priority)
 
     # STICKY (§6.8) for the Responses API; otherwise resolve + filter + order.
-    if path == "/v1/responses" and payload.get("previous_response_id"):
+    sticky_route = path == "/v1/responses" and bool(payload.get("previous_response_id"))
+    if sticky_route:
         choices = await _sticky_choices(db, str(payload["previous_response_id"]), principal)
         virtual_profile = None
+        pinned_id = None
     else:
         cands, profile = await resolve_candidates_full(db, principal, model)
-        choices = await _order_choices(cands, profile, request_priority, principal, model)
+        choices, pinned_id = await _order_choices(cands, profile, request_priority, principal, model)
         virtual_profile = model if profile is not None else None
 
     ctx = _Ctx(principal=principal, requested=model, request_priority=request_priority,
-               virtual_profile=virtual_profile, path=path)
+               virtual_profile=virtual_profile, path=path, pinned_id=pinned_id,
+               sticky=sticky_route)
     headers = _forward_headers(request)
 
     last_error: httpx.HTTPError | None = None
@@ -329,7 +404,10 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
         )
 
         try:
+            enqueue_at = time.monotonic()
             slot = await acquire_slot(ch.server, principal.user_id, rank)
+            # Time waiting for a slot (0 on a non-blocking grab, >0 when queued) (§11).
+            ctx.queue_wait_ms = int((time.monotonic() - enqueue_at) * 1000)
         except OpenAIAPIError:
             raise  # queue-full (503) / queue-timeout (504) is terminal for this request
 
@@ -358,8 +436,8 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                     continue
                 media = resp.headers.get("content-type", "application/json")
                 is_sse = "text/event-stream" in media
-                on_complete, on_first_chunk = _make_completion(ctx, ch, resolved, start, slot)
-                gen = _sse_stream(resp, client, on_complete, on_first_chunk) if is_sse else _raw_stream(resp, client, on_complete)
+                on_complete, on_first_chunk, on_usage = _make_completion(ctx, ch, resolved, start, slot)
+                gen = _sse_stream(resp, client, on_complete, on_first_chunk, on_usage) if is_sse else _raw_stream(resp, client, on_complete)
                 resp_headers = _response_headers(resp)
                 resp_headers["x-accel-buffering"] = "no"  # never buffer SSE (§7)
                 return StreamingResponse(gen, status_code=resp.status_code, headers=resp_headers, media_type=media)

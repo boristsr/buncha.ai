@@ -7,14 +7,17 @@ from __future__ import annotations
 
 import time
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from fastapi import Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
+from ..config import get_settings
 from ..db import session_scope
+from ..logging_config import get_logger
 from ..models import ClientKey, KeyPriority, User
+from ..net import client_ip, ip_in_allowlist
 from ..security import sha256_hex
 from ..proxy.errors import OpenAIAPIError
 from ..proxy.ratelimit import check_key_rate
@@ -31,6 +34,9 @@ class KeyPrincipal:
     priority: KeyPriority
     privacy_mode: bool
     is_admin: bool
+    # Resolved per request (never cached): the client address for allow-list checks and
+    # the RequestLog. The cached principal keeps this as None.
+    client_ip: str | None = None
 
 
 def clear_key_cache() -> None:
@@ -82,5 +88,17 @@ async def require_client_key(
     principal = await authenticate_client_key(raw, db)
     if principal is None:
         raise OpenAIAPIError(401, "Invalid API key", "authentication_error", code="invalid_api_key")
+
+    # IP allow list (§11): gate the client address before any routing work. An empty list
+    # allows every address; a configured list fails closed on an unknown/unmatchable one.
+    settings = get_settings()
+    ip = client_ip(request, trust_forwarded_for=settings.trust_forwarded_for)
+    if not ip_in_allowlist(ip, settings.ip_allowlist):
+        get_logger("auth").warning("client_ip_blocked", ip=ip, key_id=principal.key_id)
+        raise OpenAIAPIError(
+            403, "Source address is not in the allow list", "permission_error",
+            code="ip_not_allowed",
+        )
+
     check_key_rate(principal.key_id)  # optional per-key cap (§11); no-op when disabled
-    return principal
+    return replace(principal, client_ip=ip)

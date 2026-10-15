@@ -258,10 +258,31 @@ async def analytics_page(
     series = await analytics.usage_over_time(db, since=since, user_id=scope)
     by_server = await analytics.usage_by_server(db, since=since, user_id=scope)
     by_model = await analytics.usage_by_model(db, since=since, user_id=scope)
+    routing = await analytics.routing_report(db, since=since, user_id=scope)
+    routing_servers = await analytics.routing_by_server(db, since=since, user_id=scope)
+    routing_models = await analytics.routing_by_model(db, since=since, user_id=scope)
     return render(
         request, "analytics.html", user=user, window=window,
         stats=stats, series=series, by_server=by_server, by_model=by_model,
+        routing=routing, routing_servers=routing_servers, routing_models=routing_models,
     )
+
+
+# --------------------------------------------------------------------------- request log (§11)
+@router.get("/requests")
+async def requests_page(
+    request: Request,
+    window: int = 24,
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    window = max(1, min(window, 24 * 30))
+    since = utcnow() - timedelta(hours=window)
+    scope = None if user.is_admin else user.id
+    requests = await analytics.recent_requests(db, since=since, user_id=scope, limit=100)
+    return render(request, "requests.html", user=user, window=window, requests=requests)
 
 
 # --------------------------------------------------------------------------- servers (§10.1, §10.3)
@@ -887,8 +908,12 @@ async def settings_page(
     fields = [
         {"key": key, "type": typ.__name__, "value": getattr(settings, key), "lo": lo, "hi": hi}
         for key, (typ, lo, hi) in RUNTIME_SETTINGS.items()
+        if typ is not list  # the IP allow list renders as its own card below
     ]
-    return render(request, "settings.html", user=user, fields=fields)
+    return render(
+        request, "settings.html", user=user, fields=fields,
+        allowlist=list(getattr(settings, "ip_allowlist", [])),
+    )
 
 
 @router.post("/settings")

@@ -146,3 +146,15 @@ button.link.danger { color: var(--error); }
 .chip-active { background: rgba(78,203,113,0.18); color: var(--success); }
 .server-deleted, .row-deleted { opacity: 0.6; }
 .server-deleted { border-style: dashed; }
+
+/* IP allow list + request log (§11) */
+.allowlist-card { display: flex; flex-direction: column; gap: 0.4rem; }
+.allowlist-card textarea { width: 100%; resize: vertical; }
+.badge-ok, .badge-err {
+  display: inline-block; padding: 0.1rem 0.45rem; border-radius: 999px; font-size: 0.75rem;
+}
+.badge-ok { background: rgba(78,203,113,0.15); color: var(--success); }
+.badge-err { background: rgba(255,107,107,0.15); color: var(--error); }
+.table-scroll { overflow-x: auto; }
+.request-log { font-size: 0.8rem; }
+.request-log th, .request-log td { padding: 0.35rem 0.5rem; white-space: nowrap; }

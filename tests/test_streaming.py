@@ -30,6 +30,7 @@ from llm_router.models import (
     ConnectMode,
     KeyPriority,
     ModelStatus,
+    RequestLog,
     Server,
     ServerModel,
     ShareScope,
@@ -75,6 +76,9 @@ async def _chat(request: Request):
             if gap:
                 await asyncio.sleep(gap)
             yield b'data: {"choices":[{"delta":{"content":" world"}}]}\n\n'
+            if body.get("include_usage"):
+                # OpenAI stream_options.include_usage style: a final usage-only chunk.
+                yield b'data: {"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}\n\n'
             yield b"data: [DONE]\n\n"
             ENGINE_STATE[tid] = "completed"
         except (GeneratorExit, asyncio.CancelledError):
@@ -438,3 +442,45 @@ async def test_failover_before_first_byte():
             assert resp.json()["choices"][0]["message"]["content"] == "hello"
     finally:
         await _shutdown(bad, good, router)
+
+
+# --------------------------------------------------------------------------- routing analytics fields
+async def test_streaming_usage_and_routing_fields():
+    """A streamed request with a usage chunk records token counts plus the new
+    routing-analytics fields (client IP, queue wait, pin state, model status)."""
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(engine_app, engine_port)
+    router = await _start(router_app, router_port)
+    model = f"chat-{engine_port}"
+    try:
+        admin_id = await _admin_id()
+        key = await _create_key(admin_id)
+        await _create_direct_server(admin_id, engine_port)  # discovery marks the model ready
+        async with httpx.AsyncClient(
+            base_url=f"http://127.0.0.1:{router_port}",
+            headers={"Authorization": f"Bearer {key}"},
+        ) as client:
+            body = await _collect_stream(client, {
+                "model": model, "messages": [{"role": "user", "content": "hi"}],
+                "stream": True, "include_usage": True, "test_id": "usage-fields",
+            })
+        assert b"[DONE]" in body
+        assert ENGINE_STATE["usage-fields"] == "completed"
+    finally:
+        await _shutdown(engine, router)  # lifespan shutdown flushes the log writer
+
+    factory = get_session_factory()
+    async with factory() as session:
+        row = (await session.exec(
+            select(RequestLog).where(RequestLog.model_requested == model).order_by(RequestLog.id.desc())
+        )).first()
+    assert row is not None
+    # Usage captured from the SSE usage chunk.
+    assert row.completion_tokens == 2
+    assert row.prompt_tokens == 5
+    # Routing-analytics fields captured on the hot path.
+    assert row.pin_state == "created"      # first request for this key + model
+    assert row.model_status == "ready"     # discovery-populated ServerModel
+    assert row.client_ip                    # 127.0.0.1 (direct TCP peer)
+    assert row.queue_wait_ms is not None
+    assert row.streamed is True

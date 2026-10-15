@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% block title %}Request Log — LLM Router{% endblock %}
+{% block content %}
+  <h1>Request log</h1>
+  <p class="muted">
+    Window:
+    <a class="{{ 'active' if window == 1 else '' }}" href="/requests?window=1">1h</a> ·
+    <a class="{{ 'active' if window == 24 else '' }}" href="/requests?window=24">24h</a> ·
+    <a class="{{ 'active' if window == 168 else '' }}" href="/requests?window=168">7d</a> ·
+    <a class="{{ 'active' if window == 720 else '' }}" href="/requests?window=720">30d</a>
+    — last {{ window }} hour{{ 's' if window != 1 else '' }}{% if not user.is_admin %} for your requests{% endif %}. Latest 100 requests.
+  </p>
+
+  {% if requests %}
+    <div class="table-scroll">
+    <table class="data request-log">
+      <thead>
+        <tr>
+          <th>Time</th><th>Client IP</th><th>Key</th><th>User</th><th>Model</th>
+          <th>Server</th><th>Status</th><th>Wait (ms)</th><th>TTFT (ms)</th>
+          <th>Total (ms)</th><th>In / Out tok</th><th>Prefill tok/s</th><th>Decode tok/s</th>
+          <th>Pin</th><th>Model state</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for r in requests %}
+          <tr>
+            <td>{{ r.ts.strftime('%m-%d %H:%M:%S') }}</td>
+            <td><code>{{ r.client_ip or '—' }}</code></td>
+            <td>{{ r.key_name or '—' }}</td>
+            <td>{{ r.username or '—' }}</td>
+            <td>{{ r.model }}</td>
+            <td>{{ r.server_name or ('#%s' % r.server_id if r.server_id is not none else '—') }}</td>
+            <td class="{{ 'badge-err' if r.status >= 400 else 'badge-ok' }}">{{ r.status }}</td>
+            <td>{{ r.queue_wait_ms if r.queue_wait_ms is not none else '—' }}</td>
+            <td>{{ r.ttft_ms if r.ttft_ms is not none else '—' }}</td>
+            <td>{{ r.latency_ms if r.latency_ms is not none else '—' }}</td>
+            <td>{{ r.prompt_tokens or 0 }} / {{ r.completion_tokens or 0 }}</td>
+            <td>{{ r.prefill_tps if r.prefill_tps is not none else '—' }}</td>
+            <td>{{ r.decode_tps if r.decode_tps is not none else '—' }}</td>
+            <td>{{ r.pin_state or '—' }}</td>
+            <td>{{ r.model_status or '—' }}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    </div>
+  {% else %}
+    <p class="muted">No requests in this window.</p>
+  {% endif %}
+{% endblock %}

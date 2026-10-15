@@ -146,6 +146,13 @@ class RequestLog(SQLModel, table=True):
     key_priority: KeyPriority | None = None
     request_priority: KeyPriority | None = None
     streamed: bool = False
+    # Routing analytics (§11): the client address, the time spent waiting for a slot, and
+    # how the request related to connection pinning / model warmth. These are the raw
+    # material for pinning-effectiveness and warm-model reports.
+    client_ip: str | None = None
+    queue_wait_ms: int | None = None
+    pin_state: str | None = None  # hit | created | renewed | sticky
+    model_status: str | None = None  # ready | loading | unloaded
 
 
 class ServerMetrics(SQLModel, table=True):

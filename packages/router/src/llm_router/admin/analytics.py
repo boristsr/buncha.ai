@@ -78,3 +78,43 @@ async def get_live(
     db: AsyncSession = Depends(session_scope),
 ) -> list[dict]:
     return await analytics.server_status(db, user_id=user.id, is_admin=user.is_admin)
+
+
+# --------------------------------------------------------------------------- routing analytics (§11)
+@router.get("/routing")
+async def get_routing(
+    window: str = Query(default="24h"),
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(session_scope),
+) -> dict:
+    """Pinning effectiveness, warm-model effectiveness, latency/throughput breakdown."""
+    return await analytics.routing_report(db, since=_since(window), user_id=_scope(user))
+
+
+@router.get("/routing/servers")
+async def get_routing_servers(
+    window: str = Query(default="24h"),
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(session_scope),
+) -> list[dict]:
+    return await analytics.routing_by_server(db, since=_since(window), user_id=_scope(user))
+
+
+@router.get("/routing/models")
+async def get_routing_models(
+    window: str = Query(default="24h"),
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(session_scope),
+) -> list[dict]:
+    return await analytics.routing_by_model(db, since=_since(window), user_id=_scope(user))
+
+
+@router.get("/requests")
+async def get_requests(
+    window: str = Query(default="24h"),
+    limit: int = Query(default=50, ge=1, le=500),
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(session_scope),
+) -> list[dict]:
+    """Per-request detail: IP, key name, user, model, server, queue wait, total, rates."""
+    return await analytics.recent_requests(db, since=_since(window), user_id=_scope(user), limit=limit)
