@@ -46,6 +46,12 @@ def _ensure_schema():
         yield
 
 
+def _login_admin(c: TestClient) -> None:
+    c.get("/login")
+    c.post("/login", data={"username": ADMIN_USER, "password": ADMIN_PASS,
+                           "csrf_token": c.cookies.get("lr_csrf")}, follow_redirects=False)
+
+
 # --------------------------------------------------------------------------- seeding helpers
 def _admin_id() -> int:
     async def _go() -> int:
@@ -355,3 +361,39 @@ def test_virtual_name_and_username_reject_non_slug():
             return (await s.exec(select(User).where(User.username == name))).first() is not None
 
     assert asyncio.run(_user_exists(bad_user)) is False
+
+
+def test_api_enforces_slug_rule_no_bypass():
+    """Direct REST calls enforce the same slug rule as the web forms (server + user create)."""
+    admin = _admin_id()
+    tag = uuid.uuid4().hex[:6]
+    with TestClient(app) as c:
+        _login_admin(c)
+
+        # Server create: a spaced name is rejected with the friendly hint; a slug is accepted.
+        bad = c.post("/admin/api/v1/servers", json={"name": f"Bad Name {tag}",
+                                                    "connect_mode": "direct", "engine_url": DEAD_ENGINE})
+        assert bad.status_code == 422
+        assert "Letters" in bad.text  # SLUG_HINT surfaces in the API error too
+        good = c.post("/admin/api/v1/servers", json={"name": f"ok.name-1_{tag}",
+                                                     "connect_mode": "direct", "engine_url": DEAD_ENGINE})
+        assert good.status_code == 201
+        srv_id = good.json()["id"]
+
+        # User create: a spaced username is rejected; a slug username is accepted.
+        assert c.post("/admin/api/v1/users",
+                      json={"username": f"bad user {tag}", "password": "password123"}).status_code == 422
+        assert c.post("/admin/api/v1/users",
+                      json={"username": f"good_user_{tag}", "password": "password123"}).status_code == 201
+
+        # Server update grandfathering (mirrors the web UI): an unchanged bad name may stay,
+        # but a *changed* name must be a slug.
+        grand = _seed_server(f"Bad Grandfathered {tag}", admin)
+        assert c.patch(f"/admin/api/v1/servers/{grand}",
+                       json={"name": f"Bad Grandfathered {tag}"}).status_code == 200
+        assert c.patch(f"/admin/api/v1/servers/{grand}",
+                       json={"name": f"Another Bad {tag}"}).status_code == 422
+        assert c.patch(f"/admin/api/v1/servers/{grand}",
+                       json={"name": f"fixed.name_{tag}"}).status_code == 200
+
+    _cleanup([srv_id, grand], [])

@@ -19,6 +19,7 @@ from ..command import generate_docker_command
 from ..config import get_settings
 from ..db import session_scope
 from ..models import ConnectMode, Server, ServerStatus, ServerUser, User
+from ..names import SLUG_HINT, is_slug
 from ..proxy.discovery import discover_server
 from ..proxy.ssrf import validate_engine_url
 from ..schemas.admin import ServerCreate, ServerCreated, ServerOut, ServerUpdate
@@ -160,7 +161,12 @@ async def update_server(
     server = await _get_owned(server_id, user, db)
     url_changed = False
     if payload.name is not None:
-        server.name = payload.name
+        new_name = payload.name.strip()
+        # Grandfathered names (e.g. ones with spaces) may stay; a new/changed name must be
+        # a slug so the `server/model` namespace can never contain the `/` separator (§6.5).
+        if new_name != server.name and not is_slug(new_name):
+            raise HTTPException(status_code=422, detail=f"Server name: {SLUG_HINT}")
+        server.name = new_name
     if payload.engine_url is not None and payload.engine_url != server.engine_url:
         if server.connect_mode == ConnectMode.direct:
             _validate_direct_url(payload.engine_url)  # SSRF guard (§11)

@@ -10,6 +10,18 @@ from ..models import ConnectMode, KeyPriority, NodeType, ServerStatus, ShareScop
 from ..names import SLUG_HINT, is_slug
 
 
+def _slug_field(v: str) -> str:
+    """Strip and enforce the namespace slug charset (server name / username / profile name).
+
+    Enforced here so the REST API cannot bypass it the way the web forms' client-side
+    `pattern` could be bypassed; the same `SLUG_HINT` text surfaces in a 422 detail.
+    """
+    v = v.strip()
+    if not is_slug(v):
+        raise ValueError(SLUG_HINT)
+    return v
+
+
 class MeOut(BaseModel):
     id: int
     username: str
@@ -58,6 +70,11 @@ class ServerCreate(BaseModel):
     share_scope: ShareScope = ShareScope.owner
     # Direct mode only: the upstream engine's API key, encrypted at rest (§11).
     upstream_api_key: str | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _slug(cls, v: str) -> str:
+        return _slug_field(v)
 
 
 class ServerOut(BaseModel):
@@ -126,6 +143,11 @@ class UserCreate(BaseModel):
     email: str | None = None
     is_admin: bool = False
 
+    @field_validator("username")
+    @classmethod
+    def _slug(cls, v: str) -> str:
+        return _slug_field(v)
+
 
 class UserUpdate(BaseModel):
     email: str | None = None
@@ -161,10 +183,7 @@ class VirtualProfileCreate(BaseModel):
     @field_validator("name")
     @classmethod
     def _slug(cls, v: str) -> str:
-        v = v.strip()
-        if not is_slug(v):
-            raise ValueError(SLUG_HINT)
-        return v
+        return _slug_field(v)
 
 
 class VirtualProfileUpdate(BaseModel):
