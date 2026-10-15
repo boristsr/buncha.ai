@@ -82,6 +82,26 @@
               {% endfor %}
             </select>
           </label>
+          <div class="share-users">
+            <span class="share-users-label">Share with
+              <span class="muted">(used when scope = <code>specific</code>)</span>
+            </span>
+            {% set granted = shared.get(s.id) or [] %}
+            {% set candidates = all_users | selectattr('id', 'ne', s.owner_id) | list %}
+            {% if candidates %}
+              <div class="chip-select">
+                {% for u in candidates %}
+                  <label class="chip-check">
+                    <input type="checkbox" name="share_user_ids" value="{{ u.id }}"
+                           {% if u.id in granted %}checked{% endif %}>
+                    {{ u.username }}{% if u.is_admin %} <span class="muted">· admin</span>{% endif %}
+                  </label>
+                {% endfor %}
+              </div>
+            {% else %}
+              <small class="muted">No other users to share with.</small>
+            {% endif %}
+          </div>
           <label>Engine API key
             <input type="password" name="upstream_api_key" autocomplete="new-password"
                    placeholder="{{ 'unchanged' if s.engine_api_key_enc else 'none set' }}">
@@ -133,4 +153,15 @@
   {% else %}
     <p class="muted">No servers registered.</p>
   {% endif %}
+  <script>
+    // Show the user picker only when a server's share scope is "specific".
+    document.querySelectorAll('form.inline-form').forEach(function (form) {
+      var sel = form.querySelector('select[name="share_scope"]');
+      var box = form.querySelector('.share-users');
+      if (!sel || !box) return;
+      function sync() { box.hidden = sel.value !== 'specific'; }
+      sel.addEventListener('change', sync);
+      sync();
+    });
+  </script>
 {% endblock %}

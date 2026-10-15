@@ -189,6 +189,17 @@ button.link.danger { color: var(--error); }
   background: rgba(255,255,255,0.06); color: var(--muted); font-size: 0.85rem;
 }
 .chip-active { background: rgba(78,203,113,0.18); color: var(--success); }
+
+.share-users { margin: 0.5rem 0; }
+.share-users[hidden] { display: none; }
+.share-users-label { display: block; font-size: 0.85rem; margin-bottom: 0.35rem; }
+.chip-select { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.chip-check {
+  display: inline-flex; align-items: center; gap: 0.4rem;
+  padding: 0.3rem 0.7rem; border-radius: 999px; cursor: pointer;
+  border: 1px solid var(--border); background: rgba(255,255,255,0.04); font-size: 0.85rem;
+}
+.chip-check input { accent-color: var(--accent); }
 .server-deleted, .row-deleted { opacity: 0.6; }
 .server-deleted { border-style: dashed; }
 

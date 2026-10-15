@@ -20,6 +20,10 @@ os.makedirs(DATA_DIR, exist_ok=True)
 for _f in glob.glob(os.path.join(DATA_DIR, "*.db*")):
     os.remove(_f)
 
-from llm_router.config import get_settings  # noqa: E402
+from llm_router.config import Settings, get_settings  # noqa: E402
 
+# Isolate the suite from a developer's repo-root `.env`. pydantic-settings would otherwise
+# read it, leaking real bootstrap creds/secret into tests (and breaking ones that
+# deliberately unset those vars). Disabling env_file keeps the suite hermetic.
+Settings.model_config = {**Settings.model_config, "env_file": None}
 get_settings.cache_clear()

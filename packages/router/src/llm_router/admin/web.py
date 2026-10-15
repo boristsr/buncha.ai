@@ -7,6 +7,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, Form, Query, Request
 from fastapi.responses import RedirectResponse
 from fastapi.templating import Jinja2Templates
+from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
@@ -28,6 +29,7 @@ from ..models import (
     PendingSignup,
     Server,
     ServerModel,
+    ServerUser,
     ShareScope,
     User,
     VirtualProfile,
@@ -323,6 +325,27 @@ async def _server_models_map(db: AsyncSession, servers: list[Server]) -> dict[in
     return out
 
 
+async def _shareable_users(db: AsyncSession) -> list[User]:
+    """Active users an owner/admin may grant `specific` sharing to."""
+    return (
+        await db.exec(select(User).where(User.is_active.is_(True)).order_by(User.username))
+    ).all()
+
+
+async def _shared_users_map(db: AsyncSession, servers: list[Server]) -> dict[int, set[int]]:
+    """server_id -> granted user ids (ServerUser rows backing share_scope == specific)."""
+    ids = [s.id for s in servers]
+    out: dict[int, set[int]] = {}
+    if not ids:
+        return out
+    rows = (
+        await db.exec(select(ServerUser).where(ServerUser.server_id.in_(ids)))
+    ).all()
+    for row in rows:
+        out.setdefault(row.server_id, set()).add(row.user_id)
+    return out
+
+
 async def _owned_server(
     server_id: int, user: User, db: AsyncSession, *, include_deleted: bool = False
 ) -> Server | None:
@@ -339,8 +362,11 @@ async def _render_servers(
 ):
     servers = await _list_servers(user, db, deleted=deleted)
     models = await _server_models_map(db, servers)
+    shared = await _shared_users_map(db, servers)
+    all_users = await _shareable_users(db)
     return render(
         request, "servers.html", user=user, servers=servers, models=models,
+        shared=shared, all_users=all_users,
         command=command, created_name=created_name, status_code=status_code, deleted=deleted,
     )
 
@@ -417,6 +443,7 @@ async def servers_update(
     max_concurrent: int = Form(...),
     node_type: str = Form(...),
     share_scope: str = Form(...),
+    share_user_ids: list[int] = Form(default=[]),
     upstream_api_key: str | None = Form(default=None),
     clear_engine_key: str | None = Form(default=None),
     csrf_token: str = Form(...),
@@ -454,6 +481,17 @@ async def servers_update(
             get_settings().secret_key, upstream_api_key.strip()
         )
     db.add(server)
+    await db.commit()
+
+    # Share grants back share_scope == specific. Replace the grant rows for that scope;
+    # clear them for owner/all so stale grants never linger. The owner always has access,
+    # so they are never stored as a grantee.
+    await db.exec(delete(ServerUser).where(ServerUser.server_id == server.id))
+    if server.share_scope == ShareScope.specific:
+        valid_ids = {u.id for u in await _shareable_users(db)}
+        for uid in share_user_ids:
+            if uid != server.owner_id and uid in valid_ids:
+                db.add(ServerUser(server_id=server.id, user_id=uid))
     await db.commit()
 
     if url_changed and server.connect_mode == ConnectMode.direct:
