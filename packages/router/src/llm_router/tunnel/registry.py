@@ -71,12 +71,14 @@ class TunnelConnection:
         exc = ConnectionError(f"tunnel error {code}: {message}")
         targets = [self.pending[rid]] if rid in self.pending else list(self.pending.values())
         for pr in targets:
+            pr.error = exc
             if not pr.head.done():
                 pr.head.set_exception(exc)
             pr.data_queue.put_nowait(None)
 
     def fail_all(self, exc: BaseException) -> None:
         for pr in list(self.pending.values()):
+            pr.error = exc
             if not pr.head.done():
                 pr.head.set_exception(exc)
             pr.data_queue.put_nowait(None)

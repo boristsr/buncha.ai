@@ -13,6 +13,8 @@ os.environ["LLM_ROUTER_SECRET_KEY"] = "test-secret-key-change-me"
 os.environ["LLM_ROUTER_COOKIE_SECURE"] = "false"
 os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"] = "admin"
 os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"] = "admin-pass-123"
+# Short SSE keep-alive interval so streaming tests can observe injection quickly.
+os.environ["LLM_ROUTER_KEEPALIVE_INTERVAL_S"] = "1"
 
 os.makedirs(DATA_DIR, exist_ok=True)
 for _f in glob.glob(os.path.join(DATA_DIR, "*.db*")):

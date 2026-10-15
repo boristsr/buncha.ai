@@ -51,7 +51,7 @@ async def _proxy(ws, engine: httpx.AsyncClient, rid: int, method: str, path: str
 
 async def _serve(ws, engine: httpx.AsyncClient, log) -> None:
     buffers: dict[int, dict] = {}
-    tasks: set[asyncio.Task] = set()
+    tasks: dict[int, asyncio.Task] = {}  # rid -> in-flight proxy task (for cancellation)
 
     async for raw in ws:
         msg = json.loads(raw)
@@ -80,15 +80,21 @@ async def _serve(ws, engine: httpx.AsyncClient, log) -> None:
                     _proxy(ws, engine, rid, buf["method"], buf["path"],
                            buf["headers"], bytes(buf["body"]), log)
                 )
-                tasks.add(task)
-                task.add_done_callback(tasks.discard)
+                tasks[rid] = task
+                task.add_done_callback(lambda _t, rid=rid: tasks.pop(rid, None))
                 buffers.pop(rid, None)
         elif mtype == "cancel":
-            buffers.pop(msg.get("id"), None)
+            # Client disconnected upstream: abort the in-flight engine request so the
+            # engine stops generating and the slot is released (§5 step 8, §7).
+            rid = msg.get("id")
+            buffers.pop(rid, None)
+            task = tasks.pop(rid, None)
+            if task is not None and not task.done():
+                task.cancel()
         elif mtype == "error":
             log.warning("router_error", code=msg.get("code"), message=msg.get("message"))
 
-    for task in tasks:
+    for task in tasks.values():
         task.cancel()
 
 

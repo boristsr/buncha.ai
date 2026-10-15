@@ -77,7 +77,15 @@ async def candidates_for_model(
 async def resolve_model(
     db: AsyncSession, principal: KeyPrincipal, requested: str
 ) -> tuple[Server, str]:
-    """Resolve a concrete or virtual model to a concrete (server, model)."""
+    """Resolve to the single best concrete (server, model). Kept for non-failover callers."""
+    cands = await resolve_candidates(db, principal, requested)
+    return cands[0]
+
+
+async def resolve_candidates(
+    db: AsyncSession, principal: KeyPrincipal, requested: str
+) -> list[tuple[Server, str]]:
+    """Ordered concrete (server, model) candidates for failover-before-first-byte (§7)."""
     servers = await authorized_servers(db, principal)
 
     profile = (
@@ -91,24 +99,26 @@ async def resolve_model(
                 404, f"The model '{requested}' is not available to this key",
                 "invalid_request_error", code="model_not_found", param="model",
             )
-        server, sm = cands[0]
-        return server, sm.model_id
+        return [(s, sm.model_id) for (s, sm) in cands]
 
-    # Virtual profile: pick the first available pool entry (Phase 6 adds strategy).
+    # Virtual profile: gather candidates across the pool, de-duplicating servers.
     try:
         entries = json.loads(profile.entries_json)
     except json.JSONDecodeError:
         entries = []
+    out: list[tuple[Server, str]] = []
+    seen: set[int] = set()
     for entry in entries:
         model = entry.get("model") if isinstance(entry, dict) else entry
         if not model:
             continue
-        cands = await candidates_for_model(db, servers, str(model))
-        if cands:
-            server, sm = cands[0]
-            return server, sm.model_id
-
-    raise OpenAIAPIError(
-        404, f"No available model in profile '{requested}'",
-        "invalid_request_error", code="model_not_found", param="model",
-    )
+        for s, sm in await candidates_for_model(db, servers, str(model)):
+            if s.id not in seen:
+                seen.add(s.id)
+                out.append((s, sm.model_id))
+    if not out:
+        raise OpenAIAPIError(
+            404, f"No available model in profile '{requested}'",
+            "invalid_request_error", code="model_not_found", param="model",
+        )
+    return out
