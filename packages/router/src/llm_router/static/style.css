@@ -200,6 +200,19 @@ button.link.danger { color: var(--error); }
   border: 1px solid var(--border); background: rgba(255,255,255,0.04); font-size: 0.85rem;
 }
 .chip-check input { accent-color: var(--accent); }
+
+.model-picker { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin: 0.5rem 0; }
+.model-picker select { min-width: 15rem; }
+.btn-add-model {
+  padding: 0.4rem 0.8rem; border-radius: 8px; cursor: pointer;
+  border: 1px solid var(--border); background: var(--card); color: var(--fg);
+}
+.btn-add-model:hover { border-color: var(--accent); color: var(--accent); }
+
+.model-browser code, .copyable {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.copyable { user-select: all; }
 .server-deleted, .row-deleted { opacity: 0.6; }
 .server-deleted { border-style: dashed; }
 

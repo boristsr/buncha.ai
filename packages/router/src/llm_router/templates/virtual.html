@@ -22,6 +22,18 @@
     <label>Models (one per line, top = first choice)
       <textarea name="entries" rows="5" placeholder="llama-3.1-70b&#10;llama-3.1-8b"></textarea>
     </label>
+    <div class="model-picker">
+      <select class="model-add" aria-label="Add a known model to the pool">
+        <option value="">Add a known model…</option>
+        {% for m in available_models %}
+          <option value="{{ m }}">{{ m }}</option>
+        {% endfor %}
+      </select>
+      <button type="button" class="btn-add-model">Add to pool</button>
+    </div>
+    {% if not available_models %}
+      <small class="muted">No models discovered yet — type ids manually above.</small>
+    {% endif %}
     <button type="submit">Create profile</button>
   </form>
 
@@ -45,6 +57,15 @@
           <label>Models (one per line)
             <textarea name="entries" rows="5">{{ entries[p.id] | join('\n') }}</textarea>
           </label>
+          <div class="model-picker">
+            <select class="model-add" aria-label="Add a known model to the pool">
+              <option value="">Add a known model…</option>
+              {% for m in available_models %}
+                <option value="{{ m }}">{{ m }}</option>
+              {% endfor %}
+            </select>
+            <button type="button" class="btn-add-model">Add to pool</button>
+          </div>
           <button type="submit">Save</button>
         </form>
         <form method="post" action="/virtual/{{ p.id }}/delete" class="inline"
@@ -57,4 +78,21 @@
   {% else %}
     <p class="muted">No virtual profiles yet.</p>
   {% endif %}
+  <script>
+    // Append a model chosen from the dropdown to that profile's ordered pool textarea.
+    document.querySelectorAll('form').forEach(function (form) {
+      var sel = form.querySelector('select.model-add');
+      var btn = form.querySelector('button.btn-add-model');
+      var ta = form.querySelector('textarea[name="entries"]');
+      if (!sel || !btn || !ta) return;
+      btn.addEventListener('click', function () {
+        var v = sel.value;
+        if (!v) return;
+        var lines = ta.value.split('\n').map(function (s) { return s.trim(); }).filter(Boolean);
+        if (lines.indexOf(v) === -1) { lines.push(v); ta.value = lines.join('\n'); }
+        sel.value = '';
+        ta.focus();
+      });
+    });
+  </script>
 {% endblock %}

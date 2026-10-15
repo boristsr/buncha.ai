@@ -1,0 +1,83 @@
+{% extends "base.html" %}
+{% block title %}Model Browser — LLM Router{% endblock %}
+{% block content %}
+  <h1>Model Browser</h1>
+  <p class="muted">
+    Models the router currently advertises through <code>/v1/models</code> for your keys.
+    Copy the exact <strong>id</strong> into your code as the request's <code>model</code> field.
+  </p>
+
+  <h2>Concrete models</h2>
+  {% if concrete %}
+    <div class="table-scroll">
+    <table class="data model-browser">
+      <thead>
+        <tr><th>Model id</th><th>Servers</th><th>Status</th><th>Context</th><th></th></tr>
+      </thead>
+      <tbody>
+        {% for m in concrete %}
+          <tr>
+            <td><code class="copyable">{{ m.model_id }}</code></td>
+            <td>{{ m.servers | join(', ') }}</td>
+            <td>{{ m.statuses | join(', ') }}</td>
+            <td>{{ m.context_length if m.context_length is not none else '—' }}</td>
+            <td><button type="button" class="link copy-btn" data-copy="{{ m.model_id }}">Copy</button></td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    </div>
+  {% else %}
+    <p class="muted">
+      No live models are advertised yet. Register a server (or wait for a health probe) and
+      its advertised models will appear here.
+    </p>
+  {% endif %}
+
+  <h2>Virtual profiles</h2>
+  {% if profiles %}
+    <p class="muted">Request these by name; the router picks a concrete model from the pool.</p>
+    <div class="table-scroll">
+    <table class="data model-browser">
+      <thead><tr><th>Profile name</th><th>Strategy</th><th></th></tr></thead>
+      <tbody>
+        {% for p in profiles %}
+          <tr>
+            <td><code class="copyable">{{ p.name }}</code></td>
+            <td>{{ p.strategy.value }}</td>
+            <td><button type="button" class="link copy-btn" data-copy="{{ p.name }}">Copy</button></td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    </div>
+  {% else %}
+    <p class="muted">No virtual profiles yet.</p>
+  {% endif %}
+
+  <script>
+    // Copy a model id to the clipboard; fall back to selecting the cell where unsupported.
+    document.querySelectorAll('.copy-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var text = btn.getAttribute('data-copy');
+        function flash() {
+          var prev = btn.textContent;
+          btn.textContent = 'Copied';
+          setTimeout(function () { btn.textContent = prev; }, 1200);
+        }
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(flash, function () {});
+        } else {
+          var code = btn.closest('tr').querySelector('code');
+          if (code) {
+            var range = document.createRange();
+            range.selectNodeContents(code);
+            var sel = window.getSelection();
+            sel.removeAllRanges();
+            sel.addRange(range);
+          }
+        }
+      });
+    });
+  </script>
+{% endblock %}

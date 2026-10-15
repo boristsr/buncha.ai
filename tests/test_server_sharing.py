@@ -16,7 +16,7 @@ from sqlmodel import select
 from llm_router.auth.keys import KeyPrincipal
 from llm_router.db import get_session_factory
 from llm_router.main import app
-from llm_router.models import KeyPriority, Server, ServerUser, User
+from llm_router.models import KeyPriority, Server, ServerModel, ServerUser, User
 from llm_router.proxy.eligibility import authorized_servers
 
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
@@ -195,3 +195,67 @@ def test_private_key_only_uses_own_servers():
     assert sid not in eligible(friend, privacy=True)
     # A private key still uses its own server.
     assert sid in eligible(owner, privacy=True)
+
+
+def _seed_model(server_id: int, model_id: str) -> None:
+    async def _go() -> None:
+        factory = get_session_factory()
+        async with factory() as session:
+            session.add(ServerModel(server_id=server_id, model_id=model_id))
+            await session.commit()
+
+    asyncio.run(_go())
+
+
+def _login_as(client: TestClient, username: str, password: str) -> None:
+    client.get("/login")
+    token = client.cookies.get("lr_csrf")
+    r = client.post(
+        "/login",
+        data={"username": username, "password": password, "csrf_token": token},
+        follow_redirects=False,
+    )
+    assert r.status_code == 303
+
+
+def test_model_browser_lists_advertised_models():
+    """The model browser shows the concrete models /v1/models advertises, per user (§6.5)."""
+    with TestClient(app) as c:
+        _login(c)
+        c.post("/servers", data={"name": "browse-srv", "engine_url": DEAD_ENGINE,
+                                 "connect_mode": "direct", "csrf_token": _csrf(c)})
+        c.post("/users", data={"username": "viewer", "password": "viewerpasswd",
+                               "csrf_token": _csrf(c)})
+        c.post("/users", data={"username": "outsider", "password": "outsiderpasswd",
+                               "csrf_token": _csrf(c)})
+        c.post("/virtual", data={"name": "fast-chat", "strategy": "any",
+                                 "entries": "browse-model", "csrf_token": _csrf(c)})
+
+    sid = _id_by_name(Server, "browse-srv")
+    viewer = _user_id_by_name("viewer")
+    _seed_model(sid, "browse-model")
+
+    # Grant only the viewer, so the outsider is excluded from the concrete model.
+    with TestClient(app) as c:
+        _login(c)
+        _update(c, sid, share_scope="specific", share_user_ids=[viewer], name="browse-srv")
+
+    # Admin sees the concrete model (with a copy affordance) and the virtual profile.
+    with TestClient(app) as c:
+        _login(c)
+        html = c.get("/models").text
+    assert 'data-copy="browse-model"' in html
+    assert "fast-chat" in html
+
+    # The granted viewer sees the concrete model; virtual profiles are advertised to all.
+    with TestClient(app) as c:
+        _login_as(c, "viewer", "viewerpasswd")
+        html = c.get("/models").text
+    assert "browse-model" in html
+    assert "fast-chat" in html
+
+    # The outsider (not granted) does not see the concrete model.
+    with TestClient(app) as c:
+        _login_as(c, "outsider", "outsiderpasswd")
+        html = c.get("/models").text
+    assert "browse-model" not in html

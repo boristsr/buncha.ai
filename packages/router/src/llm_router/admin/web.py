@@ -14,7 +14,7 @@ from sqlmodel import select
 from ..auth.csrf import get_csrf_token, set_csrf_cookie, validate_csrf
 from ..auth.deps import get_current_user
 from ..auth.flash import clear_flash, peek_flash, set_flash
-from ..auth.keys import clear_key_cache
+from ..auth.keys import KeyPrincipal, clear_key_cache
 from ..auth.sessions import clear_session_cookie, set_session_cookie
 from ..auth.tokens import generate_client_key, generate_tunnel_token, hash_token, key_prefix
 from ..command import generate_docker_command
@@ -38,6 +38,7 @@ from ..models import (
 )
 from ..monitor import analytics
 from ..proxy.discovery import discover_server
+from ..proxy.eligibility import authorized_servers
 from ..proxy.ssrf import validate_engine_url
 from ..security import encrypt_secret, hash_password, needs_rehash, verify_password
 from ..settings_runtime import RUNTIME_SETTINGS, reset_runtime_settings, set_runtime_setting
@@ -823,7 +824,12 @@ async def virtual_page(
         return resp
     profiles = (await db.exec(select(VirtualProfile).order_by(VirtualProfile.name))).all()
     entries = {p.id: _profile_entries(p) for p in profiles}
-    return render(request, "virtual.html", user=user, profiles=profiles, entries=entries)
+    # Known model ids discovered from engines — offered as a dropdown so admins don't guess.
+    available_models = sorted({sm.model_id for sm in (await db.exec(select(ServerModel))).all()})
+    return render(
+        request, "virtual.html", user=user, profiles=profiles, entries=entries,
+        available_models=available_models,
+    )
 
 
 @router.post("/virtual")
@@ -945,6 +951,47 @@ def _parse_cost(value: str) -> float | None:
         return max(0.0, float(value))
     except ValueError:
         return None
+
+
+# --------------------------------------------------------------------------- model browser (§6.5)
+@router.get("/models")
+async def models_page(
+    request: Request,
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    """Browse the models the router advertises via /v1/models, to copy exact ids into code.
+
+    Mirrors what a key sees: concrete models on the live servers this user may route to,
+    plus every virtual profile they can request by name.
+    """
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    principal = KeyPrincipal(
+        key_id=0, user_id=user.id, priority=KeyPriority.medium,
+        privacy_mode=False, is_admin=user.is_admin,
+    )
+    servers = await authorized_servers(db, principal)
+    server_names = {s.id: s.name for s in servers}
+    grouped: dict[str, list[ServerModel]] = {}
+    if servers:
+        ids = [s.id for s in servers]
+        rows = (
+            await db.exec(select(ServerModel).where(ServerModel.server_id.in_(ids)))
+        ).all()
+        for sm in rows:
+            grouped.setdefault(sm.model_id, []).append(sm)
+    concrete = []
+    for model_id in sorted(grouped):
+        rows = grouped[model_id]
+        concrete.append({
+            "model_id": model_id,
+            "servers": sorted({server_names[sm.server_id] for sm in rows if sm.server_id in server_names}),
+            "statuses": sorted({sm.status.value for sm in rows}),
+            "context_length": max((sm.context_length for sm in rows if sm.context_length is not None), default=None),
+        })
+    profiles = (await db.exec(select(VirtualProfile).order_by(VirtualProfile.name))).all()
+    return render(request, "models.html", user=user, concrete=concrete, profiles=profiles)
 
 
 # --------------------------------------------------------------------------- settings (§10.1, §6.2)
