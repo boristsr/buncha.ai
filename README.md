@@ -9,6 +9,7 @@ a server-side-rendered admin panel.
 - Requirements: [`ProjectRequirements.md`](ProjectRequirements.md)
 - Architecture: [`TechnicalPlan.md`](TechnicalPlan.md)
 - Deployment: [`docs/deployment.md`](docs/deployment.md)
+- Security: [`docs/security.md`](docs/security.md)
 - Tracking: Gitea issues under milestone **v1.0** (phases #1–#10, decisions #18–#23)
 
 ## Status
@@ -24,7 +25,7 @@ Under active development on branch `devnext`.
 - ✅ **Phase 7 — Monitoring** (health checks, EWMA metrics, request logs, dashboard + analytics)
 - ✅ **Phase 8 — Admin completion** (servers/keys/users/virtual/settings pages, REST API, config import/export)
 - ✅ **Phase 9 — Deployment** (Dockerfiles, Compose + `tls` profile, Coolify runbook, agent image)
-- ⏳ **Phase 10 — Hardening** (test-suite sweep, log-redaction/SSRF/error-envelope audits, docs)
+- ✅ **Phase 10 — Hardening** (SSRF guard, log redaction, per-key rate cap, error-envelope audit, drain-aware readiness, security docs)
 
 ## Layout (uv workspace)
 
@@ -36,6 +37,7 @@ docker-compose.yml        # router service + optional `tls` profile (nginx + cer
 docker-entrypoint.sh      # runs `alembic upgrade head`, then starts the router
 deploy/nginx/             # nginx site template for the standalone `tls` profile
 docs/deployment.md        # Compose / Coolify / bare-metal runbook
+docs/security.md          # secrets, SSRF guard, log redaction, rate cap, hardening checklist
 packages/
   router/                 # main application  (importable as llm_router)
     src/llm_router/       #   config, db, models, logging, main, admin, proxy, routing, tunnel, monitor

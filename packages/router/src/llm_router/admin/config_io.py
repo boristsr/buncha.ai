@@ -23,6 +23,7 @@ from ..auth.tokens import generate_tunnel_token, hash_token
 from ..config import get_settings
 from ..db import get_session_factory
 from ..logging_config import get_logger
+from ..proxy.ssrf import validate_engine_url
 from ..models import (
     ConnectMode,
     NodeType,
@@ -119,20 +120,30 @@ async def _apply_settings(section: Any, result: dict[str, int]) -> None:
 
 
 async def _apply_servers(db: AsyncSession, section: Any, admin_id: int, result: dict[str, int]) -> None:
+    log = get_logger("config")
+    allow_private = get_settings().allow_private_engine_urls
     for entry in section or []:
         if not isinstance(entry, dict):
             continue
         name = str(entry.get("name") or "").strip()
         if not name:
             continue
+        connect_mode = ConnectMode(entry.get("connect_mode", ConnectMode.tunnel.value))
         existing = (await db.exec(select(Server).where(Server.name == name))).first()
         if existing is None:
-            connect_mode = ConnectMode(entry.get("connect_mode", ConnectMode.tunnel.value))
+            engine_url = str(entry.get("engine_url") or "http://127.0.0.1:8000")
+            if connect_mode == ConnectMode.direct:
+                try:
+                    validate_engine_url(engine_url, allow_private=allow_private)
+                except ValueError as exc:  # SSRF guard (§11): skip the unsafe row
+                    log.warning("config_server_skipped", name=name, reason=str(exc))
+                    result["servers_skipped"] += 1
+                    continue
             server = Server(
                 owner_id=admin_id,
                 name=name,
                 connect_mode=connect_mode,
-                engine_url=str(entry.get("engine_url") or "http://127.0.0.1:8000"),
+                engine_url=engine_url,
                 max_concurrent=int(entry.get("max_concurrent") or 8),
                 node_type=NodeType(entry.get("node_type", NodeType.auto.value)),
                 share_scope=ShareScope(entry.get("share_scope", ShareScope.owner.value)),
@@ -144,7 +155,15 @@ async def _apply_servers(db: AsyncSession, section: Any, admin_id: int, result: 
             result["servers_created"] += 1
         else:
             if entry.get("engine_url"):
-                existing.engine_url = str(entry["engine_url"])
+                new_url = str(entry["engine_url"])
+                if connect_mode == ConnectMode.direct:
+                    try:
+                        validate_engine_url(new_url, allow_private=allow_private)
+                    except ValueError as exc:  # SSRF guard (§11): skip the unsafe update
+                        log.warning("config_server_skipped", name=name, reason=str(exc))
+                        result["servers_skipped"] += 1
+                        continue
+                existing.engine_url = new_url
             if entry.get("max_concurrent") is not None:
                 existing.max_concurrent = int(entry["max_concurrent"])
             if entry.get("node_type"):
@@ -204,6 +223,7 @@ async def apply_config(cfg: dict[str, Any], *, admin_id: int) -> dict[str, int]:
         "settings": 0,
         "servers_created": 0,
         "servers_updated": 0,
+        "servers_skipped": 0,
         "profiles_created": 0,
         "profiles_updated": 0,
         "costs_updated": 0,
@@ -244,6 +264,7 @@ async def seed_config_from_yaml() -> dict[str, int]:
         "settings": 0,
         "servers_created": 0,
         "servers_updated": 0,
+        "servers_skipped": 0,
         "profiles_created": 0,
         "profiles_updated": 0,
         "costs_updated": 0,

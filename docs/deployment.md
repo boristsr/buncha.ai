@@ -5,6 +5,9 @@ This runbook covers the three supported deployment modes from `ProjectRequiremen
 direct **`uv run`** for bare metal. One small agent container runs per *tunneled*
 inference server; publicly reachable engines are dialed directly by the router with no agent.
 
+For the security posture and its hardening knobs (secrets, the direct-mode SSRF guard, log
+redaction, the per-key rate cap, and TLS/cookie settings), see [`security.md`](security.md).
+
 ---
 
 ## 1. Build the images

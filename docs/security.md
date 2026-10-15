@@ -1,0 +1,199 @@
+# Security
+
+This document describes the security posture of the initial version of the router and the
+knobs you can turn to harden it. It pairs with [`deployment.md`](deployment.md), which covers
+the container, TLS, and Coolify setup.
+
+The router is a reverse proxy that dials inference engines on your behalf and fronts them
+with an OpenAI-compatible API. The two surfaces that matter most are therefore **who can
+make the router dial a target** (server registration) and **what leaks through logs and
+error responses**. Everything below maps to a concrete setting or code path.
+
+---
+
+## 1. Threat model
+
+* **Client keys** are bearer tokens anyone holding them can use. They are the public-facing
+  credential for `/v1`.
+* **Server registration** lets an authenticated admin point the router at an `engine_url`.
+  In *direct* mode the router connects to that URL server-side, so an unchecked URL is an
+  SSRF pivot. In *tunnel* mode the router never dials the engine — the agent on the inference
+  host dials the router — so direct-mode is the only SSRF surface.
+* **Logs** are shipped to log pipelines. A secret written into a structured log field is a
+  leak even if it never reaches a browser.
+* **Error responses** must not echo internal detail, upstream bodies, or credentials.
+
+---
+
+## 2. Secrets and credential storage
+
+| Credential | Shown | Stored as | Notes |
+|---|---|---|---|
+| Client key (`sk-lr-…`) | once, at creation | SHA-256 hash | plaintext is never persisted |
+| Admin API token (`lr-admin-…`) | once, at creation | SHA-256 hash | Bearer auth for the admin REST API |
+| Tunnel token (`tun-…`) | once, in the agent command | SHA-256 hash | per-server, regenerable |
+| Upstream engine API key | never again | Fernet-encrypted at rest | encrypted with `secret_key` |
+| Session cookie (`lr_session`) | n/a | signed, not stored | itsdangerous `URLSafeTimedSerializer` |
+| CSRF token (`lr_csrf`) | n/a | double-submit cookie + form field | guards SSR forms only |
+
+All high-entropy secrets are generated with `secrets.token_urlsafe`, displayed exactly once,
+and stored only as a hash (or encrypted, for upstream keys). There is no "reveal" endpoint.
+
+### The master secret
+
+`LLM_ROUTER_SECRET_KEY` signs session cookies and encrypts upstream API keys. Generate a
+long random value and keep it stable across restarts:
+
+```bash
+python -c "import secrets; print(secrets.token_urlsafe(48))"   # -> LLM_ROUTER_SECRET_KEY
+```
+
+If it is not set, the router generates an **ephemeral** key for the process and logs a
+warning (`secret_is_ephemeral`). Sessions and encrypted upstream keys will not survive a
+restart, so always set it in production.
+
+---
+
+## 3. First-boot admin and the generated password
+
+On an empty database the router bootstraps an admin account. If no password is supplied it
+**generates** one. That generated password is:
+
+* printed **once to the console** so the operator can sign in, and
+* **never written to the structured JSON logs** — the log event carries only the username and
+  a note, not the secret.
+
+To avoid the console banner entirely (headless deploys), seed a password instead:
+
+```bash
+export LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME=admin
+export LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD='a-strong-password'
+# or seed data/config.yaml -> admin: {username, password}
+```
+
+Set `LLM_ROUTER_BOOTSTRAP_PRINT_PASSWORD=false` to suppress the console print while still
+using a generated password (you would then recover it by resetting it from another admin).
+
+Log in immediately after first boot and change the password.
+
+---
+
+## 4. Authentication and authorization
+
+* `/v1` requires a client key (`Authorization: Bearer sk-lr-…`). Missing or invalid keys get
+  a `401` OpenAI-shaped error.
+* The admin **REST** API (`/admin/api/v1/…`) authenticates with a session cookie or an
+  `lr-admin-…` Bearer token. It is state-changing-by-verb (POST/PUT/DELETE), so it does not
+  rely on CSRF.
+* The admin **server-rendered** pages use a double-submit CSRF token (`lr_csrf` cookie plus a
+  hidden form field) on every mutating form.
+* Ownership is enforced on servers, keys, and profiles: a non-admin only sees and edits their
+  own resources.
+
+---
+
+## 5. Log redaction
+
+Structured logs (structlog JSON) never carry request bodies, Authorization/Cookie headers,
+client keys, admin tokens, tunnel tokens, or upstream API keys. The helper
+`logging_config.redact_headers()` masks the sensitive header set (`authorization`,
+`x-api-key`, `api-key`, `cookie`, `x-tunnel-token`, `proxy-authorization`, …) to `***` and is
+available for any code path that needs to log a header map.
+
+If you add a log call, pass counts, ids, model names, and status codes — not raw headers or
+payloads.
+
+---
+
+## 6. SSRF guard for direct-mode engine URLs
+
+A direct-mode `engine_url` is dialled by the router, so it is validated before it is stored
+(`proxy/ssrf.py`). Validation checks the scheme (`http`/`https` only), resolves the host, and
+tests **every resolved address** against a block-list. It applies to server create, server
+update, and config import — not to rows you insert directly into the database.
+
+Two tiers:
+
+* **Always blocked**, regardless of policy — link-local (`169.254.0.0/16`, which includes the
+  `169.254.169.254` cloud-metadata endpoint; `fe80::/10`), the Alibaba metadata address
+  `100.100.100.200`, multicast, `0.0.0.0/8`, and the unspecified address. These are never a
+  legitimate engine target.
+* **Private / loopback** (`127/8`, `10/8`, `172.16/12`, `192.168/16`, `::1`, `fc00::/7`) —
+  permitted by default because this is a self-hosted router that dials your own engines.
+
+```bash
+# Default: dialing your own loopback / LAN engines works out of the box.
+LLM_ROUTER_ALLOW_PRIVATE_ENGINE_URLS=true
+
+# Hostile-admin / multi-tenant: reject private and loopback engine URLs too.
+LLM_ROUTER_ALLOW_PRIVATE_ENGINE_URLS=false
+```
+
+This flag is **boot-only** (env / `config.yaml`), not runtime-editable, so the security
+posture cannot be loosened through the admin UI. A rejected URL returns `422` on the REST API,
+flashes an error on the SSR page, and is skipped (with a warning) during config import.
+
+> Set `LLM_ROUTER_ALLOW_PRIVATE_ENGINE_URLS=false` if untrusted users can register servers.
+
+---
+
+## 7. Optional per-key rate cap
+
+`rate_limit_per_key_per_min` is a token bucket per authenticated client key, enforced in the
+`/v1` auth dependency (so it covers every OpenAI-compatible endpoint). `0` (the default)
+disables it. On excess the router returns a `429` with the OpenAI error envelope and a
+`Retry-After` header.
+
+It is **runtime-editable** (admin Settings page or config import), so you can raise or lower
+it without a restart. State is process-local; with a single router process it is exact, and
+with several it is a per-process cap.
+
+```bash
+LLM_ROUTER_RATE_LIMIT_PER_KEY_PER_MIN=120   # or set it live on the Settings page
+```
+
+---
+
+## 8. Error envelope
+
+Every router-generated `/v1` error uses the OpenAI error shape
+(`{"error": {"message", "type", "param", "code"}}`) so OpenAI SDKs work unchanged. Router
+errors cover `400` (bad request), `401` (auth), `404` (`model_not_found`), `429` (rate limit),
+`502`/`503`/`504` (upstream unavailable). Upstream engine errors are forwarded **unchanged**
+— the router does not rewrite or re-serialize an engine's own error body, and it does not
+inject internal detail into client responses.
+
+---
+
+## 9. Transport security and cookies
+
+* Session and CSRF cookies are marked `Secure` when `LLM_ROUTER_COOKIE_SECURE=true`. Set it
+  whenever the router is behind TLS (Coolify/Traefik or the compose `tls` profile).
+* Cookies are `HttpOnly` and `SameSite=Lax`.
+* The compose `tls` profile terminates TLS with nginx + certbot webroot; see
+  [`deployment.md`](deployment.md#optional-standalone-tls-tls-profile).
+* Behind a proxy, set `LLM_ROUTER_PUBLIC_URL` so generated agent commands use `wss://` and the
+  correct host.
+
+---
+
+## 10. Availability and graceful shutdown
+
+* `/healthz` is a liveness probe and stays `200` while draining.
+* `/readyz` returns `503 draining` once a SIGTERM begins the drain, so the orchestrator stops
+  sending new traffic while in-flight streams finish.
+* Failover only happens **before the first byte**; once a stream has started it is not retried,
+  which avoids duplicate side effects.
+
+---
+
+## 11. Hardening checklist
+
+For a hostile-admin or multi-tenant deployment:
+
+1. Set a stable `LLM_ROUTER_SECRET_KEY`.
+2. Set `LLM_ROUTER_ALLOW_PRIVATE_ENGINE_URLS=false`.
+3. Set `LLM_ROUTER_COOKIE_SECURE=true` and serve only over TLS.
+4. Seed the bootstrap admin (no generated console password) and require strong passwords.
+5. Set a non-zero `LLM_ROUTER_RATE_LIMIT_PER_KEY_PER_MIN`.
+6. Run the router as the non-root container user (uid/gid `10001`) with a dedicated data volume.

@@ -26,6 +26,7 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     "queue_wait_timeout_s": (float, 0.0, 3600.0),
     "pin_ttl_s": (int, 1, 86_400),
     "keepalive_interval_s": (float, 0.5, 300.0),
+    "rate_limit_per_key_per_min": (int, 0, 1_000_000),
     "health_check_interval_s": (float, 1.0, 3600.0),
     "health_failure_threshold": (int, 1, 100),
     "request_log_retention_days": (int, 1, 3650),

@@ -36,6 +36,7 @@ from ..models import (
 )
 from ..monitor import analytics
 from ..proxy.discovery import discover_server
+from ..proxy.ssrf import validate_engine_url
 from ..security import hash_password, needs_rehash, verify_password
 from ..settings_runtime import RUNTIME_SETTINGS, reset_runtime_settings, set_runtime_setting
 from ..tunnel.registry import registry
@@ -331,6 +332,14 @@ async def servers_register(
     engine_url = engine_url.strip() or "http://127.0.0.1:8000"
     mode = ConnectMode.direct if connect_mode == "direct" else ConnectMode.tunnel
 
+    if mode == ConnectMode.direct:
+        try:
+            validate_engine_url(engine_url, allow_private=get_settings().allow_private_engine_urls)
+        except ValueError as exc:  # SSRF guard (§11)
+            return await _redirect(
+                request, "/servers", category="error", message=f"Unsafe engine URL: {exc}"
+            )
+
     token = None
     server = Server(
         owner_id=user.id,
@@ -374,6 +383,15 @@ async def servers_update(
         return await _redirect(request, "/servers", category="error", message="Server not found.")
 
     url_changed = engine_url.strip() != server.engine_url
+    if url_changed and server.connect_mode == ConnectMode.direct:
+        try:
+            validate_engine_url(
+                engine_url.strip(), allow_private=get_settings().allow_private_engine_urls
+            )
+        except ValueError as exc:  # SSRF guard (§11)
+            return await _redirect(
+                request, "/servers", category="error", message=f"Unsafe engine URL: {exc}"
+            )
     server.name = name.strip() or server.name
     server.engine_url = engine_url.strip() or server.engine_url
     server.max_concurrent = max(1, min(int(max_concurrent), 64))

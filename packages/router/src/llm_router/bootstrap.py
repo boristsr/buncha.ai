@@ -56,11 +56,29 @@ async def bootstrap_admin() -> None:
         await session.commit()
 
         if generated:
+            # Never put the generated secret into the structured JSON logs — those are
+            # shipped to log pipelines (§11). Print it once to the console so the operator
+            # can sign in, and log only that a password was generated.
             log.warning(
                 "bootstrap_admin_generated",
                 username=username,
-                password=password,
-                note="ephemeral password — log in and change it immediately",
+                note=(
+                    "generated an ephemeral admin password and printed it to the console; "
+                    "log in and change it immediately"
+                ),
             )
+            if settings.bootstrap_print_password:
+                print(
+                    "\n"
+                    "================================================================\n"
+                    "  First-boot bootstrap: generated an ephemeral admin password.\n"
+                    f"    username: {username}\n"
+                    f"    password: {password}\n"
+                    "  Log in now and change it. It is printed once here and is NOT\n"
+                    "  written to the structured logs. To avoid this, set\n"
+                    "  LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD or seed data/config.yaml.\n"
+                    "================================================================",
+                    flush=True,
+                )
         else:
             log.info("bootstrap_admin_created", username=username)

@@ -19,6 +19,7 @@ from ..config import get_settings
 from ..db import session_scope
 from ..models import ConnectMode, Server, ServerStatus, ServerUser, User
 from ..proxy.discovery import discover_server
+from ..proxy.ssrf import validate_engine_url
 from ..schemas.admin import ServerCreate, ServerCreated, ServerOut, ServerUpdate
 from ..security import encrypt_secret
 from ..tunnel.registry import registry
@@ -56,6 +57,14 @@ async def _get_owned(server_id: int, user: User, db: AsyncSession) -> Server:
     return server
 
 
+def _validate_direct_url(engine_url: str) -> None:
+    """SSRF-guard a direct-mode engine URL; surface violations as a 422 (§11)."""
+    try:
+        validate_engine_url(engine_url, allow_private=get_settings().allow_private_engine_urls)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 @router.post("", response_model=ServerCreated, status_code=201)
 async def create_server(
     payload: ServerCreate,
@@ -64,6 +73,8 @@ async def create_server(
     db: AsyncSession = Depends(session_scope),
 ) -> ServerCreated:
     settings = get_settings()
+    if payload.connect_mode == ConnectMode.direct:
+        _validate_direct_url(payload.engine_url)  # SSRF guard (§11)
     server = Server(
         owner_id=user.id,
         name=payload.name,
@@ -132,6 +143,8 @@ async def update_server(
     if payload.name is not None:
         server.name = payload.name
     if payload.engine_url is not None and payload.engine_url != server.engine_url:
+        if server.connect_mode == ConnectMode.direct:
+            _validate_direct_url(payload.engine_url)  # SSRF guard (§11)
         server.engine_url = payload.engine_url
         url_changed = True
     if payload.max_concurrent is not None:

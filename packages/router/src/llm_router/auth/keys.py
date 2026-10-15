@@ -17,6 +17,7 @@ from ..db import session_scope
 from ..models import ClientKey, KeyPriority, User
 from ..security import sha256_hex
 from ..proxy.errors import OpenAIAPIError
+from ..proxy.ratelimit import check_key_rate
 
 _CACHE_TTL = 60.0
 _CACHE_MAX = 4096
@@ -81,4 +82,5 @@ async def require_client_key(
     principal = await authenticate_client_key(raw, db)
     if principal is None:
         raise OpenAIAPIError(401, "Invalid API key", "authentication_error", code="invalid_api_key")
+    check_key_rate(principal.key_id)  # optional per-key cap (§11); no-op when disabled
     return principal

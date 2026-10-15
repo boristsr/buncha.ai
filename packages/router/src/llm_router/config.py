@@ -45,9 +45,21 @@ class Settings(BaseSettings):
     # Set at runtime when no secret_key was configured (dev only).
     secret_is_ephemeral: bool = False
 
+    # Direct-mode SSRF guard (§11). This is a self-hosted router that dials your own
+    # engines, so private / loopback / link-local engine URLs are permitted by default.
+    # Set False to harden a hostile-admin / multi-tenant deployment: then direct-mode
+    # engine URLs may not resolve to any private or loopback address. The cloud-metadata
+    # address (169.254.169.254) and other link-local / unspecified / multicast ranges are
+    # blocked regardless of this flag.
+    allow_private_engine_urls: bool = True
+
     # First-boot bootstrap admin (optional; also seedable via data/config.yaml)
     bootstrap_admin_username: str | None = None
     bootstrap_admin_password: str | None = Field(default=None, repr=False)
+    # When neither env nor config.yaml supplies a bootstrap password, one is generated.
+    # Print it once to the console (never into the structured JSON logs) so the operator
+    # can log in. Set False to suppress it entirely (headless deploys should seed instead).
+    bootstrap_print_password: bool = True
 
     # Routing defaults (configurable at runtime via Settings table — §6.2)
     queue_global_depth: int = 256
@@ -55,6 +67,9 @@ class Settings(BaseSettings):
     queue_wait_timeout_s: float = 60.0
     pin_ttl_s: int = 600
     keepalive_interval_s: float = 15.0
+    # Optional per-client-key request-rate cap (§11). Token-bucket capacity per minute;
+    # 0 disables. Enforced in the /v1 auth dependency; excess → 429 + Retry-After.
+    rate_limit_per_key_per_min: int = 0
     # Health checks (§11): probe GET /v1/models every interval; this many consecutive
     # probe failures marks a server degraded (excluded from routing) until it recovers.
     health_check_interval_s: float = 60.0
