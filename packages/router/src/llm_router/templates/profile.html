@@ -18,6 +18,10 @@
       <input type="password" name="new_password" autocomplete="new-password" required minlength="8" title="At least 8 characters">
       <small class="hint">At least 8 characters.</small>
     </label>
+    <label>Confirm new password
+      <input type="password" name="confirm_password" autocomplete="new-password" required minlength="8" title="At least 8 characters">
+      <small class="hint">Re-enter the new password to check for typos.</small>
+    </label>
     <button type="submit">Update password</button>
   </form>
 {% endblock %}

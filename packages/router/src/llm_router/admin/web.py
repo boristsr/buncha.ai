@@ -209,6 +209,7 @@ async def profile_password(
     request: Request,
     current_password: str = Form(...),
     new_password: str = Form(...),
+    confirm_password: str = Form(default=""),
     csrf_token: str = Form(...),
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
@@ -222,6 +223,8 @@ async def profile_password(
         errors.append("Current password is incorrect.")
     if len(new_password) < MIN_PASSWORD_LEN:
         errors.append(f"New password must be at least {MIN_PASSWORD_LEN} characters.")
+    elif new_password != confirm_password:
+        errors.append("New passwords do not match.")
     if errors:
         return render(request, "profile.html", user=user, errors=errors, status_code=422)
 
