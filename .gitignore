@@ -174,3 +174,14 @@ cython_debug/
 # PyPI configuration file
 .pypirc
 
+# --- llm_router project-specific ---
+data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite3
+.uv/
+.coverage
+htmlcov/
+.pytest_cache/
+

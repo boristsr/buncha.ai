@@ -1,0 +1,60 @@
+"""Application settings (pydantic-settings): environment variables + optional data/config.yaml seed."""
+from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_prefix="LLM_ROUTER_",
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    app_name: str = "llm-router"
+    log_level: str = "INFO"
+
+    # Storage
+    data_dir: Path = Path("./data")
+
+    # Server
+    host: str = "0.0.0.0"
+    port: int = 8000
+
+    # Security — used to derive the Fernet key and sign session cookies.
+    # Generate with: python -c "import secrets; print(secrets.token_urlsafe(48))"
+    secret_key: str = Field(default="", repr=False)
+
+    # First-boot bootstrap admin (optional; also seedable via data/config.yaml)
+    bootstrap_admin_username: str | None = None
+    bootstrap_admin_password: str | None = Field(default=None, repr=False)
+
+    # Routing defaults (configurable at runtime via Settings table — §6.2)
+    queue_global_depth: int = 256
+    queue_per_server_factor: int = 10
+    queue_wait_timeout_s: float = 60.0
+    pin_ttl_s: int = 600
+    keepalive_interval_s: float = 15.0
+    health_check_interval_s: float = 60.0
+    discovery_interval_s: float = 300.0
+    request_log_retention_days: int = 30
+
+    @property
+    def database_url(self) -> str:
+        return f"sqlite+aiosqlite:///{self.data_dir / 'llm_router.db'}"
+
+    @property
+    def config_yaml_path(self) -> Path:
+        return self.data_dir / "config.yaml"
+
+
+@lru_cache
+def get_settings() -> Settings:
+    settings = Settings()
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    return settings

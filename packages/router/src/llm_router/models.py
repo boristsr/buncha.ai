@@ -1,0 +1,215 @@
+"""SQLModel tables for the full §9 data model."""
+from __future__ import annotations
+
+import enum
+from datetime import datetime, timezone
+
+from sqlalchemy import Column, Index, Text
+from sqlmodel import Field, Relationship, SQLModel
+
+
+def utcnow() -> datetime:
+    """Naive UTC — SQLite has no timezone column type; keep everything UTC-normalized."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+# --------------------------------------------------------------------------- enums
+class KeyPriority(str, enum.Enum):
+    low = "low"
+    medium = "medium"
+    high = "high"
+
+
+class ConnectMode(str, enum.Enum):
+    tunnel = "tunnel"
+    direct = "direct"
+
+
+class ServerStatus(str, enum.Enum):
+    offline = "offline"
+    online = "online"
+    degraded = "degraded"
+
+
+class NodeType(str, enum.Enum):
+    fast = "fast"
+    slow = "slow"
+    auto = "auto"
+
+
+class ShareScope(str, enum.Enum):
+    owner = "owner"
+    specific = "specific"
+    all = "all"
+
+
+class ModelStatus(str, enum.Enum):
+    ready = "ready"
+    loading = "loading"
+    unloaded = "unloaded"
+
+
+class VirtualStrategy(str, enum.Enum):
+    any = "any"
+    best = "best"
+    fastest = "fastest"
+    custom = "custom"
+
+
+# --------------------------------------------------------------------------- tables
+class User(SQLModel, table=True):
+    __tablename__ = "user"
+    id: int | None = Field(default=None, primary_key=True)
+    username: str = Field(unique=True, index=True)
+    email: str | None = None
+    password_hash: str = Field(repr=False)
+    is_admin: bool = False
+    is_active: bool = True
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class ClientKey(SQLModel, table=True):
+    id: int | None = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="user.id", index=True)
+    name: str
+    key_hash: str = Field(unique=True, index=True, repr=False)
+    key_prefix: str  # first chars for display only
+    priority: KeyPriority = KeyPriority.medium
+    privacy_mode: bool = False
+    created_at: datetime = Field(default_factory=utcnow)
+    revoked_at: datetime | None = None
+
+
+class Server(SQLModel, table=True):
+    id: int | None = Field(default=None, primary_key=True)
+    owner_id: int = Field(foreign_key="user.id", index=True)
+    name: str
+    connect_mode: ConnectMode = ConnectMode.tunnel
+    engine_url: str
+    tunnel_token_hash: str | None = Field(default=None, unique=True, index=True, repr=False)
+    engine_api_key_enc: str | None = Field(default=None, repr=False)
+    status: ServerStatus = ServerStatus.offline
+    node_type: NodeType = NodeType.auto
+    max_concurrent: int = 1
+    share_scope: ShareScope = ShareScope.owner
+    created_at: datetime = Field(default_factory=utcnow)
+    last_seen_at: datetime | None = None
+
+
+class ServerUser(SQLModel, table=True):
+    """share_scope == specific: which users may use a server."""
+    server_id: int = Field(foreign_key="server.id", primary_key=True)
+    user_id: int = Field(foreign_key="user.id", primary_key=True)
+
+
+class ServerModel(SQLModel, table=True):
+    __table_args__ = (Index("ix_servermodel_server_model", "server_id", "model_id"),)
+    id: int | None = Field(default=None, primary_key=True)
+    server_id: int = Field(foreign_key="server.id", index=True)
+    model_id: str
+    meta_json: str = Field(default="{}", sa_column=Column(Text))
+    context_length: int | None = None
+    status: ModelStatus = ModelStatus.ready
+    cost_in_per_mtok: float | None = None
+    cost_out_per_mtok: float | None = None
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
+class RequestLog(SQLModel, table=True):
+    __table_args__ = (
+        Index("ix_requestlog_ts", "ts"),
+        Index("ix_requestlog_key_ts", "key_id", "ts"),
+        Index("ix_requestlog_server_ts", "server_id", "ts"),
+    )
+    id: int | None = Field(default=None, primary_key=True)
+    ts: datetime = Field(default_factory=utcnow)
+    key_id: int | None = Field(default=None, foreign_key="clientkey.id")
+    user_id: int | None = Field(default=None, foreign_key="user.id")
+    server_id: int | None = Field(default=None, foreign_key="server.id")
+    model_requested: str
+    model_resolved: str | None = None
+    virtual_profile: str | None = None
+    status: int
+    error_class: str | None = None
+    latency_ms: int | None = None
+    ttft_ms: int | None = None
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+    key_priority: KeyPriority | None = None
+    request_priority: KeyPriority | None = None
+    streamed: bool = False
+
+
+class ServerMetrics(SQLModel, table=True):
+    id: int | None = Field(default=None, primary_key=True)
+    server_id: int = Field(foreign_key="server.id", index=True)
+    ts: datetime = Field(default_factory=utcnow)
+    ewma_ttfb_ms: float | None = None
+    ewma_latency_ms: float | None = None
+    ewma_tps: float | None = None
+    error_rate_1h: float | None = None
+    active: int = 0
+    queued: int = 0
+
+
+class ConnectionPin(SQLModel, table=True):
+    __tablename__ = "connection_pin"
+    key_id: int = Field(foreign_key="clientkey.id", primary_key=True)
+    model: str = Field(primary_key=True)
+    server_id: int = Field(foreign_key="server.id", index=True)
+    expires_at: datetime
+
+
+class VirtualProfile(SQLModel, table=True):
+    __tablename__ = "virtual_profile"
+    id: int | None = Field(default=None, primary_key=True)
+    name: str = Field(unique=True, index=True)
+    strategy: VirtualStrategy = VirtualStrategy.any
+    entries_json: str = Field(default="[]", sa_column=Column(Text))  # ordered [{model, servers?}]
+
+
+class ModelPair(SQLModel, table=True):
+    """Schema only in v1 (future model pairing — §15)."""
+    id: int | None = Field(default=None, primary_key=True)
+    primary_model: str
+    secondary_model: str
+    context_threshold: int
+    enabled: bool = False
+
+
+class AdminApiToken(SQLModel, table=True):
+    __tablename__ = "admin_api_token"
+    id: int | None = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="user.id", index=True)
+    token_hash: str = Field(unique=True, index=True, repr=False)
+    name: str
+    created_at: datetime = Field(default_factory=utcnow)
+    last_used_at: datetime | None = None
+
+
+class ResponseState(SQLModel, table=True):
+    """Responses API sticky routing (§6.8)."""
+    __tablename__ = "response_state"
+    __table_args__ = (Index("ix_responsestate_expires", "expires_at"),)
+    response_id: str = Field(primary_key=True)
+    server_id: int = Field(foreign_key="server.id", index=True)
+    key_id: int | None = Field(default=None, foreign_key="clientkey.id")
+    model: str
+    created_at: datetime = Field(default_factory=utcnow)
+    expires_at: datetime
+
+
+class InviteCode(SQLModel, table=True):
+    __tablename__ = "invite_code"
+    code: str = Field(primary_key=True)
+    created_by: int = Field(foreign_key="user.id", index=True)
+    used_by: int | None = Field(default=None, foreign_key="user.id")
+    max_uses: int = 1
+    use_count: int = 0
+    expires_at: datetime
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class Setting(SQLModel, table=True):
+    key: str = Field(primary_key=True)
+    value_json: str = Field(default="null", sa_column=Column(Text))
