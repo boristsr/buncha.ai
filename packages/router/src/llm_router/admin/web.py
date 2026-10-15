@@ -60,6 +60,7 @@ from ..settings_runtime import (
 )
 from ..tunnel.registry import registry
 from .cascade import deactivate_user, tombstone_server
+from .name_checks import active_server_name_taken, username_taken
 
 TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates"
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
@@ -163,7 +164,7 @@ async def signup_submit(
         errors.append(f"Username: {SLUG_HINT}")
     if len(password) < MIN_PASSWORD_LEN:
         errors.append(f"Password must be at least {MIN_PASSWORD_LEN} characters.")
-    if username and (await db.exec(select(User).where(User.username == username))).first():
+    if username and await username_taken(db, username):
         errors.append("That username is already taken.")
 
     # No code: an open signup request an admin approves on the Users page — unless public
@@ -453,6 +454,10 @@ async def servers_register(
     name = name.strip() or "server"
     if not is_slug(name):
         return await _redirect(request, "/servers", category="error", message=f"Server name: {SLUG_HINT}")
+    if await active_server_name_taken(db, name):
+        return await _redirect(
+            request, "/servers", category="error", message=f"A server named {name!r} already exists."
+        )
     engine_url = engine_url.strip() or "http://127.0.0.1:8000"
     mode = ConnectMode.direct if connect_mode == "direct" else ConnectMode.tunnel
 
@@ -526,6 +531,10 @@ async def servers_update(
     # Grandfathered names (e.g. ones with spaces) may stay; a new/changed name must be a slug.
     if new_name != server.name and not is_slug(new_name):
         return await _redirect(request, "/servers", category="error", message=f"Server name: {SLUG_HINT}")
+    if new_name != server.name and await active_server_name_taken(db, new_name, exclude_id=server.id):
+        return await _redirect(
+            request, "/servers", category="error", message=f"A server named {new_name!r} already exists."
+        )
     server.name = new_name
     server.engine_url = engine_url.strip() or server.engine_url
     server.max_concurrent = max(1, min(int(max_concurrent), 64))
@@ -738,7 +747,7 @@ async def users_create(
         )
     if not is_slug(username):
         return await _redirect(request, "/users", category="error", message=f"Username: {SLUG_HINT}")
-    if (await db.exec(select(User).where(User.username == username))).first():
+    if await username_taken(db, username):
         return await _redirect(request, "/users", category="error", message="Username already exists.")
     db.add(User(
         username=username, password_hash=hash_password(password),
@@ -845,7 +854,7 @@ async def users_approve(
     pending = await db.get(PendingSignup, pending_id)
     if pending is None:
         return await _redirect(request, "/users", category="error", message="Request not found.")
-    if (await db.exec(select(User).where(User.username == pending.username))).first():
+    if await username_taken(db, pending.username):
         return await _redirect(request, "/users", category="error", message="Username already taken.")
     db.add(User(username=pending.username, password_hash=pending.password_hash, is_admin=False))
     await db.delete(pending)

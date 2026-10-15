@@ -19,6 +19,7 @@ from ..models import PendingSignup, User
 from ..schemas.admin import PendingSignupOut, UserCreate, UserOut, UserUpdate
 from ..security import hash_password
 from .cascade import deactivate_user
+from .name_checks import username_taken
 
 router = APIRouter(prefix="/admin/api/v1/users", tags=["admin-users"])
 
@@ -62,7 +63,7 @@ async def approve_pending(
     pending = await db.get(PendingSignup, pending_id)
     if pending is None:
         raise HTTPException(status_code=404, detail="Pending request not found")
-    if (await db.exec(select(User).where(User.username == pending.username))).first():
+    if await username_taken(db, pending.username):
         raise HTTPException(status_code=409, detail="That username is already taken")
     user = User(
         username=pending.username, password_hash=pending.password_hash, is_admin=False
@@ -111,7 +112,7 @@ async def create_user(
     db: AsyncSession = Depends(session_scope),
 ) -> UserOut:
     username = payload.username.strip()
-    if (await db.exec(select(User).where(User.username == username))).first():
+    if await username_taken(db, username):
         raise HTTPException(status_code=409, detail="Username already exists")
     user = User(
         username=username,

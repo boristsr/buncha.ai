@@ -397,3 +397,107 @@ def test_api_enforces_slug_rule_no_bypass():
                        json={"name": f"fixed.name_{tag}"}).status_code == 200
 
     _cleanup([srv_id, grand], [])
+
+
+def _cleanup_users(user_ids: list[int]) -> None:
+    async def _go() -> None:
+        async with get_session_factory()() as s:
+            for uid in user_ids:
+                u = await s.get(User, uid)
+                if u:
+                    await s.delete(u)
+            await s.commit()
+
+    asyncio.run(_go())
+
+
+# --------------------------------------------------------------------------- active-scoped uniqueness
+def test_server_name_unique_among_active():
+    """A new/renamed server cannot reuse an ACTIVE server's name; tombstoning frees it."""
+    _admin_id()
+    tag = uuid.uuid4().hex[:6]
+    name = f"uniq-{tag}"
+    with TestClient(app) as c:
+        _login_admin(c)
+        first = c.post("/admin/api/v1/servers",
+                       json={"name": name, "connect_mode": "direct", "engine_url": DEAD_ENGINE})
+        assert first.status_code == 201
+        first_id = first.json()["id"]
+
+        # A duplicate active name is rejected at the API.
+        dup = c.post("/admin/api/v1/servers",
+                     json={"name": name, "connect_mode": "direct", "engine_url": DEAD_ENGINE})
+        assert dup.status_code == 409
+
+        # Renaming a *different* active server onto the taken name is rejected too.
+        other_id = c.post("/admin/api/v1/servers",
+                          json={"name": f"other-{tag}", "connect_mode": "direct",
+                                "engine_url": DEAD_ENGINE}).json()["id"]
+        assert c.patch(f"/admin/api/v1/servers/{other_id}", json={"name": name}).status_code == 409
+
+        # Tombstone the owner → the name is freed for a fresh active server (tombstones keep
+        # their name for analytics but no longer block reuse).
+        assert c.delete(f"/admin/api/v1/servers/{first_id}").status_code == 204
+        again = c.post("/admin/api/v1/servers",
+                       json={"name": name, "connect_mode": "direct", "engine_url": DEAD_ENGINE})
+        assert again.status_code == 201
+        new_id = again.json()["id"]
+
+    _cleanup([first_id, other_id, new_id], [])
+
+
+def test_server_name_unique_on_web_create():
+    """The web form enforces the same active-scoped uniqueness as the API."""
+    _admin_id()
+    tag = uuid.uuid4().hex[:6]
+    name = f"websrv-{tag}"
+    with TestClient(app) as c:
+        _login_admin(c)
+        c.post("/servers", data={"name": name, "engine_url": DEAD_ENGINE, "connect_mode": "tunnel",
+                                 "csrf_token": c.cookies.get("lr_csrf")}, follow_redirects=False)
+        # A second web create with the same name is rejected (redirect, no new active row).
+        r = c.post("/servers", data={"name": name, "engine_url": DEAD_ENGINE, "connect_mode": "tunnel",
+                                     "csrf_token": c.cookies.get("lr_csrf")}, follow_redirects=False)
+        assert r.status_code == 303
+
+    async def _count_and_delete() -> int:
+        async with get_session_factory()() as s:
+            rows = (await s.exec(select(Server).where(Server.name == name))).all()
+            active = sum(1 for srv in rows if srv.deleted_at is None)
+            for srv in rows:
+                await s.delete(srv)
+            await s.commit()
+            return active
+
+    assert asyncio.run(_count_and_delete()) == 1
+
+
+def test_username_unique_and_reusable_after_delete():
+    """Usernames are unique among live accounts; a deleted account frees its name, a disabled one does not."""
+    _admin_id()
+    tag = uuid.uuid4().hex[:6]
+    name = f"reuse-{tag}"
+    with TestClient(app) as c:
+        _login_admin(c)
+        created = c.post("/admin/api/v1/users", json={"username": name, "password": "password123"})
+        assert created.status_code == 201
+        uid = created.json()["id"]
+
+        # A duplicate live username is rejected.
+        assert c.post("/admin/api/v1/users",
+                      json={"username": name, "password": "password123"}).status_code == 409
+
+        # Deleting (tombstoning) the account renames it, freeing the name for a new account.
+        assert c.delete(f"/admin/api/v1/users/{uid}").status_code == 204
+        again = c.post("/admin/api/v1/users", json={"username": name, "password": "password123"})
+        assert again.status_code == 201
+        new_uid = again.json()["id"]
+
+        # A disabled-but-not-deleted account keeps its username reserved.
+        dis = f"disabled-{tag}"
+        did = c.post("/admin/api/v1/users", json={"username": dis, "password": "password123"}).json()["id"]
+        assert c.patch(f"/admin/api/v1/users/{did}", json={"is_active": False}).status_code == 200
+        assert c.post("/admin/api/v1/users",
+                      json={"username": dis, "password": "password123"}).status_code == 409
+
+    _cleanup_users([new_uid, did])

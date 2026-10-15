@@ -26,6 +26,7 @@ from ..schemas.admin import ServerCreate, ServerCreated, ServerOut, ServerUpdate
 from ..security import encrypt_secret
 from ..tunnel.registry import registry
 from .cascade import tombstone_server
+from .name_checks import active_server_name_taken
 
 router = APIRouter(prefix="/admin/api/v1/servers", tags=["admin-servers"])
 
@@ -82,6 +83,8 @@ async def create_server(
     settings = get_settings()
     if payload.connect_mode == ConnectMode.direct:
         _validate_direct_url(payload.engine_url)  # SSRF guard (§11)
+    if await active_server_name_taken(db, payload.name):
+        raise HTTPException(status_code=409, detail=f"A server named {payload.name!r} already exists")
     server = Server(
         owner_id=user.id,
         name=payload.name,
@@ -166,6 +169,9 @@ async def update_server(
         # a slug so the `server/model` namespace can never contain the `/` separator (§6.5).
         if new_name != server.name and not is_slug(new_name):
             raise HTTPException(status_code=422, detail=f"Server name: {SLUG_HINT}")
+        # Active-scoped uniqueness: a changed name cannot collide with another live server.
+        if new_name != server.name and await active_server_name_taken(db, new_name, exclude_id=server.id):
+            raise HTTPException(status_code=409, detail=f"A server named {new_name!r} already exists")
         server.name = new_name
     if payload.engine_url is not None and payload.engine_url != server.engine_url:
         if server.connect_mode == ConnectMode.direct:

@@ -128,7 +128,7 @@ def test_owner_is_never_a_grantee():
     # Try to grant both the owner and carol; the owner must be filtered out.
     with TestClient(app) as c:
         _login(c)
-        _update(c, sid, share_scope="specific", share_user_ids=[carol, owner])
+        _update(c, sid, share_scope="specific", share_user_ids=[carol, owner], name="share-owner")
 
     assert _granted_user_ids(sid) == {carol}
 
@@ -146,13 +146,13 @@ def test_switching_scope_away_from_specific_clears_grants():
 
     with TestClient(app) as c:
         _login(c)
-        _update(c, sid, share_scope="specific", share_user_ids=[dave])
+        _update(c, sid, share_scope="specific", share_user_ids=[dave], name="share-clear")
     assert _granted_user_ids(sid) == {dave}
 
     # Move to "all" — the specific grants must be cleared so they never linger.
     with TestClient(app) as c:
         _login(c)
-        _update(c, sid, share_scope="all")
+        _update(c, sid, share_scope="all", name="share-clear")
     assert _granted_user_ids(sid) == set()
 
 
