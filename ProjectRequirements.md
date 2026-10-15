@@ -4,7 +4,7 @@ The goal of this project is to create a router that sits in front of multiple LL
 
 The initial version will only support an OpenAI compatible API endpoint, and it will use upstream engines that also provide OpenAI compatible endpoints. No translation is required at this stage for other API standards like Anthropic etc, but these may be future goals.
 
-It needs to support images, tool calling, and other such features. The feature set support in the API should be similar to those provided by Strata, omlx, and LM Studio.
+It needs to support images, tool calling, structured output, and other such features. The feature set support in the API should be similar to those provided by Strata, omlx, and LM Studio, covering the OpenAI-compatible endpoints those engines expose: chat completions, model listing, embeddings, legacy text completions, and the OpenAI Responses API. Because the Responses API is stateful, a follow-up request that references a previous response must be routed back to the same upstream server that produced it.
 
 ## Routing Features
 
@@ -20,11 +20,11 @@ Requests may contain a priority, but the client key will always be associated wi
 
 Ownership plays a part in this priority service. When a user builds a server and joins it to the cluster, it will be owned by them. As a priority, any task they request will take priority on their own servers. When they are not running a process, that capacity returns to the shared pool to handle any other tasks in priority order.
 
-The priority system is only for ordering a queue and routing of new requests. It should never terminate an active request when a higher priority task comes in, as this will cause issues with applications and agents downstream.
+The priority system is only for ordering a queue and routing of new requests. It should never terminate an active request when a higher priority task comes in, as this will cause issues with applications and agents downstream. The ordering is strict: a queued request is dispatched purely by its priority rank, so under sustained load a low-priority request may wait until the queue's timeout rather than being served out of order. Mechanisms to stop low-priority requests from starving indefinitely (for example gradually raising the rank of long-waiting requests) are a future consideration rather than part of the initial version.
 
 The model discovery API should list all models available from all endpoints available to that user/key. Only models from endpoints the user's key is authorized to access should be visible.
 
-The router should handle upstream models/endpoints becoming available and unavailable regularly over time, as the engines will often be self-hosted on desktop PCs which will be shut down and rebooted.
+The router should handle upstream models/endpoints becoming available and unavailable regularly over time, as the engines will often be self-hosted on desktop PCs which will be shut down and rebooted. This applies to individual models as well as whole endpoints: many engines unload a model once it has been idle and report it as unavailable until it is reloaded, which can add a long delay before the first token of a request. The router should prefer routing to a model that is already loaded when an equivalent loaded option exists, and should clearly signal when a model is still loading rather than silently sending a request to a cold engine.
 
 Endpoints may be available only to the user that registered them, or they may be shared (with all users or specific users).
 
@@ -34,7 +34,7 @@ Connection pinning should be supported for prompt caching optimization. When a r
 
 The server should work both behind an existing TLS-terminating reverse proxy (for example one provided by the deployment platform) and, optionally, provide its own SSL termination with Let's Encrypt auto-provisioning when deployed standalone. It should also provide various keep-alive strategies for long running prompts. See the Strata docs for keep-alive details.
 
-the server should also provide some "virtual" models. "any" should point to next available model, "best" should point to the best available model, and "fastest" should point to the cheapest fastest model available. the administration page should allow these virtual profiles to be tweaked to add or remove models from the pool, and change order of the models.
+the server should also provide some "virtual" models. "any" should point to next available model, "best" should point to the best available model, and "fastest" should point to the cheapest fastest model available. "Best" is defined by an admin-curated quality ranking of the models in the pool, while "fastest" is defined by measured throughput and latency. Optionally, an administrator can assign a cost to a model, which the router uses as a tie-breaker between otherwise-equal candidates. the administration page should allow these virtual profiles to be tweaked to add or remove models from the pool, and change order of the models.
 
 ## Server Connections
 
@@ -55,6 +55,7 @@ There should be a web admin interface (server-side rendered) where stats and ana
 
 From the admin interface:
 - Register users and define whether they are administrators or not.
+- New accounts are created by an administrator, or through a gated self-signup that requires a valid invite code or administrator approval; the router is not an open public registration service.
 - All users (even non-administrators) can log into the admin panel and register client keys.
 - Users can register servers and generate connection commands. Users can decide whether a registered server is available for use by other users (all users, specific users, or only themselves).
 - Servers can have settings such as maximum concurrent requests, and whether it's a fast or slow node. Online monitoring also assesses this independently.
@@ -85,6 +86,8 @@ The router architecture should be designed with abstraction layers for routing d
 This router may be self-hosted by people by directly running the Python backend, but the recommended approach will be Docker Compose.
 
 The main deployment will be deployed via Coolify.
+
+For the initial version the router runs as a single process, which is sufficient for the expected scale of a shared pool of self-hosted engines (tens of concurrent streaming requests). This should be a deliberate choice rather than an accident of the design, so that scaling to multiple processes later does not require reworking the routing logic.
 
 For privately hosted inference servers, the connecting component runs as a single Docker container on each server.
 
