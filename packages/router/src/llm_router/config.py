@@ -59,6 +59,18 @@ class Settings(BaseSettings):
     discovery_interval_s: float = 300.0
     request_log_retention_days: int = 30
 
+    # Candidate scoring weights (§6.3). Warm-model preference (§6.9) is applied as a
+    # primary sort tier (ready before loading before unloaded), not an additive term.
+    score_w_tps: float = 0.35
+    score_w_lat: float = 0.20
+    score_w_err: float = 0.15
+    score_w_load: float = 0.20
+    score_w_node: float = 0.10
+    # node_type == auto: infer fast vs slow from EWMA tokens/sec vs this threshold.
+    node_fast_tps_threshold: float = 50.0
+    # Responses API sticky-routing state TTL (§6.8).
+    response_state_ttl_s: int = 3600
+
     @property
     def database_url(self) -> str:
         return f"sqlite+aiosqlite:///{self.data_dir / 'llm_router.db'}"

@@ -1,0 +1,253 @@
+"""Phase 6 unit tests: priority rank table, scoring, pins, virtual resolution,
+and the slot scheduler (owner pass, FIFO, queue caps)."""
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+from llm_router.config import get_settings
+from llm_router.models import (
+    ConnectMode,
+    KeyPriority,
+    ModelStatus,
+    NodeType,
+    Server,
+    ServerModel,
+    VirtualStrategy,
+)
+from llm_router.proxy.errors import OpenAIAPIError
+from llm_router.routing.metrics import metrics_registry
+from llm_router.routing.pins import pin_table
+from llm_router.routing.priority import parse_request_priority, priority_rank
+from llm_router.routing.scheduler import QueueEntry, ServerScheduler, acquire_slot, scheduler_registry
+from llm_router.routing.scoring import rank_candidates
+from llm_router.routing.virtual import order_pool
+
+
+@pytest.fixture(autouse=True)
+def _clean_registries():
+    metrics_registry.clear()
+    scheduler_registry.clear()
+    pin_table.clear()
+    yield
+    metrics_registry.clear()
+    scheduler_registry.clear()
+    pin_table.clear()
+
+
+def _mk(
+    server_id: int,
+    *,
+    node_type: NodeType = NodeType.auto,
+    max_concurrent: int = 1,
+    active: int = 0,
+    status: ModelStatus = ModelStatus.ready,
+    tps: float | None = None,
+    lat: float | None = None,
+    ok: bool = True,
+    cost_in: float = 0.0,
+) -> tuple[Server, ServerModel]:
+    server = Server(
+        id=server_id, owner_id=1, name=f"s{server_id}", connect_mode=ConnectMode.direct,
+        engine_url=f"http://engine.invalid/{server_id}", node_type=node_type,
+        max_concurrent=max_concurrent,
+    )
+    sm = ServerModel(server_id=server_id, model_id="m", status=status, cost_in_per_mtok=cost_in)
+    if tps is not None or lat is not None or not ok:
+        metrics_registry.get(server_id).update(latency_ms=lat, tps=tps, ok=ok)
+    scheduler_registry.get(server).active = active
+    return server, sm
+
+
+# --------------------------------------------------------------------------- §6.1 rank table
+def test_rank_table_all_nine_levels():
+    assert priority_rank(KeyPriority.high, KeyPriority.high) == 1
+    assert priority_rank(KeyPriority.high, KeyPriority.medium) == 2
+    assert priority_rank(KeyPriority.medium, KeyPriority.high) == 3
+    assert priority_rank(KeyPriority.medium, KeyPriority.medium) == 4
+    assert priority_rank(KeyPriority.low, KeyPriority.high) == 5
+    assert priority_rank(KeyPriority.high, KeyPriority.low) == 6
+    assert priority_rank(KeyPriority.medium, KeyPriority.low) == 7
+    assert priority_rank(KeyPriority.low, KeyPriority.medium) == 8
+    assert priority_rank(KeyPriority.low, KeyPriority.low) == 9
+
+
+def test_rank_high_key_beats_all_low_key():
+    # Ranks 1-2 (high key, high/medium request) beat every low-key rank (5, 8, 9).
+    for req in (KeyPriority.high, KeyPriority.medium):
+        assert priority_rank(KeyPriority.high, req) < priority_rank(KeyPriority.low, KeyPriority.high)
+        assert priority_rank(KeyPriority.high, req) < priority_rank(KeyPriority.low, KeyPriority.medium)
+        assert priority_rank(KeyPriority.high, req) < priority_rank(KeyPriority.low, KeyPriority.low)
+
+
+def test_rank_request_priority_dominates_within_key():
+    for key in (KeyPriority.high, KeyPriority.medium, KeyPriority.low):
+        assert priority_rank(key, KeyPriority.high) < priority_rank(key, KeyPriority.medium)
+        assert priority_rank(key, KeyPriority.medium) < priority_rank(key, KeyPriority.low)
+
+
+def test_rank_low_request_high_key_below_high_request_low_key():
+    # A low-priority request from a high key (6) ranks below a high-priority
+    # request from a low key (5).
+    assert priority_rank(KeyPriority.high, KeyPriority.low) > priority_rank(KeyPriority.low, KeyPriority.high)
+
+
+def test_parse_request_priority():
+    assert parse_request_priority(None) == KeyPriority.medium
+    assert parse_request_priority("high") == KeyPriority.high
+    assert parse_request_priority(" LOW ") == KeyPriority.low
+    assert parse_request_priority("bogus") == KeyPriority.medium
+
+
+# --------------------------------------------------------------------------- §6.3 scoring
+def test_scoring_warm_beats_cold_even_if_cold_is_faster():
+    warm, warm_sm = _mk(1, status=ModelStatus.ready, tps=1.0)
+    cold, cold_sm = _mk(2, status=ModelStatus.loading, tps=100.0)
+    ranked = rank_candidates([(cold, cold_sm), (warm, warm_sm)], KeyPriority.medium)
+    assert ranked[0].server.id == 1  # warm tier is the primary sort key
+
+
+def test_scoring_prefers_headroom_when_otherwise_equal():
+    busy, busy_sm = _mk(1, max_concurrent=1, active=1)
+    free, free_sm = _mk(2, max_concurrent=1, active=0)
+    ranked = rank_candidates([(busy, busy_sm), (free, free_sm)], KeyPriority.medium)
+    assert ranked[0].server.id == 2
+
+
+def test_scoring_high_priority_prefers_fast_node():
+    fast, fast_sm = _mk(1, node_type=NodeType.fast)
+    slow, slow_sm = _mk(2, node_type=NodeType.slow)
+    ranked = rank_candidates([(slow, slow_sm), (fast, fast_sm)], KeyPriority.high)
+    assert ranked[0].server.id == 1
+
+
+def test_scoring_low_priority_prefers_slow_node_with_headroom():
+    fast, fast_sm = _mk(1, node_type=NodeType.fast, active=0)
+    slow, slow_sm = _mk(2, node_type=NodeType.slow, active=0)
+    ranked = rank_candidates([(fast, fast_sm), (slow, slow_sm)], KeyPriority.low)
+    assert ranked[0].server.id == 2
+
+
+def test_scoring_auto_node_inferred_from_throughput():
+    # auto node with high EWMA tps behaves like a fast node for a high-priority request.
+    auto_fast, auto_fast_sm = _mk(1, node_type=NodeType.auto, tps=100.0)
+    slow, slow_sm = _mk(2, node_type=NodeType.slow, tps=1.0)
+    ranked = rank_candidates([(slow, slow_sm), (auto_fast, auto_fast_sm)], KeyPriority.high)
+    assert ranked[0].server.id == 1
+
+
+def test_scoring_penalizes_error_rate():
+    good, good_sm = _mk(1, ok=True, tps=10.0)
+    bad, bad_sm = _mk(2, ok=False, tps=10.0)
+    ranked = rank_candidates([(bad, bad_sm), (good, good_sm)], KeyPriority.medium)
+    assert ranked[0].server.id == 1
+
+
+# --------------------------------------------------------------------------- §6.5 virtual models
+def test_virtual_any_prefers_least_loaded():
+    busy, busy_sm = _mk(1, max_concurrent=1, active=1)
+    free, free_sm = _mk(2, max_concurrent=1, active=0)
+    ordered = order_pool([(busy, busy_sm), (free, free_sm)], VirtualStrategy.any)
+    assert ordered[0][0].id == 2
+
+
+def test_virtual_best_preserves_pool_order():
+    a, a_sm = _mk(1, tps=1.0)
+    b, b_sm = _mk(2, tps=100.0)
+    ordered = order_pool([(a, a_sm), (b, b_sm)], VirtualStrategy.best)
+    assert [s.id for s, _ in ordered] == [1, 2]  # admin pool order wins
+
+
+def test_virtual_fastest_prefers_throughput():
+    slow, slow_sm = _mk(1, tps=10.0)
+    fast, fast_sm = _mk(2, tps=100.0)
+    ordered = order_pool([(slow, slow_sm), (fast, fast_sm)], VirtualStrategy.fastest)
+    assert ordered[0][0].id == 2
+
+
+def test_virtual_fastest_cost_tiebreaker():
+    pricey, pricey_sm = _mk(1, tps=50.0, cost_in=10.0)
+    cheap, cheap_sm = _mk(2, tps=50.0, cost_in=0.1)
+    ordered = order_pool([(pricey, pricey_sm), (cheap, cheap_sm)], VirtualStrategy.fastest)
+    assert ordered[0][0].id == 2
+
+
+# --------------------------------------------------------------------------- §6.4 pins
+async def test_pin_set_get_and_invalidate():
+    await pin_table.set(key_id=7, model="m", server_id=42, ttl_s=600)
+    assert pin_table.get(7, "m") == 42
+    pin_table.invalidate_server(42)
+    assert pin_table.get(7, "m") is None
+
+
+async def test_pin_expiry():
+    await pin_table.set(key_id=8, model="m", server_id=43, ttl_s=0)
+    assert pin_table.get(8, "m") is None
+
+
+# --------------------------------------------------------------------------- §6.2 scheduler
+async def test_scheduler_owner_pass_then_rank():
+    sched = ServerScheduler(server_id=1, owner_id=100, max_concurrent=1)
+    assert sched.try_acquire()  # one active slot
+
+    loop = asyncio.get_running_loop()
+
+    def entry(rank: int, user_id: int) -> QueueEntry:
+        return QueueEntry(rank=rank, enqueue_time=0.0, seq=rank, future=loop.create_future(), user_id=user_id)
+
+    shared_hi = entry(1, 200)   # shared, highest priority
+    owner_lo = entry(9, 100)    # owner, lowest priority
+    owner_mid = entry(5, 100)   # owner, mid priority
+    shared_lo = entry(2, 200)   # shared, low priority
+    for e in (shared_hi, owner_lo, owner_mid, shared_lo):
+        sched.enqueue(e)
+
+    granted: list[QueueEntry] = []
+    for _ in range(4):
+        sched.release()
+        for e in (shared_hi, owner_lo, owner_mid, shared_lo):
+            if e.future.done() and e not in granted:
+                granted.append(e)
+
+    # Owner pass first (owner entries before any shared entry), then rank order.
+    assert [e.user_id for e in granted] == [100, 100, 200, 200]
+    assert [e.rank for e in granted] == [5, 9, 1, 2]
+
+
+async def test_scheduler_no_preemption_and_release_grants_next():
+    sched = ServerScheduler(server_id=2, owner_id=1, max_concurrent=1)
+    assert sched.try_acquire()
+    loop = asyncio.get_running_loop()
+    waiter = QueueEntry(rank=1, enqueue_time=0.0, seq=0, future=loop.create_future(), user_id=2)
+    sched.enqueue(waiter)
+    assert not waiter.future.done()
+    sched.release()  # freeing the slot hands it straight to the queued waiter
+    assert waiter.future.done()
+    assert sched.active == 1  # the slot was handed off, not left idle
+
+
+async def test_acquire_slot_queue_full_returns_503():
+    server = Server(id=3, owner_id=1, name="s3", connect_mode=ConnectMode.direct,
+                    engine_url="http://engine.invalid/3", max_concurrent=1)
+    sched = scheduler_registry.get(server)
+    sched.active = 1
+    sched.queued = get_settings().queue_per_server_factor  # at the per-server cap
+
+    with pytest.raises(OpenAIAPIError) as exc:
+        await acquire_slot(server, user_id=2, rank=4)
+    assert exc.value.status == 503
+    assert exc.value.code == "queue_full"
+
+
+async def test_acquire_slot_timeout_returns_504(monkeypatch):
+    settings = get_settings()
+    monkeypatch.setattr(settings, "queue_wait_timeout_s", 0.1)
+    server = Server(id=4, owner_id=1, name="s4", connect_mode=ConnectMode.direct,
+                    engine_url="http://engine.invalid/4", max_concurrent=1)
+    scheduler_registry.get(server).active = 1  # saturated, but queue not full
+
+    with pytest.raises(OpenAIAPIError) as exc:
+        await acquire_slot(server, user_id=2, rank=4)
+    assert exc.value.status == 504
+    assert exc.value.code == "queue_timeout"

@@ -22,6 +22,9 @@ from .logging_config import configure_logging, get_logger
 from .proxy import router as proxy_router
 from .proxy.discovery import discovery_loop
 from .proxy.errors import OpenAIAPIError
+from .routing.log_writer import flush_logs, init_log_queue, log_writer_loop
+from .routing.metrics import metrics_snapshot_loop
+from .routing.pins import pin_table
 from .tunnel import endpoint as tunnel_endpoint
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -50,8 +53,15 @@ async def lifespan(app: FastAPI):
 
     await bootstrap_admin()
 
+    # Hot-path state: reload pins, start the log queue, and launch background loops.
+    await pin_table.load()
+    init_log_queue()
+
     # Model-discovery cadence (§6.6): re-poll reachable servers every interval.
     discovery_task = asyncio.create_task(discovery_loop())
+    # Metrics snapshot (§6.3) + RequestLog writer (§9) — both off the hot path.
+    metrics_task = asyncio.create_task(metrics_snapshot_loop(settings.health_check_interval_s))
+    log_task = asyncio.create_task(log_writer_loop())
 
     _state["ready"] = True
     log.info("startup_complete", data_dir=str(settings.data_dir))
@@ -59,10 +69,14 @@ async def lifespan(app: FastAPI):
     _state["ready"] = False
     log.info("shutdown_begin", draining=True)
     discovery_task.cancel()
-    try:
-        await discovery_task
-    except asyncio.CancelledError:
-        pass
+    metrics_task.cancel()
+    log_task.cancel()
+    for task in (discovery_task, metrics_task, log_task):
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+    await flush_logs()
     await dispose_engine()
     log.info("shutdown_complete")
 

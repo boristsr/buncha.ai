@@ -1,18 +1,23 @@
-"""OpenAI-compatible /v1 endpoints (§5, §7).
+"""OpenAI-compatible /v1 endpoints — the request lifecycle (§5, §6, §7).
 
-Non-streaming passthrough for chat/completions, completions, embeddings: bodies are
-forwarded byte-for-byte with the ``model`` field rewritten to the resolved concrete
-model; upstream errors pass through unchanged. Streaming is SSE chunk-level
-passthrough with keep-alive comment injection when the upstream is silent, a terminal
-error event on mid-stream failure, client-disconnect cancellation, and failover to the
-next candidate when the upstream fails before the first byte. Router-generated errors
-use the OpenAI error envelope.
+Ordering per §5: AUTH (dependency) → VALIDATE → STICKY (Responses API) → RESOLVE
+(virtual → concrete) → FILTER (eligibility) → PIN → SLOT (queue) → DISPATCH (transport
++ streaming + failover-before-first-byte) → COMPLETE (release slot · EWMA metrics ·
+RequestLog via background writer · refresh pin · record response_id→server).
+
+Non-streaming bodies are forwarded byte-for-byte with the ``model`` field rewritten to
+the resolved concrete model; upstream errors pass through unchanged (503 + Retry-After
+is forwarded and not counted against a server's error rate — §7). Streaming is SSE
+chunk-level passthrough with keep-alive injection, a terminal error event on mid-stream
+failure, and client-disconnect cancellation.
 """
 from __future__ import annotations
 
 import asyncio
 import json
+import time
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
 
 import httpx
 from fastapi import APIRouter, Depends, Request, Response
@@ -23,14 +28,21 @@ from sqlmodel import select
 from ..auth.keys import KeyPrincipal, require_client_key
 from ..config import get_settings
 from ..db import session_scope
-from ..models import ServerModel, VirtualProfile
-from .eligibility import authorized_servers, resolve_candidates
+from ..models import KeyPriority, ModelStatus, Server, ServerModel, VirtualProfile
+from ..routing import sticky
+from ..routing.log_writer import enqueue_log
+from ..routing.metrics import metrics_registry
+from ..routing.pins import pin_table
+from ..routing.priority import parse_request_priority, priority_rank
+from ..routing.scheduler import Slot, acquire_slot, scheduler_registry
+from ..routing.scoring import rank_candidates
+from ..routing.virtual import order_pool
+from .eligibility import authorized_servers, is_live, resolve_candidates_full
 from .errors import OpenAIAPIError
 from .transport import build_client
 
 router = APIRouter(prefix="/v1", tags=["openai"])
 
-# Headers we never forward upstream (client-side / hop-by-hop / router-specific).
 _DROP_REQUEST_HEADERS = {
     "host", "content-length", "authorization", "connection", "keep-alive",
     "transfer-encoding", "accept-encoding", "proxy-authorization", "te", "upgrade",
@@ -40,17 +52,34 @@ _DROP_RESPONSE_HEADERS = {
     "content-encoding", "date", "server",
 }
 
-# A transport failure or 5xx before any body is streamed to the client → try the next
-# candidate. At most one retry (first candidate + one failover) per §7.
+# A transport failure or 5xx before any body is streamed → try the next candidate.
+# At most one retry (first candidate + one failover) per §7.
 _MAX_ATTEMPTS = 2
 
 
+@dataclass
+class Choice:
+    server: Server
+    model: str
+    sm: ServerModel | None  # None for sticky hard-routes
+
+
+@dataclass
+class _Ctx:
+    principal: KeyPrincipal
+    requested: str
+    request_priority: KeyPriority
+    virtual_profile: str | None
+    path: str
+
+
+# --------------------------------------------------------------------------- headers
 def _forward_headers(request: Request) -> dict[str, str]:
     headers = {
         k: v for k, v in request.headers.items()
         if k.lower() not in _DROP_REQUEST_HEADERS
     }
-    headers["accept-encoding"] = "identity"  # uncompressed bodies → clean passthrough
+    headers["accept-encoding"] = "identity"
     return headers
 
 
@@ -65,21 +94,92 @@ def _passthrough_json(resp: httpx.Response, resolved_model: str) -> Response:
         try:
             data = resp.json()
             if isinstance(data, dict):
-                data["model"] = resolved_model  # rewrite to the resolved concrete model
+                data["model"] = resolved_model
             content = json.dumps(data).encode("utf-8")
         except (ValueError, json.JSONDecodeError):
             content = resp.content
     else:
         content = resp.content  # upstream errors forwarded unchanged (§7)
-    return Response(
-        content=content, status_code=status,
-        headers=_response_headers(resp), media_type=content_type,
-    )
+    return Response(content=content, status_code=status, headers=_response_headers(resp), media_type=content_type)
 
 
+# --------------------------------------------------------------------------- completion
+def _log_row(ctx: _Ctx, ch: Choice, resolved: str, *, status: int, error_class: str | None,
+             latency_ms: int, ttft_ms: int | None, streamed: bool,
+             prompt_tokens: int | None = None, completion_tokens: int | None = None) -> None:
+    enqueue_log({
+        "key_id": ctx.principal.key_id, "user_id": ctx.principal.user_id, "server_id": ch.server.id,
+        "model_requested": ctx.requested, "model_resolved": resolved, "virtual_profile": ctx.virtual_profile,
+        "status": status, "error_class": error_class, "latency_ms": latency_ms, "ttft_ms": ttft_ms,
+        "prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens,
+        "key_priority": ctx.principal.priority, "request_priority": ctx.request_priority,
+        "streamed": streamed,
+    })
+
+
+def _record_failure(ctx: _Ctx, ch: Choice, resolved: str, status: int, error_class: str,
+                    start: float, *, count_error: bool = True) -> None:
+    latency_ms = int((time.monotonic() - start) * 1000)
+    if count_error:
+        metrics_registry.get(ch.server.id).update(latency_ms=latency_ms, ok=False)
+    _log_row(ctx, ch, resolved, status=status, error_class=error_class,
+             latency_ms=latency_ms, ttft_ms=None, streamed=False)
+
+
+async def _complete_success(ctx: _Ctx, ch: Choice, resolved: str, start: float,
+                            resp: httpx.Response) -> None:
+    """Non-streaming completion: metrics + log + pin refresh + Responses response_id."""
+    latency_ms = int((time.monotonic() - start) * 1000)
+    prompt_tokens = completion_tokens = None
+    data = None
+    try:
+        data = resp.json()
+    except (ValueError, json.JSONDecodeError):
+        data = None
+    if isinstance(data, dict):
+        usage = data.get("usage")
+        if isinstance(usage, dict):
+            prompt_tokens = usage.get("prompt_tokens")
+            completion_tokens = usage.get("completion_tokens")
+    tps = None
+    if completion_tokens and latency_ms > 0:
+        tps = completion_tokens / (latency_ms / 1000.0)
+    metrics_registry.get(ch.server.id).update(latency_ms=latency_ms, ttfb_ms=latency_ms, tps=tps, ok=True)
+    _log_row(ctx, ch, resolved, status=resp.status_code, error_class=None,
+             latency_ms=latency_ms, ttft_ms=latency_ms, streamed=False,
+             prompt_tokens=prompt_tokens, completion_tokens=completion_tokens)
+    await pin_table.set(ctx.principal.key_id, ctx.requested, ch.server.id, get_settings().pin_ttl_s)
+    if ctx.path == "/v1/responses" and isinstance(data, dict):
+        rid = data.get("id")
+        if isinstance(rid, str) and rid:
+            await sticky.record(rid, ch.server.id, ctx.principal.key_id, resolved)
+
+
+def _make_completion(ctx: _Ctx, ch: Choice, resolved: str, start: float, slot: Slot):
+    """Streaming completion: returns (on_complete, on_first_chunk) hooks."""
+    state = {"ttft_ms": None}
+
+    def on_first_chunk() -> None:
+        if state["ttft_ms"] is None:
+            state["ttft_ms"] = int((time.monotonic() - start) * 1000)
+
+    async def on_complete(*, ok: bool = True, status: int = 200) -> None:
+        latency_ms = int((time.monotonic() - start) * 1000)
+        metrics_registry.get(ch.server.id).update(
+            latency_ms=latency_ms, ttfb_ms=state["ttft_ms"], tps=None, ok=ok
+        )
+        slot.release()
+        _log_row(ctx, ch, resolved, status=status if ok else 502,
+                 error_class=None if ok else "stream_error",
+                 latency_ms=latency_ms, ttft_ms=state["ttft_ms"], streamed=True)
+        if ok:
+            await pin_table.set(ctx.principal.key_id, ctx.requested, ch.server.id, get_settings().pin_ttl_s)
+
+    return on_complete, on_first_chunk
+
+
+# --------------------------------------------------------------------------- streaming
 def _sse_error_event(exc: BaseException) -> bytes:
-    """Terminal SSE payload so clients record a mid-stream failure as a system error
-    rather than a user interrupt (§7)."""
     payload = {"error": {
         "message": f"upstream stream failed: {exc}",
         "type": "upstream_error", "code": "stream_error", "param": None,
@@ -87,25 +187,29 @@ def _sse_error_event(exc: BaseException) -> bytes:
     return ("data: " + json.dumps(payload) + "\n\n").encode("utf-8")
 
 
-async def _sse_stream(resp: httpx.Response, client: httpx.AsyncClient) -> AsyncIterator[bytes]:
-    """SSE passthrough that injects a keep-alive comment when the upstream is silent
-    longer than the configured interval, and emits a terminal error event on failure."""
+async def _sse_stream(resp: httpx.Response, client: httpx.AsyncClient,
+                      on_complete, on_first_chunk) -> AsyncIterator[bytes]:
+    """SSE passthrough: inject a keep-alive comment on upstream silence; emit a terminal
+    error event on mid-stream failure; release the slot when the stream ends."""
     keepalive = get_settings().keepalive_interval_s
     it = resp.aiter_bytes()
     read_task = asyncio.ensure_future(it.__anext__())
+    ok = True
     try:
         while True:
             done, _ = await asyncio.wait({read_task}, timeout=keepalive)
             if read_task not in done:
-                yield b": keep-alive\n\n"  # SSE comment: ignored by clients, resets idle timers
+                yield b": keep-alive\n\n"
                 continue
             try:
                 chunk = read_task.result()
             except StopAsyncIteration:
                 break
-            except Exception as exc:  # httpx read error or tunnel ConnectionError → terminal event
+            except Exception as exc:  # httpx read error or tunnel ConnectionError
+                ok = False
                 yield _sse_error_event(exc)
                 break
+            on_first_chunk()
             yield chunk
             read_task = asyncio.ensure_future(it.__anext__())
     finally:
@@ -113,17 +217,74 @@ async def _sse_stream(resp: httpx.Response, client: httpx.AsyncClient) -> AsyncI
             read_task.cancel()
         await resp.aclose()  # tunnel: sends cancel to the agent; direct: aborts httpx
         await client.aclose()
+        await on_complete(ok=ok, status=resp.status_code)
 
 
-async def _raw_stream(resp: httpx.Response, client: httpx.AsyncClient) -> AsyncIterator[bytes]:
+async def _raw_stream(resp: httpx.Response, client: httpx.AsyncClient, on_complete) -> AsyncIterator[bytes]:
+    ok = True
     try:
         async for chunk in resp.aiter_bytes():
             yield chunk
+    except Exception:
+        ok = False
+        raise
     finally:
         await resp.aclose()
         await client.aclose()
+        await on_complete(ok=ok, status=resp.status_code)
 
 
+# --------------------------------------------------------------------------- selection
+def _pin_has_capacity(server: Server) -> bool:
+    sched = scheduler_registry.peek(server.id)
+    if sched is None:
+        return True
+    return not sched.queue_full()
+
+
+async def _order_choices(
+    cands: list[tuple[Server, ServerModel]], profile, request_priority: KeyPriority,
+    principal: KeyPrincipal, requested: str,
+) -> list[Choice]:
+    if profile is not None:
+        choices = [Choice(s, sm.model_id, sm) for (s, sm) in order_pool(cands, profile.strategy)]
+    else:
+        choices = [Choice(sc.server, sc.model.model_id, sc.model) for sc in rank_candidates(cands, request_priority)]
+
+    # PIN (§6.4): a valid pin jumps to the front when eligible, ready, and not saturated.
+    pinned_id = pin_table.get(principal.key_id, requested)
+    if pinned_id is not None:
+        for i, ch in enumerate(choices):
+            if ch.server.id == pinned_id:
+                if (ch.sm is None or ch.sm.status == ModelStatus.ready) and _pin_has_capacity(ch.server):
+                    choices.insert(0, choices.pop(i))
+                break
+    return choices
+
+
+async def _sticky_choices(db: AsyncSession, prev_id: str, principal: KeyPrincipal) -> list[Choice]:
+    state = await sticky.lookup(db, prev_id)
+    if state is None:
+        raise OpenAIAPIError(
+            400, "Unknown previous_response_id", "invalid_request_error",
+            code="previous_response_id_not_found", param="previous_response_id",
+        )
+    if state.key_id is not None and state.key_id != principal.key_id:
+        raise OpenAIAPIError(
+            400, "previous_response_id does not belong to this key", "invalid_request_error",
+            code="previous_response_id_not_found", param="previous_response_id",
+        )
+    server = await db.get(Server, state.server_id)
+    if server is None or not is_live(server):
+        raise OpenAIAPIError(
+            503, "The server that produced this response is currently unavailable",
+            "server_error", code="sticky_target_unavailable",
+        )
+    sm = ServerModel(server_id=server.id, model_id=state.model, status=ModelStatus.ready)
+    return [Choice(server, state.model, sm)]
+
+
+# --------------------------------------------------------------------------- dispatch
 async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, path: str) -> Response:
     raw_body = await request.body()
     try:
@@ -137,64 +298,103 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
     if not model or not isinstance(model, str):
         raise OpenAIAPIError(400, "Missing 'model' field", "invalid_request_error", param="model")
     stream = bool(payload.get("stream"))
+    request_priority = parse_request_priority(request.headers.get("x-priority"))
+    rank = priority_rank(principal.priority, request_priority)
 
-    candidates = await resolve_candidates(db, principal, model)  # raises 404 if none
+    # STICKY (§6.8) for the Responses API; otherwise resolve + filter + order.
+    if path == "/v1/responses" and payload.get("previous_response_id"):
+        choices = await _sticky_choices(db, str(payload["previous_response_id"]), principal)
+        virtual_profile = None
+    else:
+        cands, profile = await resolve_candidates_full(db, principal, model)
+        choices = await _order_choices(cands, profile, request_priority, principal, model)
+        virtual_profile = model if profile is not None else None
+
+    ctx = _Ctx(principal=principal, requested=model, request_priority=request_priority,
+               virtual_profile=virtual_profile, path=path)
     headers = _forward_headers(request)
 
     last_error: httpx.HTTPError | None = None
-    last_failure: tuple[int, dict[str, str], bytes, str] | None = None  # (status, headers, body, ct)
+    last_failure: tuple[int, dict[str, str], bytes, str] | None = None
     attempts = 0
 
-    for server, resolved in candidates:
+    for ch in choices:
         if attempts >= _MAX_ATTEMPTS:
             break
         attempts += 1
+        resolved = ch.model
+        forward_body = (
+            json.dumps({**payload, "model": resolved}).encode("utf-8")
+            if resolved != model else raw_body
+        )
 
-        if resolved != model:
-            forward_body = json.dumps({**payload, "model": resolved}).encode("utf-8")
-        else:
-            forward_body = raw_body
+        try:
+            slot = await acquire_slot(ch.server, principal.user_id, rank)
+        except OpenAIAPIError:
+            raise  # queue-full (503) / queue-timeout (504) is terminal for this request
 
-        client = build_client(server)
+        start = time.monotonic()
+        client = build_client(ch.server)
         try:
             if stream:
                 req = client.build_request("POST", path, headers=headers, content=forward_body)
                 resp = await client.send(req, stream=True)
+                if resp.status_code == 503 and "retry-after" in resp.headers:  # cold model (§6.9)
+                    body = await resp.aread()
+                    await resp.aclose()
+                    await client.aclose()
+                    _record_failure(ctx, ch, resolved, 503, "cold_model", start, count_error=False)
+                    slot.release()
+                    return Response(content=body, status_code=503, headers=_response_headers(resp),
+                                    media_type=resp.headers.get("content-type", "application/json"))
                 if resp.status_code >= 500:  # failure before first byte → failover
                     body = await resp.aread()
                     last_failure = (resp.status_code, _response_headers(resp), body,
                                     resp.headers.get("content-type", "application/json"))
                     await resp.aclose()
                     await client.aclose()
+                    _record_failure(ctx, ch, resolved, resp.status_code, "upstream_5xx", start)
+                    slot.release()
                     continue
                 media = resp.headers.get("content-type", "application/json")
                 is_sse = "text/event-stream" in media
-                gen = _sse_stream(resp, client) if is_sse else _raw_stream(resp, client)
+                on_complete, on_first_chunk = _make_completion(ctx, ch, resolved, start, slot)
+                gen = _sse_stream(resp, client, on_complete, on_first_chunk) if is_sse else _raw_stream(resp, client, on_complete)
                 resp_headers = _response_headers(resp)
                 resp_headers["x-accel-buffering"] = "no"  # never buffer SSE (§7)
-                return StreamingResponse(
-                    gen, status_code=resp.status_code, headers=resp_headers, media_type=media,
-                )
+                return StreamingResponse(gen, status_code=resp.status_code, headers=resp_headers, media_type=media)
+
             resp = await client.post(path, headers=headers, content=forward_body)
+            if resp.status_code == 503 and "retry-after" in resp.headers:  # forward, don't penalize (§7)
+                await client.aclose()
+                _record_failure(ctx, ch, resolved, 503, "cold_model", start, count_error=False)
+                slot.release()
+                return _passthrough_json(resp, resolved)
             if resp.status_code >= 500:  # failure before first byte → failover
                 last_failure = (resp.status_code, _response_headers(resp), resp.content,
                                 resp.headers.get("content-type", "application/json"))
                 await client.aclose()
+                _record_failure(ctx, ch, resolved, resp.status_code, "upstream_5xx", start)
+                slot.release()
                 continue
             await client.aclose()
+            await _complete_success(ctx, ch, resolved, start, resp)
+            slot.release()
             return _passthrough_json(resp, resolved)
         except httpx.HTTPError as exc:  # connect error / timeout → failover
             await client.aclose()
+            _record_failure(ctx, ch, resolved, 0, "transport_error", start)
+            slot.release()
             last_error = exc
             continue
 
-    # Candidates exhausted: forward the last upstream 5xx unchanged, else a 502 envelope.
     if last_failure is not None:
         status, hdrs, content, ct = last_failure
         return Response(content=content, status_code=status, headers=hdrs, media_type=ct)
     raise OpenAIAPIError(502, f"Upstream request failed: {last_error}", "upstream_error")
 
 
+# --------------------------------------------------------------------------- endpoints
 @router.post("/chat/completions")
 async def chat_completions(
     request: Request,
@@ -222,6 +422,15 @@ async def embeddings(
     return await _handle(request, principal, db, "/v1/embeddings")
 
 
+@router.post("/responses")
+async def responses(
+    request: Request,
+    principal: KeyPrincipal = Depends(require_client_key),
+    db: AsyncSession = Depends(session_scope),
+) -> Response:
+    return await _handle(request, principal, db, "/v1/responses")
+
+
 @router.get("/models")
 async def list_models(
     principal: KeyPrincipal = Depends(require_client_key),
@@ -232,16 +441,12 @@ async def list_models(
     data: dict[str, dict] = {}
     if servers:
         server_ids = [s.id for s in servers]
-        rows = (
-            await db.exec(select(ServerModel).where(ServerModel.server_id.in_(server_ids)))
-        ).all()
+        rows = (await db.exec(select(ServerModel).where(ServerModel.server_id.in_(server_ids)))).all()
         for sm in rows:
             data.setdefault(sm.model_id, {
                 "id": sm.model_id, "object": "model", "owned_by": "router",
                 "created": int(sm.updated_at.timestamp()),
             })
     for profile in (await db.exec(select(VirtualProfile))).all():
-        data[profile.name] = {
-            "id": profile.name, "object": "model", "owned_by": "virtual", "created": 0,
-        }
+        data[profile.name] = {"id": profile.name, "object": "model", "owned_by": "virtual", "created": 0}
     return {"object": "list", "data": list(data.values())}

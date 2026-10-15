@@ -24,6 +24,11 @@ def _is_live(server: Server) -> bool:
     return server.status != ServerStatus.degraded
 
 
+def is_live(server: Server) -> bool:
+    """Public liveness check (used by sticky routing)."""
+    return _is_live(server)
+
+
 async def authorized_servers(db: AsyncSession, principal: KeyPrincipal) -> list[Server]:
     """Servers a key may use: share scope × privacy mode (§6.5)."""
     servers = (await db.exec(select(Server))).all()
@@ -74,18 +79,15 @@ async def candidates_for_model(
     return cands
 
 
-async def resolve_model(
+async def resolve_candidates_full(
     db: AsyncSession, principal: KeyPrincipal, requested: str
-) -> tuple[Server, str]:
-    """Resolve to the single best concrete (server, model). Kept for non-failover callers."""
-    cands = await resolve_candidates(db, principal, requested)
-    return cands[0]
+) -> tuple[list[tuple[Server, ServerModel]], VirtualProfile | None]:
+    """Concrete candidates (with their `ServerModel`) + the virtual profile, if any.
 
-
-async def resolve_candidates(
-    db: AsyncSession, principal: KeyPrincipal, requested: str
-) -> list[tuple[Server, str]]:
-    """Ordered concrete (server, model) candidates for failover-before-first-byte (§7)."""
+    The returned order is the eligibility/warm baseline; the routing engine layers
+    scoring (§6.3) or the profile strategy (§6.5) on top. Raises 404 when nothing is
+    available to this key.
+    """
     servers = await authorized_servers(db, principal)
 
     profile = (
@@ -99,14 +101,14 @@ async def resolve_candidates(
                 404, f"The model '{requested}' is not available to this key",
                 "invalid_request_error", code="model_not_found", param="model",
             )
-        return [(s, sm.model_id) for (s, sm) in cands]
+        return cands, None
 
     # Virtual profile: gather candidates across the pool, de-duplicating servers.
     try:
         entries = json.loads(profile.entries_json)
     except json.JSONDecodeError:
         entries = []
-    out: list[tuple[Server, str]] = []
+    out: list[tuple[Server, ServerModel]] = []
     seen: set[int] = set()
     for entry in entries:
         model = entry.get("model") if isinstance(entry, dict) else entry
@@ -115,10 +117,27 @@ async def resolve_candidates(
         for s, sm in await candidates_for_model(db, servers, str(model)):
             if s.id not in seen:
                 seen.add(s.id)
-                out.append((s, sm.model_id))
+                out.append((s, sm))
     if not out:
         raise OpenAIAPIError(
             404, f"No available model in profile '{requested}'",
             "invalid_request_error", code="model_not_found", param="model",
         )
-    return out
+    return out, profile
+
+
+async def resolve_candidates(
+    db: AsyncSession, principal: KeyPrincipal, requested: str
+) -> list[tuple[Server, str]]:
+    """Ordered concrete (server, model-id) candidates. Kept for non-routing callers."""
+    cands, _ = await resolve_candidates_full(db, principal, requested)
+    return [(s, sm.model_id) for (s, sm) in cands]
+
+
+async def resolve_model(
+    db: AsyncSession, principal: KeyPrincipal, requested: str
+) -> tuple[Server, str]:
+    """Resolve to the single best concrete (server, model). Kept for non-failover callers."""
+    cands, _ = await resolve_candidates_full(db, principal, requested)
+    s, sm = cands[0]
+    return (s, sm.model_id)

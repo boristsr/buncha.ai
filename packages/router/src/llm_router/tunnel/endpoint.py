@@ -16,6 +16,8 @@ from ..db import get_session_factory
 from ..logging_config import get_logger
 from ..models import Server, ServerStatus, utcnow
 from ..proxy.discovery import discover_server
+from ..routing.pins import pin_table
+from ..routing.scheduler import scheduler_registry
 from ..security import sha256_hex
 from .protocol import OFFLINE_TIMEOUT_S, b64d, decode
 from .registry import TunnelConnection, registry
@@ -138,5 +140,8 @@ async def tunnel_ws(websocket: WebSocket) -> None:
         registry.unregister(server.id, conn)
         conn.closed = True
         conn.fail_all(ConnectionError("tunnel closed"))
+        # Fail queued requests and drop pins for a server that just went offline (§6.2, §6.4).
+        scheduler_registry.fail_server(server.id, ConnectionError("tunnel closed"))
+        pin_table.invalidate_server(server.id)
         await _set_status(server.id, ServerStatus.offline)
         log.info("tunnel_disconnected", server_id=server.id)

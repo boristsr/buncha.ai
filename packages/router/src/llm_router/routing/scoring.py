@@ -1,0 +1,119 @@
+"""Candidate scoring / load balancing (§6.3).
+
+score = w_tps·norm(ewma_tps) + w_lat·(1−norm(ewma_latency)) + w_err·(1−error_rate)
+      + w_load·headroom + w_node·node_affinity
+
+Warm-model preference (§6.9) is applied as a primary sort tier (ready before loading
+before unloaded), so a warm node always beats a cold one when both are eligible; the
+score orders candidates within the same warm tier.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from ..config import get_settings
+from ..models import KeyPriority, ModelStatus, NodeType, Server, ServerModel
+from .metrics import metrics_registry
+from .scheduler import scheduler_registry
+
+# Lower tier = warmer. Used as the primary sort key (§6.9).
+_WARM_TIER = {ModelStatus.ready: 0, ModelStatus.loading: 1, ModelStatus.unloaded: 2}
+
+
+@dataclass
+class Scored:
+    server: Server
+    model: ServerModel
+    score: float
+    warm_tier: int
+    active: int
+
+
+def _headroom(server: Server) -> tuple[float, int]:
+    sched = scheduler_registry.peek(server.id)
+    if sched is None or not sched.max_concurrent:
+        return 1.0, 0  # no scheduler yet → assume fully free
+    free = max(0, sched.max_concurrent - sched.active)
+    return free / sched.max_concurrent, sched.active
+
+
+def _node_affinity(
+    server: Server, ewma_tps: float | None, request_priority: KeyPriority,
+    headroom: float, threshold: float,
+) -> float:
+    node = server.node_type
+    if node == NodeType.auto:
+        if ewma_tps is None:
+            node = None  # unknown → neutral
+        else:
+            node = NodeType.fast if ewma_tps >= threshold else NodeType.slow
+    if request_priority == KeyPriority.high:
+        if node == NodeType.fast:
+            return 1.0
+        if node == NodeType.slow:
+            return 0.0
+        return 0.5
+    if request_priority == KeyPriority.low:
+        # Prefer slow nodes only when they have headroom, preserving fast capacity.
+        if node == NodeType.slow:
+            return 1.0 if headroom > 0 else 0.0
+        if node == NodeType.fast:
+            return 0.0
+        return 0.5
+    return 0.5  # medium: neutral
+
+
+def _normalize(values: list[float], value: float | None, invert: bool) -> float:
+    if value is None or len(values) < 2:
+        return 0.5  # neutral when unmeasured or a single candidate
+    lo, hi = min(values), max(values)
+    if hi <= lo:
+        return 0.5
+    n = (value - lo) / (hi - lo)
+    return 1.0 - n if invert else n
+
+
+def rank_candidates(
+    candidates: list[tuple[Server, ServerModel]], request_priority: KeyPriority
+) -> list[Scored]:
+    if not candidates:
+        return []
+    s = get_settings()
+    feats = []
+    for server, sm in candidates:
+        rt = metrics_registry.peek(server.id)
+        headroom, active = _headroom(server)
+        feats.append({
+            "server": server, "sm": sm,
+            "tps": rt.ewma_tps if rt else None,
+            "lat": rt.ewma_latency_ms if rt else None,
+            "err": rt.error_rate_1h() if rt else 0.0,
+            "headroom": headroom, "active": active,
+            "warm": _WARM_TIER.get(sm.status, 2),
+        })
+    tps_vals = [f["tps"] for f in feats if f["tps"] is not None]
+    lat_vals = [f["lat"] for f in feats if f["lat"] is not None]
+
+    scored: list[Scored] = []
+    for f in feats:
+        n_tps = _normalize(tps_vals, f["tps"], invert=False)      # higher tps → higher
+        n_lat = _normalize(lat_vals, f["lat"], invert=True)       # lower latency → higher
+        affinity = _node_affinity(
+            f["server"], f["tps"], request_priority, f["headroom"], s.node_fast_tps_threshold
+        )
+        score = (
+            s.score_w_tps * n_tps
+            + s.score_w_lat * n_lat
+            + s.score_w_err * (1.0 - f["err"])
+            + s.score_w_load * f["headroom"]
+            + s.score_w_node * affinity
+        )
+        scored.append(Scored(
+            server=f["server"], model=f["sm"], score=score,
+            warm_tier=f["warm"], active=f["active"],
+        ))
+
+    # Warm tier first, then score desc, then fewest active, then server id (a stable
+    # stand-in for the plan's "then random" so routing is deterministic and testable).
+    scored.sort(key=lambda x: (x.warm_tier, -x.score, x.active, x.server.id or 0))
+    return scored

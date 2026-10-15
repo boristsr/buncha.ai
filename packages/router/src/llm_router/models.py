@@ -91,7 +91,7 @@ class Server(SQLModel, table=True):
     engine_api_key_enc: str | None = Field(default=None, repr=False)
     status: ServerStatus = ServerStatus.offline
     node_type: NodeType = NodeType.auto
-    max_concurrent: int = 1
+    max_concurrent: int = 8  # router-side admission cap (§6.2); admins tune per engine
     share_scope: ShareScope = ShareScope.owner
     created_at: datetime = Field(default_factory=utcnow)
     last_seen_at: datetime | None = None
