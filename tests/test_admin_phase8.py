@@ -360,7 +360,7 @@ def test_ssr_key_create_and_revoke():
         assert next(k for k in keys if k["id"] == key_id)["revoked_at"] is not None
 
 
-def test_ssr_server_update_and_cascade_delete():
+def test_ssr_server_update_and_tombstone_delete():
     _ensure_admin()
     name = f"ssrsrv-{uuid.uuid4().hex[:8]}"
     with TestClient(app) as c:
@@ -385,9 +385,15 @@ def test_ssr_server_update_and_cascade_delete():
         assert listed["max_concurrent"] == 4
         assert listed["node_type"] == "fast"
 
-        # Cascade delete removes the server and its model row without an FK error.
+        # Soft delete: the server is tombstoned (kept + badged), its dial target wiped.
         deleted = c.post(f"/servers/{server_id}/delete", data={"csrf_token": _csrf(c)},
                          follow_redirects=False)
         assert deleted.status_code == 303
-        assert not any(s["id"] == server_id for s in c.get("/admin/api/v1/servers").json())
+        tomb = next(s for s in c.get("/admin/api/v1/servers").json() if s["id"] == server_id)
+        assert tomb["deleted"] is True
+        assert tomb["engine_url"] == ""
+        # The active-only filter hides the tombstone; the friendly name is retained.
+        assert server_id not in {s["id"] for s in c.get("/admin/api/v1/servers?deleted=active").json()}
+        assert tomb["name"] == name
+        # Operational model row is dropped (stats are not).
         assert not any(r["server_id"] == server_id for r in c.get("/admin/api/v1/models").json())

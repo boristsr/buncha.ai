@@ -31,7 +31,7 @@ def is_live(server: Server) -> bool:
 
 async def authorized_servers(db: AsyncSession, principal: KeyPrincipal) -> list[Server]:
     """Servers a key may use: share scope × privacy mode (§6.5)."""
-    servers = (await db.exec(select(Server))).all()
+    servers = (await db.exec(select(Server).where(Server.deleted_at.is_(None)))).all()
     out: list[Server] = []
     for server in servers:
         if not _is_live(server):

@@ -69,7 +69,9 @@ def _profile_entries(raw: str) -> list[str]:
 async def build_config(db: AsyncSession) -> dict[str, Any]:
     from ..settings_runtime import get_runtime_overrides
 
-    servers = (await db.exec(select(Server).order_by(Server.name))).all()
+    servers = (
+        await db.exec(select(Server).where(Server.deleted_at.is_(None)).order_by(Server.name))
+    ).all()
     servers_out = [
         {
             "name": s.name,
@@ -129,7 +131,11 @@ async def _apply_servers(db: AsyncSession, section: Any, admin_id: int, result: 
         if not name:
             continue
         connect_mode = ConnectMode(entry.get("connect_mode", ConnectMode.tunnel.value))
-        existing = (await db.exec(select(Server).where(Server.name == name))).first()
+        existing = (
+            await db.exec(
+                select(Server).where(Server.name == name, Server.deleted_at.is_(None))
+            )
+        ).first()
         if existing is None:
             engine_url = str(entry.get("engine_url") or "http://127.0.0.1:8000")
             if connect_mode == ConnectMode.direct:

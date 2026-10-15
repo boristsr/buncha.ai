@@ -333,7 +333,8 @@ Profiles `any`, `best`, `fastest` (plus optional custom profiles). Each profile 
 ## 9. Data Model (SQLModel, SQLite WAL)
 
 ```
-User(id, username UNIQUE, email, password_hash[argon2id], is_admin, created_at)
+User(id, username UNIQUE, email, password_hash[argon2id], is_admin, created_at,
+     deleted_at[nullable])      -- soft-delete tombstone (§16.8)
 
 ClientKey(id, user_id→User, name, key_hash[sha256 UNIQUE], key_prefix,
           priority[low|medium|high], privacy_mode[bool], created_at, revoked_at)
@@ -341,7 +342,8 @@ ClientKey(id, user_id→User, name, key_hash[sha256 UNIQUE], key_prefix,
 Server(id, owner_id→User, name, connect_mode[tunnel|direct], engine_url,
        tunnel_token_hash[sha256 UNIQUE, nullable], engine_api_key_enc[nullable, Fernet],
        status[offline|online|degraded], node_type[fast|slow|auto],
-       max_concurrent, share_scope[owner|specific|all], created_at, last_seen_at)
+       max_concurrent, share_scope[owner|specific|all], created_at, last_seen_at,
+       deleted_at[nullable])    -- soft-delete tombstone (§16.8)
 
 ServerUser(server_id→Server, user_id→User)          -- share_scope = specific
 
@@ -375,6 +377,7 @@ Setting(key PK, value_json)
 ```
 
 - `engine_url` means the *local* engine URL as seen by the agent in tunnel mode, or the public URL in direct mode. `tunnel_token_hash` is null for direct servers; `engine_api_key_enc` is used only by direct-mode engines that require their own auth.
+- **Soft deletion (§16.8):** deleting a server or user never destroys analytics. Servers and users are *tombstoned* (`deleted_at` stamped, secrets wiped — tunnel token, upstream key, engine URL for servers; username replaced with a unique `deleted-<id>` tombstone, email cleared, password made unverifiable, admin/active flags cleared for users) rather than removed; client keys are *revoked* (`revoked_at`) rather than deleted. Because the parent rows survive, `RequestLog` and `ServerMetrics` keep their server/key/user attribution, and the foreign keys (declared without `ON DELETE cascade`, `PRAGMA foreign_keys=ON`) are never orphaned. Tombstoned rows are excluded from routing/health/discovery and shown badged in the admin UI (with an all/active/deleted filter). There is no permanent-purge path in v1.
 - **Indexes**: `RequestLog(ts)`, `RequestLog(key_id, ts)`, `RequestLog(server_id, ts)`, `ServerModel(server_id, model_id)`, `ResponseState(response_id)`, `ResponseState(expires_at)` (cleanup).
 - **WAL mode** + `synchronous=NORMAL`; `RequestLog` written through a background batch writer (queue → flush every 0.5 s or 50 rows) to keep the hot path free of write contention.
 - **Migrations**: Alembic with the async engine.
@@ -391,8 +394,8 @@ Setting(key PK, value_json)
 | Login | public | username/password |
 | Signup | public (gated) | invite code / admin-approval signup (§10.4) |
 | Dashboard | all users | servers online, active/queued, recent activity, top charts |
-| Servers | owner/admin | list + detail: status, connection type (tunnel/direct), models (+ per-model load-state §6.9), metrics, settings (max concurrent, node type, share scope), **generated Docker command** (tunnel mode), revoke/regenerate token, delete |
-| Users | admin | create/edit/delete, set admin flag |
+| Servers | owner/admin | list + detail: status, connection type (tunnel/direct), models (+ per-model load-state §6.9), metrics, settings (max concurrent, node type, share scope), **generated Docker command** (tunnel mode), revoke/regenerate token, delete (tombstone — anonymizes, keeps metrics + request attribution §16.8) |
+| Users | admin | create/edit/delete (soft — deactivate + anonymize, revokes keys, tombstones servers §16.8), set admin flag |
 | Client Keys | self (admin: all) | create (name, priority, privacy mode), list by name+prefix, revoke |
 | Virtual Models | admin | edit pools: add/remove models, reorder |
 | Model Cost | admin | optional per-model price (per Mtok in/out) used by `best`/`fastest` (§6.5) |

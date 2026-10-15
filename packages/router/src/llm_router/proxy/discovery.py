@@ -141,7 +141,7 @@ async def run_discovery_cycle() -> int:
     log = get_logger("discovery")
     factory = get_session_factory()
     async with factory() as session:
-        servers = (await session.exec(select(Server))).all()
+        servers = (await session.exec(select(Server).where(Server.deleted_at.is_(None)))).all()
     total = 0
     for server in servers:
         if server.connect_mode == ConnectMode.tunnel and not registry.is_online(server.id):

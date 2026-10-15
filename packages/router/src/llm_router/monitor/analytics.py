@@ -120,7 +120,7 @@ async def recent_activity(db: AsyncSession, *, user_id: int | None = None, limit
 
 async def server_status(db: AsyncSession, *, user_id: int | None, is_admin: bool) -> list[dict]:
     """Live per-server view: DB status + in-memory active/queued + EWMA metrics."""
-    stmt = select(Server).order_by(Server.id)
+    stmt = select(Server).where(Server.deleted_at.is_(None)).order_by(Server.id)
     if not is_admin:
         stmt = stmt.where(Server.owner_id == user_id)
     servers = (await db.exec(stmt)).all()

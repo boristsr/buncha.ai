@@ -5,7 +5,7 @@ so the key stops authenticating immediately.
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
@@ -54,13 +54,16 @@ async def create_key(
 async def list_keys(
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
+    deleted: str = Query("all", pattern="^(all|active|deleted)$"),
 ) -> list[KeyOut]:
-    if user.is_admin:
-        rows = (await db.exec(select(ClientKey).order_by(ClientKey.id))).all()
-    else:
-        rows = (
-            await db.exec(select(ClientKey).where(ClientKey.user_id == user.id).order_by(ClientKey.id))
-        ).all()
+    stmt = select(ClientKey).order_by(ClientKey.id)
+    if deleted == "active":
+        stmt = stmt.where(ClientKey.revoked_at.is_(None))
+    elif deleted == "deleted":
+        stmt = stmt.where(ClientKey.revoked_at.is_not(None))
+    if not user.is_admin:
+        stmt = stmt.where(ClientKey.user_id == user.id)
+    rows = (await db.exec(stmt)).all()
     return [_to_out(r) for r in rows]
 
 

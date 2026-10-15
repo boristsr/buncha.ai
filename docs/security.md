@@ -52,6 +52,23 @@ If it is not set, the router generates an **ephemeral** key for the process and 
 warning (`secret_is_ephemeral`). Sessions and encrypted upstream keys will not survive a
 restart, so always set it in production.
 
+### Wiping secrets on deletion
+
+Deleting a server or user is a **soft tombstone** (§16.8), not a hard delete — analytics
+history is preserved — but every secret attached to the entity is wiped at tombstone time:
+
+- **Server:** `tunnel_token_hash`, the encrypted `engine_api_key_enc`, and `engine_url` are
+  cleared (the friendly name is kept). A tombstoned server's agent token can no longer
+  reconnect, and its dial target is gone.
+- **User:** `username` is replaced with a unique `deleted-<id>-<rand>` tombstone, `email` is
+  cleared, and `password_hash` is replaced with a well-formed but unknown hash so the
+  account can never be re-authenticated. `is_admin`/`is_active` are cleared, which also
+  disables the user's client keys and admin API tokens (the auth layer rejects any
+  credential for an inactive account).
+
+There is no permanent-purge path in v1; tombstoned rows are hidden from routing and shown
+badged in the admin UI.
+
 ---
 
 ## 3. First-boot admin and the generated password

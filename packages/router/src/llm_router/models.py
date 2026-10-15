@@ -67,6 +67,9 @@ class User(SQLModel, table=True):
     is_admin: bool = False
     is_active: bool = True
     created_at: datetime = Field(default_factory=utcnow)
+    # Soft-delete tombstone (§16.8): set instead of hard-deleting so request history
+    # keeps its user attribution. Anonymized on delete (username/email/password wiped).
+    deleted_at: datetime | None = Field(default=None, index=True)
 
 
 class ClientKey(SQLModel, table=True):
@@ -95,6 +98,10 @@ class Server(SQLModel, table=True):
     share_scope: ShareScope = ShareScope.owner
     created_at: datetime = Field(default_factory=utcnow)
     last_seen_at: datetime | None = None
+    # Soft-delete tombstone (§16.8): keep the row + ServerMetrics so request/metric
+    # history stays attributed. Secrets (tunnel token, upstream key) and the engine URL
+    # are wiped on tombstone; the friendly name is kept.
+    deleted_at: datetime | None = Field(default=None, index=True)
 
 
 class ServerUser(SQLModel, table=True):

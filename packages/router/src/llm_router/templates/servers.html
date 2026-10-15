@@ -33,15 +33,29 @@
   </form>
 
   <h2>Registered servers</h2>
+  <p class="filterbar">
+    Show:
+    <a class="chip {% if deleted == 'all' %}chip-active{% endif %}" href="/servers?deleted=all">All</a>
+    <a class="chip {% if deleted == 'active' %}chip-active{% endif %}" href="/servers?deleted=active">Active</a>
+    <a class="chip {% if deleted == 'deleted' %}chip-active{% endif %}" href="/servers?deleted=deleted">Deleted</a>
+  </p>
   {% if servers %}
     {% for s in servers %}
-      <div class="card server-card">
+      <div class="card server-card{% if s.deleted_at %} server-deleted{% endif %}">
         <div class="server-head">
           <strong>{{ s.name }}</strong>
-          <span class="status status-{{ s.status.value }}">{{ s.status.value }}</span>
-          <span class="muted">{{ s.connect_mode.value }} · {{ s.engine_url }}</span>
+          {% if s.deleted_at %}
+            <span class="status status-offline">deleted</span>
+            <span class="muted">anonymized · {{ s.connect_mode.value }}</span>
+          {% else %}
+            <span class="status status-{{ s.status.value }}">{{ s.status.value }}</span>
+            <span class="muted">{{ s.connect_mode.value }} · {{ s.engine_url }}</span>
+          {% endif %}
         </div>
 
+        {% if s.deleted_at %}
+          <p class="muted">Deleted server — its metrics and request history are retained for analytics.</p>
+        {% else %}
         <form method="post" action="/servers/{{ s.id }}" class="inline-form">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
           <label>Name <input name="name" value="{{ s.name }}"></label>
@@ -74,7 +88,7 @@
             </form>
           {% endif %}
           <form method="post" action="/servers/{{ s.id }}/delete" class="inline"
-                onsubmit="return confirm('Delete server {{ s.name }}?');">
+                onsubmit="return confirm('Delete server {{ s.name }}? Its metrics and history are kept.');">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             <button type="submit" class="link danger">Delete</button>
           </form>
@@ -101,6 +115,7 @@
           </table>
         {% else %}
           <p class="muted">No models discovered yet.</p>
+        {% endif %}
         {% endif %}
       </div>
     {% endfor %}

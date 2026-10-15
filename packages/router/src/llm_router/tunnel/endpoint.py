@@ -31,7 +31,10 @@ async def _lookup_server(raw_token: str) -> Server | None:
     async with factory() as session:
         return (
             await session.exec(
-                select(Server).where(Server.tunnel_token_hash == sha256_hex(raw_token))
+                select(Server).where(
+                    Server.tunnel_token_hash == sha256_hex(raw_token),
+                    Server.deleted_at.is_(None),
+                )
             )
         ).first()
 

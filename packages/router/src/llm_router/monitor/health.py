@@ -50,7 +50,10 @@ async def health_check_cycle() -> None:
 
     factory = get_session_factory()
     async with factory() as session:
-        servers = [(s.id, s.connect_mode) for s in (await session.exec(select(Server))).all()]
+        servers = [
+            (s.id, s.connect_mode)
+            for s in (await session.exec(select(Server).where(Server.deleted_at.is_(None)))).all()
+        ]
 
     for server_id, connect_mode in servers:
         if server_id is None:

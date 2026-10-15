@@ -1,67 +1,105 @@
-"""Safe deletion helpers.
+"""Soft-deletion helpers (§16.8).
 
-The §9 schema declares foreign keys without ON DELETE cascade (and SQLite runs with
-``PRAGMA foreign_keys=ON``), so removing a server or user must clear its dependents
-explicitly. Request logs are preserved (their server/key references are nulled) so
-analytics history survives a server being torn down.
+Deleting an entity must never destroy analytics history. Servers and users are
+tombstoned — ``deleted_at`` stamped, secrets wiped, status deactivated — rather than
+removed, and client keys are revoked rather than deleted. Because the parent rows
+survive, ``RequestLog`` and ``ServerMetrics`` keep their server / key / user
+attribution, and the §9 foreign keys (declared without ON DELETE cascade, with
+``PRAGMA foreign_keys=ON``) are never orphaned.
+
+Tombstoned rows are excluded from routing, health, and discovery loops and shown
+badged in the admin UI. There is no permanent-purge path in v1.
 """
 from __future__ import annotations
 
-from sqlalchemy import delete, update
+import secrets
+
+from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
+from ..auth.keys import clear_key_cache
 from ..models import (
-    AdminApiToken,
     ClientKey,
     ConnectionPin,
-    InviteCode,
-    RequestLog,
     ResponseState,
     Server,
-    ServerMetrics,
     ServerModel,
+    ServerStatus,
     ServerUser,
     User,
+    utcnow,
 )
+from ..security import hash_password
 
 
-async def delete_server_cascade(db: AsyncSession, server_id: int) -> None:
-    """Remove a server and every row that references it; keep RequestLog (null the ref)."""
-    await db.exec(update(RequestLog).where(RequestLog.server_id == server_id).values(server_id=None))
-    for model in (ServerModel, ServerUser, ConnectionPin, ServerMetrics, ResponseState):
-        await db.exec(delete(model).where(model.server_id == server_id))
+async def tombstone_server(db: AsyncSession, server_id: int) -> None:
+    """Deactivate + anonymize a server; keep it and its ServerMetrics for history.
+
+    Wipes the connection secrets and dial target (tunnel token, upstream API key,
+    engine URL) but keeps the friendly name so the tombstone stays recognizable in
+    analytics. Operational rows (discovered models, share grants, pins, sticky
+    response-state) are dropped; stats (ServerMetrics, RequestLog) are preserved.
+    """
     server = await db.get(Server, server_id)
-    if server is not None:
-        await db.delete(server)
+    if server is None or server.deleted_at is not None:
+        return
+    server.deleted_at = utcnow()
+    server.status = ServerStatus.offline
+    server.tunnel_token_hash = None
+    server.engine_api_key_enc = None
+    server.engine_url = ""
+    db.add(server)
+
+    for model in (ServerModel, ServerUser, ConnectionPin, ResponseState):
+        await db.exec(delete(model).where(model.server_id == server_id))
 
 
-async def delete_user_cascade(db: AsyncSession, user_id: int) -> None:
-    """Remove a user plus their servers, keys, tokens, and invite codes (cascade-safe)."""
-    # 1) Owned servers (and their dependents) first.
-    for server in (await db.exec(select(Server).where(Server.owner_id == user_id))).all():
-        await delete_server_cascade(db, server.id)
+async def deactivate_user(db: AsyncSession, user_id: int) -> None:
+    """Deactivate + anonymize a user; revoke their keys and tombstone their servers.
 
-    # 2) Client keys: null log/response refs, drop pins, then the key rows.
-    for key in (await db.exec(select(ClientKey).where(ClientKey.user_id == user_id))).all():
-        await db.exec(update(RequestLog).where(RequestLog.key_id == key.id).values(key_id=None))
-        await db.exec(update(ResponseState).where(ResponseState.key_id == key.id).values(key_id=None))
-        await db.exec(delete(ConnectionPin).where(ConnectionPin.key_id == key.id))
-        await db.exec(delete(ClientKey).where(ClientKey.id == key.id))
-
-    # 2b) The user's own request history: null the user ref so analytics survive.
-    await db.exec(update(RequestLog).where(RequestLog.user_id == user_id).values(user_id=None))
-
-    # 3) Admin API tokens.
-    await db.exec(delete(AdminApiToken).where(AdminApiToken.user_id == user_id))
-
-    # 4) Invite codes: null "used_by" refs, delete codes this user created.
-    await db.exec(update(InviteCode).where(InviteCode.used_by == user_id).values(used_by=None))
-    await db.exec(delete(InviteCode).where(InviteCode.created_by == user_id))
-
-    # 5) Grants on other users' servers.
-    await db.exec(delete(ServerUser).where(ServerUser.user_id == user_id))
-
+    The account row survives (so ``RequestLog.user_id`` stays attributed) but is made
+    unusable: a unique tombstone username, no email, an unverifiable password hash,
+    and ``is_admin``/``is_active`` cleared. Their client keys are revoked (kept, so
+    per-key stats survive) and their servers are tombstoned (kept, so per-server stats
+    survive). Admin API tokens are left in place but become inert — the auth layer
+    rejects any credential for an inactive user.
+    """
     user = await db.get(User, user_id)
-    if user is not None:
-        await db.delete(user)
+    if user is None or user.deleted_at is not None:
+        return
+    now = utcnow()
+    user.username = f"deleted-{user.id}-{secrets.token_hex(4)}"
+    user.email = None
+    # A well-formed but unknown hash: verify_password can never succeed, and
+    # needs_rehash never sees a malformed value.
+    user.password_hash = hash_password(secrets.token_urlsafe(24))
+    user.is_admin = False
+    user.is_active = False
+    user.deleted_at = now
+    db.add(user)
+
+    # Revoke (do not delete) their client keys so RequestLog.key_id stays attributed.
+    keys = (
+        await db.exec(
+            select(ClientKey).where(
+                ClientKey.user_id == user_id, ClientKey.revoked_at.is_(None)
+            )
+        )
+    ).all()
+    for key in keys:
+        key.revoked_at = now
+        db.add(key)
+    if keys:
+        clear_key_cache()
+
+    # Tombstone (do not delete) their servers so ServerMetrics + request history survive.
+    for server in (
+        await db.exec(
+            select(Server).where(Server.owner_id == user_id, Server.deleted_at.is_(None))
+        )
+    ).all():
+        await tombstone_server(db, server.id)
+
+    # A deactivated user keeps no access grants on other users' servers.
+    await db.exec(delete(ServerUser).where(ServerUser.user_id == user_id))

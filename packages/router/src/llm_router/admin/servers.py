@@ -3,11 +3,12 @@
 Creates tunnel/direct servers, mints per-server tunnel tokens (SHA-256 stored, shown
 once), and returns the copy-paste agent Docker command. Also covers the Phase 8 admin
 surface: settings editing (name/engine URL/max-concurrent/node type/share scope), token
-regeneration and revocation, and cascade-safe deletion.
+regeneration and revocation, and soft (tombstone) deletion that anonymizes the server
+while preserving its metrics and request attribution (§16.8).
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
@@ -23,7 +24,7 @@ from ..proxy.ssrf import validate_engine_url
 from ..schemas.admin import ServerCreate, ServerCreated, ServerOut, ServerUpdate
 from ..security import encrypt_secret
 from ..tunnel.registry import registry
-from .cascade import delete_server_cascade
+from .cascade import tombstone_server
 
 router = APIRouter(prefix="/admin/api/v1/servers", tags=["admin-servers"])
 
@@ -47,13 +48,18 @@ def _to_out(server: Server) -> ServerOut:
         created_at=server.created_at,
         last_seen_at=server.last_seen_at,
         online=registry.is_online(server.id),
+        deleted=server.deleted_at is not None,
     )
 
 
-async def _get_owned(server_id: int, user: User, db: AsyncSession) -> Server:
+async def _get_owned(
+    server_id: int, user: User, db: AsyncSession, *, include_deleted: bool = False
+) -> Server:
     server = await db.get(Server, server_id)
     if server is None or (server.owner_id != user.id and not user.is_admin):
         raise HTTPException(status_code=404, detail="Server not found")
+    if server.deleted_at is not None and not include_deleted:
+        raise HTTPException(status_code=410, detail="Server has been deleted")
     return server
 
 
@@ -112,13 +118,16 @@ async def create_server(
 async def list_servers(
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
+    deleted: str = Query("all", pattern="^(all|active|deleted)$"),
 ) -> list[ServerOut]:
-    if user.is_admin:
-        rows = (await db.exec(select(Server).order_by(Server.id))).all()
-    else:
-        rows = (
-            await db.exec(select(Server).where(Server.owner_id == user.id).order_by(Server.id))
-        ).all()
+    stmt = select(Server).order_by(Server.id)
+    if deleted == "active":
+        stmt = stmt.where(Server.deleted_at.is_(None))
+    elif deleted == "deleted":
+        stmt = stmt.where(Server.deleted_at.is_not(None))
+    if not user.is_admin:
+        stmt = stmt.where(Server.owner_id == user.id)
+    rows = (await db.exec(stmt)).all()
     return [_to_out(s) for s in rows]
 
 
@@ -128,7 +137,7 @@ async def get_server(
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> ServerOut:
-    return _to_out(await _get_owned(server_id, user, db))
+    return _to_out(await _get_owned(server_id, user, db, include_deleted=True))
 
 
 @router.patch("/{server_id}", response_model=ServerOut)
@@ -213,8 +222,8 @@ async def delete_server(
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> Response:
-    server = await _get_owned(server_id, user, db)
+    server = await _get_owned(server_id, user, db, include_deleted=True)
     await _close_live(server_id)
-    await delete_server_cascade(db, server_id)
+    await tombstone_server(db, server.id)
     await db.commit()
     return Response(status_code=204)

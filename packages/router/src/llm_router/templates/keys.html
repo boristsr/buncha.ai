@@ -30,6 +30,12 @@
   </form>
 
   <h2>Your keys</h2>
+  <p class="filterbar">
+    Show:
+    <a class="chip {% if deleted == 'all' %}chip-active{% endif %}" href="/keys?deleted=all">All</a>
+    <a class="chip {% if deleted == 'active' %}chip-active{% endif %}" href="/keys?deleted=active">Active</a>
+    <a class="chip {% if deleted == 'deleted' %}chip-active{% endif %}" href="/keys?deleted=deleted">Revoked</a>
+  </p>
   {% if keys %}
     <table class="data">
       <thead>

@@ -1,12 +1,14 @@
 """Users REST API (§10.1, §10.4): admin CRUD over accounts and pending signup requests.
 
 Admins can create accounts directly (bypassing invite codes), toggle the admin flag,
-deactivate/reactivate, reset a password, and delete (cascade-safe). Signup requests that
-arrived without an invite code are approved (creating the account) or denied here.
+deactivate/reactivate, reset a password, and soft-delete (deactivate + anonymize, which
+revokes the user's keys and tombstones their servers so analytics history survives).
+Signup requests that arrived without an invite code are approved (creating the account)
+or denied here.
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy import func
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
@@ -16,7 +18,7 @@ from ..db import session_scope
 from ..models import PendingSignup, User
 from ..schemas.admin import PendingSignupOut, UserCreate, UserOut, UserUpdate
 from ..security import hash_password
-from .cascade import delete_user_cascade
+from .cascade import deactivate_user
 
 router = APIRouter(prefix="/admin/api/v1/users", tags=["admin-users"])
 
@@ -25,6 +27,7 @@ def _to_out(user: User) -> UserOut:
     return UserOut(
         id=user.id, username=user.username, email=user.email,
         is_admin=user.is_admin, is_active=user.is_active, created_at=user.created_at,
+        deleted=user.deleted_at is not None,
     )
 
 
@@ -90,8 +93,14 @@ async def deny_pending(
 async def list_users(
     admin: User = Depends(require_admin),
     db: AsyncSession = Depends(session_scope),
+    deleted: str = Query("all", pattern="^(all|active|deleted)$"),
 ) -> list[UserOut]:
-    rows = (await db.exec(select(User).order_by(User.id))).all()
+    stmt = select(User).order_by(User.id)
+    if deleted == "active":
+        stmt = stmt.where(User.deleted_at.is_(None))
+    elif deleted == "deleted":
+        stmt = stmt.where(User.deleted_at.is_not(None))
+    rows = (await db.exec(stmt)).all()
     return [_to_out(u) for u in rows]
 
 
@@ -138,6 +147,8 @@ async def update_user(
     user = await db.get(User, user_id)
     if user is None:
         raise HTTPException(status_code=404, detail="User not found")
+    if user.deleted_at is not None:
+        raise HTTPException(status_code=410, detail="User has been deleted")
     if payload.email is not None:
         user.email = payload.email
     if payload.is_admin is not None and payload.is_admin != user.is_admin:
@@ -167,7 +178,9 @@ async def delete_user(
         raise HTTPException(status_code=404, detail="User not found")
     if user.id == admin.id:
         raise HTTPException(status_code=400, detail="Cannot delete your own account")
+    if user.deleted_at is not None:
+        raise HTTPException(status_code=410, detail="User has already been deleted")
     await _ensure_not_last_admin(db, user)
-    await delete_user_cascade(db, user_id)
+    await deactivate_user(db, user_id)
     await db.commit()
     return Response(status_code=204)

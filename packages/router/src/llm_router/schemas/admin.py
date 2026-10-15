@@ -68,6 +68,7 @@ class ServerOut(BaseModel):
     created_at: datetime
     last_seen_at: datetime | None = None
     online: bool = False  # live tunnel connection present (§4)
+    deleted: bool = False  # soft-deleted tombstone (§16.8)
 
 
 class ServerCreated(ServerOut):
@@ -133,6 +134,7 @@ class UserOut(BaseModel):
     is_admin: bool
     is_active: bool
     created_at: datetime
+    deleted: bool = False  # soft-deleted tombstone (§16.8)
 
 
 class PendingSignupOut(BaseModel):

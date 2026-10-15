@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import timedelta
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, Form, Request
+from fastapi import APIRouter, Depends, Form, Query, Request
 from fastapi.responses import RedirectResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -40,7 +40,7 @@ from ..proxy.ssrf import validate_engine_url
 from ..security import hash_password, needs_rehash, verify_password
 from ..settings_runtime import RUNTIME_SETTINGS, reset_runtime_settings, set_runtime_setting
 from ..tunnel.registry import registry
-from .cascade import delete_server_cascade, delete_user_cascade
+from .cascade import deactivate_user, tombstone_server
 
 TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates"
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
@@ -265,12 +265,26 @@ async def analytics_page(
 
 
 # --------------------------------------------------------------------------- servers (§10.1, §10.3)
-async def _list_servers(user: User, db: AsyncSession) -> list[Server]:
-    if user.is_admin:
-        rows = (await db.exec(select(Server).order_by(Server.id))).all()
-    else:
-        rows = (await db.exec(select(Server).where(Server.owner_id == user.id).order_by(Server.id))).all()
-    return rows
+def _apply_deleted(stmt, column, deleted: str):
+    """Filter a listing to active-only, deleted-only, or all (default) rows."""
+    if deleted == "active":
+        return stmt.where(column.is_(None))
+    if deleted == "deleted":
+        return stmt.where(column.is_not(None))
+    return stmt
+
+
+def _norm_deleted(value: str) -> str:
+    """Clamp a query-string filter to one of all/active/deleted."""
+    return value if value in ("all", "active", "deleted") else "all"
+
+
+async def _list_servers(user: User, db: AsyncSession, *, deleted: str = "all") -> list[Server]:
+    stmt = select(Server).order_by(Server.id)
+    stmt = _apply_deleted(stmt, Server.deleted_at, deleted)
+    if not user.is_admin:
+        stmt = stmt.where(Server.owner_id == user.id)
+    return (await db.exec(stmt)).all()
 
 
 async def _server_models_map(db: AsyncSession, servers: list[Server]) -> dict[int, list[ServerModel]]:
@@ -288,31 +302,38 @@ async def _server_models_map(db: AsyncSession, servers: list[Server]) -> dict[in
     return out
 
 
-async def _owned_server(server_id: int, user: User, db: AsyncSession) -> Server | None:
+async def _owned_server(
+    server_id: int, user: User, db: AsyncSession, *, include_deleted: bool = False
+) -> Server | None:
     server = await db.get(Server, server_id)
     if server is None or (server.owner_id != user.id and not user.is_admin):
+        return None
+    if server.deleted_at is not None and not include_deleted:
         return None
     return server
 
 
-async def _render_servers(request, user, db, *, command=None, created_name=None, status_code=200):
-    servers = await _list_servers(user, db)
+async def _render_servers(
+    request, user, db, *, command=None, created_name=None, status_code=200, deleted="all"
+):
+    servers = await _list_servers(user, db, deleted=deleted)
     models = await _server_models_map(db, servers)
     return render(
         request, "servers.html", user=user, servers=servers, models=models,
-        command=command, created_name=created_name, status_code=status_code,
+        command=command, created_name=created_name, status_code=status_code, deleted=deleted,
     )
 
 
 @router.get("/servers")
 async def servers_page(
     request: Request,
+    deleted: str = Query("all"),
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
 ):
     if user is None:
         return RedirectResponse("/login", status_code=303)
-    return await _render_servers(request, user, db)
+    return await _render_servers(request, user, db, deleted=_norm_deleted(deleted))
 
 
 @router.post("/servers")
@@ -442,36 +463,38 @@ async def servers_delete(
     if user is None:
         return RedirectResponse("/login", status_code=303)
     validate_csrf(request, csrf_token)
-    server = await _owned_server(server_id, user, db)
+    server = await _owned_server(server_id, user, db, include_deleted=True)
     if server is None:
         return await _redirect(request, "/servers", category="error", message="Server not found.")
     conn = registry.get(server.id)
     if conn is not None:
         await conn.close(1000, "deleted")
-    await delete_server_cascade(db, server.id)
+    await tombstone_server(db, server.id)
     await db.commit()
     return await _redirect(request, "/servers", category="success", message="Server deleted.")
 
 
 # --------------------------------------------------------------------------- client keys (§10.1)
-async def _list_keys(user: User, db: AsyncSession) -> list[ClientKey]:
-    if user.is_admin:
-        rows = (await db.exec(select(ClientKey).order_by(ClientKey.id))).all()
-    else:
-        rows = (await db.exec(select(ClientKey).where(ClientKey.user_id == user.id).order_by(ClientKey.id))).all()
-    return rows
+async def _list_keys(user: User, db: AsyncSession, *, deleted: str = "all") -> list[ClientKey]:
+    stmt = select(ClientKey).order_by(ClientKey.id)
+    stmt = _apply_deleted(stmt, ClientKey.revoked_at, deleted)
+    if not user.is_admin:
+        stmt = stmt.where(ClientKey.user_id == user.id)
+    return (await db.exec(stmt)).all()
 
 
 @router.get("/keys")
 async def keys_page(
     request: Request,
+    deleted: str = Query("all"),
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
 ):
     if user is None:
         return RedirectResponse("/login", status_code=303)
-    keys = await _list_keys(user, db)
-    return render(request, "keys.html", user=user, keys=keys, new_key=None)
+    deleted = _norm_deleted(deleted)
+    keys = await _list_keys(user, db, deleted=deleted)
+    return render(request, "keys.html", user=user, keys=keys, new_key=None, deleted=deleted)
 
 
 @router.post("/keys")
@@ -498,7 +521,7 @@ async def keys_create(
     )
     db.add(record)
     await db.commit()
-    return render(request, "keys.html", user=user, keys=await _list_keys(user, db), new_key=raw)
+    return render(request, "keys.html", user=user, keys=await _list_keys(user, db), new_key=raw, deleted="all")
 
 
 @router.post("/keys/{key_id}/revoke")
@@ -535,14 +558,17 @@ async def _require_admin_page(request: Request, user: User | None):
 @router.get("/users")
 async def users_page(
     request: Request,
+    deleted: str = Query("all"),
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
 ):
     if (resp := await _require_admin_page(request, user)) is not None:
         return resp
-    users = (await db.exec(select(User).order_by(User.id))).all()
+    deleted = _norm_deleted(deleted)
+    stmt = _apply_deleted(select(User).order_by(User.id), User.deleted_at, deleted)
+    users = (await db.exec(stmt)).all()
     pending = (await db.exec(select(PendingSignup).order_by(PendingSignup.requested_at))).all()
-    return render(request, "users.html", user=user, users=users, pending=pending)
+    return render(request, "users.html", user=user, users=users, pending=pending, deleted=deleted)
 
 
 @router.post("/users")
@@ -586,7 +612,7 @@ async def users_toggle_admin(
         return resp
     validate_csrf(request, csrf_token)
     target = await db.get(User, user_id)
-    if target is None:
+    if target is None or target.deleted_at is not None:
         return await _redirect(request, "/users", category="error", message="User not found.")
     if target.is_admin and not await _has_other_admin(db, target):
         return await _redirect(request, "/users", category="error", message="Cannot remove the last admin.")
@@ -608,7 +634,7 @@ async def users_toggle_active(
         return resp
     validate_csrf(request, csrf_token)
     target = await db.get(User, user_id)
-    if target is None:
+    if target is None or target.deleted_at is not None:
         return await _redirect(request, "/users", category="error", message="User not found.")
     if target.is_active and not await _has_other_admin(db, target):
         return await _redirect(request, "/users", category="error", message="Cannot deactivate the last admin.")
@@ -634,9 +660,11 @@ async def users_delete(
         return await _redirect(request, "/users", category="error", message="User not found.")
     if target.id == user.id:
         return await _redirect(request, "/users", category="error", message="Cannot delete your own account.")
+    if target.deleted_at is not None:
+        return await _redirect(request, "/users", category="error", message="User is already deleted.")
     if not await _has_other_admin(db, target):
         return await _redirect(request, "/users", category="error", message="Cannot delete the last admin.")
-    await delete_user_cascade(db, user_id)
+    await deactivate_user(db, user_id)
     await db.commit()
     return await _redirect(request, "/users", category="success", message="User deleted.")
 
