@@ -13,9 +13,11 @@ import re
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
+from llm_router.auth.keys import KeyPrincipal
 from llm_router.db import get_session_factory
 from llm_router.main import app
-from llm_router.models import Server, ServerUser, User
+from llm_router.models import KeyPriority, Server, ServerUser, User
+from llm_router.proxy.eligibility import authorized_servers
 
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
@@ -72,9 +74,9 @@ def _granted_user_ids(server_id: int) -> set[int]:
     return asyncio.run(_go())
 
 
-def _update(client: TestClient, sid: int, *, share_scope: str, share_user_ids=None):
+def _update(client: TestClient, sid: int, *, share_scope: str, share_user_ids=None, name="share-srv"):
     data = {
-        "name": "share-srv", "engine_url": DEAD_ENGINE, "max_concurrent": "8",
+        "name": name, "engine_url": DEAD_ENGINE, "max_concurrent": "8",
         "node_type": "auto", "share_scope": share_scope, "csrf_token": _csrf(client),
     }
     if share_user_ids is not None:
@@ -152,3 +154,44 @@ def test_switching_scope_away_from_specific_clears_grants():
         _login(c)
         _update(c, sid, share_scope="all")
     assert _granted_user_ids(sid) == set()
+
+
+def test_private_key_only_uses_own_servers():
+    """privacy_mode is a routing restriction, not a logging toggle (§6.5).
+
+    A private key may only route to servers it owns; it never uses servers shared to it
+    by others. Request logs never contain message contents for any key regardless.
+    """
+    with TestClient(app) as c:
+        _login(c)
+        # A direct server owned by the admin, made shareable to everyone.
+        c.post("/servers", data={"name": "priv-srv", "engine_url": DEAD_ENGINE,
+                                 "connect_mode": "direct", "csrf_token": _csrf(c)})
+        c.post("/users", data={"username": "friend", "password": "friendpasswd",
+                               "csrf_token": _csrf(c)})
+
+    sid = _id_by_name(Server, "priv-srv")
+    friend = _user_id_by_name("friend")
+    owner = _user_id_by_name(ADMIN_USER)
+
+    with TestClient(app) as c:
+        _login(c)
+        _update(c, sid, share_scope="all", name="priv-srv")
+
+    def eligible(user_id: int, privacy: bool) -> list[int]:
+        principal = KeyPrincipal(key_id=1, user_id=user_id, priority=KeyPriority.medium,
+                                 privacy_mode=privacy, is_admin=False)
+
+        async def _go() -> list[int]:
+            factory = get_session_factory()
+            async with factory() as session:
+                return [s.id for s in await authorized_servers(session, principal)]
+
+        return asyncio.run(_go())
+
+    # A normal key may route through the shared server.
+    assert sid in eligible(friend, privacy=False)
+    # A private key never leaves the servers it owns — the shared server is excluded.
+    assert sid not in eligible(friend, privacy=True)
+    # A private key still uses its own server.
+    assert sid in eligible(owner, privacy=True)

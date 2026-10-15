@@ -25,7 +25,8 @@
         <option value="low">low</option>
       </select>
     </label>
-    <label class="checkbox"><input type="checkbox" name="privacy_mode"> Privacy mode (redact prompt logs)</label>
+    <label class="checkbox"><input type="checkbox" name="privacy_mode"> Private — own servers only</label>
+    <small class="hint">A private key only routes to servers you own — it never uses servers shared with you. Request logs never contain prompt or completion text, for any key.</small>
     <button type="submit">Create key</button>
   </form>
 
@@ -39,7 +40,7 @@
   {% if keys %}
     <table class="data">
       <thead>
-        <tr><th>Name</th><th>Prefix</th><th>Priority</th><th>Privacy</th><th>Created</th><th>Status</th><th></th></tr>
+        <tr><th>Name</th><th>Prefix</th><th>Priority</th><th>Private</th><th>Created</th><th>Status</th><th></th></tr>
       </thead>
       <tbody>
         {% for k in keys %}
@@ -47,7 +48,7 @@
             <td>{{ k.name }}</td>
             <td><code>{{ k.key_prefix }}…</code></td>
             <td>{{ k.priority.value }}</td>
-            <td>{{ 'on' if k.privacy_mode else 'off' }}</td>
+            <td>{{ 'own only' if k.privacy_mode else 'shared ok' }}</td>
             <td>{{ k.created_at.strftime('%Y-%m-%d %H:%M') }}</td>
             <td>
               {% if k.revoked_at %}<span class="status status-offline">revoked</span>
