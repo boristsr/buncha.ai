@@ -55,7 +55,7 @@ def test_ssr_servers_page_and_register():
         _login(c)
         page = c.get("/servers")
         assert page.status_code == 200
-        assert "Register a tunnel server" in page.text
+        assert "Register a server" in page.text
 
         token = c.cookies.get("lr_csrf")
         r = c.post(

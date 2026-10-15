@@ -13,15 +13,33 @@ from sqlmodel import select
 from ..auth.csrf import get_csrf_token, set_csrf_cookie, validate_csrf
 from ..auth.deps import get_current_user
 from ..auth.flash import clear_flash, peek_flash, set_flash
+from ..auth.keys import clear_key_cache
 from ..auth.sessions import clear_session_cookie, set_session_cookie
-from ..auth.tokens import generate_tunnel_token, hash_token
+from ..auth.tokens import generate_client_key, generate_tunnel_token, hash_token, key_prefix
 from ..command import generate_docker_command
 from ..config import get_settings
 from ..db import session_scope
-from ..models import ConnectMode, InviteCode, Server, User, utcnow
+from ..models import (
+    ClientKey,
+    ConnectMode,
+    InviteCode,
+    KeyPriority,
+    NodeType,
+    PendingSignup,
+    Server,
+    ServerModel,
+    ShareScope,
+    User,
+    VirtualProfile,
+    VirtualStrategy,
+    utcnow,
+)
 from ..monitor import analytics
+from ..proxy.discovery import discover_server
 from ..security import hash_password, needs_rehash, verify_password
+from ..settings_runtime import RUNTIME_SETTINGS, reset_runtime_settings, set_runtime_setting
 from ..tunnel.registry import registry
+from .cascade import delete_server_cascade, delete_user_cascade
 
 TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates"
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
@@ -121,17 +139,30 @@ async def signup_submit(
     if username and (await db.exec(select(User).where(User.username == username))).first():
         errors.append("That username is already taken.")
 
-    invite: InviteCode | None = None
+    # No code → a pending signup request an admin approves on the Users page (§10.4).
     if not code:
-        errors.append("Signup is gated — an invite code is required.")
-    else:
-        invite = await db.get(InviteCode, code)
-        if invite is None:
-            errors.append("Invalid invite code.")
-        elif invite.expires_at < utcnow():
-            errors.append("That invite code has expired.")
-        elif invite.use_count >= invite.max_uses:
-            errors.append("That invite code has already been used.")
+        pending = (
+            await db.exec(select(PendingSignup).where(PendingSignup.username == username))
+        ).first()
+        if pending is not None:
+            errors.append("A signup request for that username is already pending approval.")
+        if errors:
+            return render(request, "signup.html", errors=errors, username=username, code=code,
+                          status_code=422)
+        db.add(PendingSignup(username=username, password_hash=hash_password(password)))
+        await db.commit()
+        return await _redirect(
+            request, "/login", category="success",
+            message="Signup request submitted — an admin must approve it before you can sign in.",
+        )
+
+    invite = await db.get(InviteCode, code)
+    if invite is None:
+        errors.append("Invalid invite code.")
+    elif invite.expires_at < utcnow():
+        errors.append("That invite code has expired.")
+    elif invite.use_count >= invite.max_uses:
+        errors.append("That invite code has already been used.")
 
     if errors:
         return render(request, "signup.html", errors=errors, username=username, code=code,
@@ -143,6 +174,7 @@ async def signup_submit(
     await db.refresh(user)
 
     invite.use_count += 1
+    invite.used_by = user.id
     db.add(invite)
     await db.commit()
 
@@ -231,13 +263,44 @@ async def analytics_page(
     )
 
 
-# --------------------------------------------------------------------------- servers (registration flow)
+# --------------------------------------------------------------------------- servers (§10.1, §10.3)
 async def _list_servers(user: User, db: AsyncSession) -> list[Server]:
     if user.is_admin:
         rows = (await db.exec(select(Server).order_by(Server.id))).all()
     else:
         rows = (await db.exec(select(Server).where(Server.owner_id == user.id).order_by(Server.id))).all()
     return rows
+
+
+async def _server_models_map(db: AsyncSession, servers: list[Server]) -> dict[int, list[ServerModel]]:
+    ids = [s.id for s in servers]
+    out: dict[int, list[ServerModel]] = {}
+    if not ids:
+        return out
+    rows = (
+        await db.exec(
+            select(ServerModel).where(ServerModel.server_id.in_(ids)).order_by(ServerModel.model_id)
+        )
+    ).all()
+    for row in rows:
+        out.setdefault(row.server_id, []).append(row)
+    return out
+
+
+async def _owned_server(server_id: int, user: User, db: AsyncSession) -> Server | None:
+    server = await db.get(Server, server_id)
+    if server is None or (server.owner_id != user.id and not user.is_admin):
+        return None
+    return server
+
+
+async def _render_servers(request, user, db, *, command=None, created_name=None, status_code=200):
+    servers = await _list_servers(user, db)
+    models = await _server_models_map(db, servers)
+    return render(
+        request, "servers.html", user=user, servers=servers, models=models,
+        command=command, created_name=created_name, status_code=status_code,
+    )
 
 
 @router.get("/servers")
@@ -248,8 +311,7 @@ async def servers_page(
 ):
     if user is None:
         return RedirectResponse("/login", status_code=303)
-    servers = await _list_servers(user, db)
-    return render(request, "servers.html", user=user, servers=servers, command=None, created_name=None)
+    return await _render_servers(request, user, db)
 
 
 @router.post("/servers")
@@ -257,6 +319,7 @@ async def servers_register(
     request: Request,
     name: str = Form(...),
     engine_url: str = Form(default="http://127.0.0.1:8000"),
+    connect_mode: str = Form(default="tunnel"),
     csrf_token: str = Form(...),
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
@@ -266,19 +329,551 @@ async def servers_register(
     validate_csrf(request, csrf_token)
     name = name.strip() or "server"
     engine_url = engine_url.strip() or "http://127.0.0.1:8000"
+    mode = ConnectMode.direct if connect_mode == "direct" else ConnectMode.tunnel
 
-    token = generate_tunnel_token()
+    token = None
     server = Server(
         owner_id=user.id,
         name=name,
-        connect_mode=ConnectMode.tunnel,
+        connect_mode=mode,
         engine_url=engine_url,
-        tunnel_token_hash=hash_token(token),
     )
+    if mode == ConnectMode.tunnel:
+        token = generate_tunnel_token()
+        server.tunnel_token_hash = hash_token(token)
     db.add(server)
     await db.commit()
     await db.refresh(server)
 
-    command = generate_docker_command(get_settings(), token, engine_url, request)
-    servers = await _list_servers(user, db)
-    return render(request, "servers.html", user=user, servers=servers, command=command, created_name=name)
+    if mode == ConnectMode.direct:
+        await discover_server(server.id)
+        command = None
+    else:
+        command = generate_docker_command(get_settings(), token, engine_url, request)
+    return await _render_servers(request, user, db, command=command, created_name=name)
+
+
+@router.post("/servers/{server_id}")
+async def servers_update(
+    request: Request,
+    server_id: int,
+    name: str = Form(...),
+    engine_url: str = Form(...),
+    max_concurrent: int = Form(...),
+    node_type: str = Form(...),
+    share_scope: str = Form(...),
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    validate_csrf(request, csrf_token)
+    server = await _owned_server(server_id, user, db)
+    if server is None:
+        return await _redirect(request, "/servers", category="error", message="Server not found.")
+
+    url_changed = engine_url.strip() != server.engine_url
+    server.name = name.strip() or server.name
+    server.engine_url = engine_url.strip() or server.engine_url
+    server.max_concurrent = max(1, min(int(max_concurrent), 64))
+    server.node_type = NodeType(node_type)
+    server.share_scope = ShareScope(share_scope)
+    db.add(server)
+    await db.commit()
+
+    if url_changed and server.connect_mode == ConnectMode.direct:
+        await discover_server(server.id)
+    return await _redirect(request, "/servers", category="success", message="Server updated.")
+
+
+@router.post("/servers/{server_id}/regenerate")
+async def servers_regenerate(
+    request: Request,
+    server_id: int,
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    validate_csrf(request, csrf_token)
+    server = await _owned_server(server_id, user, db)
+    if server is None or server.connect_mode != ConnectMode.tunnel:
+        return await _redirect(request, "/servers", category="error", message="Not a tunnel server.")
+
+    token = generate_tunnel_token()
+    server.tunnel_token_hash = hash_token(token)
+    db.add(server)
+    await db.commit()
+    conn = registry.get(server.id)
+    if conn is not None:
+        await conn.close(1000, "token regenerated")
+    command = generate_docker_command(get_settings(), token, server.engine_url, request)
+    return await _render_servers(request, user, db, command=command, created_name=server.name)
+
+
+@router.post("/servers/{server_id}/delete")
+async def servers_delete(
+    request: Request,
+    server_id: int,
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    validate_csrf(request, csrf_token)
+    server = await _owned_server(server_id, user, db)
+    if server is None:
+        return await _redirect(request, "/servers", category="error", message="Server not found.")
+    conn = registry.get(server.id)
+    if conn is not None:
+        await conn.close(1000, "deleted")
+    await delete_server_cascade(db, server.id)
+    await db.commit()
+    return await _redirect(request, "/servers", category="success", message="Server deleted.")
+
+
+# --------------------------------------------------------------------------- client keys (§10.1)
+async def _list_keys(user: User, db: AsyncSession) -> list[ClientKey]:
+    if user.is_admin:
+        rows = (await db.exec(select(ClientKey).order_by(ClientKey.id))).all()
+    else:
+        rows = (await db.exec(select(ClientKey).where(ClientKey.user_id == user.id).order_by(ClientKey.id))).all()
+    return rows
+
+
+@router.get("/keys")
+async def keys_page(
+    request: Request,
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    keys = await _list_keys(user, db)
+    return render(request, "keys.html", user=user, keys=keys, new_key=None)
+
+
+@router.post("/keys")
+async def keys_create(
+    request: Request,
+    name: str = Form(...),
+    priority: str = Form(default="medium"),
+    privacy_mode: str | None = Form(default=None),
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    validate_csrf(request, csrf_token)
+    raw = generate_client_key()
+    record = ClientKey(
+        user_id=user.id,
+        name=name.strip() or "key",
+        key_hash=hash_token(raw),
+        key_prefix=key_prefix(raw),
+        priority=KeyPriority(priority),
+        privacy_mode=privacy_mode is not None,
+    )
+    db.add(record)
+    await db.commit()
+    return render(request, "keys.html", user=user, keys=await _list_keys(user, db), new_key=raw)
+
+
+@router.post("/keys/{key_id}/revoke")
+async def keys_revoke(
+    request: Request,
+    key_id: int,
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    validate_csrf(request, csrf_token)
+    record = await db.get(ClientKey, key_id)
+    if record is None or (record.user_id != user.id and not user.is_admin):
+        return await _redirect(request, "/keys", category="error", message="Key not found.")
+    if record.revoked_at is None:
+        record.revoked_at = utcnow()
+        db.add(record)
+        await db.commit()
+    clear_key_cache()
+    return await _redirect(request, "/keys", category="success", message="Key revoked.")
+
+
+# --------------------------------------------------------------------------- users (§10.1, §10.4)
+async def _require_admin_page(request: Request, user: User | None):
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    if not user.is_admin:
+        return await _redirect(request, "/", category="error", message="Admin access required.")
+    return None
+
+
+@router.get("/users")
+async def users_page(
+    request: Request,
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    if (resp := await _require_admin_page(request, user)) is not None:
+        return resp
+    users = (await db.exec(select(User).order_by(User.id))).all()
+    pending = (await db.exec(select(PendingSignup).order_by(PendingSignup.requested_at))).all()
+    return render(request, "users.html", user=user, users=users, pending=pending)
+
+
+@router.post("/users")
+async def users_create(
+    request: Request,
+    username: str = Form(...),
+    password: str = Form(...),
+    is_admin: str | None = Form(default=None),
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    if (resp := await _require_admin_page(request, user)) is not None:
+        return resp
+    validate_csrf(request, csrf_token)
+    username = username.strip()
+    if len(username) < 3 or len(password) < MIN_PASSWORD_LEN:
+        return await _redirect(
+            request, "/users", category="error",
+            message=f"Username ≥3 chars and password ≥{MIN_PASSWORD_LEN} chars required.",
+        )
+    if (await db.exec(select(User).where(User.username == username))).first():
+        return await _redirect(request, "/users", category="error", message="Username already exists.")
+    db.add(User(
+        username=username, password_hash=hash_password(password),
+        is_admin=is_admin is not None,
+    ))
+    await db.commit()
+    return await _redirect(request, "/users", category="success", message=f"User {username} created.")
+
+
+@router.post("/users/{user_id}/toggle-admin")
+async def users_toggle_admin(
+    request: Request,
+    user_id: int,
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    if (resp := await _require_admin_page(request, user)) is not None:
+        return resp
+    validate_csrf(request, csrf_token)
+    target = await db.get(User, user_id)
+    if target is None:
+        return await _redirect(request, "/users", category="error", message="User not found.")
+    if target.is_admin and not await _has_other_admin(db, target):
+        return await _redirect(request, "/users", category="error", message="Cannot remove the last admin.")
+    target.is_admin = not target.is_admin
+    db.add(target)
+    await db.commit()
+    return await _redirect(request, "/users", category="success", message="Admin flag updated.")
+
+
+@router.post("/users/{user_id}/toggle-active")
+async def users_toggle_active(
+    request: Request,
+    user_id: int,
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    if (resp := await _require_admin_page(request, user)) is not None:
+        return resp
+    validate_csrf(request, csrf_token)
+    target = await db.get(User, user_id)
+    if target is None:
+        return await _redirect(request, "/users", category="error", message="User not found.")
+    if target.is_active and not await _has_other_admin(db, target):
+        return await _redirect(request, "/users", category="error", message="Cannot deactivate the last admin.")
+    target.is_active = not target.is_active
+    db.add(target)
+    await db.commit()
+    return await _redirect(request, "/users", category="success", message="Account status updated.")
+
+
+@router.post("/users/{user_id}/delete")
+async def users_delete(
+    request: Request,
+    user_id: int,
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    if (resp := await _require_admin_page(request, user)) is not None:
+        return resp
+    validate_csrf(request, csrf_token)
+    target = await db.get(User, user_id)
+    if target is None:
+        return await _redirect(request, "/users", category="error", message="User not found.")
+    if target.id == user.id:
+        return await _redirect(request, "/users", category="error", message="Cannot delete your own account.")
+    if not await _has_other_admin(db, target):
+        return await _redirect(request, "/users", category="error", message="Cannot delete the last admin.")
+    await delete_user_cascade(db, user_id)
+    await db.commit()
+    return await _redirect(request, "/users", category="success", message="User deleted.")
+
+
+async def _has_other_admin(db: AsyncSession, target: User) -> bool:
+    """True if removing target's admin/active status leaves at least one active admin."""
+    from sqlalchemy import func
+
+    if not (target.is_admin and target.is_active):
+        return True
+    count = await db.scalar(
+        select(func.count()).select_from(User).where(
+            User.is_admin == True, User.is_active == True  # noqa: E712
+        )
+    )
+    return (count or 0) > 1
+
+
+@router.post("/users/pending/{pending_id}/approve")
+async def users_approve(
+    request: Request,
+    pending_id: int,
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    if (resp := await _require_admin_page(request, user)) is not None:
+        return resp
+    validate_csrf(request, csrf_token)
+    pending = await db.get(PendingSignup, pending_id)
+    if pending is None:
+        return await _redirect(request, "/users", category="error", message="Request not found.")
+    if (await db.exec(select(User).where(User.username == pending.username))).first():
+        return await _redirect(request, "/users", category="error", message="Username already taken.")
+    db.add(User(username=pending.username, password_hash=pending.password_hash, is_admin=False))
+    await db.delete(pending)
+    await db.commit()
+    return await _redirect(request, "/users", category="success", message=f"Approved {pending.username}.")
+
+
+@router.post("/users/pending/{pending_id}/deny")
+async def users_deny(
+    request: Request,
+    pending_id: int,
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    if (resp := await _require_admin_page(request, user)) is not None:
+        return resp
+    validate_csrf(request, csrf_token)
+    pending = await db.get(PendingSignup, pending_id)
+    if pending is None:
+        return await _redirect(request, "/users", category="error", message="Request not found.")
+    await db.delete(pending)
+    await db.commit()
+    return await _redirect(request, "/users", category="success", message="Request denied.")
+
+
+# --------------------------------------------------------------------------- virtual models (§6.5, §10.1)
+def _profile_entries(profile: VirtualProfile) -> list[str]:
+    import json
+
+    try:
+        data = json.loads(profile.entries_json)
+    except json.JSONDecodeError:
+        return []
+    out = []
+    for entry in data:
+        model = entry.get("model") if isinstance(entry, dict) else entry
+        if model:
+            out.append(str(model))
+    return out
+
+
+@router.get("/virtual")
+async def virtual_page(
+    request: Request,
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    if (resp := await _require_admin_page(request, user)) is not None:
+        return resp
+    profiles = (await db.exec(select(VirtualProfile).order_by(VirtualProfile.name))).all()
+    entries = {p.id: _profile_entries(p) for p in profiles}
+    return render(request, "virtual.html", user=user, profiles=profiles, entries=entries)
+
+
+@router.post("/virtual")
+async def virtual_create(
+    request: Request,
+    name: str = Form(...),
+    strategy: str = Form(default="any"),
+    entries: str = Form(default=""),
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    if (resp := await _require_admin_page(request, user)) is not None:
+        return resp
+    validate_csrf(request, csrf_token)
+    import json
+
+    name = name.strip()
+    if not name:
+        return await _redirect(request, "/virtual", category="error", message="Name required.")
+    if (await db.exec(select(VirtualProfile).where(VirtualProfile.name == name))).first():
+        return await _redirect(request, "/virtual", category="error", message="Profile name already exists.")
+    models = [m.strip() for m in entries.splitlines() if m.strip()]
+    db.add(VirtualProfile(
+        name=name, strategy=VirtualStrategy(strategy),
+        entries_json=json.dumps([{"model": m} for m in models]),
+    ))
+    await db.commit()
+    return await _redirect(request, "/virtual", category="success", message=f"Profile {name} created.")
+
+
+@router.post("/virtual/{profile_id}")
+async def virtual_update(
+    request: Request,
+    profile_id: int,
+    strategy: str = Form(...),
+    entries: str = Form(default=""),
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    if (resp := await _require_admin_page(request, user)) is not None:
+        return resp
+    validate_csrf(request, csrf_token)
+    import json
+
+    profile = await db.get(VirtualProfile, profile_id)
+    if profile is None:
+        return await _redirect(request, "/virtual", category="error", message="Profile not found.")
+    models = [m.strip() for m in entries.splitlines() if m.strip()]
+    profile.strategy = VirtualStrategy(strategy)
+    profile.entries_json = json.dumps([{"model": m} for m in models])
+    db.add(profile)
+    await db.commit()
+    return await _redirect(request, "/virtual", category="success", message="Profile updated.")
+
+
+@router.post("/virtual/{profile_id}/delete")
+async def virtual_delete(
+    request: Request,
+    profile_id: int,
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    if (resp := await _require_admin_page(request, user)) is not None:
+        return resp
+    validate_csrf(request, csrf_token)
+    profile = await db.get(VirtualProfile, profile_id)
+    if profile is None:
+        return await _redirect(request, "/virtual", category="error", message="Profile not found.")
+    await db.delete(profile)
+    await db.commit()
+    return await _redirect(request, "/virtual", category="success", message="Profile deleted.")
+
+
+# --------------------------------------------------------------------------- model cost (§6.5, §10.1)
+@router.get("/model-costs")
+async def model_costs_page(
+    request: Request,
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    if (resp := await _require_admin_page(request, user)) is not None:
+        return resp
+    rows = (await db.exec(select(ServerModel).order_by(ServerModel.model_id))).all()
+    servers = {s.id: s.name for s in (await db.exec(select(Server))).all()}
+    return render(request, "model_costs.html", user=user, rows=rows, server_names=servers)
+
+
+@router.post("/model-costs/{row_id}")
+async def model_costs_update(
+    request: Request,
+    row_id: int,
+    cost_in: str = Form(default=""),
+    cost_out: str = Form(default=""),
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    if (resp := await _require_admin_page(request, user)) is not None:
+        return resp
+    validate_csrf(request, csrf_token)
+    row = await db.get(ServerModel, row_id)
+    if row is None:
+        return await _redirect(request, "/model-costs", category="error", message="Model row not found.")
+    row.cost_in_per_mtok = _parse_cost(cost_in)
+    row.cost_out_per_mtok = _parse_cost(cost_out)
+    db.add(row)
+    await db.commit()
+    return await _redirect(request, "/model-costs", category="success", message="Cost updated.")
+
+
+def _parse_cost(value: str) -> float | None:
+    value = (value or "").strip()
+    if not value:
+        return None
+    try:
+        return max(0.0, float(value))
+    except ValueError:
+        return None
+
+
+# --------------------------------------------------------------------------- settings (§10.1, §6.2)
+@router.get("/settings")
+async def settings_page(
+    request: Request,
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    if (resp := await _require_admin_page(request, user)) is not None:
+        return resp
+    settings = get_settings()
+    fields = [
+        {"key": key, "type": typ.__name__, "value": getattr(settings, key), "lo": lo, "hi": hi}
+        for key, (typ, lo, hi) in RUNTIME_SETTINGS.items()
+    ]
+    return render(request, "settings.html", user=user, fields=fields)
+
+
+@router.post("/settings")
+async def settings_update(
+    request: Request,
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+):
+    if (resp := await _require_admin_page(request, user)) is not None:
+        return resp
+    validate_csrf(request, csrf_token)
+    form = await request.form()
+    updated = 0
+    for key in RUNTIME_SETTINGS:
+        if key in form:
+            try:
+                await set_runtime_setting(key, form[key])
+                updated += 1
+            except (ValueError, TypeError):
+                return await _redirect(request, "/settings", category="error", message=f"Invalid value for {key}.")
+    return await _redirect(request, "/settings", category="success", message=f"Updated {updated} setting(s).")
+
+
+@router.post("/settings/reset")
+async def settings_reset(
+    request: Request,
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+):
+    if (resp := await _require_admin_page(request, user)) is not None:
+        return resp
+    validate_csrf(request, csrf_token)
+    await reset_runtime_settings()
+    return await _redirect(request, "/settings", category="success", message="Settings reset to defaults.")

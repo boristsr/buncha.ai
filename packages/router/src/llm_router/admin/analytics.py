@@ -1,0 +1,80 @@
+"""Analytics REST API (§10.2): JSON mirrors of the dashboard/analytics page queries.
+
+Scoping matches the SSR pages — admins see everything, other users see only their own
+requests and servers. A ``window`` query parameter selects the look-back (1h/24h/7d/30d
+or a raw number of hours, clamped to 1 hour .. 30 days).
+"""
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+
+from fastapi import APIRouter, Depends, Query
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ..auth.deps import require_user
+from ..db import session_scope
+from ..models import User, utcnow
+from ..monitor import analytics
+
+router = APIRouter(prefix="/admin/api/v1/analytics", tags=["admin-analytics"])
+
+_WINDOW_HOURS = {"1h": 1, "24h": 24, "7d": 168, "30d": 720}
+
+
+def _since(window: str) -> datetime:
+    hours = _WINDOW_HOURS.get(window)
+    if hours is None:
+        try:
+            hours = int(window)
+        except (TypeError, ValueError):
+            hours = 24
+    hours = max(1, min(hours, 720))
+    return utcnow() - timedelta(hours=hours)
+
+
+def _scope(user: User) -> int | None:
+    return None if user.is_admin else user.id
+
+
+@router.get("/summary")
+async def get_summary(
+    window: str = Query(default="24h"),
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(session_scope),
+) -> dict:
+    return await analytics.summary(db, since=_since(window), user_id=_scope(user))
+
+
+@router.get("/timeseries")
+async def get_timeseries(
+    window: str = Query(default="24h"),
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(session_scope),
+) -> list[dict]:
+    return await analytics.usage_over_time(db, since=_since(window), user_id=_scope(user))
+
+
+@router.get("/servers")
+async def get_servers(
+    window: str = Query(default="24h"),
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(session_scope),
+) -> list[dict]:
+    return await analytics.usage_by_server(db, since=_since(window), user_id=_scope(user))
+
+
+@router.get("/models")
+async def get_models(
+    window: str = Query(default="24h"),
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(session_scope),
+) -> list[dict]:
+    return await analytics.usage_by_model(db, since=_since(window), user_id=_scope(user))
+
+
+@router.get("/live")
+async def get_live(
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(session_scope),
+) -> list[dict]:
+    return await analytics.server_status(db, user_id=user.id, is_admin=user.is_admin)

@@ -1,0 +1,173 @@
+"""Users REST API (§10.1, §10.4): admin CRUD over accounts and pending signup requests.
+
+Admins can create accounts directly (bypassing invite codes), toggle the admin flag,
+deactivate/reactivate, reset a password, and delete (cascade-safe). Signup requests that
+arrived without an invite code are approved (creating the account) or denied here.
+"""
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, HTTPException, Response
+from sqlalchemy import func
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlmodel import select
+
+from ..auth.deps import require_admin
+from ..db import session_scope
+from ..models import PendingSignup, User
+from ..schemas.admin import PendingSignupOut, UserCreate, UserOut, UserUpdate
+from ..security import hash_password
+from .cascade import delete_user_cascade
+
+router = APIRouter(prefix="/admin/api/v1/users", tags=["admin-users"])
+
+
+def _to_out(user: User) -> UserOut:
+    return UserOut(
+        id=user.id, username=user.username, email=user.email,
+        is_admin=user.is_admin, is_active=user.is_active, created_at=user.created_at,
+    )
+
+
+async def _ensure_not_last_admin(db: AsyncSession, target: User) -> None:
+    """Refuse an action that would leave the system with no active admin (§10.4 lockout)."""
+    count = await db.scalar(
+        select(func.count()).select_from(User).where(
+            User.is_admin == True, User.is_active == True  # noqa: E712
+        )
+    )
+    if target.is_admin and target.is_active and (count or 0) <= 1:
+        raise HTTPException(status_code=409, detail="Cannot remove the last active admin")
+
+
+# --------------------------------------------------------------------------- pending signups (§10.4)
+# Declared before /{user_id} so "pending" is not parsed as an int path param.
+@router.get("/pending", response_model=list[PendingSignupOut])
+async def list_pending(
+    admin: User = Depends(require_admin),
+    db: AsyncSession = Depends(session_scope),
+) -> list[PendingSignupOut]:
+    rows = (await db.exec(select(PendingSignup).order_by(PendingSignup.requested_at))).all()
+    return [PendingSignupOut(id=r.id, username=r.username, requested_at=r.requested_at) for r in rows]
+
+
+@router.post("/pending/{pending_id}/approve", response_model=UserOut)
+async def approve_pending(
+    pending_id: int,
+    admin: User = Depends(require_admin),
+    db: AsyncSession = Depends(session_scope),
+) -> UserOut:
+    pending = await db.get(PendingSignup, pending_id)
+    if pending is None:
+        raise HTTPException(status_code=404, detail="Pending request not found")
+    if (await db.exec(select(User).where(User.username == pending.username))).first():
+        raise HTTPException(status_code=409, detail="That username is already taken")
+    user = User(
+        username=pending.username, password_hash=pending.password_hash, is_admin=False
+    )
+    db.add(user)
+    await db.delete(pending)
+    await db.commit()
+    await db.refresh(user)
+    return _to_out(user)
+
+
+@router.delete("/pending/{pending_id}", status_code=204)
+async def deny_pending(
+    pending_id: int,
+    admin: User = Depends(require_admin),
+    db: AsyncSession = Depends(session_scope),
+) -> Response:
+    pending = await db.get(PendingSignup, pending_id)
+    if pending is None:
+        raise HTTPException(status_code=404, detail="Pending request not found")
+    await db.delete(pending)
+    await db.commit()
+    return Response(status_code=204)
+
+
+# --------------------------------------------------------------------------- users CRUD
+@router.get("", response_model=list[UserOut])
+async def list_users(
+    admin: User = Depends(require_admin),
+    db: AsyncSession = Depends(session_scope),
+) -> list[UserOut]:
+    rows = (await db.exec(select(User).order_by(User.id))).all()
+    return [_to_out(u) for u in rows]
+
+
+@router.post("", response_model=UserOut, status_code=201)
+async def create_user(
+    payload: UserCreate,
+    admin: User = Depends(require_admin),
+    db: AsyncSession = Depends(session_scope),
+) -> UserOut:
+    username = payload.username.strip()
+    if (await db.exec(select(User).where(User.username == username))).first():
+        raise HTTPException(status_code=409, detail="Username already exists")
+    user = User(
+        username=username,
+        email=payload.email,
+        password_hash=hash_password(payload.password),
+        is_admin=payload.is_admin,
+    )
+    db.add(user)
+    await db.commit()
+    await db.refresh(user)
+    return _to_out(user)
+
+
+@router.get("/{user_id}", response_model=UserOut)
+async def get_user(
+    user_id: int,
+    admin: User = Depends(require_admin),
+    db: AsyncSession = Depends(session_scope),
+) -> UserOut:
+    user = await db.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    return _to_out(user)
+
+
+@router.patch("/{user_id}", response_model=UserOut)
+async def update_user(
+    user_id: int,
+    payload: UserUpdate,
+    admin: User = Depends(require_admin),
+    db: AsyncSession = Depends(session_scope),
+) -> UserOut:
+    user = await db.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    if payload.email is not None:
+        user.email = payload.email
+    if payload.is_admin is not None and payload.is_admin != user.is_admin:
+        if not payload.is_admin:
+            await _ensure_not_last_admin(db, user)
+        user.is_admin = payload.is_admin
+    if payload.is_active is not None and payload.is_active != user.is_active:
+        if not payload.is_active:
+            await _ensure_not_last_admin(db, user)
+        user.is_active = payload.is_active
+    if payload.password:
+        user.password_hash = hash_password(payload.password)
+    db.add(user)
+    await db.commit()
+    await db.refresh(user)
+    return _to_out(user)
+
+
+@router.delete("/{user_id}", status_code=204)
+async def delete_user(
+    user_id: int,
+    admin: User = Depends(require_admin),
+    db: AsyncSession = Depends(session_scope),
+) -> Response:
+    user = await db.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    if user.id == admin.id:
+        raise HTTPException(status_code=400, detail="Cannot delete your own account")
+    await _ensure_not_last_admin(db, user)
+    await delete_user_cascade(db, user_id)
+    await db.commit()
+    return Response(status_code=204)

@@ -1,0 +1,269 @@
+"""Config export/import as plain JSON or YAML (§10.2, §16.8).
+
+The exported document is the *configuration* surface an operator or AI agent drives:
+runtime settings overrides, server definitions (non-secret fields only), virtual-model
+profiles, and per-model prices. Secrets (password hashes, client keys, tunnel tokens,
+upstream API keys) and ephemeral state (logs, metrics, pins, response state) are never
+exported — importing regenerates tunnel tokens and leaves accounts/keys to their own
+APIs. Import is idempotent and additive: it creates missing entries and updates mutable
+fields, never deletes.
+
+The same builder/section-appliers also seed the system on first boot from ``data/config.yaml``.
+"""
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import yaml
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlmodel import select
+
+from ..auth.tokens import generate_tunnel_token, hash_token
+from ..config import get_settings
+from ..db import get_session_factory
+from ..logging_config import get_logger
+from ..models import (
+    ConnectMode,
+    NodeType,
+    Server,
+    ServerModel,
+    Setting,
+    ShareScope,
+    User,
+    VirtualProfile,
+    VirtualStrategy,
+)
+from ..settings_runtime import set_runtime_setting
+
+CONFIG_VERSION = 1
+
+
+def _load_yaml(settings) -> dict[str, Any] | None:
+    path = settings.config_yaml_path
+    if not path.exists():
+        return None
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except Exception as exc:  # malformed seed must not block startup
+        get_logger("config").warning("config_yaml_unreadable", path=str(path), error=str(exc))
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _profile_entries(raw: str) -> list[str]:
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        return []
+    out: list[str] = []
+    for entry in data:
+        model = entry.get("model") if isinstance(entry, dict) else entry
+        if model:
+            out.append(str(model))
+    return out
+
+
+# --------------------------------------------------------------------------- export
+async def build_config(db: AsyncSession) -> dict[str, Any]:
+    from ..settings_runtime import get_runtime_overrides
+
+    servers = (await db.exec(select(Server).order_by(Server.name))).all()
+    servers_out = [
+        {
+            "name": s.name,
+            "connect_mode": s.connect_mode.value,
+            "engine_url": s.engine_url,
+            "max_concurrent": s.max_concurrent,
+            "node_type": s.node_type.value,
+            "share_scope": s.share_scope.value,
+        }
+        for s in servers
+    ]
+
+    profiles = (await db.exec(select(VirtualProfile).order_by(VirtualProfile.name))).all()
+    profiles_out = [
+        {"name": p.name, "strategy": p.strategy.value, "entries": _profile_entries(p.entries_json)}
+        for p in profiles
+    ]
+
+    # Per-model price (§10.1): aggregate across servers hosting the same model id.
+    costs: dict[str, dict[str, float]] = {}
+    for row in (await db.exec(select(ServerModel))).all():
+        if row.cost_in_per_mtok is None and row.cost_out_per_mtok is None:
+            continue
+        entry = costs.setdefault(row.model_id, {})
+        if row.cost_in_per_mtok is not None:
+            entry["cost_in_per_mtok"] = row.cost_in_per_mtok
+        if row.cost_out_per_mtok is not None:
+            entry["cost_out_per_mtok"] = row.cost_out_per_mtok
+    costs_out = [{"model": m, **v} for m, v in sorted(costs.items())]
+
+    return {
+        "version": CONFIG_VERSION,
+        "settings": await get_runtime_overrides(),
+        "servers": servers_out,
+        "virtual_profiles": profiles_out,
+        "model_costs": costs_out,
+    }
+
+
+# --------------------------------------------------------------------------- import sections
+async def _apply_settings(section: Any, result: dict[str, int]) -> None:
+    for key, value in (section or {}).items():
+        try:
+            await set_runtime_setting(str(key), value)
+            result["settings"] += 1
+        except (KeyError, ValueError, TypeError):
+            get_logger("config").warning("config_setting_skipped", key=str(key))
+
+
+async def _apply_servers(db: AsyncSession, section: Any, admin_id: int, result: dict[str, int]) -> None:
+    for entry in section or []:
+        if not isinstance(entry, dict):
+            continue
+        name = str(entry.get("name") or "").strip()
+        if not name:
+            continue
+        existing = (await db.exec(select(Server).where(Server.name == name))).first()
+        if existing is None:
+            connect_mode = ConnectMode(entry.get("connect_mode", ConnectMode.tunnel.value))
+            server = Server(
+                owner_id=admin_id,
+                name=name,
+                connect_mode=connect_mode,
+                engine_url=str(entry.get("engine_url") or "http://127.0.0.1:8000"),
+                max_concurrent=int(entry.get("max_concurrent") or 8),
+                node_type=NodeType(entry.get("node_type", NodeType.auto.value)),
+                share_scope=ShareScope(entry.get("share_scope", ShareScope.owner.value)),
+            )
+            if connect_mode == ConnectMode.tunnel:
+                server.tunnel_token_hash = hash_token(generate_tunnel_token())
+            db.add(server)
+            await db.commit()
+            result["servers_created"] += 1
+        else:
+            if entry.get("engine_url"):
+                existing.engine_url = str(entry["engine_url"])
+            if entry.get("max_concurrent") is not None:
+                existing.max_concurrent = int(entry["max_concurrent"])
+            if entry.get("node_type"):
+                existing.node_type = NodeType(entry["node_type"])
+            if entry.get("share_scope"):
+                existing.share_scope = ShareScope(entry["share_scope"])
+            db.add(existing)
+            await db.commit()
+            result["servers_updated"] += 1
+
+
+async def _apply_virtual(db: AsyncSession, section: Any, result: dict[str, int]) -> None:
+    for entry in section or []:
+        if not isinstance(entry, dict):
+            continue
+        name = str(entry.get("name") or "").strip()
+        if not name:
+            continue
+        strategy = VirtualStrategy(entry.get("strategy", VirtualStrategy.any.value))
+        entries_json = json.dumps([{"model": str(m)} for m in (entry.get("entries") or [])])
+        existing = (await db.exec(select(VirtualProfile).where(VirtualProfile.name == name))).first()
+        if existing is None:
+            db.add(VirtualProfile(name=name, strategy=strategy, entries_json=entries_json))
+            result["profiles_created"] += 1
+        else:
+            existing.strategy = strategy
+            existing.entries_json = entries_json
+            db.add(existing)
+            result["profiles_updated"] += 1
+        await db.commit()
+
+
+async def _apply_costs(db: AsyncSession, section: Any, result: dict[str, int]) -> None:
+    for entry in section or []:
+        if not isinstance(entry, dict):
+            continue
+        model = str(entry.get("model") or "").strip()
+        if not model:
+            continue
+        cin = entry.get("cost_in_per_mtok")
+        cout = entry.get("cost_out_per_mtok")
+        rows = (await db.exec(select(ServerModel).where(ServerModel.model_id == model))).all()
+        for row in rows:
+            if cin is not None:
+                row.cost_in_per_mtok = float(cin)
+            if cout is not None:
+                row.cost_out_per_mtok = float(cout)
+            db.add(row)
+        if rows:
+            await db.commit()
+            result["costs_updated"] += len(rows)
+
+
+async def apply_config(cfg: dict[str, Any], *, admin_id: int) -> dict[str, int]:
+    """Apply an imported config document. Additive/idempotent; returns per-section counts."""
+    result = {
+        "settings": 0,
+        "servers_created": 0,
+        "servers_updated": 0,
+        "profiles_created": 0,
+        "profiles_updated": 0,
+        "costs_updated": 0,
+    }
+    # Settings first (each override manages its own session), then the rest in one session.
+    await _apply_settings(cfg.get("settings"), result)
+    factory = get_session_factory()
+    async with factory() as db:
+        await _apply_servers(db, cfg.get("servers"), admin_id, result)
+        await _apply_virtual(db, cfg.get("virtual_profiles"), result)
+        await _apply_costs(db, cfg.get("model_costs"), result)
+    return result
+
+
+# --------------------------------------------------------------------------- first-boot seed
+async def _first_admin_id() -> int | None:
+    factory = get_session_factory()
+    async with factory() as db:
+        admin = (
+            await db.exec(select(User).where(User.is_admin == True).order_by(User.id))  # noqa: E712
+        ).first()
+        return admin.id if admin else None
+
+
+async def _table_empty(model) -> bool:
+    factory = get_session_factory()
+    async with factory() as db:
+        return not (await db.exec(select(model))).all()
+
+
+async def seed_config_from_yaml() -> dict[str, int]:
+    """Seed settings/servers/virtual profiles from ``data/config.yaml`` on first boot only."""
+    cfg = _load_yaml(get_settings())
+    if not cfg:
+        return {}
+    log = get_logger("config")
+    result = {
+        "settings": 0,
+        "servers_created": 0,
+        "servers_updated": 0,
+        "profiles_created": 0,
+        "profiles_updated": 0,
+        "costs_updated": 0,
+    }
+
+    if cfg.get("settings") and await _table_empty(Setting):
+        await _apply_settings(cfg["settings"], result)
+
+    if cfg.get("servers") and await _table_empty(Server):
+        admin_id = await _first_admin_id()
+        if admin_id is not None:
+            factory = get_session_factory()
+            async with factory() as db:
+                await _apply_servers(db, cfg["servers"], admin_id, result)
+
+    if cfg.get("virtual_profiles") and await _table_empty(VirtualProfile):
+        factory = get_session_factory()
+        async with factory() as db:
+            await _apply_virtual(db, cfg["virtual_profiles"], result)
+
+    if any(result.values()):
+        log.info("config_seeded", **result)
+    return result

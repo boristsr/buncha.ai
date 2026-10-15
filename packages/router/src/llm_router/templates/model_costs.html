@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block title %}Model Costs — LLM Router{% endblock %}
+{% block content %}
+  <h1>Model Costs</h1>
+  <p class="muted">
+    Optional per-model prices (USD per million tokens) used as a tie-breaker by the
+    <code>any</code> and <code>fastest</code> virtual strategies. Leave blank to clear a price.
+  </p>
+
+  {% if rows %}
+    <table class="data">
+      <thead>
+        <tr><th>Model</th><th>Server</th><th>Cost in / Mtok</th><th>Cost out / Mtok</th><th></th></tr>
+      </thead>
+      <tbody>
+        {% for r in rows %}
+          <tr>
+            <td>{{ r.model_id }}</td>
+            <td>{{ server_names.get(r.server_id, r.server_id) }}</td>
+            <td>
+              <form method="post" action="/model-costs/{{ r.id }}" class="inline-form">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="number" step="0.01" min="0" name="cost_in"
+                       value="{{ r.cost_in_per_mtok if r.cost_in_per_mtok is not none else '' }}">
+                <input type="number" step="0.01" min="0" name="cost_out"
+                       value="{{ r.cost_out_per_mtok if r.cost_out_per_mtok is not none else '' }}">
+                <button type="submit" class="link">save</button>
+              </form>
+            </td>
+            <td></td>
+            <td></td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% else %}
+    <p class="muted">No discovered models yet.</p>
+  {% endif %}
+{% endblock %}

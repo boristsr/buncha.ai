@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 
 from pydantic import BaseModel, Field
 
-from ..models import ConnectMode, KeyPriority, NodeType, ServerStatus, ShareScope
+from ..models import ConnectMode, KeyPriority, NodeType, ServerStatus, ShareScope, VirtualStrategy
 
 
 class MeOut(BaseModel):
@@ -74,6 +75,16 @@ class ServerCreated(ServerOut):
     docker_command: str | None = None  # shown once (tunnel mode)
 
 
+class ServerUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    engine_url: str | None = None
+    max_concurrent: int | None = Field(default=None, ge=1, le=64)
+    node_type: NodeType | None = None
+    share_scope: ShareScope | None = None
+    # share_scope == specific: replace the grant list (§10.3).
+    share_user_ids: list[int] | None = None
+
+
 class KeyCreate(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     priority: KeyPriority = KeyPriority.medium
@@ -92,3 +103,72 @@ class KeyOut(BaseModel):
 
 class KeyCreated(KeyOut):
     key: str  # full secret, shown once
+
+
+class SettingsOut(BaseModel):
+    effective: dict[str, Any]  # current value of every runtime-editable key
+    overrides: dict[str, Any]  # only the keys persisted in the Setting table
+    defaults: dict[str, Any]  # env/default values (what a reset restores)
+
+
+# --------------------------------------------------------------------------- users (§10.1)
+class UserCreate(BaseModel):
+    username: str = Field(min_length=3, max_length=64)
+    password: str = Field(min_length=8, max_length=256)
+    email: str | None = None
+    is_admin: bool = False
+
+
+class UserUpdate(BaseModel):
+    email: str | None = None
+    is_admin: bool | None = None
+    is_active: bool | None = None
+    password: str | None = Field(default=None, min_length=8, max_length=256)
+
+
+class UserOut(BaseModel):
+    id: int
+    username: str
+    email: str | None = None
+    is_admin: bool
+    is_active: bool
+    created_at: datetime
+
+
+class PendingSignupOut(BaseModel):
+    id: int
+    username: str
+    requested_at: datetime
+
+
+# --------------------------------------------------------------------------- virtual models (§6.5, §10.1)
+class VirtualProfileCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    strategy: VirtualStrategy = VirtualStrategy.any
+    entries: list[str] = Field(default_factory=list)  # ordered concrete model ids
+
+
+class VirtualProfileUpdate(BaseModel):
+    strategy: VirtualStrategy | None = None
+    entries: list[str] | None = None
+
+
+class VirtualProfileOut(BaseModel):
+    id: int
+    name: str
+    strategy: VirtualStrategy
+    entries: list[str]
+
+
+# --------------------------------------------------------------------------- model cost (§6.5, §10.1)
+class ModelCostOut(BaseModel):
+    id: int
+    server_id: int
+    model: str
+    cost_in_per_mtok: float | None = None
+    cost_out_per_mtok: float | None = None
+
+
+class ModelCostUpdate(BaseModel):
+    cost_in_per_mtok: float | None = Field(default=None, ge=0.0)
+    cost_out_per_mtok: float | None = Field(default=None, ge=0.0)

@@ -10,38 +10,101 @@
     <pre class="cmd">{{ command }}</pre>
   {% endif %}
 
-  <h2>Register a tunnel server</h2>
+  <h2>Register a server</h2>
   <p class="muted">
     Tunnel mode needs no port forwarding: the agent connects outbound to
-    <code>/tunnel</code>. Copy the command below onto the machine hosting the engine.
+    <code>/tunnel</code>. Direct mode makes the router call the engine URL directly.
   </p>
   <form method="post" action="/servers" class="card">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label>Name
       <input name="name" placeholder="my-vllm" required>
     </label>
-    <label>Engine URL (as seen by the agent)
+    <label>Engine URL
       <input name="engine_url" value="http://127.0.0.1:8000" required>
     </label>
-    <button type="submit">Register &amp; generate command</button>
+    <label>Connection mode
+      <select name="connect_mode">
+        <option value="tunnel">Tunnel (agent connects out)</option>
+        <option value="direct">Direct (router calls engine)</option>
+      </select>
+    </label>
+    <button type="submit">Register</button>
   </form>
 
   <h2>Registered servers</h2>
-  <table class="servers">
-    <thead>
-      <tr><th>Name</th><th>Mode</th><th>Status</th><th>Engine URL</th></tr>
-    </thead>
-    <tbody>
-      {% for s in servers %}
-        <tr>
-          <td>{{ s.name }}</td>
-          <td>{{ s.connect_mode.value }}</td>
-          <td>{{ "online" if s.online else s.status.value }}</td>
-          <td><code>{{ s.engine_url }}</code></td>
-        </tr>
-      {% else %}
-        <tr><td colspan="4" class="muted">No servers yet.</td></tr>
-      {% endfor %}
-    </tbody>
-  </table>
+  {% if servers %}
+    {% for s in servers %}
+      <div class="card server-card">
+        <div class="server-head">
+          <strong>{{ s.name }}</strong>
+          <span class="status status-{{ s.status.value }}">{{ s.status.value }}</span>
+          <span class="muted">{{ s.connect_mode.value }} · {{ s.engine_url }}</span>
+        </div>
+
+        <form method="post" action="/servers/{{ s.id }}" class="inline-form">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <label>Name <input name="name" value="{{ s.name }}"></label>
+          <label>Engine URL <input name="engine_url" value="{{ s.engine_url }}"></label>
+          <label>Max concurrent
+            <input type="number" name="max_concurrent" min="1" max="64" value="{{ s.max_concurrent }}">
+          </label>
+          <label>Node type
+            <select name="node_type">
+              {% for nt in ['auto', 'fast', 'slow'] %}
+                <option value="{{ nt }}" {% if s.node_type.value == nt %}selected{% endif %}>{{ nt }}</option>
+              {% endfor %}
+            </select>
+          </label>
+          <label>Share scope
+            <select name="share_scope">
+              {% for sc in ['owner', 'all', 'specific'] %}
+                <option value="{{ sc }}" {% if s.share_scope.value == sc %}selected{% endif %}>{{ sc }}</option>
+              {% endfor %}
+            </select>
+          </label>
+          <button type="submit">Save settings</button>
+        </form>
+
+        <div class="server-actions">
+          {% if s.connect_mode.value == 'tunnel' %}
+            <form method="post" action="/servers/{{ s.id }}/regenerate" class="inline">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <button type="submit" class="link">Regenerate token</button>
+            </form>
+          {% endif %}
+          <form method="post" action="/servers/{{ s.id }}/delete" class="inline"
+                onsubmit="return confirm('Delete server {{ s.name }}?');">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button type="submit" class="link danger">Delete</button>
+          </form>
+        </div>
+
+        <h3>Models</h3>
+        {% set server_models = models.get(s.id, []) %}
+        {% if server_models %}
+          <table class="data">
+            <thead>
+              <tr><th>Model</th><th>Load state</th><th>Context</th><th>Cost in/out</th></tr>
+            </thead>
+            <tbody>
+              {% for m in server_models %}
+                <tr>
+                  <td>{{ m.model_id }}</td>
+                  <td><span class="status status-{{ m.status.value }}">{{ m.status.value }}</span></td>
+                  <td>{{ m.context_length if m.context_length else '—' }}</td>
+                  <td>{{ m.cost_in_per_mtok if m.cost_in_per_mtok is not none else '—' }} /
+                      {{ m.cost_out_per_mtok if m.cost_out_per_mtok is not none else '—' }}</td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        {% else %}
+          <p class="muted">No models discovered yet.</p>
+        {% endif %}
+      </div>
+    {% endfor %}
+  {% else %}
+    <p class="muted">No servers registered.</p>
+  {% endif %}
 {% endblock %}

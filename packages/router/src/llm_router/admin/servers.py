@@ -1,12 +1,14 @@
-"""Server registration API (§10.3, §16.3).
+"""Server registration and management API (§10.1, §10.3, §16.3/§16.8).
 
-Creates tunnel/direct servers, mints per-server tunnel tokens (SHA-256 stored,
-shown once), and returns the copy-paste agent Docker command. Full admin UI for
-servers lands in Phase 8; this slice powers the registration flow end-to-end.
+Creates tunnel/direct servers, mints per-server tunnel tokens (SHA-256 stored, shown
+once), and returns the copy-paste agent Docker command. Also covers the Phase 8 admin
+surface: settings editing (name/engine URL/max-concurrent/node type/share scope), token
+regeneration and revocation, and cascade-safe deletion.
 """
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
@@ -15,11 +17,12 @@ from ..auth.tokens import generate_tunnel_token, hash_token
 from ..command import generate_docker_command
 from ..config import get_settings
 from ..db import session_scope
-from ..models import ConnectMode, Server, ServerStatus, User
+from ..models import ConnectMode, Server, ServerStatus, ServerUser, User
 from ..proxy.discovery import discover_server
-from ..schemas.admin import ServerCreate, ServerCreated, ServerOut
+from ..schemas.admin import ServerCreate, ServerCreated, ServerOut, ServerUpdate
 from ..security import encrypt_secret
 from ..tunnel.registry import registry
+from .cascade import delete_server_cascade
 
 router = APIRouter(prefix="/admin/api/v1/servers", tags=["admin-servers"])
 
@@ -117,6 +120,43 @@ async def get_server(
     return _to_out(await _get_owned(server_id, user, db))
 
 
+@router.patch("/{server_id}", response_model=ServerOut)
+async def update_server(
+    server_id: int,
+    payload: ServerUpdate,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(session_scope),
+) -> ServerOut:
+    server = await _get_owned(server_id, user, db)
+    url_changed = False
+    if payload.name is not None:
+        server.name = payload.name
+    if payload.engine_url is not None and payload.engine_url != server.engine_url:
+        server.engine_url = payload.engine_url
+        url_changed = True
+    if payload.max_concurrent is not None:
+        server.max_concurrent = payload.max_concurrent
+    if payload.node_type is not None:
+        server.node_type = payload.node_type
+    if payload.share_scope is not None:
+        server.share_scope = payload.share_scope
+    db.add(server)
+    await db.commit()
+
+    if payload.share_user_ids is not None:
+        await db.exec(delete(ServerUser).where(ServerUser.server_id == server_id))
+        for uid in payload.share_user_ids:
+            if uid != server.owner_id:
+                db.add(ServerUser(server_id=server_id, user_id=uid))
+        await db.commit()
+
+    # A direct-mode engine URL change re-triggers discovery (§6.6).
+    if url_changed and server.connect_mode == ConnectMode.direct:
+        await discover_server(server_id)
+        await db.refresh(server)
+    return _to_out(server)
+
+
 @router.post("/{server_id}/regenerate-token", response_model=ServerCreated)
 async def regenerate_token(
     server_id: int,
@@ -162,6 +202,6 @@ async def delete_server(
 ) -> Response:
     server = await _get_owned(server_id, user, db)
     await _close_live(server_id)
-    await db.delete(server)
+    await delete_server_cascade(db, server_id)
     await db.commit()
     return Response(status_code=204)

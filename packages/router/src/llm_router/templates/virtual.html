@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% block title %}Virtual Models — LLM Router{% endblock %}
+{% block content %}
+  <h1>Virtual Models</h1>
+  <p class="muted">
+    A virtual model is an ordered pool of concrete model ids. Clients request the pool by
+    name; the strategy picks which candidate to try first.
+  </p>
+
+  <h2>Create a profile</h2>
+  <form method="post" action="/virtual" class="card">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>Name <input name="name" placeholder="fast-chat" required></label>
+    <label>Strategy
+      <select name="strategy">
+        <option value="any">any (least loaded)</option>
+        <option value="best">best (pool order)</option>
+        <option value="fastest">fastest (EWMA tok/s)</option>
+        <option value="custom">custom (pool order)</option>
+      </select>
+    </label>
+    <label>Models (one per line, top = first choice)
+      <textarea name="entries" rows="5" placeholder="llama-3.1-70b&#10;llama-3.1-8b"></textarea>
+    </label>
+    <button type="submit">Create profile</button>
+  </form>
+
+  <h2>Profiles</h2>
+  {% if profiles %}
+    {% for p in profiles %}
+      <div class="card">
+        <div class="server-head">
+          <strong>{{ p.name }}</strong>
+          <span class="muted">{{ p.strategy.value }}</span>
+        </div>
+        <form method="post" action="/virtual/{{ p.id }}" class="inline-form">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <label>Strategy
+            <select name="strategy">
+              {% for st in ['any', 'best', 'fastest', 'custom'] %}
+                <option value="{{ st }}" {% if p.strategy.value == st %}selected{% endif %}>{{ st }}</option>
+              {% endfor %}
+            </select>
+          </label>
+          <label>Models (one per line)
+            <textarea name="entries" rows="5">{{ entries[p.id] | join('\n') }}</textarea>
+          </label>
+          <button type="submit">Save</button>
+        </form>
+        <form method="post" action="/virtual/{{ p.id }}/delete" class="inline"
+              onsubmit="return confirm('Delete profile {{ p.name }}?');">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button type="submit" class="link danger">Delete</button>
+        </form>
+      </div>
+    {% endfor %}
+  {% else %}
+    <p class="muted">No virtual profiles yet.</p>
+  {% endif %}
+{% endblock %}

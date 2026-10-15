@@ -11,10 +11,15 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import models
+from .admin import analytics as admin_analytics
 from .admin import api as admin_api
 from .admin import keys as admin_keys
+from .admin import model_costs as admin_model_costs
 from .admin import servers as admin_servers
+from .admin import users as admin_users
+from .admin import virtual as admin_virtual
 from .admin import web as admin_web
+from .admin.config_io import seed_config_from_yaml
 from .bootstrap import bootstrap_admin
 from .config import get_settings
 from .db import dispose_engine, get_engine
@@ -26,6 +31,7 @@ from .proxy.errors import OpenAIAPIError
 from .routing.log_writer import flush_logs, init_log_queue, log_writer_loop
 from .routing.metrics import metrics_snapshot_loop
 from .routing.pins import pin_table
+from .settings_runtime import load_runtime_settings
 from .tunnel import endpoint as tunnel_endpoint
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -53,6 +59,13 @@ async def lifespan(app: FastAPI):
         await conn.run_sync(models.SQLModel.metadata.create_all)
 
     await bootstrap_admin()
+
+    # First-boot seed from data/config.yaml (§10.2): settings/servers/virtual profiles.
+    await seed_config_from_yaml()
+
+    # Runtime settings overrides (§6.2): apply persisted values to the cached Settings
+    # instance before any loop reads an interval/weight, so edits survive restarts.
+    await load_runtime_settings()
 
     # Hot-path state: reload pins, start the log queue, and launch background loops.
     await pin_table.load()
@@ -110,6 +123,10 @@ def create_app() -> FastAPI:
     app.include_router(admin_api.router)
     app.include_router(admin_keys.router)
     app.include_router(admin_servers.router)
+    app.include_router(admin_users.router)
+    app.include_router(admin_virtual.router)
+    app.include_router(admin_model_costs.router)
+    app.include_router(admin_analytics.router)
     app.include_router(admin_web.router)  # SSR pages (mounted last: "/" catch-all)
 
     if STATIC_DIR.exists():

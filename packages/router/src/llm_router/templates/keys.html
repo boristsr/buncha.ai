@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% block title %}Client Keys — LLM Router{% endblock %}
+{% block content %}
+  <h1>Client Keys</h1>
+  <p class="muted">
+    Keys authenticate OpenAI-compatible requests to <code>/v1</code>. A key's full value is
+    shown once at creation — store it now; only its prefix is kept afterward.
+  </p>
+
+  {% if new_key %}
+    <div class="flash flash-success">
+      New key created. Copy it now — it will not be shown again:
+    </div>
+    <pre class="cmd">{{ new_key }}</pre>
+  {% endif %}
+
+  <h2>Create a key</h2>
+  <form method="post" action="/keys" class="card">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>Name <input name="name" placeholder="my-app" required></label>
+    <label>Priority
+      <select name="priority">
+        <option value="high">high</option>
+        <option value="medium" selected>medium</option>
+        <option value="low">low</option>
+      </select>
+    </label>
+    <label class="checkbox"><input type="checkbox" name="privacy_mode"> Privacy mode (redact prompt logs)</label>
+    <button type="submit">Create key</button>
+  </form>
+
+  <h2>Your keys</h2>
+  {% if keys %}
+    <table class="data">
+      <thead>
+        <tr><th>Name</th><th>Prefix</th><th>Priority</th><th>Privacy</th><th>Created</th><th>Status</th><th></th></tr>
+      </thead>
+      <tbody>
+        {% for k in keys %}
+          <tr>
+            <td>{{ k.name }}</td>
+            <td><code>{{ k.key_prefix }}…</code></td>
+            <td>{{ k.priority.value }}</td>
+            <td>{{ 'on' if k.privacy_mode else 'off' }}</td>
+            <td>{{ k.created_at.strftime('%Y-%m-%d %H:%M') }}</td>
+            <td>
+              {% if k.revoked_at %}<span class="status status-offline">revoked</span>
+              {% else %}<span class="status status-online">active</span>{% endif %}
+            </td>
+            <td>
+              {% if not k.revoked_at %}
+                <form method="post" action="/keys/{{ k.id }}/revoke" class="inline"
+                      onsubmit="return confirm('Revoke {{ k.name }}?');">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                  <button type="submit" class="link danger">Revoke</button>
+                </form>
+              {% endif %}
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% else %}
+    <p class="muted">No keys yet.</p>
+  {% endif %}
+{% endblock %}

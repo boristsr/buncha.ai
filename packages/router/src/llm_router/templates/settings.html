@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block title %}Settings — LLM Router{% endblock %}
+{% block content %}
+  <h1>Settings</h1>
+  <p class="muted">
+    Runtime system configuration. Changes take effect immediately and persist across restarts.
+    Secrets and boot-only options are not editable here.
+  </p>
+
+  <form method="post" action="/settings" class="card settings-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <table class="data">
+      <thead>
+        <tr><th>Setting</th><th>Value</th><th>Type</th><th>Range</th></tr>
+      </thead>
+      <tbody>
+        {% for f in fields %}
+          <tr>
+            <td><code>{{ f.key }}</code></td>
+            <td>
+              {% if f.type == 'bool' %}
+                <select name="{{ f.key }}">
+                  <option value="true" {% if f.value %}selected{% endif %}>true</option>
+                  <option value="false" {% if not f.value %}selected{% endif %}>false</option>
+                </select>
+              {% elif f.type == 'str' %}
+                <input name="{{ f.key }}" value="{{ f.value }}">
+              {% else %}
+                <input type="number" step="any" name="{{ f.key }}" value="{{ f.value }}">
+              {% endif %}
+            </td>
+            <td>{{ f.type }}</td>
+            <td class="muted">{{ f.lo if f.lo is not none else '—' }} .. {{ f.hi if f.hi is not none else '—' }}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    <button type="submit">Save settings</button>
+  </form>
+
+  <form method="post" action="/settings/reset" class="inline"
+        onsubmit="return confirm('Reset all settings to defaults?');">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit" class="link danger">Reset to defaults</button>
+  </form>
+{% endblock %}

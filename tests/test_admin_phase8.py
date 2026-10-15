@@ -1,0 +1,393 @@
+"""Phase 8 admin-completion tests (§16.8): runtime settings, users + pending signup,
+virtual profiles, model costs, analytics, config import/export, and the SSR pages —
+including cascade-safe server/user deletion.
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+import uuid
+
+import yaml
+from fastapi.testclient import TestClient
+from sqlmodel import select
+
+from llm_router import models
+from llm_router.config import get_settings
+from llm_router.db import get_engine, get_session_factory
+from llm_router.main import app
+from llm_router.models import ServerModel, User
+from llm_router.security import hash_password
+
+ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+
+
+# --------------------------------------------------------------------------- helpers
+def _ensure_admin() -> None:
+    """Guarantee the bootstrap admin exists regardless of test execution order."""
+
+    async def _go() -> None:
+        engine = get_engine()
+        async with engine.begin() as conn:
+            await conn.run_sync(models.SQLModel.metadata.create_all)
+        factory = get_session_factory()
+        async with factory() as session:
+            admin = (await session.exec(select(User).where(User.username == ADMIN_USER))).first()
+            if admin is None:
+                session.add(User(
+                    username=ADMIN_USER, password_hash=hash_password(ADMIN_PASS), is_admin=True
+                ))
+                await session.commit()
+
+    asyncio.run(_go())
+
+
+def _login(client: TestClient) -> None:
+    client.get("/login")
+    token = client.cookies.get("lr_csrf")
+    r = client.post(
+        "/login",
+        data={"username": ADMIN_USER, "password": ADMIN_PASS, "csrf_token": token},
+        follow_redirects=False,
+    )
+    assert r.status_code == 303
+
+
+def _csrf(client: TestClient) -> str:
+    return client.cookies.get("lr_csrf")
+
+
+def _seed_model(server_id: int, model_id: str) -> int:
+    """Insert a ServerModel row directly (discovery would otherwise need a live engine)."""
+
+    async def _go() -> int:
+        factory = get_session_factory()
+        async with factory() as session:
+            row = ServerModel(server_id=server_id, model_id=model_id)
+            session.add(row)
+            await session.commit()
+            await session.refresh(row)
+            return row.id
+
+    return asyncio.run(_go())
+
+
+def _seed_log(user_id: int) -> None:
+    """Insert a RequestLog row owned by a user (analytics history that must survive deletion)."""
+
+    async def _go() -> None:
+        factory = get_session_factory()
+        async with factory() as session:
+            session.add(models.RequestLog(user_id=user_id, model_requested="m", status=200))
+            await session.commit()
+
+    asyncio.run(_go())
+
+
+# --------------------------------------------------------------------------- settings (§10.1, §6.2)
+def test_settings_api_update_and_reset():
+    _ensure_admin()
+    default_depth = get_settings().queue_global_depth
+    with TestClient(app) as c:
+        _login(c)
+
+        got = c.get("/admin/api/v1/settings")
+        assert got.status_code == 200
+        body = got.json()
+        assert "queue_global_depth" in body["effective"]
+        assert "score_w_tps" in body["defaults"]
+
+        updated = c.put("/admin/api/v1/settings", json={"queue_global_depth": 7, "score_w_tps": 0.5})
+        assert updated.status_code == 200
+        assert updated.json()["overrides"]["queue_global_depth"] == 7
+        # The cached Settings instance routing reads is mutated live.
+        assert get_settings().queue_global_depth == 7
+
+        # Invalid value rejected.
+        bad = c.put("/admin/api/v1/settings", json={"queue_global_depth": 0})
+        assert bad.status_code == 422
+
+        # SSR reset restores defaults.
+        reset = c.post("/settings/reset", data={"csrf_token": _csrf(c)}, follow_redirects=False)
+        assert reset.status_code == 303
+        assert get_settings().queue_global_depth == default_depth
+        assert c.get("/admin/api/v1/settings").json()["overrides"] == {}
+
+
+# --------------------------------------------------------------------------- users + pending (§10.1, §10.4)
+def test_users_api_crud_and_last_admin_guard():
+    _ensure_admin()
+    username = f"p8user-{uuid.uuid4().hex[:8]}"
+    with TestClient(app) as c:
+        _login(c)
+        admin_id = c.get("/admin/api/v1/me").json()["id"]
+
+        created = c.post("/admin/api/v1/users", json={"username": username, "password": "passw0rd123"})
+        assert created.status_code == 201
+        uid = created.json()["id"]
+        assert created.json()["is_admin"] is False
+
+        assert any(u["id"] == uid for u in c.get("/admin/api/v1/users").json())
+
+        assert c.patch(f"/admin/api/v1/users/{uid}", json={"is_admin": True}).json()["is_admin"] is True
+        assert c.patch(f"/admin/api/v1/users/{uid}", json={"is_admin": False}).json()["is_admin"] is False
+        assert c.patch(f"/admin/api/v1/users/{uid}", json={"is_active": False}).json()["is_active"] is False
+
+        # Deleting a user who has request history must null the log ref, not hit an FK error.
+        _seed_log(uid)
+        assert c.delete(f"/admin/api/v1/users/{uid}").status_code == 204
+
+        # The last remaining admin cannot be demoted or self-deleted.
+        assert c.patch(f"/admin/api/v1/users/{admin_id}", json={"is_admin": False}).status_code == 409
+        assert c.delete(f"/admin/api/v1/users/{admin_id}").status_code == 400
+
+
+def test_pending_signup_approve_flow():
+    _ensure_admin()
+    username = f"p8pend-{uuid.uuid4().hex[:8]}"
+    with TestClient(app) as c:
+        _login(c)
+        # A visitor submits signup with no invite code → pending request.
+        c.get("/signup")
+        r = c.post(
+            "/signup",
+            data={"username": username, "password": "passw0rd123", "code": "", "csrf_token": _csrf(c)},
+            follow_redirects=False,
+        )
+        assert r.status_code == 303
+
+        pending = c.get("/admin/api/v1/users/pending").json()
+        pid = next(p["id"] for p in pending if p["username"] == username)
+        approved = c.post(f"/admin/api/v1/users/pending/{pid}/approve")
+        assert approved.status_code == 200
+        new_id = approved.json()["id"]
+
+        # Approved account can log in (separate client, so the admin session stays intact).
+        with TestClient(app) as u:
+            u.get("/login")
+            login = u.post(
+                "/login",
+                data={"username": username, "password": "passw0rd123", "csrf_token": u.cookies.get("lr_csrf")},
+                follow_redirects=False,
+            )
+            assert login.status_code == 303
+
+        assert c.delete(f"/admin/api/v1/users/{new_id}").status_code == 204
+
+
+# --------------------------------------------------------------------------- virtual profiles (§6.5)
+def test_virtual_profiles_api():
+    _ensure_admin()
+    name = f"vp-{uuid.uuid4().hex[:8]}"
+    with TestClient(app) as c:
+        _login(c)
+        created = c.post(
+            "/admin/api/v1/virtual",
+            json={"name": name, "strategy": "fastest", "entries": ["m1", "m2", "m3"]},
+        )
+        assert created.status_code == 201
+        pid = created.json()["id"]
+        assert created.json()["entries"] == ["m1", "m2", "m3"]
+
+        patched = c.patch(f"/admin/api/v1/virtual/{pid}", json={"strategy": "best", "entries": ["m3", "m1"]})
+        assert patched.status_code == 200
+        assert patched.json()["strategy"] == "best"
+        assert patched.json()["entries"] == ["m3", "m1"]
+
+        assert c.delete(f"/admin/api/v1/virtual/{pid}").status_code == 204
+
+
+def test_virtual_requires_admin():
+    _ensure_admin()
+    plain = f"plain-{uuid.uuid4().hex[:8]}"
+    with TestClient(app) as c:
+        _login(c)
+        c.post("/admin/api/v1/users", json={"username": plain, "password": "passw0rd123"})
+
+    with TestClient(app) as u:
+        u.get("/login")
+        u.post(
+            "/login",
+            data={"username": plain, "password": "passw0rd123", "csrf_token": u.cookies.get("lr_csrf")},
+            follow_redirects=False,
+        )
+        assert u.get("/admin/api/v1/virtual").status_code == 403
+        # Client keys are self-service, so this page is allowed for non-admins.
+        assert u.get("/keys").status_code == 200
+
+
+# --------------------------------------------------------------------------- model costs (§6.5)
+def test_model_costs_api():
+    _ensure_admin()
+    with TestClient(app) as c:
+        _login(c)
+        srv = c.post(
+            "/admin/api/v1/servers",
+            json={"name": f"cost-{uuid.uuid4().hex[:8]}", "connect_mode": "direct",
+                  "engine_url": "http://127.0.0.1:9/"},
+        )
+        assert srv.status_code == 201
+        server_id = srv.json()["id"]
+        row_id = _seed_model(server_id, f"cost-model-{uuid.uuid4().hex[:8]}")
+
+        listed = c.get("/admin/api/v1/models").json()
+        assert any(r["id"] == row_id for r in listed)
+
+        updated = c.patch(f"/admin/api/v1/models/{row_id}",
+                          json={"cost_in_per_mtok": 1.5, "cost_out_per_mtok": 3.0})
+        assert updated.status_code == 200
+        assert updated.json()["cost_in_per_mtok"] == 1.5
+
+        # Deleting the server cascades the model row away.
+        assert c.delete(f"/admin/api/v1/servers/{server_id}").status_code == 204
+        assert not any(r["id"] == row_id for r in c.get("/admin/api/v1/models").json())
+
+
+# --------------------------------------------------------------------------- analytics (§10.2)
+def test_analytics_api_endpoints():
+    _ensure_admin()
+    with TestClient(app) as c:
+        _login(c)
+        summary = c.get("/admin/api/v1/analytics/summary?window=24h")
+        assert summary.status_code == 200
+        assert "total" in summary.json() and "error_rate" in summary.json()
+        assert c.get("/admin/api/v1/analytics/timeseries").status_code == 200
+        assert c.get("/admin/api/v1/analytics/servers").status_code == 200
+        assert c.get("/admin/api/v1/analytics/models").status_code == 200
+        assert c.get("/admin/api/v1/analytics/live").status_code == 200
+
+
+# --------------------------------------------------------------------------- config import/export (§10.2)
+def test_config_export_import_json_and_yaml():
+    _ensure_admin()
+    profile = f"cfgvp-{uuid.uuid4().hex[:8]}"
+    server = f"cfgsrv-{uuid.uuid4().hex[:8]}"
+    with TestClient(app) as c:
+        _login(c)
+        c.post("/admin/api/v1/virtual", json={"name": profile, "strategy": "any", "entries": ["a", "b"]})
+        c.post("/admin/api/v1/servers", json={"name": server, "connect_mode": "direct",
+                                              "engine_url": "http://127.0.0.1:9/"})
+        c.put("/admin/api/v1/settings", json={"queue_per_server_factor": 11})
+
+        exported = c.get("/admin/api/v1/config?format=json")
+        assert exported.status_code == 200
+        doc = exported.json()
+        assert doc["version"] == 1
+        assert doc["settings"].get("queue_per_server_factor") == 11
+        assert any(s["name"] == server for s in doc["servers"])
+        assert any(p["name"] == profile for p in doc["virtual_profiles"])
+        # Secrets are never exported.
+        assert "tunnel_token" not in str(doc) and "key_hash" not in str(doc)
+
+        as_yaml = c.get("/admin/api/v1/config?format=yaml")
+        assert as_yaml.status_code == 200
+        assert "application/x-yaml" in as_yaml.headers["content-type"]
+        assert yaml.safe_load(as_yaml.text)["version"] == 1
+
+        # Import a YAML document that adds a profile and updates a setting.
+        new_profile = f"cfgvp2-{uuid.uuid4().hex[:8]}"
+        payload = yaml.safe_dump({
+            "settings": {"queue_per_server_factor": 12},
+            "virtual_profiles": [{"name": new_profile, "strategy": "best", "entries": ["x"]}],
+        })
+        imported = c.post("/admin/api/v1/config?format=yaml",
+                          content=payload, headers={"content-type": "application/x-yaml"})
+        assert imported.status_code == 200
+        result = imported.json()
+        assert result["profiles_created"] >= 1
+        assert result["settings"] >= 1
+        assert get_settings().queue_per_server_factor == 12
+        assert any(p["name"] == new_profile for p in c.get("/admin/api/v1/virtual").json())
+
+        # Cleanup: remove created config and reset settings so later tests are unaffected.
+        for p in c.get("/admin/api/v1/virtual").json():
+            if p["name"] in (profile, new_profile):
+                c.delete(f"/admin/api/v1/virtual/{p['id']}")
+        for s in c.get("/admin/api/v1/servers").json():
+            if s["name"] == server:
+                c.delete(f"/admin/api/v1/servers/{s['id']}")
+        c.post("/settings/reset", data={"csrf_token": _csrf(c)}, follow_redirects=False)
+
+
+# --------------------------------------------------------------------------- first-boot seed (§10.2)
+def test_config_yaml_seed_settings():
+    _ensure_admin()
+    from llm_router.admin.config_io import seed_config_from_yaml
+    from llm_router.settings_runtime import reset_runtime_settings
+
+    cfg_file = get_settings().config_yaml_path  # data_dir/config.yaml (a computed property)
+    wrote = not cfg_file.exists()
+    cfg_file.write_text("settings:\n  queue_per_server_factor: 13\n", encoding="utf-8")
+
+    async def _reset():
+        await reset_runtime_settings()
+
+    try:
+        asyncio.run(_reset())  # guarantee the first-boot (empty-table) guard passes
+        result = asyncio.run(seed_config_from_yaml())
+        assert result["settings"] >= 1
+        assert get_settings().queue_per_server_factor == 13
+        asyncio.run(_reset())  # leave no overrides for later tests
+    finally:
+        if wrote:
+            cfg_file.unlink(missing_ok=True)  # never leave a seed file for later startups
+
+
+# --------------------------------------------------------------------------- SSR pages + actions
+def test_ssr_admin_pages_render():
+    _ensure_admin()
+    with TestClient(app) as c:
+        _login(c)
+        for path in ("/keys", "/users", "/virtual", "/model-costs", "/settings"):
+            page = c.get(path)
+            assert page.status_code == 200, path
+
+
+def test_ssr_key_create_and_revoke():
+    _ensure_admin()
+    with TestClient(app) as c:
+        _login(c)
+        created = c.post("/keys", data={"name": "ssr-key", "priority": "high",
+                                        "csrf_token": _csrf(c)})
+        assert created.status_code == 200
+        assert "sk-lr-" in created.text
+
+        key_id = next(k["id"] for k in c.get("/admin/api/v1/keys").json() if k["name"] == "ssr-key")
+        revoked = c.post(f"/keys/{key_id}/revoke", data={"csrf_token": _csrf(c)}, follow_redirects=False)
+        assert revoked.status_code == 303
+        keys = c.get("/admin/api/v1/keys").json()
+        assert next(k for k in keys if k["id"] == key_id)["revoked_at"] is not None
+
+
+def test_ssr_server_update_and_cascade_delete():
+    _ensure_admin()
+    name = f"ssrsrv-{uuid.uuid4().hex[:8]}"
+    with TestClient(app) as c:
+        _login(c)
+        srv = c.post("/admin/api/v1/servers", json={"name": name, "connect_mode": "direct",
+                                                    "engine_url": "http://127.0.0.1:9/"})
+        server_id = srv.json()["id"]
+        _seed_model(server_id, f"ssrmodel-{uuid.uuid4().hex[:8]}")
+
+        page = c.get("/servers")
+        assert page.status_code == 200
+        assert name in page.text
+
+        updated = c.post(
+            f"/servers/{server_id}",
+            data={"name": name, "engine_url": "http://127.0.0.1:9/", "max_concurrent": 4,
+                  "node_type": "fast", "share_scope": "all", "csrf_token": _csrf(c)},
+            follow_redirects=False,
+        )
+        assert updated.status_code == 303
+        listed = next(s for s in c.get("/admin/api/v1/servers").json() if s["id"] == server_id)
+        assert listed["max_concurrent"] == 4
+        assert listed["node_type"] == "fast"
+
+        # Cascade delete removes the server and its model row without an FK error.
+        deleted = c.post(f"/servers/{server_id}/delete", data={"csrf_token": _csrf(c)},
+                         follow_redirects=False)
+        assert deleted.status_code == 303
+        assert not any(s["id"] == server_id for s in c.get("/admin/api/v1/servers").json())
+        assert not any(r["server_id"] == server_id for r in c.get("/admin/api/v1/models").json())

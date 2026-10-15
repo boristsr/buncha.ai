@@ -114,3 +114,25 @@ a.active { color: var(--accent); font-weight: 700; }
 .bar-ok { width: 100%; background: var(--success); border-radius: 2px 2px 0 0; }
 .bar-err { width: 100%; background: var(--error); border-radius: 2px 2px 0 0; }
 .chart-legend { margin-top: 0.4rem; font-size: 0.8rem; }
+
+/* Admin CRUD pages (§10.1) */
+select, textarea {
+  padding: 0.5rem 0.6rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #0b0d11;
+  color: var(--fg);
+  font: inherit;
+}
+textarea { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+label.checkbox { flex-direction: row; align-items: center; gap: 0.4rem; }
+button.link.danger { color: var(--error); }
+.card.wide, .server-card, .settings-form { max-width: 720px; }
+.server-card { gap: 1rem; margin-bottom: 1.25rem; }
+.server-head { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; }
+.server-head .muted { font-size: 0.85rem; }
+.server-card h3 { margin: 0.25rem 0 0; font-size: 1rem; }
+.inline-form { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: flex-end; }
+.inline-form label { flex: 1 1 140px; }
+.server-actions { display: flex; gap: 1rem; align-items: center; }
+.row-actions { display: flex; flex-direction: column; gap: 0.25rem; }

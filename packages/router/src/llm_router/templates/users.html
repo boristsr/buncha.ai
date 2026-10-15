@@ -1,0 +1,81 @@
+{% extends "base.html" %}
+{% block title %}Users — LLM Router{% endblock %}
+{% block content %}
+  <h1>Users</h1>
+
+  <h2>Create a user</h2>
+  <form method="post" action="/users" class="card">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>Username <input name="username" required minlength="3"></label>
+    <label>Password <input type="password" name="password" required minlength="8"></label>
+    <label class="checkbox"><input type="checkbox" name="is_admin"> Admin</label>
+    <button type="submit">Create user</button>
+  </form>
+
+  <h2>Accounts</h2>
+  <table class="data">
+    <thead>
+      <tr><th>ID</th><th>Username</th><th>Email</th><th>Admin</th><th>Status</th><th>Actions</th></tr>
+    </thead>
+    <tbody>
+      {% for u in users %}
+        <tr>
+          <td>{{ u.id }}</td>
+          <td>{{ u.username }}</td>
+          <td>{{ u.email if u.email else '—' }}</td>
+          <td>{{ 'yes' if u.is_admin else 'no' }}</td>
+          <td>
+            {% if u.is_active %}<span class="status status-online">active</span>
+            {% else %}<span class="status status-offline">disabled</span>{% endif %}
+          </td>
+          <td class="row-actions">
+            <form method="post" action="/users/{{ u.id }}/toggle-admin" class="inline">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <button type="submit" class="link">{{ 'revoke admin' if u.is_admin else 'make admin' }}</button>
+            </form>
+            <form method="post" action="/users/{{ u.id }}/toggle-active" class="inline">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <button type="submit" class="link">{{ 'disable' if u.is_active else 'enable' }}</button>
+            </form>
+            {% if u.id != user.id %}
+              <form method="post" action="/users/{{ u.id }}/delete" class="inline"
+                    onsubmit="return confirm('Delete {{ u.username }} and all their servers/keys?');">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <button type="submit" class="link danger">delete</button>
+              </form>
+            {% endif %}
+          </td>
+        </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+
+  <h2>Pending signup requests</h2>
+  {% if pending %}
+    <table class="data">
+      <thead>
+        <tr><th>Username</th><th>Requested</th><th>Actions</th></tr>
+      </thead>
+      <tbody>
+        {% for p in pending %}
+          <tr>
+            <td>{{ p.username }}</td>
+            <td>{{ p.requested_at.strftime('%Y-%m-%d %H:%M') }}</td>
+            <td class="row-actions">
+              <form method="post" action="/users/pending/{{ p.id }}/approve" class="inline">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <button type="submit" class="link">approve</button>
+              </form>
+              <form method="post" action="/users/pending/{{ p.id }}/deny" class="inline">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <button type="submit" class="link danger">deny</button>
+              </form>
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% else %}
+    <p class="muted">No pending requests.</p>
+  {% endif %}
+{% endblock %}

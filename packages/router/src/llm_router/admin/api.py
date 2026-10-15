@@ -6,9 +6,11 @@ Phase 8; this slice proves the auth model end-to-end.
 """
 from __future__ import annotations
 
+import json
 from datetime import timedelta
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+import yaml
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
@@ -20,11 +22,19 @@ from ..schemas.admin import (
     InviteCreate,
     InviteOut,
     MeOut,
+    SettingsOut,
     TokenCreate,
     TokenCreated,
     TokenOut,
 )
 from ..security import new_token
+from ..settings_runtime import (
+    RUNTIME_SETTINGS,
+    defaults,
+    get_runtime_overrides,
+    set_runtime_setting,
+)
+from .config_io import apply_config, build_config
 
 router = APIRouter(prefix="/admin/api/v1", tags=["admin-api"])
 
@@ -127,3 +137,64 @@ async def delete_invite(
     await db.delete(record)
     await db.commit()
     return Response(status_code=204)
+
+
+# --------------------------------------------------------------------------- settings (§10.1, §6.2)
+@router.get("/settings", response_model=SettingsOut)
+async def read_settings(admin: User = Depends(require_admin)) -> SettingsOut:
+    from ..config import get_settings
+
+    settings = get_settings()
+    overrides = await get_runtime_overrides()
+    effective = {key: getattr(settings, key) for key in RUNTIME_SETTINGS}
+    return SettingsOut(effective=effective, overrides=overrides, defaults=defaults())
+
+
+@router.put("/settings", response_model=SettingsOut)
+async def update_settings(
+    payload: dict[str, object],
+    admin: User = Depends(require_admin),
+) -> SettingsOut:
+    from ..config import get_settings
+
+    for key, value in payload.items():
+        if key not in RUNTIME_SETTINGS:
+            raise HTTPException(status_code=422, detail=f"Unknown setting: {key}")
+        try:
+            await set_runtime_setting(key, value)
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    settings = get_settings()
+    overrides = await get_runtime_overrides()
+    effective = {key: getattr(settings, key) for key in RUNTIME_SETTINGS}
+    return SettingsOut(effective=effective, overrides=overrides, defaults=defaults())
+
+
+# --------------------------------------------------------------------------- config import/export (§10.2)
+@router.get("/config")
+async def export_config(
+    format: str = "json",
+    admin: User = Depends(require_admin),
+    db: AsyncSession = Depends(session_scope),
+):
+    cfg = await build_config(db)
+    if format == "yaml":
+        return Response(content=yaml.safe_dump(cfg, sort_keys=False), media_type="application/x-yaml")
+    return cfg
+
+
+@router.post("/config")
+async def import_config(
+    request: Request,
+    format: str = "json",
+    admin: User = Depends(require_admin),
+) -> dict:
+    raw = await request.body()
+    try:
+        cfg = yaml.safe_load(raw) if format == "yaml" else json.loads(raw)
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=f"Invalid {format} config: {exc}") from exc
+    if not isinstance(cfg, dict):
+        raise HTTPException(status_code=422, detail="Config document must be an object")
+    return await apply_config(cfg, admin_id=admin.id)

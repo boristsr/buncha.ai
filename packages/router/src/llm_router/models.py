@@ -214,3 +214,13 @@ class InviteCode(SQLModel, table=True):
 class Setting(SQLModel, table=True):
     key: str = Field(primary_key=True)
     value_json: str = Field(default="null", sa_column=Column(Text))
+
+
+class PendingSignup(SQLModel, table=True):
+    """Signup without an invite code (§10.4): a request an admin approves on the Users page."""
+
+    __tablename__ = "pending_signup"
+    id: int | None = Field(default=None, primary_key=True)
+    username: str = Field(index=True)
+    password_hash: str = Field(repr=False)
+    requested_at: datetime = Field(default_factory=utcnow)

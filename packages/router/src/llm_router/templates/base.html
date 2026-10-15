@@ -13,7 +13,14 @@
       {% if user %}
         <a href="/">Dashboard</a>
         <a href="/servers">Servers</a>
+        <a href="/keys">Keys</a>
         <a href="/analytics">Analytics</a>
+        {% if user.is_admin %}
+          <a href="/users">Users</a>
+          <a href="/virtual">Virtual</a>
+          <a href="/model-costs">Costs</a>
+          <a href="/settings">Settings</a>
+        {% endif %}
         <a href="/profile">{{ user.username }}</a>
         <form method="post" action="/logout" class="inline">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">

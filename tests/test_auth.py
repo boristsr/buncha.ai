@@ -65,16 +65,40 @@ def test_logout_clears_session():
         assert c.get("/admin/api/v1/me").status_code == 401
 
 
-def test_signup_requires_invite_code():
+def test_signup_without_code_creates_pending_request():
+    # §10.4: signup with no invite code submits a pending request (not a direct account).
     with TestClient(app) as c:
         c.get("/signup")
         token = c.cookies.get("lr_csrf")
         r = c.post(
             "/signup",
-            data={"username": "no-code-user", "password": "passw0rd123", "code": "", "csrf_token": token},
+            data={"username": "pending-user", "password": "passw0rd123", "code": "", "csrf_token": token},
             follow_redirects=False,
         )
-        assert r.status_code == 422
+        assert r.status_code == 303
+        # Not signed in yet — approval is required first.
+        assert c.get("/admin/api/v1/me").status_code == 401
+
+    # An admin sees the request on the Users API and approves it.
+    with TestClient(app) as admin:
+        _login(admin)
+        pending = admin.get("/admin/api/v1/users/pending").json()
+        ids = [p["id"] for p in pending if p["username"] == "pending-user"]
+        assert ids, "pending signup request should be listed"
+        approved = admin.post(f"/admin/api/v1/users/pending/{ids[0]}/approve")
+        assert approved.status_code == 200
+        assert approved.json()["username"] == "pending-user"
+
+    # The approved account can now sign in.
+    with TestClient(app) as c2:
+        c2.get("/login")
+        csrf = c2.cookies.get("lr_csrf")
+        r = c2.post(
+            "/login",
+            data={"username": "pending-user", "password": "passw0rd123", "csrf_token": csrf},
+            follow_redirects=False,
+        )
+        assert r.status_code == 303
 
 
 def test_signup_with_invite_then_login():
