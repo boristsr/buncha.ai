@@ -16,6 +16,7 @@ from ..command import generate_docker_command
 from ..config import get_settings
 from ..db import session_scope
 from ..models import ConnectMode, Server, ServerStatus, User
+from ..proxy.discovery import discover_server
 from ..schemas.admin import ServerCreate, ServerCreated, ServerOut
 from ..security import encrypt_secret
 from ..tunnel.registry import registry
@@ -83,6 +84,11 @@ async def create_server(
     db.add(server)
     await db.commit()
     await db.refresh(server)
+
+    # Direct mode: the first health check doubles as model discovery (§6.6).
+    if payload.connect_mode == ConnectMode.direct:
+        await discover_server(server.id)
+        await db.refresh(server)
 
     out = ServerCreated(**_to_out(server).model_dump(), tunnel_token=token, docker_command=command)
     return out

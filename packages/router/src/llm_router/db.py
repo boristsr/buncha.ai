@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import (
     async_sessionmaker,
     create_async_engine,
 )
-from sqlalchemy.pool import StaticPool
+from sqlalchemy.pool import NullPool, StaticPool
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from .config import get_settings
@@ -36,7 +36,14 @@ def get_engine():
         # so WAL + in-thread writes stay coherent. (Multi-worker swap point — §2.3.)
         if settings.database_url.startswith("sqlite"):
             kwargs["connect_args"] = {"check_same_thread": False}
-            kwargs["poolclass"] = StaticPool
+            if ":memory:" in settings.database_url:
+                # In-memory DB: one shared connection is the only way to keep it alive.
+                kwargs["poolclass"] = StaticPool
+            else:
+                # File-backed SQLite + WAL: give each session its own connection so
+                # concurrent discovery / auth / logging tasks never share one connection.
+                # WAL + busy_timeout serialize the single writer. (Multi-worker swap — §2.3.)
+                kwargs["poolclass"] = NullPool
         _engine = create_async_engine(settings.database_url, **kwargs)
         event.listen(_engine.sync_engine, "connect", _configure_sqlite)
         _session_factory = async_sessionmaker(

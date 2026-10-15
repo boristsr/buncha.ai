@@ -30,6 +30,12 @@ class Settings(BaseSettings):
     public_url: str | None = None
     agent_image: str = "boristsr/llm-router-agent:latest"
 
+    # Upstream proxy timeouts (§7).
+    upstream_connect_timeout: float = 5.0
+    upstream_read_timeout: float = 300.0
+    # Model discovery cadence (§6.6): on connect/reconnect + every N seconds.
+    discovery_interval_seconds: int = 300
+
     # Security — used to derive the Fernet key and sign session cookies.
     # Generate with: python -c "import secrets; print(secrets.token_urlsafe(48))"
     secret_key: str = Field(default="", repr=False)

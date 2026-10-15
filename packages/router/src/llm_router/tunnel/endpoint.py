@@ -15,6 +15,7 @@ from sqlmodel import select
 from ..db import get_session_factory
 from ..logging_config import get_logger
 from ..models import Server, ServerStatus, utcnow
+from ..proxy.discovery import discover_server
 from ..security import sha256_hex
 from .protocol import OFFLINE_TIMEOUT_S, b64d, decode
 from .registry import TunnelConnection, registry
@@ -122,6 +123,10 @@ async def tunnel_ws(websocket: WebSocket) -> None:
         "heartbeat_interval": conn.heartbeat_interval,
     })
 
+    # Discover models over the live tunnel; runs alongside the receive loop that
+    # carries its res/res_data frames (§6.6).
+    discover_task = asyncio.create_task(discover_server(server.id))
+
     ping_task = asyncio.create_task(_heartbeat(conn))
     try:
         await _receive_loop(conn, log)
@@ -129,6 +134,7 @@ async def tunnel_ws(websocket: WebSocket) -> None:
         pass
     finally:
         ping_task.cancel()
+        discover_task.cancel()
         registry.unregister(server.id, conn)
         conn.closed = True
         conn.fail_all(ConnectionError("tunnel closed"))

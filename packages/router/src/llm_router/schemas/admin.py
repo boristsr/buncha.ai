@@ -5,7 +5,7 @@ from datetime import datetime
 
 from pydantic import BaseModel, Field
 
-from ..models import ConnectMode, NodeType, ServerStatus, ShareScope
+from ..models import ConnectMode, KeyPriority, NodeType, ServerStatus, ShareScope
 
 
 class MeOut(BaseModel):
@@ -72,3 +72,23 @@ class ServerOut(BaseModel):
 class ServerCreated(ServerOut):
     tunnel_token: str | None = None  # shown once
     docker_command: str | None = None  # shown once (tunnel mode)
+
+
+class KeyCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    priority: KeyPriority = KeyPriority.medium
+    privacy_mode: bool = False
+
+
+class KeyOut(BaseModel):
+    id: int
+    name: str
+    key_prefix: str
+    priority: KeyPriority
+    privacy_mode: bool
+    created_at: datetime
+    revoked_at: datetime | None = None
+
+
+class KeyCreated(KeyOut):
+    key: str  # full secret, shown once

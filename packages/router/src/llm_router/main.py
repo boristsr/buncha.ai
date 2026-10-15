@@ -1,6 +1,7 @@
 """FastAPI app factory + lifespan + health endpoints (§16.1, §13)."""
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -11,12 +12,16 @@ from fastapi.staticfiles import StaticFiles
 
 from . import models
 from .admin import api as admin_api
+from .admin import keys as admin_keys
 from .admin import servers as admin_servers
 from .admin import web as admin_web
 from .bootstrap import bootstrap_admin
 from .config import get_settings
 from .db import dispose_engine, get_engine
 from .logging_config import configure_logging, get_logger
+from .proxy import router as proxy_router
+from .proxy.discovery import discovery_loop
+from .proxy.errors import OpenAIAPIError
 from .tunnel import endpoint as tunnel_endpoint
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -45,11 +50,19 @@ async def lifespan(app: FastAPI):
 
     await bootstrap_admin()
 
+    # Model-discovery cadence (§6.6): re-poll reachable servers every interval.
+    discovery_task = asyncio.create_task(discovery_loop())
+
     _state["ready"] = True
     log.info("startup_complete", data_dir=str(settings.data_dir))
     yield
     _state["ready"] = False
     log.info("shutdown_begin", draining=True)
+    discovery_task.cancel()
+    try:
+        await discovery_task
+    except asyncio.CancelledError:
+        pass
     await dispose_engine()
     log.info("shutdown_complete")
 
@@ -68,8 +81,15 @@ def create_app() -> FastAPI:
             return JSONResponse({"status": "draining"}, status_code=503)
         return {"status": "ready"}
 
+    # Router-generated errors → OpenAI error envelope (§7).
+    @app.exception_handler(OpenAIAPIError)
+    async def _openai_error_handler(request, exc: OpenAIAPIError):
+        return exc.to_response()
+
     app.include_router(tunnel_endpoint.router)
+    app.include_router(proxy_router.router)  # OpenAI-compatible /v1
     app.include_router(admin_api.router)
+    app.include_router(admin_keys.router)
     app.include_router(admin_servers.router)
     app.include_router(admin_web.router)  # SSR pages (mounted last: "/" catch-all)
 
