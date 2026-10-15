@@ -1,0 +1,58 @@
+# syntax=docker/dockerfile:1
+# LLM router — OpenAI-compatible reverse proxy + SSR admin (§13, §16.9).
+#
+# Multi-stage build with uv. The builder resolves the locked dependency set and
+# installs the router package as a real (non-editable) wheel, so the runtime
+# image only needs the virtualenv plus the Alembic migration scripts.
+
+FROM python:3.13-slim AS builder
+COPY --from=ghcr.io/astral-sh/uv:0.12.1 /uv /uvx /bin/
+
+ENV UV_LINK_MODE=copy \
+    UV_PYTHON_DOWNLOADS=never \
+    UV_COMPILE_BYTECODE=1
+
+WORKDIR /app
+
+# Workspace manifest + locked dependency graph.
+COPY pyproject.toml uv.lock ./
+COPY packages ./packages
+
+# Install only the router member and its dependencies (no dev/test extras).
+RUN uv sync --frozen --no-dev --no-editable --package llm-router
+
+FROM python:3.13-slim AS runtime
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PATH="/app/.venv/bin:$PATH" \
+    LLM_ROUTER_DATA_DIR=/data
+
+WORKDIR /app
+
+# Run as a non-root user; /data is the SQLite volume mount point.
+RUN groupadd --system --gid 10001 appgroup \
+    && useradd --system --uid 10001 --gid appgroup --create-home appuser \
+    && mkdir -p /data \
+    && chown appuser:appgroup /data
+
+COPY --from=builder /app/.venv /app/.venv
+
+# Alembic lives outside the installed wheel (packages/router/alembic*), so copy it
+# explicitly. alembic.ini resolves script_location via %(here)s, so the cwd does not matter.
+COPY --from=builder /app/packages/router/alembic.ini /app/packages/router/alembic.ini
+COPY --from=builder /app/packages/router/alembic /app/packages/router/alembic
+
+COPY --chown=appuser:appgroup docker-entrypoint.sh /app/docker-entrypoint.sh
+RUN chmod +x /app/docker-entrypoint.sh
+
+USER appuser
+EXPOSE 8000
+
+# /healthz reports process liveness (it stays 200 even while draining); /readyz is the
+# drain-aware readiness signal used by orchestrators for traffic decisions.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+    CMD ["python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=4).status==200 else 1)"]
+
+ENTRYPOINT ["/app/docker-entrypoint.sh"]
+CMD ["llm-router"]

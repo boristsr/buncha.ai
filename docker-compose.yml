@@ -1,0 +1,93 @@
+# LLM router — Docker Compose deployment (§13, §16.9).
+#
+# Default (recommended) mode: the router serves plain HTTP on :8000 and TLS is
+# terminated by whatever fronts it (Coolify's Traefik, or your own nginx/caddy).
+#
+#   docker compose up -d router
+#
+# Optional standalone TLS: a `tls` profile adds nginx (80/443) + a certbot sidecar
+# in front of the router. See docs/deployment.md for the first-certificate sequence.
+#
+#   LLM_ROUTER_DOMAIN=router.example.com LLM_ROUTER_CERT_EMAIL=you@example.com \
+#     docker compose --profile tls up -d
+
+services:
+  router:
+    build:
+      context: .
+      dockerfile: Dockerfile.router
+    image: llm-router:latest
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      LLM_ROUTER_DATA_DIR: /data
+      # Behind TLS, set these so agent commands advertise wss:// and cookies are Secure:
+      #   LLM_ROUTER_PUBLIC_URL=https://router.example.com
+      #   LLM_ROUTER_COOKIE_SECURE=true
+      LLM_ROUTER_PUBLIC_URL: ${LLM_ROUTER_PUBLIC_URL:-}
+      LLM_ROUTER_COOKIE_SECURE: ${LLM_ROUTER_COOKIE_SECURE:-false}
+    ports:
+      - "${LLM_ROUTER_PORT:-8000}:8000"
+    volumes:
+      - ./data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=4).status==200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    # Coolify/Traefik example (Coolify injects its own labels; these are the manual equivalents):
+    # labels:
+    #   - traefik.enable=true
+    #   - traefik.http.routers.llm-router.rule=Host(`router.example.com`)
+    #   - traefik.http.routers.llm-router.entrypoints=websecure
+    #   - traefik.http.routers.llm-router.tls.certresolver=letsencrypt
+    #   - traefik.http.services.llm-router.loadbalancer.server.port=8000
+
+  # ---- Optional standalone TLS profile -------------------------------------
+  # nginx terminates TLS and proxies to the router with buffering disabled and
+  # long read timeouts, which is required for SSE streaming and the /tunnel WS.
+  nginx:
+    profiles: ["tls"]
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    depends_on:
+      router:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      LLM_ROUTER_DOMAIN: ${LLM_ROUTER_DOMAIN:?set LLM_ROUTER_DOMAIN in .env to use the tls profile}
+    volumes:
+      - ./deploy/nginx/templates:/etc/nginx/templates:ro
+      - ./certs:/etc/letsencrypt:ro
+      - ./certs-webroot:/var/www/certbot:ro
+
+  # Renews existing certificates every 12h. Obtain the first certificate with the
+  # one-shot `certbot-obtain` service (see docs/deployment.md).
+  certbot:
+    profiles: ["tls"]
+    image: certbot/certbot:latest
+    restart: unless-stopped
+    volumes:
+      - ./certs:/etc/letsencrypt
+      - ./certs-webroot:/var/www/certbot
+    entrypoint: ["/bin/sh", "-c", "trap exit TERM; while :; do certbot renew --webroot -w /var/www/certbot --quiet; sleep 12h & wait $!; done"]
+
+  # One-shot helper for the initial issuance. Run once, while nginx is serving :80:
+  #   docker compose --profile tls run --rm certbot-obtain
+  certbot-obtain:
+    profiles: ["tls"]
+    image: certbot/certbot:latest
+    depends_on:
+      nginx:
+        condition: service_started
+    volumes:
+      - ./certs:/etc/letsencrypt
+      - ./certs-webroot:/var/www/certbot
+    entrypoint: ["/bin/sh", "-c", "certbot certonly --webroot -w /var/www/certbot -d \"$LLM_ROUTER_DOMAIN\" --email \"$LLM_ROUTER_CERT_EMAIL\" --agree-tos --non-interactive"]
+    environment:
+      LLM_ROUTER_DOMAIN: ${LLM_ROUTER_DOMAIN:?set LLM_ROUTER_DOMAIN in .env to use the tls profile}
+      LLM_ROUTER_CERT_EMAIL: ${LLM_ROUTER_CERT_EMAIL:?set LLM_ROUTER_CERT_EMAIL in .env to use the tls profile}

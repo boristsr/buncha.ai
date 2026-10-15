@@ -1,0 +1,246 @@
+# Deployment
+
+This runbook covers the three supported deployment modes from `ProjectRequirements.md`:
+**Docker Compose** (recommended), **Coolify** (the primary managed deployment), and
+direct **`uv run`** for bare metal. One small agent container runs per *tunneled*
+inference server; publicly reachable engines are dialed directly by the router with no agent.
+
+---
+
+## 1. Build the images
+
+Both images are built from the repo root with the same uv workspace.
+
+```bash
+# Router (the single public container)
+docker build -f Dockerfile.router -t llm-router:latest .
+
+# Agent (one per tunneled inference server)
+docker build -f Dockerfile.agent  -t llm-router-agent:latest .
+```
+
+The router image is multi-stage: a builder resolves the locked dependency set with
+`uv sync --frozen --no-editable --package llm-router`, and the runtime stage carries only
+the virtualenv plus the Alembic migration scripts. It runs as a **non-root** user
+(uid/gid `10001`) and exposes a single port (`8000`).
+
+---
+
+## 2. Configuration
+
+Copy the example env file and fill in the secret:
+
+```bash
+cp .env.example .env
+# Generate a secret:
+python -c "import secrets; print(secrets.token_urlsafe(48))"   # -> LLM_ROUTER_SECRET_KEY
+```
+
+Key variables (all prefixed `LLM_ROUTER_`):
+
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `LLM_ROUTER_SECRET_KEY` | — | **Required.** Signs session/CSRF cookies and encrypts upstream keys. Generate once, keep stable. |
+| `LLM_ROUTER_DATA_DIR` | `./data` | SQLite + `config.yaml` live here. Compose maps it to `/data`. |
+| `LLM_ROUTER_HOST` / `LLM_ROUTER_PORT` | `0.0.0.0` / `8000` | The app always serves plain HTTP; TLS is terminated in front of it. |
+| `LLM_ROUTER_PUBLIC_URL` | (derived from request) | **Set this behind TLS** so generated agent commands advertise `wss://…/tunnel` instead of `ws://`. |
+| `LLM_ROUTER_COOKIE_SECURE` | `false` | Set `true` behind TLS so session/CSRF cookies carry the `Secure` flag. |
+| `LLM_ROUTER_AGENT_IMAGE` | `boristsr/llm-router-agent:latest` | Image reference used in the generated agent `docker run` command. Point it at your registry (see §5). |
+| `LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME` / `_PASSWORD` | — | Optional first-boot admin account (alternative to `data/config.yaml` seeding). |
+
+Runtime-tunable settings (queue depths, timeouts, health thresholds, retention windows, …)
+are edited on the **Settings** page or `PUT /admin/api/v1/settings` and take effect without
+a restart — see `TechnicalPlan.md` §6.2.
+
+### Volume permissions (non-root container)
+
+The router writes SQLite to `/data`. For a **bind mount** (`./data:/data`) the host
+directory must be writable by uid `10001`:
+
+```bash
+mkdir -p data && sudo chown 10001:10001 data
+```
+
+A **named volume** (`llm-router-data:/data`) inherits the image's ownership automatically:
+
+```yaml
+volumes:
+  - llm-router-data:/data
+```
+
+---
+
+## 3. Docker Compose (recommended)
+
+Default mode — the router serves HTTP on `:8000`; put your own reverse proxy in front, or
+expose it directly on a private network:
+
+```bash
+docker compose up -d router
+docker compose ps            # healthcheck reports healthy once /healthz returns 200
+```
+
+Open `http://<host>:8000/` and log in (bootstrap admin, or register via an invite code).
+
+### Optional standalone TLS (`tls` profile)
+
+For a VPS with no front proxy, the `tls` profile adds nginx (80/443) + a certbot sidecar.
+nginx proxies with **buffering disabled** and **long read timeouts**, which is required for
+SSE streaming and the `/tunnel` WebSocket.
+
+```bash
+# 1. Point DNS for your domain at this host, then start nginx + router.
+#    nginx serves /.well-known/acme-challenge/ for the ACME HTTP-01 challenge.
+LLM_ROUTER_DOMAIN=router.example.com \
+LLM_ROUTER_CERT_EMAIL=you@example.com \
+docker compose --profile tls up -d nginx router
+
+# 2. Obtain the first certificate (one-shot; nginx must be serving :80).
+docker compose --profile tls run --rm certbot-obtain
+
+# 3. Restart nginx so it loads the now-present certificates, then start the renewer.
+docker compose --profile tls up -d
+```
+
+After the first issuance, `certbot` renews every 12h automatically. Set
+`LLM_ROUTER_PUBLIC_URL=https://router.example.com` and `LLM_ROUTER_COOKIE_SECURE=true`
+in `.env` so agent commands use `wss://` and cookies are `Secure`.
+
+> The nginx site config is a template (`deploy/nginx/templates/llm-router.conf.template`);
+> the nginx image substitutes `${LLM_ROUTER_DOMAIN}` from the environment. Certificates and
+> the ACME webroot persist in `./certs` and `./certs-webroot`.
+
+---
+
+## 4. Coolify (primary managed deployment)
+
+Coolify runs the router as a service and its Traefik terminates TLS with a Let's Encrypt
+certificate, so **no `tls` profile is needed** — deploy the plain HTTP router and let
+Coolify front it.
+
+1. **Create the service.** New resource → *Docker Compose* (or *Application* from this Git
+   repository). Coolify detects `Dockerfile.router` / `docker-compose.yml`. Set the compose
+   service to build `Dockerfile.router`.
+2. **Domain.** In the service's *Domains* setting, add `router.example.com`. Coolify's
+   Traefik labels route that host to the container and request a certificate
+   (`websecure` entrypoint + `letsencrypt` resolver). Only **one** public port is exposed.
+3. **Environment.** In the service's *Environment Variables*:
+   - `LLM_ROUTER_SECRET_KEY` (generate once)
+   - `LLM_ROUTER_PUBLIC_URL=https://router.example.com`
+   - `LLM_ROUTER_COOKIE_SECURE=true`
+   - `LLM_ROUTER_DATA_DIR=/data`
+4. **Persistent storage.** Add a *Volumes* entry mounting a persistent path at `/data`
+   (Coolify provisions host-persistent volumes). This is where SQLite lives, so it must
+   survive redeploys.
+5. **Health & graceful shutdown.** Coolify honours the image `HEALTHCHECK` (`/healthz`).
+   On redeploy Coolify sends `SIGTERM`; the app drains in-flight requests, flushes request
+   logs, and disposes the DB pool before exiting (see §7). Set the stop grace period to
+   ≥ 30s so long streaming responses can finish.
+
+Equivalent manual Traefik labels (Coolify injects these for you) are shown commented in
+`docker-compose.yml`.
+
+---
+
+## 5. The agent image (tunneled inference servers)
+
+A tunneled inference server sits behind a firewall/NAT and makes only an **outbound** WSS
+connection to the router — no inbound ports are opened. Publish the agent image to the
+Gitea container registry so inference hosts can pull it:
+
+```bash
+# Build + push to the Gitea container registry (owner boristsr).
+docker build -f Dockerfile.agent -t llm-router-agent:latest .
+docker tag  llm-router-agent:latest \
+  gitea.local.example.com/boristsr/llm-router-agent:latest
+docker push gitea.local.example.com/boristsr/llm-router-agent:latest
+```
+
+Then set `LLM_ROUTER_AGENT_IMAGE` on the router to the pushed reference, e.g.
+
+```
+LLM_ROUTER_AGENT_IMAGE=gitea.local.example.com/boristsr/llm-router-agent:latest
+```
+
+so the **generated** command (Servers page → *Register a server* → tunnel mode) pulls from
+your registry. The router prints a copy-paste command like:
+
+```bash
+docker run -d --name llm-router-agent --restart unless-stopped \
+  --network host \
+  -e ROUTER_URL="wss://router.example.com/tunnel" \
+  -e TUNNEL_TOKEN="<shown once at registration>" \
+  -e ENGINE_URL="http://127.0.0.1:8000" \
+  gitea.local.example.com/boristsr/llm-router-agent:latest
+```
+
+Run that on the inference host. `--network host` lets the agent reach the local engine at
+`ENGINE_URL` (default `http://127.0.0.1:8000`). If the inference host cannot pull from the
+registry, log in first (`docker login gitea.local.example.com`) or build the image locally
+with `Dockerfile.agent`.
+
+**Direct-mode servers** (publicly reachable engines) need no agent: register them with
+connection type *direct* and the engine's public URL, and the router dials them over HTTP.
+
+---
+
+## 6. Migrations
+
+The container entrypoint runs `alembic upgrade head` before starting the router
+(`LLM_ROUTER_RUN_MIGRATIONS=1` by default). Alembic is the production schema-migration path;
+the app also runs an idempotent `create_all` at startup, but `create_all` never `ALTER`s an
+existing table, so cross-release upgrades rely on the entrypoint step. To skip migrations
+(e.g. a read-only replica), set `LLM_ROUTER_RUN_MIGRATIONS=0`.
+
+Run migrations manually against a mounted data dir:
+
+```bash
+docker compose run --rm router alembic -c packages/router/alembic.ini upgrade head
+```
+
+---
+
+## 7. Health, readiness, and graceful shutdown
+
+- `GET /healthz` — liveness: `200` whenever the process is up (stays `200` while draining).
+  Used by the Docker `HEALTHCHECK` and Coolify health checks.
+- `GET /readyz` — readiness: `503` once shutdown has begun, so front proxies stop sending
+  new traffic while the app drains.
+- On `SIGTERM`/`SIGINT` the lifespan sets a draining flag, stops the background loops
+  (health checks, retention), flushes buffered request logs to SQLite, and disposes the
+  engine pool. Give orchestrators a **≥ 30s** stop grace period so in-flight inference and
+  SSE streams can complete.
+
+---
+
+## 8. Backup
+
+Everything durable lives in `LLM_ROUTER_DATA_DIR`:
+
+- `llm_router.db` (+ `-wal` / `-shm`) — SQLite in WAL mode.
+- `config.yaml` — optional first-boot seed (§10.2).
+
+Back up with SQLite's online backup (safe while the app runs):
+
+```bash
+docker compose exec router python -c \
+  "import sqlite3; sqlite3.connect('/data/llm_router.db').backup(sqlite3.connect('/data/backup.db'))"
+```
+
+Configuration (settings, servers, virtual profiles, model costs) can also be exported as
+JSON/YAML via `GET /admin/api/v1/config` and re-imported with `POST /admin/api/v1/config`
+(never secrets, users, keys, or logs — see `TechnicalPlan.md` §10.2).
+
+---
+
+## 9. Bare metal (`uv run`)
+
+```bash
+uv sync
+cp .env.example .env          # set LLM_ROUTER_SECRET_KEY
+uv run alembic -c packages/router/alembic.ini upgrade head
+uv run llm-router             # serves http://0.0.0.0:8000
+```
+
+Run it behind your own nginx/caddy/Traefik for TLS, and set `LLM_ROUTER_PUBLIC_URL` /
+`LLM_ROUTER_COOKIE_SECURE` accordingly.

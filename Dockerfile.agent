@@ -1,0 +1,42 @@
+# syntax=docker/dockerfile:1
+# LLM router agent — outbound WebSocket tunnel client for a tunneled inference server
+# (§16.3, decision D2). One container per tunneled engine; it makes only an outbound
+# WSS connection to the router, so no inbound ports are opened on the inference host.
+#
+# Configuration is supplied entirely through environment variables read by the CLI:
+#   ROUTER_URL   wss://router.example.com/tunnel
+#   TUNNEL_TOKEN per-server token minted by the router (shown once)
+#   ENGINE_URL   local engine base URL (default http://127.0.0.1:8000)
+
+FROM python:3.13-slim AS builder
+COPY --from=ghcr.io/astral-sh/uv:0.12.1 /uv /uvx /bin/
+
+ENV UV_LINK_MODE=copy \
+    UV_PYTHON_DOWNLOADS=never \
+    UV_COMPILE_BYTECODE=1
+
+WORKDIR /app
+
+COPY pyproject.toml uv.lock ./
+COPY packages ./packages
+
+RUN uv sync --frozen --no-dev --no-editable --package llm-agent
+
+FROM python:3.13-slim AS runtime
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PATH="/app/.venv/bin:$PATH"
+
+WORKDIR /app
+
+RUN groupadd --system --gid 10001 agentgroup \
+    && useradd --system --uid 10001 --gid agentgroup --create-home agent
+
+COPY --from=builder /app/.venv /app/.venv
+
+USER agent
+
+# `run` is the single CLI subcommand; it reads ROUTER_URL / TUNNEL_TOKEN / ENGINE_URL
+# from the environment, so the generated `docker run` command needs no arguments.
+CMD ["llm-agent", "run"]

@@ -180,6 +180,9 @@ data/
 *.db-wal
 *.db-shm
 *.sqlite3
+# TLS compose-profile runtime artifacts (created by nginx/certbot at runtime)
+certs/
+certs-webroot/
 .uv/
 .coverage
 htmlcov/

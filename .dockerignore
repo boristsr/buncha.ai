@@ -1,0 +1,24 @@
+# Keep the Docker build context small and cache-stable.
+# The images only need pyproject.toml, uv.lock and packages/ — everything else is excluded.
+.git
+.gitignore
+.venv
+**/.venv
+data
+dist
+.pytest_cache
+**/__pycache__
+*.pyc
+*.pyo
+tests
+certs
+certs-webroot
+.env
+.env.*
+*.db
+*.db-wal
+*.db-shm
+README.md
+ProjectRequirements.md
+TechnicalPlan.md
+docs
