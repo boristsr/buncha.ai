@@ -1,11 +1,19 @@
 {% extends "base.html" %}
 {% block title %}Sign up — LLM Router{% endblock %}
 {% block content %}
-  <h1>Request an account</h1>
-  <p class="muted">
-    New accounts are reviewed by an admin. Submit a request below and an admin will
-    approve or deny it on the Users page before you can sign in.
-  </p>
+  <h1>{% if allow_public_signup %}Request an account{% else %}Sign up with an invite code{% endif %}</h1>
+  {% if allow_public_signup %}
+    <p class="muted">
+      New accounts are reviewed by an admin: submit a request below and an admin will approve
+      or deny it on the Users page before you can sign in. Have an invite code? Enter it to
+      create your account immediately, without waiting for approval.
+    </p>
+  {% else %}
+    <p class="muted">
+      Sign-up is invite-only right now. Enter an invite code from an admin and your account is
+      created immediately.
+    </p>
+  {% endif %}
   {% if errors %}
     <ul class="flash flash-error">
       {% for e in errors %}<li>{{ e }}</li>{% endfor %}
@@ -21,7 +29,19 @@
       <input type="password" name="password" autocomplete="new-password" required minlength="8" title="At least 8 characters">
       <small class="hint">At least 8 characters.</small>
     </label>
-    <button type="submit">Request an account</button>
+    <label>Invite code
+      <input name="code" value="{{ code }}" autocomplete="off"
+             {% if not allow_public_signup %}required{% endif %}
+             placeholder="{{ 'required' if not allow_public_signup else 'optional — skips approval' }}">
+      <small class="hint">
+        {% if allow_public_signup %}
+          Optional. A valid invite code creates your account immediately, skipping admin approval.
+        {% else %}
+          Required. Ask an admin for an invite code.
+        {% endif %}
+      </small>
+    </label>
+    <button type="submit">{% if allow_public_signup %}Request an account{% else %}Sign up{% endif %}</button>
   </form>
   <p>Already have an account? <a href="/login">Sign in</a>.</p>
 {% endblock %}

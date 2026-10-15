@@ -74,12 +74,14 @@ async def usage_by_server(
         await db.exec(
             select(
                 RequestLog.server_id,
+                Server.name,
                 func.count(),
                 func.sum(err),
                 func.avg(RequestLog.latency_ms),
             )
+            .outerjoin(Server, RequestLog.server_id == Server.id)
             .where(*conds)
-            .group_by(RequestLog.server_id)
+            .group_by(RequestLog.server_id, Server.name)
             .order_by(func.count().desc())
             .limit(limit)
         )
@@ -87,11 +89,12 @@ async def usage_by_server(
     return [
         {
             "server_id": sid,
+            "server_name": name,
             "count": int(cnt),
             "errors": int(errs or 0),
             "avg_latency_ms": round(avg, 1) if avg is not None else None,
         }
-        for sid, cnt, errs, avg in rows
+        for sid, name, cnt, errs, avg in rows
     ]
 
 
@@ -275,12 +278,21 @@ async def routing_by_server(
 ) -> list[dict]:
     """Per-server routing report: pin hit rate, warm-model rate, throughput."""
     conds = _window([], since, user_id)
-    rows = (await db.exec(select(RequestLog.server_id, *_ROUTING_COLS).where(*conds))).all()
+    rows = (
+        await db.exec(
+            select(RequestLog.server_id, Server.name, *_ROUTING_COLS)
+            .outerjoin(Server, RequestLog.server_id == Server.id)
+            .where(*conds)
+        )
+    ).all()
     groups: dict[int | None, list[tuple]] = defaultdict(list)
+    names: dict[int | None, str | None] = {}
     for row in rows:
-        groups[row[0]].append(row[1:])
+        sid, name = row[0], row[1]
+        groups[sid].append(row[2:])
+        names[sid] = name
     out = [
-        {"server_id": sid, **_routing_metrics(members)}
+        {"server_id": sid, "server_name": names.get(sid), **_routing_metrics(members)}
         for sid, members in groups.items()
     ]
     out.sort(key=lambda d: d["requests"], reverse=True)
@@ -327,7 +339,7 @@ async def recent_requests(
         )
         out.append({
             "id": log.id, "ts": log.ts,
-            "client_ip": log.client_ip, "key_name": key_name, "username": username,
+            "client_ip": log.client_ip, "key_id": log.key_id, "key_name": key_name, "username": username,
             "model": log.model_requested, "model_resolved": log.model_resolved,
             "server_id": log.server_id, "server_name": server_name,
             "status": log.status, "error_class": log.error_class,

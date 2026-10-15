@@ -69,7 +69,7 @@
           <tr>
             <td>{{ r.ts.strftime('%Y-%m-%d %H:%M:%S') }}</td>
             <td>{{ r.model_requested }}</td>
-            <td>{{ r.server_id if r.server_id is not none else '—' }}</td>
+            <td>{% if r.server_id in server_names %}{{ server_names[r.server_id] }} {% endif %}<span class="muted">#{{ r.server_id if r.server_id is not none else '—' }}</span></td>
             <td><span class="status status-{{ 'ok' if r.status < 400 else 'err' }}">{{ r.status }}</span></td>
             <td>{{ r.latency_ms if r.latency_ms is not none else '—' }}</td>
             <td>{{ 'yes' if r.streamed else 'no' }}</td>

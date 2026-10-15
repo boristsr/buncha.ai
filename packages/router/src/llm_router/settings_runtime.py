@@ -55,6 +55,8 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     "agent_container_name": (str, None, None),
     # Direct-mode SSRF guard (§11): read per request, so toggling it live takes effect at once.
     "allow_private_engine_urls": (bool, None, None),
+    # Account signup gate (§10.4): read per signup request, so toggling it live takes effect at once.
+    "allow_public_signup": (bool, None, None),
 }
 
 

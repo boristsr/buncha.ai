@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from sqlmodel import select
 
 from llm_router import models
-from llm_router.command import generate_docker_command
+from llm_router.command import container_name, generate_docker_command
 from llm_router.config import Settings, get_settings
 from llm_router.db import get_engine, get_session_factory
 from llm_router.main import app
@@ -70,6 +70,9 @@ def test_settings_page_surfaces_deployment_fields():
     assert "Agent command" in page.text
     for key in ("agent_container_name", "agent_image", "public_url", "allow_private_engine_urls"):
         assert key in page.text
+    # The account-signup gate is surfaced on the same page.
+    assert "Account signup" in page.text
+    assert "allow_public_signup" in page.text
 
 
 def test_agent_command_settings_editable_and_reset():
@@ -186,3 +189,22 @@ def test_allow_private_engine_urls_toggle():
             assert get_settings().allow_private_engine_urls is True
     finally:
         asyncio.run(reset_runtime_settings())
+
+
+def test_container_name_appends_sanitized_name_and_unique_id():
+    """The generated --name is <base>-<sanitized friendly name>-<id>, so reused friendly
+    names still produce distinct, docker-legal container names."""
+    s = Settings()  # default base "llm-router-agent"
+
+    # Friendly name is sanitized (spaces / '#' collapse to dashes) and the id is appended.
+    assert container_name(s, "My VLLM #1", 42) == "llm-router-agent-My-VLLM-1-42"
+
+    # Two servers that reuse a friendly name still differ, by their unique id.
+    assert container_name(s, "prod", 7) != container_name(s, "prod", 8)
+
+    # No server context → the base name is unchanged (bare preview).
+    assert container_name(s, None, None) == "llm-router-agent"
+
+    # The full command carries the composed name.
+    cmd = generate_docker_command(s, "tun-abc", "http://127.0.0.1:9", None, "my vllm", 5)
+    assert "--name llm-router-agent-my-vllm-5" in cmd

@@ -1,17 +1,22 @@
 """Signup UX and profile password-confirmation tests (§10.4, §10.1).
 
-Signup is request-based (no invite code required on the public page — no web UI can
-mint one); requests land in the pending queue an admin approves on the Users page.
-Changing a password requires the new password twice to guard against typos.
+Signup has two coherent paths controlled by the ``allow_public_signup`` setting: with public
+signup open (the default) a visitor submits a request an admin approves on the Users page and
+an optional invite code pre-approves the account; with public signup closed a valid invite code
+is required. Invite codes are mintable from the Users page. Changing a password requires the
+new password twice to guard against typos.
 """
 from __future__ import annotations
 
+import asyncio
 import os
+import re
 import uuid
 
 from fastapi.testclient import TestClient
 
 from llm_router.main import app
+from llm_router.settings_runtime import reset_runtime_settings
 
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
@@ -28,22 +33,26 @@ def _login(client: TestClient) -> None:
     assert r.status_code == 303
 
 
+def _csrf(client: TestClient) -> str:
+    return client.cookies.get("lr_csrf")
+
+
 # --------------------------------------------------------------------------- signup UX (§10.4)
-def test_signup_page_is_request_based_not_invite_gated():
-    """The public signup page must not demand an invite code (no web UI can mint one);
-    it submits a request an admin approves on the Users page."""
+def test_signup_page_offers_optional_invite_when_public_signup_open():
+    """With public signup open (the default) the page requests an account, explains admin
+    approval, and offers an *optional* invite code (a code is not required)."""
     with TestClient(app) as c:
         page = c.get("/signup")
         assert page.status_code == 200
         assert "Request an account" in page.text
         assert "reviewed by an admin" in page.text
-        # No invite-code field on the form, and the old "you need an invite code" copy is gone.
-        assert 'name="code"' not in page.text
-        assert "you need an invite code" not in page.text
+        # An invite-code field is offered, but as an optional one.
+        assert 'name="code"' in page.text
+        assert "optional — skips approval" in page.text
 
 
 def test_signup_form_without_code_creates_pending_request():
-    """Submitting the new form (which posts no `code` field) creates a pending request."""
+    """Submitting with no code (public signup open) creates a pending request, not an account."""
     username = "req-" + uuid.uuid4().hex[:8]
     with TestClient(app) as c:
         c.get("/signup")
@@ -62,6 +71,78 @@ def test_signup_form_without_code_creates_pending_request():
         ids = [p["id"] for p in pending if p["username"] == username]
         assert ids, "signup request should appear for admin approval"
         admin.post(f"/admin/api/v1/users/pending/{ids[0]}/deny")  # clean up
+
+
+def test_invite_only_signup_requires_a_code():
+    """With public signup closed, submitting without a code is rejected; a valid code works."""
+    try:
+        with TestClient(app) as admin:
+            _login(admin)
+            saved = admin.post(
+                "/settings",
+                data={"csrf_token": _csrf(admin), "allow_public_signup": "false"},
+                follow_redirects=False,
+            )
+            assert saved.status_code == 303
+            code = admin.post("/admin/api/v1/invite-codes", json={"max_uses": 1}).json()["code"]
+
+        username = "closed-" + uuid.uuid4().hex[:8]
+        with TestClient(app) as c:
+            page = c.get("/signup")
+            assert page.status_code == 200
+            assert "invite-only" in page.text
+
+            bad = c.post(
+                "/signup",
+                data={"username": username, "password": "passw0rd123", "csrf_token": _csrf(c)},
+                follow_redirects=False,
+            )
+            assert bad.status_code == 422
+            assert "invite-only" in bad.text
+
+            ok = c.post(
+                "/signup",
+                data={"username": username, "password": "passw0rd123", "code": code,
+                      "csrf_token": _csrf(c)},
+                follow_redirects=False,
+            )
+            assert ok.status_code == 303
+    finally:
+        asyncio.run(reset_runtime_settings())
+
+
+def test_invite_code_web_ui_creates_a_working_code():
+    """An admin can mint an invite code from the Users page and a visitor uses it to sign up
+    instantly (pre-approved), without waiting for approval."""
+    username = "invweb-" + uuid.uuid4().hex[:8]
+    with TestClient(app) as admin:
+        _login(admin)
+        page = admin.get("/users")
+        assert page.status_code == 200
+        assert "Invite codes" in page.text
+
+        created = admin.post(
+            "/users/invites",
+            data={"csrf_token": _csrf(admin), "max_uses": 1, "expires_in_days": 7},
+            follow_redirects=False,
+        )
+        assert created.status_code == 303
+
+        listing = admin.get("/users").text
+        m = re.search(r"<code>(inv-[^<]+)</code>", listing)
+        assert m, "a minted invite code should be listed on the Users page"
+        code = m.group(1)
+
+    with TestClient(app) as c:
+        c.get("/signup")
+        r = c.post(
+            "/signup",
+            data={"username": username, "password": "passw0rd123", "code": code,
+                  "csrf_token": _csrf(c)},
+            follow_redirects=False,
+        )
+        assert r.status_code == 303
+        assert c.get("/admin/api/v1/me").status_code == 200  # signed in immediately
 
 
 # --------------------------------------------------------------------------- profile password (§10.1)

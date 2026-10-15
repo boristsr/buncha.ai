@@ -45,7 +45,7 @@
       <tbody>
         {% for k in keys %}
           <tr>
-            <td>{{ k.name }}</td>
+            <td>{{ k.name }} <span class="muted">#{{ k.id }}</span></td>
             <td><code>{{ k.key_prefix }}…</code></td>
             <td>{{ k.priority.value }}</td>
             <td>{{ 'own only' if k.privacy_mode else 'shared ok' }}</td>

@@ -66,6 +66,12 @@ class Settings(BaseSettings):
     # router is reachable directly, because a client can forge that header.
     trust_forwarded_for: bool = False
 
+    # Account signup (§10.4). When True, visitors may submit a signup request with no
+    # invite code; it lands as a pending request an admin approves on the Users page.
+    # When False, signup requires a valid invite code, which pre-approves the account
+    # (created immediately, valid for one sign-up). Either way an admin controls access.
+    allow_public_signup: bool = True
+
     # First-boot bootstrap admin (optional; also seedable via data/config.yaml)
     bootstrap_admin_username: str | None = None
     bootstrap_admin_password: str | None = Field(default=None, repr=False)

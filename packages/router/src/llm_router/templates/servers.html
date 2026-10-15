@@ -48,7 +48,7 @@
       <div class="card server-card{% if s.deleted_at %} server-deleted{% endif %}">
         {% set owned = user.is_admin or s.owner_id == user.id %}
         <div class="server-head">
-          <strong>{{ s.name }}</strong>
+          <strong>{{ s.name }}</strong> <span class="muted">#{{ s.id }}</span>
           {% if s.deleted_at %}
             <span class="status status-offline">deleted</span>
             <span class="muted">anonymized · {{ s.connect_mode.value }}</span>

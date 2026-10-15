@@ -104,11 +104,16 @@ async def create_server(
     if payload.connect_mode == ConnectMode.tunnel:
         token = generate_tunnel_token()
         server.tunnel_token_hash = hash_token(token)
-        command = generate_docker_command(settings, token, payload.engine_url, request)
 
     db.add(server)
     await db.commit()
     await db.refresh(server)
+
+    # Generate the command after the row exists so the container name can carry the id.
+    if payload.connect_mode == ConnectMode.tunnel:
+        command = generate_docker_command(
+            settings, token, payload.engine_url, request, server.name, server.id
+        )
 
     # Direct mode: the first health check doubles as model discovery (§6.6).
     if payload.connect_mode == ConnectMode.direct:

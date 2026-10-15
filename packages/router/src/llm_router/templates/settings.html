@@ -59,6 +59,30 @@
       {% endfor %}
     </div>
 
+    <h2>Account signup</h2>
+    <div class="deployment-grid">
+      {% for f in account %}
+        <div class="deployment-field">
+          <label for="{{ f.key }}">
+            <strong>{{ f.key }}</strong>
+            {% if f.overridden %}<span class="tag">overridden</span>{% endif %}
+          </label>
+          {% if f.help %}<small class="hint">{{ f.help }}</small>{% endif %}
+          <select id="{{ f.key }}" name="{{ f.key }}">
+            <option value="true" {% if f.value %}selected{% endif %}>true — open requests allowed</option>
+            <option value="false" {% if not f.value %}selected{% endif %}>false — invite only</option>
+          </select>
+          <small class="muted">
+            env default:
+            <code>{{ 'true' if f.default else 'false' }}</code>
+          </small>
+          {% if f.overridden %}
+            <button type="button" class="link" onclick="resetSetting('{{ f.key }}')">Reset to env</button>
+          {% endif %}
+        </div>
+      {% endfor %}
+    </div>
+
     <h2>Routing &amp; system</h2>
     <table class="data">
       <thead>

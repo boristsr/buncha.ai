@@ -47,7 +47,7 @@
       <tbody>
         {% for row in by_server %}
           <tr>
-            <td>#{{ row.server_id if row.server_id is not none else '—' }}</td>
+            <td>{% if row.server_name or row.server_id is not none %}{{ row.server_name or '' }} <span class="muted">#{{ row.server_id }}</span>{% else %}—{% endif %}</td>
             <td>{{ row.count }}</td>
             <td>{{ row.errors }}</td>
             <td>{{ row.avg_latency_ms if row.avg_latency_ms is not none else '—' }}</td>
@@ -106,7 +106,7 @@
       <tbody>
         {% for row in routing_servers %}
           <tr>
-            <td>#{{ row.server_id if row.server_id is not none else '—' }}</td>
+            <td>{% if row.server_name or row.server_id is not none %}{{ row.server_name or '' }} <span class="muted">#{{ row.server_id }}</span>{% else %}—{% endif %}</td>
             <td>{{ row.requests }}</td>
             <td>{{ '%.0f%%' % (row.pin_hit_rate * 100) if row.pin_hit_rate is not none else '—' }}</td>
             <td>{{ '%.0f%%' % (row.warm_ready_rate * 100) if row.warm_ready_rate is not none else '—' }}</td>

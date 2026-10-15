@@ -40,7 +40,7 @@ from ..monitor import analytics
 from ..proxy.discovery import discover_server
 from ..proxy.eligibility import authorized_servers
 from ..proxy.ssrf import validate_engine_url
-from ..security import encrypt_secret, hash_password, needs_rehash, verify_password
+from ..security import encrypt_secret, hash_password, needs_rehash, new_token, verify_password
 from ..settings_runtime import (
     RUNTIME_SETTINGS,
     clear_runtime_setting,
@@ -87,7 +87,8 @@ async def _redirect(request: Request, url: str, *, category: str | None = None,
 async def login_form(request: Request, user: User | None = Depends(get_current_user)):
     if user is not None:
         return RedirectResponse("/", status_code=303)
-    return render(request, "login.html", error=None)
+    return render(request, "login.html", error=None,
+                  allow_public_signup=get_settings().allow_public_signup)
 
 
 @router.post("/login")
@@ -126,7 +127,8 @@ async def logout_submit(request: Request, csrf_token: str = Form(...)):
 async def signup_form(request: Request, user: User | None = Depends(get_current_user)):
     if user is not None:
         return RedirectResponse("/", status_code=303)
-    return render(request, "signup.html", errors=[], username="", code="")
+    return render(request, "signup.html", errors=[], username="", code="",
+                  allow_public_signup=get_settings().allow_public_signup)
 
 
 @router.post("/signup")
@@ -141,6 +143,7 @@ async def signup_submit(
     validate_csrf(request, csrf_token)
     username = username.strip()
     code = code.strip()
+    allow_public = get_settings().allow_public_signup
     errors: list[str] = []
 
     if not username or len(username) < 3:
@@ -150,16 +153,20 @@ async def signup_submit(
     if username and (await db.exec(select(User).where(User.username == username))).first():
         errors.append("That username is already taken.")
 
-    # No code → a pending signup request an admin approves on the Users page (§10.4).
+    # No code: an open signup request an admin approves on the Users page — unless public
+    # signup has been closed, in which case a valid invite code is required.
     if not code:
-        pending = (
-            await db.exec(select(PendingSignup).where(PendingSignup.username == username))
-        ).first()
-        if pending is not None:
-            errors.append("A signup request for that username is already pending approval.")
+        if not allow_public:
+            errors.append("Signup is invite-only right now — enter a valid invite code.")
+        else:
+            pending = (
+                await db.exec(select(PendingSignup).where(PendingSignup.username == username))
+            ).first()
+            if pending is not None:
+                errors.append("A signup request for that username is already pending approval.")
         if errors:
             return render(request, "signup.html", errors=errors, username=username, code=code,
-                          status_code=422)
+                          allow_public_signup=allow_public, status_code=422)
         db.add(PendingSignup(username=username, password_hash=hash_password(password)))
         await db.commit()
         return await _redirect(
@@ -167,6 +174,7 @@ async def signup_submit(
             message="Signup request submitted — an admin must approve it before you can sign in.",
         )
 
+    # A valid invite code pre-approves the account: created immediately, valid for one sign-up.
     invite = await db.get(InviteCode, code)
     if invite is None:
         errors.append("Invalid invite code.")
@@ -177,7 +185,7 @@ async def signup_submit(
 
     if errors:
         return render(request, "signup.html", errors=errors, username=username, code=code,
-                      status_code=422)
+                      allow_public_signup=allow_public, status_code=422)
 
     user = User(username=username, password_hash=hash_password(password), is_admin=False)
     db.add(user)
@@ -248,9 +256,13 @@ async def dashboard(
     servers = await analytics.server_status(db, user_id=user.id, is_admin=user.is_admin)
     recent = await analytics.recent_activity(db, user_id=scope, limit=15)
     stats = await analytics.summary(db, since=since, user_id=scope)
+    # id → name for every server (including tombstoned ones) so recent activity can label
+    # a server by name even after it is deleted; friendly names are not unique, so the id
+    # is always shown alongside.
+    server_names = {sid: nm for sid, nm in (await db.exec(select(Server.id, Server.name))).all()}
     return render(
         request, "dashboard.html", user=user,
-        servers=servers, recent=recent, stats=stats,
+        servers=servers, recent=recent, stats=stats, server_names=server_names,
     )
 
 
@@ -457,7 +469,7 @@ async def servers_register(
         await discover_server(server.id)
         command = None
     else:
-        command = generate_docker_command(get_settings(), token, engine_url, request)
+        command = generate_docker_command(get_settings(), token, engine_url, request, server.name, server.id)
     return await _render_servers(request, user, db, command=command, created_name=name)
 
 
@@ -548,7 +560,7 @@ async def servers_regenerate(
     conn = registry.get(server.id)
     if conn is not None:
         await conn.close(1000, "token regenerated")
-    command = generate_docker_command(get_settings(), token, server.engine_url, request)
+    command = generate_docker_command(get_settings(), token, server.engine_url, request, server.name, server.id)
     return await _render_servers(request, user, db, command=command, created_name=server.name)
 
 
@@ -668,7 +680,9 @@ async def users_page(
     stmt = _apply_deleted(select(User).order_by(User.id), User.deleted_at, deleted)
     users = (await db.exec(stmt)).all()
     pending = (await db.exec(select(PendingSignup).order_by(PendingSignup.requested_at))).all()
-    return render(request, "users.html", user=user, users=users, pending=pending, deleted=deleted)
+    invites = (await db.exec(select(InviteCode).order_by(InviteCode.created_at.desc()))).all()
+    return render(request, "users.html", user=user, users=users, pending=pending,
+                  invites=invites, deleted=deleted, now=utcnow())
 
 
 @router.post("/users")
@@ -822,6 +836,52 @@ async def users_deny(
     await db.delete(pending)
     await db.commit()
     return await _redirect(request, "/users", category="success", message="Request denied.")
+
+
+@router.post("/users/invites")
+async def users_create_invite(
+    request: Request,
+    max_uses: int = Form(default=1),
+    expires_in_days: int = Form(default=7),
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    """Mint an invite code from the web UI. A code pre-approves sign-up (instant account),
+    valid for ``max_uses`` sign-ups until it expires."""
+    if (resp := await _require_admin_page(request, user)) is not None:
+        return resp
+    validate_csrf(request, csrf_token)
+    max_uses = max(1, min(max_uses, 1000))
+    expires_in_days = max(1, min(expires_in_days, 365))
+    code = new_token("inv", nbytes=9)
+    db.add(InviteCode(
+        code=code, created_by=user.id, max_uses=max_uses,
+        expires_at=utcnow() + timedelta(days=expires_in_days),
+    ))
+    await db.commit()
+    return await _redirect(
+        request, "/users", category="success",
+        message=f"Invite code {code} created — valid for {max_uses} sign-up(s).",
+    )
+
+
+@router.post("/users/invites/{code}/revoke")
+async def users_revoke_invite(
+    request: Request,
+    code: str,
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    if (resp := await _require_admin_page(request, user)) is not None:
+        return resp
+    validate_csrf(request, csrf_token)
+    record = await db.get(InviteCode, code)
+    if record is not None:
+        await db.delete(record)
+        await db.commit()
+    return await _redirect(request, "/users", category="success", message="Invite code revoked.")
 
 
 # --------------------------------------------------------------------------- virtual models (§6.5, §10.1)
@@ -1023,10 +1083,15 @@ async def models_page(
 # --------------------------------------------------------------------------- settings (§10.1, §6.2)
 # Settings surfaced as a dedicated "Agent command & deployment" card, with help text.
 _DEPLOYMENT_SETTINGS: dict[str, str] = {
-    "agent_container_name": "Container name in the generated agent command (docker run --name …).",
+    "agent_container_name": "Base container name in the generated agent command; the server's name and unique id are appended (docker run --name …).",
     "agent_image": "Docker image the tunnel agent runs (docker run … <image>).",
     "public_url": "Public base URL advertised in generated agent commands (wss://…/tunnel). Leave blank to derive it from the request.",
     "allow_private_engine_urls": "Allow direct-mode engine URLs that resolve to private / loopback addresses. Turn off to harden a multi-tenant deployment.",
+}
+
+# Account signup gate, surfaced as its own card so it is easy to find.
+_ACCOUNT_SETTINGS: dict[str, str] = {
+    "allow_public_signup": "Allow visitors to submit a signup request with no invite code (it still needs admin approval on the Users page). Turn off to require a valid invite code, which pre-approves the account (created immediately).",
 }
 
 
@@ -1054,14 +1119,15 @@ async def settings_page(
         }
 
     deployment = [_field(k) for k in _DEPLOYMENT_SETTINGS]
+    account = [_field(k) for k in _ACCOUNT_SETTINGS]
     other = [
         _field(key)
         for key, (typ, _, _) in RUNTIME_SETTINGS.items()
-        if typ is not list and key not in _DEPLOYMENT_SETTINGS
+        if typ is not list and key not in _DEPLOYMENT_SETTINGS and key not in _ACCOUNT_SETTINGS
     ]
     return render(
         request, "settings.html", user=user,
-        deployment=deployment, fields=other,
+        deployment=deployment, account=account, fields=other,
         allowlist=list(getattr(settings, "ip_allowlist", [])),
     )
 

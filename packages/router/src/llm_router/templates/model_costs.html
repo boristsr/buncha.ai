@@ -16,7 +16,7 @@
         {% for r in rows %}
           <tr>
             <td>{{ r.model_id }}</td>
-            <td>{{ server_names.get(r.server_id, r.server_id) }}</td>
+            <td>{% if r.server_id in server_names %}{{ server_names[r.server_id] }} {% endif %}<span class="muted">#{{ r.server_id if r.server_id is not none else '—' }}</span></td>
             <td>
               <form method="post" action="/model-costs/{{ r.id }}" class="inline-form">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">

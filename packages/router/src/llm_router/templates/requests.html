@@ -30,10 +30,10 @@
           <tr>
             <td>{{ r.ts.strftime('%m-%d %H:%M:%S') }}</td>
             <td><code>{{ r.client_ip or '—' }}</code></td>
-            <td>{{ r.key_name or '—' }}</td>
+            <td>{% if r.key_name or r.key_id is not none %}{{ r.key_name or '' }} <span class="muted">#{{ r.key_id }}</span>{% else %}—{% endif %}</td>
             <td>{{ r.username or '—' }}</td>
             <td>{{ r.model }}</td>
-            <td>{{ r.server_name or ('#%s' % r.server_id if r.server_id is not none else '—') }}</td>
+            <td>{% if r.server_name or r.server_id is not none %}{{ r.server_name or '' }} <span class="muted">#{{ r.server_id }}</span>{% else %}—{% endif %}</td>
             <td class="{{ 'badge-err' if r.status >= 400 else 'badge-ok' }}">{{ r.status }}</td>
             <td>{{ r.queue_wait_ms if r.queue_wait_ms is not none else '—' }}</td>
             <td>{{ r.ttft_ms if r.ttft_ms is not none else '—' }}</td>

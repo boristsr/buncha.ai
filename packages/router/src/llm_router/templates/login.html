@@ -13,5 +13,11 @@
     </label>
     <button type="submit">Sign in</button>
   </form>
-  <p>No account? <a href="/signup">Sign up with an invite code</a>.</p>
+  <p>No account?
+    {% if allow_public_signup %}
+      <a href="/signup">Request an account</a> — an admin approves it before you can sign in.
+    {% else %}
+      <a href="/signup">Sign up with an invite code</a> from an admin.
+    {% endif %}
+  </p>
 {% endblock %}
