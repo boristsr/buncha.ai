@@ -11,13 +11,16 @@
   <form method="post" action="/signup" class="card">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label>Username
-      <input name="username" value="{{ username }}" autocomplete="username" required>
+      <input name="username" value="{{ username }}" autocomplete="username" required minlength="3" title="At least 3 characters">
+      <small class="hint">At least 3 characters.</small>
     </label>
     <label>Password
-      <input type="password" name="password" autocomplete="new-password" required>
+      <input type="password" name="password" autocomplete="new-password" required minlength="8" title="At least 8 characters">
+      <small class="hint">At least 8 characters.</small>
     </label>
     <label>Invite code
       <input name="code" value="{{ code }}" autocomplete="off" required>
+      <small class="hint">Ask an admin for an invite code.</small>
     </label>
     <button type="submit">Create account</button>
   </form>
