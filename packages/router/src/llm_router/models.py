@@ -9,8 +9,9 @@ from sqlmodel import Field, Relationship, SQLModel
 
 
 def utcnow() -> datetime:
-    """Naive UTC — SQLite has no timezone column type; keep everything UTC-normalized."""
-    return datetime.now(timezone.utc).replace(tzinfo=None)
+    """Timezone-aware UTC. SQLModel's UTCDateTime stores naive UTC in SQLite and
+    returns tz-aware values on read, so all comparisons stay consistent."""
+    return datetime.now(timezone.utc)
 
 
 # --------------------------------------------------------------------------- enums

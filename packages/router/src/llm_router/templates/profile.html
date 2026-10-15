@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}Profile — LLM Router{% endblock %}
+{% block content %}
+  <h1>Profile</h1>
+  <p>Signed in as <strong>{{ user.username }}</strong>{% if user.is_admin %} <span class="tag">admin</span>{% endif %}.</p>
+  {% if errors %}
+    <ul class="flash flash-error">
+      {% for e in errors %}<li>{{ e }}</li>{% endfor %}
+    </ul>
+  {% endif %}
+  <h2>Change password</h2>
+  <form method="post" action="/profile/password" class="card">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>Current password
+      <input type="password" name="current_password" autocomplete="current-password" required>
+    </label>
+    <label>New password
+      <input type="password" name="new_password" autocomplete="new-password" required>
+    </label>
+    <button type="submit">Update password</button>
+  </form>
+{% endblock %}

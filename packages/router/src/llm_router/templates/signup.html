@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block title %}Sign up — LLM Router{% endblock %}
+{% block content %}
+  <h1>Create account</h1>
+  <p class="muted">Signup is gated: you need an invite code from an admin.</p>
+  {% if errors %}
+    <ul class="flash flash-error">
+      {% for e in errors %}<li>{{ e }}</li>{% endfor %}
+    </ul>
+  {% endif %}
+  <form method="post" action="/signup" class="card">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>Username
+      <input name="username" value="{{ username }}" autocomplete="username" required>
+    </label>
+    <label>Password
+      <input type="password" name="password" autocomplete="new-password" required>
+    </label>
+    <label>Invite code
+      <input name="code" value="{{ code }}" autocomplete="off" required>
+    </label>
+    <button type="submit">Create account</button>
+  </form>
+  <p>Already have an account? <a href="/login">Sign in</a>.</p>
+{% endblock %}

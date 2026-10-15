@@ -2,15 +2,22 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 import uvicorn
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 
 from . import models
+from .admin import api as admin_api
+from .admin import web as admin_web
+from .bootstrap import bootstrap_admin
 from .config import get_settings
 from .db import dispose_engine, get_engine
 from .logging_config import configure_logging, get_logger
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 # Readiness flag — flipped false on SIGTERM/drain so /readyz goes unhealthy (§13).
 _state = {"ready": False}
@@ -22,11 +29,19 @@ async def lifespan(app: FastAPI):
     configure_logging(settings.log_level)
     log = get_logger("lifespan")
 
+    if settings.secret_is_ephemeral:
+        log.warning(
+            "ephemeral_secret",
+            note="LLM_ROUTER_SECRET_KEY not set; sessions will not survive a restart",
+        )
+
     engine = get_engine()
     # Dev convenience: ensure tables exist. Alembic (`alembic upgrade head`) is the
     # production migration path; create_all is idempotent and harmless alongside it.
     async with engine.begin() as conn:
         await conn.run_sync(models.SQLModel.metadata.create_all)
+
+    await bootstrap_admin()
 
     _state["ready"] = True
     log.info("startup_complete", data_dir=str(settings.data_dir))
@@ -50,6 +65,12 @@ def create_app() -> FastAPI:
         if not _state["ready"]:
             return JSONResponse({"status": "draining"}, status_code=503)
         return {"status": "ready"}
+
+    app.include_router(admin_api.router)
+    app.include_router(admin_web.router)  # SSR pages (mounted last: "/" catch-all)
+
+    if STATIC_DIR.exists():
+        app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
     return app
 

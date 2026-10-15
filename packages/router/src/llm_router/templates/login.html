@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}Sign in — LLM Router{% endblock %}
+{% block content %}
+  <h1>Sign in</h1>
+  {% if error %}<div class="flash flash-error">{{ error }}</div>{% endif %}
+  <form method="post" action="/login" class="card">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>Username
+      <input name="username" value="{{ username or '' }}" autocomplete="username" required>
+    </label>
+    <label>Password
+      <input type="password" name="password" autocomplete="current-password" required>
+    </label>
+    <button type="submit">Sign in</button>
+  </form>
+  <p>No account? <a href="/signup">Sign up with an invite code</a>.</p>
+{% endblock %}

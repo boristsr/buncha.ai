@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block title %}Dashboard — LLM Router{% endblock %}
+{% block content %}
+  <h1>Dashboard</h1>
+  <p>Welcome, <strong>{{ user.username }}</strong>{% if user.is_admin %} — you are an admin{% endif %}.</p>
+  <p class="muted">
+    Phase 2 is in place: authentication, gated signup, admin API tokens, and invite codes.
+    Servers, client keys, routing, streaming, and monitoring arrive in later phases.
+  </p>
+{% endblock %}

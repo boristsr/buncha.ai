@@ -29,6 +29,11 @@ class Settings(BaseSettings):
     # Security — used to derive the Fernet key and sign session cookies.
     # Generate with: python -c "import secrets; print(secrets.token_urlsafe(48))"
     secret_key: str = Field(default="", repr=False)
+    # Set True when served behind TLS (Coolify/Traefik or the nginx TLS profile)
+    # so session/CSRF cookies are marked Secure.
+    cookie_secure: bool = False
+    # Set at runtime when no secret_key was configured (dev only).
+    secret_is_ephemeral: bool = False
 
     # First-boot bootstrap admin (optional; also seedable via data/config.yaml)
     bootstrap_admin_username: str | None = None
@@ -57,4 +62,12 @@ class Settings(BaseSettings):
 def get_settings() -> Settings:
     settings = Settings()
     settings.data_dir.mkdir(parents=True, exist_ok=True)
+    if not settings.secret_key:
+        # Dev convenience: an ephemeral secret keeps sessions working within one
+        # process, but they will not survive a restart. Production must set
+        # LLM_ROUTER_SECRET_KEY (see .env.example).
+        import secrets as _secrets
+
+        settings.secret_key = _secrets.token_urlsafe(48)
+        settings.secret_is_ephemeral = True
     return settings
