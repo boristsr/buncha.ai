@@ -82,3 +82,35 @@ table.servers th, table.servers td {
 }
 table.servers th { color: var(--muted); font-weight: 600; }
 code { background: #0b0d11; padding: 0.1rem 0.35rem; border-radius: 4px; font-size: 0.85rem; }
+
+/* Dashboard + analytics (§11) */
+.stats { display: flex; flex-wrap: wrap; gap: 0.75rem; margin: 1rem 0 1.5rem; }
+.stat {
+  display: flex; flex-direction: column; gap: 0.2rem;
+  padding: 0.75rem 1rem; background: var(--card);
+  border: 1px solid var(--border); border-radius: 10px; min-width: 120px;
+}
+.stat-value { font-size: 1.4rem; font-weight: 700; }
+.stat-label { color: var(--muted); font-size: 0.8rem; }
+table.data { width: 100%; border-collapse: collapse; margin: 0.5rem 0 1.5rem; }
+table.data th, table.data td {
+  text-align: left; padding: 0.45rem 0.6rem; border-bottom: 1px solid var(--border);
+  font-size: 0.88rem;
+}
+table.data th { color: var(--muted); font-weight: 600; }
+.status {
+  display: inline-block; padding: 0.1rem 0.5rem; border-radius: 999px;
+  font-size: 0.75rem; border: 1px solid var(--border);
+}
+.status-online, .status-ok { background: rgba(78,203,113,0.15); color: var(--success); }
+.status-degraded { background: rgba(255,179,71,0.15); color: #ffb347; }
+.status-offline, .status-err { background: rgba(255,107,107,0.15); color: var(--error); }
+a.active { color: var(--accent); font-weight: 700; }
+.chart {
+  display: flex; align-items: flex-end; gap: 3px; height: 170px;
+  padding: 0.5rem; background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+}
+.bar-col { flex: 1 1 0; min-width: 4px; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; }
+.bar-ok { width: 100%; background: var(--success); border-radius: 2px 2px 0 0; }
+.bar-err { width: 100%; background: var(--error); border-radius: 2px 2px 0 0; }
+.chart-legend { margin-top: 0.4rem; font-size: 0.8rem; }

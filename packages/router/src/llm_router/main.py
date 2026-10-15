@@ -19,8 +19,9 @@ from .bootstrap import bootstrap_admin
 from .config import get_settings
 from .db import dispose_engine, get_engine
 from .logging_config import configure_logging, get_logger
+from .monitor.health import health_check_loop
+from .monitor.retention import retention_loop
 from .proxy import router as proxy_router
-from .proxy.discovery import discovery_loop
 from .proxy.errors import OpenAIAPIError
 from .routing.log_writer import flush_logs, init_log_queue, log_writer_loop
 from .routing.metrics import metrics_snapshot_loop
@@ -57,21 +58,25 @@ async def lifespan(app: FastAPI):
     await pin_table.load()
     init_log_queue()
 
-    # Model-discovery cadence (§6.6): re-poll reachable servers every interval.
-    discovery_task = asyncio.create_task(discovery_loop())
+    # Health checks (§11): probe /v1/models every interval — this also refreshes model
+    # discovery (§6.6) and applies the degraded/online rules.
+    health_task = asyncio.create_task(health_check_loop())
     # Metrics snapshot (§6.3) + RequestLog writer (§9) — both off the hot path.
     metrics_task = asyncio.create_task(metrics_snapshot_loop(settings.health_check_interval_s))
     log_task = asyncio.create_task(log_writer_loop())
+    # Retention pruning (§9): bounded RequestLog / ServerMetrics / ResponseState.
+    retention_task = asyncio.create_task(retention_loop())
 
     _state["ready"] = True
     log.info("startup_complete", data_dir=str(settings.data_dir))
     yield
     _state["ready"] = False
     log.info("shutdown_begin", draining=True)
-    discovery_task.cancel()
+    health_task.cancel()
     metrics_task.cancel()
     log_task.cancel()
-    for task in (discovery_task, metrics_task, log_task):
+    retention_task.cancel()
+    for task in (health_task, metrics_task, log_task, retention_task):
         try:
             await task
         except asyncio.CancelledError:

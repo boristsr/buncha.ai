@@ -55,9 +55,15 @@ class Settings(BaseSettings):
     queue_wait_timeout_s: float = 60.0
     pin_ttl_s: int = 600
     keepalive_interval_s: float = 15.0
+    # Health checks (§11): probe GET /v1/models every interval; this many consecutive
+    # probe failures marks a server degraded (excluded from routing) until it recovers.
     health_check_interval_s: float = 60.0
+    health_failure_threshold: int = 3
     discovery_interval_s: float = 300.0
+    # Retention (§9): prune RequestLog / ServerMetrics older than this many days, and
+    # expired ResponseState, on this cadence.
     request_log_retention_days: int = 30
+    retention_interval_s: float = 3600.0
 
     # Candidate scoring weights (§6.3). Warm-model preference (§6.9) is applied as a
     # primary sort tier (ready before loading before unloaded), not an additive term.

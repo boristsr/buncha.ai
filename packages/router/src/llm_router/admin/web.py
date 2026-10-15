@@ -1,6 +1,7 @@
 """Server-side-rendered auth pages: login, signup (gated), profile, dashboard stub (§10.1, §10.4)."""
 from __future__ import annotations
 
+from datetime import timedelta
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, Form, Request
@@ -18,6 +19,7 @@ from ..command import generate_docker_command
 from ..config import get_settings
 from ..db import session_scope
 from ..models import ConnectMode, InviteCode, Server, User, utcnow
+from ..monitor import analytics
 from ..security import hash_password, needs_rehash, verify_password
 from ..tunnel.registry import registry
 
@@ -186,12 +188,47 @@ async def profile_password(
     return await _redirect(request, "/profile", category="success", message="Password updated.")
 
 
-# --------------------------------------------------------------------------- dashboard (stub)
+# --------------------------------------------------------------------------- dashboard
 @router.get("/")
-async def dashboard(request: Request, user: User | None = Depends(get_current_user)):
+async def dashboard(
+    request: Request,
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
     if user is None:
         return RedirectResponse("/login", status_code=303)
-    return render(request, "dashboard.html", user=user)
+    since = utcnow() - timedelta(hours=24)
+    scope = None if user.is_admin else user.id  # admins see everything (§10.1)
+    servers = await analytics.server_status(db, user_id=user.id, is_admin=user.is_admin)
+    recent = await analytics.recent_activity(db, user_id=scope, limit=15)
+    stats = await analytics.summary(db, since=since, user_id=scope)
+    return render(
+        request, "dashboard.html", user=user,
+        servers=servers, recent=recent, stats=stats,
+    )
+
+
+# --------------------------------------------------------------------------- analytics
+@router.get("/analytics")
+async def analytics_page(
+    request: Request,
+    window: int = 24,
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    window = max(1, min(window, 24 * 30))  # clamp the window to 1 hour .. 30 days
+    since = utcnow() - timedelta(hours=window)
+    scope = None if user.is_admin else user.id
+    stats = await analytics.summary(db, since=since, user_id=scope)
+    series = await analytics.usage_over_time(db, since=since, user_id=scope)
+    by_server = await analytics.usage_by_server(db, since=since, user_id=scope)
+    by_model = await analytics.usage_by_model(db, since=since, user_id=scope)
+    return render(
+        request, "analytics.html", user=user, window=window,
+        stats=stats, series=series, by_server=by_server, by_model=by_model,
+    )
 
 
 # --------------------------------------------------------------------------- servers (registration flow)

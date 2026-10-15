@@ -15,6 +15,7 @@ from sqlmodel import select
 from ..db import get_session_factory
 from ..logging_config import get_logger
 from ..models import Server, ServerStatus, utcnow
+from ..monitor.health import reset_server
 from ..proxy.discovery import discover_server
 from ..routing.pins import pin_table
 from ..routing.scheduler import scheduler_registry
@@ -117,6 +118,7 @@ async def tunnel_ws(websocket: WebSocket) -> None:
 
     await registry.register(conn)
     await _set_status(server.id, ServerStatus.online)
+    reset_server(server.id)  # a fresh connection clears any stale health-failure count (§11)
     log.info("tunnel_connected", server_id=server.id, engine_url=hello.get("engine_url"))
 
     await conn.send({

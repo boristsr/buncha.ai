@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+{% block title %}Analytics — LLM Router{% endblock %}
+{% block content %}
+  <h1>Analytics</h1>
+
+  <p class="muted">
+    Window:
+    <a class="{{ 'active' if window == 1 else '' }}" href="/analytics?window=1">1h</a> ·
+    <a class="{{ 'active' if window == 24 else '' }}" href="/analytics?window=24">24h</a> ·
+    <a class="{{ 'active' if window == 168 else '' }}" href="/analytics?window=168">7d</a> ·
+    <a class="{{ 'active' if window == 720 else '' }}" href="/analytics?window=720">30d</a>
+    — last {{ window }} hour{{ 's' if window != 1 else '' }}{% if not user.is_admin %} for your requests{% endif %}.
+  </p>
+
+  <section class="stats">
+    <div class="stat"><span class="stat-value">{{ stats.total }}</span><span class="stat-label">Requests</span></div>
+    <div class="stat"><span class="stat-value">{{ stats.errors }}</span><span class="stat-label">Errors</span></div>
+    <div class="stat"><span class="stat-value">{{ '%.1f%%' % (stats.error_rate * 100) }}</span><span class="stat-label">Error rate</span></div>
+    <div class="stat"><span class="stat-value">{{ stats.avg_latency_ms if stats.avg_latency_ms is not none else '—' }}</span><span class="stat-label">Avg latency (ms)</span></div>
+    <div class="stat"><span class="stat-value">{{ stats.avg_ttft_ms if stats.avg_ttft_ms is not none else '—' }}</span><span class="stat-label">Avg TTFT (ms)</span></div>
+    <div class="stat"><span class="stat-value">{{ stats.prompt_tokens }}</span><span class="stat-label">Prompt tokens</span></div>
+    <div class="stat"><span class="stat-value">{{ stats.completion_tokens }}</span><span class="stat-label">Completion tokens</span></div>
+  </section>
+
+  <h2>Requests over time</h2>
+  {% if series %}
+    {% set max_count = series | map(attribute='count') | max %}
+    <div class="chart">
+      {% for b in series %}
+        <div class="bar-col" title="{{ b.bucket.strftime('%Y-%m-%d %H:%M') }} — {{ b.count }} req, {{ b.errors }} err">
+          <div class="bar-err" style="height: {{ (b.errors / max_count * 100) if max_count else 0 }}%"></div>
+          <div class="bar-ok" style="height: {{ ((b.count - b.errors) / max_count * 100) if max_count else 0 }}%"></div>
+        </div>
+      {% endfor %}
+    </div>
+    <p class="muted chart-legend">
+      Each bar is one hour (green = served, red = errored). Peak: {{ max_count }} req/hour.
+    </p>
+  {% else %}
+    <p class="muted">No requests in this window.</p>
+  {% endif %}
+
+  <h2>By server</h2>
+  {% if by_server %}
+    <table class="data">
+      <thead><tr><th>Server</th><th>Requests</th><th>Errors</th><th>Avg latency (ms)</th></tr></thead>
+      <tbody>
+        {% for row in by_server %}
+          <tr>
+            <td>#{{ row.server_id if row.server_id is not none else '—' }}</td>
+            <td>{{ row.count }}</td>
+            <td>{{ row.errors }}</td>
+            <td>{{ row.avg_latency_ms if row.avg_latency_ms is not none else '—' }}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% else %}
+    <p class="muted">No data.</p>
+  {% endif %}
+
+  <h2>By model</h2>
+  {% if by_model %}
+    <table class="data">
+      <thead><tr><th>Model</th><th>Requests</th></tr></thead>
+      <tbody>
+        {% for row in by_model %}
+          <tr><td>{{ row.model }}</td><td>{{ row.count }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% else %}
+    <p class="muted">No data.</p>
+  {% endif %}
+{% endblock %}

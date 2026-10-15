@@ -1,17 +1,15 @@
 """Model discovery (§6.6, §6.9) — GET /v1/models per server, cached in ServerModel.
 
-Triggered on tunnel connect / direct health success and every 5 min. Load-state is
-best-effort normalized to ready/loading/unloaded (decision D3); engines that do not
-report it are treated as ready.
+Triggered on tunnel connect / direct-server creation and on the health-check cadence
+(§11). Load-state is best-effort normalized to ready/loading/unloaded (decision D3);
+engines that do not report it are treated as ready.
 """
 from __future__ import annotations
 
-import asyncio
 import json
 
 from sqlmodel import select
 
-from ..config import get_settings
 from ..db import get_session_factory
 from ..logging_config import get_logger
 from ..models import ConnectMode, ModelStatus, Server, ServerModel, ServerStatus, utcnow
@@ -50,7 +48,7 @@ def _context_length(entry: dict) -> int | None:
     return None
 
 
-async def _set_status(server_id: int, status: ServerStatus) -> None:
+async def set_server_status(server_id: int, status: ServerStatus) -> None:
     factory = get_session_factory()
     async with factory() as session:
         server = await session.get(Server, server_id)
@@ -62,30 +60,31 @@ async def _set_status(server_id: int, status: ServerStatus) -> None:
             await session.commit()
 
 
-async def discover_server(server_id: int) -> int:
-    """Fetch and cache a server's models. Returns count discovered.
+async def discover_server(server_id: int) -> bool:
+    """Fetch and cache a server's models. Returns True on a successful probe (even if
+    the engine advertises zero models), False on transport failure or a non-200.
 
-    Success → server marked online. Failure → degraded (excluded from routing).
+    Success → server marked online. A failed probe does NOT change status here; the
+    health loop owns the degraded transition after `health_failure_threshold`
+    consecutive failures (§11), so a single blip does not flap a server out of routing.
     """
     log = get_logger("discovery")
     factory = get_session_factory()
     async with factory() as session:
         server = await session.get(Server, server_id)
         if server is None:
-            return 0
+            return False
 
     client = build_client(server)
     try:
         resp = await client.get("/v1/models")
         if resp.status_code != 200:
             log.warning("discovery_bad_status", server_id=server_id, status=resp.status_code)
-            await _set_status(server_id, ServerStatus.degraded)
-            return 0
+            return False
         entries = resp.json().get("data", [])
     except Exception as exc:  # transport offline / engine unreachable
         log.warning("discovery_failed", server_id=server_id, error=str(exc))
-        await _set_status(server_id, ServerStatus.degraded)
-        return 0
+        return False
     finally:
         await client.aclose()
 
@@ -133,11 +132,12 @@ async def discover_server(server_id: int) -> int:
         await session.commit()
 
     log.info("discovery_ok", server_id=server_id, models=len(seen))
-    return len(seen)
+    return True
 
 
 async def run_discovery_cycle() -> int:
-    """Discover every reachable server once (tunnel: only if online; direct: always)."""
+    """Discover every reachable server once (tunnel: only if online; direct: always).
+    Returns the number of servers probed successfully."""
     log = get_logger("discovery")
     factory = get_session_factory()
     async with factory() as session:
@@ -147,21 +147,8 @@ async def run_discovery_cycle() -> int:
         if server.connect_mode == ConnectMode.tunnel and not registry.is_online(server.id):
             continue
         try:
-            total += await discover_server(server.id)
+            if await discover_server(server.id):
+                total += 1
         except Exception as exc:  # pragma: no cover - defensive
             log.warning("discovery_cycle_error", server_id=server.id, error=str(exc))
     return total
-
-
-async def discovery_loop() -> None:
-    """Background cadence: re-discover every `discovery_interval_seconds` (§6.6)."""
-    settings = get_settings()
-    log = get_logger("discovery")
-    while True:
-        await asyncio.sleep(settings.discovery_interval_seconds)
-        try:
-            await run_discovery_cycle()
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:  # pragma: no cover - defensive
-            log.warning("discovery_loop_error", error=str(exc))

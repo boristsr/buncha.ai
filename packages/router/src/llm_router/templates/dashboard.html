@@ -2,9 +2,78 @@
 {% block title %}Dashboard — LLM Router{% endblock %}
 {% block content %}
   <h1>Dashboard</h1>
-  <p>Welcome, <strong>{{ user.username }}</strong>{% if user.is_admin %} — you are an admin{% endif %}.</p>
   <p class="muted">
-    Phase 2 is in place: authentication, gated signup, admin API tokens, and invite codes.
-    Servers, client keys, routing, streaming, and monitoring arrive in later phases.
+    Welcome, <strong>{{ user.username }}</strong>{% if user.is_admin %} — admin (all activity){% else %} — your activity{% endif %}.
+    Metrics below cover the last 24 hours.
   </p>
+
+  <section class="stats">
+    <div class="stat">
+      <span class="stat-value">{{ stats.total }}</span>
+      <span class="stat-label">Requests (24h)</span>
+    </div>
+    <div class="stat">
+      <span class="stat-value">{{ '%.1f%%' % (stats.error_rate * 100) }}</span>
+      <span class="stat-label">Error rate</span>
+    </div>
+    <div class="stat">
+      <span class="stat-value">{{ stats.avg_latency_ms if stats.avg_latency_ms is not none else '—' }}</span>
+      <span class="stat-label">Avg latency (ms)</span>
+    </div>
+    <div class="stat">
+      <span class="stat-value">{{ stats.avg_ttft_ms if stats.avg_ttft_ms is not none else '—' }}</span>
+      <span class="stat-label">Avg TTFT (ms)</span>
+    </div>
+  </section>
+
+  <h2>Servers</h2>
+  {% if servers %}
+    <table class="data">
+      <thead>
+        <tr>
+          <th>Name</th><th>Mode</th><th>Status</th><th>Active / Queued</th>
+          <th>TTFT (ms)</th><th>Latency (ms)</th><th>Tok/s</th><th>Errors (1h)</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for s in servers %}
+          <tr>
+            <td>{{ s.name }} <span class="muted">#{{ s.id }}</span></td>
+            <td>{{ s.connect_mode }}</td>
+            <td><span class="status status-{{ s.status }}">{{ s.status }}</span></td>
+            <td>{{ s.active }} / {{ s.queued }} <span class="muted">of {{ s.max_concurrent }}</span></td>
+            <td>{{ s.ewma_ttfb_ms if s.ewma_ttfb_ms is not none else '—' }}</td>
+            <td>{{ s.ewma_latency_ms if s.ewma_latency_ms is not none else '—' }}</td>
+            <td>{{ s.ewma_tps if s.ewma_tps is not none else '—' }}</td>
+            <td>{{ '%.1f%%' % (s.error_rate_1h * 100) }}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% else %}
+    <p class="muted">No servers yet. <a href="/servers">Register one</a>.</p>
+  {% endif %}
+
+  <h2>Recent activity</h2>
+  {% if recent %}
+    <table class="data">
+      <thead>
+        <tr><th>Time</th><th>Model</th><th>Server</th><th>Status</th><th>Latency</th><th>Streamed</th></tr>
+      </thead>
+      <tbody>
+        {% for r in recent %}
+          <tr>
+            <td>{{ r.ts.strftime('%Y-%m-%d %H:%M:%S') }}</td>
+            <td>{{ r.model_requested }}</td>
+            <td>{{ r.server_id if r.server_id is not none else '—' }}</td>
+            <td><span class="status status-{{ 'ok' if r.status < 400 else 'err' }}">{{ r.status }}</span></td>
+            <td>{{ r.latency_ms if r.latency_ms is not none else '—' }}</td>
+            <td>{{ 'yes' if r.streamed else 'no' }}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% else %}
+    <p class="muted">No requests logged yet.</p>
+  {% endif %}
 {% endblock %}

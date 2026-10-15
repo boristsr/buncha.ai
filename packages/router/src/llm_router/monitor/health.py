@@ -1,0 +1,88 @@
+"""Health checks (§11).
+
+A periodic probe (`GET /v1/models` through each server's transport) doubles as model
+discovery. Liveness differs by mode:
+
+- **Tunnel**: liveness is the WebSocket itself — the endpoint marks a server offline
+  after 45 s of silence (§4). The health probe only runs while the WS is online, and it
+  detects an *engine* that is down inside a live tunnel.
+- **Direct**: the probe is the liveness source.
+
+Either way, `health_failure_threshold` consecutive probe failures mark a server
+`degraded` (excluded from routing); the next success returns it to `online`. A single
+blip never flaps a server out of routing.
+"""
+from __future__ import annotations
+
+import asyncio
+
+from sqlmodel import select
+
+from ..config import get_settings
+from ..db import get_session_factory
+from ..logging_config import get_logger
+from ..models import ConnectMode, Server, ServerStatus
+from ..proxy.discovery import discover_server, set_server_status
+from ..tunnel.registry import registry
+
+# server_id -> consecutive failed probes. In-memory; reset on success or reconnect.
+_failures: dict[int, int] = {}
+
+
+def reset_server(server_id: int) -> None:
+    """Clear a server's consecutive-failure count (called on tunnel reconnect)."""
+    _failures.pop(server_id, None)
+
+
+def clear_health_state() -> None:
+    """Drop all tracked failure state (tests)."""
+    _failures.clear()
+
+
+def failure_count(server_id: int) -> int:
+    return _failures.get(server_id, 0)
+
+
+async def health_check_cycle() -> None:
+    """Probe every reachable server once and apply the degraded/online rules (§11)."""
+    log = get_logger("health")
+    threshold = get_settings().health_failure_threshold
+
+    factory = get_session_factory()
+    async with factory() as session:
+        servers = [(s.id, s.connect_mode) for s in (await session.exec(select(Server))).all()]
+
+    for server_id, connect_mode in servers:
+        if server_id is None:
+            continue
+        # A tunnel server whose WS is down is already offline (the endpoint owns that);
+        # probing it would only fail on transport, so leave it offline and skip.
+        if connect_mode == ConnectMode.tunnel and not registry.is_online(server_id):
+            continue
+
+        if await discover_server(server_id):  # success also sets status online
+            if _failures.pop(server_id, 0):
+                log.info("health_recovered", server_id=server_id)
+            continue
+
+        count = _failures.get(server_id, 0) + 1
+        _failures[server_id] = count
+        if count >= threshold:
+            await set_server_status(server_id, ServerStatus.degraded)
+            log.warning("health_degraded", server_id=server_id, consecutive_failures=count)
+        else:
+            log.info("health_probe_failed", server_id=server_id, consecutive_failures=count)
+
+
+async def health_check_loop() -> None:
+    """Background cadence: probe every `health_check_interval_s` (§11)."""
+    settings = get_settings()
+    log = get_logger("health")
+    while True:
+        await asyncio.sleep(settings.health_check_interval_s)
+        try:
+            await health_check_cycle()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # pragma: no cover - defensive
+            log.warning("health_loop_error", error=str(exc))
