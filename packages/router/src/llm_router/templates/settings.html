@@ -4,7 +4,10 @@
   <h1>Settings</h1>
   <p class="muted">
     Runtime system configuration. Changes take effect immediately and persist across restarts.
-    Secrets and boot-only options are not editable here.
+    Each field shows the value from the environment file as its default; an edited field is
+    an override and can be reset back to that default individually, or all at once below.
+    Secrets and boot-only options (secret key, data dir, host/port, bootstrap credentials)
+    are not editable here.
   </p>
 
   <form method="post" action="/settings" class="card settings-form">
@@ -22,14 +25,52 @@
                 placeholder="192.168.0.0/16&#10;203.0.113.7">{{ allowlist | join('\n') }}</textarea>
     </div>
 
+    <h2>Agent command &amp; deployment</h2>
+    <p class="muted">
+      These shape the Docker command shown when you register a tunnel server. Editing them
+      affects newly generated commands immediately — no restart needed.
+    </p>
+    <div class="deployment-grid">
+      {% for f in deployment %}
+        <div class="deployment-field">
+          <label for="{{ f.key }}">
+            <strong>{{ f.key }}</strong>
+            {% if f.overridden %}<span class="tag">overridden</span>{% endif %}
+          </label>
+          {% if f.help %}<small class="hint">{{ f.help }}</small>{% endif %}
+          {% if f.type == 'bool' %}
+            <select id="{{ f.key }}" name="{{ f.key }}">
+              <option value="true" {% if f.value %}selected{% endif %}>true</option>
+              <option value="false" {% if not f.value %}selected{% endif %}>false</option>
+            </select>
+          {% else %}
+            <input id="{{ f.key }}" name="{{ f.key }}"
+                   value="{{ f.value if f.value is not none else '' }}">
+          {% endif %}
+          <small class="muted">
+            env default:
+            <code>{{ f.default if f.default is not none else '—' }}</code>
+          </small>
+          {% if f.overridden %}
+            <button type="button" class="link"
+                    onclick="resetSetting('{{ f.key }}')">Reset to env</button>
+          {% endif %}
+        </div>
+      {% endfor %}
+    </div>
+
+    <h2>Routing &amp; system</h2>
     <table class="data">
       <thead>
-        <tr><th>Setting</th><th>Value</th><th>Type</th><th>Range</th></tr>
+        <tr><th>Setting</th><th>Value</th><th>Type</th><th>Range</th><th>Env default</th><th></th></tr>
       </thead>
       <tbody>
         {% for f in fields %}
           <tr>
-            <td><code>{{ f.key }}</code></td>
+            <td>
+              <code>{{ f.key }}</code>
+              {% if f.overridden %}<span class="tag">overridden</span>{% endif %}
+            </td>
             <td>
               {% if f.type == 'bool' %}
                 <select name="{{ f.key }}">
@@ -37,13 +78,20 @@
                   <option value="false" {% if not f.value %}selected{% endif %}>false</option>
                 </select>
               {% elif f.type == 'str' %}
-                <input name="{{ f.key }}" value="{{ f.value }}">
+                <input name="{{ f.key }}" value="{{ f.value if f.value is not none else '' }}">
               {% else %}
                 <input type="number" step="any" name="{{ f.key }}" value="{{ f.value }}">
               {% endif %}
             </td>
             <td>{{ f.type }}</td>
             <td class="muted">{{ f.lo if f.lo is not none else '—' }} .. {{ f.hi if f.hi is not none else '—' }}</td>
+            <td class="muted"><code>{{ f.default if f.default is not none else '—' }}</code></td>
+            <td>
+              {% if f.overridden %}
+                <button type="button" class="link"
+                        onclick="resetSetting('{{ f.key }}')">Reset</button>
+              {% endif %}
+            </td>
           </tr>
         {% endfor %}
       </tbody>
@@ -52,8 +100,20 @@
   </form>
 
   <form method="post" action="/settings/reset" class="inline"
-        onsubmit="return confirm('Reset all settings to defaults?');">
+        onsubmit="return confirm('Reset all settings to their environment defaults?');">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <button type="submit" class="link danger">Reset to defaults</button>
+    <button type="submit" class="link danger">Reset all to defaults</button>
   </form>
+
+  <form method="post" id="reset-one" action="" class="inline" style="display:none">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  </form>
+  <script>
+    function resetSetting(key) {
+      if (!confirm('Reset ' + key + ' to its environment default?')) return;
+      var f = document.getElementById('reset-one');
+      f.action = '/settings/reset/' + key;
+      f.submit();
+    }
+  </script>
 {% endblock %}

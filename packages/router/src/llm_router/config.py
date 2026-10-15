@@ -29,6 +29,8 @@ class Settings(BaseSettings):
     # e.g. https://router.example.com  →  wss://router.example.com/tunnel
     public_url: str | None = None
     agent_image: str = "boristsr/llm-router-agent:latest"
+    # Container name used in the generated agent command (docker run --name …).
+    agent_container_name: str = "llm-router-agent"
 
     # Upstream proxy timeouts (§7).
     upstream_connect_timeout: float = 5.0

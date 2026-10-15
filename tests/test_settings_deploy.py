@@ -1,0 +1,188 @@
+"""Admin-editable agent-command / deployment settings with override + reset (§10.1, §6.2).
+
+Container name, container image, public URL, and the direct-mode SSRF toggle are now
+runtime-editable from the Settings page: an override persists to the Setting table and
+takes effect immediately, and each can be reset back to its environment default.
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+
+from fastapi.testclient import TestClient
+from sqlmodel import select
+
+from llm_router import models
+from llm_router.command import generate_docker_command
+from llm_router.config import Settings, get_settings
+from llm_router.db import get_engine, get_session_factory
+from llm_router.main import app
+from llm_router.models import User
+from llm_router.security import hash_password
+from llm_router.settings_runtime import reset_runtime_settings
+
+ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+
+# Fresh env/default values (env_file is disabled in conftest, so these are the code defaults).
+DEFAULT_IMAGE = Settings().agent_image
+DEFAULT_NAME = Settings().agent_container_name
+
+
+def _ensure_admin() -> None:
+    async def _go() -> None:
+        engine = get_engine()
+        async with engine.begin() as conn:
+            await conn.run_sync(models.SQLModel.metadata.create_all)
+        factory = get_session_factory()
+        async with factory() as session:
+            admin = (await session.exec(select(User).where(User.username == ADMIN_USER))).first()
+            if admin is None:
+                session.add(User(
+                    username=ADMIN_USER, password_hash=hash_password(ADMIN_PASS), is_admin=True
+                ))
+                await session.commit()
+
+    asyncio.run(_go())
+
+
+def _login(client: TestClient) -> None:
+    client.get("/login")
+    token = client.cookies.get("lr_csrf")
+    r = client.post(
+        "/login",
+        data={"username": ADMIN_USER, "password": ADMIN_PASS, "csrf_token": token},
+        follow_redirects=False,
+    )
+    assert r.status_code == 303
+
+
+def _csrf(client: TestClient) -> str:
+    return client.cookies.get("lr_csrf")
+
+
+def test_settings_page_surfaces_deployment_fields():
+    _ensure_admin()
+    with TestClient(app) as c:
+        _login(c)
+        page = c.get("/settings")
+    assert page.status_code == 200
+    assert "Agent command" in page.text
+    for key in ("agent_container_name", "agent_image", "public_url", "allow_private_engine_urls"):
+        assert key in page.text
+
+
+def test_agent_command_settings_editable_and_reset():
+    _ensure_admin()
+    try:
+        with TestClient(app) as c:
+            _login(c)
+
+            # Override the agent-command fields via the SSR form.
+            saved = c.post(
+                "/settings",
+                data={
+                    "csrf_token": _csrf(c),
+                    "agent_container_name": "my-agent",
+                    "agent_image": "registry.local/my-agent:2",
+                    "public_url": "https://router.example.com",
+                },
+                follow_redirects=False,
+            )
+            assert saved.status_code == 303
+
+            # The cached Settings instance is mutated live (no restart).
+            assert get_settings().agent_container_name == "my-agent"
+            assert get_settings().agent_image == "registry.local/my-agent:2"
+            assert get_settings().public_url == "https://router.example.com"
+
+            # The generated docker command reflects the overrides.
+            cmd = generate_docker_command(get_settings(), "tun-abc", "http://127.0.0.1:9")
+            assert "--name my-agent" in cmd
+            assert "registry.local/my-agent:2" in cmd
+            assert "wss://router.example.com/tunnel" in cmd
+
+            # All three are recorded as overrides.
+            overrides = c.get("/admin/api/v1/settings").json()["overrides"]
+            assert overrides["agent_container_name"] == "my-agent"
+            assert overrides["agent_image"] == "registry.local/my-agent:2"
+            assert overrides["public_url"] == "https://router.example.com"
+
+            # Per-field reset clears only agent_image; the others stay overridden.
+            r = c.post("/settings/reset/agent_image", data={"csrf_token": _csrf(c)},
+                       follow_redirects=False)
+            assert r.status_code == 303
+            assert get_settings().agent_image == DEFAULT_IMAGE
+            assert get_settings().agent_container_name == "my-agent"
+            overrides = c.get("/admin/api/v1/settings").json()["overrides"]
+            assert "agent_image" not in overrides
+            assert overrides["agent_container_name"] == "my-agent"
+
+            # Global reset restores every field to its env default.
+            r = c.post("/settings/reset", data={"csrf_token": _csrf(c)}, follow_redirects=False)
+            assert r.status_code == 303
+            assert get_settings().agent_container_name == DEFAULT_NAME
+            assert get_settings().public_url is None
+            assert c.get("/admin/api/v1/settings").json()["overrides"] == {}
+    finally:
+        asyncio.run(reset_runtime_settings())
+
+
+def test_saving_a_default_value_leaves_no_override():
+    """Submitting a field at its env default must not freeze it as an override."""
+    _ensure_admin()
+    try:
+        with TestClient(app) as c:
+            _login(c)
+            saved = c.post(
+                "/settings",
+                data={"csrf_token": _csrf(c), "agent_container_name": DEFAULT_NAME},
+                follow_redirects=False,
+            )
+            assert saved.status_code == 303
+            overrides = c.get("/admin/api/v1/settings").json()["overrides"]
+            assert "agent_container_name" not in overrides
+            assert get_settings().agent_container_name == DEFAULT_NAME
+    finally:
+        asyncio.run(reset_runtime_settings())
+
+
+def test_blank_public_url_follows_env_default():
+    _ensure_admin()
+    try:
+        with TestClient(app) as c:
+            _login(c)
+            c.post("/settings", data={"csrf_token": _csrf(c),
+                                      "public_url": "https://router.example.com"},
+                   follow_redirects=False)
+            assert get_settings().public_url == "https://router.example.com"
+
+            # Clearing the field removes the override so it follows the (unset) env default.
+            c.post("/settings", data={"csrf_token": _csrf(c), "public_url": ""},
+                   follow_redirects=False)
+            assert get_settings().public_url is None
+            assert "public_url" not in c.get("/admin/api/v1/settings").json()["overrides"]
+    finally:
+        asyncio.run(reset_runtime_settings())
+
+
+def test_allow_private_engine_urls_toggle():
+    _ensure_admin()
+    try:
+        with TestClient(app) as c:
+            _login(c)
+            assert get_settings().allow_private_engine_urls is True
+
+            saved = c.post("/settings", data={"csrf_token": _csrf(c),
+                                              "allow_private_engine_urls": "false"},
+                           follow_redirects=False)
+            assert saved.status_code == 303
+            assert get_settings().allow_private_engine_urls is False
+            assert c.get("/admin/api/v1/settings").json()["overrides"]["allow_private_engine_urls"] is False
+
+            # Per-field reset returns it to the env default (True).
+            c.post("/settings/reset/allow_private_engine_urls", data={"csrf_token": _csrf(c)},
+                   follow_redirects=False)
+            assert get_settings().allow_private_engine_urls is True
+    finally:
+        asyncio.run(reset_runtime_settings())

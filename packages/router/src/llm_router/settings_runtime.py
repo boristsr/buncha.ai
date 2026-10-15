@@ -4,7 +4,10 @@ A whitelist of ``Settings`` fields can be changed at runtime and persisted to th
 ``Setting`` table (key → JSON value). Overrides are applied to the cached ``Settings``
 instance, which routing code reads fresh via ``get_settings()``, so a change takes effect
 immediately without a restart. Secrets and boot-only fields (secret key, data dir, host/
-port, public URL, agent image, bootstrap credentials) are deliberately excluded.
+port, bootstrap credentials) are deliberately excluded. The agent-command knobs (public
+URL, agent image, container name) only shape the generated docker command, and the
+``allow_private_engine_urls`` SSRF guard is read per request, so all four are safe to
+override live and reset back to their env/default value.
 """
 from __future__ import annotations
 
@@ -45,6 +48,13 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     # Client IP allow list (§11): a list of addresses / CIDR ranges. Empty = allow all.
     "ip_allowlist": (list, None, None),
     "trust_forwarded_for": (bool, None, None),
+    # Agent-command knobs: these only shape the generated docker command, so editing them
+    # live is safe (they take effect on the next command generated). public_url empty → None.
+    "public_url": (str, None, None),
+    "agent_image": (str, None, None),
+    "agent_container_name": (str, None, None),
+    # Direct-mode SSRF guard (§11): read per request, so toggling it live takes effect at once.
+    "allow_private_engine_urls": (bool, None, None),
 }
 
 
@@ -61,6 +71,14 @@ def _coerce(key: str, value: Any) -> Any:
     elif typ is float:
         val = float(value)
     else:  # str
+        if key == "public_url":
+            s = str(value).strip()
+            return s or None  # blank means "derive the tunnel URL from the request"
+        if key in ("agent_image", "agent_container_name"):
+            s = str(value).strip()
+            if not s:
+                raise ValueError(f"{key} must not be empty")
+            return s
         return str(value)
     if lo is not None and val < lo:
         raise ValueError(f"{key} must be >= {lo}")
@@ -128,6 +146,32 @@ async def set_runtime_setting(key: str, value: Any) -> Any:
         await session.commit()
     setattr(get_settings(), key, value)
     return value
+
+
+async def clear_runtime_setting(key: str) -> None:
+    """Delete one override and restore that field on the cached instance to its env default."""
+    if key not in RUNTIME_SETTINGS:
+        raise KeyError(f"Unknown or non-editable setting: {key}")
+    factory = get_session_factory()
+    async with factory() as session:
+        row = await session.get(Setting, key)
+        if row is not None:
+            await session.delete(row)
+            await session.commit()
+    setattr(get_settings(), key, getattr(Settings(), key))
+
+
+async def set_or_clear_runtime_setting(key: str, value: Any) -> str:
+    """Coerce ``value``; if it equals the env/default value, drop any override so the field
+    follows the environment, otherwise persist it as an override. Returns 'set' or 'cleared'."""
+    if key not in RUNTIME_SETTINGS:
+        raise KeyError(f"Unknown or non-editable setting: {key}")
+    coerced = _coerce(key, value)
+    if coerced == getattr(Settings(), key):
+        await clear_runtime_setting(key)
+        return "cleared"
+    await set_runtime_setting(key, coerced)
+    return "set"
 
 
 async def reset_runtime_settings() -> None:

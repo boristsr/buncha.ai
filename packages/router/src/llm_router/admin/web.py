@@ -41,7 +41,14 @@ from ..proxy.discovery import discover_server
 from ..proxy.eligibility import authorized_servers
 from ..proxy.ssrf import validate_engine_url
 from ..security import encrypt_secret, hash_password, needs_rehash, verify_password
-from ..settings_runtime import RUNTIME_SETTINGS, reset_runtime_settings, set_runtime_setting
+from ..settings_runtime import (
+    RUNTIME_SETTINGS,
+    clear_runtime_setting,
+    defaults,
+    get_runtime_overrides,
+    reset_runtime_settings,
+    set_or_clear_runtime_setting,
+)
 from ..tunnel.registry import registry
 from .cascade import deactivate_user, tombstone_server
 
@@ -1011,6 +1018,15 @@ async def models_page(
 
 
 # --------------------------------------------------------------------------- settings (§10.1, §6.2)
+# Settings surfaced as a dedicated "Agent command & deployment" card, with help text.
+_DEPLOYMENT_SETTINGS: dict[str, str] = {
+    "agent_container_name": "Container name in the generated agent command (docker run --name …).",
+    "agent_image": "Docker image the tunnel agent runs (docker run … <image>).",
+    "public_url": "Public base URL advertised in generated agent commands (wss://…/tunnel). Leave blank to derive it from the request.",
+    "allow_private_engine_urls": "Allow direct-mode engine URLs that resolve to private / loopback addresses. Turn off to harden a multi-tenant deployment.",
+}
+
+
 @router.get("/settings")
 async def settings_page(
     request: Request,
@@ -1020,13 +1036,29 @@ async def settings_page(
     if (resp := await _require_admin_page(request, user)) is not None:
         return resp
     settings = get_settings()
-    fields = [
-        {"key": key, "type": typ.__name__, "value": getattr(settings, key), "lo": lo, "hi": hi}
-        for key, (typ, lo, hi) in RUNTIME_SETTINGS.items()
-        if typ is not list  # the IP allow list renders as its own card below
+    defaults_map = defaults()
+    overrides = await get_runtime_overrides()
+
+    def _field(key: str) -> dict:
+        typ, lo, hi = RUNTIME_SETTINGS[key]
+        return {
+            "key": key, "type": typ.__name__,
+            "value": getattr(settings, key),
+            "default": defaults_map.get(key),
+            "overridden": key in overrides,
+            "lo": lo, "hi": hi,
+            "help": _DEPLOYMENT_SETTINGS.get(key),
+        }
+
+    deployment = [_field(k) for k in _DEPLOYMENT_SETTINGS]
+    other = [
+        _field(key)
+        for key, (typ, _, _) in RUNTIME_SETTINGS.items()
+        if typ is not list and key not in _DEPLOYMENT_SETTINGS
     ]
     return render(
-        request, "settings.html", user=user, fields=fields,
+        request, "settings.html", user=user,
+        deployment=deployment, fields=other,
         allowlist=list(getattr(settings, "ip_allowlist", [])),
     )
 
@@ -1041,15 +1073,25 @@ async def settings_update(
         return resp
     validate_csrf(request, csrf_token)
     form = await request.form()
-    updated = 0
+    updated = cleared = 0
     for key in RUNTIME_SETTINGS:
-        if key in form:
-            try:
-                await set_runtime_setting(key, form[key])
-                updated += 1
-            except (ValueError, TypeError):
-                return await _redirect(request, "/settings", category="error", message=f"Invalid value for {key}.")
-    return await _redirect(request, "/settings", category="success", message=f"Updated {updated} setting(s).")
+        if key not in form:
+            continue
+        try:
+            action = await set_or_clear_runtime_setting(key, form[key])
+        except (ValueError, TypeError):
+            return await _redirect(request, "/settings", category="error", message=f"Invalid value for {key}.")
+        if action == "set":
+            updated += 1
+        else:
+            cleared += 1
+    parts = []
+    if updated:
+        parts.append(f"updated {updated} setting(s)")
+    if cleared:
+        parts.append(f"reset {cleared} to env default")
+    message = "Saved: " + ", ".join(parts) if parts else "No changes."
+    return await _redirect(request, "/settings", category="success", message=message)
 
 
 @router.post("/settings/reset")
@@ -1063,3 +1105,22 @@ async def settings_reset(
     validate_csrf(request, csrf_token)
     await reset_runtime_settings()
     return await _redirect(request, "/settings", category="success", message="Settings reset to defaults.")
+
+
+@router.post("/settings/reset/{key}")
+async def settings_reset_one(
+    key: str,
+    request: Request,
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+):
+    if (resp := await _require_admin_page(request, user)) is not None:
+        return resp
+    validate_csrf(request, csrf_token)
+    try:
+        await clear_runtime_setting(key)
+    except KeyError:
+        return await _redirect(request, "/settings", category="error", message="Unknown setting.")
+    return await _redirect(
+        request, "/settings", category="success", message=f"{key} reset to its env default."
+    )

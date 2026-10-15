@@ -29,7 +29,7 @@ def generate_docker_command(
 ) -> str:
     router_url = tunnel_ws_url(settings, request)
     return (
-        "docker run -d --name llm-router-agent --restart unless-stopped \\\n"
+        f"docker run -d --name {settings.agent_container_name} --restart unless-stopped \\\n"
         "  --network host \\\n"
         f'  -e ROUTER_URL="{router_url}" \\\n'
         f'  -e TUNNEL_TOKEN="{tunnel_token}" \\\n'

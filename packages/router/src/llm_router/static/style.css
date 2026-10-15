@@ -219,6 +219,13 @@ button.link.danger { color: var(--error); }
 /* IP allow list + request log (§11) */
 .allowlist-card { display: flex; flex-direction: column; gap: 0.4rem; }
 .allowlist-card textarea { width: 100%; resize: vertical; }
+
+/* Agent command & deployment settings card */
+.deployment-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.9rem; margin: 0.4rem 0 1rem; }
+.deployment-field { display: flex; flex-direction: column; gap: 0.3rem; }
+.deployment-field input, .deployment-field select { width: 100%; }
+.deployment-field .tag { margin-left: 0.4rem; }
+@media (max-width: 640px) { .deployment-grid { grid-template-columns: 1fr; } }
 .badge-ok, .badge-err {
   display: inline-block; padding: 0.1rem 0.45rem; border-radius: 999px; font-size: 0.75rem;
 }
