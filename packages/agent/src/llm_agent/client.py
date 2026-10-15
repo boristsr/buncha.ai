@@ -103,6 +103,8 @@ async def connect_and_run(router_url: str, tunnel_token: str, engine_url: str,
     """Connect, serve, and reconnect forever with capped exponential backoff."""
     log = get_logger("agent")
     backoff = 1.0
+    # The engine's Authorization header (if any) arrives with each request from the
+    # router and is relayed by _proxy; the agent itself stores no engine key.
     async with httpx.AsyncClient(base_url=engine_url, timeout=None) as engine:
         while True:
             try:

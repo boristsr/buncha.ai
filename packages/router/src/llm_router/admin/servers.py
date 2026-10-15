@@ -94,12 +94,17 @@ async def create_server(
     token: str | None = None
     command: str | None = None
 
+    # Store the upstream engine key (encrypted) for either mode. Direct mode: the router
+    # presents it when calling the engine. Tunnel mode: build_client attaches it to each
+    # request and the agent relays it to the local engine (§11) — the agent is never given
+    # the key itself.
+    if payload.upstream_api_key:
+        server.engine_api_key_enc = encrypt_secret(settings.secret_key, payload.upstream_api_key)
+
     if payload.connect_mode == ConnectMode.tunnel:
         token = generate_tunnel_token()
         server.tunnel_token_hash = hash_token(token)
         command = generate_docker_command(settings, token, payload.engine_url, request)
-    elif payload.upstream_api_key:
-        server.engine_api_key_enc = encrypt_secret(settings.secret_key, payload.upstream_api_key)
 
     db.add(server)
     await db.commit()
@@ -162,6 +167,13 @@ async def update_server(
         server.node_type = payload.node_type
     if payload.share_scope is not None:
         server.share_scope = payload.share_scope
+    if payload.upstream_api_key is not None:
+        # "" clears the stored key; a non-empty value replaces it; None leaves it be.
+        server.engine_api_key_enc = (
+            encrypt_secret(get_settings().secret_key, payload.upstream_api_key)
+            if payload.upstream_api_key
+            else None
+        )
     db.add(server)
     await db.commit()
 

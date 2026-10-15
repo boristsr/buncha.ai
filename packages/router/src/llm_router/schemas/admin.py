@@ -84,6 +84,9 @@ class ServerUpdate(BaseModel):
     share_scope: ShareScope | None = None
     # share_scope == specific: replace the grant list (§10.3).
     share_user_ids: list[int] | None = None
+    # Upstream engine API key: None leaves it unchanged, "" clears it, a non-empty
+    # value replaces it (encrypted at rest). Applies to direct and tunnel servers.
+    upstream_api_key: str | None = None
 
 
 class KeyCreate(BaseModel):

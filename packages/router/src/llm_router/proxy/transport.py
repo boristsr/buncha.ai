@@ -26,16 +26,22 @@ def upstream_timeout() -> httpx.Timeout:
 def build_client(server: Server) -> httpx.AsyncClient:
     """Return an AsyncClient addressed at the server via its transport."""
     settings = get_settings()
-    if server.connect_mode == ConnectMode.tunnel:
-        return httpx.AsyncClient(
-            transport=TunnelTransport(server.id),
-            base_url="http://tunnel.invalid",
-            timeout=upstream_timeout(),
-        )
+    # The engine's own credential (if configured) rides on the outbound request as a
+    # Bearer header. The caller's router key was already stripped by _forward_headers, so
+    # this is the engine's key, not the client's. For tunnel mode it travels with the
+    # request down the tunnel (TunnelTransport forwards request.headers) and the agent
+    # relays it to the local engine — so the agent never needs to store it.
     headers: dict[str, str] = {}
     if server.engine_api_key_enc:
         key = decrypt_secret(settings.secret_key, server.engine_api_key_enc)
         headers["Authorization"] = f"Bearer {key}"
+    if server.connect_mode == ConnectMode.tunnel:
+        return httpx.AsyncClient(
+            transport=TunnelTransport(server.id),
+            base_url="http://tunnel.invalid",
+            headers=headers,
+            timeout=upstream_timeout(),
+        )
     return httpx.AsyncClient(
         transport=httpx.AsyncHTTPTransport(retries=0),
         base_url=server.engine_url,

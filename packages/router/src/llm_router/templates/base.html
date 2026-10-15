@@ -7,8 +7,19 @@
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-  <header class="nav">
-    <span class="brand">LLM Router</span>
+  {# A hidden checkbox drives the drawer so the menu works without JavaScript. #}
+  <input type="checkbox" id="nav-toggle" class="nav-toggle" aria-label="Toggle navigation menu">
+  <header class="topbar">
+    <label for="nav-toggle" class="nav-burger" aria-label="Open menu">
+      <span class="nav-burger-bar"></span>
+      <span class="nav-burger-bar"></span>
+      <span class="nav-burger-bar"></span>
+    </label>
+    <a class="brand" href="/">LLM Router</a>
+  </header>
+
+  <label for="nav-toggle" class="nav-overlay" aria-hidden="true"></label>
+  <aside class="sidenav">
     <nav>
       {% if user %}
         <a href="/">Dashboard</a>
@@ -32,12 +43,27 @@
         <a href="/signup">Sign up</a>
       {% endif %}
     </nav>
-  </header>
+  </aside>
+
   <main>
     {% if flash %}
       <div class="flash flash-{{ flash.category }}">{{ flash.text }}</div>
     {% endif %}
     {% block content %}{% endblock %}
   </main>
+
+  <script>
+    // Progressive enhancement: close the drawer on Escape or after picking a link.
+    (function () {
+      var toggle = document.getElementById("nav-toggle");
+      if (!toggle) return;
+      document.addEventListener("keydown", function (e) {
+        if (e.key === "Escape") toggle.checked = false;
+      });
+      document.querySelectorAll(".sidenav a").forEach(function (a) {
+        a.addEventListener("click", function () { toggle.checked = false; });
+      });
+    })();
+  </script>
 </body>
 </html>

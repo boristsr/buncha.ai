@@ -29,6 +29,10 @@
         <option value="direct">Direct (router calls engine)</option>
       </select>
     </label>
+    <label>Engine API key (optional)
+      <input type="password" name="upstream_api_key" autocomplete="off" placeholder="sk-…">
+      <small class="hint">Stored encrypted in the router and sent to the engine as <code>Authorization: Bearer …</code>. Direct mode: the router sends it directly. Tunnel mode: the router attaches it to each request and the agent relays it — so you can rotate it here without redeploying the agent.</small>
+    </label>
     <button type="submit">Register</button>
   </form>
 
@@ -50,6 +54,7 @@
           {% else %}
             <span class="status status-{{ s.status.value }}">{{ s.status.value }}</span>
             <span class="muted">{{ s.connect_mode.value }} · {{ s.engine_url }}</span>
+            {% if s.engine_api_key_enc %}<span class="tag">key set</span>{% endif %}
           {% endif %}
         </div>
 
@@ -77,6 +82,12 @@
               {% endfor %}
             </select>
           </label>
+          <label>Engine API key
+            <input type="password" name="upstream_api_key" autocomplete="new-password"
+                   placeholder="{{ 'unchanged' if s.engine_api_key_enc else 'none set' }}">
+            <small class="hint">{% if s.engine_api_key_enc %}Stored — leave blank to keep, type to replace.{% else %}Optional — set if the engine requires a key.{% endif %}</small>
+          </label>
+          <label class="checkbox"><input type="checkbox" name="clear_engine_key" value="1"> Clear stored key</label>
           <button type="submit">Save settings</button>
         </form>
 

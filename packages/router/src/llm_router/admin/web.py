@@ -37,7 +37,7 @@ from ..models import (
 from ..monitor import analytics
 from ..proxy.discovery import discover_server
 from ..proxy.ssrf import validate_engine_url
-from ..security import hash_password, needs_rehash, verify_password
+from ..security import encrypt_secret, hash_password, needs_rehash, verify_password
 from ..settings_runtime import RUNTIME_SETTINGS, reset_runtime_settings, set_runtime_setting
 from ..tunnel.registry import registry
 from .cascade import deactivate_user, tombstone_server
@@ -363,6 +363,7 @@ async def servers_register(
     name: str = Form(...),
     engine_url: str = Form(default="http://127.0.0.1:8000"),
     connect_mode: str = Form(default="tunnel"),
+    upstream_api_key: str | None = Form(default=None),
     csrf_token: str = Form(...),
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
@@ -383,12 +384,15 @@ async def servers_register(
             )
 
     token = None
+    engine_key = upstream_api_key.strip() if upstream_api_key else ""
     server = Server(
         owner_id=user.id,
         name=name,
         connect_mode=mode,
         engine_url=engine_url,
     )
+    if engine_key:
+        server.engine_api_key_enc = encrypt_secret(get_settings().secret_key, engine_key)
     if mode == ConnectMode.tunnel:
         token = generate_tunnel_token()
         server.tunnel_token_hash = hash_token(token)
@@ -413,6 +417,8 @@ async def servers_update(
     max_concurrent: int = Form(...),
     node_type: str = Form(...),
     share_scope: str = Form(...),
+    upstream_api_key: str | None = Form(default=None),
+    clear_engine_key: str | None = Form(default=None),
     csrf_token: str = Form(...),
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
@@ -439,6 +445,14 @@ async def servers_update(
     server.max_concurrent = max(1, min(int(max_concurrent), 64))
     server.node_type = NodeType(node_type)
     server.share_scope = ShareScope(share_scope)
+    # Engine key: the "clear" checkbox wipes it; a non-empty field replaces it; a blank
+    # field (with no clear) leaves the stored key unchanged.
+    if clear_engine_key is not None:
+        server.engine_api_key_enc = None
+    elif upstream_api_key and upstream_api_key.strip():
+        server.engine_api_key_enc = encrypt_secret(
+            get_settings().secret_key, upstream_api_key.strip()
+        )
     db.add(server)
     await db.commit()
 
