@@ -7,7 +7,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, Form, Query, Request
 from fastapi.responses import RedirectResponse
 from fastapi.templating import Jinja2Templates
-from sqlalchemy import delete
+from sqlalchemy import delete, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
@@ -307,7 +307,18 @@ async def _list_servers(user: User, db: AsyncSession, *, deleted: str = "all") -
     stmt = select(Server).order_by(Server.id)
     stmt = _apply_deleted(stmt, Server.deleted_at, deleted)
     if not user.is_admin:
-        stmt = stmt.where(Server.owner_id == user.id)
+        # Show servers the user can access: their own plus any shared to them
+        # (scope=all, or a specific ServerUser grant). Management is gated in the template.
+        granted = (
+            select(ServerUser.server_id)
+            .where(ServerUser.server_id == Server.id, ServerUser.user_id == user.id)
+            .exists()
+        )
+        stmt = stmt.where(or_(
+            Server.owner_id == user.id,
+            Server.share_scope == ShareScope.all,
+            granted,
+        ))
     return (await db.exec(stmt)).all()
 
 
@@ -365,9 +376,14 @@ async def _render_servers(
     models = await _server_models_map(db, servers)
     shared = await _shared_users_map(db, servers)
     all_users = await _shareable_users(db)
+    owner_ids = {s.owner_id for s in servers}
+    owner_names = (
+        {u.id: u.username for u in (await db.exec(select(User).where(User.id.in_(owner_ids)))).all()}
+        if owner_ids else {}
+    )
     return render(
         request, "servers.html", user=user, servers=servers, models=models,
-        shared=shared, all_users=all_users,
+        shared=shared, all_users=all_users, owner_names=owner_names,
         command=command, created_name=created_name, status_code=status_code, deleted=deleted,
     )
 

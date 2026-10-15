@@ -259,3 +259,78 @@ def test_model_browser_lists_advertised_models():
         _login_as(c, "outsider", "outsiderpasswd")
         html = c.get("/models").text
     assert "browse-model" not in html
+
+
+def test_dashboard_lists_shared_servers_for_granted_user():
+    """The dashboard lists every server a user can access, not only the ones they own."""
+    with TestClient(app) as c:
+        _login(c)
+        c.post("/servers", data={"name": "dash-shared", "engine_url": DEAD_ENGINE,
+                                 "connect_mode": "direct", "csrf_token": _csrf(c)})
+        c.post("/users", data={"username": "dashviewer", "password": "dashviewerpw",
+                               "csrf_token": _csrf(c)})
+        c.post("/users", data={"username": "dashoutsider", "password": "dashoutsiderpw",
+                               "csrf_token": _csrf(c)})
+
+    sid = _id_by_name(Server, "dash-shared")
+    viewer = _user_id_by_name("dashviewer")
+
+    with TestClient(app) as c:
+        _login(c)
+        _update(c, sid, share_scope="specific", share_user_ids=[viewer], name="dash-shared")
+
+    # The granted viewer sees the shared server on their dashboard, tagged as shared.
+    with TestClient(app) as c:
+        _login_as(c, "dashviewer", "dashviewerpw")
+        html = c.get("/").text
+    assert "dash-shared" in html
+    assert "shared · admin" in html
+
+    # The outsider (not granted) does not see it at all.
+    with TestClient(app) as c:
+        _login_as(c, "dashoutsider", "dashoutsiderpw")
+        html = c.get("/").text
+    assert "dash-shared" not in html
+
+    # The owner/admin sees their own server (no shared tag on it).
+    with TestClient(app) as c:
+        _login(c)
+        html = c.get("/").text
+    assert "dash-shared" in html
+
+
+def test_servers_page_hides_management_for_shared_servers():
+    """Shared servers appear on the servers page, but only their owner sees the controls."""
+    with TestClient(app) as c:
+        _login(c)
+        c.post("/servers", data={"name": "gate-srv", "engine_url": DEAD_ENGINE,
+                                 "connect_mode": "tunnel", "csrf_token": _csrf(c)})
+        c.post("/users", data={"username": "gateviewer", "password": "gateviewerpw",
+                               "csrf_token": _csrf(c)})
+
+    sid = _id_by_name(Server, "gate-srv")
+    viewer = _user_id_by_name("gateviewer")
+
+    with TestClient(app) as c:
+        _login(c)
+        _update(c, sid, share_scope="specific", share_user_ids=[viewer], name="gate-srv")
+
+    # The granted viewer sees the server, labelled shared, with no controls or engine URL.
+    with TestClient(app) as c:
+        _login_as(c, "gateviewer", "gateviewerpw")
+        html = c.get("/servers").text
+    assert "gate-srv" in html
+    assert "shared by admin" in html
+    assert f'action="/servers/{sid}"' not in html       # no settings form
+    assert f"/servers/{sid}/delete" not in html          # no delete
+    assert f"/servers/{sid}/regenerate" not in html      # no token regeneration
+    assert DEAD_ENGINE not in html                       # internal engine URL not leaked
+
+    # The owner sees the full management controls.
+    with TestClient(app) as c:
+        _login(c)
+        html = c.get("/servers").text
+    assert f'action="/servers/{sid}"' in html
+    assert f"/servers/{sid}/delete" in html
+    assert f"/servers/{sid}/regenerate" in html
+    assert DEAD_ENGINE in html

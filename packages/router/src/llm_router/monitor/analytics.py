@@ -10,11 +10,11 @@ from __future__ import annotations
 from collections import defaultdict
 from datetime import datetime
 
-from sqlalchemy import case, func
+from sqlalchemy import case, func, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
-from ..models import ClientKey, RequestLog, Server, User
+from ..models import ClientKey, RequestLog, Server, ServerUser, ShareScope, User
 from ..routing.metrics import metrics_registry
 from ..routing.scheduler import scheduler_registry
 
@@ -122,8 +122,24 @@ async def server_status(db: AsyncSession, *, user_id: int | None, is_admin: bool
     """Live per-server view: DB status + in-memory active/queued + EWMA metrics."""
     stmt = select(Server).where(Server.deleted_at.is_(None)).order_by(Server.id)
     if not is_admin:
-        stmt = stmt.where(Server.owner_id == user_id)
+        # A user sees servers they own plus any shared to them (scope=all or a specific grant).
+        granted = (
+            select(ServerUser.server_id)
+            .where(ServerUser.server_id == Server.id, ServerUser.user_id == user_id)
+            .exists()
+        )
+        stmt = stmt.where(or_(
+            Server.owner_id == user_id,
+            Server.share_scope == ShareScope.all,
+            granted,
+        ))
     servers = (await db.exec(stmt)).all()
+
+    owner_ids = {s.owner_id for s in servers}
+    owner_names = (
+        {u.id: u.username for u in (await db.exec(select(User).where(User.id.in_(owner_ids)))).all()}
+        if owner_ids else {}
+    )
 
     out: list[dict] = []
     for s in servers:
@@ -136,6 +152,8 @@ async def server_status(db: AsyncSession, *, user_id: int | None, is_admin: bool
             "status": s.status.value,
             "node_type": s.node_type.value,
             "max_concurrent": s.max_concurrent,
+            "owner_id": s.owner_id,
+            "owner": owner_names.get(s.owner_id),
             "active": sched.active if sched else 0,
             "queued": sched.queued if sched else 0,
             "ewma_ttfb_ms": round(m.ewma_ttfb_ms, 1) if m and m.ewma_ttfb_ms is not None else None,

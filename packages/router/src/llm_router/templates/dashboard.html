@@ -27,6 +27,7 @@
   </section>
 
   <h2>Servers</h2>
+  <p class="muted">Servers you can access — your own plus any shared with you{% if not user.is_admin %} (servers you don't own are managed by their owner){% endif %}.</p>
   {% if servers %}
     <table class="data">
       <thead>
@@ -38,7 +39,10 @@
       <tbody>
         {% for s in servers %}
           <tr>
-            <td>{{ s.name }} <span class="muted">#{{ s.id }}</span></td>
+            <td>
+              {{ s.name }} <span class="muted">#{{ s.id }}</span>
+              {% if s.owner_id != user.id %}<span class="tag">shared · {{ s.owner }}</span>{% endif %}
+            </td>
             <td>{{ s.connect_mode }}</td>
             <td><span class="status status-{{ s.status }}">{{ s.status }}</span></td>
             <td>{{ s.active }} / {{ s.queued }} <span class="muted">of {{ s.max_concurrent }}</span></td>

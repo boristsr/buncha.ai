@@ -46,6 +46,7 @@
   {% if servers %}
     {% for s in servers %}
       <div class="card server-card{% if s.deleted_at %} server-deleted{% endif %}">
+        {% set owned = user.is_admin or s.owner_id == user.id %}
         <div class="server-head">
           <strong>{{ s.name }}</strong>
           {% if s.deleted_at %}
@@ -53,14 +54,19 @@
             <span class="muted">anonymized · {{ s.connect_mode.value }}</span>
           {% else %}
             <span class="status status-{{ s.status.value }}">{{ s.status.value }}</span>
-            <span class="muted">{{ s.connect_mode.value }} · {{ s.engine_url }}</span>
-            {% if s.engine_api_key_enc %}<span class="tag">key set</span>{% endif %}
+            {% if owned %}
+              <span class="muted">{{ s.connect_mode.value }} · {{ s.engine_url }}</span>
+              {% if s.engine_api_key_enc %}<span class="tag">key set</span>{% endif %}
+            {% else %}
+              <span class="muted">{{ s.connect_mode.value }} · shared by {{ owner_names.get(s.owner_id, 'another user') }}</span>
+            {% endif %}
           {% endif %}
         </div>
 
         {% if s.deleted_at %}
           <p class="muted">Deleted server — its metrics and request history are retained for analytics.</p>
         {% else %}
+        {% if owned %}
         <form method="post" action="/servers/{{ s.id }}" class="inline-form">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
           <label>Name <input name="name" value="{{ s.name }}"></label>
@@ -124,6 +130,9 @@
             <button type="submit" class="link danger">Delete</button>
           </form>
         </div>
+        {% else %}
+          <p class="muted">Shared server — settings, sharing, and deletion are managed by its owner.</p>
+        {% endif %}
 
         <h3>Models</h3>
         {% set server_models = models.get(s.id, []) %}
