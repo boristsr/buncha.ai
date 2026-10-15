@@ -11,11 +11,13 @@ from fastapi.staticfiles import StaticFiles
 
 from . import models
 from .admin import api as admin_api
+from .admin import servers as admin_servers
 from .admin import web as admin_web
 from .bootstrap import bootstrap_admin
 from .config import get_settings
 from .db import dispose_engine, get_engine
 from .logging_config import configure_logging, get_logger
+from .tunnel import endpoint as tunnel_endpoint
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -66,7 +68,9 @@ def create_app() -> FastAPI:
             return JSONResponse({"status": "draining"}, status_code=503)
         return {"status": "ready"}
 
+    app.include_router(tunnel_endpoint.router)
     app.include_router(admin_api.router)
+    app.include_router(admin_servers.router)
     app.include_router(admin_web.router)  # SSR pages (mounted last: "/" catch-all)
 
     if STATIC_DIR.exists():

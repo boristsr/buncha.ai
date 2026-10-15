@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block title %}Servers — LLM Router{% endblock %}
+{% block content %}
+  <h1>Servers</h1>
+
+  {% if command %}
+    <div class="flash flash-success">
+      Registered “{{ created_name }}”. Run this single command on the inference host to connect it:
+    </div>
+    <pre class="cmd">{{ command }}</pre>
+  {% endif %}
+
+  <h2>Register a tunnel server</h2>
+  <p class="muted">
+    Tunnel mode needs no port forwarding: the agent connects outbound to
+    <code>/tunnel</code>. Copy the command below onto the machine hosting the engine.
+  </p>
+  <form method="post" action="/servers" class="card">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>Name
+      <input name="name" placeholder="my-vllm" required>
+    </label>
+    <label>Engine URL (as seen by the agent)
+      <input name="engine_url" value="http://127.0.0.1:8000" required>
+    </label>
+    <button type="submit">Register &amp; generate command</button>
+  </form>
+
+  <h2>Registered servers</h2>
+  <table class="servers">
+    <thead>
+      <tr><th>Name</th><th>Mode</th><th>Status</th><th>Engine URL</th></tr>
+    </thead>
+    <tbody>
+      {% for s in servers %}
+        <tr>
+          <td>{{ s.name }}</td>
+          <td>{{ s.connect_mode.value }}</td>
+          <td>{{ "online" if s.online else s.status.value }}</td>
+          <td><code>{{ s.engine_url }}</code></td>
+        </tr>
+      {% else %}
+        <tr><td colspan="4" class="muted">No servers yet.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+{% endblock %}

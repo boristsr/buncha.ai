@@ -12,6 +12,7 @@
     <nav>
       {% if user %}
         <a href="/">Dashboard</a>
+        <a href="/servers">Servers</a>
         <a href="/profile">{{ user.username }}</a>
         <form method="post" action="/logout" class="inline">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">

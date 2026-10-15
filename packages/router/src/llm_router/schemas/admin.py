@@ -5,6 +5,8 @@ from datetime import datetime
 
 from pydantic import BaseModel, Field
 
+from ..models import ConnectMode, NodeType, ServerStatus, ShareScope
+
 
 class MeOut(BaseModel):
     id: int
@@ -40,3 +42,33 @@ class InviteOut(BaseModel):
     expires_at: datetime
     created_at: datetime
     used_by: int | None = None
+
+
+class ServerCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    connect_mode: ConnectMode = ConnectMode.tunnel
+    engine_url: str = "http://127.0.0.1:8000"
+    max_concurrent: int = Field(default=1, ge=1, le=64)
+    node_type: NodeType = NodeType.auto
+    share_scope: ShareScope = ShareScope.owner
+    # Direct mode only: the upstream engine's API key, encrypted at rest (§11).
+    upstream_api_key: str | None = None
+
+
+class ServerOut(BaseModel):
+    id: int
+    name: str
+    connect_mode: ConnectMode
+    engine_url: str
+    status: ServerStatus
+    node_type: NodeType
+    max_concurrent: int
+    share_scope: ShareScope
+    created_at: datetime
+    last_seen_at: datetime | None = None
+    online: bool = False  # live tunnel connection present (§4)
+
+
+class ServerCreated(ServerOut):
+    tunnel_token: str | None = None  # shown once
+    docker_command: str | None = None  # shown once (tunnel mode)

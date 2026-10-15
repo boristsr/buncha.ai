@@ -1,0 +1,136 @@
+"""GET /tunnel WebSocket endpoint (§4, §2.1).
+
+Handshake: ``Authorization: Bearer tun-…`` (SHA-256 looked up). One connection per
+server (a second closes the first). App-level ping/pong every 15 s; a server is
+marked offline after 45 s of silence (half-open detection).
+"""
+from __future__ import annotations
+
+import asyncio
+import time
+
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect, status
+from sqlmodel import select
+
+from ..db import get_session_factory
+from ..logging_config import get_logger
+from ..models import Server, ServerStatus, utcnow
+from ..security import sha256_hex
+from .protocol import OFFLINE_TIMEOUT_S, b64d, decode
+from .registry import TunnelConnection, registry
+
+router = APIRouter()
+
+
+async def _lookup_server(raw_token: str) -> Server | None:
+    factory = get_session_factory()
+    async with factory() as session:
+        return (
+            await session.exec(
+                select(Server).where(Server.tunnel_token_hash == sha256_hex(raw_token))
+            )
+        ).first()
+
+
+async def _set_status(server_id: int, new_status: ServerStatus) -> None:
+    factory = get_session_factory()
+    async with factory() as session:
+        server = await session.get(Server, server_id)
+        if server is not None:
+            server.status = new_status
+            server.last_seen_at = utcnow()
+            session.add(server)
+            await session.commit()
+
+
+async def _heartbeat(conn: TunnelConnection) -> None:
+    try:
+        while not conn.closed:
+            await asyncio.sleep(conn.heartbeat_interval)
+            if conn.closed:
+                break
+            await conn.send({"type": "ping", "ts": time.time()})
+    except (ConnectionError, WebSocketDisconnect, asyncio.CancelledError):
+        pass
+    except Exception:  # pragma: no cover - defensive
+        pass
+
+
+async def _receive_loop(conn: TunnelConnection, log) -> None:
+    ws = conn.websocket
+    while True:
+        try:
+            raw = await asyncio.wait_for(ws.receive_text(), timeout=OFFLINE_TIMEOUT_S)
+        except asyncio.TimeoutError:
+            log.warning("tunnel_silence_timeout", server_id=conn.server_id)
+            await conn.close(1000, "silence timeout")
+            return
+        conn.touch()
+        msg = decode(raw)
+        mtype = msg.get("type")
+        if mtype == "ping":
+            await conn.send({"type": "pong", "ts": msg.get("ts")})
+        elif mtype == "pong":
+            pass
+        elif mtype == "res":
+            conn.resolve_head(msg["id"], msg["status"], msg.get("headers", []))
+        elif mtype == "res_data":
+            conn.push_data(msg["id"], b64d(msg.get("data", "")), bool(msg.get("fin")))
+        elif mtype == "error":
+            conn.fail(msg.get("id"), msg.get("code", "error"), msg.get("message", ""))
+        elif mtype == "hello":
+            pass  # duplicate hello — ignore
+        else:
+            await conn.send({"type": "error", "code": "unknown_type", "message": str(mtype)})
+
+
+@router.websocket("/tunnel")
+async def tunnel_ws(websocket: WebSocket) -> None:
+    log = get_logger("tunnel")
+
+    auth = websocket.headers.get("authorization", "")
+    if not auth.lower().startswith("bearer "):
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+        return
+    raw_token = auth[len("bearer ") :].strip()
+    server = await _lookup_server(raw_token)
+    if server is None:
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+        return
+
+    await websocket.accept()
+    conn = TunnelConnection(websocket, server.id)
+
+    # Expect hello before welcome.
+    try:
+        hello = decode(await asyncio.wait_for(websocket.receive_text(), timeout=10))
+    except (asyncio.TimeoutError, WebSocketDisconnect):
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+        return
+    if hello.get("type") != "hello":
+        await conn.send({"type": "error", "code": "expected_hello", "message": "expected hello"})
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+        return
+
+    await registry.register(conn)
+    await _set_status(server.id, ServerStatus.online)
+    log.info("tunnel_connected", server_id=server.id, engine_url=hello.get("engine_url"))
+
+    await conn.send({
+        "type": "welcome",
+        "server_id": server.id,
+        "heartbeat_interval": conn.heartbeat_interval,
+    })
+
+    ping_task = asyncio.create_task(_heartbeat(conn))
+    try:
+        await _receive_loop(conn, log)
+    except WebSocketDisconnect:
+        pass
+    finally:
+        ping_task.cancel()
+        registry.unregister(server.id, conn)
+        conn.closed = True
+        conn.fail_all(ConnectionError("tunnel closed"))
+        await _set_status(server.id, ServerStatus.offline)
+        log.info("tunnel_disconnected", server_id=server.id)

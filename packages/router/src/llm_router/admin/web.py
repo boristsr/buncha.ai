@@ -13,9 +13,13 @@ from ..auth.csrf import get_csrf_token, set_csrf_cookie, validate_csrf
 from ..auth.deps import get_current_user
 from ..auth.flash import clear_flash, peek_flash, set_flash
 from ..auth.sessions import clear_session_cookie, set_session_cookie
+from ..auth.tokens import generate_tunnel_token, hash_token
+from ..command import generate_docker_command
+from ..config import get_settings
 from ..db import session_scope
-from ..models import InviteCode, User, utcnow
+from ..models import ConnectMode, InviteCode, Server, User, utcnow
 from ..security import hash_password, needs_rehash, verify_password
+from ..tunnel.registry import registry
 
 TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates"
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
@@ -188,3 +192,56 @@ async def dashboard(request: Request, user: User | None = Depends(get_current_us
     if user is None:
         return RedirectResponse("/login", status_code=303)
     return render(request, "dashboard.html", user=user)
+
+
+# --------------------------------------------------------------------------- servers (registration flow)
+async def _list_servers(user: User, db: AsyncSession) -> list[Server]:
+    if user.is_admin:
+        rows = (await db.exec(select(Server).order_by(Server.id))).all()
+    else:
+        rows = (await db.exec(select(Server).where(Server.owner_id == user.id).order_by(Server.id))).all()
+    return rows
+
+
+@router.get("/servers")
+async def servers_page(
+    request: Request,
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    servers = await _list_servers(user, db)
+    return render(request, "servers.html", user=user, servers=servers, command=None, created_name=None)
+
+
+@router.post("/servers")
+async def servers_register(
+    request: Request,
+    name: str = Form(...),
+    engine_url: str = Form(default="http://127.0.0.1:8000"),
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    validate_csrf(request, csrf_token)
+    name = name.strip() or "server"
+    engine_url = engine_url.strip() or "http://127.0.0.1:8000"
+
+    token = generate_tunnel_token()
+    server = Server(
+        owner_id=user.id,
+        name=name,
+        connect_mode=ConnectMode.tunnel,
+        engine_url=engine_url,
+        tunnel_token_hash=hash_token(token),
+    )
+    db.add(server)
+    await db.commit()
+    await db.refresh(server)
+
+    command = generate_docker_command(get_settings(), token, engine_url, request)
+    servers = await _list_servers(user, db)
+    return render(request, "servers.html", user=user, servers=servers, command=command, created_name=name)

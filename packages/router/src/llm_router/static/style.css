@@ -70,3 +70,15 @@ button.link { background: none; color: var(--fg); padding: 0; font-weight: 400; 
   background: var(--accent); color: #fff; font-size: 0.75rem;
 }
 ul.flash { list-style: none; padding-left: 0; }
+pre.cmd {
+  background: #0b0d11; border: 1px solid var(--border); border-radius: 8px;
+  padding: 0.9rem 1rem; overflow-x: auto; white-space: pre; font-size: 0.85rem;
+  color: #d7e0ff;
+}
+table.servers { width: 100%; border-collapse: collapse; margin-top: 0.5rem; }
+table.servers th, table.servers td {
+  text-align: left; padding: 0.5rem 0.6rem; border-bottom: 1px solid var(--border);
+  font-size: 0.9rem;
+}
+table.servers th { color: var(--muted); font-weight: 600; }
+code { background: #0b0d11; padding: 0.1rem 0.35rem; border-radius: 4px; font-size: 0.85rem; }

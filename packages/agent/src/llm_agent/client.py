@@ -1,0 +1,123 @@
+"""Agent tunnel client (§2.1, §4, §16.3).
+
+Outbound WebSocket to the router's /tunnel endpoint. Handles the hello/welcome
+handshake, app-level ping/pong, and multiplexed req/req_data → local-engine proxy
+→ res/res_data. Reconnects with exponential backoff (1 s → 60 s) plus jitter.
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import random
+
+import httpx
+import websockets
+from structlog import get_logger
+
+PROTOCOL_VERSION = 1
+MAX_MESSAGE_BYTES = 16 * 1024 * 1024
+HOP_BY_HOP = {
+    "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
+    "te", "trailers", "transfer-encoding", "upgrade", "host", "content-length",
+}
+
+
+async def _proxy(ws, engine: httpx.AsyncClient, rid: int, method: str, path: str,
+                 headers: list[list[str]], body: bytes, log) -> None:
+    """Forward one request to the local engine and stream the response back."""
+    try:
+        fwd = [(k, v) for k, v in headers if k.lower() not in HOP_BY_HOP]
+        async with engine.stream(method, path, content=body, headers=fwd) as resp:
+            await ws.send(json.dumps({
+                "type": "res", "id": rid, "status": resp.status_code,
+                "headers": [[k, v] for k, v in resp.headers.items()],
+            }))
+            async for chunk in resp.aiter_bytes():
+                await ws.send(json.dumps({
+                    "type": "res_data", "id": rid,
+                    "data": base64.b64encode(chunk).decode("ascii"), "fin": False,
+                }))
+            await ws.send(json.dumps({"type": "res_data", "id": rid, "data": "", "fin": True}))
+    except Exception as exc:  # engine unreachable / bad request
+        log.warning("proxy_error", id=rid, error=str(exc))
+        try:
+            await ws.send(json.dumps({
+                "type": "error", "id": rid, "code": "proxy_error", "message": str(exc),
+            }))
+        except Exception:
+            pass
+
+
+async def _serve(ws, engine: httpx.AsyncClient, log) -> None:
+    buffers: dict[int, dict] = {}
+    tasks: set[asyncio.Task] = set()
+
+    async for raw in ws:
+        msg = json.loads(raw)
+        mtype = msg.get("type")
+        if mtype == "welcome":
+            log.info("welcome", server_id=msg.get("server_id"),
+                     heartbeat_interval=msg.get("heartbeat_interval"))
+        elif mtype == "ping":
+            await ws.send(json.dumps({"type": "pong", "ts": msg.get("ts")}))
+        elif mtype == "pong":
+            pass
+        elif mtype == "req":
+            buffers[msg["id"]] = {
+                "method": msg["method"], "path": msg["path"],
+                "headers": msg.get("headers", []), "body": bytearray(),
+            }
+        elif mtype == "req_data":
+            rid = msg["id"]
+            buf = buffers.get(rid)
+            if buf is None:
+                continue
+            if msg.get("data"):
+                buf["body"] += base64.b64decode(msg["data"])
+            if msg.get("fin"):
+                task = asyncio.create_task(
+                    _proxy(ws, engine, rid, buf["method"], buf["path"],
+                           buf["headers"], bytes(buf["body"]), log)
+                )
+                tasks.add(task)
+                task.add_done_callback(tasks.discard)
+                buffers.pop(rid, None)
+        elif mtype == "cancel":
+            buffers.pop(msg.get("id"), None)
+        elif mtype == "error":
+            log.warning("router_error", code=msg.get("code"), message=msg.get("message"))
+
+    for task in tasks:
+        task.cancel()
+
+
+async def connect_and_run(router_url: str, tunnel_token: str, engine_url: str,
+                          agent_version: str = "0.1.0") -> None:
+    """Connect, serve, and reconnect forever with capped exponential backoff."""
+    log = get_logger("agent")
+    backoff = 1.0
+    async with httpx.AsyncClient(base_url=engine_url, timeout=None) as engine:
+        while True:
+            try:
+                async with websockets.connect(
+                    router_url,
+                    additional_headers={"Authorization": f"Bearer {tunnel_token}"},
+                    max_size=MAX_MESSAGE_BYTES,
+                    ping_interval=20,
+                    ping_timeout=20,
+                ) as ws:
+                    log.info("connected", router_url=router_url, engine_url=engine_url)
+                    backoff = 1.0  # reset after a successful connect
+                    await ws.send(json.dumps({
+                        "type": "hello", "v": PROTOCOL_VERSION,
+                        "agent_version": agent_version, "engine_url": engine_url,
+                    }))
+                    await _serve(ws, engine, log)
+            except asyncio.CancelledError:
+                raise
+            except (websockets.ConnectionClosed, OSError) as exc:
+                log.warning("disconnected", error=str(exc), reconnect_in_s=round(backoff, 1))
+            delay = backoff + random.uniform(0, backoff * 0.25)
+            await asyncio.sleep(delay)
+            backoff = min(backoff * 2, 60.0)

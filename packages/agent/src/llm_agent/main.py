@@ -1,10 +1,12 @@
-"""Agent CLI entrypoint (stub — Phase 3 implements the WS tunnel client)."""
+"""Agent CLI entrypoint (§16.3)."""
 from __future__ import annotations
 
-import os
+import asyncio
 
 import typer
 from structlog import get_logger
+
+from .client import connect_and_run
 
 app = typer.Typer(add_completion=False, help="LLM router inference-server agent.")
 
@@ -21,10 +23,12 @@ def run(
     engine_url: str = typer.Option("http://127.0.0.1:8000", "--engine-url", envvar="ENGINE_URL"),
 ) -> None:
     log = get_logger("agent")
-    # Phase 3: client.connect(router_url, tunnel_token) -> proxy engine_url.
-    log.info("agent_stub", router_url=router_url, engine_url=engine_url,
-             token_present=bool(os.environ.get("TUNNEL_TOKEN")))
-    raise typer.Exit(code=0)
+    log.info("agent_start", router_url=router_url, engine_url=engine_url)
+    try:
+        asyncio.run(connect_and_run(router_url, tunnel_token, engine_url))
+    except KeyboardInterrupt:
+        log.info("agent_stopped")
+        raise typer.Exit(code=0)
 
 
 if __name__ == "__main__":

@@ -25,6 +25,10 @@ class Settings(BaseSettings):
     # Server
     host: str = "0.0.0.0"
     port: int = 8000
+    # Public base URL used to build the generated agent command (wss://…/tunnel).
+    # e.g. https://router.example.com  →  wss://router.example.com/tunnel
+    public_url: str | None = None
+    agent_image: str = "boristsr/llm-router-agent:latest"
 
     # Security — used to derive the Fernet key and sign session cookies.
     # Generate with: python -c "import secrets; print(secrets.token_urlsafe(48))"

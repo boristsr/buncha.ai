@@ -1,0 +1,161 @@
+"""Server registration API (§10.3, §16.3).
+
+Creates tunnel/direct servers, mints per-server tunnel tokens (SHA-256 stored,
+shown once), and returns the copy-paste agent Docker command. Full admin UI for
+servers lands in Phase 8; this slice powers the registration flow end-to-end.
+"""
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlmodel import select
+
+from ..auth.deps import require_user
+from ..auth.tokens import generate_tunnel_token, hash_token
+from ..command import generate_docker_command
+from ..config import get_settings
+from ..db import session_scope
+from ..models import ConnectMode, Server, ServerStatus, User
+from ..schemas.admin import ServerCreate, ServerCreated, ServerOut
+from ..security import encrypt_secret
+from ..tunnel.registry import registry
+
+router = APIRouter(prefix="/admin/api/v1/servers", tags=["admin-servers"])
+
+
+async def _close_live(server_id: int) -> None:
+    conn = registry.get(server_id)
+    if conn is not None:
+        await conn.close(1000, "revoked")
+
+
+def _to_out(server: Server) -> ServerOut:
+    return ServerOut(
+        id=server.id,
+        name=server.name,
+        connect_mode=server.connect_mode,
+        engine_url=server.engine_url,
+        status=server.status,
+        node_type=server.node_type,
+        max_concurrent=server.max_concurrent,
+        share_scope=server.share_scope,
+        created_at=server.created_at,
+        last_seen_at=server.last_seen_at,
+        online=registry.is_online(server.id),
+    )
+
+
+async def _get_owned(server_id: int, user: User, db: AsyncSession) -> Server:
+    server = await db.get(Server, server_id)
+    if server is None or (server.owner_id != user.id and not user.is_admin):
+        raise HTTPException(status_code=404, detail="Server not found")
+    return server
+
+
+@router.post("", response_model=ServerCreated, status_code=201)
+async def create_server(
+    payload: ServerCreate,
+    request: Request,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(session_scope),
+) -> ServerCreated:
+    settings = get_settings()
+    server = Server(
+        owner_id=user.id,
+        name=payload.name,
+        connect_mode=payload.connect_mode,
+        engine_url=payload.engine_url,
+        max_concurrent=payload.max_concurrent,
+        node_type=payload.node_type,
+        share_scope=payload.share_scope,
+        status=ServerStatus.offline,
+    )
+    token: str | None = None
+    command: str | None = None
+
+    if payload.connect_mode == ConnectMode.tunnel:
+        token = generate_tunnel_token()
+        server.tunnel_token_hash = hash_token(token)
+        command = generate_docker_command(settings, token, payload.engine_url, request)
+    elif payload.upstream_api_key:
+        server.engine_api_key_enc = encrypt_secret(settings.secret_key, payload.upstream_api_key)
+
+    db.add(server)
+    await db.commit()
+    await db.refresh(server)
+
+    out = ServerCreated(**_to_out(server).model_dump(), tunnel_token=token, docker_command=command)
+    return out
+
+
+@router.get("", response_model=list[ServerOut])
+async def list_servers(
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(session_scope),
+) -> list[ServerOut]:
+    if user.is_admin:
+        rows = (await db.exec(select(Server).order_by(Server.id))).all()
+    else:
+        rows = (
+            await db.exec(select(Server).where(Server.owner_id == user.id).order_by(Server.id))
+        ).all()
+    return [_to_out(s) for s in rows]
+
+
+@router.get("/{server_id}", response_model=ServerOut)
+async def get_server(
+    server_id: int,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(session_scope),
+) -> ServerOut:
+    return _to_out(await _get_owned(server_id, user, db))
+
+
+@router.post("/{server_id}/regenerate-token", response_model=ServerCreated)
+async def regenerate_token(
+    server_id: int,
+    request: Request,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(session_scope),
+) -> ServerCreated:
+    server = await _get_owned(server_id, user, db)
+    if server.connect_mode != ConnectMode.tunnel:
+        raise HTTPException(status_code=400, detail="Only tunnel servers have tokens")
+    settings = get_settings()
+    token = generate_tunnel_token()
+    server.tunnel_token_hash = hash_token(token)
+    db.add(server)
+    await db.commit()
+    await db.refresh(server)
+    await _close_live(server_id)  # force the agent to reconnect with the new token
+    command = generate_docker_command(settings, token, server.engine_url, request)
+    return ServerCreated(**_to_out(server).model_dump(), tunnel_token=token, docker_command=command)
+
+
+@router.post("/{server_id}/revoke", response_model=ServerOut)
+async def revoke_server(
+    server_id: int,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(session_scope),
+) -> ServerOut:
+    server = await _get_owned(server_id, user, db)
+    server.tunnel_token_hash = None  # old token no longer authenticates
+    server.status = ServerStatus.offline
+    db.add(server)
+    await db.commit()
+    await db.refresh(server)
+    await _close_live(server_id)
+    return _to_out(server)
+
+
+@router.delete("/{server_id}", status_code=204)
+async def delete_server(
+    server_id: int,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(session_scope),
+) -> Response:
+    server = await _get_owned(server_id, user, db)
+    await _close_live(server_id)
+    await db.delete(server)
+    await db.commit()
+    return Response(status_code=204)

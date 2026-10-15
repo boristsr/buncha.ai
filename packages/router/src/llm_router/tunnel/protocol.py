@@ -1,0 +1,44 @@
+"""Tunnel wire protocol — all-JSON framing (§4, decision D1).
+
+Message types: hello / welcome / ping / pong / req / req_data / res / res_data /
+cancel / error. Binary payloads are base64-encoded inside JSON. A binary-framing
+upgrade path is reserved via the protocol version field.
+"""
+from __future__ import annotations
+
+import base64
+import json
+
+PROTOCOL_VERSION = 1
+MAX_MESSAGE_BYTES = 16 * 1024 * 1024  # 16 MB cap (§4)
+HEARTBEAT_INTERVAL_S = 15.0
+OFFLINE_TIMEOUT_S = 45.0  # mark offline after this much silence (§4)
+
+# Hop-by-hop headers that must not be forwarded across the tunnel.
+HOP_BY_HOP = {
+    "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
+    "te", "trailers", "transfer-encoding", "upgrade", "host", "content-length",
+}
+
+
+def encode(msg: dict) -> str:
+    return json.dumps(msg)
+
+
+def decode(raw: str | bytes) -> dict:
+    if isinstance(raw, (bytes, bytearray)):
+        raw = raw.decode("utf-8")
+    return json.loads(raw)
+
+
+def b64e(data: bytes) -> str:
+    return base64.b64encode(data).decode("ascii")
+
+
+def b64d(value: str) -> bytes:
+    return base64.b64decode(value.encode("ascii"))
+
+
+def filter_headers(headers: list[list[str]]) -> list[tuple[str, str]]:
+    """Drop hop-by-hop headers when forwarding across the tunnel."""
+    return [(k, v) for k, v in headers if k.lower() not in HOP_BY_HOP]
