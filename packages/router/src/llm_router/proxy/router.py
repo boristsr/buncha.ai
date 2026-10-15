@@ -28,7 +28,8 @@ from sqlmodel import select
 from ..auth.keys import KeyPrincipal, require_client_key
 from ..config import get_settings
 from ..db import session_scope
-from ..models import KeyPriority, ModelStatus, Server, ServerModel, VirtualProfile
+from ..models import KeyPriority, ModelStatus, Server, ServerModel, User
+from ..names import public_id
 from ..routing import sticky
 from ..routing.log_writer import enqueue_log
 from ..routing.metrics import metrics_registry
@@ -37,7 +38,7 @@ from ..routing.priority import parse_request_priority, priority_rank
 from ..routing.scheduler import Slot, acquire_slot, scheduler_registry
 from ..routing.scoring import rank_candidates
 from ..routing.virtual import order_pool
-from .eligibility import authorized_servers, is_live, resolve_candidates_full
+from .eligibility import accessible_profiles, authorized_servers, is_live, resolve_candidates_full
 from .errors import OpenAIAPIError
 from .transport import build_client
 
@@ -514,17 +515,25 @@ async def list_models(
     principal: KeyPrincipal = Depends(require_client_key),
     db: AsyncSession = Depends(session_scope),
 ) -> dict:
-    """Virtual profiles + the union of concrete models this key is authorized to see (§6.5)."""
+    """Namespaced model ids this key may use: `server/model` concrete + `username/profile` virtual."""
     servers = await authorized_servers(db, principal)
     data: dict[str, dict] = {}
     if servers:
-        server_ids = [s.id for s in servers]
-        rows = (await db.exec(select(ServerModel).where(ServerModel.server_id.in_(server_ids)))).all()
+        server_names = {s.id: s.name for s in servers}
+        rows = (await db.exec(select(ServerModel).where(ServerModel.server_id.in_(list(server_names))))).all()
         for sm in rows:
-            data.setdefault(sm.model_id, {
-                "id": sm.model_id, "object": "model", "owned_by": "router",
+            name = server_names.get(sm.server_id)
+            if not name:
+                continue
+            public = public_id(name, sm.model_id)
+            data.setdefault(public, {
+                "id": public, "object": "model", "owned_by": name,
                 "created": int(sm.updated_at.timestamp()),
             })
-    for profile in (await db.exec(select(VirtualProfile))).all():
-        data[profile.name] = {"id": profile.name, "object": "model", "owned_by": "virtual", "created": 0}
+    for profile in await accessible_profiles(db, principal):
+        owner = await db.get(User, profile.owner_id)
+        if not owner:
+            continue
+        public = public_id(owner.username, profile.name)
+        data[public] = {"id": public, "object": "model", "owned_by": owner.username, "created": 0}
     return {"object": "list", "data": list(data.values())}

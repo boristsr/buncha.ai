@@ -1,0 +1,357 @@
+"""Namespaced model ids (§6.5): `server/model` concrete, `username/profile` virtual.
+
+Covers the resolution semantics the prefix introduces — a `server/` prefix pins to that
+server, a bare id spans every authorized server, a `username/` prefix resolves that user's
+shared profile — plus per-user profile ownership/sharing and the slug charset enforced on
+server names, usernames, and profile names.
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+import uuid
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlmodel import select
+
+from llm_router.auth.keys import KeyPrincipal
+from llm_router.auth.tokens import generate_client_key, hash_token, key_prefix
+from llm_router.db import get_session_factory
+from llm_router.main import app
+from llm_router.models import (
+    ClientKey,
+    ConnectMode,
+    KeyPriority,
+    ProfileUser,
+    Server,
+    ServerModel,
+    ShareScope,
+    User,
+    VirtualProfile,
+    VirtualStrategy,
+)
+from llm_router.proxy.eligibility import resolve_candidates_full
+from llm_router.proxy.errors import OpenAIAPIError
+
+ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+DEAD_ENGINE = "http://127.0.0.1:59999"
+
+
+@pytest.fixture(autouse=True)
+def _ensure_schema():
+    """Start the app once per test so create_all + bootstrap admin exist before direct DB use."""
+    with TestClient(app):
+        yield
+
+
+# --------------------------------------------------------------------------- seeding helpers
+def _admin_id() -> int:
+    async def _go() -> int:
+        async with get_session_factory()() as s:
+            row = (await s.exec(select(User).where(User.username == ADMIN_USER))).first()
+            assert row is not None and row.id is not None
+            return row.id
+
+    return asyncio.run(_go())
+
+
+def _seed_server(name: str, owner_id: int, *, share_scope: ShareScope = ShareScope.owner) -> int:
+    async def _go() -> int:
+        async with get_session_factory()() as s:
+            srv = Server(
+                owner_id=owner_id, name=name, connect_mode=ConnectMode.direct,
+                engine_url=DEAD_ENGINE, share_scope=share_scope,
+            )
+            s.add(srv)
+            await s.commit()
+            await s.refresh(srv)
+            return srv.id
+
+    return asyncio.run(_go())
+
+
+def _seed_model(server_id: int, model_id: str) -> None:
+    async def _go() -> None:
+        async with get_session_factory()() as s:
+            s.add(ServerModel(server_id=server_id, model_id=model_id))
+            await s.commit()
+
+    asyncio.run(_go())
+
+
+def _seed_profile(
+    owner_id: int, name: str, entries: list[str],
+    share_scope: ShareScope = ShareScope.owner,
+) -> int:
+    async def _go() -> int:
+        async with get_session_factory()() as s:
+            p = VirtualProfile(
+                owner_id=owner_id, name=name, strategy=VirtualStrategy.any,
+                entries_json=__import__("json").dumps([{"model": m} for m in entries]),
+                share_scope=share_scope,
+            )
+            s.add(p)
+            await s.commit()
+            await s.refresh(p)
+            return p.id
+
+    return asyncio.run(_go())
+
+
+def _set_profile_scope(profile_id: int, scope: ShareScope, grant_user_id: int | None = None) -> None:
+    async def _go() -> None:
+        async with get_session_factory()() as s:
+            p = await s.get(VirtualProfile, profile_id)
+            p.share_scope = scope
+            s.add(p)
+            if scope == ShareScope.specific and grant_user_id is not None:
+                s.add(ProfileUser(profile_id=profile_id, user_id=grant_user_id))
+            await s.commit()
+
+    asyncio.run(_go())
+
+
+def _make_user(username: str) -> int:
+    async def _go() -> int:
+        async with get_session_factory()() as s:
+            u = User(username=username, password_hash="x", is_admin=False, is_active=True)
+            s.add(u)
+            await s.commit()
+            await s.refresh(u)
+            return u.id
+
+    return asyncio.run(_go())
+
+
+def _resolve(requested: str, user_id: int, *, is_admin: bool = False):
+    """Return (sorted server names, profile name or None) for a resolved request."""
+    async def _go():
+        principal = KeyPrincipal(
+            key_id=0, user_id=user_id, priority=KeyPriority.medium,
+            privacy_mode=False, is_admin=is_admin,
+        )
+        async with get_session_factory()() as s:
+            cands, profile = await resolve_candidates_full(s, principal, requested)
+            return sorted({srv.name for srv, _ in cands}), (profile.name if profile else None)
+
+    return asyncio.run(_go())
+
+
+def _resolve_status(requested: str, user_id: int) -> int:
+    """The HTTP status resolve_candidates_full raises for an unresolvable id."""
+    async def _go() -> int:
+        principal = KeyPrincipal(
+            key_id=0, user_id=user_id, priority=KeyPriority.medium,
+            privacy_mode=False, is_admin=False,
+        )
+        async with get_session_factory()() as s:
+            try:
+                await resolve_candidates_full(s, principal, requested)
+            except OpenAIAPIError as exc:
+                return exc.status
+            return 200
+
+    return asyncio.run(_go())
+
+
+def _cleanup(server_ids: list[int], profile_ids: list[int]) -> None:
+    async def _go() -> None:
+        async with get_session_factory()() as s:
+            for pid in profile_ids:
+                for link in (await s.exec(select(ProfileUser).where(ProfileUser.profile_id == pid))).all():
+                    await s.delete(link)
+                p = await s.get(VirtualProfile, pid)
+                if p:
+                    await s.delete(p)
+            for sm in (await s.exec(select(ServerModel).where(ServerModel.server_id.in_(server_ids)))).all():
+                await s.delete(sm)
+            for sid in server_ids:
+                srv = await s.get(Server, sid)
+                if srv:
+                    await s.delete(srv)
+            await s.commit()
+
+    asyncio.run(_go())
+
+
+# --------------------------------------------------------------------------- concrete resolution
+def test_bare_spans_servers_prefix_pins_one():
+    """A bare id matches every authorized server; a `server/` prefix pins to that server."""
+    admin = _admin_id()
+    tag = uuid.uuid4().hex[:8]
+    a = _seed_server(f"pin-a-{tag}", admin)
+    b = _seed_server(f"pin-b-{tag}", admin)
+    _seed_model(a, f"shared-{tag}")
+    _seed_model(b, f"shared-{tag}")
+    try:
+        # Bare → both servers are candidates (the router then scores among them).
+        names, profile = _resolve(f"shared-{tag}", admin, is_admin=True)
+        assert names == [f"pin-a-{tag}", f"pin-b-{tag}"]
+        assert profile is None
+
+        # Prefixed → pinned to the named server only.
+        names, _ = _resolve(f"pin-a-{tag}/shared-{tag}", admin, is_admin=True)
+        assert names == [f"pin-a-{tag}"]
+
+        # A prefix naming no authorized server is a 404 (not a silent bare fallback).
+        assert _resolve_status(f"nope-{tag}/shared-{tag}", admin) == 404
+    finally:
+        _cleanup([a, b], [])
+
+
+def test_engine_model_ids_may_contain_slashes():
+    """A bare engine id like `org/model` still resolves; a server prefix splits on the FIRST slash."""
+    admin = _admin_id()
+    tag = uuid.uuid4().hex[:8]
+    srv = _seed_server(f"hf-{tag}", admin)
+    hf_model = f"org-{tag}/model-{tag}"
+    _seed_model(srv, hf_model)
+    try:
+        # Bare HF-style id (contains a slash) resolves against the server hosting it.
+        names, _ = _resolve(hf_model, admin, is_admin=True)
+        assert names == [f"hf-{tag}"]
+
+        # Prefixed with the server name: prefix = server, rest = the full `org/model`.
+        names, _ = _resolve(f"hf-{tag}/{hf_model}", admin, is_admin=True)
+        assert names == [f"hf-{tag}"]
+    finally:
+        _cleanup([srv], [])
+
+
+# --------------------------------------------------------------------------- virtual profiles
+def test_profile_prefix_resolves_shared_profile():
+    """`username/profile` resolves a shared profile; an unshared one is invisible to others."""
+    admin = _admin_id()
+    bob = _make_user(f"bob-{uuid.uuid4().hex[:8]}")
+    tag = uuid.uuid4().hex[:8]
+    # Servers shared to everyone so bob can actually route the pool's models.
+    a = _seed_server(f"pool-a-{tag}", admin, share_scope=ShareScope.all)
+    _seed_model(a, f"pool-model-{tag}")
+    pid = _seed_profile(admin, f"pool-{tag}", [f"pool-model-{tag}"], share_scope=ShareScope.owner)
+    try:
+        # Owner resolves their own profile by prefix and by bare name.
+        names, profile = _resolve(f"{ADMIN_USER}/pool-{tag}", admin, is_admin=True)
+        assert profile == f"pool-{tag}"
+        assert names == [f"pool-a-{tag}"]
+        _, profile = _resolve(f"pool-{tag}", admin, is_admin=True)
+        assert profile == f"pool-{tag}"
+
+        # Before sharing, bob cannot see or request the admin's private profile.
+        assert _resolve_status(f"{ADMIN_USER}/pool-{tag}", bob) == 404
+        assert _resolve_status(f"pool-{tag}", bob) == 404
+
+        # Share it (scope=all) → bob resolves it by the namespaced id.
+        _set_profile_scope(pid, ShareScope.all)
+        names, profile = _resolve(f"{ADMIN_USER}/pool-{tag}", bob)
+        assert profile == f"pool-{tag}"
+        assert names == [f"pool-a-{tag}"]
+    finally:
+        _cleanup([a], [pid])
+
+
+def test_profile_specific_grant_and_ambiguity():
+    """A `specific` grant opens a profile to one user; a bare name shared across owners is ambiguous."""
+    admin = _admin_id()
+    bob = _make_user(f"bob-{uuid.uuid4().hex[:8]}")
+    tag = uuid.uuid4().hex[:8]
+    a = _seed_server(f"amb-a-{tag}", admin, share_scope=ShareScope.all)
+    _seed_model(a, f"amb-model-{tag}")
+    p_admin = _seed_profile(admin, f"dup-{tag}", [f"amb-model-{tag}"], share_scope=ShareScope.specific)
+    p_bob = _seed_profile(bob, f"dup-{tag}", [f"amb-model-{tag}"], share_scope=ShareScope.owner)
+    try:
+        # The admin resolves their own profile by prefix.
+        _, profile = _resolve(f"{ADMIN_USER}/dup-{tag}", admin, is_admin=True)
+        assert profile == f"dup-{tag}"
+        # bob cannot yet reach the admin's (specific, not-yet-granted) profile.
+        assert _resolve_status(f"{ADMIN_USER}/dup-{tag}", bob) == 404
+
+        # Grant bob access to the admin's profile.
+        _set_profile_scope(p_admin, ShareScope.specific, bob)
+        _, profile = _resolve(f"{ADMIN_USER}/dup-{tag}", bob)
+        assert profile == f"dup-{tag}"
+
+        # A bare name now matches two accessible profiles (bob's own + admin's granted one);
+        # the caller's own profile wins deterministically.
+        _, profile = _resolve(f"dup-{tag}", bob)
+        assert profile == f"dup-{tag}"
+    finally:
+        _cleanup([a], [p_admin, p_bob])
+
+
+# --------------------------------------------------------------------------- listing
+def test_models_listing_keeps_same_model_on_two_servers_distinct():
+    """/v1/models no longer collapses the same engine id on different servers."""
+    admin = _admin_id()
+    tag = uuid.uuid4().hex[:8]
+    a = _seed_server(f"list-a-{tag}", admin)
+    b = _seed_server(f"list-b-{tag}", admin)
+    _seed_model(a, f"dup-{tag}")
+    _seed_model(b, f"dup-{tag}")
+    raw = generate_client_key()
+
+    async def _mk_key() -> None:
+        async with get_session_factory()() as s:
+            s.add(ClientKey(user_id=admin, name="list-key", key_hash=hash_token(raw),
+                            key_prefix=key_prefix(raw), priority=KeyPriority.medium))
+            await s.commit()
+
+    asyncio.run(_mk_key())
+    try:
+        with TestClient(app) as c:
+            r = c.get("/v1/models", headers={"Authorization": f"Bearer {raw}"})
+            assert r.status_code == 200
+            ids = {m["id"] for m in r.json()["data"]}
+        assert f"list-a-{tag}/dup-{tag}" in ids
+        assert f"list-b-{tag}/dup-{tag}" in ids
+    finally:
+        _cleanup([a, b], [])
+
+
+# --------------------------------------------------------------------------- slug validation
+def test_server_name_rejects_non_slug():
+    with TestClient(app) as c:
+        c.get("/login")
+        token = c.cookies.get("lr_csrf")
+        c.post("/login", data={"username": ADMIN_USER, "password": ADMIN_PASS, "csrf_token": token},
+               follow_redirects=False)
+        bad = f"Bad Name {uuid.uuid4().hex[:6]}"
+        good = f"ok.name-1_{uuid.uuid4().hex[:6]}"
+        c.post("/servers", data={"name": bad, "engine_url": DEAD_ENGINE,
+                                 "connect_mode": "tunnel", "csrf_token": c.cookies.get("lr_csrf")})
+        c.post("/servers", data={"name": good, "engine_url": DEAD_ENGINE,
+                                 "connect_mode": "tunnel", "csrf_token": c.cookies.get("lr_csrf")})
+
+    async def _exists(name: str) -> bool:
+        async with get_session_factory()() as s:
+            return (await s.exec(select(Server).where(Server.name == name))).first() is not None
+
+    assert asyncio.run(_exists(bad)) is False
+    assert asyncio.run(_exists(good)) is True
+
+
+def test_virtual_name_and_username_reject_non_slug():
+    _admin_id()
+    with TestClient(app) as c:
+        c.get("/login")
+        token = c.cookies.get("lr_csrf")
+        c.post("/login", data={"username": ADMIN_USER, "password": ADMIN_PASS, "csrf_token": token},
+               follow_redirects=False)
+        # API profile name with a space → schema validation error.
+        r = c.post("/admin/api/v1/virtual", json={"name": "bad name", "entries": ["m"]})
+        assert r.status_code == 422
+
+    # Signup with a spaced username creates no account.
+    bad_user = f"bad user {uuid.uuid4().hex[:6]}"
+    with TestClient(app) as c:
+        c.get("/signup")
+        c.post("/signup", data={"username": bad_user, "password": "password123",
+                                "password_confirm": "password123", "csrf_token": c.cookies.get("lr_csrf")},
+               follow_redirects=False)
+
+    async def _user_exists(name: str) -> bool:
+        async with get_session_factory()() as s:
+            return (await s.exec(select(User).where(User.username == name))).first() is not None
+
+    assert asyncio.run(_user_exists(bad_user)) is False

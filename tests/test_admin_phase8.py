@@ -189,6 +189,10 @@ def test_virtual_profiles_api():
         assert created.status_code == 201
         pid = created.json()["id"]
         assert created.json()["entries"] == ["m1", "m2", "m3"]
+        # Profiles are namespaced per owner: the public id is `username/name`.
+        assert created.json()["owner"] == ADMIN_USER
+        assert created.json()["public_id"] == f"{ADMIN_USER}/{name}"
+        assert created.json()["share_scope"] == "owner"
 
         patched = c.patch(f"/admin/api/v1/virtual/{pid}", json={"strategy": "best", "entries": ["m3", "m1"]})
         assert patched.status_code == 200
@@ -198,12 +202,17 @@ def test_virtual_profiles_api():
         assert c.delete(f"/admin/api/v1/virtual/{pid}").status_code == 204
 
 
-def test_virtual_requires_admin():
+def test_virtual_profiles_are_per_user():
+    """Virtual models are no longer admin-only: every user owns and shares their own profiles."""
     _ensure_admin()
     plain = f"plain-{uuid.uuid4().hex[:8]}"
     with TestClient(app) as c:
         _login(c)
         c.post("/admin/api/v1/users", json={"username": plain, "password": "passw0rd123"})
+        admin_only = c.post(
+            "/admin/api/v1/virtual",
+            json={"name": f"adminonly-{uuid.uuid4().hex[:8]}", "entries": ["m1"]},
+        ).json()
 
     with TestClient(app) as u:
         u.get("/login")
@@ -212,8 +221,22 @@ def test_virtual_requires_admin():
             data={"username": plain, "password": "passw0rd123", "csrf_token": u.cookies.get("lr_csrf")},
             follow_redirects=False,
         )
-        assert u.get("/admin/api/v1/virtual").status_code == 403
-        # Client keys are self-service, so this page is allowed for non-admins.
+        # A non-admin may list and create their own profiles.
+        assert u.get("/admin/api/v1/virtual").status_code == 200
+        created = u.post("/admin/api/v1/virtual", json={"name": f"own-{uuid.uuid4().hex[:8]}", "entries": ["m1"]})
+        assert created.status_code == 201
+        assert created.json()["owner"] == plain
+        own_id = created.json()["id"]
+
+        # ...but cannot read, edit, or delete the admin's private (owner-scope) profile.
+        assert u.get(f"/admin/api/v1/virtual/{admin_only['id']}").status_code == 404
+        assert u.patch(f"/admin/api/v1/virtual/{admin_only['id']}", json={"strategy": "best"}).status_code == 403
+        assert u.delete(f"/admin/api/v1/virtual/{admin_only['id']}").status_code == 403
+
+        # Their own profile is editable, and the per-user page is reachable.
+        assert u.patch(f"/admin/api/v1/virtual/{own_id}", json={"strategy": "best"}).status_code == 200
+        assert u.get("/virtual").status_code == 200
+        # Client keys remain self-service for non-admins.
         assert u.get("/keys").status_code == 200
 
 

@@ -219,7 +219,7 @@ def _login_as(client: TestClient, username: str, password: str) -> None:
 
 
 def test_model_browser_lists_advertised_models():
-    """The model browser shows the concrete models /v1/models advertises, per user (§6.5)."""
+    """The model browser shows namespaced ids per user: `server/model` concrete, `username/profile` virtual (§6.5)."""
     with TestClient(app) as c:
         _login(c)
         c.post("/servers", data={"name": "browse-srv", "engine_url": DEAD_ENGINE,
@@ -235,26 +235,26 @@ def test_model_browser_lists_advertised_models():
     viewer = _user_id_by_name("viewer")
     _seed_model(sid, "browse-model")
 
-    # Grant only the viewer, so the outsider is excluded from the concrete model.
+    # Grant only the viewer to the server, so the outsider is excluded from the concrete model.
     with TestClient(app) as c:
         _login(c)
         _update(c, sid, share_scope="specific", share_user_ids=[viewer], name="browse-srv")
 
-    # Admin sees the concrete model (with a copy affordance) and the virtual profile.
+    # Admin (server + profile owner) sees the namespaced concrete id and their own profile.
     with TestClient(app) as c:
         _login(c)
         html = c.get("/models").text
-    assert 'data-copy="browse-model"' in html
-    assert "fast-chat" in html
+    assert 'data-copy="browse-srv/browse-model"' in html
+    assert "admin/fast-chat" in html
 
-    # The granted viewer sees the concrete model; virtual profiles are advertised to all.
+    # The granted viewer sees the concrete model, but not the admin's private (owner-scope) profile.
     with TestClient(app) as c:
         _login_as(c, "viewer", "viewerpasswd")
         html = c.get("/models").text
-    assert "browse-model" in html
-    assert "fast-chat" in html
+    assert "browse-srv/browse-model" in html
+    assert "admin/fast-chat" not in html
 
-    # The outsider (not granted) does not see the concrete model.
+    # The outsider (not granted) sees neither.
     with TestClient(app) as c:
         _login_as(c, "outsider", "outsiderpasswd")
         html = c.get("/models").text

@@ -3,14 +3,19 @@
 {% block content %}
   <h1>Virtual Models</h1>
   <p class="muted">
-    A virtual model is an ordered pool of concrete model ids. Clients request the pool by
-    name; the strategy picks which candidate to try first.
+    A virtual model is an ordered pool of concrete model ids. You own the profiles you create;
+    request one by its namespaced id <code>{{ user.username }}/name</code>. Share a profile
+    (scope <code>all</code> or <code>specific</code>) to let other users request it too.
   </p>
 
   <h2>Create a profile</h2>
   <form method="post" action="/virtual" class="card">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <label>Name <input name="name" placeholder="fast-chat" required></label>
+    <label>Name
+      <input name="name" placeholder="fast-chat" required maxlength="80"
+             pattern="[A-Za-z0-9_.\-]+" title="{{ SLUG_HINT }}">
+      <small class="hint">{{ SLUG_HINT }}</small>
+    </label>
     <label>Strategy
       <select name="strategy">
         <option value="any">any (least loaded)</option>
@@ -20,7 +25,8 @@
       </select>
     </label>
     <label>Models (one per line, top = first choice)
-      <textarea name="entries" rows="5" placeholder="llama-3.1-70b&#10;llama-3.1-8b"></textarea>
+      <textarea name="entries" rows="5" placeholder="{{ user.username }}/fast-chat&#10;apoc/qwen3.8-flash"></textarea>
+      <small class="hint">Use a <code>server/model</code> id to pin one server, or a bare id to span every server you can reach.</small>
     </label>
     <div class="model-picker">
       <select class="model-add" aria-label="Add a known model to the pool">
@@ -32,51 +38,113 @@
       <button type="button" class="btn-add-model">Add to pool</button>
     </div>
     {% if not available_models %}
-      <small class="muted">No models discovered yet — type ids manually above.</small>
+      <small class="muted">No models discovered on your servers yet — type ids manually above.</small>
     {% endif %}
+    <label>Share scope
+      <select name="share_scope">
+        <option value="owner" selected>owner (only you)</option>
+        <option value="all">all (every user)</option>
+        <option value="specific">specific users</option>
+      </select>
+    </label>
+    <div class="share-users" hidden>
+      <span class="share-users-label">Share with
+        <span class="muted">(used when scope = <code>specific</code>)</span>
+      </span>
+      {% set candidates = all_users | selectattr('id', 'ne', user.id) | list %}
+      {% if candidates %}
+        <div class="chip-select">
+          {% for u in candidates %}
+            <label class="chip-check">
+              <input type="checkbox" name="share_user_ids" value="{{ u.id }}">
+              {{ u.username }}{% if u.is_admin %} <span class="muted">· admin</span>{% endif %}
+            </label>
+          {% endfor %}
+        </div>
+      {% else %}
+        <small class="muted">No other users to share with.</small>
+      {% endif %}
+    </div>
     <button type="submit">Create profile</button>
   </form>
 
   <h2>Profiles</h2>
   {% if profiles %}
     {% for p in profiles %}
+      {% set editable = p.owner_id == user.id or user.is_admin %}
+      {% set public = owner_names[p.owner_id] ~ '/' ~ p.name %}
       <div class="card">
         <div class="server-head">
-          <strong>{{ p.name }}</strong>
+          <strong><code class="copyable">{{ public }}</code></strong>
+          <span class="id-tag">#{{ p.id }}</span>
           <span class="muted">{{ p.strategy.value }}</span>
+          {% if p.owner_id != user.id %}
+            <span class="muted">· shared by {{ owner_names.get(p.owner_id, 'another user') }}</span>
+          {% endif %}
         </div>
-        <form method="post" action="/virtual/{{ p.id }}" class="inline-form">
-          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-          <label>Strategy
-            <select name="strategy">
-              {% for st in ['any', 'best', 'fastest', 'custom'] %}
-                <option value="{{ st }}" {% if p.strategy.value == st %}selected{% endif %}>{{ st }}</option>
-              {% endfor %}
-            </select>
-          </label>
-          <label>Models (one per line)
-            <textarea name="entries" rows="5">{{ entries[p.id] | join('\n') }}</textarea>
-          </label>
-          <div class="model-picker">
-            <select class="model-add" aria-label="Add a known model to the pool">
-              <option value="">Add a known model…</option>
-              {% for m in available_models %}
-                <option value="{{ m }}">{{ m }}</option>
-              {% endfor %}
-            </select>
-            <button type="button" class="btn-add-model">Add to pool</button>
-          </div>
-          <button type="submit">Save</button>
-        </form>
-        <form method="post" action="/virtual/{{ p.id }}/delete" class="inline"
-              onsubmit="return confirm('Delete profile {{ p.name }}?');">
-          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-          <button type="submit" class="link danger">Delete</button>
-        </form>
+        {% if editable %}
+          <form method="post" action="/virtual/{{ p.id }}" class="inline-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <label>Strategy
+              <select name="strategy">
+                {% for st in ['any', 'best', 'fastest', 'custom'] %}
+                  <option value="{{ st }}" {% if p.strategy.value == st %}selected{% endif %}>{{ st }}</option>
+                {% endfor %}
+              </select>
+            </label>
+            <label>Models (one per line)
+              <textarea name="entries" rows="5">{{ entries[p.id] | join('\n') }}</textarea>
+            </label>
+            <div class="model-picker">
+              <select class="model-add" aria-label="Add a known model to the pool">
+                <option value="">Add a known model…</option>
+                {% for m in available_models %}
+                  <option value="{{ m }}">{{ m }}</option>
+                {% endfor %}
+              </select>
+              <button type="button" class="btn-add-model">Add to pool</button>
+            </div>
+            <label>Share scope
+              <select name="share_scope">
+                {% for sc in ['owner', 'all', 'specific'] %}
+                  <option value="{{ sc }}" {% if p.share_scope.value == sc %}selected{% endif %}>{{ sc }}</option>
+                {% endfor %}
+              </select>
+            </label>
+            <div class="share-users">
+              <span class="share-users-label">Share with
+                <span class="muted">(used when scope = <code>specific</code>)</span>
+              </span>
+              {% set granted = grants.get(p.id) or [] %}
+              {% set candidates = all_users | selectattr('id', 'ne', p.owner_id) | list %}
+              {% if candidates %}
+                <div class="chip-select">
+                  {% for u in candidates %}
+                    <label class="chip-check">
+                      <input type="checkbox" name="share_user_ids" value="{{ u.id }}"
+                             {% if u.id in granted %}checked{% endif %}>
+                      {{ u.username }}{% if u.is_admin %} <span class="muted">· admin</span>{% endif %}
+                    </label>
+                  {% endfor %}
+                </div>
+              {% else %}
+                <small class="muted">No other users to share with.</small>
+              {% endif %}
+            </div>
+            <button type="submit">Save</button>
+          </form>
+          <form method="post" action="/virtual/{{ p.id }}/delete" class="inline"
+                onsubmit="return confirm('Delete profile {{ public }}?');">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button type="submit" class="link danger">Delete</button>
+          </form>
+        {% else %}
+          <p class="muted">Pool: {{ entries[p.id] | join(', ') or '—' }}</p>
+        {% endif %}
       </div>
     {% endfor %}
   {% else %}
-    <p class="muted">No virtual profiles yet.</p>
+    <p class="muted">No virtual profiles yet. Create one above.</p>
   {% endif %}
   <script>
     // Append a model chosen from the dropdown to that profile's ordered pool textarea.
@@ -93,6 +161,15 @@
         sel.value = '';
         ta.focus();
       });
+    });
+    // Show the user picker only when a profile's share scope is "specific".
+    document.querySelectorAll('form').forEach(function (form) {
+      var sel = form.querySelector('select[name="share_scope"]');
+      var box = form.querySelector('.share-users');
+      if (!sel || !box) return;
+      function sync() { box.hidden = sel.value !== 'specific'; }
+      sel.addEventListener('change', sync);
+      sync();
     });
   </script>
 {% endblock %}

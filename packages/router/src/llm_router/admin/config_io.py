@@ -23,6 +23,7 @@ from ..auth.tokens import generate_tunnel_token, hash_token
 from ..config import get_settings
 from ..db import get_session_factory
 from ..logging_config import get_logger
+from ..names import is_slug
 from ..proxy.ssrf import validate_engine_url
 from ..models import (
     ConnectMode,
@@ -85,8 +86,19 @@ async def build_config(db: AsyncSession) -> dict[str, Any]:
     ]
 
     profiles = (await db.exec(select(VirtualProfile).order_by(VirtualProfile.name))).all()
+    owner_ids = {p.owner_id for p in profiles}
+    owner_names = (
+        {u.id: u.username for u in (await db.exec(select(User).where(User.id.in_(owner_ids)))).all()}
+        if owner_ids else {}
+    )
     profiles_out = [
-        {"name": p.name, "strategy": p.strategy.value, "entries": _profile_entries(p.entries_json)}
+        {
+            "name": p.name,
+            "owner": owner_names.get(p.owner_id),
+            "strategy": p.strategy.value,
+            "share_scope": p.share_scope.value,
+            "entries": _profile_entries(p.entries_json),
+        }
         for p in profiles
     ]
 
@@ -181,18 +193,20 @@ async def _apply_servers(db: AsyncSession, section: Any, admin_id: int, result: 
             result["servers_updated"] += 1
 
 
-async def _apply_virtual(db: AsyncSession, section: Any, result: dict[str, int]) -> None:
+async def _apply_virtual(db: AsyncSession, section: Any, admin_id: int, result: dict[str, int]) -> None:
     for entry in section or []:
         if not isinstance(entry, dict):
             continue
         name = str(entry.get("name") or "").strip()
-        if not name:
+        if not name or not is_slug(name):
             continue
         strategy = VirtualStrategy(entry.get("strategy", VirtualStrategy.any.value))
         entries_json = json.dumps([{"model": str(m)} for m in (entry.get("entries") or [])])
-        existing = (await db.exec(select(VirtualProfile).where(VirtualProfile.name == name))).first()
+        existing = (
+            await db.exec(select(VirtualProfile).where(VirtualProfile.owner_id == admin_id, VirtualProfile.name == name))
+        ).first()
         if existing is None:
-            db.add(VirtualProfile(name=name, strategy=strategy, entries_json=entries_json))
+            db.add(VirtualProfile(owner_id=admin_id, name=name, strategy=strategy, entries_json=entries_json))
             result["profiles_created"] += 1
         else:
             existing.strategy = strategy
@@ -239,7 +253,7 @@ async def apply_config(cfg: dict[str, Any], *, admin_id: int) -> dict[str, int]:
     factory = get_session_factory()
     async with factory() as db:
         await _apply_servers(db, cfg.get("servers"), admin_id, result)
-        await _apply_virtual(db, cfg.get("virtual_profiles"), result)
+        await _apply_virtual(db, cfg.get("virtual_profiles"), admin_id, result)
         await _apply_costs(db, cfg.get("model_costs"), result)
     return result
 
@@ -287,9 +301,11 @@ async def seed_config_from_yaml() -> dict[str, int]:
                 await _apply_servers(db, cfg["servers"], admin_id, result)
 
     if cfg.get("virtual_profiles") and await _table_empty(VirtualProfile):
-        factory = get_session_factory()
-        async with factory() as db:
-            await _apply_virtual(db, cfg["virtual_profiles"], result)
+        admin_id = await _first_admin_id()
+        if admin_id is not None:
+            factory = get_session_factory()
+            async with factory() as db:
+                await _apply_virtual(db, cfg["virtual_profiles"], admin_id, result)
 
     if any(result.values()):
         log.info("config_seeded", **result)

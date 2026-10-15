@@ -1,9 +1,12 @@
 """Virtual-model profile CRUD (§6.5, §10.1).
 
-A profile is an ordered pool of concrete model ids plus a strategy. Routing reads these
-rows live on every request, so edits take effect immediately. Entries are stored as an
+A profile is a user-owned, shareable pool of concrete model ids plus a strategy. Routing reads
+these rows live on every request, so edits take effect immediately. Entries are stored as an
 ordered list of ``{"model": id}`` objects (the format ``eligibility.resolve_candidates_full``
-parses).
+parses; ids may be bare or ``server/model``).
+
+Profiles are namespaced per owner: the public id is ``<owner-username>/<name>``. Any logged-in
+user may create and manage their own profiles; sharing (``share_scope``) mirrors servers.
 """
 from __future__ import annotations
 
@@ -13,9 +16,11 @@ from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
-from ..auth.deps import require_admin
+from ..auth.deps import require_user
 from ..db import session_scope
-from ..models import User, VirtualProfile
+from ..models import ProfileUser, ShareScope, User, VirtualProfile
+from ..names import public_id
+from ..proxy.eligibility import accessible_profiles, profile_is_accessible
 from ..schemas.admin import VirtualProfileCreate, VirtualProfileOut, VirtualProfileUpdate
 
 router = APIRouter(prefix="/admin/api/v1/virtual", tags=["admin-virtual"])
@@ -34,82 +39,119 @@ def _entries(raw: str) -> list[str]:
     return out
 
 
-def _to_out(profile: VirtualProfile) -> VirtualProfileOut:
+async def _owner_username(db: AsyncSession, profile: VirtualProfile) -> str | None:
+    owner = await db.get(User, profile.owner_id)
+    return owner.username if owner else None
+
+
+def _to_out(profile: VirtualProfile, owner_username: str | None) -> VirtualProfileOut:
     return VirtualProfileOut(
         id=profile.id, name=profile.name, strategy=profile.strategy,
         entries=_entries(profile.entries_json),
+        owner=owner_username,
+        public_id=public_id(owner_username, profile.name) if owner_username else None,
+        share_scope=profile.share_scope,
     )
+
+
+async def _set_grants(db: AsyncSession, profile: VirtualProfile, user_ids: list[int]) -> None:
+    """Replace the specific-scope grantee set (the owner is never a grantee)."""
+    for link in (await db.exec(select(ProfileUser).where(ProfileUser.profile_id == profile.id))).all():
+        await db.delete(link)
+    for uid in set(user_ids):
+        if uid != profile.owner_id:
+            db.add(ProfileUser(profile_id=profile.id, user_id=uid))
 
 
 @router.get("", response_model=list[VirtualProfileOut])
 async def list_profiles(
-    admin: User = Depends(require_admin),
+    user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> list[VirtualProfileOut]:
-    rows = (await db.exec(select(VirtualProfile).order_by(VirtualProfile.name))).all()
-    return [_to_out(p) for p in rows]
+    """Profiles this user may use: their own first, then those shared to them."""
+    rows = await accessible_profiles(db, user.id)
+    rows.sort(key=lambda p: (p.owner_id != user.id, p.name))
+    return [_to_out(p, await _owner_username(db, p)) for p in rows]
 
 
 @router.post("", response_model=VirtualProfileOut, status_code=201)
 async def create_profile(
     payload: VirtualProfileCreate,
-    admin: User = Depends(require_admin),
+    user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> VirtualProfileOut:
     name = payload.name.strip()
-    if (await db.exec(select(VirtualProfile).where(VirtualProfile.name == name))).first():
-        raise HTTPException(status_code=409, detail="Profile name already exists")
+    existing = (
+        await db.exec(select(VirtualProfile).where(VirtualProfile.owner_id == user.id, VirtualProfile.name == name))
+    ).first()
+    if existing:
+        raise HTTPException(status_code=409, detail="You already have a profile with that name")
     profile = VirtualProfile(
-        name=name, strategy=payload.strategy,
+        owner_id=user.id, name=name, strategy=payload.strategy,
         entries_json=json.dumps([{"model": m} for m in payload.entries]),
+        share_scope=payload.share_scope,
     )
     db.add(profile)
     await db.commit()
     await db.refresh(profile)
-    return _to_out(profile)
+    if payload.share_scope == ShareScope.specific:
+        await _set_grants(db, profile, payload.share_user_ids)
+        await db.commit()
+    return _to_out(profile, user.username)
 
 
 @router.get("/{profile_id}", response_model=VirtualProfileOut)
 async def get_profile(
     profile_id: int,
-    admin: User = Depends(require_admin),
+    user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> VirtualProfileOut:
     profile = await db.get(VirtualProfile, profile_id)
-    if profile is None:
+    if profile is None or not await profile_is_accessible(db, user.id, profile):
         raise HTTPException(status_code=404, detail="Profile not found")
-    return _to_out(profile)
+    return _to_out(profile, await _owner_username(db, profile))
 
 
 @router.patch("/{profile_id}", response_model=VirtualProfileOut)
 async def update_profile(
     profile_id: int,
     payload: VirtualProfileUpdate,
-    admin: User = Depends(require_admin),
+    user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> VirtualProfileOut:
     profile = await db.get(VirtualProfile, profile_id)
     if profile is None:
         raise HTTPException(status_code=404, detail="Profile not found")
+    if profile.owner_id != user.id and not user.is_admin:
+        raise HTTPException(status_code=403, detail="Not your profile")
     if payload.strategy is not None:
         profile.strategy = payload.strategy
     if payload.entries is not None:
         profile.entries_json = json.dumps([{"model": m} for m in payload.entries])
+    if payload.share_scope is not None:
+        profile.share_scope = payload.share_scope
     db.add(profile)
     await db.commit()
     await db.refresh(profile)
-    return _to_out(profile)
+    if payload.share_user_ids is not None:
+        await _set_grants(db, profile, payload.share_user_ids)
+        await db.commit()
+    return _to_out(profile, await _owner_username(db, profile))
 
 
 @router.delete("/{profile_id}", status_code=204)
 async def delete_profile(
     profile_id: int,
-    admin: User = Depends(require_admin),
+    user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> Response:
     profile = await db.get(VirtualProfile, profile_id)
     if profile is None:
         raise HTTPException(status_code=404, detail="Profile not found")
+    if profile.owner_id != user.id and not user.is_admin:
+        raise HTTPException(status_code=403, detail="Not your profile")
+    for link in (await db.exec(select(ProfileUser).where(ProfileUser.profile_id == profile.id))).all():
+        await db.delete(link)
     await db.delete(profile)
     await db.commit()
     return Response(status_code=204)

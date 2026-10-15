@@ -18,7 +18,8 @@
   <form method="post" action="/servers" class="card">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label>Name
-      <input name="name" placeholder="my-vllm" required>
+      <input name="name" placeholder="my-vllm" required pattern="[A-Za-z0-9_.\-]+" title="{{ SLUG_HINT }}">
+      <small class="hint">{{ SLUG_HINT }}</small>
     </label>
     <label>Engine URL
       <input name="engine_url" value="http://127.0.0.1:8000" required>
@@ -69,7 +70,7 @@
         {% if owned %}
         <form method="post" action="/servers/{{ s.id }}" class="inline-form">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-          <label>Name <input name="name" value="{{ s.name }}"></label>
+          <label>Name <input name="name" value="{{ s.name }}" title="{{ SLUG_HINT }}"></label>
           <label>Engine URL <input name="engine_url" value="{{ s.engine_url }}"></label>
           <label>Max concurrent
             <input type="number" name="max_concurrent" min="1" max="64" value="{{ s.max_concurrent }}">

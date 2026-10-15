@@ -183,7 +183,8 @@ async def test_direct_chat_completion_and_embedding_round_trip():
             models = await client.get("/v1/models")
             assert models.status_code == 200
             ids = {m["id"] for m in models.json()["data"]}
-            assert {f"chat-{engine_port}", f"embed-{engine_port}"} <= ids
+            # Model ids are namespaced `server/model` (server name is "direct").
+            assert {f"direct/chat-{engine_port}", f"direct/embed-{engine_port}"} <= ids
     finally:
         await _shutdown(engine, router)
 
@@ -268,7 +269,7 @@ async def test_authorization_reflects_share_scope():
             headers={"Authorization": f"Bearer {admin_key}"},
         ) as client:
             models = await client.get("/v1/models")
-            assert f"chat-{engine_port}" in {m["id"] for m in models.json()["data"]}
+            assert f"direct/chat-{engine_port}" in {m["id"] for m in models.json()["data"]}
 
         bob_key = await _create_key(bob_id)
         async with httpx.AsyncClient(
@@ -276,7 +277,7 @@ async def test_authorization_reflects_share_scope():
             headers={"Authorization": f"Bearer {bob_key}"},
         ) as client:
             models = await client.get("/v1/models")
-            assert f"chat-{engine_port}" not in {m["id"] for m in models.json()["data"]}
+            assert f"direct/chat-{engine_port}" not in {m["id"] for m in models.json()["data"]}
 
             resp = await client.post(
                 "/v1/chat/completions",

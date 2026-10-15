@@ -22,8 +22,8 @@
   <form method="post" action="/signup" class="card">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label>Username
-      <input name="username" value="{{ username }}" autocomplete="username" required minlength="3" title="At least 3 characters">
-      <small class="hint">At least 3 characters.</small>
+      <input name="username" value="{{ username }}" autocomplete="username" required minlength="3" pattern="[A-Za-z0-9_.\-]+" title="At least 3 characters; {{ SLUG_HINT }}">
+      <small class="hint">At least 3 characters. {{ SLUG_HINT }}</small>
     </label>
     <label>Password
       <input type="password" name="password" autocomplete="new-password" required minlength="8" title="At least 8 characters">

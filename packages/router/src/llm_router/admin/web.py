@@ -28,6 +28,7 @@ from ..models import (
     KeyPriority,
     NodeType,
     PendingSignup,
+    ProfileUser,
     Server,
     ServerModel,
     ServerUser,
@@ -38,8 +39,9 @@ from ..models import (
     utcnow,
 )
 from ..monitor import analytics
+from ..names import SLUG_HINT, is_slug, public_id
 from ..proxy.discovery import discover_server
-from ..proxy.eligibility import authorized_servers
+from ..proxy.eligibility import accessible_profiles, authorized_servers, profile_is_accessible
 from ..proxy.ssrf import validate_engine_url
 from ..security import (
     encrypt_secret,
@@ -61,6 +63,8 @@ from .cascade import deactivate_user, tombstone_server
 
 TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates"
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
+# Exposed to every template so name/username inputs can show the same validation hint.
+templates.env.globals["SLUG_HINT"] = SLUG_HINT
 
 MIN_PASSWORD_LEN = 8
 
@@ -155,6 +159,8 @@ async def signup_submit(
 
     if not username or len(username) < 3:
         errors.append("Username must be at least 3 characters.")
+    elif not is_slug(username):
+        errors.append(f"Username: {SLUG_HINT}")
     if len(password) < MIN_PASSWORD_LEN:
         errors.append(f"Password must be at least {MIN_PASSWORD_LEN} characters.")
     if username and (await db.exec(select(User).where(User.username == username))).first():
@@ -445,6 +451,8 @@ async def servers_register(
         return RedirectResponse("/login", status_code=303)
     validate_csrf(request, csrf_token)
     name = name.strip() or "server"
+    if not is_slug(name):
+        return await _redirect(request, "/servers", category="error", message=f"Server name: {SLUG_HINT}")
     engine_url = engine_url.strip() or "http://127.0.0.1:8000"
     mode = ConnectMode.direct if connect_mode == "direct" else ConnectMode.tunnel
 
@@ -514,7 +522,11 @@ async def servers_update(
             return await _redirect(
                 request, "/servers", category="error", message=f"Unsafe engine URL: {exc}"
             )
-    server.name = name.strip() or server.name
+    new_name = name.strip() or server.name
+    # Grandfathered names (e.g. ones with spaces) may stay; a new/changed name must be a slug.
+    if new_name != server.name and not is_slug(new_name):
+        return await _redirect(request, "/servers", category="error", message=f"Server name: {SLUG_HINT}")
+    server.name = new_name
     server.engine_url = engine_url.strip() or server.engine_url
     server.max_concurrent = max(1, min(int(max_concurrent), 64))
     server.node_type = NodeType(node_type)
@@ -724,6 +736,8 @@ async def users_create(
             request, "/users", category="error",
             message=f"Username ≥3 chars and password ≥{MIN_PASSWORD_LEN} chars required.",
         )
+    if not is_slug(username):
+        return await _redirect(request, "/users", category="error", message=f"Username: {SLUG_HINT}")
     if (await db.exec(select(User).where(User.username == username))).first():
         return await _redirect(request, "/users", category="error", message="Username already exists.")
     db.add(User(
@@ -927,20 +941,59 @@ def _profile_entries(profile: VirtualProfile) -> list[str]:
     return out
 
 
+async def _profile_grants_map(db: AsyncSession, profiles: list[VirtualProfile]) -> dict[int, set[int]]:
+    """profile_id -> granted user ids (ProfileUser rows backing share_scope == specific)."""
+    ids = [p.id for p in profiles]
+    out: dict[int, set[int]] = {}
+    if not ids:
+        return out
+    rows = (await db.exec(select(ProfileUser).where(ProfileUser.profile_id.in_(ids)))).all()
+    for row in rows:
+        out.setdefault(row.profile_id, set()).add(row.user_id)
+    return out
+
+
+async def _owned_profile(profile_id: int, user: User, db: AsyncSession) -> VirtualProfile | None:
+    """A profile the user may edit/delete: their own, or any profile if they are an admin."""
+    profile = await db.get(VirtualProfile, profile_id)
+    if profile is None or (profile.owner_id != user.id and not user.is_admin):
+        return None
+    return profile
+
+
 @router.get("/virtual")
 async def virtual_page(
     request: Request,
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
 ):
-    if (resp := await _require_admin_page(request, user)) is not None:
-        return resp
-    profiles = (await db.exec(select(VirtualProfile).order_by(VirtualProfile.name))).all()
+    """Per-user virtual models: profiles you own plus those shared to you (§6.5)."""
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    profiles = await accessible_profiles(db, user.id)
+    profiles.sort(key=lambda p: (p.owner_id != user.id, p.name))
     entries = {p.id: _profile_entries(p) for p in profiles}
-    # Known model ids discovered from engines — offered as a dropdown so admins don't guess.
-    available_models = sorted({sm.model_id for sm in (await db.exec(select(ServerModel))).all()})
+    grants = await _profile_grants_map(db, profiles)
+    all_users = await _shareable_users(db)
+    owner_names = {u.id: u.username for u in (await db.exec(select(User))).all()}
+    # Known model ids on servers this user can route to, offered as prefixed `server/model`
+    # ids so a pool entry can pin a specific server (or stay bare to span servers).
+    principal = KeyPrincipal(
+        key_id=0, user_id=user.id, priority=KeyPriority.medium,
+        privacy_mode=False, is_admin=user.is_admin,
+    )
+    servers = await authorized_servers(db, principal)
+    server_names = {s.id: s.name for s in servers}
+    available_models: list[str] = []
+    if servers:
+        rows = (await db.exec(select(ServerModel).where(ServerModel.server_id.in_(list(server_names))))).all()
+        available_models = sorted({
+            public_id(server_names[sm.server_id], sm.model_id)
+            for sm in rows if sm.server_id in server_names
+        })
     return render(
         request, "virtual.html", user=user, profiles=profiles, entries=entries,
+        grants=grants, all_users=all_users, owner_names=owner_names,
         available_models=available_models,
     )
 
@@ -951,27 +1004,39 @@ async def virtual_create(
     name: str = Form(...),
     strategy: str = Form(default="any"),
     entries: str = Form(default=""),
+    share_scope: str = Form(default="owner"),
+    share_user_ids: list[int] = Form(default=[]),
     csrf_token: str = Form(...),
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
 ):
-    if (resp := await _require_admin_page(request, user)) is not None:
-        return resp
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
     validate_csrf(request, csrf_token)
     import json
 
     name = name.strip()
-    if not name:
-        return await _redirect(request, "/virtual", category="error", message="Name required.")
-    if (await db.exec(select(VirtualProfile).where(VirtualProfile.name == name))).first():
-        return await _redirect(request, "/virtual", category="error", message="Profile name already exists.")
+    if not is_slug(name):
+        return await _redirect(request, "/virtual", category="error", message=f"Profile name: {SLUG_HINT}")
+    if (await db.exec(select(VirtualProfile).where(VirtualProfile.owner_id == user.id, VirtualProfile.name == name))).first():
+        return await _redirect(request, "/virtual", category="error", message="You already have a profile with that name.")
     models = [m.strip() for m in entries.splitlines() if m.strip()]
-    db.add(VirtualProfile(
-        name=name, strategy=VirtualStrategy(strategy),
+    scope = ShareScope(share_scope) if share_scope in ShareScope.__members__ else ShareScope.owner
+    profile = VirtualProfile(
+        owner_id=user.id, name=name, strategy=VirtualStrategy(strategy),
         entries_json=json.dumps([{"model": m} for m in models]),
-    ))
+        share_scope=scope,
+    )
+    db.add(profile)
     await db.commit()
-    return await _redirect(request, "/virtual", category="success", message=f"Profile {name} created.")
+    await db.refresh(profile)
+    if scope == ShareScope.specific:
+        valid_ids = {u.id for u in await _shareable_users(db)}
+        for uid in share_user_ids:
+            if uid != user.id and uid in valid_ids:
+                db.add(ProfileUser(profile_id=profile.id, user_id=uid))
+        await db.commit()
+    return await _redirect(request, "/virtual", category="success", message=f"Profile {public_id(user.username, name)} created.")
 
 
 @router.post("/virtual/{profile_id}")
@@ -980,22 +1045,33 @@ async def virtual_update(
     profile_id: int,
     strategy: str = Form(...),
     entries: str = Form(default=""),
+    share_scope: str = Form(default="owner"),
+    share_user_ids: list[int] = Form(default=[]),
     csrf_token: str = Form(...),
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
 ):
-    if (resp := await _require_admin_page(request, user)) is not None:
-        return resp
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
     validate_csrf(request, csrf_token)
     import json
 
-    profile = await db.get(VirtualProfile, profile_id)
+    profile = await _owned_profile(profile_id, user, db)
     if profile is None:
         return await _redirect(request, "/virtual", category="error", message="Profile not found.")
     models = [m.strip() for m in entries.splitlines() if m.strip()]
     profile.strategy = VirtualStrategy(strategy)
     profile.entries_json = json.dumps([{"model": m} for m in models])
+    if share_scope in ShareScope.__members__:
+        profile.share_scope = ShareScope(share_scope)
     db.add(profile)
+    await db.commit()
+    await db.exec(delete(ProfileUser).where(ProfileUser.profile_id == profile.id))
+    if profile.share_scope == ShareScope.specific:
+        valid_ids = {u.id for u in await _shareable_users(db)}
+        for uid in share_user_ids:
+            if uid != profile.owner_id and uid in valid_ids:
+                db.add(ProfileUser(profile_id=profile.id, user_id=uid))
     await db.commit()
     return await _redirect(request, "/virtual", category="success", message="Profile updated.")
 
@@ -1008,12 +1084,13 @@ async def virtual_delete(
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
 ):
-    if (resp := await _require_admin_page(request, user)) is not None:
-        return resp
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
     validate_csrf(request, csrf_token)
-    profile = await db.get(VirtualProfile, profile_id)
+    profile = await _owned_profile(profile_id, user, db)
     if profile is None:
         return await _redirect(request, "/virtual", category="error", message="Profile not found.")
+    await db.exec(delete(ProfileUser).where(ProfileUser.profile_id == profile.id))
     await db.delete(profile)
     await db.commit()
     return await _redirect(request, "/virtual", category="success", message="Profile deleted.")
@@ -1086,24 +1163,34 @@ async def models_page(
     )
     servers = await authorized_servers(db, principal)
     server_names = {s.id: s.name for s in servers}
-    grouped: dict[str, list[ServerModel]] = {}
+    concrete: list[dict] = []
     if servers:
-        ids = [s.id for s in servers]
-        rows = (
-            await db.exec(select(ServerModel).where(ServerModel.server_id.in_(ids)))
-        ).all()
+        rows = (await db.exec(select(ServerModel).where(ServerModel.server_id.in_(list(server_names))))).all()
         for sm in rows:
-            grouped.setdefault(sm.model_id, []).append(sm)
-    concrete = []
-    for model_id in sorted(grouped):
-        rows = grouped[model_id]
-        concrete.append({
-            "model_id": model_id,
-            "servers": sorted({server_names[sm.server_id] for sm in rows if sm.server_id in server_names}),
-            "statuses": sorted({sm.status.value for sm in rows}),
-            "context_length": max((sm.context_length for sm in rows if sm.context_length is not None), default=None),
+            name = server_names.get(sm.server_id)
+            if not name:
+                continue
+            concrete.append({
+                "public_id": public_id(name, sm.model_id),
+                "server": name,
+                "model_id": sm.model_id,
+                "status": sm.status.value,
+                "context_length": sm.context_length,
+            })
+    concrete.sort(key=lambda c: c["public_id"])
+    profiles: list[dict] = []
+    for p in await accessible_profiles(db, user.id):
+        owner = await db.get(User, p.owner_id)
+        if not owner:
+            continue
+        profiles.append({
+            "public_id": public_id(owner.username, p.name),
+            "owner": owner.username,
+            "name": p.name,
+            "strategy": p.strategy.value,
+            "own": p.owner_id == user.id,
         })
-    profiles = (await db.exec(select(VirtualProfile).order_by(VirtualProfile.name))).all()
+    profiles.sort(key=lambda p: p["public_id"])
     return render(request, "models.html", user=user, concrete=concrete, profiles=profiles)
 
 

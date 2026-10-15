@@ -4,7 +4,7 @@ from __future__ import annotations
 import enum
 from datetime import datetime, timezone
 
-from sqlalchemy import Column, Index, Text
+from sqlalchemy import Column, Index, Text, UniqueConstraint
 from sqlmodel import Field, Relationship, SQLModel
 
 
@@ -176,11 +176,29 @@ class ConnectionPin(SQLModel, table=True):
 
 
 class VirtualProfile(SQLModel, table=True):
+    """A user-owned, shareable pool of concrete model ids (§6.5).
+
+    Namespaced per owner: the public id is ``<owner-username>/<name>``, so two users may each
+    have a profile called ``fast-chat``. Sharing mirrors servers via ``share_scope``.
+    """
     __tablename__ = "virtual_profile"
+    __table_args__ = (
+        UniqueConstraint("owner_id", "name", name="uq_virtual_profile_owner_name"),
+    )
     id: int | None = Field(default=None, primary_key=True)
-    name: str = Field(unique=True, index=True)
+    owner_id: int = Field(foreign_key="user.id", index=True)
+    name: str = Field(index=True)  # unique per owner (see __table_args__), not globally
     strategy: VirtualStrategy = VirtualStrategy.any
     entries_json: str = Field(default="[]", sa_column=Column(Text))  # ordered [{model, servers?}]
+    share_scope: ShareScope = ShareScope.owner
+
+
+class ProfileUser(SQLModel, table=True):
+    """share_scope == specific: which users may request a virtual profile."""
+
+    __tablename__ = "profile_user"
+    profile_id: int = Field(foreign_key="virtual_profile.id", primary_key=True)
+    user_id: int = Field(foreign_key="user.id", primary_key=True)
 
 
 class ModelPair(SQLModel, table=True):

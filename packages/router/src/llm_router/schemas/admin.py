@@ -4,9 +4,10 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from ..models import ConnectMode, KeyPriority, NodeType, ServerStatus, ShareScope, VirtualStrategy
+from ..names import SLUG_HINT, is_slug
 
 
 class MeOut(BaseModel):
@@ -153,12 +154,24 @@ class PendingSignupOut(BaseModel):
 class VirtualProfileCreate(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     strategy: VirtualStrategy = VirtualStrategy.any
-    entries: list[str] = Field(default_factory=list)  # ordered concrete model ids
+    entries: list[str] = Field(default_factory=list)  # ordered concrete model ids (bare or server/model)
+    share_scope: ShareScope = ShareScope.owner
+    share_user_ids: list[int] = Field(default_factory=list)  # grantees when share_scope == specific
+
+    @field_validator("name")
+    @classmethod
+    def _slug(cls, v: str) -> str:
+        v = v.strip()
+        if not is_slug(v):
+            raise ValueError(SLUG_HINT)
+        return v
 
 
 class VirtualProfileUpdate(BaseModel):
     strategy: VirtualStrategy | None = None
     entries: list[str] | None = None
+    share_scope: ShareScope | None = None
+    share_user_ids: list[int] | None = None
 
 
 class VirtualProfileOut(BaseModel):
@@ -166,6 +179,9 @@ class VirtualProfileOut(BaseModel):
     name: str
     strategy: VirtualStrategy
     entries: list[str]
+    owner: str | None = None
+    public_id: str | None = None
+    share_scope: ShareScope = ShareScope.owner
 
 
 # --------------------------------------------------------------------------- model cost (§6.5, §10.1)

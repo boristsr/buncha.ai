@@ -5,6 +5,7 @@
   <p class="muted">
     Models the router currently advertises through <code>/v1/models</code> for your keys.
     Copy the exact <strong>id</strong> into your code as the request's <code>model</code> field.
+    Concrete ids are namespaced <code>server/model</code>; virtual ids are <code>username/profile</code>.
   </p>
 
   <h2>Concrete models</h2>
@@ -12,16 +13,16 @@
     <div class="table-scroll">
     <table class="data model-browser">
       <thead>
-        <tr><th>Model id</th><th>Servers</th><th>Status</th><th>Context</th><th></th></tr>
+        <tr><th>Model id</th><th>Server</th><th>Status</th><th>Context</th><th></th></tr>
       </thead>
       <tbody>
         {% for m in concrete %}
           <tr>
-            <td><code class="copyable">{{ m.model_id }}</code></td>
-            <td>{{ m.servers | join(', ') }}</td>
-            <td>{{ m.statuses | join(', ') }}</td>
+            <td><code class="copyable">{{ m.public_id }}</code></td>
+            <td>{{ m.server }}</td>
+            <td>{{ m.status }}</td>
             <td>{{ m.context_length if m.context_length is not none else '—' }}</td>
-            <td><button type="button" class="link copy-btn" data-copy="{{ m.model_id }}">Copy</button></td>
+            <td><button type="button" class="link copy-btn" data-copy="{{ m.public_id }}">Copy</button></td>
           </tr>
         {% endfor %}
       </tbody>
@@ -36,16 +37,17 @@
 
   <h2>Virtual profiles</h2>
   {% if profiles %}
-    <p class="muted">Request these by name; the router picks a concrete model from the pool.</p>
+    <p class="muted">Request these as <code>username/profile</code>; the router picks a concrete model from the pool.</p>
     <div class="table-scroll">
     <table class="data model-browser">
-      <thead><tr><th>Profile name</th><th>Strategy</th><th></th></tr></thead>
+      <thead><tr><th>Profile id</th><th>Strategy</th><th>Owner</th><th></th></tr></thead>
       <tbody>
         {% for p in profiles %}
           <tr>
-            <td><code class="copyable">{{ p.name }}</code></td>
-            <td>{{ p.strategy.value }}</td>
-            <td><button type="button" class="link copy-btn" data-copy="{{ p.name }}">Copy</button></td>
+            <td><code class="copyable">{{ p.public_id }}</code></td>
+            <td>{{ p.strategy }}</td>
+            <td>{{ 'you' if p.own else p.owner }}</td>
+            <td><button type="button" class="link copy-btn" data-copy="{{ p.public_id }}">Copy</button></td>
           </tr>
         {% endfor %}
       </tbody>
