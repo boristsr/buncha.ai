@@ -24,6 +24,7 @@ from ..models import (
     ClientKey,
     ConnectMode,
     InviteCode,
+    InviteUse,
     KeyPriority,
     NodeType,
     PendingSignup,
@@ -40,7 +41,13 @@ from ..monitor import analytics
 from ..proxy.discovery import discover_server
 from ..proxy.eligibility import authorized_servers
 from ..proxy.ssrf import validate_engine_url
-from ..security import encrypt_secret, hash_password, needs_rehash, new_token, verify_password
+from ..security import (
+    encrypt_secret,
+    hash_password,
+    needs_rehash,
+    new_invite_code,
+    verify_password,
+)
 from ..settings_runtime import (
     RUNTIME_SETTINGS,
     clear_runtime_setting,
@@ -195,6 +202,7 @@ async def signup_submit(
     invite.use_count += 1
     invite.used_by = user.id
     db.add(invite)
+    db.add(InviteUse(code=invite.code, user_id=user.id))
     await db.commit()
 
     response = RedirectResponse("/", status_code=303)
@@ -681,8 +689,20 @@ async def users_page(
     users = (await db.exec(stmt)).all()
     pending = (await db.exec(select(PendingSignup).order_by(PendingSignup.requested_at))).all()
     invites = (await db.exec(select(InviteCode).order_by(InviteCode.created_at.desc()))).all()
+    invite_users: dict[str, list[str]] = {}
+    if invites:
+        rows = (
+            await db.exec(
+                select(InviteUse.code, User.username)
+                .join(User, InviteUse.user_id == User.id)
+                .where(InviteUse.code.in_([i.code for i in invites]))
+                .order_by(InviteUse.used_at)
+            )
+        ).all()
+        for inv_code, uname in rows:
+            invite_users.setdefault(inv_code, []).append(uname)
     return render(request, "users.html", user=user, users=users, pending=pending,
-                  invites=invites, deleted=deleted, now=utcnow())
+                  invites=invites, invite_users=invite_users, deleted=deleted, now=utcnow())
 
 
 @router.post("/users")
@@ -841,6 +861,7 @@ async def users_deny(
 @router.post("/users/invites")
 async def users_create_invite(
     request: Request,
+    name: str = Form(default=""),
     max_uses: int = Form(default=1),
     expires_in_days: int = Form(default=7),
     csrf_token: str = Form(...),
@@ -848,40 +869,46 @@ async def users_create_invite(
     db: AsyncSession = Depends(session_scope),
 ):
     """Mint an invite code from the web UI. A code pre-approves sign-up (instant account),
-    valid for ``max_uses`` sign-ups until it expires."""
+    valid for ``max_uses`` sign-ups until it expires. The optional ``name`` labels a
+    long-running campaign code so it is recognisable in the list."""
     if (resp := await _require_admin_page(request, user)) is not None:
         return resp
     validate_csrf(request, csrf_token)
+    name = name.strip()[:120]
     max_uses = max(1, min(max_uses, 1000))
     expires_in_days = max(1, min(expires_in_days, 365))
-    code = new_token("inv", nbytes=9)
+    code = new_invite_code()
     db.add(InviteCode(
-        code=code, created_by=user.id, max_uses=max_uses,
+        code=code, name=name, created_by=user.id, max_uses=max_uses,
         expires_at=utcnow() + timedelta(days=expires_in_days),
     ))
     await db.commit()
+    label = f"{name} ({code})" if name else code
     return await _redirect(
         request, "/users", category="success",
-        message=f"Invite code {code} created — valid for {max_uses} sign-up(s).",
+        message=f"Invite code {label} created — valid for {max_uses} sign-up(s).",
     )
 
 
-@router.post("/users/invites/{code}/revoke")
-async def users_revoke_invite(
+@router.post("/users/invites/{code}/expire")
+async def users_expire_invite(
     request: Request,
     code: str,
     csrf_token: str = Form(...),
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
 ):
+    """Expire a code early instead of deleting it. The row stays in the list (shown as
+    expired) so a campaign's redemption history is never lost."""
     if (resp := await _require_admin_page(request, user)) is not None:
         return resp
     validate_csrf(request, csrf_token)
     record = await db.get(InviteCode, code)
     if record is not None:
-        await db.delete(record)
+        record.expires_at = utcnow()
+        db.add(record)
         await db.commit()
-    return await _redirect(request, "/users", category="success", message="Invite code revoked.")
+    return await _redirect(request, "/users", category="success", message="Invite code expired.")
 
 
 # --------------------------------------------------------------------------- virtual models (§6.5, §10.1)

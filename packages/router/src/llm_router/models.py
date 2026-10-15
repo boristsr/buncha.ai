@@ -217,12 +217,25 @@ class ResponseState(SQLModel, table=True):
 class InviteCode(SQLModel, table=True):
     __tablename__ = "invite_code"
     code: str = Field(primary_key=True)
+    # Friendly label (e.g. a campaign name) so a long-running, multi-use code is recognisable.
+    name: str = Field(default="", max_length=120)
     created_by: int = Field(foreign_key="user.id", index=True)
     used_by: int | None = Field(default=None, foreign_key="user.id")
     max_uses: int = 1
     use_count: int = 0
     expires_at: datetime
     created_at: datetime = Field(default_factory=utcnow)
+
+
+class InviteUse(SQLModel, table=True):
+    """One row per sign-up that redeemed an invite code, so a multi-use code can show every
+    account it created (``InviteCode.used_by`` only remembers the most recent)."""
+
+    __tablename__ = "invite_use"
+    id: int | None = Field(default=None, primary_key=True)
+    code: str = Field(foreign_key="invite_code.code", index=True)
+    user_id: int = Field(foreign_key="user.id", index=True)
+    used_at: datetime = Field(default_factory=utcnow)
 
 
 class Setting(SQLModel, table=True):

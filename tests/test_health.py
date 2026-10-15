@@ -9,7 +9,7 @@ from llm_router.main import app
 EXPECTED_TABLES = {
     "user", "clientkey", "server", "serveruser", "servermodel", "requestlog",
     "servermetrics", "connection_pin", "virtual_profile", "modelpair",
-    "admin_api_token", "response_state", "invite_code", "setting",
+    "admin_api_token", "response_state", "invite_code", "invite_use", "setting",
 }
 
 

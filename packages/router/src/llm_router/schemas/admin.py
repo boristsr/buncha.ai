@@ -32,17 +32,20 @@ class TokenCreated(TokenOut):
 
 
 class InviteCreate(BaseModel):
+    name: str = Field(default="", max_length=120)
     max_uses: int = Field(default=1, ge=1, le=1000)
     expires_in_days: int = Field(default=7, ge=1, le=365)
 
 
 class InviteOut(BaseModel):
     code: str
+    name: str = ""
     max_uses: int
     use_count: int
     expires_at: datetime
     created_at: datetime
     used_by: int | None = None
+    used_by_usernames: list[str] = []
 
 
 class ServerCreate(BaseModel):

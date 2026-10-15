@@ -129,9 +129,10 @@ def test_invite_code_web_ui_creates_a_working_code():
         assert created.status_code == 303
 
         listing = admin.get("/users").text
-        m = re.search(r"<code>(inv-[^<]+)</code>", listing)
+        m = re.search(r"<code>([A-Z0-9]{12})</code>", listing)
         assert m, "a minted invite code should be listed on the Users page"
         code = m.group(1)
+        assert "_" not in code and "-" not in code  # friendly, purely alphanumeric
 
     with TestClient(app) as c:
         c.get("/signup")
@@ -143,6 +144,73 @@ def test_invite_code_web_ui_creates_a_working_code():
         )
         assert r.status_code == 303
         assert c.get("/admin/api/v1/me").status_code == 200  # signed in immediately
+
+
+def test_invite_name_status_redemptions_and_expire_persists():
+    """A named, multi-use code shows its label, a status badge, and every account it created.
+    Expiring a code early keeps the row (shown as 'expired') instead of deleting it."""
+    u1 = "camp-" + uuid.uuid4().hex[:6]
+    u2 = "camp-" + uuid.uuid4().hex[:6]
+    name = "Summer Campaign"
+
+    with TestClient(app) as admin:
+        _login(admin)
+        created = admin.post(
+            "/users/invites",
+            data={"csrf_token": _csrf(admin), "name": name, "max_uses": "2", "expires_in_days": "7"},
+            follow_redirects=False,
+        )
+        assert created.status_code == 303
+        rows = admin.get("/admin/api/v1/invite-codes").json()
+        code = next(r["code"] for r in rows if r["name"] == name)
+        assert re.fullmatch(r"[A-Z0-9]{12}", code), "codes are friendly alphanumeric"
+
+    # Two accounts redeem the multi-use code.
+    for uname in (u1, u2):
+        with TestClient(app) as c:
+            c.get("/signup")
+            r = c.post("/signup", data={"username": uname, "password": "passw0rd123",
+                                        "code": code, "csrf_token": _csrf(c)}, follow_redirects=False)
+            assert r.status_code == 303
+
+    with TestClient(app) as admin:
+        _login(admin)
+        listing = admin.get("/users").text
+        assert name in listing                    # friendly label
+        assert f"{u1}, {u2}" in listing           # both accounts shown under the code
+        assert ">used<" in listing                # status badge (2/2 exhausted)
+
+        row = next(r for r in admin.get("/admin/api/v1/invite-codes").json() if r["code"] == code)
+        assert row["name"] == name
+        assert sorted(row["used_by_usernames"]) == sorted([u1, u2])
+
+    # A third redemption is rejected: the code is exhausted.
+    with TestClient(app) as c:
+        c.get("/signup")
+        r = c.post("/signup", data={"username": "camp-x" + uuid.uuid4().hex[:6],
+                                    "password": "passw0rd123", "code": code,
+                                    "csrf_token": _csrf(c)}, follow_redirects=False)
+        assert r.status_code == 422
+
+    # Expire an active code early: it persists as 'expired' and stops working.
+    with TestClient(app) as admin:
+        _login(admin)
+        leaky = admin.post("/admin/api/v1/invite-codes",
+                           json={"name": "Leaky", "max_uses": 5, "expires_in_days": 30}).json()["code"]
+        expired = admin.post(f"/users/invites/{leaky}/expire",
+                             data={"csrf_token": _csrf(admin)}, follow_redirects=False)
+        assert expired.status_code == 303
+        after = admin.get("/users").text
+        assert leaky in after                     # NOT deleted
+        assert ">expired<" in after               # shown as expired
+
+    with TestClient(app) as c:
+        c.get("/signup")
+        r = c.post("/signup", data={"username": "camp-y" + uuid.uuid4().hex[:6],
+                                    "password": "passw0rd123", "code": leaky,
+                                    "csrf_token": _csrf(c)}, follow_redirects=False)
+        assert r.status_code == 422
+        assert "expired" in r.text
 
 
 # --------------------------------------------------------------------------- profile password (§10.1)

@@ -100,10 +100,14 @@
   <p class="muted">
     An invite code pre-approves sign-up: whoever enters it gets an account immediately,
     valid for the code's remaining uses until it expires. Codes work whether or not public
-    sign-up is open.
+    sign-up is open. Used and expired codes stay listed, so a campaign's history is kept.
   </p>
   <form method="post" action="/users/invites" class="card">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>Name (optional)
+      <input name="name" maxlength="120" placeholder="e.g. Summer 2026 campaign">
+      <small class="hint">A friendly label for a long-running or multi-use code.</small>
+    </label>
     <label>Max uses
       <input type="number" name="max_uses" value="1" min="1" max="1000">
     </label>
@@ -115,21 +119,37 @@
   {% if invites %}
     <table class="data">
       <thead>
-        <tr><th>Code</th><th>Uses</th><th>Expires</th><th>Created</th><th>Actions</th></tr>
+        <tr>
+          <th>Name / Code</th><th>Status</th><th>Uses</th>
+          <th>Signed up</th><th>Expires</th><th>Actions</th>
+        </tr>
       </thead>
       <tbody>
         {% for inv in invites %}
+          {% set status = 'used' if inv.use_count >= inv.max_uses else ('expired' if inv.expires_at < now else 'active') %}
+          {% set scss = 'online' if status == 'active' else ('degraded' if status == 'used' else 'offline') %}
           <tr>
-            <td><code>{{ inv.code }}</code></td>
-            <td>{{ inv.use_count }} / {{ inv.max_uses }}{% if inv.used_by %} <span class="muted">· used by #{{ inv.used_by }}</span>{% endif %}</td>
-            <td>{{ inv.expires_at.strftime('%Y-%m-%d %H:%M') }}{% if inv.expires_at < now %} <span class="status status-offline">expired</span>{% endif %}</td>
-            <td>{{ inv.created_at.strftime('%Y-%m-%d %H:%M') }}</td>
+            <td>
+              {% if inv.name %}<strong>{{ inv.name }}</strong><br>{% endif %}
+              <code>{{ inv.code }}</code>
+            </td>
+            <td><span class="status status-{{ scss }}">{{ status }}</span></td>
+            <td>{{ inv.use_count }} / {{ inv.max_uses }}</td>
+            <td>
+              {% set users = invite_users.get(inv.code, []) %}
+              {% if users %}{{ users | join(', ') }}{% else %}<span class="muted">—</span>{% endif %}
+            </td>
+            <td>{{ inv.expires_at.strftime('%Y-%m-%d %H:%M') }}</td>
             <td class="row-actions">
-              <form method="post" action="/users/invites/{{ inv.code }}/revoke" class="inline"
-                    onsubmit="return confirm('Revoke invite {{ inv.code }}?');">
-                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                <button type="submit" class="link danger">revoke</button>
-              </form>
+              {% if status == 'active' %}
+                <form method="post" action="/users/invites/{{ inv.code }}/expire" class="inline"
+                      onsubmit="return confirm('Expire invite {{ inv.name or inv.code }} now?');">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                  <button type="submit" class="link danger">expire now</button>
+                </form>
+              {% else %}
+                <span class="muted">—</span>
+              {% endif %}
             </td>
           </tr>
         {% endfor %}

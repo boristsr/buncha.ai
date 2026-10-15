@@ -1,4 +1,8 @@
-"""Phase 3 server-registration flow: API + SSR page + generated Docker command (§16.3)."""
+"""Phase 3 server-registration flow: API + SSR page + generated Docker command (§16.3).
+
+engine_url uses a dead local port (59999), never 127.0.0.1:8000, so this suite can never
+dial a developer's running dev instance.
+"""
 from __future__ import annotations
 
 import os
@@ -27,7 +31,7 @@ def test_api_server_registration_and_command():
         _login(c)
         r = c.post(
             "/admin/api/v1/servers",
-            json={"name": "vllm-1", "connect_mode": "tunnel", "engine_url": "http://127.0.0.1:8000"},
+            json={"name": "vllm-1", "connect_mode": "tunnel", "engine_url": "http://127.0.0.1:59999"},
         )
         assert r.status_code == 201
         body = r.json()
@@ -60,7 +64,7 @@ def test_ssr_servers_page_and_register():
         token = c.cookies.get("lr_csrf")
         r = c.post(
             "/servers",
-            data={"name": "ssr-vllm", "engine_url": "http://127.0.0.1:8000", "csrf_token": token},
+            data={"name": "ssr-vllm", "engine_url": "http://127.0.0.1:59999", "csrf_token": token},
         )
         assert r.status_code == 200
         assert "docker run" in r.text

@@ -53,6 +53,17 @@ def new_token(prefix: str, nbytes: int = 32) -> str:
     return f"{prefix}-{body}"
 
 
+# Unambiguous uppercase alphabet: no I/O/0/1 so a code shared with people is easy to read
+# and retype. Invite codes are copy-pasted, so they stay pure alphanumeric (no - or _).
+_INVITE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+
+def new_invite_code(nchars: int = 12) -> str:
+    """Friendly, unguessable invite code: ``nchars`` uppercase alphanumeric (32-char alphabet,
+    ~2**60 combinations at the default length)."""
+    return "".join(secrets.choice(_INVITE_ALPHABET) for _ in range(nchars))
+
+
 # --- Fernet at-rest encryption (upstream API keys) ------------------------
 def _fernet_key(secret: str) -> bytes:
     # Derive a stable 32-byte url-safe base64 key from the app secret.

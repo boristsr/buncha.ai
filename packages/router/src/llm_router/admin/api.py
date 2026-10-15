@@ -17,7 +17,7 @@ from sqlmodel import select
 from ..auth.deps import require_admin, require_user
 from ..auth.tokens import generate_admin_token, hash_token
 from ..db import session_scope
-from ..models import AdminApiToken, InviteCode, User, utcnow
+from ..models import AdminApiToken, InviteCode, InviteUse, User, utcnow
 from ..schemas.admin import (
     InviteCreate,
     InviteOut,
@@ -27,7 +27,7 @@ from ..schemas.admin import (
     TokenCreated,
     TokenOut,
 )
-from ..security import new_token
+from ..security import new_invite_code
 from ..settings_runtime import (
     RUNTIME_SETTINGS,
     defaults,
@@ -90,15 +90,34 @@ async def revoke_token(
 
 
 # --------------------------------------------------------------------------- invite codes (admin)
+async def _invite_usernames(db: AsyncSession, codes: list[str]) -> dict[str, list[str]]:
+    """Map each invite code to the usernames that redeemed it (oldest first)."""
+    if not codes:
+        return {}
+    rows = (
+        await db.exec(
+            select(InviteUse.code, User.username)
+            .join(User, InviteUse.user_id == User.id)
+            .where(InviteUse.code.in_(codes))
+            .order_by(InviteUse.used_at)
+        )
+    ).all()
+    out: dict[str, list[str]] = {}
+    for code, username in rows:
+        out.setdefault(code, []).append(username)
+    return out
+
+
 @router.post("/invite-codes", response_model=InviteOut, status_code=201)
 async def create_invite(
     payload: InviteCreate,
     admin: User = Depends(require_admin),
     db: AsyncSession = Depends(session_scope),
 ) -> InviteOut:
-    code = new_token("inv", nbytes=9)
+    code = new_invite_code()
     record = InviteCode(
         code=code,
+        name=payload.name.strip(),
         created_by=admin.id,
         max_uses=payload.max_uses,
         expires_at=utcnow() + timedelta(days=payload.expires_in_days),
@@ -107,7 +126,7 @@ async def create_invite(
     await db.commit()
     await db.refresh(record)
     return InviteOut(
-        code=record.code, max_uses=record.max_uses, use_count=record.use_count,
+        code=record.code, name=record.name, max_uses=record.max_uses, use_count=record.use_count,
         expires_at=record.expires_at, created_at=record.created_at, used_by=record.used_by,
     )
 
@@ -118,9 +137,11 @@ async def list_invites(
     db: AsyncSession = Depends(session_scope),
 ) -> list[InviteOut]:
     rows = (await db.exec(select(InviteCode).order_by(InviteCode.created_at.desc()))).all()
+    names = await _invite_usernames(db, [r.code for r in rows])
     return [
-        InviteOut(code=r.code, max_uses=r.max_uses, use_count=r.use_count,
-                  expires_at=r.expires_at, created_at=r.created_at, used_by=r.used_by)
+        InviteOut(code=r.code, name=r.name, max_uses=r.max_uses, use_count=r.use_count,
+                  expires_at=r.expires_at, created_at=r.created_at, used_by=r.used_by,
+                  used_by_usernames=names.get(r.code, []))
         for r in rows
     ]
 
