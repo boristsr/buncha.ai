@@ -18,7 +18,7 @@ from ..auth.keys import KeyPrincipal, clear_key_cache
 from ..auth.sessions import clear_session_cookie, set_session_cookie
 from ..auth.tokens import generate_client_key, generate_tunnel_token, hash_token, key_prefix
 from ..command import generate_docker_command
-from ..config import get_settings
+from ..config import REPO_URL, get_settings
 from ..db import session_scope
 from ..models import (
     ClientKey,
@@ -110,7 +110,7 @@ def render(request: Request, name: str, *, user: User | None = None,
         "user": user,
         "flash": flash,
         "server_name": settings.server_name,
-        "repo_url": settings.repo_url,
+        "repo_url": REPO_URL,  # fixed constant, not a per-instance setting (#73)
         **extra,
     }
     response = templates.TemplateResponse(request, name, context, status_code=status_code)
@@ -1366,11 +1366,11 @@ _ACCOUNT_SETTINGS: dict[str, str] = {
     "signup_auto_approve": "When public signup is open, create the account immediately instead of holding it for admin approval. Off by default, so a new account waits for an admin to approve it on the Users page. Invite codes always pre-approve regardless of this setting.",
 }
 
-# Branding (#45), surfaced as its own card: the instance name shown before the project name
-# and the repository link on the public landing page.
+# Branding (#45), surfaced as its own card: the instance name shown before the project name on
+# the header and the public landing page. The project repository link is the fixed REPO_URL
+# constant (#73), so it is intentionally not editable here.
 _BRANDING_SETTINGS: dict[str, str] = {
     "server_name": "Your instance name. Shown before the project name in the header and on the public landing page, so you can brand the server as your own. Leave blank to show just “LLM Router”.",
-    "repo_url": "Project repository linked from the public landing page. Point it at your own fork or repo; leave blank to hide the link.",
 }
 
 # Help text is looked up across every grouped card so each field renders its description.

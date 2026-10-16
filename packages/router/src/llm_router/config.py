@@ -7,6 +7,13 @@ from pathlib import Path
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+# The project repository linked from the public landing page. This is a fixed, source-level
+# constant — deliberately NOT a Settings field, so a running instance cannot change it via env
+# (LLM_ROUTER_REPO_URL), the Settings UI, or the config API. It describes the codebase, not a
+# deployment. A fork repoints it by editing this constant (or the landing template) in source;
+# blanking it hides the landing-page link.
+REPO_URL = "https://github.com/boristsr/buncha.ai"
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -34,10 +41,10 @@ class Settings(BaseSettings):
 
     # Branding (#45): shown on the public landing page and in the header. ``server_name`` is
     # displayed before the project name so an operator can brand the instance as their own;
-    # blank shows just "LLM Router". ``repo_url`` is the project repository linked from the
-    # landing page; blank hides the link. Both are runtime-editable on the Settings page.
+    # blank shows just "LLM Router". It is runtime-editable on the Settings page. The project
+    # repository link is the fixed ``REPO_URL`` constant above (not a setting), so an instance
+    # cannot repoint it — a fork edits the constant in source.
     server_name: str = ""
-    repo_url: str = "https://github.com/boristsr/buncha.ai"
 
     # Upstream proxy timeouts (§7).
     upstream_connect_timeout: float = 5.0

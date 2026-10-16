@@ -2,8 +2,8 @@
 
 Anonymous visitors to `/` get a sales-pitch landing page (login / sign-up entry points, a repo
 link, and image placeholders) instead of being bounced to the login form. An admin can set a
-`server_name` (shown before the project name in the header and on the landing page) and a
-`repo_url` (linked from the landing page) on the Settings page.
+`server_name` (shown before the project name in the header and on the landing page) on the
+Settings page. The repository link is a fixed source constant (#73), not an instance setting.
 """
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 from sqlmodel import select
 
 from llm_router import models
-from llm_router.config import Settings, get_settings
+from llm_router.config import REPO_URL, get_settings
 from llm_router.db import get_engine, get_session_factory
 from llm_router.main import app
 from llm_router.models import User
@@ -24,8 +24,8 @@ from llm_router.settings_runtime import reset_runtime_settings
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
 
-# Code defaults (env_file is disabled in conftest).
-DEFAULT_REPO = Settings().repo_url
+# Code defaults (env_file is disabled in conftest). The repo link is a fixed source constant.
+DEFAULT_REPO = REPO_URL
 TAGLINE = "One OpenAI-compatible endpoint in front of all your inference engines."
 
 
@@ -176,23 +176,24 @@ def test_server_name_shows_before_the_project_name():
         asyncio.run(reset_runtime_settings())
 
 
-def test_repo_url_override_and_blank_hides_the_link():
+def test_repo_url_is_fixed_not_editable():
+    """#73: the repo link is a source constant — the Settings UI / config API cannot repoint it."""
     _ensure_admin()
     try:
         with TestClient(app) as c:
             _login(c)
-            _set_branding(c, repo_url="https://example.com/my-fork")
-        with TestClient(app) as c:
-            r = c.get("/")
-        assert "https://example.com/my-fork" in r.text
+            # Attempting to override repo_url via the settings form is ignored (not a runtime key).
+            c.post("/settings", data={"csrf_token": _csrf(c),
+                                      "repo_url": "https://evil.example.com/fork"},
+                   follow_redirects=False)
+            overrides = c.get("/admin/api/v1/settings").json()["overrides"]
+            assert "repo_url" not in overrides
 
-        # Blank repo_url hides the link entirely.
-        with TestClient(app) as c:
-            _login(c)
-            _set_branding(c, repo_url="")
+        # The landing page still links the fixed constant, never the submitted value.
         with TestClient(app) as c:
             r = c.get("/")
-        assert "View the project repository" not in r.text
+        assert DEFAULT_REPO in r.text
+        assert "https://evil.example.com/fork" not in r.text
     finally:
         asyncio.run(reset_runtime_settings())
 
@@ -205,4 +206,5 @@ def test_settings_page_surfaces_branding_fields():
     assert page.status_code == 200
     assert "Branding" in page.text
     assert "server_name" in page.text
-    assert "repo_url" in page.text
+    # #73: repo_url is a fixed source constant, so it is no longer a surfaced setting.
+    assert "repo_url" not in page.text
