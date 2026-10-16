@@ -184,9 +184,13 @@ async def test_health_skips_offline_tunnel_server():
 
     clear_health_state()
     await health_check_cycle()
-    # Not probed → no failure recorded, status stays offline (endpoint owns liveness).
+    # Not probed → no probe failure recorded, status stays offline (the endpoint owns liveness),
+    # but its offline backoff still advances so requests to its cached models back off (#32).
     assert failure_count(server_id) == 0
     assert await _server_status(server_id) == ServerStatus.offline
+    async with factory() as session:
+        srv = await session.get(Server, server_id)
+        assert srv.backoff_attempt >= 1
 
 
 # --------------------------------------------------------------------------- retention

@@ -14,6 +14,7 @@ from ..auth.keys import KeyPrincipal
 from ..models import ConnectMode, ModelStatus, ProfileUser, Server, ServerModel, ServerStatus, ServerUser, ShareScope, User, VirtualProfile
 from ..names import split_prefixed
 from ..tunnel.registry import registry
+from .backoff import retry_after_seconds
 from .errors import OpenAIAPIError
 
 
@@ -34,12 +35,19 @@ def is_live(server: Server) -> bool:
     return _is_live(server)
 
 
-async def authorized_servers(db: AsyncSession, principal: KeyPrincipal) -> list[Server]:
-    """Servers a key may use: share scope × privacy mode (§6.5)."""
+async def authorized_servers(
+    db: AsyncSession, principal: KeyPrincipal, *, require_live: bool = True
+) -> list[Server]:
+    """Servers a key may use: share scope × privacy mode (§6.5).
+
+    `require_live=False` also returns authorized servers that are currently unavailable (offline /
+    degraded / disabled). The offline-backoff path (#32) uses that to tell a model that is merely
+    unreachable apart from one that is genuinely unknown.
+    """
     servers = (await db.exec(select(Server).where(Server.deleted_at.is_(None)))).all()
     out: list[Server] = []
     for server in servers:
-        if not _is_live(server):
+        if require_live and not _is_live(server):
             continue
         # A privacy-mode key never leaves its owner's servers.
         if principal.privacy_mode and server.owner_id != principal.user_id:
@@ -159,6 +167,48 @@ def _not_found(requested: str) -> OpenAIAPIError:
     )
 
 
+def _profile_models(profile: VirtualProfile) -> list[str]:
+    """The model ids a profile's pool points at (accepts both `{"model": id}` and bare strings)."""
+    try:
+        entries = json.loads(profile.entries_json)
+    except json.JSONDecodeError:
+        return []
+    out: list[str] = []
+    for entry in entries:
+        model = entry.get("model") if isinstance(entry, dict) else entry
+        if model:
+            out.append(str(model))
+    return out
+
+
+async def _unavailable_error(
+    db: AsyncSession, principal: KeyPrincipal, model_strings: list[str]
+) -> OpenAIAPIError | None:
+    """503 + exponential Retry-After when a requested model is cached on a server the principal may
+    use but that is currently unavailable (offline / degraded / disabled) (#32).
+
+    Returns None when no authorized server — live or not — hosts the model, i.e. it is genuinely
+    unknown and the caller should 404. The Retry-After is the shortest wait across the unavailable
+    hosts, so a client retries as soon as the soonest-to-recover server is ready.
+    """
+    all_auth = await authorized_servers(db, principal, require_live=False)
+    if not all_auth:
+        return None
+    unavail: list[Server] = []
+    for ms in model_strings:
+        for server, _sm in await _match_model(db, all_auth, ms):
+            if not _is_live(server):
+                unavail.append(server)
+    if not unavail:
+        return None
+    seconds = min(retry_after_seconds(s) for s in unavail)
+    return OpenAIAPIError(
+        503, "The model's server is temporarily unavailable; retry later",
+        "server_error", code="model_unavailable", param="model",
+        headers={"Retry-After": str(seconds)},
+    )
+
+
 async def resolve_candidates_full(
     db: AsyncSession, principal: KeyPrincipal, requested: str
 ) -> tuple[list[tuple[Server, ServerModel]], VirtualProfile | None]:
@@ -168,9 +218,16 @@ async def resolve_candidates_full(
     form. A ``server/`` prefix pins to that server; a ``username/`` prefix resolves that user's
     shared profile; a bare id matches concrete models first, then a uniquely-named profile.
     The returned order is the eligibility/warm baseline; the routing engine layers scoring
-    (§6.3) or the profile strategy (§6.5) on top. Raises 404 when nothing is available.
+    (§6.3) or the profile strategy (§6.5) on top. Raises 404 when the model is unknown, or 503 +
+    Retry-After when it is cached only on a currently unavailable server (#32).
     """
     servers = await authorized_servers(db, principal)
+
+    async def _fail(model_strings: list[str]) -> OpenAIAPIError:
+        """404 for a genuinely unknown model; 503 + Retry-After when it lives only on an
+        unavailable server (#32)."""
+        err = await _unavailable_error(db, principal, model_strings)
+        return err if err is not None else _not_found(requested)
 
     parts = split_prefixed(requested)
     if parts:
@@ -181,7 +238,7 @@ async def resolve_candidates_full(
             cands = await candidates_for_model(db, named, rest)
             if cands:
                 return cands, None
-            raise _not_found(requested)
+            raise await _fail([requested])
         # 2) A prefix naming a user resolves their shared virtual profile `<username>/<name>`.
         owner_profile = None
         for p in (await db.exec(select(VirtualProfile).where(VirtualProfile.name == rest))).all():
@@ -192,17 +249,14 @@ async def resolve_candidates_full(
         if owner_profile is not None:
             out = await _profile_candidates(db, servers, owner_profile)
             if not out:
-                raise OpenAIAPIError(
-                    404, f"No available model in profile '{requested}'",
-                    "invalid_request_error", code="model_not_found", param="model",
-                )
+                raise await _fail(_profile_models(owner_profile))
             return out, owner_profile
         # 3) Prefix is neither a server name nor a profile owner: the whole string is a bare
         #    engine id that legitimately contains a slash (e.g. an HF-style `org/model`).
         cands = await candidates_for_model(db, servers, requested)
         if cands:
             return cands, None
-        raise _not_found(requested)
+        raise await _fail([requested])
 
     # Bare id: concrete models first, then a virtual profile requested by its bare name.
     cands = await candidates_for_model(db, servers, requested)
@@ -217,13 +271,10 @@ async def resolve_candidates_full(
     own = [p for p in matches if p.owner_id == principal.user_id]
     chosen = own[0] if own else (matches[0] if len(matches) == 1 else None)
     if chosen is None:
-        raise _not_found(requested)
+        raise await _fail([requested])
     out = await _profile_candidates(db, servers, chosen)
     if not out:
-        raise OpenAIAPIError(
-            404, f"No available model in profile '{requested}'",
-            "invalid_request_error", code="model_not_found", param="model",
-        )
+        raise await _fail(_profile_models(chosen))
     return out, chosen
 
 

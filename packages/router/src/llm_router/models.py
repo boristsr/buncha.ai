@@ -121,6 +121,11 @@ class Server(SQLModel, table=True):
     # Manual on/off switch (#33): independent of health. A disabled server is never a routing
     # candidate even while its tunnel is connected or a probe reports it online.
     enabled: bool = True
+    # Offline backoff (#32): consecutive failed health probes since the last success, and the
+    # wall-clock time before which the router will next retry the server. Drives the exponential
+    # Retry-After returned for requests to models cached on this server while it is unavailable.
+    backoff_attempt: int = 0
+    backoff_until: datetime | None = None
     node_type: NodeType = NodeType.auto
     max_concurrent: int = 8  # router-side admission cap (§6.2); admins tune per engine
     share_scope: ShareScope = ShareScope.owner

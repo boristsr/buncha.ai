@@ -22,6 +22,7 @@ from ..config import get_settings
 from ..db import get_session_factory
 from ..logging_config import get_logger
 from ..models import ConnectMode, Server, ServerStatus
+from ..proxy.backoff import advance_backoff, record_probe_failure, reset_backoff
 from ..proxy.discovery import discover_server, set_server_status
 from ..tunnel.registry import registry
 
@@ -44,32 +45,48 @@ def failure_count(server_id: int) -> int:
 
 
 async def health_check_cycle() -> None:
-    """Probe every reachable server once and apply the degraded/online rules (§11)."""
+    """Probe every reachable server once and apply the degraded/online rules (§11).
+
+    Also maintains each server's offline backoff (#32): a successful probe clears it, a failed
+    probe (or a server that is disabled / whose tunnel is down and so is not probed) advances it,
+    so requests to that server's cached models get a growing Retry-After until it recovers.
+    """
     log = get_logger("health")
     threshold = get_settings().health_failure_threshold
 
     factory = get_session_factory()
     async with factory() as session:
         servers = [
-            (s.id, s.connect_mode)
+            (s.id, s.connect_mode, s.enabled)
             for s in (await session.exec(select(Server).where(Server.deleted_at.is_(None)))).all()
         ]
 
-    for server_id, connect_mode in servers:
+    for server_id, connect_mode, enabled in servers:
         if server_id is None:
             continue
-        # A tunnel server whose WS is down is already offline (the endpoint owns that);
-        # probing it would only fail on transport, so leave it offline and skip.
-        if connect_mode == ConnectMode.tunnel and not registry.is_online(server_id):
+        # Only probe a server that is enabled and reachable: a direct server always, a tunnel
+        # server only while its WS is online. A disabled server (manual off, #33) or a tunnel
+        # server whose WS is down is not probed — but it is unavailable, so advance its backoff
+        # (#32) rather than probing it.
+        probeable = enabled and (
+            connect_mode != ConnectMode.tunnel or registry.is_online(server_id)
+        )
+        if not probeable:
+            # Not probed this cycle (WS down, or disabled): it is unavailable, so grow its backoff
+            # (#32) WITHOUT recording a probe failure — the endpoint owns tunnel liveness and a
+            # disabled server is intentionally off, so neither should feed the degraded threshold.
+            await advance_backoff(server_id)
             continue
 
         if await discover_server(server_id):  # success also sets status online
             if _failures.pop(server_id, 0):
                 log.info("health_recovered", server_id=server_id)
+            await reset_backoff(server_id)
             continue
 
         count = _failures.get(server_id, 0) + 1
         _failures[server_id] = count
+        await record_probe_failure(server_id, count)
         if count >= threshold:
             await set_server_status(server_id, ServerStatus.degraded)
             log.warning("health_degraded", server_id=server_id, consecutive_failures=count)

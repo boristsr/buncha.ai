@@ -114,6 +114,12 @@ class Settings(BaseSettings):
     health_check_interval_s: float = 60.0
     health_failure_threshold: int = 3
     discovery_interval_s: float = 300.0
+    # Offline backoff (#32): a request for a model cached only on an unavailable (offline /
+    # degraded / disabled) server returns 503 + Retry-After. The wait starts at backoff_base_s and
+    # doubles per consecutive failed health probe, capped at backoff_max_s (~5 minutes), until the
+    # server becomes healthy again.
+    backoff_base_s: float = 1.0
+    backoff_max_s: float = 300.0
     # Retention (§9): prune RequestLog / ServerMetrics older than this many days, and
     # expired ResponseState, on this cadence.
     request_log_retention_days: int = 30
