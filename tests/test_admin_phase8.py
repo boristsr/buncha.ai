@@ -153,7 +153,8 @@ def test_pending_signup_approve_flow():
         c.get("/signup")
         r = c.post(
             "/signup",
-            data={"username": username, "password": "passw0rd123", "code": "", "csrf_token": _csrf(c)},
+            data={"username": username, "password": "passw0rd123", "code": "",
+                  "email": f"{username}@example.com", "csrf_token": _csrf(c)},
             follow_redirects=False,
         )
         assert r.status_code == 303

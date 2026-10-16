@@ -28,6 +28,17 @@ def is_slug(value: str) -> bool:
     return bool(value) and SLUG_RE.match(value) is not None
 
 
+# Deliberately permissive: reject only obviously-invalid values (no @, spaces, or missing TLD).
+# We are not an email gateway — just enough to keep signup tidy without a heavyweight validator.
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+EMAIL_HINT = "Enter a valid email address (e.g. you@example.com)."
+
+
+def is_email(value: str) -> bool:
+    """True when ``value`` looks like a usable email address."""
+    return bool(value) and EMAIL_RE.fullmatch(value.strip()) is not None
+
+
 def public_id(prefix: str, rest: str) -> str:
     """Compose the public model id ``prefix/rest``."""
     return f"{prefix}/{rest}"

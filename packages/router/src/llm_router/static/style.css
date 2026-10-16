@@ -87,6 +87,9 @@ h1 { font-size: 1.5rem; margin-top: 0; }
 }
 label { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.9rem; }
 .hint { color: var(--muted); font-size: 0.78rem; }
+/* Inline per-field validation message (signup #28): shown under the field it belongs to. */
+.field-error { color: var(--error); font-size: 0.78rem; }
+input[aria-invalid="true"] { border-color: var(--error); }
 input {
   padding: 0.5rem 0.6rem;
   border: 1px solid var(--border);

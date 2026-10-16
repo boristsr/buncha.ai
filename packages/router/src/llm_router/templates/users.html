@@ -14,6 +14,10 @@
       <input type="password" name="password" required minlength="8" title="At least 8 characters">
       <small class="hint">At least 8 characters.</small>
     </label>
+    <label>Email (optional)
+      <input type="email" name="email" placeholder="you@example.com" title="A valid email address">
+      <small class="hint">Optional here. New sign-ups require an email.</small>
+    </label>
     <label class="checkbox"><input type="checkbox" name="is_admin"> Admin</label>
     <button type="submit">Create user</button>
   </form>
@@ -71,12 +75,13 @@
   {% if pending %}
     <table class="data">
       <thead>
-        <tr><th>Username</th><th>Requested</th><th>Actions</th></tr>
+        <tr><th>Username</th><th>Email</th><th>Requested</th><th>Actions</th></tr>
       </thead>
       <tbody>
         {% for p in pending %}
           <tr>
             <td>{{ p.username }}</td>
+            <td>{{ p.email if p.email else '—' }}</td>
             <td>{{ p.requested_at.strftime('%Y-%m-%d %H:%M') }}</td>
             <td class="row-actions">
               <form method="post" action="/users/pending/{{ p.id }}/approve" class="inline">

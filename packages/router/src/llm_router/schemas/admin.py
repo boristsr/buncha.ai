@@ -7,7 +7,7 @@ from typing import Any
 from pydantic import BaseModel, Field, field_validator
 
 from ..models import ConnectMode, KeyPriority, NodeType, ServerStatus, ShareScope, VirtualStrategy
-from ..names import SLUG_HINT, is_slug
+from ..names import EMAIL_HINT, SLUG_HINT, is_email, is_slug
 
 
 def _slug_field(v: str) -> str:
@@ -20,6 +20,16 @@ def _slug_field(v: str) -> str:
     if not is_slug(v):
         raise ValueError(SLUG_HINT)
     return v
+
+
+def _email_field(v: str | None) -> str | None:
+    """Normalize an optional email; reject a malformed one. None/empty stays None."""
+    if v is None:
+        return None
+    v = v.strip().lower()
+    if v and not is_email(v):
+        raise ValueError(EMAIL_HINT)
+    return v or None
 
 
 class MeOut(BaseModel):
@@ -151,12 +161,22 @@ class UserCreate(BaseModel):
     def _slug(cls, v: str) -> str:
         return _slug_field(v)
 
+    @field_validator("email")
+    @classmethod
+    def _email(cls, v: str | None) -> str | None:
+        return _email_field(v)
+
 
 class UserUpdate(BaseModel):
     email: str | None = None
     is_admin: bool | None = None
     is_active: bool | None = None
     password: str | None = Field(default=None, min_length=8, max_length=256)
+
+    @field_validator("email")
+    @classmethod
+    def _email(cls, v: str | None) -> str | None:
+        return _email_field(v)
 
 
 class UserOut(BaseModel):
@@ -172,6 +192,7 @@ class UserOut(BaseModel):
 class PendingSignupOut(BaseModel):
     id: int
     username: str
+    email: str | None = None
     requested_at: datetime
 
 

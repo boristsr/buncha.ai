@@ -72,7 +72,8 @@ def test_signup_without_code_creates_pending_request():
         token = c.cookies.get("lr_csrf")
         r = c.post(
             "/signup",
-            data={"username": "pending-user", "password": "passw0rd123", "code": "", "csrf_token": token},
+            data={"username": "pending-user", "password": "passw0rd123", "code": "",
+                  "email": "pending-user@example.com", "csrf_token": token},
             follow_redirects=False,
         )
         assert r.status_code == 303
@@ -115,7 +116,8 @@ def test_signup_with_invite_then_login():
         token = c.cookies.get("lr_csrf")
         r = c.post(
             "/signup",
-            data={"username": "alice", "password": "passw0rd123", "code": code, "csrf_token": token},
+            data={"username": "alice", "password": "passw0rd123", "code": code,
+                  "email": "alice@example.com", "csrf_token": token},
             follow_redirects=False,
         )
         assert r.status_code == 303
@@ -130,7 +132,8 @@ def test_signup_with_invite_then_login():
         token = c2.cookies.get("lr_csrf")
         r = c2.post(
             "/signup",
-            data={"username": "bob", "password": "passw0rd123", "code": code, "csrf_token": token},
+            data={"username": "bob", "password": "passw0rd123", "code": code,
+                  "email": "bob@example.com", "csrf_token": token},
             follow_redirects=False,
         )
         assert r.status_code == 422
@@ -171,7 +174,8 @@ def test_non_admin_cannot_manage_invite_codes():
         token = c.cookies.get("lr_csrf")
         c.post(
             "/signup",
-            data={"username": "carol", "password": "passw0rd123", "code": code, "csrf_token": token},
+            data={"username": "carol", "password": "passw0rd123", "code": code,
+                  "email": "carol@example.com", "csrf_token": token},
             follow_redirects=False,
         )
         r = c.post("/admin/api/v1/invite-codes", json={"max_uses": 1})

@@ -59,7 +59,8 @@ def test_signup_form_without_code_creates_pending_request():
         token = c.cookies.get("lr_csrf")
         r = c.post(
             "/signup",
-            data={"username": username, "password": "passw0rd123", "csrf_token": token},
+            data={"username": username, "password": "passw0rd123",
+                  "email": f"{username}@example.com", "csrf_token": token},
             follow_redirects=False,
         )
         assert r.status_code == 303
@@ -94,7 +95,8 @@ def test_invite_only_signup_requires_a_code():
 
             bad = c.post(
                 "/signup",
-                data={"username": username, "password": "passw0rd123", "csrf_token": _csrf(c)},
+                data={"username": username, "password": "passw0rd123",
+                      "email": f"{username}@example.com", "csrf_token": _csrf(c)},
                 follow_redirects=False,
             )
             assert bad.status_code == 422
@@ -103,7 +105,7 @@ def test_invite_only_signup_requires_a_code():
             ok = c.post(
                 "/signup",
                 data={"username": username, "password": "passw0rd123", "code": code,
-                      "csrf_token": _csrf(c)},
+                      "email": f"{username}@example.com", "csrf_token": _csrf(c)},
                 follow_redirects=False,
             )
             assert ok.status_code == 303
@@ -139,7 +141,7 @@ def test_invite_code_web_ui_creates_a_working_code():
         r = c.post(
             "/signup",
             data={"username": username, "password": "passw0rd123", "code": code,
-                  "csrf_token": _csrf(c)},
+                  "email": f"{username}@example.com", "csrf_token": _csrf(c)},
             follow_redirects=False,
         )
         assert r.status_code == 303
@@ -170,7 +172,8 @@ def test_invite_name_status_redemptions_and_expire_persists():
         with TestClient(app) as c:
             c.get("/signup")
             r = c.post("/signup", data={"username": uname, "password": "passw0rd123",
-                                        "code": code, "csrf_token": _csrf(c)}, follow_redirects=False)
+                                        "email": f"{uname}@example.com", "code": code,
+                                        "csrf_token": _csrf(c)}, follow_redirects=False)
             assert r.status_code == 303
 
     with TestClient(app) as admin:
@@ -189,6 +192,7 @@ def test_invite_name_status_redemptions_and_expire_persists():
         c.get("/signup")
         r = c.post("/signup", data={"username": "camp-x" + uuid.uuid4().hex[:6],
                                     "password": "passw0rd123", "code": code,
+                                    "email": "camp-x" + uuid.uuid4().hex[:6] + "@example.com",
                                     "csrf_token": _csrf(c)}, follow_redirects=False)
         assert r.status_code == 422
 
@@ -208,9 +212,94 @@ def test_invite_name_status_redemptions_and_expire_persists():
         c.get("/signup")
         r = c.post("/signup", data={"username": "camp-y" + uuid.uuid4().hex[:6],
                                     "password": "passw0rd123", "code": leaky,
+                                    "email": "camp-y" + uuid.uuid4().hex[:6] + "@example.com",
                                     "csrf_token": _csrf(c)}, follow_redirects=False)
         assert r.status_code == 422
         assert "expired" in r.text
+
+
+# --------------------------------------------------------------------------- signup email + password hints (#28, #29)
+def test_signup_page_shows_email_field_and_dynamic_password_hint():
+    """The signup form collects an email and states the real password minimum length inline."""
+    with TestClient(app) as c:
+        page = c.get("/signup")
+        assert page.status_code == 200
+        assert 'name="email"' in page.text
+        assert 'type="email"' in page.text
+        # The password hint reflects the server's MIN_PASSWORD_LEN (8), not a hardcoded guess.
+        assert "At least 8 characters" in page.text
+        assert 'minlength="8"' in page.text
+
+
+def test_signup_requires_an_email():
+    """Omitting the email is rejected with a clear inline message, not a silent failure."""
+    username = "noemail-" + uuid.uuid4().hex[:8]
+    with TestClient(app) as c:
+        c.get("/signup")
+        r = c.post(
+            "/signup",
+            data={"username": username, "password": "passw0rd123", "csrf_token": _csrf(c)},
+            follow_redirects=False,
+        )
+        assert r.status_code == 422
+        assert "valid email" in r.text
+        assert 'name="email"' in r.text  # form re-rendered with the field intact
+
+
+def test_signup_rejects_a_malformed_email():
+    """A syntactically invalid email is rejected with an inline hint."""
+    username = "bademail-" + uuid.uuid4().hex[:8]
+    with TestClient(app) as c:
+        c.get("/signup")
+        r = c.post(
+            "/signup",
+            data={"username": username, "password": "passw0rd123",
+                  "email": "not-an-email", "csrf_token": _csrf(c)},
+            follow_redirects=False,
+        )
+        assert r.status_code == 422
+        assert "valid email" in r.text
+
+
+def test_signup_rejects_duplicate_email():
+    """An email already used by a live account cannot be reused at signup (active-scoped)."""
+    email = f"dup-{uuid.uuid4().hex[:8]}@example.com"
+    with TestClient(app) as admin:
+        _login(admin)
+        created = admin.post(
+            "/admin/api/v1/users",
+            json={"username": "dupowner-" + uuid.uuid4().hex[:6],
+                  "password": "passw0rd123", "email": email},
+        )
+        assert created.status_code in (200, 201)
+
+    username = "dupsignup-" + uuid.uuid4().hex[:8]
+    with TestClient(app) as c:
+        c.get("/signup")
+        r = c.post(
+            "/signup",
+            data={"username": username, "password": "passw0rd123",
+                  "email": email, "csrf_token": _csrf(c)},
+            follow_redirects=False,
+        )
+        assert r.status_code == 422
+        assert "already registered" in r.text
+
+
+def test_signup_password_too_short_shows_inline_hint():
+    """A too-short password is explained inline (not just blocked), naming the minimum length."""
+    username = "shortpw-" + uuid.uuid4().hex[:8]
+    with TestClient(app) as c:
+        c.get("/signup")
+        r = c.post(
+            "/signup",
+            data={"username": username, "password": "short",
+                  "email": f"{username}@example.com", "csrf_token": _csrf(c)},
+            follow_redirects=False,
+        )
+        assert r.status_code == 422
+        assert "Password must be at least 8 characters" in r.text
+        assert 'class="field-error pw-live"' in r.text
 
 
 # --------------------------------------------------------------------------- profile password (§10.1)

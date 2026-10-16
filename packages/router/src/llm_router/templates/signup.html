@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Sign up — LLM Router{% endblock %}
 {% block content %}
+  {% set fe = field_errors if field_errors else {} %}
   <h1>{% if allow_public_signup %}Request an account{% else %}Sign up with an invite code{% endif %}</h1>
   {% if allow_public_signup %}
     <p class="muted">
@@ -22,12 +23,25 @@
   <form method="post" action="/signup" class="card">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label>Username
-      <input name="username" value="{{ username }}" autocomplete="username" required minlength="3" pattern="[A-Za-z0-9_.\-]+" title="At least 3 characters; {{ SLUG_HINT }}">
+      <input name="username" value="{{ username }}" autocomplete="username" required
+             minlength="3" pattern="[A-Za-z0-9_.\-]+" title="At least 3 characters; {{ SLUG_HINT }}"
+             {% if fe.get('username') %}aria-invalid="true"{% endif %}>
       <small class="hint">At least 3 characters. {{ SLUG_HINT }}</small>
+      {% if fe.get('username') %}<small class="field-error">{{ fe['username'] }}</small>{% endif %}
+    </label>
+    <label>Email
+      <input type="email" name="email" value="{{ email }}" autocomplete="email" required
+             placeholder="you@example.com" title="A valid email address"
+             {% if fe.get('email') %}aria-invalid="true"{% endif %}>
+      <small class="hint">Required — used to reach you about your account.</small>
+      {% if fe.get('email') %}<small class="field-error">{{ fe['email'] }}</small>{% endif %}
     </label>
     <label>Password
-      <input type="password" name="password" autocomplete="new-password" required minlength="8" title="At least 8 characters">
-      <small class="hint">At least 8 characters.</small>
+      <input type="password" name="password" autocomplete="new-password" required
+             minlength="{{ min_password_len }}" title="At least {{ min_password_len }} characters"
+             {% if fe.get('password') %}aria-invalid="true"{% endif %}>
+      <small class="hint">At least {{ min_password_len }} characters.</small>
+      <small class="field-error pw-live">{{ fe.get('password', '') }}</small>
     </label>
     <label>Invite code
       <input name="code" value="{{ code }}" autocomplete="off"
@@ -44,4 +58,20 @@
     <button type="submit">{% if allow_public_signup %}Request an account{% else %}Sign up{% endif %}</button>
   </form>
   <p>Already have an account? <a href="/login">Sign in</a>.</p>
+  <script>
+    // Live password feedback: explain an invalid password inline instead of only blocking submit.
+    (function () {
+      var min = {{ min_password_len }};
+      var pw = document.querySelector('input[name="password"]');
+      var live = document.querySelector('.pw-live');
+      if (!pw || !live) return;
+      function check() {
+        var ok = pw.value.length >= min;
+        pw.setAttribute('aria-invalid', ok ? 'false' : 'true');
+        live.textContent = ok ? '' : 'Password must be at least ' + min + ' characters.';
+      }
+      pw.addEventListener('input', check);
+      pw.addEventListener('blur', check);
+    })();
+  </script>
 {% endblock %}

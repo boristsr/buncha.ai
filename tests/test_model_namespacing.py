@@ -354,6 +354,7 @@ def test_virtual_name_and_username_reject_non_slug():
     with TestClient(app) as c:
         c.get("/signup")
         c.post("/signup", data={"username": bad_user, "password": "password123",
+                                "email": "baduser@example.com",
                                 "password_confirm": "password123", "csrf_token": c.cookies.get("lr_csrf")},
                follow_redirects=False)
 

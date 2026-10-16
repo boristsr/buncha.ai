@@ -39,7 +39,7 @@ from ..models import (
     utcnow,
 )
 from ..monitor import analytics
-from ..names import SLUG_HINT, is_slug, public_id
+from ..names import EMAIL_HINT, SLUG_HINT, is_email, is_slug, public_id
 from ..proxy.discovery import discover_server
 from ..proxy.eligibility import accessible_profiles, authorized_servers, profile_is_accessible
 from ..proxy.ssrf import validate_engine_url
@@ -61,7 +61,7 @@ from ..settings_runtime import (
 from ..tunnel.registry import registry
 from .cascade import deactivate_user, tombstone_server
 from .keys import last_used_by_key
-from .name_checks import active_server_name_taken, username_taken
+from .name_checks import active_server_name_taken, email_taken, username_taken
 
 TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates"
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
@@ -140,7 +140,8 @@ async def logout_submit(request: Request, csrf_token: str = Form(...)):
 async def signup_form(request: Request, user: User | None = Depends(get_current_user)):
     if user is not None:
         return RedirectResponse("/", status_code=303)
-    return render(request, "signup.html", errors=[], username="", code="",
+    return render(request, "signup.html", errors=[], field_errors={}, username="", email="",
+                  code="", min_password_len=MIN_PASSWORD_LEN,
                   allow_public_signup=get_settings().allow_public_signup)
 
 
@@ -149,60 +150,73 @@ async def signup_submit(
     request: Request,
     username: str = Form(...),
     password: str = Form(...),
+    email: str = Form(default=""),
     code: str = Form(default=""),
     csrf_token: str = Form(...),
     db: AsyncSession = Depends(session_scope),
 ):
     validate_csrf(request, csrf_token)
     username = username.strip()
+    email = email.strip().lower()
     code = code.strip()
     allow_public = get_settings().allow_public_signup
-    errors: list[str] = []
+
+    # Per-field messages drive inline hints on the form; general messages go in the top flash.
+    field_errors: dict[str, str] = {}
+    general: list[str] = []
 
     if not username or len(username) < 3:
-        errors.append("Username must be at least 3 characters.")
+        field_errors["username"] = "Username must be at least 3 characters."
     elif not is_slug(username):
-        errors.append(f"Username: {SLUG_HINT}")
+        field_errors["username"] = SLUG_HINT
     if len(password) < MIN_PASSWORD_LEN:
-        errors.append(f"Password must be at least {MIN_PASSWORD_LEN} characters.")
-    if username and await username_taken(db, username):
-        errors.append("That username is already taken.")
+        field_errors["password"] = f"Password must be at least {MIN_PASSWORD_LEN} characters."
+    if not is_email(email):
+        field_errors["email"] = EMAIL_HINT
+
+    if "username" not in field_errors and await username_taken(db, username):
+        field_errors["username"] = "That username is already taken."
+    if "email" not in field_errors and await email_taken(db, email):
+        field_errors["email"] = "That email address is already registered."
 
     # No code: an open signup request an admin approves on the Users page — unless public
     # signup has been closed, in which case a valid invite code is required.
+    invite: InviteCode | None = None
     if not code:
         if not allow_public:
-            errors.append("Signup is invite-only right now — enter a valid invite code.")
+            general.append("Signup is invite-only right now — enter a valid invite code.")
         else:
             pending = (
                 await db.exec(select(PendingSignup).where(PendingSignup.username == username))
             ).first()
             if pending is not None:
-                errors.append("A signup request for that username is already pending approval.")
-        if errors:
-            return render(request, "signup.html", errors=errors, username=username, code=code,
-                          allow_public_signup=allow_public, status_code=422)
-        db.add(PendingSignup(username=username, password_hash=hash_password(password)))
+                general.append("A signup request for that username is already pending approval.")
+    else:
+        # A valid invite code pre-approves the account: created immediately, valid for one sign-up.
+        invite = await db.get(InviteCode, code)
+        if invite is None:
+            general.append("Invalid invite code.")
+        elif invite.expires_at < utcnow():
+            general.append("That invite code has expired.")
+        elif invite.use_count >= invite.max_uses:
+            general.append("That invite code has already been used.")
+
+    errors = list(field_errors.values()) + general
+    if errors:
+        return render(request, "signup.html", errors=general, field_errors=field_errors,
+                      username=username, email=email, code=code,
+                      allow_public_signup=allow_public, min_password_len=MIN_PASSWORD_LEN,
+                      status_code=422)
+
+    if not code:
+        db.add(PendingSignup(username=username, email=email, password_hash=hash_password(password)))
         await db.commit()
         return await _redirect(
             request, "/login", category="success",
             message="Signup request submitted — an admin must approve it before you can sign in.",
         )
 
-    # A valid invite code pre-approves the account: created immediately, valid for one sign-up.
-    invite = await db.get(InviteCode, code)
-    if invite is None:
-        errors.append("Invalid invite code.")
-    elif invite.expires_at < utcnow():
-        errors.append("That invite code has expired.")
-    elif invite.use_count >= invite.max_uses:
-        errors.append("That invite code has already been used.")
-
-    if errors:
-        return render(request, "signup.html", errors=errors, username=username, code=code,
-                      allow_public_signup=allow_public, status_code=422)
-
-    user = User(username=username, password_hash=hash_password(password), is_admin=False)
+    user = User(username=username, email=email, password_hash=hash_password(password), is_admin=False)
     db.add(user)
     await db.commit()
     await db.refresh(user)
@@ -737,6 +751,7 @@ async def users_create(
     request: Request,
     username: str = Form(...),
     password: str = Form(...),
+    email: str = Form(default=""),
     is_admin: str | None = Form(default=None),
     csrf_token: str = Form(...),
     user: User | None = Depends(get_current_user),
@@ -746,6 +761,7 @@ async def users_create(
         return resp
     validate_csrf(request, csrf_token)
     username = username.strip()
+    email = (email or "").strip().lower()
     if len(username) < 3 or len(password) < MIN_PASSWORD_LEN:
         return await _redirect(
             request, "/users", category="error",
@@ -753,10 +769,14 @@ async def users_create(
         )
     if not is_slug(username):
         return await _redirect(request, "/users", category="error", message=f"Username: {SLUG_HINT}")
+    if email and not is_email(email):
+        return await _redirect(request, "/users", category="error", message=EMAIL_HINT)
     if await username_taken(db, username):
         return await _redirect(request, "/users", category="error", message="Username already exists.")
+    if email and await email_taken(db, email):
+        return await _redirect(request, "/users", category="error", message="That email is already registered.")
     db.add(User(
-        username=username, password_hash=hash_password(password),
+        username=username, email=email or None, password_hash=hash_password(password),
         is_admin=is_admin is not None,
     ))
     await db.commit()
@@ -862,7 +882,8 @@ async def users_approve(
         return await _redirect(request, "/users", category="error", message="Request not found.")
     if await username_taken(db, pending.username):
         return await _redirect(request, "/users", category="error", message="Username already taken.")
-    db.add(User(username=pending.username, password_hash=pending.password_hash, is_admin=False))
+    db.add(User(username=pending.username, email=pending.email,
+                password_hash=pending.password_hash, is_admin=False))
     await db.delete(pending)
     await db.commit()
     return await _redirect(request, "/users", category="success", message=f"Approved {pending.username}.")

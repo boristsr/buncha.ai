@@ -68,6 +68,12 @@ class User(SQLModel, table=True):
             "ix_user_username_active", "username", unique=True,
             sqlite_where=text("deleted_at IS NULL"),
         ),
+        # Email is unique among live accounts too (§10.4 signup). NULL emails are excluded, so
+        # existing accounts without an email never collide with each other.
+        Index(
+            "ix_user_email_active", "email", unique=True,
+            sqlite_where=text("deleted_at IS NULL AND email IS NOT NULL"),
+        ),
     )
     id: int | None = Field(default=None, primary_key=True)
     username: str  # unique among active rows via ix_user_username_active
@@ -286,5 +292,6 @@ class PendingSignup(SQLModel, table=True):
     __tablename__ = "pending_signup"
     id: int | None = Field(default=None, primary_key=True)
     username: str = Field(index=True)
+    email: str | None = None  # captured at signup so it survives admin approval
     password_hash: str = Field(repr=False)
     requested_at: datetime = Field(default_factory=utcnow)

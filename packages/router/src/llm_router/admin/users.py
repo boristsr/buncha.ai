@@ -19,7 +19,7 @@ from ..models import PendingSignup, User
 from ..schemas.admin import PendingSignupOut, UserCreate, UserOut, UserUpdate
 from ..security import hash_password
 from .cascade import deactivate_user
-from .name_checks import username_taken
+from .name_checks import email_taken, username_taken
 
 router = APIRouter(prefix="/admin/api/v1/users", tags=["admin-users"])
 
@@ -51,7 +51,10 @@ async def list_pending(
     db: AsyncSession = Depends(session_scope),
 ) -> list[PendingSignupOut]:
     rows = (await db.exec(select(PendingSignup).order_by(PendingSignup.requested_at))).all()
-    return [PendingSignupOut(id=r.id, username=r.username, requested_at=r.requested_at) for r in rows]
+    return [
+        PendingSignupOut(id=r.id, username=r.username, email=r.email, requested_at=r.requested_at)
+        for r in rows
+    ]
 
 
 @router.post("/pending/{pending_id}/approve", response_model=UserOut)
@@ -66,7 +69,8 @@ async def approve_pending(
     if await username_taken(db, pending.username):
         raise HTTPException(status_code=409, detail="That username is already taken")
     user = User(
-        username=pending.username, password_hash=pending.password_hash, is_admin=False
+        username=pending.username, email=pending.email,
+        password_hash=pending.password_hash, is_admin=False,
     )
     db.add(user)
     await db.delete(pending)
@@ -114,6 +118,8 @@ async def create_user(
     username = payload.username.strip()
     if await username_taken(db, username):
         raise HTTPException(status_code=409, detail="Username already exists")
+    if payload.email and await email_taken(db, payload.email):
+        raise HTTPException(status_code=409, detail="That email is already registered")
     user = User(
         username=username,
         email=payload.email,
@@ -150,7 +156,9 @@ async def update_user(
         raise HTTPException(status_code=404, detail="User not found")
     if user.deleted_at is not None:
         raise HTTPException(status_code=410, detail="User has been deleted")
-    if payload.email is not None:
+    if payload.email is not None and payload.email != user.email:
+        if payload.email and await email_taken(db, payload.email, exclude_id=user.id):
+            raise HTTPException(status_code=409, detail="That email is already registered")
         user.email = payload.email
     if payload.is_admin is not None and payload.is_admin != user.is_admin:
         if not payload.is_admin:

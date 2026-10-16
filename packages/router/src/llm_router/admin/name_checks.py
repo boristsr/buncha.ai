@@ -43,3 +43,19 @@ async def username_taken(
     if exclude_id is not None:
         stmt = stmt.where(User.id != exclude_id)
     return (await db.exec(stmt)).first() is not None
+
+
+async def email_taken(
+    db: AsyncSession, email: str, *, exclude_id: int | None = None
+) -> bool:
+    """True when a live account already registered ``email`` (active-scoped, mirrors username).
+
+    Empty/None emails are never considered taken — many accounts legitimately have no email.
+    Tombstoned accounts are excluded, so a deleted account frees its email for reuse.
+    """
+    if not email:
+        return False
+    stmt = select(User.id).where(User.email == email, User.deleted_at.is_(None))
+    if exclude_id is not None:
+        stmt = stmt.where(User.id != exclude_id)
+    return (await db.exec(stmt)).first() is not None
