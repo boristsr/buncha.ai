@@ -418,35 +418,42 @@ body.has-save-bar { padding-bottom: 4.5rem; }
   .feature-grid li:nth-child(6) { animation-delay: 0.30s; }
 }
 
-/* Landing animated background (#77): a landing-only, behind-content layer with a dense node-link
-   network motif (on-theme for a router), drifting filled geometric shapes, soft radial-gradient
-   glows, and data-flow orbs (a bright head dot) tracing along the wires. For performance the glows
+/* Landing animated background (#77): a landing-only, behind-content layer, styled terminal-green
+   on black via a scoped --landing-accent (the landing page's own text/accent theme is untouched).
+   It carries a dense node-link network motif (on-theme for a router), drifting filled geometric
+   shapes, soft radial-gradient glows, and data-flow orbs (a bright head dot) tracing along a
+   subset of the wires. For performance the glows
    and node halos use radial-gradient fills instead of blur filters (blur re-rasterises every frame
    and was the main cost). Motion is GPU transform/opacity/dash only, kept low-opacity, and every
    animation is gated behind prefers-reduced-motion so the shapes stay put (and the flow orbs
    disappear) for users who opt out. The layer is aria-hidden and pointer-events:none, and the
    content sections are raised above it so text contrast is preserved. */
 .landing-bg {
+  /* #77: terminal-green-on-black palette, scoped to the animated background only — the landing
+     page's own text/accent theme is untouched. --landing-accent drives the wires/nodes/orbs/shapes;
+     the glows use green rgba. A pure-black backdrop makes the phosphor green read like a CRT. */
+  --landing-accent: #33ff66;
   position: fixed; inset: 0; z-index: 0; overflow: hidden; pointer-events: none;
+  background: #000;
 }
 .landing-glow {
   position: absolute; width: 52vmax; height: 52vmax; border-radius: 50%; opacity: 0.22;
 }
 .landing-glow-a { top: -16vmax; left: -14vmax;
-  background: radial-gradient(circle at center, rgba(79,140,255,0.20), transparent 72%); }
+  background: radial-gradient(circle at center, rgba(0,255,110,0.20), transparent 72%); }
 .landing-glow-b { bottom: -18vmax; right: -16vmax;
-  background: radial-gradient(circle at center, rgba(126,86,255,0.15), transparent 72%); }
+  background: radial-gradient(circle at center, rgba(0,210,95,0.15), transparent 72%); }
 .landing-geo { position: absolute; inset: 0; width: 100%; height: 100%; }
-.landing-geo .geo-edges line { stroke: var(--accent); stroke-width: 1; opacity: 0.1; }
+.landing-geo .geo-edges line { stroke: var(--landing-accent); stroke-width: 1; opacity: 0.12; }
 /* Filled geometric shapes (triangles + hexagon), not wireframe boxes. */
-.landing-geo .geo polygon { fill: var(--accent); opacity: 0.08; stroke: none; }
+.landing-geo .geo polygon { fill: var(--landing-accent); opacity: 0.1; stroke: none; }
 /* Nodes: a solid, slightly blurred core (which hides the wires behind it) ringed by a larger soft
    halo that carries the pulse. Cores vary in size — hubs to minor nodes. */
-.landing-geo .node-cores circle { fill: var(--accent); opacity: 0.72; filter: blur(1.2px); }
+.landing-geo .node-cores circle { fill: var(--landing-accent); opacity: 0.72; filter: blur(1.2px); }
 /* The halo is a radial-gradient disc (#haloGrad) rather than a blurred circle: the same soft glow,
    but no per-frame filter re-rasterisation, so the pulse animation is cheap. */
 .landing-geo .node-halos circle { fill: url(#haloGrad); opacity: 0.4; }
-#haloGrad stop { stop-color: var(--accent); }
+#haloGrad stop { stop-color: var(--landing-accent); }
 #haloGrad .halo-core { stop-opacity: 0.55; }
 #haloGrad .halo-mid { stop-opacity: 0.25; }
 #haloGrad .halo-edge { stop-opacity: 0; }
@@ -454,7 +461,7 @@ body.has-save-bar { padding-bottom: 4.5rem; }
    reduced-motion users see only the faint wires). pathLength=100 on each line normalises the dash
    so one orb crosses per cycle. */
 .landing-geo .geo-flow line {
-  fill: none; stroke: var(--accent); stroke-width: 4; stroke-linecap: round; opacity: 0;
+  fill: none; stroke: var(--landing-accent); stroke-width: 4; stroke-linecap: round; opacity: 0;
 }
 .landing-geo .geo { transform-box: fill-box; transform-origin: center; }
 /* Content sits above the animated layer so text stays readable. */

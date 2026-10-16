@@ -134,8 +134,9 @@ def test_landing_page_has_image_placeholders_with_alt_text():
 
 def test_landing_page_has_animated_background():
     """#77: the landing page renders a behind-content animated background — a dense node-link
-    network (varied-size nodes + wires + data-flow orbs), filled geometric shapes, and soft
-    radial-gradient glows — landing-only, with motion gated behind prefers-reduced-motion."""
+    network (varied-size nodes + wires + data-flow orbs on a subset of edges), filled geometric
+    shapes, and soft radial-gradient glows, all in a terminal-green-on-black palette — landing-only,
+    with motion gated behind prefers-reduced-motion."""
     with TestClient(app) as c:
         html = c.get("/").text
     # The background layer and its geometry are present and hidden from assistive tech.
@@ -145,9 +146,11 @@ def test_landing_page_has_animated_background():
     assert "landing-glow" in html
     # Dense network: many nodes (cores + halos) and many wires, plus the data-flow orb layer.
     assert html.count("<circle") >= 30
-    assert html.count("<line") >= 60
+    assert html.count("<line") >= 50
     assert 'class="geo-flow"' in html
-    assert html.count('pathLength="100"') >= 30
+    # Orbs were reduced to a subset of the wires (18 of 36) to cut per-frame paint.
+    assert 12 <= html.count('pathLength="100"') <= 20
+    assert html.count('pathLength="100"') < html.count("<line")
     # Trails were removed (they looked off and cost extra animated lines).
     assert 'class="geo-trail"' not in html
     # Halos are a gradient def, not a blur filter.
@@ -173,6 +176,14 @@ def test_landing_page_has_animated_background():
     assert "@keyframes landing-geo-drift" in css
     assert "@keyframes landing-node-pulse" in css
     assert "@keyframes landing-flow" in css
+    # Palette: terminal green on black, scoped to the background layer (landing theme untouched).
+    assert "--landing-accent: #33ff66" in css
+    assert ".landing-bg {" in css and "background: #000" in css
+    assert ".landing-geo .node-cores circle { fill: var(--landing-accent)" in css
+    assert ".landing-geo .geo-edges line { stroke: var(--landing-accent)" in css
+    assert "rgba(0,255,110" in css                          # green glow
+    assert "rgba(126,86,255" not in css                     # old purple glow gone
+    assert "rgba(79,140,255,0.20)" not in css              # old blue landing glow gone
     # Perf: the expensive blur filters are gone (gradients replace them).
     assert "blur(7px)" not in css
     assert "blur(34px)" not in css
