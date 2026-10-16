@@ -2,7 +2,8 @@
 
 This file points an AI agent at the right contract for **operating** the router over
 its API (registering servers, keys, virtual profiles, settings). For *contributing to
-the codebase*, follow the structure and patterns in the source and the tests.
+the codebase* — editing the source, running the tests, adding a migration — see the
+development guide: [`docs/development.md`](docs/development.md).
 
 ## Start here
 
@@ -18,6 +19,9 @@ the codebase*, follow the structure and patterns in the source and the tests.
 4. **MCP (agent-native) surface:** [`docs/mcp.md`](docs/mcp.md) — an MCP server that wraps
    the admin API as agent tools, so an agent can configure a live server using only MCP
    tools and one admin token.
+5. **Contributing to the code:** [`docs/development.md`](docs/development.md) — how to run
+   the router and tests, the repo layout, the conventions the code enforces, and the
+   model → migration → handler → template → test loop for adding a feature.
 
 ## Two different APIs — do not confuse them
 

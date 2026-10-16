@@ -193,6 +193,7 @@ data/                     # SQLite (WAL) + config.yaml (gitignored)
 - Admin REST API (configure the router, incl. from an AI agent): [`docs/admin-api.md`](docs/admin-api.md)
 - MCP server (configure the router via agent tools): [`docs/mcp.md`](docs/mcp.md)
 - Agent entry point: [`AGENTS.md`](AGENTS.md)
+- Development guide (contributing to the code): [`docs/development.md`](docs/development.md)
 - Deployment runbook: [`docs/deployment.md`](docs/deployment.md)
 - Security & hardening: [`docs/security.md`](docs/security.md)
 
