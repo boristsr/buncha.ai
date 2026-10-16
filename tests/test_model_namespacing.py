@@ -316,6 +316,43 @@ def test_models_listing_keeps_same_model_on_two_servers_distinct():
         _cleanup([a, b], [])
 
 
+def test_models_page_lists_bare_ids_grouped_and_excludes_virtual():
+    """The Models page adds a bare-id view (#34): the same engine id on two servers shows once,
+    grouped with both servers, and a virtual profile name never appears as a bare id."""
+    admin = _admin_id()
+    tag = uuid.uuid4().hex[:8]
+    a = _seed_server(f"bare-a-{tag}", admin)
+    b = _seed_server(f"bare-b-{tag}", admin)
+    _seed_model(a, f"dup-{tag}")
+    _seed_model(b, f"dup-{tag}")
+    # A virtual profile whose NAME is not itself a concrete model id, to prove it is excluded.
+    pid = _seed_profile(admin, f"virt-{tag}", [f"dup-{tag}"], share_scope=ShareScope.owner)
+    try:
+        with TestClient(app) as c:
+            _login_admin(c)
+            page = c.get("/models")
+            assert page.status_code == 200
+            html = page.text
+
+        # Slice to just the bare section (the intro paragraph also mentions "Virtual profiles",
+        # so anchor on the <h2> headings, not the bare words).
+        start = html.find("<h2>Bare model ids")
+        end = html.find("<h2>Virtual profiles")
+        assert start != -1 and end != -1 and end > start
+        bare = html[start:end]
+
+        # The shared bare id appears once, grouped with both servers.
+        assert f'<code class="copyable">dup-{tag}</code>' in bare
+        assert f"bare-a-{tag}, bare-b-{tag}" in bare
+        # The virtual profile name is never presented as a bare id.
+        assert f"virt-{tag}" not in bare
+        # Sanity: the namespaced concrete ids still appear above the bare section.
+        assert f"bare-a-{tag}/dup-{tag}" in html[:start]
+        assert f"bare-b-{tag}/dup-{tag}" in html[:start]
+    finally:
+        _cleanup([a, b], [pid])
+
+
 # --------------------------------------------------------------------------- slug validation
 def test_server_name_rejects_non_slug():
     with TestClient(app) as c:

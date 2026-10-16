@@ -1276,6 +1276,21 @@ async def models_page(
                 "context_length": sm.context_length,
             })
     concrete.sort(key=lambda c: c["public_id"])
+
+    # Bare engine ids (#34): the model id without the `server/` prefix. The same bare id hosted by
+    # several authorized servers is grouped into one row listing every server that offers it, so a
+    # repeated id is not duplicated. Virtual profiles are excluded — this is concrete engine ids
+    # only. A bare id is itself requestable: resolve_candidates_full matches it against concrete
+    # models across the viewer's authorized servers (and lets the router choose among them).
+    bare_map: dict[str, list[str]] = {}
+    for c in concrete:
+        bare_map.setdefault(c["model_id"], []).append(c["server"])
+    bare = [
+        {"model_id": mid, "servers": sorted(set(names))}
+        for mid, names in bare_map.items()
+    ]
+    bare.sort(key=lambda b: b["model_id"])
+
     profiles: list[dict] = []
     for p in await accessible_profiles(db, user.id):
         owner = await db.get(User, p.owner_id)
@@ -1289,7 +1304,7 @@ async def models_page(
             "own": p.owner_id == user.id,
         })
     profiles.sort(key=lambda p: p["public_id"])
-    return render(request, "models.html", user=user, concrete=concrete, profiles=profiles)
+    return render(request, "models.html", user=user, concrete=concrete, bare=bare, profiles=profiles)
 
 
 # --------------------------------------------------------------------------- settings (§10.1, §6.2)

@@ -35,6 +35,32 @@
     </p>
   {% endif %}
 
+  <h2>Bare model ids</h2>
+  <p class="muted">
+    Each engine's own model id, without the <code>server/</code> prefix. The same bare id hosted by
+    several servers is grouped into a single row; the <em>Servers</em> column lists every server that
+    offers it. A bare id is itself requestable — the router resolves it across your authorized
+    servers and picks among them. Virtual profiles are not listed here.
+  </p>
+  {% if bare %}
+    <div class="table-scroll">
+    <table class="data model-browser">
+      <thead><tr><th>Bare model id</th><th>Servers offering it</th><th></th></tr></thead>
+      <tbody>
+        {% for b in bare %}
+          <tr>
+            <td><code class="copyable">{{ b.model_id }}</code></td>
+            <td>{{ b.servers | join(', ') }}</td>
+            <td><button type="button" class="link copy-btn" data-copy="{{ b.model_id }}">Copy</button></td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    </div>
+  {% else %}
+    <p class="muted">No concrete models are advertised yet.</p>
+  {% endif %}
+
   <h2>Virtual profiles</h2>
   {% if profiles %}
     <p class="muted">Request these as <code>username/profile</code>; the router picks a concrete model from the pool.</p>
