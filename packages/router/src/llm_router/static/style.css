@@ -323,7 +323,7 @@ body.has-save-bar { padding-bottom: 4.5rem; }
   .save-bar { animation: save-bar-in 0.2s ease both; }
 }
 
-/* Agent command & deployment settings card */
+/* Tunnel command & deployment settings card */
 .deployment-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.9rem; margin: 0.4rem 0 0; }
 .deployment-field { display: flex; flex-direction: column; gap: 0.3rem; }
 .deployment-field input, .deployment-field select { width: 100%; }

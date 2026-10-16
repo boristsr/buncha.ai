@@ -1352,7 +1352,7 @@ async def models_page(
 
 
 # --------------------------------------------------------------------------- settings (§10.1, §6.2)
-# Settings surfaced as a dedicated "Agent command & deployment" card, with help text.
+# Settings surfaced as a dedicated "Tunnel command & deployment" card, with help text.
 _DEPLOYMENT_SETTINGS: dict[str, str] = {
     "agent_container_name": "Base container name in the generated agent command; the server's name and unique id are appended (docker run --name …).",
     "agent_image": "Docker image the tunnel agent runs (docker run … <image>).",

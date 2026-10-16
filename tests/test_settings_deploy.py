@@ -67,7 +67,7 @@ def test_settings_page_surfaces_deployment_fields():
         _login(c)
         page = c.get("/settings")
     assert page.status_code == 200
-    assert "Agent command" in page.text
+    assert "Tunnel command" in page.text
     for key in ("agent_container_name", "agent_image", "public_url", "allow_private_engine_urls"):
         assert key in page.text
     # The account-signup gate is surfaced on the same page.
