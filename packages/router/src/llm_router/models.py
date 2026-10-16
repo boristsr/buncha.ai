@@ -176,6 +176,10 @@ class RequestLog(SQLModel, table=True):
     ttft_ms: int | None = None
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
+    # Cached input tokens (#66): the portion of the prompt served from a prompt/KV cache, when the
+    # engine reports it (OpenAI/vLLM usage.prompt_tokens_details.cached_tokens, or Anthropic-style
+    # cache_read_input_tokens). None means "not reported", distinct from a genuine 0.
+    cached_tokens: int | None = None
     key_priority: KeyPriority | None = None
     request_priority: KeyPriority | None = None
     streamed: bool = False

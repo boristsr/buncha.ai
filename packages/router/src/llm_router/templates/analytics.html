@@ -20,6 +20,8 @@
     <div class="stat"><span class="stat-value">{{ stats.avg_ttft_ms if stats.avg_ttft_ms is not none else '—' }}</span><span class="stat-label">Avg TTFT (ms)</span></div>
     <div class="stat"><span class="stat-value">{{ stats.prompt_tokens }}</span><span class="stat-label">Prompt tokens</span></div>
     <div class="stat"><span class="stat-value">{{ stats.completion_tokens }}</span><span class="stat-label">Completion tokens</span></div>
+    <div class="stat"><span class="stat-value">{{ stats.cached_tokens }}</span><span class="stat-label">Cached input</span></div>
+    <div class="stat"><span class="stat-value">{{ stats.uncached_tokens }}</span><span class="stat-label">Uncached input</span></div>
   </section>
 
   <h2>Requests over time</h2>
@@ -76,7 +78,7 @@
   <h2>By user</h2>
   {% if by_user %}
     <table class="data">
-      <thead><tr><th>User</th><th>Requests</th><th>Errors</th><th>Prompt tokens</th><th>Completion tokens</th><th>Total tokens</th><th>Avg latency (ms)</th></tr></thead>
+      <thead><tr><th>User</th><th>Requests</th><th>Errors</th><th>Prompt tokens</th><th>Cached input</th><th>Uncached input</th><th>Completion tokens</th><th>Total tokens</th><th>Avg latency (ms)</th></tr></thead>
       <tbody>
         {% for row in by_user %}
           <tr>
@@ -84,6 +86,8 @@
             <td>{{ row.count }}</td>
             <td>{{ row.errors }}</td>
             <td>{{ row.prompt_tokens }}</td>
+            <td>{{ row.cached_tokens }}</td>
+            <td>{{ row.uncached_tokens }}</td>
             <td>{{ row.completion_tokens }}</td>
             <td>{{ row.total_tokens }}</td>
             <td>{{ row.avg_latency_ms if row.avg_latency_ms is not none else '—' }}</td>
@@ -98,7 +102,7 @@
   <h2>By API key</h2>
   {% if by_key %}
     <table class="data">
-      <thead><tr><th>API key</th><th>Requests</th><th>Errors</th><th>Prompt tokens</th><th>Completion tokens</th><th>Total tokens</th><th>Avg latency (ms)</th></tr></thead>
+      <thead><tr><th>API key</th><th>Requests</th><th>Errors</th><th>Prompt tokens</th><th>Cached input</th><th>Uncached input</th><th>Completion tokens</th><th>Total tokens</th><th>Avg latency (ms)</th></tr></thead>
       <tbody>
         {% for row in by_key %}
           <tr>
@@ -106,6 +110,8 @@
             <td>{{ row.count }}</td>
             <td>{{ row.errors }}</td>
             <td>{{ row.prompt_tokens }}</td>
+            <td>{{ row.cached_tokens }}</td>
+            <td>{{ row.uncached_tokens }}</td>
             <td>{{ row.completion_tokens }}</td>
             <td>{{ row.total_tokens }}</td>
             <td>{{ row.avg_latency_ms if row.avg_latency_ms is not none else '—' }}</td>

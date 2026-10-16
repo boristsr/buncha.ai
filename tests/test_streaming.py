@@ -77,8 +77,9 @@ async def _chat(request: Request):
                 await asyncio.sleep(gap)
             yield b'data: {"choices":[{"delta":{"content":" world"}}]}\n\n'
             if body.get("include_usage"):
-                # OpenAI stream_options.include_usage style: a final usage-only chunk.
-                yield b'data: {"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}\n\n'
+                # OpenAI stream_options.include_usage style: a final usage-only chunk,
+                # now also carrying cached input (#66) under prompt_tokens_details.
+                yield b'data: {"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7,"prompt_tokens_details":{"cached_tokens":3}}}\n\n'
             yield b"data: [DONE]\n\n"
             ENGINE_STATE[tid] = "completed"
         except (GeneratorExit, asyncio.CancelledError):
@@ -480,6 +481,7 @@ async def test_streaming_usage_and_routing_fields():
     # Usage captured from the SSE usage chunk.
     assert row.completion_tokens == 2
     assert row.prompt_tokens == 5
+    assert row.cached_tokens == 3          # cached input captured from the usage chunk (#66)
     # Routing-analytics fields captured on the hot path.
     assert row.pin_state == "created"      # first request for this key + model
     assert row.model_status == "ready"     # discovery-populated ServerModel

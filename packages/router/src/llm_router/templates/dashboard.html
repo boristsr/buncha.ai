@@ -24,6 +24,14 @@
       <span class="stat-value">{{ stats.avg_ttft_ms if stats.avg_ttft_ms is not none else '—' }}</span>
       <span class="stat-label">Avg TTFT (ms)</span>
     </div>
+    <div class="stat">
+      <span class="stat-value">{{ stats.cached_tokens }}</span>
+      <span class="stat-label">Cached input (24h)</span>
+    </div>
+    <div class="stat">
+      <span class="stat-value">{{ stats.uncached_tokens }}</span>
+      <span class="stat-label">Uncached input (24h)</span>
+    </div>
   </section>
 
   <h2>Servers</h2>

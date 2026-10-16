@@ -55,6 +55,9 @@ async def summary(db: AsyncSession, *, since: datetime, user_id: int | None = No
     avg_ttft = await db.scalar(select(func.avg(RequestLog.ttft_ms)).where(*conds))
     in_tok = await db.scalar(select(func.coalesce(func.sum(RequestLog.prompt_tokens), 0)).where(*conds)) or 0
     out_tok = await db.scalar(select(func.coalesce(func.sum(RequestLog.completion_tokens), 0)).where(*conds)) or 0
+    # Cached input tokens (#66): only rows where the engine reported a cached count contribute;
+    # a NULL (not reported) counts as 0 here, so `uncached` is "prompt minus known-cached".
+    cached_tok = await db.scalar(select(func.coalesce(func.sum(RequestLog.cached_tokens), 0)).where(*conds)) or 0
     return {
         "total": int(total),
         "errors": int(errors),
@@ -63,6 +66,8 @@ async def summary(db: AsyncSession, *, since: datetime, user_id: int | None = No
         "avg_ttft_ms": round(avg_ttft, 1) if avg_ttft is not None else None,
         "prompt_tokens": int(in_tok),
         "completion_tokens": int(out_tok),
+        "cached_tokens": int(cached_tok),
+        "uncached_tokens": int(in_tok) - int(cached_tok),
     }
 
 
@@ -153,6 +158,7 @@ async def usage_by_user(
                 func.sum(err),
                 func.coalesce(func.sum(RequestLog.prompt_tokens), 0),
                 func.coalesce(func.sum(RequestLog.completion_tokens), 0),
+                func.coalesce(func.sum(RequestLog.cached_tokens), 0),
                 func.avg(RequestLog.latency_ms),
             )
             .outerjoin(User, RequestLog.user_id == User.id)
@@ -171,9 +177,11 @@ async def usage_by_user(
             "prompt_tokens": int(ptok or 0),
             "completion_tokens": int(ctok or 0),
             "total_tokens": int((ptok or 0) + (ctok or 0)),
+            "cached_tokens": int(cached or 0),
+            "uncached_tokens": int(ptok or 0) - int(cached or 0),
             "avg_latency_ms": round(avg, 1) if avg is not None else None,
         }
-        for uid, username, cnt, errs, ptok, ctok, avg in rows
+        for uid, username, cnt, errs, ptok, ctok, cached, avg in rows
     ]
 
 
@@ -197,6 +205,7 @@ async def usage_by_key(
                 func.sum(err),
                 func.coalesce(func.sum(RequestLog.prompt_tokens), 0),
                 func.coalesce(func.sum(RequestLog.completion_tokens), 0),
+                func.coalesce(func.sum(RequestLog.cached_tokens), 0),
                 func.avg(RequestLog.latency_ms),
             )
             .outerjoin(ClientKey, RequestLog.key_id == ClientKey.id)
@@ -215,9 +224,11 @@ async def usage_by_key(
             "prompt_tokens": int(ptok or 0),
             "completion_tokens": int(ctok or 0),
             "total_tokens": int((ptok or 0) + (ctok or 0)),
+            "cached_tokens": int(cached or 0),
+            "uncached_tokens": int(ptok or 0) - int(cached or 0),
             "avg_latency_ms": round(avg, 1) if avg is not None else None,
         }
-        for kid, name, cnt, errs, ptok, ctok, avg in rows
+        for kid, name, cnt, errs, ptok, ctok, cached, avg in rows
     ]
 
 
@@ -444,6 +455,12 @@ async def recent_requests(
             latency_ms=log.latency_ms, ttft_ms=log.ttft_ms, queue_wait_ms=log.queue_wait_ms,
             prompt_tokens=log.prompt_tokens, completion_tokens=log.completion_tokens,
         )
+        # Cached vs uncached input (#66): uncached is only known when the engine reported a
+        # cached count; otherwise it stays None (unknown), distinct from a genuine 0.
+        cached = log.cached_tokens
+        uncached = None
+        if log.prompt_tokens is not None and cached is not None:
+            uncached = log.prompt_tokens - cached
         out.append({
             "id": log.id, "ts": log.ts,
             "client_ip": log.client_ip, "key_id": log.key_id, "key_name": key_name, "username": username,
@@ -454,6 +471,7 @@ async def recent_requests(
             "latency_ms": log.latency_ms, "prompt_tokens": log.prompt_tokens,
             "completion_tokens": log.completion_tokens, "pin_state": log.pin_state,
             "model_status": log.model_status, "streamed": log.streamed,
+            "cached_tokens": cached, "uncached_tokens": uncached,
             **derived,
         })
     return out

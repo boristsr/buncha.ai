@@ -183,12 +183,14 @@ def _pin_state(ctx: _Ctx, ch: Choice) -> str:
 
 def _log_row(ctx: _Ctx, ch: Choice, resolved: str | None, *, status: int, error_class: str | None,
              latency_ms: int, ttft_ms: int | None, streamed: bool,
-             prompt_tokens: int | None = None, completion_tokens: int | None = None) -> None:
+             prompt_tokens: int | None = None, completion_tokens: int | None = None,
+             cached_tokens: int | None = None) -> None:
     enqueue_log({
         "key_id": ctx.principal.key_id, "user_id": ctx.principal.user_id, "server_id": ch.server.id,
         "model_requested": ctx.requested, "model_resolved": resolved, "virtual_profile": ctx.virtual_profile,
         "status": status, "error_class": error_class, "latency_ms": latency_ms, "ttft_ms": ttft_ms,
         "prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens,
+        "cached_tokens": cached_tokens,
         "key_priority": ctx.principal.priority, "request_priority": ctx.request_priority,
         "streamed": streamed,
         # Routing analytics (§11): client address, queue wait, pin outcome, model warmth.
@@ -222,11 +224,33 @@ def _record_rejection(ctx: _Ctx, ch: Choice, resolved: str | None, start: float,
              latency_ms=latency_ms, ttft_ms=None, streamed=False)
 
 
+def _extract_cached_tokens(usage: dict) -> int | None:
+    """Cached input tokens from an engine usage object, or None when not reported.
+
+    Handles the shapes engines actually emit: OpenAI / vLLM nest them under
+    ``prompt_tokens_details.cached_tokens``; some engines put ``cached_tokens`` at the top level;
+    Anthropic-style usage reports them as ``cache_read_input_tokens``. A reported 0 is kept
+    (it means "nothing was cached"), so it stays distinct from None ("unknown").
+    """
+    details = usage.get("prompt_tokens_details")
+    if isinstance(details, dict):
+        cached = details.get("cached_tokens")
+        if isinstance(cached, int):
+            return cached
+    top = usage.get("cached_tokens")
+    if isinstance(top, int):
+        return top
+    read = usage.get("cache_read_input_tokens")
+    if isinstance(read, int):
+        return read
+    return None
+
+
 async def _complete_success(ctx: _Ctx, ch: Choice, resolved: str | None, start: float,
                             resp: httpx.Response) -> None:
     """Non-streaming completion: metrics + log + pin refresh + Responses response_id."""
     latency_ms = int((time.monotonic() - start) * 1000)
-    prompt_tokens = completion_tokens = None
+    prompt_tokens = completion_tokens = cached_tokens = None
     data = None
     try:
         data = resp.json()
@@ -237,13 +261,15 @@ async def _complete_success(ctx: _Ctx, ch: Choice, resolved: str | None, start: 
         if isinstance(usage, dict):
             prompt_tokens = usage.get("prompt_tokens")
             completion_tokens = usage.get("completion_tokens")
+            cached_tokens = _extract_cached_tokens(usage)
     tps = None
     if completion_tokens and latency_ms > 0:
         tps = completion_tokens / (latency_ms / 1000.0)
     metrics_registry.get(ch.server.id).update(latency_ms=latency_ms, ttfb_ms=latency_ms, tps=tps, ok=True)
     _log_row(ctx, ch, resolved, status=resp.status_code, error_class=None,
              latency_ms=latency_ms, ttft_ms=latency_ms, streamed=False,
-             prompt_tokens=prompt_tokens, completion_tokens=completion_tokens)
+             prompt_tokens=prompt_tokens, completion_tokens=completion_tokens,
+             cached_tokens=cached_tokens)
     await pin_table.set(ctx.principal.key_id, ctx.requested, ch.server.id, get_settings().pin_ttl_s)
     if ctx.path in _RESPONSES_FAMILY and isinstance(data, dict):
         rid = data.get("id")
@@ -253,19 +279,22 @@ async def _complete_success(ctx: _Ctx, ch: Choice, resolved: str | None, start: 
 
 def _make_completion(ctx: _Ctx, ch: Choice, resolved: str | None, start: float, slot: Slot):
     """Streaming completion: returns (on_complete, on_first_chunk, on_usage) hooks."""
-    state = {"ttft_ms": None, "prompt_tokens": None, "completion_tokens": None}
+    state = {"ttft_ms": None, "prompt_tokens": None, "completion_tokens": None, "cached_tokens": None}
 
     def on_first_chunk() -> None:
         if state["ttft_ms"] is None:
             state["ttft_ms"] = int((time.monotonic() - start) * 1000)
 
-    def on_usage(prompt_tokens: int | None, completion_tokens: int | None) -> None:
+    def on_usage(prompt_tokens: int | None, completion_tokens: int | None,
+                 cached_tokens: int | None = None) -> None:
         # Best-effort usage from an OpenAI stream that carries a usage chunk
         # (stream_options.include_usage); engines that omit it leave these None.
         if prompt_tokens is not None:
             state["prompt_tokens"] = prompt_tokens
         if completion_tokens is not None:
             state["completion_tokens"] = completion_tokens
+        if cached_tokens is not None:
+            state["cached_tokens"] = cached_tokens
 
     async def on_complete(*, ok: bool = True, status: int = 200) -> None:
         latency_ms = int((time.monotonic() - start) * 1000)
@@ -285,7 +314,8 @@ def _make_completion(ctx: _Ctx, ch: Choice, resolved: str | None, start: float, 
         _log_row(ctx, ch, resolved, status=status if ok else 502,
                  error_class=None if ok else "stream_error",
                  latency_ms=latency_ms, ttft_ms=ttft_ms, streamed=True,
-                 prompt_tokens=state["prompt_tokens"], completion_tokens=completion)
+                 prompt_tokens=state["prompt_tokens"], completion_tokens=completion,
+                 cached_tokens=state["cached_tokens"])
         if ok:
             await pin_table.set(ctx.principal.key_id, ctx.requested, ch.server.id, get_settings().pin_ttl_s)
 
@@ -301,13 +331,13 @@ def _sse_error_event(exc: BaseException) -> bytes:
     return ("data: " + json.dumps(payload) + "\n\n").encode("utf-8")
 
 
-def _scan_sse_usage(chunk: bytes) -> tuple[int | None, int | None]:
-    """Best-effort (prompt, completion) token capture from an SSE chunk.
+def _scan_sse_usage(chunk: bytes) -> tuple[int | None, int | None, int | None]:
+    """Best-effort (prompt, completion, cached) token capture from an SSE chunk.
 
     Only OpenAI streams that emit a usage object (``stream_options.include_usage``)
     carry it; everything else is skipped defensively so passthrough stays byte-for-byte.
     """
-    prompt = completion = None
+    prompt = completion = cached = None
     for line in chunk.split(b"\n"):
         line = line.strip()
         if not line.startswith(b"data:"):
@@ -328,7 +358,10 @@ def _scan_sse_usage(chunk: bytes) -> tuple[int | None, int | None]:
                 prompt = p
             if isinstance(c, int):
                 completion = c
-    return prompt, completion
+            cached_tokens = _extract_cached_tokens(usage)
+            if cached_tokens is not None:
+                cached = cached_tokens
+    return prompt, completion, cached
 
 
 async def _sse_stream(resp: httpx.Response, client: httpx.AsyncClient,
@@ -354,9 +387,9 @@ async def _sse_stream(resp: httpx.Response, client: httpx.AsyncClient,
                 yield _sse_error_event(exc)
                 break
             on_first_chunk()
-            prompt, completion = _scan_sse_usage(chunk)
-            if prompt is not None or completion is not None:
-                on_usage(prompt, completion)
+            prompt, completion, cached = _scan_sse_usage(chunk)
+            if prompt is not None or completion is not None or cached is not None:
+                on_usage(prompt, completion, cached)
             yield chunk
             read_task = asyncio.ensure_future(it.__anext__())
     finally:
