@@ -134,8 +134,8 @@ def test_landing_page_has_image_placeholders_with_alt_text():
 
 def test_landing_page_has_animated_background():
     """#77: the landing page renders a behind-content animated background — a dense node-link
-    network (nodes + wires + data-flow pulses), filled geometric shapes, and blurred glows —
-    landing-only, with motion gated behind prefers-reduced-motion."""
+    network (varied-size nodes + wires + comet-style data-flow packets), filled geometric shapes,
+    and blurred glows — landing-only, with motion gated behind prefers-reduced-motion."""
     with TestClient(app) as c:
         html = c.get("/").text
     # The background layer and its geometry are present and hidden from assistive tech.
@@ -143,11 +143,15 @@ def test_landing_page_has_animated_background():
     assert 'aria-hidden="true"' in html
     assert 'class="landing-geo"' in html
     assert "landing-glow" in html
-    # Dense network: many nodes (cores + halos) and many wires, plus the data-flow overlay.
+    # Dense network: many nodes (cores + halos) and many wires, plus the comet trail + head layers.
     assert html.count("<circle") >= 30
-    assert html.count("<line") >= 30
+    assert html.count("<line") >= 60
     assert 'class="geo-flow"' in html
-    assert 'pathLength="100"' in html
+    assert 'class="geo-trail"' in html
+    assert html.count('pathLength="100"') >= 60
+    # Nodes have a clear size hierarchy: large hubs and small minor nodes.
+    assert '<circle cx="430" cy="420" r="19"' in html   # a large hub core
+    assert '<circle cx="300" cy="90" r="5"' in html     # a tiny minor-node core
     # Filled shapes (triangles + hexagon); the old wireframe boxes are gone.
     assert html.count("<polygon") >= 3
     assert "<rect" not in html
@@ -160,16 +164,21 @@ def test_landing_page_has_animated_background():
     # static and hides the flow pulses).
     css = TestClient(app).get("/static/style.css").text
     assert ".landing-geo .node-cores circle { fill:" in css
-    assert ".landing-geo .geo-flow line {" in css          # flow hidden (opacity 0) by default
+    assert ".landing-geo .geo-trail line {" in css         # trail hidden (opacity 0) by default
+    assert ".landing-geo .geo-flow line {" in css          # head dot hidden (opacity 0) by default
     assert ".landing-hero, .landing-features, .landing-shots { position: relative; z-index: 1; }" in css
     assert "@keyframes landing-geo-drift" in css
     assert "@keyframes landing-node-pulse" in css
     assert "@keyframes landing-flow" in css
     gate = css.index("@media (prefers-reduced-motion: no-preference)", css.index("landing-node-pulse"))
-    window = css[gate:gate + 1200]
+    window = css[gate:gate + 2200]
     assert ".geo-net { animation: landing-geo-drift" in window
     assert ".node-halos circle { animation: landing-node-pulse" in window
-    assert ".geo-flow line {" in window and "animation: landing-flow" in window
+    # Comet: a faint trail dash and a bright head-dot dash, animated as four offset waves.
+    assert ".geo-trail line {" in window and "stroke-dasharray: 82 18" in window
+    assert ".geo-flow line {" in window and "stroke-dasharray: 2 98" in window
+    assert "animation: landing-flow" in window
+    assert "animation-delay: 0.85s" in window
 
 
 def test_authenticated_root_still_renders_the_dashboard():
