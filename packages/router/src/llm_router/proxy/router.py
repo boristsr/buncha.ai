@@ -40,7 +40,7 @@ from ..auth.keys import KeyPrincipal, require_client_key
 from ..config import get_settings
 from ..db import session_scope
 from ..models import KeyPriority, ModelStatus, ResponseState, Server, ServerModel, User
-from ..names import public_id
+from ..names import public_id, split_prefixed
 from ..routing import sticky
 from ..routing.log_writer import enqueue_log
 from ..routing.metrics import metrics_registry
@@ -427,13 +427,33 @@ async def _capability_candidates(db: AsyncSession, principal: KeyPrincipal) -> l
     ]
 
 
-async def _sticky_choices(db: AsyncSession, prev_id: str, principal: KeyPrincipal) -> list[Choice]:
-    state = await sticky.lookup(db, prev_id)
-    if state is None:
-        raise OpenAIAPIError(
-            400, "Unknown previous_response_id", "invalid_request_error",
-            code="previous_response_id_not_found", param="previous_response_id",
-        )
+async def _chain_matches(db: AsyncSession, principal: KeyPrincipal, requested: str | None, state: ResponseState) -> bool:
+    """Does this request continue `state`'s chain on the same model? (§6.8)
+
+    `state.model` is the engine's bare model id recorded when the chain was created. A request
+    matches when it names that same model — bare (``gpt-4``) or server-qualified to the chain's
+    own server (``server/gpt-4``). A request naming a different model, or a different server,
+    does not match: the caller then honors the client's explicit model choice and drops the
+    chain rather than overriding the model they asked for.
+    """
+    if requested is None:
+        return True  # model omitted: inherit the chain's model
+    parts = split_prefixed(requested)
+    if parts:
+        prefix, rest = parts
+        named = [s for s in await authorized_servers(db, principal, require_live=False) if s.name == prefix]
+        if named:
+            # An explicitly-named server must be the chain's own server, on the same model.
+            return named[0].id == state.server_id and rest == state.model
+        # Prefix is not an authorized server: the whole string is a bare engine id.
+        return requested == state.model
+    return requested == state.model
+
+
+async def _sticky_choices(db: AsyncSession, state: ResponseState, principal: KeyPrincipal) -> list[Choice]:
+    """Hard-route a chain turn to the server holding its conversation state (§6.8). The model is
+    already known to match the request (checked by ``_chain_matches``); the chain's model is
+    served and the request's ``previous_response_id`` is forwarded so the engine continues it."""
     if state.key_id is not None and state.key_id != principal.key_id:
         raise OpenAIAPIError(
             400, "previous_response_id does not belong to this key", "invalid_request_error",
@@ -513,13 +533,29 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
 
     # STICKY (§6.8) for the Responses API; otherwise resolve + filter + order.
     prev_id = payload.get("previous_response_id") if payload is not None else None
-    sticky_route = path in _RESPONSES_FAMILY and bool(prev_id)
     logged_model = requested or path  # a capability endpoint has no model to name
     profile = None
-    if sticky_route:
-        choices = await _sticky_choices(db, str(prev_id), principal)
-        pinned_id = None
-    else:
+    choices: list[Choice] | None = None
+    pinned_id: int | None = None
+    sticky_route = False
+    # A previous_response_id whose chain was built on a different model (or a different named
+    # server) than the client now requests: honor the model choice and drop the chain.
+    ignore_prev = False
+
+    if path in _RESPONSES_FAMILY and prev_id:
+        state = await sticky.lookup(db, str(prev_id))
+        if state is None:
+            raise OpenAIAPIError(
+                400, "Unknown previous_response_id", "invalid_request_error",
+                code="previous_response_id_not_found", param="previous_response_id",
+            )
+        if await _chain_matches(db, principal, requested, state):
+            choices = await _sticky_choices(db, state, principal)
+            sticky_route = True
+        else:
+            ignore_prev = True
+
+    if choices is None:
         cands: list[tuple[Server, ServerModel]] | None = None
         if requested is not None:
             try:
@@ -553,17 +589,26 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
         attempts += 1
         resolved = ch.model if requested is not None else None
         forward_body = raw_body
-        if requested is not None and resolved != requested:
+        rewrite_model = requested is not None and resolved != requested
+        if rewrite_model or ignore_prev:
             if payload is None:  # multipart: splice the model part, keep the file bytes intact
-                rewritten = multipart.rewrite_model(raw_body, resolved)
-                if rewritten is None:
-                    raise OpenAIAPIError(
-                        400, "Could not rewrite the 'model' form field: send the model as a "
-                             "plain form field named 'model'", "invalid_request_error", param="model",
-                    )
-                forward_body = rewritten
+                if rewrite_model:
+                    rewritten = multipart.rewrite_model(raw_body, resolved)
+                    if rewritten is None:
+                        raise OpenAIAPIError(
+                            400, "Could not rewrite the 'model' form field: send the model as a "
+                                 "plain form field named 'model'", "invalid_request_error", param="model",
+                        )
+                    forward_body = rewritten
             else:
-                forward_body = json.dumps({**payload, "model": resolved}).encode("utf-8")
+                new_payload = dict(payload)
+                if rewrite_model:
+                    new_payload["model"] = resolved
+                if ignore_prev:
+                    # The chain is dropped: forwarding a foreign previous_response_id would only
+                    # make the target engine reject a response it never produced.
+                    new_payload.pop("previous_response_id", None)
+                forward_body = json.dumps(new_payload).encode("utf-8")
 
         try:
             enqueue_at = time.monotonic()

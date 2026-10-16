@@ -145,6 +145,11 @@ overriding scoring and load balancing (§6.8). The router records `response_id �
 model)` only — it never stores the response body — so retrieve, cancel, and delete work
 against the engine that owns the chain.
 
+- A chain is honored only when the follow-up names the **same model** — bare (`gpt-4`) or
+  server-qualified to the owning server (`server/gpt-4`). A follow-up that requests a
+  **different model**, or names a different server, is treated as a fresh request for that
+  model: the router respects the client's model choice and drops `previous_response_id`
+  instead of overriding the model back to the chain's.
 - Records expire after `LLM_ROUTER_RESPONSE_STATE_TTL_S` (default 3600 s); an expired chain is
   a 400 with `code: "previous_response_id_not_found"`.
 - Records are key-scoped. Another key asking for the same id gets 404 `response_not_found`,

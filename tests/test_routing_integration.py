@@ -190,6 +190,42 @@ async def test_sticky_responses_hard_routes_to_owning_server():
         await _shutdown(engine_a, engine_b, router)
 
 
+async def test_sticky_conflict_honors_model_and_drops_chain():
+    """A `previous_response_id` chain built on model M, continued with a *different* model X,
+    must honor the requested model (route X normally) instead of overriding it back to M (§6.8)."""
+    model_m = f"chainM-{uuid.uuid4().hex[:8]}"
+    model_x = f"otherX-{uuid.uuid4().hex[:8]}"
+    port_a, port_b, router_port = _free_port(), _free_port(), _free_port()
+    engine_a = await _start(_make_engine(model_m, "A"), port_a)
+    engine_b = await _start(_make_engine(model_x, "B"), port_b)
+    router = await _start(router_app, router_port)
+    try:
+        admin_id = await _admin_id()
+        key = await _create_key(admin_id)
+        server_a = await _create_server(admin_id, port_a)
+        server_b = await _create_server(admin_id, port_b)
+        assert await _wait_models(server_a) and await _wait_models(server_b)
+
+        headers = {"Authorization": f"Bearer {key}"}
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}", headers=headers) as client:
+            first = await client.post("/v1/responses", json={"model": model_m, "input": "hi"})
+            assert first.status_code == 200
+            assert first.json()["served_by"] == "A"
+            response_id = first.json()["id"]  # chain recorded on server A, model M
+
+            # Continue the chain but ask for a different model: the model choice wins, the chain
+            # is dropped, and the request routes to the server that actually hosts X (not A).
+            follow = await client.post(
+                "/v1/responses",
+                json={"model": model_x, "input": "again", "previous_response_id": response_id},
+            )
+            assert follow.status_code == 200, follow.text
+            assert follow.json()["served_by"] == "B"
+            assert follow.json()["model"] == model_x
+    finally:
+        await _shutdown(engine_a, engine_b, router)
+
+
 async def test_queue_saturates_and_rejects_over_cap_with_503():
     """A saturated server queues requests up to its per-server cap, then rejects the
     overflow with an OpenAI-format 503 + Retry-After (§6.2)."""

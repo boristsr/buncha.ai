@@ -4,6 +4,10 @@ A request carrying `previous_response_id` hard-routes to the server that produce
 response — a hard constraint that overrides virtual resolution, scoring, and load
 balancing. State lives in `ResponseState`; lookups use the request's own session (the
 write is a small async upsert, never a blocking call).
+
+The chain is honored only when the follow-up names the same model as the recorded one; a
+follow-up for a different model (or a different named server) respects the client's model
+choice and drops the chain — that decision lives in `proxy.router._chain_matches`.
 """
 from __future__ import annotations
 
