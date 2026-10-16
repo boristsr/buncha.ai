@@ -13,6 +13,7 @@ import uuid
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import select
 
 from llm_router.auth.keys import KeyPrincipal
@@ -501,3 +502,59 @@ def test_username_unique_and_reusable_after_delete():
                       json={"username": dis, "password": "password123"}).status_code == 409
 
     _cleanup_users([new_uid, did])
+
+
+# --------------------------------------------------------------------------- DB-level backstop
+def test_db_index_blocks_active_server_name_dupe():
+    """The partial unique index is the race-proof backstop: two ACTIVE servers cannot share a
+    name even when inserted directly, bypassing the application-layer check."""
+    admin = _admin_id()
+    tag = uuid.uuid4().hex[:8]
+    name = f"dbdupe-{tag}"
+
+    async def _attempt() -> None:
+        async with get_session_factory()() as s:
+            s.add(Server(owner_id=admin, name=name, connect_mode=ConnectMode.direct,
+                         engine_url=DEAD_ENGINE))
+            await s.commit()
+            # A second ACTIVE row with the same name is rejected by the DB, not the app.
+            s.add(Server(owner_id=admin, name=name, connect_mode=ConnectMode.direct,
+                         engine_url=DEAD_ENGINE))
+            with pytest.raises(IntegrityError):
+                await s.commit()
+            await s.rollback()
+
+    asyncio.run(_attempt())
+
+    async def _clean() -> None:
+        async with get_session_factory()() as s:
+            for srv in (await s.exec(select(Server).where(Server.name == name))).all():
+                await s.delete(srv)
+            await s.commit()
+
+    asyncio.run(_clean())
+
+
+def test_db_index_blocks_active_username_dupe():
+    """The active-scoped unique index likewise rejects two ACTIVE users sharing a username."""
+    tag = uuid.uuid4().hex[:8]
+    uname = f"dbuser-{tag}"
+
+    async def _attempt() -> None:
+        async with get_session_factory()() as s:
+            s.add(User(username=uname, password_hash="x"))
+            await s.commit()
+            s.add(User(username=uname, password_hash="x"))
+            with pytest.raises(IntegrityError):
+                await s.commit()
+            await s.rollback()
+
+    asyncio.run(_attempt())
+
+    async def _clean() -> None:
+        async with get_session_factory()() as s:
+            for u in (await s.exec(select(User).where(User.username == uname))).all():
+                await s.delete(u)
+            await s.commit()
+
+    asyncio.run(_clean())

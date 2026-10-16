@@ -4,7 +4,7 @@ from __future__ import annotations
 import enum
 from datetime import datetime, timezone
 
-from sqlalchemy import Column, Index, Text, UniqueConstraint
+from sqlalchemy import Column, Index, Text, UniqueConstraint, text
 from sqlmodel import Field, Relationship, SQLModel
 
 
@@ -60,8 +60,17 @@ class VirtualStrategy(str, enum.Enum):
 # --------------------------------------------------------------------------- tables
 class User(SQLModel, table=True):
     __tablename__ = "user"
+    # Active-scoped uniqueness (§6.5): usernames are unique among live accounts only.
+    # Tombstoned rows (deleted_at set) are excluded from the index, so a deleted account's
+    # name is reusable; disabled-but-not-deleted accounts still reserve theirs.
+    __table_args__ = (
+        Index(
+            "ix_user_username_active", "username", unique=True,
+            sqlite_where=text("deleted_at IS NULL"),
+        ),
+    )
     id: int | None = Field(default=None, primary_key=True)
-    username: str = Field(unique=True, index=True)
+    username: str  # unique among active rows via ix_user_username_active
     email: str | None = None
     password_hash: str = Field(repr=False)
     is_admin: bool = False
@@ -85,6 +94,16 @@ class ClientKey(SQLModel, table=True):
 
 
 class Server(SQLModel, table=True):
+    # Active-scoped uniqueness (§6.5): server names are unique among live servers only,
+    # globally across owners so the `server/model` namespace prefix stays unambiguous.
+    # Tombstoned servers keep their friendly name for analytics but are excluded here, so a
+    # name becomes reusable once every copy of it has been deleted.
+    __table_args__ = (
+        Index(
+            "ix_server_name_active", "name", unique=True,
+            sqlite_where=text("deleted_at IS NULL"),
+        ),
+    )
     id: int | None = Field(default=None, primary_key=True)
     owner_id: int = Field(foreign_key="user.id", index=True)
     name: str

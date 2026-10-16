@@ -162,11 +162,11 @@ async def _create_key(user_id: int) -> str:
     return raw
 
 
-async def _create_direct_server(owner_id: int, engine_port: int) -> int:
+async def _create_direct_server(owner_id: int, engine_port: int, name: str = "direct") -> int:
     factory = get_session_factory()
     async with factory() as session:
         server = Server(
-            owner_id=owner_id, name="direct", connect_mode=ConnectMode.direct,
+            owner_id=owner_id, name=name, connect_mode=ConnectMode.direct,
             engine_url=f"http://127.0.0.1:{engine_port}", share_scope=ShareScope.owner,
         )
         session.add(server)
@@ -421,9 +421,11 @@ async def test_failover_before_first_byte():
     try:
         admin_id = await _admin_id()
         key = await _create_key(admin_id)
-        # Lower server id first so the failing server is the primary candidate.
-        bad_server = await _create_direct_server(admin_id, bad_port)
-        good_server = await _create_direct_server(admin_id, good_port)
+        # Lower server id first so the failing server is the primary candidate. Distinct
+        # names keep both active servers legal under the active-scoped unique index; failover
+        # is driven by the shared model, not the server name.
+        bad_server = await _create_direct_server(admin_id, bad_port, name="direct-bad")
+        good_server = await _create_direct_server(admin_id, good_port, name="direct-good")
         model = "chat-failover"
         await _seed_server_model(bad_server, model)
         await _seed_server_model(good_server, model)
