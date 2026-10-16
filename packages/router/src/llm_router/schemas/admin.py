@@ -95,6 +95,9 @@ class ServerCreate(BaseModel):
     max_concurrent: int = Field(default=1, ge=1, le=64)
     node_type: NodeType = NodeType.auto
     share_scope: ShareScope = ShareScope.owner
+    # Manual on/off switch (#33) at creation (#61): default True; pass False to register a
+    # server that is present but not yet routable (e.g. staged before its agent connects).
+    enabled: bool = True
     # Direct mode only: the upstream engine's API key, encrypted at rest (§11).
     upstream_api_key: str | None = None
 
@@ -118,6 +121,10 @@ class ServerOut(BaseModel):
     online: bool = False  # live tunnel connection present (§4)
     enabled: bool = True  # manual on/off switch (#33); disabled servers are never routed to
     deleted: bool = False  # soft-deleted tombstone (§16.8)
+    # Confirm-routable signal (#61): discovered models on this server, and whether it can
+    # currently serve at least one of them (enabled + live + has models + not deleted).
+    model_count: int = 0
+    routable: bool = False
 
 
 class ServerCreated(ServerOut):

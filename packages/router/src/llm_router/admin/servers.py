@@ -9,7 +9,7 @@ while preserving its metrics and request attribution (§16.8).
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from sqlalchemy import delete
+from sqlalchemy import delete, func
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
@@ -18,7 +18,7 @@ from ..auth.tokens import generate_tunnel_token, hash_token
 from ..command import generate_docker_command
 from ..config import get_settings
 from ..db import session_scope
-from ..models import ConnectMode, Server, ServerStatus, ServerUser, User
+from ..models import ConnectMode, Server, ServerModel, ServerStatus, ServerUser, User
 from ..names import SLUG_HINT, is_slug
 from ..proxy.discovery import discover_server
 from ..proxy.ssrf import validate_engine_url
@@ -37,7 +37,13 @@ async def _close_live(server_id: int) -> None:
         await conn.close(1000, "revoked")
 
 
-def _to_out(server: Server) -> ServerOut:
+def _to_out(server: Server, model_count: int) -> ServerOut:
+    online = registry.is_online(server.id)
+    # Live mirrors eligibility (_is_live): a tunnel server is live only with an online agent
+    # connection; a direct server is live unless it is degraded. `routable` is the confirm
+    # signal an agent polls for (#61): enabled + live + at least one discovered model.
+    live = online if server.connect_mode == ConnectMode.tunnel else server.status != ServerStatus.degraded
+    routable = bool(server.enabled and live and model_count > 0 and server.deleted_at is None)
     return ServerOut(
         id=server.id,
         name=server.name,
@@ -49,10 +55,34 @@ def _to_out(server: Server) -> ServerOut:
         share_scope=server.share_scope,
         created_at=server.created_at,
         last_seen_at=server.last_seen_at,
-        online=registry.is_online(server.id),
+        online=online,
         enabled=server.enabled,
         deleted=server.deleted_at is not None,
+        model_count=model_count,
+        routable=routable,
     )
+
+
+async def _model_count(db: AsyncSession, server_id: int) -> int:
+    return int(
+        await db.scalar(
+            select(func.count()).select_from(ServerModel).where(ServerModel.server_id == server_id)
+        )
+        or 0
+    )
+
+
+async def _model_counts(db: AsyncSession, server_ids: list[int]) -> dict[int, int]:
+    if not server_ids:
+        return {}
+    rows = (
+        await db.exec(
+            select(ServerModel.server_id, func.count())
+            .where(ServerModel.server_id.in_(server_ids))
+            .group_by(ServerModel.server_id)
+        )
+    ).all()
+    return {sid: int(cnt) for sid, cnt in rows}
 
 
 async def _get_owned(
@@ -94,6 +124,7 @@ async def create_server(
         max_concurrent=payload.max_concurrent,
         node_type=payload.node_type,
         share_scope=payload.share_scope,
+        enabled=payload.enabled,  # #61: register disabled (not yet routable) if requested
         status=ServerStatus.offline,
     )
     token: str | None = None
@@ -125,7 +156,8 @@ async def create_server(
         await discover_server(server.id)
         await db.refresh(server)
 
-    out = ServerCreated(**_to_out(server).model_dump(), tunnel_token=token, docker_command=command)
+    model_count = await _model_count(db, server.id)
+    out = ServerCreated(**_to_out(server, model_count).model_dump(), tunnel_token=token, docker_command=command)
     return out
 
 
@@ -143,7 +175,8 @@ async def list_servers(
     if not user.is_admin:
         stmt = stmt.where(Server.owner_id == user.id)
     rows = (await db.exec(stmt)).all()
-    return [_to_out(s) for s in rows]
+    counts = await _model_counts(db, [s.id for s in rows])
+    return [_to_out(s, counts.get(s.id, 0)) for s in rows]
 
 
 @router.get("/{server_id}", response_model=ServerOut)
@@ -152,7 +185,8 @@ async def get_server(
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> ServerOut:
-    return _to_out(await _get_owned(server_id, user, db, include_deleted=True))
+    server = await _get_owned(server_id, user, db, include_deleted=True)
+    return _to_out(server, await _model_count(db, server_id))
 
 
 @router.patch("/{server_id}", response_model=ServerOut)
@@ -208,7 +242,7 @@ async def update_server(
     if url_changed and server.connect_mode == ConnectMode.direct:
         await discover_server(server_id)
         await db.refresh(server)
-    return _to_out(server)
+    return _to_out(server, await _model_count(db, server_id))
 
 
 @router.post("/{server_id}/regenerate-token", response_model=ServerCreated)
@@ -229,7 +263,8 @@ async def regenerate_token(
     await db.refresh(server)
     await _close_live(server_id)  # force the agent to reconnect with the new token
     command = generate_docker_command(settings, token, server.engine_url, request)
-    return ServerCreated(**_to_out(server).model_dump(), tunnel_token=token, docker_command=command)
+    model_count = await _model_count(db, server_id)
+    return ServerCreated(**_to_out(server, model_count).model_dump(), tunnel_token=token, docker_command=command)
 
 
 @router.post("/{server_id}/revoke", response_model=ServerOut)
@@ -245,7 +280,7 @@ async def revoke_server(
     await db.commit()
     await db.refresh(server)
     await _close_live(server_id)
-    return _to_out(server)
+    return _to_out(server, await _model_count(db, server_id))
 
 
 async def _set_enabled(server_id: int, user: User, db: AsyncSession, enabled: bool) -> ServerOut:
@@ -256,7 +291,7 @@ async def _set_enabled(server_id: int, user: User, db: AsyncSession, enabled: bo
     db.add(server)
     await db.commit()
     await db.refresh(server)
-    return _to_out(server)
+    return _to_out(server, await _model_count(db, server_id))
 
 
 @router.post("/{server_id}/enable", response_model=ServerOut)

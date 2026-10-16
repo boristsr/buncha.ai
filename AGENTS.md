@@ -37,8 +37,8 @@ curl -s -X POST "${AUTH[@]}" -H "Content-Type: application/json" \
   "$BASE/admin/api/v1/servers" \
   -d '{"name":"gpu1","connect_mode":"tunnel","engine_url":"http://127.0.0.1:8000","max_concurrent":4}'
 
-# run the returned docker_command on the inference host, then poll until online
-curl -s "${AUTH[@]}" "$BASE/admin/api/v1/servers/7"   # wait for "online": true
+# run the returned docker_command on the inference host, then poll until routable
+curl -s "${AUTH[@]}" "$BASE/admin/api/v1/servers/7"   # wait for "routable": true (model_count > 0)
 ```
 
 Direct mode (`"connect_mode":"direct"`) is live immediately — the create runs a health

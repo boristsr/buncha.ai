@@ -131,6 +131,7 @@ unique among **active** entries; a violation is a `422`/`409`.
 | `max_concurrent` | int 1–64 | `1` | concurrency cap on this engine |
 | `node_type` | `fast` \| `slow` \| `auto` | `auto` | node class for routing |
 | `share_scope` | `owner` \| `specific` \| `all` | `owner` | who may use it |
+| `enabled` | bool | `true` | register already-disabled (present but not routable) if `false` |
 | `upstream_api_key` | string \| null | `null` | engine API key, encrypted at rest |
 
 ```bash
@@ -148,6 +149,7 @@ The response is a `ServerCreated` — the server plus two **shown-once** secrets
   "engine_url": "http://127.0.0.1:8000", "status": "offline",
   "node_type": "auto", "max_concurrent": 4, "share_scope": "owner",
   "online": false, "enabled": true, "deleted": false,
+  "model_count": 0, "routable": false,
   "created_at": "2026-10-16T18:40:00Z", "last_seen_at": null,
   "tunnel_token": "tun-…",
   "docker_command": "docker run -d --name llm-router-agent-gpu1-7 --restart unless-stopped \\\n  --network host \\\n  -e ROUTER_URL=\"wss://router.example.com/tunnel\" \\\n  -e TUNNEL_TOKEN=\"tun-…\" \\\n  -e ENGINE_URL=\"http://127.0.0.1:8000\" \\\n  <registry>/llm-router-agent:latest"
@@ -168,12 +170,18 @@ What "live" means depends on `connect_mode`:
 
 ### 4.3 Confirm it is routable
 
-Poll the server until `online` is true (tunnel mode) and check `status`:
+Every server response carries a confirm-routable signal (#61): `model_count` (discovered
+models) and `routable` — `enabled` **and** live **and** at least one model **and** not
+deleted. Poll until `routable` is true:
 
 ```bash
 curl -s "$BASE/admin/api/v1/servers/7" -H "Authorization: Bearer $ADMIN_TOKEN"
-# {"id":7, ..., "status":"online", "online":true, "enabled":true, ...}
+# {"id":7, ..., "status":"online", "online":true, "enabled":true, "model_count":3, "routable":true}
 ```
+
+`online` is tunnel-specific (an agent connection is present); a direct server is live unless
+its `status` is `degraded`. `routable` already folds both modes in, so it is the single field
+an agent should poll.
 
 `GET /admin/api/v1/servers` lists everything (query `?deleted=active|deleted|all`).
 
