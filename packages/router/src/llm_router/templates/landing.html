@@ -10,6 +10,15 @@
     <span class="landing-glow landing-glow-a"></span>
     <span class="landing-glow landing-glow-b"></span>
     <svg class="landing-geo" viewBox="0 0 1200 800" preserveAspectRatio="xMidYMid slice" focusable="false">
+      {# #77: halos use a radial-gradient fill instead of a blur filter — visually a soft glow
+         disc, but far cheaper to animate (no per-frame filter re-rasterisation). #}
+      <defs>
+        <radialGradient id="haloGrad">
+          <stop offset="0" class="halo-core"/>
+          <stop offset="55%" class="halo-mid"/>
+          <stop offset="100%" class="halo-edge"/>
+        </radialGradient>
+      </defs>
       <g class="geo geo-net">
         <g class="geo-edges">
           <line x1="120" y1="150" x2="300" y2="90"/>
@@ -49,49 +58,10 @@
           <line x1="900" y1="640" x2="1040" y2="700"/>
           <line x1="660" y1="700" x2="520" y2="600"/>
         </g>
-        {# #77: comet-style data flow — a faint trail (geo-trail) with a bright round head dot
-           (geo-flow) traces along each wire. pathLength=100 normalises every edge so exactly one
-           packet crosses per cycle regardless of real length; the head dash sits just ahead of the
-           trail so it reads as a dot with a tail. Painted over the wires but under the node cores,
-           so packets vanish into nodes. Hidden entirely under prefers-reduced-motion. #}
-        <g class="geo-trail">
-          <line pathLength="100" x1="120" y1="150" x2="300" y2="90"/>
-          <line pathLength="100" x1="120" y1="150" x2="250" y2="300"/>
-          <line pathLength="100" x1="300" y1="90" x2="470" y2="200"/>
-          <line pathLength="100" x1="300" y1="90" x2="620" y2="120"/>
-          <line pathLength="100" x1="250" y1="300" x2="470" y2="200"/>
-          <line pathLength="100" x1="250" y1="300" x2="430" y2="420"/>
-          <line pathLength="100" x1="250" y1="300" x2="300" y2="560"/>
-          <line pathLength="100" x1="470" y1="200" x2="620" y2="120"/>
-          <line pathLength="100" x1="470" y1="200" x2="640" y2="340"/>
-          <line pathLength="100" x1="620" y1="120" x2="820" y2="220"/>
-          <line pathLength="100" x1="430" y1="420" x2="640" y2="340"/>
-          <line pathLength="100" x1="430" y1="420" x2="520" y2="600"/>
-          <line pathLength="100" x1="430" y1="420" x2="300" y2="560"/>
-          <line pathLength="100" x1="640" y1="340" x2="820" y2="220"/>
-          <line pathLength="100" x1="640" y1="340" x2="900" y2="420"/>
-          <line pathLength="100" x1="640" y1="340" x2="720" y2="520"/>
-          <line pathLength="100" x1="820" y1="220" x2="980" y2="140"/>
-          <line pathLength="100" x1="820" y1="220" x2="900" y2="420"/>
-          <line pathLength="100" x1="980" y1="140" x2="1080" y2="300"/>
-          <line pathLength="100" x1="1080" y1="300" x2="900" y2="420"/>
-          <line pathLength="100" x1="1080" y1="300" x2="1060" y2="560"/>
-          <line pathLength="100" x1="900" y1="420" x2="720" y2="520"/>
-          <line pathLength="100" x1="900" y1="420" x2="900" y2="640"/>
-          <line pathLength="100" x1="720" y1="520" x2="520" y2="600"/>
-          <line pathLength="100" x1="720" y1="520" x2="660" y2="700"/>
-          <line pathLength="100" x1="720" y1="520" x2="900" y2="640"/>
-          <line pathLength="100" x1="520" y1="600" x2="300" y2="560"/>
-          <line pathLength="100" x1="520" y1="600" x2="420" y2="720"/>
-          <line pathLength="100" x1="300" y1="560" x2="180" y2="640"/>
-          <line pathLength="100" x1="180" y1="640" x2="420" y2="720"/>
-          <line pathLength="100" x1="420" y1="720" x2="660" y2="700"/>
-          <line pathLength="100" x1="660" y1="700" x2="900" y2="640"/>
-          <line pathLength="100" x1="900" y1="640" x2="1060" y2="560"/>
-          <line pathLength="100" x1="1060" y1="560" x2="1040" y2="700"/>
-          <line pathLength="100" x1="900" y1="640" x2="1040" y2="700"/>
-          <line pathLength="100" x1="660" y1="700" x2="520" y2="600"/>
-        </g>
+        {# #77: data-flow orbs — a bright round head dot traces along each wire via an animated
+           stroke-dash (pathLength=100 normalises every edge so exactly one orb crosses per cycle
+           regardless of real length). Painted over the wires but under the node cores, so orbs
+           vanish into nodes. Hidden entirely under prefers-reduced-motion. #}
         <g class="geo-flow">
           <line pathLength="100" x1="120" y1="150" x2="300" y2="90"/>
           <line pathLength="100" x1="120" y1="150" x2="250" y2="300"/>

@@ -419,37 +419,40 @@ body.has-save-bar { padding-bottom: 4.5rem; }
 }
 
 /* Landing animated background (#77): a landing-only, behind-content layer with a dense node-link
-   network motif (on-theme for a router), drifting filled geometric shapes, blurred accent glows,
-   and comet-style data-flow packets (a bright head dot with a faint trail) tracing along the wires.
-   Motion is GPU transform/opacity/dash only, kept low-opacity, and every animation is gated behind
-   prefers-reduced-motion so the shapes stay put (and the flow packets disappear) for users who opt
-   out. The layer is aria-hidden and pointer-events:none, and the content sections are raised above
-   it so text contrast is preserved. */
+   network motif (on-theme for a router), drifting filled geometric shapes, soft radial-gradient
+   glows, and data-flow orbs (a bright head dot) tracing along the wires. For performance the glows
+   and node halos use radial-gradient fills instead of blur filters (blur re-rasterises every frame
+   and was the main cost). Motion is GPU transform/opacity/dash only, kept low-opacity, and every
+   animation is gated behind prefers-reduced-motion so the shapes stay put (and the flow orbs
+   disappear) for users who opt out. The layer is aria-hidden and pointer-events:none, and the
+   content sections are raised above it so text contrast is preserved. */
 .landing-bg {
   position: fixed; inset: 0; z-index: 0; overflow: hidden; pointer-events: none;
 }
 .landing-glow {
-  position: absolute; width: 48vmax; height: 48vmax; border-radius: 50%;
-  filter: blur(34px); opacity: 0.22;
+  position: absolute; width: 52vmax; height: 52vmax; border-radius: 50%; opacity: 0.22;
 }
-.landing-glow-a { top: -14vmax; left: -12vmax;
-  background: radial-gradient(circle at center, rgba(79,140,255,0.18), transparent 62%); }
-.landing-glow-b { bottom: -16vmax; right: -14vmax;
-  background: radial-gradient(circle at center, rgba(126,86,255,0.13), transparent 62%); }
+.landing-glow-a { top: -16vmax; left: -14vmax;
+  background: radial-gradient(circle at center, rgba(79,140,255,0.20), transparent 72%); }
+.landing-glow-b { bottom: -18vmax; right: -16vmax;
+  background: radial-gradient(circle at center, rgba(126,86,255,0.15), transparent 72%); }
 .landing-geo { position: absolute; inset: 0; width: 100%; height: 100%; }
 .landing-geo .geo-edges line { stroke: var(--accent); stroke-width: 1; opacity: 0.1; }
 /* Filled geometric shapes (triangles + hexagon), not wireframe boxes. */
 .landing-geo .geo polygon { fill: var(--accent); opacity: 0.08; stroke: none; }
-/* Nodes: a solid, slightly blurred core (which hides the wires behind it) ringed by a larger,
-   heavily blurred halo that carries the pulse. Cores vary in size — hubs to minor nodes. */
+/* Nodes: a solid, slightly blurred core (which hides the wires behind it) ringed by a larger soft
+   halo that carries the pulse. Cores vary in size — hubs to minor nodes. */
 .landing-geo .node-cores circle { fill: var(--accent); opacity: 0.72; filter: blur(1.2px); }
-.landing-geo .node-halos circle { fill: var(--accent); opacity: 0.12; filter: blur(7px); }
-/* Comet-style data flow: a faint trail with a bright round head dot, tracing along each wire.
-   Hidden until animated (so reduced-motion users see only the faint wires). pathLength=100 on
-   each line normalises the dash so one packet crosses per cycle. */
-.landing-geo .geo-trail line {
-  fill: none; stroke: var(--accent); stroke-width: 2; stroke-linecap: round; opacity: 0;
-}
+/* The halo is a radial-gradient disc (#haloGrad) rather than a blurred circle: the same soft glow,
+   but no per-frame filter re-rasterisation, so the pulse animation is cheap. */
+.landing-geo .node-halos circle { fill: url(#haloGrad); opacity: 0.4; }
+#haloGrad stop { stop-color: var(--accent); }
+#haloGrad .halo-core { stop-opacity: 0.55; }
+#haloGrad .halo-mid { stop-opacity: 0.25; }
+#haloGrad .halo-edge { stop-opacity: 0; }
+/* Data-flow orbs: a bright round head dot tracing along each wire. Hidden until animated (so
+   reduced-motion users see only the faint wires). pathLength=100 on each line normalises the dash
+   so one orb crosses per cycle. */
 .landing-geo .geo-flow line {
   fill: none; stroke: var(--accent); stroke-width: 4; stroke-linecap: round; opacity: 0;
 }
@@ -473,8 +476,8 @@ body.has-save-bar { padding-bottom: 4.5rem; }
   100% { transform: translate(0, 0) rotate(0deg); }
 }
 @keyframes landing-node-pulse {
-  0%, 100% { opacity: 0.08; }
-  50% { opacity: 0.34; }
+  0%, 100% { opacity: 0.25; }
+  50% { opacity: 0.55; }
 }
 @keyframes landing-flow {
   from { stroke-dashoffset: 100; }
@@ -492,19 +495,15 @@ body.has-save-bar { padding-bottom: 4.5rem; }
   .node-halos circle:nth-of-type(2n) { animation-delay: 1.2s; }
   .node-halos circle:nth-of-type(3n) { animation-delay: 2.4s; }
   .node-halos circle:nth-of-type(5n) { animation-delay: 3.6s; }
-  /* Comet packets: a faint trail with a bright round head dot. Four synchronized waves, offset
-     from each other, so the traffic reads as coordinated pulses rather than random static. The
-     head dash (2 98) sits just ahead of the trail dash (82 18) so it reads as a dot with a tail. */
-  .landing-geo .geo-trail line {
-    opacity: 0.18; stroke-dasharray: 82 18; animation: landing-flow 3.4s linear infinite;
-  }
+  /* Data-flow orbs: a bright round head dot per wire. Four synchronized waves, offset from each
+     other, so the traffic reads as coordinated pulses rather than random static. */
   .landing-geo .geo-flow line {
-    opacity: 0.7; stroke-dasharray: 2 98; animation: landing-flow 3.4s linear infinite;
+    opacity: 0.75; stroke-dasharray: 3 97; animation: landing-flow 3.4s linear infinite;
   }
-  .landing-geo .geo-trail line:nth-of-type(4n+1), .landing-geo .geo-flow line:nth-of-type(4n+1) { animation-delay: 0s; }
-  .landing-geo .geo-trail line:nth-of-type(4n+2), .landing-geo .geo-flow line:nth-of-type(4n+2) { animation-delay: 0.85s; }
-  .landing-geo .geo-trail line:nth-of-type(4n+3), .landing-geo .geo-flow line:nth-of-type(4n+3) { animation-delay: 1.7s; }
-  .landing-geo .geo-trail line:nth-of-type(4n+4), .landing-geo .geo-flow line:nth-of-type(4n+4) { animation-delay: 2.55s; }
+  .landing-geo .geo-flow line:nth-of-type(4n+1) { animation-delay: 0s; }
+  .landing-geo .geo-flow line:nth-of-type(4n+2) { animation-delay: 0.85s; }
+  .landing-geo .geo-flow line:nth-of-type(4n+3) { animation-delay: 1.7s; }
+  .landing-geo .geo-flow line:nth-of-type(4n+4) { animation-delay: 2.55s; }
 }
 
 /* Mobile formatting (#68): tighten spacing and let wide tables scroll instead of overflow. */

@@ -134,8 +134,8 @@ def test_landing_page_has_image_placeholders_with_alt_text():
 
 def test_landing_page_has_animated_background():
     """#77: the landing page renders a behind-content animated background — a dense node-link
-    network (varied-size nodes + wires + comet-style data-flow packets), filled geometric shapes,
-    and blurred glows — landing-only, with motion gated behind prefers-reduced-motion."""
+    network (varied-size nodes + wires + data-flow orbs), filled geometric shapes, and soft
+    radial-gradient glows — landing-only, with motion gated behind prefers-reduced-motion."""
     with TestClient(app) as c:
         html = c.get("/").text
     # The background layer and its geometry are present and hidden from assistive tech.
@@ -143,12 +143,15 @@ def test_landing_page_has_animated_background():
     assert 'aria-hidden="true"' in html
     assert 'class="landing-geo"' in html
     assert "landing-glow" in html
-    # Dense network: many nodes (cores + halos) and many wires, plus the comet trail + head layers.
+    # Dense network: many nodes (cores + halos) and many wires, plus the data-flow orb layer.
     assert html.count("<circle") >= 30
     assert html.count("<line") >= 60
     assert 'class="geo-flow"' in html
-    assert 'class="geo-trail"' in html
-    assert html.count('pathLength="100"') >= 60
+    assert html.count('pathLength="100"') >= 30
+    # Trails were removed (they looked off and cost extra animated lines).
+    assert 'class="geo-trail"' not in html
+    # Halos are a gradient def, not a blur filter.
+    assert "<radialGradient" in html and 'id="haloGrad"' in html
     # Nodes have a clear size hierarchy: large hubs and small minor nodes.
     assert '<circle cx="430" cy="420" r="19"' in html   # a large hub core
     assert '<circle cx="300" cy="90" r="5"' in html     # a tiny minor-node core
@@ -161,22 +164,24 @@ def test_landing_page_has_animated_background():
 
     # CSS: static geometry styles are always present, and the motion lives inside a
     # prefers-reduced-motion: no-preference media query (so opting out keeps shapes visible but
-    # static and hides the flow pulses).
+    # static and hides the flow orbs).
     css = TestClient(app).get("/static/style.css").text
     assert ".landing-geo .node-cores circle { fill:" in css
-    assert ".landing-geo .geo-trail line {" in css         # trail hidden (opacity 0) by default
-    assert ".landing-geo .geo-flow line {" in css          # head dot hidden (opacity 0) by default
+    assert ".landing-geo .node-halos circle { fill: url(#haloGrad)" in css   # gradient, not blur
+    assert ".landing-geo .geo-flow line {" in css          # orb hidden (opacity 0) by default
     assert ".landing-hero, .landing-features, .landing-shots { position: relative; z-index: 1; }" in css
     assert "@keyframes landing-geo-drift" in css
     assert "@keyframes landing-node-pulse" in css
     assert "@keyframes landing-flow" in css
+    # Perf: the expensive blur filters are gone (gradients replace them).
+    assert "blur(7px)" not in css
+    assert "blur(34px)" not in css
     gate = css.index("@media (prefers-reduced-motion: no-preference)", css.index("landing-node-pulse"))
-    window = css[gate:gate + 2200]
+    window = css[gate:gate + 1600]
     assert ".geo-net { animation: landing-geo-drift" in window
     assert ".node-halos circle { animation: landing-node-pulse" in window
-    # Comet: a faint trail dash and a bright head-dot dash, animated as four offset waves.
-    assert ".geo-trail line {" in window and "stroke-dasharray: 82 18" in window
-    assert ".geo-flow line {" in window and "stroke-dasharray: 2 98" in window
+    # Orbs: a bright head-dot dash animated as four offset waves.
+    assert ".geo-flow line {" in window and "stroke-dasharray: 3 97" in window
     assert "animation: landing-flow" in window
     assert "animation-delay: 0.85s" in window
 
