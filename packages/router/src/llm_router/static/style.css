@@ -418,10 +418,11 @@ body.has-save-bar { padding-bottom: 4.5rem; }
   .feature-grid li:nth-child(6) { animation-delay: 0.30s; }
 }
 
-/* Landing animated background (#77): a landing-only, behind-content layer with a faint node-link
-   network motif (on-theme for a router), drifting geometric outlines, and blurred accent glows.
-   Motion is GPU transform/opacity only, kept low-opacity, and every animation is gated behind
-   prefers-reduced-motion so the shapes stay put for users who opt out. The layer is aria-hidden and
+/* Landing animated background (#77): a landing-only, behind-content layer with a dense node-link
+   network motif (on-theme for a router), drifting filled geometric shapes, blurred accent glows,
+   and data-flow pulses tracing along the wires. Motion is GPU transform/opacity/dash only, kept
+   low-opacity, and every animation is gated behind prefers-reduced-motion so the shapes stay put
+   (and the flow pulses disappear) for users who opt out. The layer is aria-hidden and
    pointer-events:none, and the content sections are raised above it so text contrast is preserved. */
 .landing-bg {
   position: fixed; inset: 0; z-index: 0; overflow: hidden; pointer-events: none;
@@ -435,10 +436,17 @@ body.has-save-bar { padding-bottom: 4.5rem; }
 .landing-glow-b { bottom: -16vmax; right: -14vmax;
   background: radial-gradient(circle at center, rgba(126,86,255,0.22), transparent 62%); }
 .landing-geo { position: absolute; inset: 0; width: 100%; height: 100%; }
-.landing-geo .geo-edges line { stroke: var(--accent); stroke-width: 1; opacity: 0.16; }
-.landing-geo .geo-nodes circle { fill: var(--accent); opacity: 0.22; }
-.landing-geo .geo polygon, .landing-geo .geo rect {
-  fill: none; stroke: var(--accent); stroke-width: 1.5; opacity: 0.14;
+.landing-geo .geo-edges line { stroke: var(--accent); stroke-width: 1; opacity: 0.15; }
+/* Filled geometric shapes (triangles + hexagon), not wireframe boxes. */
+.landing-geo .geo polygon { fill: var(--accent); opacity: 0.12; stroke: none; }
+/* Nodes: a solid, slightly blurred core (which hides the wires behind it) ringed by a larger,
+   heavily blurred halo that carries the pulse. */
+.landing-geo .node-cores circle { fill: var(--accent); opacity: 0.9; filter: blur(1.2px); }
+.landing-geo .node-halos circle { fill: var(--accent); opacity: 0.18; filter: blur(7px); }
+/* Data-flow pulses along the wires: hidden until animated (so reduced-motion users see only the
+   faint wires). pathLength=100 on each line normalises the dash so one packet crosses per cycle. */
+.landing-geo .geo-flow line {
+  fill: none; stroke: var(--accent); stroke-width: 2.5; stroke-linecap: round; opacity: 0;
 }
 .landing-geo .geo { transform-box: fill-box; transform-origin: center; }
 /* Content sits above the animated layer so text stays readable. */
@@ -460,8 +468,12 @@ body.has-save-bar { padding-bottom: 4.5rem; }
   100% { transform: translate(0, 0) rotate(0deg); }
 }
 @keyframes landing-node-pulse {
-  0%, 100% { opacity: 0.18; }
-  50% { opacity: 0.42; }
+  0%, 100% { opacity: 0.12; }
+  50% { opacity: 0.5; }
+}
+@keyframes landing-flow {
+  from { stroke-dashoffset: 100; }
+  to { stroke-dashoffset: 0; }
 }
 @media (prefers-reduced-motion: no-preference) {
   .landing-glow-a { animation: landing-glow-drift 24s ease-in-out infinite; }
@@ -469,12 +481,19 @@ body.has-save-bar { padding-bottom: 4.5rem; }
   .geo-net { animation: landing-geo-drift 26s ease-in-out infinite; }
   .geo-tri { animation: landing-geo-drift-alt 22s ease-in-out infinite; }
   .geo-hex { animation: landing-geo-drift 30s ease-in-out infinite reverse; }
-  .geo-sq-a { animation: landing-geo-drift-alt 18s ease-in-out infinite; }
-  .geo-sq-b { animation: landing-geo-drift 20s ease-in-out infinite reverse; }
-  .geo-nodes circle { animation: landing-node-pulse 6s ease-in-out infinite; }
-  .geo-nodes circle:nth-of-type(2n) { animation-delay: 1.2s; }
-  .geo-nodes circle:nth-of-type(3n) { animation-delay: 2.4s; }
-  .geo-nodes circle:nth-of-type(5n) { animation-delay: 3.6s; }
+  .geo-tri-b { animation: landing-geo-drift 18s ease-in-out infinite; }
+  .geo-tri-c { animation: landing-geo-drift-alt 24s ease-in-out infinite reverse; }
+  .node-halos circle { animation: landing-node-pulse 6s ease-in-out infinite; }
+  .node-halos circle:nth-of-type(2n) { animation-delay: 1.2s; }
+  .node-halos circle:nth-of-type(3n) { animation-delay: 2.4s; }
+  .node-halos circle:nth-of-type(5n) { animation-delay: 3.6s; }
+  .landing-geo .geo-flow line {
+    opacity: 0.85; stroke-dasharray: 10 90; animation: landing-flow 3.4s linear infinite;
+  }
+  .landing-geo .geo-flow line:nth-of-type(2n) { animation-duration: 4.2s; animation-delay: 0.6s; }
+  .landing-geo .geo-flow line:nth-of-type(3n) { animation-duration: 2.8s; animation-delay: 1.1s; }
+  .landing-geo .geo-flow line:nth-of-type(5n) { animation-duration: 3.8s; animation-delay: 1.7s; }
+  .landing-geo .geo-flow line:nth-of-type(7n) { animation-duration: 3.1s; animation-delay: 0.3s; }
 }
 
 /* Mobile formatting (#68): tighten spacing and let wide tables scroll instead of overflow. */

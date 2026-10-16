@@ -133,9 +133,9 @@ def test_landing_page_has_image_placeholders_with_alt_text():
 
 
 def test_landing_page_has_animated_background():
-    """#77: the landing page renders a behind-content animated background (a node-link network
-    motif + geometric outlines + blurred glows), landing-only, with motion gated behind
-    prefers-reduced-motion so reduced-motion users still see the shapes, just static."""
+    """#77: the landing page renders a behind-content animated background — a dense node-link
+    network (nodes + wires + data-flow pulses), filled geometric shapes, and blurred glows —
+    landing-only, with motion gated behind prefers-reduced-motion."""
     with TestClient(app) as c:
         html = c.get("/").text
     # The background layer and its geometry are present and hidden from assistive tech.
@@ -143,21 +143,33 @@ def test_landing_page_has_animated_background():
     assert 'aria-hidden="true"' in html
     assert 'class="landing-geo"' in html
     assert "landing-glow" in html
-    assert "<polygon" in html and "<circle" in html and "<line" in html
+    # Dense network: many nodes (cores + halos) and many wires, plus the data-flow overlay.
+    assert html.count("<circle") >= 30
+    assert html.count("<line") >= 30
+    assert 'class="geo-flow"' in html
+    assert 'pathLength="100"' in html
+    # Filled shapes (triangles + hexagon); the old wireframe boxes are gone.
+    assert html.count("<polygon") >= 3
+    assert "<rect" not in html
     # Landing-only: the login page has no animated background layer.
     with TestClient(app) as c:
         assert "landing-bg" not in c.get("/login").text
 
     # CSS: static geometry styles are always present, and the motion lives inside a
-    # prefers-reduced-motion: no-preference media query (so opting out keeps shapes visible, static).
+    # prefers-reduced-motion: no-preference media query (so opting out keeps shapes visible but
+    # static and hides the flow pulses).
     css = TestClient(app).get("/static/style.css").text
-    assert ".landing-geo .geo-nodes circle { fill:" in css
+    assert ".landing-geo .node-cores circle { fill:" in css
+    assert ".landing-geo .geo-flow line {" in css          # flow hidden (opacity 0) by default
     assert ".landing-hero, .landing-features, .landing-shots { position: relative; z-index: 1; }" in css
     assert "@keyframes landing-geo-drift" in css
     assert "@keyframes landing-node-pulse" in css
+    assert "@keyframes landing-flow" in css
     gate = css.index("@media (prefers-reduced-motion: no-preference)", css.index("landing-node-pulse"))
-    assert ".geo-net { animation: landing-geo-drift" in css[gate:gate + 800]
-    assert ".landing-glow-a { animation: landing-glow-drift" in css[gate:gate + 800]
+    window = css[gate:gate + 1200]
+    assert ".geo-net { animation: landing-geo-drift" in window
+    assert ".node-halos circle { animation: landing-node-pulse" in window
+    assert ".geo-flow line {" in window and "animation: landing-flow" in window
 
 
 def test_authenticated_root_still_renders_the_dashboard():

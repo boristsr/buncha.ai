@@ -1,46 +1,145 @@
 {% extends "base.html" %}
 {% block title %}{% if server_name %}{{ server_name }} — {% endif %}LLM Router{% endblock %}
 {% block content %}
-  {# #77: landing-only animated background — a faint node-link network motif (on-theme for a
-     router), drifting geometric outlines, and blurred accent glows. aria-hidden, pointer-events
-     none, and painted behind the content (see .landing-* z-index in style.css). All motion is
-     gated behind prefers-reduced-motion. #}
+  {# #77: landing-only animated background — a dense node-link network motif (on-theme for a
+     router), drifting filled geometric shapes, and blurred accent glows. Nodes are solid, slightly
+     blurred cores (which hide the wires behind them) ringed by a larger pulsing blurred halo.
+     aria-hidden, pointer-events none, painted behind the content (see .landing-* z-index in
+     style.css). All motion is gated behind prefers-reduced-motion. #}
   <div class="landing-bg" aria-hidden="true">
     <span class="landing-glow landing-glow-a"></span>
     <span class="landing-glow landing-glow-b"></span>
     <svg class="landing-geo" viewBox="0 0 1200 800" preserveAspectRatio="xMidYMid slice" focusable="false">
       <g class="geo geo-net">
         <g class="geo-edges">
-          <line x1="150" y1="180" x2="360" y2="120"/>
-          <line x1="360" y1="120" x2="620" y2="240"/>
-          <line x1="150" y1="180" x2="300" y2="360"/>
-          <line x1="300" y1="360" x2="520" y2="520"/>
-          <line x1="620" y1="240" x2="820" y2="420"/>
-          <line x1="620" y1="240" x2="980" y2="180"/>
-          <line x1="820" y1="420" x2="1050" y2="560"/>
-          <line x1="520" y1="520" x2="720" y2="660"/>
-          <line x1="520" y1="520" x2="820" y2="420"/>
-          <line x1="300" y1="360" x2="240" y2="640"/>
-          <line x1="240" y1="640" x2="520" y2="520"/>
-          <line x1="1050" y1="560" x2="720" y2="660"/>
+          <line x1="120" y1="150" x2="300" y2="90"/>
+          <line x1="120" y1="150" x2="250" y2="300"/>
+          <line x1="300" y1="90" x2="470" y2="200"/>
+          <line x1="300" y1="90" x2="620" y2="120"/>
+          <line x1="250" y1="300" x2="470" y2="200"/>
+          <line x1="250" y1="300" x2="430" y2="420"/>
+          <line x1="250" y1="300" x2="300" y2="560"/>
+          <line x1="470" y1="200" x2="620" y2="120"/>
+          <line x1="470" y1="200" x2="640" y2="340"/>
+          <line x1="620" y1="120" x2="820" y2="220"/>
+          <line x1="430" y1="420" x2="640" y2="340"/>
+          <line x1="430" y1="420" x2="520" y2="600"/>
+          <line x1="430" y1="420" x2="300" y2="560"/>
+          <line x1="640" y1="340" x2="820" y2="220"/>
+          <line x1="640" y1="340" x2="900" y2="420"/>
+          <line x1="640" y1="340" x2="720" y2="520"/>
+          <line x1="820" y1="220" x2="980" y2="140"/>
+          <line x1="820" y1="220" x2="900" y2="420"/>
+          <line x1="980" y1="140" x2="1080" y2="300"/>
+          <line x1="1080" y1="300" x2="900" y2="420"/>
+          <line x1="1080" y1="300" x2="1060" y2="560"/>
+          <line x1="900" y1="420" x2="720" y2="520"/>
+          <line x1="900" y1="420" x2="900" y2="640"/>
+          <line x1="720" y1="520" x2="520" y2="600"/>
+          <line x1="720" y1="520" x2="660" y2="700"/>
+          <line x1="720" y1="520" x2="900" y2="640"/>
+          <line x1="520" y1="600" x2="300" y2="560"/>
+          <line x1="520" y1="600" x2="420" y2="720"/>
+          <line x1="300" y1="560" x2="180" y2="640"/>
+          <line x1="180" y1="640" x2="420" y2="720"/>
+          <line x1="420" y1="720" x2="660" y2="700"/>
+          <line x1="660" y1="700" x2="900" y2="640"/>
+          <line x1="900" y1="640" x2="1060" y2="560"/>
+          <line x1="1060" y1="560" x2="1040" y2="700"/>
+          <line x1="900" y1="640" x2="1040" y2="700"/>
+          <line x1="660" y1="700" x2="520" y2="600"/>
         </g>
-        <g class="geo-nodes">
-          <circle cx="150" cy="180" r="10"/>
-          <circle cx="360" cy="120" r="8"/>
-          <circle cx="300" cy="360" r="12"/>
-          <circle cx="620" cy="240" r="9"/>
-          <circle cx="520" cy="520" r="14"/>
-          <circle cx="820" cy="420" r="10"/>
-          <circle cx="980" cy="180" r="8"/>
-          <circle cx="1050" cy="560" r="12"/>
-          <circle cx="720" cy="660" r="9"/>
-          <circle cx="240" cy="640" r="10"/>
+        {# #77: a bright pulse traces along each wire (pathLength normalises every edge to 100
+           units so one packet crosses per cycle regardless of real length) — data moving across
+           the network. Painted over the wires but under the node cores, so packets vanish into
+           nodes. Hidden entirely under prefers-reduced-motion. #}
+        <g class="geo-flow">
+          <line pathLength="100" x1="120" y1="150" x2="300" y2="90"/>
+          <line pathLength="100" x1="120" y1="150" x2="250" y2="300"/>
+          <line pathLength="100" x1="300" y1="90" x2="470" y2="200"/>
+          <line pathLength="100" x1="300" y1="90" x2="620" y2="120"/>
+          <line pathLength="100" x1="250" y1="300" x2="470" y2="200"/>
+          <line pathLength="100" x1="250" y1="300" x2="430" y2="420"/>
+          <line pathLength="100" x1="250" y1="300" x2="300" y2="560"/>
+          <line pathLength="100" x1="470" y1="200" x2="620" y2="120"/>
+          <line pathLength="100" x1="470" y1="200" x2="640" y2="340"/>
+          <line pathLength="100" x1="620" y1="120" x2="820" y2="220"/>
+          <line pathLength="100" x1="430" y1="420" x2="640" y2="340"/>
+          <line pathLength="100" x1="430" y1="420" x2="520" y2="600"/>
+          <line pathLength="100" x1="430" y1="420" x2="300" y2="560"/>
+          <line pathLength="100" x1="640" y1="340" x2="820" y2="220"/>
+          <line pathLength="100" x1="640" y1="340" x2="900" y2="420"/>
+          <line pathLength="100" x1="640" y1="340" x2="720" y2="520"/>
+          <line pathLength="100" x1="820" y1="220" x2="980" y2="140"/>
+          <line pathLength="100" x1="820" y1="220" x2="900" y2="420"/>
+          <line pathLength="100" x1="980" y1="140" x2="1080" y2="300"/>
+          <line pathLength="100" x1="1080" y1="300" x2="900" y2="420"/>
+          <line pathLength="100" x1="1080" y1="300" x2="1060" y2="560"/>
+          <line pathLength="100" x1="900" y1="420" x2="720" y2="520"/>
+          <line pathLength="100" x1="900" y1="420" x2="900" y2="640"/>
+          <line pathLength="100" x1="720" y1="520" x2="520" y2="600"/>
+          <line pathLength="100" x1="720" y1="520" x2="660" y2="700"/>
+          <line pathLength="100" x1="720" y1="520" x2="900" y2="640"/>
+          <line pathLength="100" x1="520" y1="600" x2="300" y2="560"/>
+          <line pathLength="100" x1="520" y1="600" x2="420" y2="720"/>
+          <line pathLength="100" x1="300" y1="560" x2="180" y2="640"/>
+          <line pathLength="100" x1="180" y1="640" x2="420" y2="720"/>
+          <line pathLength="100" x1="420" y1="720" x2="660" y2="700"/>
+          <line pathLength="100" x1="660" y1="700" x2="900" y2="640"/>
+          <line pathLength="100" x1="900" y1="640" x2="1060" y2="560"/>
+          <line pathLength="100" x1="1060" y1="560" x2="1040" y2="700"/>
+          <line pathLength="100" x1="900" y1="640" x2="1040" y2="700"/>
+          <line pathLength="100" x1="660" y1="700" x2="520" y2="600"/>
+        </g>
+        <g class="node-halos">
+          <circle cx="120" cy="150" r="20"/>
+          <circle cx="300" cy="90" r="16"/>
+          <circle cx="250" cy="300" r="24"/>
+          <circle cx="470" cy="200" r="18"/>
+          <circle cx="620" cy="120" r="16"/>
+          <circle cx="430" cy="420" r="26"/>
+          <circle cx="640" cy="340" r="22"/>
+          <circle cx="820" cy="220" r="18"/>
+          <circle cx="980" cy="140" r="16"/>
+          <circle cx="1080" cy="300" r="24"/>
+          <circle cx="900" cy="420" r="20"/>
+          <circle cx="720" cy="520" r="28"/>
+          <circle cx="520" cy="600" r="22"/>
+          <circle cx="300" cy="560" r="18"/>
+          <circle cx="180" cy="640" r="24"/>
+          <circle cx="420" cy="720" r="16"/>
+          <circle cx="660" cy="700" r="20"/>
+          <circle cx="900" cy="640" r="24"/>
+          <circle cx="1060" cy="560" r="18"/>
+          <circle cx="1040" cy="700" r="20"/>
+        </g>
+        <g class="node-cores">
+          <circle cx="120" cy="150" r="10"/>
+          <circle cx="300" cy="90" r="8"/>
+          <circle cx="250" cy="300" r="12"/>
+          <circle cx="470" cy="200" r="9"/>
+          <circle cx="620" cy="120" r="8"/>
+          <circle cx="430" cy="420" r="13"/>
+          <circle cx="640" cy="340" r="11"/>
+          <circle cx="820" cy="220" r="9"/>
+          <circle cx="980" cy="140" r="8"/>
+          <circle cx="1080" cy="300" r="12"/>
+          <circle cx="900" cy="420" r="10"/>
+          <circle cx="720" cy="520" r="14"/>
+          <circle cx="520" cy="600" r="11"/>
+          <circle cx="300" cy="560" r="9"/>
+          <circle cx="180" cy="640" r="12"/>
+          <circle cx="420" cy="720" r="8"/>
+          <circle cx="660" cy="700" r="10"/>
+          <circle cx="900" cy="640" r="12"/>
+          <circle cx="1060" cy="560" r="9"/>
+          <circle cx="1040" cy="700" r="10"/>
         </g>
       </g>
       <g class="geo geo-tri"><polygon points="90,540 220,540 155,410"/></g>
       <g class="geo geo-hex"><polygon points="1070,150 1035,210.6 965,210.6 930,150 965,89.4 1035,89.4"/></g>
-      <g class="geo geo-sq geo-sq-a"><rect x="660" y="120" width="44" height="44"/></g>
-      <g class="geo geo-sq geo-sq-b"><rect x="430" y="650" width="30" height="30"/></g>
+      <g class="geo geo-tri-b"><polygon points="700,90 770,200 630,200"/></g>
+      <g class="geo geo-tri-c"><polygon points="470,760 540,650 400,650"/></g>
     </svg>
   </div>
 
