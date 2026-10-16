@@ -95,6 +95,18 @@ def test_landing_page_links_the_project_repo_by_default():
     assert "View the project repository" in r.text
 
 
+def test_logged_out_side_nav_has_home_link():
+    """The logged-out drawer nav exposes a Home link back to the landing page (#67)."""
+    with TestClient(app) as c:
+        html = c.get("/login").text
+    nav = html.split('<aside class="sidenav">', 1)[1].split("</aside>", 1)[0]
+    assert 'href="/"' in nav
+    assert ">Home<" in nav
+    # Sign in / sign up are still there alongside it.
+    assert 'href="/login"' in nav
+    assert 'href="/signup"' in nav
+
+
 def test_landing_page_has_image_placeholders_with_alt_text():
     """Screenshot boxes carry the alt text describing what each image will show."""
     with TestClient(app) as c:
