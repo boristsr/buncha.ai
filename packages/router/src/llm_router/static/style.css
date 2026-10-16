@@ -211,6 +211,33 @@ button.link.danger { color: var(--error); }
   border: 1px solid var(--border); background: var(--card); color: var(--fg);
 }
 .btn-add-model:hover { border-color: var(--accent); color: var(--accent); }
+.model-picker input.model-add-custom {
+  padding: 0.5rem 0.6rem; border: 1px solid var(--border); border-radius: 6px;
+  background: #0b0d11; color: var(--fg); font: inherit; min-width: 12rem;
+}
+
+/* Virtual-model pool editor (#36): per-model items, drag-reorder, offline highlight */
+.pool { margin: 0.5rem 0; }
+.pool-list { list-style: none; margin: 0 0 0.35rem; padding: 0; display: flex; flex-direction: column; gap: 0.35rem; }
+.pool-item {
+  display: flex; align-items: center; gap: 0.5rem;
+  padding: 0.4rem 0.6rem; border: 1px solid var(--border); border-radius: 8px;
+  background: rgba(255,255,255,0.03);
+}
+.pool-item[draggable="true"] { cursor: grab; }
+.pool-item.pool-dragging { opacity: 0.4; }
+.pool-handle { color: var(--muted); cursor: grab; user-select: none; }
+.pool-model { flex: 1 1 auto; overflow-wrap: anywhere; }
+.pool-remove {
+  border: none; background: transparent; color: var(--muted); cursor: pointer;
+  font-size: 0.9rem; line-height: 1; padding: 0.15rem 0.4rem; border-radius: 6px;
+}
+.pool-remove:hover { color: var(--error); background: rgba(255,107,107,0.12); }
+.pool-item .status { flex: 0 0 auto; }
+.pool-item.is-offline { border-color: rgba(255,107,107,0.5); background: rgba(255,107,107,0.06); }
+.pool-item.is-unknown { border-color: rgba(255,179,71,0.45); background: rgba(255,179,71,0.05); }
+.pool-readonly .pool-item { background: transparent; }
+.pool-data[hidden] { display: none; }
 
 .model-browser code, .copyable {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;

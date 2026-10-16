@@ -24,22 +24,25 @@
         <option value="custom">custom (pool order)</option>
       </select>
     </label>
-    <label>Models (one per line, top = first choice)
-      <textarea name="entries" rows="5" placeholder="{{ user.username }}/fast-chat&#10;apoc/qwen3.8-flash"></textarea>
-      <small class="hint">Use a <code>server/model</code> id to pin one server, or a bare id to span every server you can reach.</small>
-    </label>
-    <div class="model-picker">
-      <select class="model-add" aria-label="Add a known model to the pool">
-        <option value="">Add a known model…</option>
-        {% for m in available_models %}
-          <option value="{{ m }}">{{ m }}</option>
-        {% endfor %}
-      </select>
-      <button type="button" class="btn-add-model">Add to pool</button>
+    <div class="pool">
+      <ol class="pool-list" data-pool-list></ol>
+      <textarea name="entries" class="pool-data" hidden></textarea>
+      <small class="hint">Top of the list is the first routing choice. Add models below, then drag to reorder.</small>
+      <div class="model-picker">
+        <select class="model-add" aria-label="Add a known model to the pool">
+          <option value="">Add a known model…</option>
+          {% for m in available_models %}
+            <option value="{{ m }}">{{ m }}</option>
+          {% endfor %}
+        </select>
+        <input type="text" class="model-add-custom" placeholder="or type a model id"
+               aria-label="Type a model id to add">
+        <button type="button" class="btn-add-model">Add to pool</button>
+      </div>
+      {% if not available_models %}
+        <small class="muted">No models discovered on your servers yet — type an id above.</small>
+      {% endif %}
     </div>
-    {% if not available_models %}
-      <small class="muted">No models discovered on your servers yet — type ids manually above.</small>
-    {% endif %}
     <label>Share scope
       <select name="share_scope">
         <option value="owner" selected>owner (only you)</option>
@@ -92,17 +95,34 @@
                 {% endfor %}
               </select>
             </label>
-            <label>Models (one per line)
-              <textarea name="entries" rows="5">{{ entries[p.id] | join('\n') }}</textarea>
-            </label>
-            <div class="model-picker">
-              <select class="model-add" aria-label="Add a known model to the pool">
-                <option value="">Add a known model…</option>
-                {% for m in available_models %}
-                  <option value="{{ m }}">{{ m }}</option>
+            <div class="pool">
+              <ol class="pool-list" data-pool-list>
+                {% for m in entries[p.id] %}
+                  {% set st = entry_status.get(m, 'unknown') %}
+                  <li class="pool-item{% if st == 'offline' %} is-offline{% elif st == 'unknown' %} is-unknown{% endif %}"
+                      draggable="true" data-model="{{ m }}">
+                    <span class="pool-handle" aria-hidden="true" title="Drag to reorder">⠿</span>
+                    <code class="pool-model copyable">{{ m }}</code>
+                    {% if st != 'ok' %}
+                      <span class="status {{ 'status-offline' if st == 'offline' else 'status-degraded' }}">{{ st }}</span>
+                    {% endif %}
+                    <button type="button" class="pool-remove" title="Remove {{ m }}" aria-label="Remove {{ m }}">✕</button>
+                  </li>
                 {% endfor %}
-              </select>
-              <button type="button" class="btn-add-model">Add to pool</button>
+              </ol>
+              <textarea name="entries" class="pool-data" hidden>{{ entries[p.id] | join('\n') }}</textarea>
+              <small class="hint">Top of the list is the first routing choice. Drag to reorder, ✕ to remove just that model.</small>
+              <div class="model-picker">
+                <select class="model-add" aria-label="Add a known model to the pool">
+                  <option value="">Add a known model…</option>
+                  {% for m in available_models %}
+                    <option value="{{ m }}">{{ m }}</option>
+                  {% endfor %}
+                </select>
+                <input type="text" class="model-add-custom" placeholder="or type a model id"
+                       aria-label="Type a model id to add">
+                <button type="button" class="btn-add-model">Add to pool</button>
+              </div>
             </div>
             <label>Share scope
               <select name="share_scope">
@@ -139,7 +159,19 @@
             <button type="submit" class="link danger">Delete</button>
           </form>
         {% else %}
-          <p class="muted">Pool: {{ entries[p.id] | join(', ') or '—' }}</p>
+          <ol class="pool-list pool-readonly">
+            {% for m in entries[p.id] %}
+              {% set st = entry_status.get(m, 'unknown') %}
+              <li class="pool-item{% if st == 'offline' %} is-offline{% elif st == 'unknown' %} is-unknown{% endif %}"
+                  data-model="{{ m }}">
+                <code class="pool-model copyable">{{ m }}</code>
+                {% if st != 'ok' %}
+                  <span class="status {{ 'status-offline' if st == 'offline' else 'status-degraded' }}">{{ st }}</span>
+                {% endif %}
+              </li>
+            {% endfor %}
+          </ol>
+          {% if not entries[p.id] %}<p class="muted">Empty pool.</p>{% endif %}
         {% endif %}
       </div>
     {% endfor %}
@@ -147,21 +179,122 @@
     <p class="muted">No virtual profiles yet. Create one above.</p>
   {% endif %}
   <script>
-    // Append a model chosen from the dropdown to that profile's ordered pool textarea.
-    document.querySelectorAll('form').forEach(function (form) {
-      var sel = form.querySelector('select.model-add');
-      var btn = form.querySelector('button.btn-add-model');
-      var ta = form.querySelector('textarea[name="entries"]');
-      if (!sel || !btn || !ta) return;
-      btn.addEventListener('click', function () {
-        var v = sel.value;
-        if (!v) return;
-        var lines = ta.value.split('\n').map(function (s) { return s.trim(); }).filter(Boolean);
-        if (lines.indexOf(v) === -1) { lines.push(v); ta.value = lines.join('\n'); }
-        sel.value = '';
-        ta.focus();
+    // Per-model pool editor (#36): remove one model, drag to reorder, add from the picker.
+    // The visible list is the source of truth; a hidden textarea mirrors it in list order so the
+    // existing server-side handler (which parses `entries` line by line) is unchanged.
+    (function () {
+      function modelsIn(pool) {
+        var list = pool.querySelector('[data-pool-list]');
+        return Array.prototype.map.call(list.querySelectorAll('li[data-model]'), function (li) {
+          return li.getAttribute('data-model');
+        });
+      }
+      function syncPool(pool) {
+        var ta = pool.querySelector('textarea.pool-data');
+        if (ta) ta.value = modelsIn(pool).join('\n');
+      }
+      function makeItem(model, status) {
+        var li = document.createElement('li');
+        li.className = 'pool-item' + (status === 'offline' ? ' is-offline' : status === 'unknown' ? ' is-unknown' : '');
+        li.setAttribute('draggable', 'true');
+        li.setAttribute('data-model', model);
+
+        var handle = document.createElement('span');
+        handle.className = 'pool-handle';
+        handle.setAttribute('aria-hidden', 'true');
+        handle.title = 'Drag to reorder';
+        handle.textContent = '\u2806';
+        li.appendChild(handle);
+
+        var code = document.createElement('code');
+        code.className = 'pool-model copyable';
+        code.textContent = model;
+        li.appendChild(code);
+
+        if (status && status !== 'ok') {
+          var flag = document.createElement('span');
+          flag.className = 'status ' + (status === 'offline' ? 'status-offline' : 'status-degraded');
+          flag.textContent = status;
+          li.appendChild(flag);
+        }
+
+        var rm = document.createElement('button');
+        rm.type = 'button';
+        rm.className = 'pool-remove';
+        rm.title = 'Remove ' + model;
+        rm.setAttribute('aria-label', 'Remove ' + model);
+        rm.textContent = '\u2715';
+        rm.addEventListener('click', function () {
+          var pool = li.closest('.pool');
+          li.remove();
+          syncPool(pool);
+        });
+        li.appendChild(rm);
+        return li;
+      }
+      function addModel(pool, model, status) {
+        model = (model || '').trim();
+        if (!model) return;
+        if (modelsIn(pool).indexOf(model) !== -1) return;   // no duplicates
+        pool.querySelector('[data-pool-list]').appendChild(makeItem(model, status));
+        syncPool(pool);
+      }
+
+      // Drag-and-drop reorder (list order == routing priority).
+      var dragEl = null;
+      function afterElement(list, y) {
+        var els = Array.prototype.filter.call(
+          list.querySelectorAll('li[data-model]'), function (li) { return li !== dragEl; });
+        var closest = null, closestOffset = Number.NEGATIVE_INFINITY;
+        els.forEach(function (li) {
+          var box = li.getBoundingClientRect();
+          var offset = y - box.top - box.height / 2;
+          if (offset < 0 && offset > closestOffset) { closestOffset = offset; closest = li; }
+        });
+        return closest;
+      }
+      function wireDrag(list) {
+        list.addEventListener('dragstart', function (e) {
+          dragEl = e.target.closest('li[data-model]');
+          if (dragEl) { dragEl.classList.add('pool-dragging'); e.dataTransfer.effectAllowed = 'move'; }
+        });
+        list.addEventListener('dragend', function () {
+          if (dragEl) { dragEl.classList.remove('pool-dragging'); dragEl = null; }
+          syncPool(list.closest('.pool'));
+        });
+        list.addEventListener('dragover', function (e) {
+          e.preventDefault();
+          if (!dragEl) return;
+          var after = afterElement(list, e.clientY);
+          if (after == null) list.appendChild(dragEl);
+          else if (after !== dragEl) list.insertBefore(dragEl, after);
+        });
+      }
+
+      document.querySelectorAll('.pool').forEach(function (pool) {
+        var list = pool.querySelector('[data-pool-list]');
+        if (list) wireDrag(list);
+
+        var sel = pool.querySelector('select.model-add');
+        var custom = pool.querySelector('input.model-add-custom');
+        var btn = pool.querySelector('button.btn-add-model');
+        if (btn) {
+          btn.addEventListener('click', function () {
+            if (sel && sel.value) { addModel(pool, sel.value, 'ok'); sel.value = ''; }
+            else if (custom && custom.value) { addModel(pool, custom.value, 'unknown'); custom.value = ''; }
+          });
+        }
+        if (custom) {
+          custom.addEventListener('keydown', function (e) {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              if (custom.value) { addModel(pool, custom.value, 'unknown'); custom.value = ''; }
+            }
+          });
+        }
+        syncPool(pool);
       });
-    });
+    })();
     // Show the user picker only when a profile's share scope is "specific".
     document.querySelectorAll('form').forEach(function (form) {
       var sel = form.querySelector('select[name="share_scope"]');

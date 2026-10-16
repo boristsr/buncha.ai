@@ -42,7 +42,13 @@ from ..monitor import analytics
 from ..names import SLUG_HINT, is_slug, public_id
 from .. import email_validation
 from ..proxy.discovery import discover_server
-from ..proxy.eligibility import accessible_profiles, authorized_servers, profile_is_accessible
+from ..proxy.eligibility import (
+    accessible_profiles,
+    authorized_servers,
+    profile_is_accessible,
+    resolve_candidates_full,
+)
+from ..proxy.errors import OpenAIAPIError
 from ..proxy.ssrf import validate_engine_url
 from ..security import (
     encrypt_secret,
@@ -1059,6 +1065,28 @@ async def _owned_profile(profile_id: int, user: User, db: AsyncSession) -> Virtu
     return profile
 
 
+async def _entry_availability(
+    db: AsyncSession, principal: KeyPrincipal, entries: list[str]
+) -> dict[str, str]:
+    """Classify each distinct pool entry for the offline highlight on the virtual-model page (#36).
+
+    - ``ok``      — at least one live authorized server (or a resolvable shared profile) serves it;
+    - ``offline`` — the model is known but only on a server that is offline / degraded / disabled
+                    (the 503 backoff case, #32);
+    - ``unknown`` — no authorized server hosts it at all (a 404), e.g. a not-yet-discovered id.
+
+    Reuses ``resolve_candidates_full`` so the highlight matches exactly what a request would hit.
+    """
+    status: dict[str, str] = {}
+    for entry in dict.fromkeys(entries):  # distinct, order-preserving
+        try:
+            cands, _profile = await resolve_candidates_full(db, principal, entry)
+            status[entry] = "ok" if cands else "offline"
+        except OpenAIAPIError as exc:
+            status[entry] = "offline" if exc.status == 503 else "unknown"
+    return status
+
+
 @router.get("/virtual")
 async def virtual_page(
     request: Request,
@@ -1089,10 +1117,13 @@ async def virtual_page(
             public_id(server_names[sm.server_id], sm.model_id)
             for sm in rows if sm.server_id in server_names
         })
+    # Per-model offline highlight (#36): classify every pool entry against what a request would hit.
+    all_entries = [m for pool in entries.values() for m in pool]
+    entry_status = await _entry_availability(db, principal, all_entries)
     return render(
         request, "virtual.html", user=user, profiles=profiles, entries=entries,
         grants=grants, all_users=all_users, owner_names=owner_names,
-        available_models=available_models,
+        available_models=available_models, entry_status=entry_status,
     )
 
 
