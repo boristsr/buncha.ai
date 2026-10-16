@@ -114,6 +114,93 @@ async def usage_by_model(
     return [{"model": model, "count": int(cnt)} for model, cnt in rows]
 
 
+async def usage_by_user(
+    db: AsyncSession, *, since: datetime, user_id: int | None = None, limit: int = 20
+) -> list[dict]:
+    """Requests + tokens grouped by the account that made them.
+
+    Admins (``user_id=None``) see every account; other users are scoped to their own rows, so
+    the table collapses to a single line for them. A NULL ``user_id`` (a request made under a
+    cached principal) surfaces as an anonymous row.
+    """
+    conds = _window([], since, user_id)
+    err = case((RequestLog.status >= 400, 1), else_=0)
+    rows = (
+        await db.exec(
+            select(
+                RequestLog.user_id,
+                User.username,
+                func.count(),
+                func.sum(err),
+                func.coalesce(func.sum(RequestLog.prompt_tokens), 0),
+                func.coalesce(func.sum(RequestLog.completion_tokens), 0),
+                func.avg(RequestLog.latency_ms),
+            )
+            .outerjoin(User, RequestLog.user_id == User.id)
+            .where(*conds)
+            .group_by(RequestLog.user_id, User.username)
+            .order_by(func.count().desc())
+            .limit(limit)
+        )
+    ).all()
+    return [
+        {
+            "user_id": uid,
+            "username": username,
+            "count": int(cnt),
+            "errors": int(errs or 0),
+            "prompt_tokens": int(ptok or 0),
+            "completion_tokens": int(ctok or 0),
+            "total_tokens": int((ptok or 0) + (ctok or 0)),
+            "avg_latency_ms": round(avg, 1) if avg is not None else None,
+        }
+        for uid, username, cnt, errs, ptok, ctok, avg in rows
+    ]
+
+
+async def usage_by_key(
+    db: AsyncSession, *, since: datetime, user_id: int | None = None, limit: int = 20
+) -> list[dict]:
+    """Requests + tokens grouped by the API key that made them.
+
+    Scoped the same way as ``usage_by_user``: admins see every key, other users only their own.
+    A NULL ``key_id`` (a request with no key attribution) surfaces as an anonymous row.
+    """
+    conds = _window([], since, user_id)
+    err = case((RequestLog.status >= 400, 1), else_=0)
+    rows = (
+        await db.exec(
+            select(
+                RequestLog.key_id,
+                ClientKey.name,
+                func.count(),
+                func.sum(err),
+                func.coalesce(func.sum(RequestLog.prompt_tokens), 0),
+                func.coalesce(func.sum(RequestLog.completion_tokens), 0),
+                func.avg(RequestLog.latency_ms),
+            )
+            .outerjoin(ClientKey, RequestLog.key_id == ClientKey.id)
+            .where(*conds)
+            .group_by(RequestLog.key_id, ClientKey.name)
+            .order_by(func.count().desc())
+            .limit(limit)
+        )
+    ).all()
+    return [
+        {
+            "key_id": kid,
+            "key_name": name,
+            "count": int(cnt),
+            "errors": int(errs or 0),
+            "prompt_tokens": int(ptok or 0),
+            "completion_tokens": int(ctok or 0),
+            "total_tokens": int((ptok or 0) + (ctok or 0)),
+            "avg_latency_ms": round(avg, 1) if avg is not None else None,
+        }
+        for kid, name, cnt, errs, ptok, ctok, avg in rows
+    ]
+
+
 async def recent_activity(db: AsyncSession, *, user_id: int | None = None, limit: int = 25) -> list[RequestLog]:
     stmt = select(RequestLog).order_by(RequestLog.id.desc()).limit(limit)
     if user_id is not None:

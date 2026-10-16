@@ -73,6 +73,50 @@
     <p class="muted">No data.</p>
   {% endif %}
 
+  <h2>By user</h2>
+  {% if by_user %}
+    <table class="data">
+      <thead><tr><th>User</th><th>Requests</th><th>Errors</th><th>Prompt tokens</th><th>Completion tokens</th><th>Total tokens</th><th>Avg latency (ms)</th></tr></thead>
+      <tbody>
+        {% for row in by_user %}
+          <tr>
+            <td>{% if row.username or row.user_id is not none %}{{ row.username or '' }} <span class="muted">#{{ row.user_id }}</span>{% else %}anonymous{% endif %}</td>
+            <td>{{ row.count }}</td>
+            <td>{{ row.errors }}</td>
+            <td>{{ row.prompt_tokens }}</td>
+            <td>{{ row.completion_tokens }}</td>
+            <td>{{ row.total_tokens }}</td>
+            <td>{{ row.avg_latency_ms if row.avg_latency_ms is not none else '—' }}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% else %}
+    <p class="muted">No data.</p>
+  {% endif %}
+
+  <h2>By API key</h2>
+  {% if by_key %}
+    <table class="data">
+      <thead><tr><th>API key</th><th>Requests</th><th>Errors</th><th>Prompt tokens</th><th>Completion tokens</th><th>Total tokens</th><th>Avg latency (ms)</th></tr></thead>
+      <tbody>
+        {% for row in by_key %}
+          <tr>
+            <td>{% if row.key_name or row.key_id is not none %}{{ row.key_name or '' }} <span class="muted">#{{ row.key_id }}</span>{% else %}anonymous{% endif %}</td>
+            <td>{{ row.count }}</td>
+            <td>{{ row.errors }}</td>
+            <td>{{ row.prompt_tokens }}</td>
+            <td>{{ row.completion_tokens }}</td>
+            <td>{{ row.total_tokens }}</td>
+            <td>{{ row.avg_latency_ms if row.avg_latency_ms is not none else '—' }}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% else %}
+    <p class="muted">No data.</p>
+  {% endif %}
+
   <h2>Routing effectiveness</h2>
   <p class="muted">
     Pinning effectiveness — how often a returning key + model lands on its already-warm

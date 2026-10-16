@@ -72,6 +72,28 @@ async def get_models(
     return await analytics.usage_by_model(db, since=_since(window), user_id=_scope(user))
 
 
+@router.get("/users")
+async def get_users(
+    window: str = Query(default="24h"),
+    limit: int = Query(default=20, ge=1, le=200),
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(session_scope),
+) -> list[dict]:
+    """Requests + tokens grouped by account (admins see all users, others only their own)."""
+    return await analytics.usage_by_user(db, since=_since(window), user_id=_scope(user), limit=limit)
+
+
+@router.get("/keys")
+async def get_keys(
+    window: str = Query(default="24h"),
+    limit: int = Query(default=20, ge=1, le=200),
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(session_scope),
+) -> list[dict]:
+    """Requests + tokens grouped by API key (admins see all keys, others only their own)."""
+    return await analytics.usage_by_key(db, since=_since(window), user_id=_scope(user), limit=limit)
+
+
 @router.get("/live")
 async def get_live(
     user: User = Depends(require_user),

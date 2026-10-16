@@ -325,12 +325,15 @@ async def analytics_page(
     series = await analytics.usage_over_time(db, since=since, user_id=scope)
     by_server = await analytics.usage_by_server(db, since=since, user_id=scope)
     by_model = await analytics.usage_by_model(db, since=since, user_id=scope)
+    by_user = await analytics.usage_by_user(db, since=since, user_id=scope)
+    by_key = await analytics.usage_by_key(db, since=since, user_id=scope)
     routing = await analytics.routing_report(db, since=since, user_id=scope)
     routing_servers = await analytics.routing_by_server(db, since=since, user_id=scope)
     routing_models = await analytics.routing_by_model(db, since=since, user_id=scope)
     return render(
         request, "analytics.html", user=user, window=window,
         stats=stats, series=series, by_server=by_server, by_model=by_model,
+        by_user=by_user, by_key=by_key,
         routing=routing, routing_servers=routing_servers, routing_models=routing_models,
     )
 
