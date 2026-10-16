@@ -6,14 +6,16 @@ requires-python = ">=3.14,<3.15"
 dependencies = [
     "llm-router",
     "llm-agent",
+    "llm-router-mcp",
 ]
 
 [tool.uv.workspace]
-members = ["packages/router", "packages/agent"]
+members = ["packages/router", "packages/agent", "packages/mcp"]
 
 [tool.uv.sources]
 llm-router = { workspace = true }
 llm-agent = { workspace = true }
+llm-router-mcp = { workspace = true }
 
 [dependency-groups]
 dev = [

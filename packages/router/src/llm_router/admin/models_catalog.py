@@ -1,0 +1,50 @@
+"""Discovered-model catalog for the admin API (#62).
+
+The concrete models a caller can route to, scoped exactly like the server CRUD surface:
+an admin sees every server's models, a normal user sees only models on servers they own.
+This is the data behind the MCP ``list_models`` tool and gives agents the exact
+``<server>/<model_id>`` ids to send to ``/v1``.
+"""
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlmodel import select
+
+from ..auth.deps import require_user
+from ..db import session_scope
+from ..models import Server, ServerModel, User
+from ..names import public_id
+from ..schemas.admin import ModelCatalogOut
+
+router = APIRouter(prefix="/admin/api/v1/model-catalog", tags=["admin-models"])
+
+
+@router.get("", response_model=list[ModelCatalogOut])
+async def list_models(
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(session_scope),
+) -> list[ModelCatalogOut]:
+    stmt = select(Server).where(Server.deleted_at.is_(None))
+    if not user.is_admin:
+        stmt = stmt.where(Server.owner_id == user.id)
+    servers = (await db.exec(stmt)).all()
+    names = {s.id: s.name for s in servers}
+    if not names:
+        return []
+    rows = (
+        await db.exec(select(ServerModel).where(ServerModel.server_id.in_(list(names))))
+    ).all()
+    out = [
+        ModelCatalogOut(
+            public_id=public_id(names[sm.server_id], sm.model_id),
+            server_id=sm.server_id,
+            server=names[sm.server_id],
+            model_id=sm.model_id,
+            status=sm.status.value,
+            context_length=sm.context_length,
+        )
+        for sm in rows
+    ]
+    out.sort(key=lambda c: c.public_id)
+    return out

@@ -156,6 +156,31 @@ class ServerUpdate(BaseModel):
     upstream_api_key: str | None = None
 
 
+class ModelCatalogOut(BaseModel):
+    """A concrete model the router can route to, on a server the caller may manage (#62)."""
+
+    public_id: str  # "<server>/<model_id>" — the exact id to send to /v1
+    server_id: int
+    server: str
+    model_id: str  # bare engine id (no server prefix)
+    status: str
+    context_length: int | None = None
+
+
+class ServerConnectOut(BaseModel):
+    """How to connect a server's agent, without rotating its shown-once tunnel token (#62)."""
+
+    server_id: int
+    name: str
+    connect_mode: ConnectMode
+    engine_url: str
+    router_url: str  # the wss://…/tunnel URL the agent points at
+    needs_agent: bool  # tunnel → True; direct → False (router connects directly)
+    container_name: str
+    docker_command: str | None = None  # tunnel: TUNNEL_TOKEN is a placeholder to paste
+    note: str
+
+
 class KeyCreate(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     priority: KeyPriority = KeyPriority.medium

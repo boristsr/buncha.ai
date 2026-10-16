@@ -90,7 +90,8 @@ static datacenter behind it.
 - Gated signup by default (invite codes or admin approval), with an optional setting to
   auto-approve new accounts.
 - Full REST admin API (`/admin/api/v1`) plus JSON/YAML config export/import and first-boot
-  seeding from `config.yaml` — the whole system is **configurable by an AI agent**.
+  seeding from `config.yaml` — the whole system is **configurable by an AI agent**, including a
+  bundled **MCP server** that exposes the admin API as agent tools (see [`docs/mcp.md`](docs/mcp.md)).
 
 **Security & hygiene**
 - argon2id passwords; client keys, tunnel tokens, and admin API tokens stored as hashes only;
@@ -190,6 +191,7 @@ data/                     # SQLite (WAL) + config.yaml (gitignored)
 - Architecture: [`TechnicalPlan.md`](TechnicalPlan.md)
 - API surface (client `/v1`): [`docs/api.md`](docs/api.md)
 - Admin REST API (configure the router, incl. from an AI agent): [`docs/admin-api.md`](docs/admin-api.md)
+- MCP server (configure the router via agent tools): [`docs/mcp.md`](docs/mcp.md)
 - Agent entry point: [`AGENTS.md`](AGENTS.md)
 - Deployment runbook: [`docs/deployment.md`](docs/deployment.md)
 - Security & hardening: [`docs/security.md`](docs/security.md)

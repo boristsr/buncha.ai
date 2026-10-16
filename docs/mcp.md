@@ -1,0 +1,96 @@
+# MCP server — configure the router from an AI agent (#62)
+
+The router ships a **Model Context Protocol (MCP) server** that exposes the admin API as
+agent *tools*. An agent (Claude Desktop, an IDE agent, or any MCP client) can register an
+inference server, connect its tunnel, confirm it is routable, and read the exact model ids —
+using only MCP tools and **one admin API token**.
+
+It is a thin client over the documented [admin REST API](admin-api.md): every tool maps to a
+REST call, so ownership (owner-or-admin), SSRF guards, slug rules, and the shown-once secret
+rules all apply unchanged. The agent never sees the router's internals — just the tools.
+
+## Run it
+
+The MCP server needs two environment variables:
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `LLM_ROUTER_BASE_URL` | Router instance to talk to | `http://localhost:8000` |
+| `LLM_ROUTER_ADMIN_TOKEN` | An admin API token (see [admin-api.md](admin-api.md#2-authentication)) | — (required) |
+
+```bash
+export LLM_ROUTER_ADMIN_TOKEN=lr-admin-…      # mint one per admin-api.md
+uv run llm-router-mcp                          # stdio (default)
+uv run llm-router-mcp --transport streamable-http --port 8081   # HTTP; endpoint /mcp
+```
+
+> **Least privilege.** Mint the token for a dedicated **operator** account
+> (`POST /tokens` with `user_id` + `expires_in_days`, admin-only — see
+> [admin-api.md](admin-api.md#2-authentication)). An operator token can manage
+> servers/models but is blocked from users/settings/invite codes, and it expires.
+
+### Claude Desktop (stdio)
+
+```json
+{
+  "mcpServers": {
+    "llm-router": {
+      "command": "uv",
+      "args": ["--directory", "/path/to/llm_router_next", "run", "llm-router-mcp"],
+      "env": {
+        "LLM_ROUTER_BASE_URL": "http://localhost:8000",
+        "LLM_ROUTER_ADMIN_TOKEN": "lr-admin-…"
+      }
+    }
+  }
+}
+```
+
+### Streamable HTTP (remote agent harness)
+
+```bash
+LLM_ROUTER_ADMIN_TOKEN=lr-admin-… uv run llm-router-mcp --transport streamable-http --port 8081
+# MCP endpoint: http://127.0.0.1:8081/mcp
+```
+
+## Tools
+
+| Tool | What it does |
+|---|---|
+| `list_servers(deleted="active")` | Servers this token can manage (`active` \| `all` \| `deleted`). |
+| `get_server(server_id)` | One server, including `online`, `model_count`, and the `routable` signal. |
+| `create_server(name, connect_mode="tunnel", engine_url, max_concurrent, node_type, share_scope, enabled)` | Register a server. **Tunnel** mode returns a shown-once `tunnel_token` + `docker_command`. |
+| `update_server(server_id, …)` | Edit settings; only the fields you pass change. |
+| `enable_server(server_id)` / `disable_server(server_id)` | Manual on/off switch (disabled servers leave rotation; in-flight streams finish). |
+| `revoke_server(server_id)` | Invalidate a tunnel server's current token and drop its agent connection. |
+| `regenerate_token(server_id)` | Mint a fresh `tunnel_token` + `docker_command` (shown once); invalidates the old one. |
+| `delete_server(server_id)` | Soft-delete (tombstone); metrics and request attribution are preserved. |
+| `connect_instructions(server_id)` | Copy-pasteable agent command **without** rotating the token (non-destructive). |
+| `list_models()` | Concrete models routable from this token's servers, with exact `<server>/<model_id>` ids. |
+
+## The configure-a-live-server flow
+
+1. `create_server(name="gpu1", connect_mode="tunnel", max_concurrent=4)` → capture the
+   shown-once `tunnel_token` and `docker_command`.
+2. Run that `docker_command` on the inference host (it starts the tunnel agent).
+3. Poll `get_server(id)` until **`routable: true`** (enabled + agent online + ≥1 model).
+4. `list_models()` → the exact ids inference clients send to `/v1` (e.g. `gpu1/llama-3`).
+
+If the token is lost, `connect_instructions(id)` returns the command with a
+`<PASTE_TUNNEL_TOKEN_FROM_CREATE>` placeholder; call `regenerate_token(id)` to mint a fresh
+one (that invalidates the previous token).
+
+## Supporting REST endpoints
+
+Two admin endpoints back the tools and are also usable directly by scripts:
+
+- `GET /admin/api/v1/model-catalog` — the discovered-model catalog scoped to the caller
+  (own servers, or all for an admin): `public_id`, `server`, `model_id`, `status`,
+  `context_length`. (Distinct from the admin-only `GET /admin/api/v1/models` cost table.)
+- `GET /admin/api/v1/servers/{id}/connect-instructions` — the non-destructive connect info.
+
+## Tests
+
+`tests/test_mcp_tools.py` exercises the tool logic in-process against the real ASGI app
+(create → routable → list models → enable/disable/revoke) and asserts the MCP server
+registers the expected tool surface.

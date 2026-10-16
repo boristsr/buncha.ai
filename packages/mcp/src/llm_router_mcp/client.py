@@ -1,0 +1,105 @@
+"""Thin admin-REST client behind the MCP tools (#62).
+
+Wraps an ``httpx.AsyncClient`` pointed at a router instance and authenticated with a single
+admin API token. All tool logic lives here so it can be exercised in-process against the ASGI
+app (via ``httpx.ASGITransport``) without a live network transport, and reused verbatim by the
+MCP server for a real (possibly remote) router.
+"""
+from __future__ import annotations
+
+import os
+from typing import Any
+
+import httpx
+
+DEFAULT_BASE_URL = "http://localhost:8000"
+
+
+class RouterAPIError(RuntimeError):
+    """A router REST call returned a non-2xx response (FastAPI ``{"detail": ...}`` shape)."""
+
+    def __init__(self, status_code: int, detail: Any) -> None:
+        self.status_code = status_code
+        self.detail = detail
+        super().__init__(f"router API error {status_code}: {detail}")
+
+
+class RouterClient:
+    def __init__(self, client: httpx.AsyncClient) -> None:
+        self._client = client
+
+    @classmethod
+    def from_env(cls) -> "RouterClient":
+        """Build a client from ``LLM_ROUTER_BASE_URL`` + ``LLM_ROUTER_ADMIN_TOKEN``."""
+        base = os.environ.get("LLM_ROUTER_BASE_URL", DEFAULT_BASE_URL)
+        token = os.environ.get("LLM_ROUTER_ADMIN_TOKEN", "")
+        if not token:
+            raise RuntimeError(
+                "LLM_ROUTER_ADMIN_TOKEN is required: set it to an admin API token "
+                "(see docs/admin-api.md) before running the MCP server."
+            )
+        return cls(
+            httpx.AsyncClient(
+                base_url=base,
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=30.0,
+            )
+        )
+
+    async def aclose(self) -> None:
+        await self._client.aclose()
+
+    async def _call(
+        self,
+        method: str,
+        path: str,
+        *,
+        json: dict[str, Any] | None = None,
+        params: dict[str, Any] | None = None,
+    ) -> Any:
+        resp = await self._client.request(method, path, json=json, params=params)
+        if resp.status_code == 204:
+            return None
+        if resp.status_code >= 400:
+            try:
+                detail: Any = resp.json()
+            except ValueError:
+                detail = resp.text
+            raise RouterAPIError(resp.status_code, detail)
+        return resp.json()
+
+    # ---- server management ---------------------------------------------------------------
+    async def list_servers(self, deleted: str = "active") -> Any:
+        return await self._call("GET", "/admin/api/v1/servers", params={"deleted": deleted})
+
+    async def get_server(self, server_id: int) -> Any:
+        return await self._call("GET", f"/admin/api/v1/servers/{server_id}")
+
+    async def create_server(self, **fields: Any) -> Any:
+        return await self._call("POST", "/admin/api/v1/servers", json=fields)
+
+    async def update_server(self, server_id: int, **fields: Any) -> Any:
+        payload = {k: v for k, v in fields.items() if v is not None}
+        return await self._call("PATCH", f"/admin/api/v1/servers/{server_id}", json=payload)
+
+    async def enable_server(self, server_id: int) -> Any:
+        return await self._call("POST", f"/admin/api/v1/servers/{server_id}/enable")
+
+    async def disable_server(self, server_id: int) -> Any:
+        return await self._call("POST", f"/admin/api/v1/servers/{server_id}/disable")
+
+    async def revoke_server(self, server_id: int) -> Any:
+        return await self._call("POST", f"/admin/api/v1/servers/{server_id}/revoke")
+
+    async def regenerate_token(self, server_id: int) -> Any:
+        return await self._call("POST", f"/admin/api/v1/servers/{server_id}/regenerate-token")
+
+    async def delete_server(self, server_id: int) -> Any:
+        return await self._call("DELETE", f"/admin/api/v1/servers/{server_id}")
+
+    async def connect_instructions(self, server_id: int) -> Any:
+        return await self._call("GET", f"/admin/api/v1/servers/{server_id}/connect-instructions")
+
+    # ---- model catalog ---------------------------------------------------------------------
+    async def list_models(self) -> Any:
+        return await self._call("GET", "/admin/api/v1/model-catalog")

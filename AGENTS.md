@@ -15,6 +15,9 @@ the codebase*, follow the structure and patterns in the source and the tests.
 3. **Proxy (client) surface:** [`docs/api.md`](docs/api.md) — the OpenAI-compatible
    `/v1` API that inference clients call (authenticated with client keys, not admin
    tokens).
+4. **MCP (agent-native) surface:** [`docs/mcp.md`](docs/mcp.md) — an MCP server that wraps
+   the admin API as agent tools, so an agent can configure a live server using only MCP
+   tools and one admin token.
 
 ## Two different APIs — do not confuse them
 

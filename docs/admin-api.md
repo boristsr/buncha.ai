@@ -16,6 +16,10 @@ As of #58 the schema advertises the auth requirement: `components.securityScheme
 contains an HTTP **bearer** scheme and every `/admin/api/v1/...` operation lists it,
 so an agent can discover how to authenticate straight from the schema.
 
+If you would rather drive the router through **MCP tools** than raw HTTP calls, the router
+also ships an [MCP server](mcp.md) that wraps this exact API as agent tools — see
+[docs/mcp.md](mcp.md).
+
 ---
 
 ## 1. Base URL and versioning

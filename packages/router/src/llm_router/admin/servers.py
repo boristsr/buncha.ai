@@ -15,14 +15,14 @@ from sqlmodel import select
 
 from ..auth.deps import require_user
 from ..auth.tokens import generate_tunnel_token, hash_token
-from ..command import generate_docker_command
+from ..command import container_name, generate_docker_command, tunnel_ws_url
 from ..config import get_settings
 from ..db import session_scope
 from ..models import ConnectMode, Server, ServerModel, ServerStatus, ServerUser, User
 from ..names import SLUG_HINT, is_slug
 from ..proxy.discovery import discover_server
 from ..proxy.ssrf import validate_engine_url
-from ..schemas.admin import ServerCreate, ServerCreated, ServerOut, ServerUpdate
+from ..schemas.admin import ServerConnectOut, ServerCreate, ServerCreated, ServerOut, ServerUpdate
 from ..security import encrypt_secret
 from ..tunnel.registry import registry
 from .cascade import tombstone_server
@@ -187,6 +187,50 @@ async def get_server(
 ) -> ServerOut:
     server = await _get_owned(server_id, user, db, include_deleted=True)
     return _to_out(server, await _model_count(db, server_id))
+
+
+@router.get("/{server_id}/connect-instructions", response_model=ServerConnectOut)
+async def connect_instructions(
+    server_id: int,
+    request: Request,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(session_scope),
+) -> ServerConnectOut:
+    """How to connect this server's agent, without rotating its shown-once token (#62).
+
+    For a tunnel server this returns a copy-pasteable Docker command with the tunnel token
+    left as a placeholder, so an agent that has lost the original secret is told to paste it
+    (or call ``regenerate-token``) rather than this read silently minting a new one.
+    """
+    server = await _get_owned(server_id, user, db)
+    settings = get_settings()
+    router_url = tunnel_ws_url(settings, request)
+    cname = container_name(settings, server.name, server.id)
+    if server.connect_mode == ConnectMode.tunnel:
+        command = generate_docker_command(
+            settings,
+            "<PASTE_TUNNEL_TOKEN_FROM_CREATE>",
+            server.engine_url,
+            request,
+            server_name=server.name,
+            server_id=server.id,
+        )
+        note = (
+            "Run this on the inference host. Replace <PASTE_TUNNEL_TOKEN_FROM_CREATE> with the "
+            "tunnel_token returned when the server was created; if it is lost, call "
+            "regenerate-token to mint a fresh one (that invalidates the previous token)."
+        )
+        return ServerConnectOut(
+            server_id=server.id, name=server.name, connect_mode=server.connect_mode,
+            engine_url=server.engine_url, router_url=router_url, needs_agent=True,
+            container_name=cname, docker_command=command, note=note,
+        )
+    note = "Direct mode: no agent is required — the router connects to engine_url directly."
+    return ServerConnectOut(
+        server_id=server.id, name=server.name, connect_mode=server.connect_mode,
+        engine_url=server.engine_url, router_url=router_url, needs_agent=False,
+        container_name=cname, docker_command=None, note=note,
+    )
 
 
 @router.patch("/{server_id}", response_model=ServerOut)

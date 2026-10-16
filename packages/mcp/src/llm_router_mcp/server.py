@@ -1,0 +1,145 @@
+"""MCP server exposing the LLM Router admin API as agent tools (#62).
+
+Runs over **stdio** (Claude Desktop / local agent harnesses) or **streamable HTTP** (remote
+agent harnesses). Auth reuses a single admin API token supplied via ``LLM_ROUTER_ADMIN_TOKEN``;
+the router it talks to is ``LLM_ROUTER_BASE_URL`` (default ``http://localhost:8000``). Every
+tool is a thin wrapper over the documented admin REST API, so ownership, SSRF guards, and the
+shown-once secret rules all apply unchanged.
+
+Typical agent flow to bring a server online:
+  create_server → (run the returned docker_command on the host) → poll get_server until
+  ``routable`` is true → list_models to see the exact ids to call ``/v1`` with.
+"""
+from __future__ import annotations
+
+import argparse
+from typing import Any
+
+from mcp.server.mcpserver import MCPServer
+
+from .client import RouterClient
+
+INSTRUCTIONS = (
+    "Configure and operate an LLM Router instance. A server is either 'tunnel' (an agent "
+    "container on the inference host dials back) or 'direct' (the router reaches engine_url "
+    "itself). create_server returns a shown-once tunnel_token and docker_command for tunnel "
+    "mode; run that command on the host, then poll get_server until 'routable' is true "
+    "(enabled + live + at least one discovered model). list_models returns the exact "
+    "<server>/<model_id> ids inference clients send to /v1. Secrets are only ever returned by "
+    "create_server and regenerate_token."
+)
+
+
+def build_server(client: RouterClient) -> MCPServer:
+    """Create an MCP server whose tools call ``client`` (injectable for tests)."""
+    mcp = MCPServer(name="llm-router-admin", instructions=INSTRUCTIONS)
+
+    @mcp.tool()
+    async def list_servers(deleted: str = "active") -> list[dict[str, Any]]:
+        """List inference servers this token can manage. deleted: active | all | deleted."""
+        return await client.list_servers(deleted)
+
+    @mcp.tool()
+    async def get_server(server_id: int) -> dict[str, Any]:
+        """Fetch one server, including online / model_count / routable status."""
+        return await client.get_server(server_id)
+
+    @mcp.tool()
+    async def create_server(
+        name: str,
+        connect_mode: str = "tunnel",
+        engine_url: str = "http://127.0.0.1:8000",
+        max_concurrent: int = 1,
+        node_type: str = "auto",
+        share_scope: str = "owner",
+        enabled: bool = True,
+    ) -> dict[str, Any]:
+        """Register a server. Tunnel mode returns a shown-once tunnel_token + docker_command.
+
+        name must be a slug [A-Za-z0-9_.-]. Pass enabled=false to stage a server before its
+        agent connects. engine_url is the inference engine's OpenAI-compatible base URL.
+        """
+        return await client.create_server(
+            name=name, connect_mode=connect_mode, engine_url=engine_url,
+            max_concurrent=max_concurrent, node_type=node_type, share_scope=share_scope,
+            enabled=enabled,
+        )
+
+    @mcp.tool()
+    async def update_server(
+        server_id: int,
+        name: str | None = None,
+        engine_url: str | None = None,
+        max_concurrent: int | None = None,
+        node_type: str | None = None,
+        share_scope: str | None = None,
+        enabled: bool | None = None,
+    ) -> dict[str, Any]:
+        """Edit a server's settings. Only the fields you pass are changed."""
+        return await client.update_server(
+            server_id, name=name, engine_url=engine_url, max_concurrent=max_concurrent,
+            node_type=node_type, share_scope=share_scope, enabled=enabled,
+        )
+
+    @mcp.tool()
+    async def enable_server(server_id: int) -> dict[str, Any]:
+        """Re-enable a disabled server so it becomes routable again."""
+        return await client.enable_server(server_id)
+
+    @mcp.tool()
+    async def disable_server(server_id: int) -> dict[str, Any]:
+        """Take a server out of rotation without deleting it (in-flight streams finish)."""
+        return await client.disable_server(server_id)
+
+    @mcp.tool()
+    async def revoke_server(server_id: int) -> dict[str, Any]:
+        """Invalidate a tunnel server's current token and drop its agent connection."""
+        return await client.revoke_server(server_id)
+
+    @mcp.tool()
+    async def regenerate_token(server_id: int) -> dict[str, Any]:
+        """Mint a fresh tunnel token + docker_command (shown once); invalidates the old one."""
+        return await client.regenerate_token(server_id)
+
+    @mcp.tool()
+    async def delete_server(server_id: int) -> dict[str, Any]:
+        """Soft-delete (tombstone) a server; metrics and request attribution are preserved."""
+        await client.delete_server(server_id)
+        return {"deleted": True, "server_id": server_id}
+
+    @mcp.tool()
+    async def connect_instructions(server_id: int) -> dict[str, Any]:
+        """How to connect this server's agent, without rotating its token (non-destructive)."""
+        return await client.connect_instructions(server_id)
+
+    @mcp.tool()
+    async def list_models() -> list[dict[str, Any]]:
+        """Concrete models routable from the servers this token manages, with exact ids."""
+        return await client.list_models()
+
+    return mcp
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        prog="llm-router-mcp",
+        description="LLM Router admin MCP server (stdio or streamable HTTP).",
+    )
+    parser.add_argument("--transport", choices=["stdio", "streamable-http", "sse"], default="stdio")
+    parser.add_argument("--host", default="127.0.0.1", help="Bind host for HTTP transports.")
+    parser.add_argument(
+        "--port", type=int, default=8081,
+        help="Bind port for HTTP transports (default 8081, to avoid the router's 8000).",
+    )
+    args = parser.parse_args()
+
+    client = RouterClient.from_env()
+    mcp = build_server(client)
+    if args.transport == "stdio":
+        mcp.run(transport="stdio")
+    else:
+        mcp.run(transport=args.transport, host=args.host, port=args.port)
+
+
+if __name__ == "__main__":  # pragma: no cover
+    main()
