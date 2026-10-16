@@ -135,8 +135,8 @@ def test_landing_page_has_image_placeholders_with_alt_text():
 def test_landing_page_has_animated_background():
     """#77: the landing page renders a behind-content animated background — a dense node-link
     network (varied-size nodes + wires + data-flow orbs on a subset of edges), filled geometric
-    shapes, and soft radial-gradient glows, all in a terminal-green-on-black palette — landing-only,
-    with motion gated behind prefers-reduced-motion."""
+    shapes, and soft radial-gradient glows, in the app's blue accent — landing-only, with motion
+    gated behind prefers-reduced-motion."""
     with TestClient(app) as c:
         html = c.get("/").text
     # The background layer and its geometry are present and hidden from assistive tech.
@@ -176,14 +176,13 @@ def test_landing_page_has_animated_background():
     assert "@keyframes landing-geo-drift" in css
     assert "@keyframes landing-node-pulse" in css
     assert "@keyframes landing-flow" in css
-    # Palette: terminal green on black, scoped to the background layer (landing theme untouched).
-    assert "--landing-accent: #33ff66" in css
-    assert ".landing-bg {" in css and "background: #000" in css
-    assert ".landing-geo .node-cores circle { fill: var(--landing-accent)" in css
-    assert ".landing-geo .geo-edges line { stroke: var(--landing-accent)" in css
-    assert "rgba(0,255,110" in css                          # green glow
-    assert "rgba(126,86,255" not in css                     # old purple glow gone
-    assert "rgba(79,140,255,0.20)" not in css              # old blue landing glow gone
+    # Palette: the background reuses the app's blue accent (--accent); no separate green theme.
+    assert "--landing-accent" not in css
+    assert "background: #000" not in css
+    assert ".landing-geo .node-cores circle { fill: var(--accent)" in css
+    assert ".landing-geo .geo-edges line { stroke: var(--accent)" in css
+    assert "rgba(79,140,255,0.20)" in css                   # blue glow-a
+    assert "rgba(126,86,255,0.15)" in css                   # purple glow-b
     # Perf: the expensive blur filters are gone (gradients replace them).
     assert "blur(7px)" not in css
     assert "blur(34px)" not in css
