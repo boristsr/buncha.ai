@@ -109,7 +109,7 @@ def test_specific_share_grants_named_users():
     with TestClient(app) as c:
         _login(c)
         html = c.get("/servers").text
-    assert re.search(rf'value="{bob}"\s+checked', html), "bob should be checked in the picker"
+    assert re.search(rf'value="{bob}"[^>]*\bchecked\b', html), "bob should be checked in the picker"
     assert "bob" in html
 
 

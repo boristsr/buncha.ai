@@ -50,16 +50,24 @@
         <option value="specific">specific users</option>
       </select>
     </label>
-    <div class="share-users" hidden>
+    <div class="share-users" data-share-picker hidden>
       <span class="share-users-label">Share with
         <span class="muted">(used when scope = <code>specific</code>)</span>
       </span>
       {% set candidates = all_users | selectattr('id', 'ne', user.id) | list %}
       {% if candidates %}
-        <div class="chip-select">
+        {# JS builds a searchable picker from these checkboxes and then removes this fallback. #}
+        <div class="user-picker">
+          <input type="search" class="user-search" autocomplete="off"
+                 placeholder="Search users to share with…" aria-label="Search users to share with">
+          <ul class="user-selected" aria-label="Currently shared with"></ul>
+          <ul class="user-candidates" aria-label="Users you can add"></ul>
+        </div>
+        <div class="chip-select user-picker-fallback">
           {% for u in candidates %}
             <label class="chip-check">
-              <input type="checkbox" name="share_user_ids" value="{{ u.id }}">
+              <input type="checkbox" name="share_user_ids" value="{{ u.id }}"
+                     data-name="{{ u.username }}" data-admin="{{ '1' if u.is_admin else '0' }}">
               {{ u.username }}{% if u.is_admin %} <span class="muted">· admin</span>{% endif %}
             </label>
           {% endfor %}
@@ -131,17 +139,25 @@
                 {% endfor %}
               </select>
             </label>
-            <div class="share-users">
+            <div class="share-users" data-share-picker>
               <span class="share-users-label">Share with
                 <span class="muted">(used when scope = <code>specific</code>)</span>
               </span>
               {% set granted = grants.get(p.id) or [] %}
               {% set candidates = all_users | selectattr('id', 'ne', p.owner_id) | list %}
               {% if candidates %}
-                <div class="chip-select">
+                {# JS builds a searchable picker from these checkboxes and then removes this fallback. #}
+                <div class="user-picker">
+                  <input type="search" class="user-search" autocomplete="off"
+                         placeholder="Search users to share with…" aria-label="Search users to share with">
+                  <ul class="user-selected" aria-label="Currently shared with"></ul>
+                  <ul class="user-candidates" aria-label="Users you can add"></ul>
+                </div>
+                <div class="chip-select user-picker-fallback">
                   {% for u in candidates %}
                     <label class="chip-check">
                       <input type="checkbox" name="share_user_ids" value="{{ u.id }}"
+                             data-name="{{ u.username }}" data-admin="{{ '1' if u.is_admin else '0' }}"
                              {% if u.id in granted %}checked{% endif %}>
                       {{ u.username }}{% if u.is_admin %} <span class="muted">· admin</span>{% endif %}
                     </label>
@@ -295,14 +311,6 @@
         syncPool(pool);
       });
     })();
-    // Show the user picker only when a profile's share scope is "specific".
-    document.querySelectorAll('form').forEach(function (form) {
-      var sel = form.querySelector('select[name="share_scope"]');
-      var box = form.querySelector('.share-users');
-      if (!sel || !box) return;
-      function sync() { box.hidden = sel.value !== 'specific'; }
-      sel.addEventListener('change', sync);
-      sync();
-    });
   </script>
+  <script src="/static/share-picker.js"></script>
 {% endblock %}

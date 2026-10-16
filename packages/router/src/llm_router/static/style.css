@@ -204,6 +204,37 @@ button.link.danger { color: var(--error); }
 }
 .chip-check input { accent-color: var(--accent); }
 
+/* Selective-sharing picker (#65): search box + removable chips. The server-rendered
+   checkbox fallback (.user-picker-fallback) is removed by JS once the picker builds. */
+.user-picker { display: flex; flex-direction: column; gap: 0.5rem; }
+.user-search {
+  padding: 0.5rem 0.7rem; border: 1px solid var(--border); border-radius: 8px;
+  background: #0b0d11; color: var(--fg); font: inherit; width: 100%; max-width: 24rem;
+}
+.user-search:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+.user-selected, .user-candidates { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.user-selected:empty { display: none; }
+.user-chip {
+  display: inline-flex; align-items: center; gap: 0.4rem;
+  padding: 0.3rem 0.5rem 0.3rem 0.7rem; border-radius: 999px;
+  border: 1px solid var(--accent); background: rgba(79,140,255,0.12); font-size: 0.85rem;
+}
+.user-chip-name { color: var(--fg); }
+.user-chip-remove {
+  border: none; background: transparent; color: var(--muted); cursor: pointer;
+  font-size: 0.9rem; line-height: 1; padding: 0.15rem 0.4rem; border-radius: 6px;
+}
+.user-chip-remove:hover { color: var(--error); background: rgba(255,107,107,0.12); }
+.user-candidate { display: inline-flex; }
+.user-add {
+  display: inline-flex; align-items: center; gap: 0.4rem;
+  padding: 0.3rem 0.7rem; border-radius: 999px; cursor: pointer;
+  border: 1px dashed var(--border); background: rgba(255,255,255,0.04);
+  color: var(--fg); font: inherit; font-size: 0.85rem;
+}
+.user-add:hover { border-color: var(--accent); color: var(--accent); border-style: solid; }
+.user-candidates-empty { font-size: 0.85rem; padding: 0.2rem 0; }
+
 .model-picker { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin: 0.5rem 0; }
 .model-picker select { min-width: 15rem; }
 .btn-add-model {
