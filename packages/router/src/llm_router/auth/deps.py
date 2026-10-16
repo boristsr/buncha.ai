@@ -36,6 +36,10 @@ async def get_current_user(
             )
         ).first()
         if token is not None:
+            # #60: an expired token is treated as invalid — and, like any invalid Bearer
+            # header, it does not fall back to the session cookie.
+            if token.expires_at is not None and token.expires_at <= utcnow():
+                return None
             token.last_used_at = utcnow()
             db.add(token)
             user = await db.get(User, token.user_id)

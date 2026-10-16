@@ -58,6 +58,11 @@ class MeOut(BaseModel):
 
 class TokenCreate(BaseModel):
     name: str = Field(min_length=1, max_length=80)
+    # #60: optional hard expiry — the token is rejected after this many days (None = never).
+    expires_in_days: int | None = Field(default=None, ge=1, le=3650)
+    # #60: admin-only — mint the token for another user (e.g. a dedicated operator account).
+    # The token then acts as that user; `created_by` records who minted it.
+    user_id: int | None = None
 
 
 class TokenOut(BaseModel):
@@ -65,6 +70,10 @@ class TokenOut(BaseModel):
     name: str
     created_at: datetime
     last_used_at: datetime | None = None
+    created_by: int | None = None
+    created_by_username: str | None = None
+    expires_at: datetime | None = None
+    expired: bool = False  # convenience: expires_at present and in the past
 
 
 class TokenCreated(TokenOut):

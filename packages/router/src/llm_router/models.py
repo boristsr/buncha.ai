@@ -249,8 +249,13 @@ class AdminApiToken(SQLModel, table=True):
     user_id: int = Field(foreign_key="user.id", index=True)
     token_hash: str = Field(unique=True, index=True, repr=False)
     name: str
+    # #60: who minted the token (differs from user_id when an admin issues one for a
+    # dedicated operator account). Nullable so pre-existing rows stay valid.
+    created_by: int | None = Field(default=None, foreign_key="user.id")
     created_at: datetime = Field(default_factory=utcnow)
     last_used_at: datetime | None = None
+    # #60: optional hard expiry; the auth layer rejects the token once it is in the past.
+    expires_at: datetime | None = None
 
 
 class ResponseState(SQLModel, table=True):

@@ -47,19 +47,17 @@ Both resolve to a `User`. Authorization is role- and ownership-based:
 - `require_admin` — admins only. Users, invite codes, runtime settings, and config
   import/export require this.
 
-**Least privilege for an agent.** A token acts as the user who created it. If you
-want an agent that can manage servers but *not* users/settings/invites, create a
-dedicated non-admin "operator" account and issue the token from that account — a
-normal-user token is already blocked from the `require_admin` routes.
+**Least privilege for an agent.** A token acts as the user whose `user_id` it carries.
+The recommended pattern is a **dedicated operator account**: create a non-admin user, mint
+a token *for that user* (`user_id`), and give the agent only that token. A normal-user
+token is already blocked from the `require_admin` routes (users, settings, invite codes),
+so the operator can manage servers/keys/profiles but nothing admin-only.
 
 ### Getting the first token
 
-There is no headless command to mint a token; the first one must be created by a
-signed-in admin. Two ways:
-
-- **Web UI (simplest):** sign in → *Settings → API tokens* → create a token → copy the
-  secret (it is shown **once**).
-- **Programmatically** (double-submit CSRF login, then the token endpoint):
+There is no headless command to mint a token, and the web panel has **no dedicated token
+page** — tokens are created through the REST endpoint itself. The first token is minted by
+a signed-in admin using the session cookie from a double-submit CSRF login:
 
 ```bash
 BASE=http://localhost:8000
@@ -77,13 +75,33 @@ curl -s -c jar -b jar -X POST "$BASE/login" \
 # 3) Mint an admin API token using the session cookie now stored in `jar`.
 curl -s -b jar -X POST "$BASE/admin/api/v1/tokens" \
   -H "Content-Type: application/json" \
-  -d '{"name":"my-agent"}'
-# -> {"id":1,"name":"my-agent","created_at":"...","token":"<shown ONCE>"}
+  -d '{"name":"my-agent","expires_in_days":30}'
+# -> {"id":1,"name":"my-agent","created_at":"...","created_by":1,"created_by_username":"admin",
+#     "expires_at":"...","expired":false,"token":"<shown ONCE>"}
 ```
 
 The bootstrap admin is created on first boot from `LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME`
 / `LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD`, or an `admin:` block in `data/config.yaml`. If
 neither is set, a password is generated and printed once to the console.
+
+`POST /tokens` fields: `name` (label), optional `expires_in_days` (1–3650; omit for a
+non-expiring token), and — admin only — `user_id` to mint the token **for another user**
+(the operator pattern). `GET /tokens` lists your own tokens with `created_by`,
+`created_by_username`, `expires_at`, and a computed `expired` flag; an expired token is
+rejected by the auth layer (401). Mint a least-privilege operator token like this:
+
+```bash
+# create the operator account, capture its id, then mint a token scoped to it
+OP=$(curl -s -b jar -X POST "$BASE/admin/api/v1/users" \
+  -H "Content-Type: application/json" \
+  -d '{"username":"gpu-operator","password":"<strong-pass>","is_admin":false}' \
+  | python3 -c 'import sys,json;print(json.load(sys.stdin)["id"])')
+
+curl -s -b jar -X POST "$BASE/admin/api/v1/tokens" \
+  -H "Content-Type: application/json" \
+  -d "{\"name\":\"gpu-agent\",\"user_id\":$OP,\"expires_in_days\":30}"
+# hand the returned `token` to the agent — it acts as gpu-operator, not as admin
+```
 
 After you have a token, every call is simply:
 
@@ -277,9 +295,10 @@ The same builder seeds the system on first boot from `data/config.yaml`.
 ## 7. Agent checklist
 
 1. `GET /me` with your bearer token — confirm identity and role.
-2. Prefer a dedicated operator account + token for least privilege.
+2. Prefer a dedicated operator account: mint its token with `user_id` + `expires_in_days`
+   so the agent has owner-scoped, time-boxed access (never an admin token).
 3. Create a server (`POST /servers`); for tunnel mode, run the returned `docker_command` on the host.
-4. Poll `GET /servers/{id}` until `online: true` before sending traffic.
+4. Poll `GET /servers/{id}` until `routable: true` before sending traffic.
 5. Gate with `enable`/`disable`; rotate with `regenerate-token`; remove with `DELETE`.
 6. For bulk/declarative setup, use `POST /config` (additive) instead of many single calls.
 7. Treat every `*_token` / `key` / `docker_command` secret as shown-once — store it at creation.

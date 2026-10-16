@@ -50,7 +50,8 @@ check that also discovers models. Tunnel mode needs the agent container to conne
   Capture them from the create response; they cannot be re-read.
 - **Ownership is enforced** (owner-or-admin) on every object; a normal-user token is
   already blocked from users/settings/invites — use a dedicated operator account for
-  least privilege.
+  least privilege. An admin mints that operator's token with `user_id` + `expires_in_days`
+  so it is scoped and time-boxed (expired tokens are rejected at auth).
 - **Names** (server/username/profile) are slugs `[A-Za-z0-9_.-]`, unique among active
   entries.
 - **Bulk setup:** `POST /admin/api/v1/config` is additive/idempotent (never deletes);

@@ -51,14 +51,33 @@ async def create_token(
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> TokenCreated:
+    # #60: an admin may mint a token for a *different* user (the dedicated-operator
+    # least-privilege pattern). The token acts as the target user; created_by records the minter.
+    target_user_id = user.id
+    if payload.user_id is not None:
+        if not user.is_admin:
+            raise HTTPException(status_code=403, detail="Only admins can mint a token for another user")
+        target = await db.get(User, payload.user_id)
+        if target is None or not target.is_active:
+            raise HTTPException(status_code=404, detail="Target user not found")
+        target_user_id = target.id
     raw = generate_admin_token()
-    record = AdminApiToken(user_id=user.id, name=payload.name, token_hash=hash_token(raw))
+    expires_at = utcnow() + timedelta(days=payload.expires_in_days) if payload.expires_in_days else None
+    record = AdminApiToken(
+        user_id=target_user_id,
+        created_by=user.id,
+        name=payload.name,
+        token_hash=hash_token(raw),
+        expires_at=expires_at,
+    )
     db.add(record)
     await db.commit()
     await db.refresh(record)
     return TokenCreated(
         id=record.id, name=record.name, created_at=record.created_at,
-        last_used_at=record.last_used_at, token=raw,
+        last_used_at=record.last_used_at, created_by=record.created_by,
+        created_by_username=user.username, expires_at=record.expires_at,
+        expired=False, token=raw,
     )
 
 
@@ -72,7 +91,21 @@ async def list_tokens(
             select(AdminApiToken).where(AdminApiToken.user_id == user.id).order_by(AdminApiToken.id)
         )
     ).all()
-    return [TokenOut(id=r.id, name=r.name, created_at=r.created_at, last_used_at=r.last_used_at) for r in rows]
+    creator_ids = {r.created_by for r in rows if r.created_by}
+    names: dict[int, str] = {}
+    if creator_ids:
+        creators = (await db.exec(select(User).where(User.id.in_(creator_ids)))).all()
+        names = {u.id: u.username for u in creators}
+    now = utcnow()
+    return [
+        TokenOut(
+            id=r.id, name=r.name, created_at=r.created_at, last_used_at=r.last_used_at,
+            created_by=r.created_by, created_by_username=names.get(r.created_by),
+            expires_at=r.expires_at,
+            expired=(r.expires_at is not None and r.expires_at <= now),
+        )
+        for r in rows
+    ]
 
 
 @router.delete("/tokens/{token_id}", status_code=204)

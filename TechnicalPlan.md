@@ -371,7 +371,7 @@ VirtualProfile(name UNIQUE, strategy, entries_json[ordered {model, servers?}])
 ModelPair(id, primary_model, secondary_model, context_threshold, enabled)
                                                  -- schema only in v1 (future pairing)
 
-AdminApiToken(id, user_id, token_hash, name, created_at, last_used_at)
+AdminApiToken(id, user_id, token_hash, name, created_by, created_at, last_used_at, expires_at)
 
 ResponseState(response_id PK, server_id→Server, key_id→ClientKey, model,
               created_at, expires_at)      -- Responses API sticky routing (§6.8)
