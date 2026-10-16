@@ -1,0 +1,705 @@
+"""OpenAI API-surface integration tests (docs/api.md, §5, §7).
+
+Exercises the endpoints beyond chat/completions and the routing rules that decide what an
+engine's own answer means:
+
+- an unknown /v1 path gets the OpenAI error envelope, not FastAPI's `{"detail": …}`
+- a model retrieve is answered from the router's own catalog
+- binary (audio) and multipart (file-upload) bodies pass through with only the `model`
+  field rewritten
+- an engine that advertises a model but has no such route fails over, and that gap is
+  neither pinned to nor counted against the server
+- any other upstream 4xx is forwarded verbatim: no pin, no success/failure verdict
+- an oversized body is refused before it is buffered
+- a tunneled request body bigger than one 16 MB frame survives, and the tunnel survives
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+import socket
+
+import httpx
+import uvicorn
+from fastapi import FastAPI, Request, Response
+from fastapi.responses import JSONResponse
+from sqlmodel import select
+
+from llm_agent.client import connect_and_run
+from llm_router.auth.tokens import generate_client_key, generate_tunnel_token, hash_token
+from llm_router.config import get_settings
+from llm_router.db import get_session_factory
+from llm_router.main import app as router_app
+from llm_router.models import (
+    ClientKey,
+    ConnectMode,
+    KeyPriority,
+    RequestLog,
+    Server,
+    ServerModel,
+    ShareScope,
+    User,
+)
+from llm_router.proxy.discovery import discover_server
+from llm_router.routing.log_writer import flush_logs
+from llm_router.routing.metrics import metrics_registry
+from llm_router.routing.pins import pin_table
+from llm_router.tunnel.registry import registry
+
+ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
+
+# A stand-in inference engine exposing the whole API surface the router proxies. Model ids
+# are keyed by the serving port, so each test's servers advertise distinct, non-colliding
+# models. `_STORE` holds Responses-API objects per port so retrieve/delete/cancel have
+# something real to answer with.
+engine_app = FastAPI()
+_STORE: dict[int, dict[str, dict]] = {}
+
+# The deliberately incomplete engine: it advertises whatever a test asks it to and then
+# implements nothing else, which is exactly the "model is listed, endpoint is missing"
+# case routing has to cope with (§7).
+bare_app = FastAPI()
+_bare_advertises: list[str] = []
+
+
+def _port(request: Request) -> int:
+    return request.url.port
+
+
+@engine_app.get("/v1/models")
+async def _models(request: Request):
+    port = _port(request)
+    return {"object": "list", "data": [
+        {"id": f"chat-{port}", "object": "model", "owned_by": "mock", "context_length": 4096},
+        {"id": f"embed-{port}", "object": "model", "owned_by": "mock"},
+        {"id": f"tts-{port}", "object": "model", "owned_by": "mock"},
+        {"id": f"img-{port}", "object": "model", "owned_by": "mock"},
+        {"id": f"reject-{port}", "object": "model", "owned_by": "mock"},
+    ]}
+
+
+@engine_app.post("/v1/chat/completions")
+async def _chat(request: Request):
+    body = await request.json()
+    model = body.get("model") or ""
+    if model.startswith("reject-"):  # a genuine upstream rejection, not a missing route
+        return JSONResponse(
+            {"error": {"message": "input too long", "type": "invalid_request_error",
+                       "param": "messages", "code": "context_length_exceeded"}},
+            status_code=422,
+        )
+    return {
+        "id": "chatcmpl-1", "object": "chat.completion", "model": model,
+        "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"},
+                     "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+    }
+
+
+@engine_app.post("/v1/embeddings")
+async def _embed(request: Request):
+    body = await request.json()
+    return {"object": "list", "model": body.get("model"),
+            "data": [{"object": "embedding", "embedding": [0.1, 0.2, 0.3], "index": 0}]}
+
+
+@engine_app.post("/v1/responses")
+async def _responses(request: Request):
+    body = await request.json()
+    port = _port(request)
+    store = _STORE.setdefault(port, {})
+    rid = f"resp-{port}-{len(store) + 1}"
+    obj = {"id": rid, "object": "response", "model": body.get("model"), "status": "completed",
+           "output": [{"type": "message", "content": [{"type": "output_text", "text": "hi"}]}]}
+    store[rid] = obj
+    return obj
+
+
+@engine_app.post("/v1/responses/compact")
+async def _responses_compact(request: Request):
+    body = await request.json()
+    port = _port(request)
+    store = _STORE.setdefault(port, {})
+    rid = f"resp-{port}-compact-{len(store) + 1}"
+    obj = {"id": rid, "object": "response", "model": body.get("model"), "status": "completed"}
+    store[rid] = obj
+    return obj
+
+
+@engine_app.get("/v1/responses/{rid}")
+async def _response_get(request: Request, rid: str):
+    obj = _STORE.get(_port(request), {}).get(rid)
+    if obj is None:
+        return JSONResponse({"detail": "Not Found"}, status_code=404)
+    return obj
+
+
+@engine_app.delete("/v1/responses/{rid}")
+async def _response_delete(request: Request, rid: str):
+    store = _STORE.get(_port(request), {})
+    if rid not in store:
+        return JSONResponse({"detail": "Not Found"}, status_code=404)
+    store.pop(rid)
+    return {"id": rid, "object": "response", "deleted": True}
+
+
+@engine_app.post("/v1/responses/{rid}/cancel")
+async def _response_cancel(request: Request, rid: str):
+    store = _STORE.get(_port(request), {})
+    obj = store.get(rid)
+    if obj is None:
+        return JSONResponse({"detail": "Not Found"}, status_code=404)
+    obj = {**obj, "status": "cancelled"}
+    store[rid] = obj
+    return obj
+
+
+@engine_app.post("/v1/audio/speech")
+async def _audio_speech(request: Request):
+    body = await request.json()
+    return Response(content=b"FAKE-MP3:" + str(body.get("model")).encode(), media_type="audio/mpeg")
+
+
+async def _echo_upload(request: Request) -> dict:
+    form = await request.form()
+    upload = form.get("file")
+    size = len(await upload.read()) if upload is not None else 0
+    return {"model": form.get("model"), "file_bytes": size,
+            "extra": form.get("prompt") or form.get("language")}
+
+
+@engine_app.post("/v1/audio/transcriptions")
+async def _audio_transcriptions(request: Request):
+    return {"text": "transcribed", **await _echo_upload(request)}
+
+
+@engine_app.post("/v1/audio/translations")
+async def _audio_translations(request: Request):
+    return {"text": "translated", **await _echo_upload(request)}
+
+
+@engine_app.post("/v1/images/generations")
+async def _images_generations(request: Request):
+    body = await request.json()
+    return {"created": 1700000000, "model": body.get("model"),
+            "data": [{"b64_json": "AA==", "revised_prompt": None}]}
+
+
+@engine_app.post("/v1/images/edits")
+async def _images_edits(request: Request):
+    return {"model": None, **await _echo_upload(request)}
+
+
+@engine_app.post("/v1/moderations")
+async def _moderations(request: Request):
+    body = await request.json()
+    return {"id": "mod-1", "model": body.get("model") or "mock-moderation",
+            "results": [{"flagged": True, "categories": ["violence"]}]}
+
+
+@bare_app.get("/v1/models")
+async def _bare_models():
+    return {"object": "list", "data": [
+        {"id": model_id, "object": "model", "owned_by": "bare"} for model_id in _bare_advertises
+    ]}
+
+
+def _free_port() -> int:
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+async def _start(app: FastAPI, port: int):
+    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="on")
+    server = uvicorn.Server(config)
+    task = asyncio.create_task(server.serve())
+    for _ in range(200):
+        if server.started:
+            return server, task
+        await asyncio.sleep(0.05)
+    raise RuntimeError(f"server on port {port} failed to start")
+
+
+async def _shutdown(*pairs) -> None:
+    for server, task in pairs:
+        if server is not None:
+            server.should_exit = True
+        if task is not None:
+            try:
+                await asyncio.wait_for(task, timeout=5)
+            except (asyncio.CancelledError, asyncio.TimeoutError, Exception):
+                pass
+
+
+async def _admin_id() -> int:
+    factory = get_session_factory()
+    async with factory() as session:
+        admin = (await session.exec(select(User).where(User.username == ADMIN_USER))).first()
+        assert admin is not None and admin.id is not None
+        return admin.id
+
+
+async def _create_key(user_id: int) -> tuple[str, int]:
+    """Returns (raw key, key id) — the id is what the pin table is keyed by."""
+    raw = generate_client_key()
+    factory = get_session_factory()
+    async with factory() as session:
+        key = ClientKey(
+            user_id=user_id, name="surface-key", key_hash=hash_token(raw),
+            key_prefix="sk-lr-test", priority=KeyPriority.medium,
+        )
+        session.add(key)
+        await session.commit()
+        await session.refresh(key)
+        return raw, key.id
+
+
+async def _create_direct_server(owner_id: int, engine_port: int, name: str) -> int:
+    factory = get_session_factory()
+    async with factory() as session:
+        server = Server(
+            owner_id=owner_id, name=name, connect_mode=ConnectMode.direct,
+            engine_url=f"http://127.0.0.1:{engine_port}", share_scope=ShareScope.all,
+        )
+        session.add(server)
+        await session.commit()
+        await session.refresh(server)
+        server_id = server.id
+    await discover_server(server_id)  # first health check doubles as discovery (§6.6)
+    return server_id
+
+
+async def _log_rows(model_requested: str) -> list[RequestLog]:
+    await flush_logs()
+    factory = get_session_factory()
+    async with factory() as session:
+        return list((await session.exec(
+            select(RequestLog).where(RequestLog.model_requested == model_requested)
+        )).all())
+
+
+def _client(router_port: int, key: str) -> httpx.AsyncClient:
+    return httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}",
+                             headers={"Authorization": f"Bearer {key}"}, timeout=30.0)
+
+
+async def test_unknown_v1_path_gets_openai_error_envelope():
+    """A path outside the API surface answers in OpenAI's format, not FastAPI's (§7)."""
+    router_port = _free_port()
+    router = await _start(router_app, router_port)
+    try:
+        key, _ = await _create_key(await _admin_id())
+        async with _client(router_port, key) as client:
+            for method, path in (("POST", "/v1/bogus"), ("GET", "/v1/chat/completions/extra"),
+                                 ("POST", "/v1/fine_tuning/jobs"), ("DELETE", "/v1/realtime")):
+                resp = await client.request(method, path, json={"model": "x"})
+                assert resp.status_code == 404, path
+                body = resp.json()
+                assert "detail" not in body, path
+                assert body["error"]["code"] == "endpoint_not_supported", path
+                assert body["error"]["type"] == "invalid_request_error", path
+    finally:
+        await _shutdown(router)
+
+
+async def test_retrieve_model_is_answered_from_the_catalog():
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(engine_app, engine_port)
+    router = await _start(router_app, router_port)
+    try:
+        admin_id = await _admin_id()
+        key, _ = await _create_key(admin_id)
+        await _create_direct_server(admin_id, engine_port, name="direct")
+
+        async with _client(router_port, key) as client:
+            resp = await client.get(f"/v1/models/direct/chat-{engine_port}")
+            assert resp.status_code == 200
+            body = resp.json()
+            assert body["id"] == f"direct/chat-{engine_port}"  # namespaced, as listed
+            assert body["object"] == "model"
+            assert body["owned_by"] == "direct"
+            assert body["context_length"] == 4096  # carried through from the engine entry
+
+            # The bare form resolves too, and still reports the public id.
+            bare = await client.get(f"/v1/models/chat-{engine_port}")
+            assert bare.status_code == 200
+            assert bare.json()["id"] == f"direct/chat-{engine_port}"
+
+            missing = await client.get("/v1/models/direct/nope")
+            assert missing.status_code == 404
+            assert missing.json()["error"]["code"] == "model_not_found"
+    finally:
+        await _shutdown(engine, router)
+
+
+async def test_audio_speech_proxies_binary_response():
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(engine_app, engine_port)
+    router = await _start(router_app, router_port)
+    try:
+        admin_id = await _admin_id()
+        key, _ = await _create_key(admin_id)
+        await _create_direct_server(admin_id, engine_port, name="direct")
+
+        async with _client(router_port, key) as client:
+            resp = await client.post(
+                "/v1/audio/speech",
+                json={"model": f"direct/tts-{engine_port}", "input": "hello", "voice": "alloy"},
+            )
+            assert resp.status_code == 200
+            assert resp.headers["content-type"] == "audio/mpeg"
+            assert resp.content == b"FAKE-MP3:tts-%d" % engine_port  # bytes untouched
+    finally:
+        await _shutdown(engine, router)
+
+
+async def test_multipart_upload_rewrites_only_the_model_field():
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(engine_app, engine_port)
+    router = await _start(router_app, router_port)
+    try:
+        admin_id = await _admin_id()
+        key, _ = await _create_key(admin_id)
+        await _create_direct_server(admin_id, engine_port, name="direct")
+
+        async with _client(router_port, key) as client:
+            resp = await client.post(
+                "/v1/audio/transcriptions",
+                data={"model": f"direct/chat-{engine_port}", "language": "en"},
+                files={"file": ("audio.wav", b"RIFF\x00\x01fake-audio", "application/octet-stream")},
+            )
+            assert resp.status_code == 200, resp.text
+            body = resp.json()
+            # The engine saw its own bare id, the file arrived intact, and the other
+            # form field survived the splice.
+            assert body["model"] == f"chat-{engine_port}"
+            assert body["file_bytes"] == len(b"RIFF\x00\x01fake-audio")
+            assert body["extra"] == "en"
+
+            images = await client.post(
+                "/v1/images/edits",
+                data={"model": f"direct/img-{engine_port}", "prompt": "add a hat"},
+                files={"image": ("cat.png", b"\x89PNG-bytes", "image/png")},
+            )
+            assert images.status_code == 200, images.text
+            assert images.json()["model"] == f"img-{engine_port}"
+
+            missing = await client.post(
+                "/v1/audio/translations",
+                data={"language": "en"},
+                files={"file": ("audio.wav", b"RIFF", "application/octet-stream")},
+            )
+            assert missing.status_code == 400
+            assert missing.json()["error"]["message"] == "Missing 'model' form field"
+    finally:
+        await _shutdown(engine, router)
+
+
+async def test_moderations_routes_without_a_model_field():
+    """No moderation model in the catalog: the endpoint itself picks the server (§7)."""
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(engine_app, engine_port)
+    router = await _start(router_app, router_port)
+    try:
+        admin_id = await _admin_id()
+        key, _ = await _create_key(admin_id)
+        server_id = await _create_direct_server(admin_id, engine_port, name="direct")
+
+        async with _client(router_port, key) as client:
+            resp = await client.post("/v1/moderations", json={"input": "some text"})
+            assert resp.status_code == 200, resp.text
+            assert resp.json()["results"][0]["flagged"] is True
+
+            # A moderation model this router does not list must not become a 404: the
+            # body's own `model` is forwarded untouched and the server is chosen by route.
+            named = await client.post("/v1/moderations",
+                                      json={"model": "omni-moderation-latest", "input": "hi"})
+            assert named.status_code == 200, named.text
+            assert named.json()["model"] == "omni-moderation-latest"
+
+        rows = await _log_rows("/v1/moderations")
+        assert rows and all(r.server_id == server_id and r.status == 200 for r in rows)
+        assert all(r.model_resolved is None for r in rows)  # nothing was resolved
+    finally:
+        await _shutdown(engine, router)
+
+
+async def test_capability_gap_fails_over_without_pin_or_penalty():
+    """Case B: the model is advertised, the endpoint is not. Route around it (§7)."""
+    engine_port, bare_port, router_port = _free_port(), _free_port(), _free_port()
+    engine = await _start(engine_app, engine_port)
+    _bare_advertises[:] = [f"chat-{engine_port}"]  # both servers advertise the same model
+    bare = await _start(bare_app, bare_port)
+    router = await _start(router_app, router_port)
+    incapable = capable = None
+    try:
+        admin_id = await _admin_id()
+        key, key_id = await _create_key(admin_id)
+        incapable = await _create_direct_server(admin_id, bare_port, name="bare")  # lower id: tried first
+        capable = await _create_direct_server(admin_id, engine_port, name="full")
+        metrics_registry.drop(incapable)
+        metrics_registry.drop(capable)
+        model = f"chat-{engine_port}"
+
+        async with _client(router_port, key) as client:
+            resp = await client.post("/v1/chat/completions",
+                                     json={"model": model, "messages": [{"role": "user", "content": "hi"}]})
+            assert resp.status_code == 200, resp.text
+            assert resp.json()["choices"][0]["message"]["content"] == "hello"
+
+        rows = await _log_rows(model)
+        gap = [r for r in rows if r.error_class == "unsupported_endpoint"]
+        served = [r for r in rows if r.status == 200]
+        assert len(gap) == 1 and gap[0].server_id == incapable and gap[0].status == 404
+        assert len(served) == 1 and served[0].server_id == capable
+
+        # The gap left no health signal: no outcome sample at all for the incomplete server.
+        assert metrics_registry.peek(incapable) is None
+        assert metrics_registry.peek(capable).error_rate_1h() == 0.0
+        # …and the key is pinned to the server that could actually answer, not the one that 404ed.
+        assert pin_table.get(key_id, model) == capable
+    finally:
+        for server_id in (incapable, capable):
+            if server_id is not None:
+                metrics_registry.drop(server_id)
+                pin_table.invalidate_server(server_id)
+        _bare_advertises[:] = []
+        await _shutdown(engine, bare, router)
+
+
+async def test_endpoint_missing_everywhere_is_an_openai_404():
+    engine_port, router_port = _free_port(), _free_port()
+    _bare_advertises[:] = [f"chat-{engine_port}"]
+    bare = await _start(bare_app, engine_port)
+    router = await _start(router_app, router_port)
+    server_id = None
+    try:
+        admin_id = await _admin_id()
+        key, key_id = await _create_key(admin_id)
+        server_id = await _create_direct_server(admin_id, engine_port, name="bare")
+        metrics_registry.drop(server_id)
+        model = f"chat-{engine_port}"
+
+        async with _client(router_port, key) as client:
+            resp = await client.post("/v1/chat/completions",
+                                     json={"model": model, "messages": [{"role": "user", "content": "hi"}]})
+            assert resp.status_code == 404
+            body = resp.json()
+            assert body["error"]["code"] == "endpoint_not_supported"
+            assert model in body["error"]["message"]
+
+        assert metrics_registry.peek(server_id) is None  # a capability gap is not an outage
+        assert pin_table.get(key_id, model) is None
+    finally:
+        if server_id is not None:
+            metrics_registry.drop(server_id)
+        _bare_advertises[:] = []
+        await _shutdown(bare, router)
+
+
+async def test_upstream_rejection_is_forwarded_without_pin_or_verdict():
+    """A 4xx that is a real answer: pass it through, but do not learn anything from it (§7)."""
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(engine_app, engine_port)
+    router = await _start(router_app, router_port)
+    server_id = None
+    try:
+        admin_id = await _admin_id()
+        key, key_id = await _create_key(admin_id)
+        server_id = await _create_direct_server(admin_id, engine_port, name="direct")
+        metrics_registry.drop(server_id)
+        model = f"reject-{engine_port}"
+
+        async with _client(router_port, key) as client:
+            resp = await client.post("/v1/chat/completions",
+                                     json={"model": model, "messages": [{"role": "user", "content": "hi"}]})
+            assert resp.status_code == 422
+            assert resp.json()["error"]["code"] == "context_length_exceeded"  # the engine's own error
+
+        rt = metrics_registry.peek(server_id)
+        assert rt is not None and not rt.outcomes  # latency sampled, no verdict recorded
+        assert rt.ewma_latency_ms is not None
+        assert pin_table.get(key_id, model) is None  # never pinned to a server that refused
+
+        rows = await _log_rows(model)
+        assert len(rows) == 1 and rows[0].error_class == "upstream_4xx" and rows[0].status == 422
+    finally:
+        if server_id is not None:
+            metrics_registry.drop(server_id)
+            pin_table.invalidate_server(server_id)
+        await _shutdown(engine, router)
+
+
+async def test_oversized_body_is_refused_before_buffering():
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(engine_app, engine_port)
+    router = await _start(router_app, router_port)
+    settings = get_settings()
+    original = settings.max_request_body_bytes
+    try:
+        admin_id = await _admin_id()
+        key, _ = await _create_key(admin_id)
+        await _create_direct_server(admin_id, engine_port, name="direct")
+        settings.max_request_body_bytes = 4096
+        try:
+            async with _client(router_port, key) as client:
+                big = await client.post(
+                    "/v1/chat/completions",
+                    json={"model": f"chat-{engine_port}", "messages": [{"role": "user", "content": "x" * 8000}]},
+                )
+                assert big.status_code == 413
+                assert big.json()["error"]["code"] == "request_too_large"
+
+                small = await client.post(
+                    "/v1/chat/completions",
+                    json={"model": f"chat-{engine_port}", "messages": [{"role": "user", "content": "hi"}]},
+                )
+                assert small.status_code == 200
+        finally:
+            settings.max_request_body_bytes = original
+    finally:
+        await _shutdown(engine, router)
+
+
+async def test_responses_retrieve_cancel_and_delete():
+    """The Responses API sub-resources follow the server that owns the chain (§6.8)."""
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(engine_app, engine_port)
+    router = await _start(router_app, router_port)
+    try:
+        admin_id = await _admin_id()
+        key, key_id = await _create_key(admin_id)
+        await _create_direct_server(admin_id, engine_port, name="direct")
+
+        async with _client(router_port, key) as client:
+            created = await client.post("/v1/responses",
+                                        json={"model": f"direct/chat-{engine_port}", "input": "hi"})
+            assert created.status_code == 200, created.text
+            rid = created.json()["id"]
+
+            got = await client.get(f"/v1/responses/{rid}")
+            assert got.status_code == 200, got.text
+            assert got.json()["id"] == rid
+            assert got.json()["model"] == f"chat-{engine_port}"  # rewritten to the concrete id
+
+            compacted = await client.post("/v1/responses/compact",
+                                          json={"model": f"direct/chat-{engine_port}",
+                                                "input": "hi", "previous_response_id": rid})
+            assert compacted.status_code == 200, compacted.text
+            assert compacted.json()["id"].startswith(f"resp-{engine_port}-compact-")
+
+            cancelled = await client.post(f"/v1/responses/{rid}/cancel")
+            assert cancelled.status_code == 200, cancelled.text
+            assert cancelled.json()["status"] == "cancelled"
+
+            # A chain built on a response the router never recorded is still a 400.
+            follow = await client.post("/v1/responses",
+                                       json={"model": f"direct/chat-{engine_port}", "input": "again",
+                                             "previous_response_id": "resp-does-not-exist"})
+            assert follow.status_code == 400
+            assert follow.json()["error"]["code"] == "previous_response_id_not_found"
+
+            deleted = await client.delete(f"/v1/responses/{rid}")
+            assert deleted.status_code == 200, deleted.text
+            assert deleted.json()["deleted"] is True
+
+            gone = await client.get(f"/v1/responses/{rid}")
+            assert gone.status_code == 404
+            assert gone.json()["error"]["code"] == "response_not_found"
+
+            # Deleting dropped the router's routing record too, so the chain is closed.
+            after = await client.post("/v1/responses",
+                                      json={"model": f"direct/chat-{engine_port}", "input": "again",
+                                            "previous_response_id": rid})
+            assert after.status_code == 400
+            assert after.json()["error"]["code"] == "previous_response_id_not_found"
+
+            # Another key cannot even learn that the id exists.
+            other_raw, _ = await _create_key(await _create_other_user())
+            async with _client(router_port, other_raw) as other:
+                peek = await other.get(f"/v1/responses/{rid}")
+                assert peek.status_code == 404
+                assert peek.json()["error"]["code"] == "response_not_found"
+    finally:
+        await _shutdown(engine, router)
+
+
+async def _create_other_user() -> int:
+    factory = get_session_factory()
+    async with factory() as session:
+        user = User(username="surface-other", password_hash="not-a-real-hash")
+        session.add(user)
+        await session.commit()
+        await session.refresh(user)
+        return user.id
+
+
+async def test_tunnel_carries_a_body_larger_than_one_frame():
+    """A 13 MB body is 17 MB base64: one frame would blow the 16 MB cap and drop the
+    tunnel. Chunked `req_data` frames keep it (and the connection) alive (§4)."""
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(engine_app, engine_port)
+    router = await _start(router_app, router_port)
+    agent_task = None
+    server_id = None
+    try:
+        admin_id = await _admin_id()
+        key, _ = await _create_key(admin_id)
+        token = generate_tunnel_token()
+        factory = get_session_factory()
+        async with factory() as session:
+            server = Server(
+                owner_id=admin_id, name="tun", connect_mode=ConnectMode.tunnel,
+                engine_url=f"http://127.0.0.1:{engine_port}", tunnel_token_hash=hash_token(token),
+                share_scope=ShareScope.all,
+            )
+            session.add(server)
+            await session.commit()
+            await session.refresh(server)
+            server_id = server.id
+
+        agent_task = asyncio.create_task(connect_and_run(
+            f"ws://127.0.0.1:{router_port}/tunnel", token, f"http://127.0.0.1:{engine_port}",
+        ))
+        for _ in range(200):
+            if registry.is_online(server_id):
+                break
+            await asyncio.sleep(0.05)
+        else:
+            raise RuntimeError("agent never came online")
+        for _ in range(200):
+            factory = get_session_factory()
+            async with factory() as session:
+                rows = (await session.exec(select(ServerModel).where(ServerModel.server_id == server_id))).all()
+            if rows:
+                break
+            await asyncio.sleep(0.05)
+        else:
+            raise RuntimeError("discovery did not populate models")
+
+        async with _client(router_port, key) as client:
+            big = "x" * (13 * 1024 * 1024)
+            resp = await client.post(
+                "/v1/chat/completions",
+                json={"model": f"chat-{engine_port}", "messages": [{"role": "user", "content": big}]},
+            )
+            assert resp.status_code == 200, resp.text[:200]
+            assert registry.is_online(server_id), "tunnel dropped a large request"
+
+            # The multiplexed connection still serves everyone else on it.
+            again = await client.post(
+                "/v1/chat/completions",
+                json={"model": f"chat-{engine_port}", "messages": [{"role": "user", "content": "hi"}]},
+            )
+            assert again.status_code == 200, again.text
+    finally:
+        if agent_task is not None:
+            agent_task.cancel()
+            try:
+                await asyncio.wait_for(agent_task, timeout=5)
+            except (asyncio.CancelledError, asyncio.TimeoutError, Exception):
+                pass
+        await _shutdown(engine, router)

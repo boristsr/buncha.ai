@@ -6,10 +6,21 @@ Ordering per §5: AUTH (dependency) → VALIDATE → STICKY (Responses API) → 
 RequestLog via background writer · refresh pin · record response_id→server).
 
 Non-streaming bodies are forwarded byte-for-byte with the ``model`` field rewritten to
-the resolved concrete model; upstream errors pass through unchanged (503 + Retry-After
-is forwarded and not counted against a server's error rate — §7). Streaming is SSE
-chunk-level passthrough with keep-alive injection, a terminal error event on mid-stream
-failure, and client-disconnect cancellation.
+the resolved concrete model — including ``multipart/form-data`` bodies, where only the
+``model`` part is spliced (see ``proxy.multipart``). Streaming is SSE chunk-level
+passthrough with keep-alive injection, a terminal error event on mid-stream failure, and
+client-disconnect cancellation.
+
+Upstream responses are classified before they reach the client (§7):
+- 503 + Retry-After (cold model) → forwarded, not counted against the server.
+- 5xx, or 404/405/406/501 on an endpoint whose engine advertises the model but does not
+  implement the route → try the next candidate; a capability gap is not a health signal,
+  so it is logged as ``unsupported_endpoint`` and never pins the key to that server.
+- any other 4xx → the engine's own answer, forwarded verbatim: no pin, and no
+  success/failure verdict, because a rejected request says nothing about the server.
+- 2xx/3xx → success: metrics, log, pin refresh.
+Anything not in this router's API surface gets an OpenAI-format 404 from the catch-all at
+the bottom of this module, never FastAPI's ``{"detail": …}``. See ``docs/api.md``.
 """
 from __future__ import annotations
 
@@ -28,7 +39,7 @@ from sqlmodel import select
 from ..auth.keys import KeyPrincipal, require_client_key
 from ..config import get_settings
 from ..db import session_scope
-from ..models import KeyPriority, ModelStatus, Server, ServerModel, User
+from ..models import KeyPriority, ModelStatus, ResponseState, Server, ServerModel, User
 from ..names import public_id
 from ..routing import sticky
 from ..routing.log_writer import enqueue_log
@@ -38,6 +49,7 @@ from ..routing.priority import parse_request_priority, priority_rank
 from ..routing.scheduler import Slot, acquire_slot, scheduler_registry
 from ..routing.scoring import rank_candidates
 from ..routing.virtual import order_pool
+from . import multipart
 from .eligibility import accessible_profiles, authorized_servers, is_live, resolve_candidates_full
 from .errors import OpenAIAPIError
 from .transport import build_client
@@ -56,6 +68,53 @@ _DROP_RESPONSE_HEADERS = {
 # A transport failure or 5xx before any body is streamed → try the next candidate.
 # At most one retry (first candidate + one failover) per §7.
 _MAX_ATTEMPTS = 2
+
+# Upstream statuses that mean "this engine has no such route" rather than "this engine is
+# broken". They trigger the same failover as a 5xx, but are not counted against the
+# server's error rate: a server that cannot do speech is still a fine server for chat.
+_UNSUPPORTED = frozenset({404, 405, 406, 501})
+
+# Capability endpoints (no model field) search for a server that implements the route, so
+# they are allowed to walk further down the candidate list than a model request may.
+_FANOUT_MAX_ATTEMPTS = 4
+
+# Stand-in model id for a candidate chosen by endpoint capability rather than by a model
+# the client named. Never forwarded to an engine, and never used as a resolved model.
+_CAPABILITY_MODEL = "*"
+
+# Responses-family paths whose 2xx body carries a response_id worth recording for sticky
+# routing (§6.8).
+_RESPONSES_FAMILY = frozenset({"/v1/responses", "/v1/responses/compact"})
+
+
+@dataclass(frozen=True)
+class _Endpoint:
+    """How one POST path is dispatched (§5, §7)."""
+
+    path: str
+    multipart: bool = False  # normally multipart/form-data (carries a file part)
+    requires_model: bool = True  # a `model` field is needed to pick candidates
+    fanout: bool = False  # model optional: fall back to every authorized server
+    retry_on_missing: bool = True  # upstream 404/405/501 means the engine lacks the route
+
+
+# The router's API surface (§5). Anything not listed here is answered by the catch-all.
+_ENDPOINTS: dict[str, _Endpoint] = {
+    ep.path: ep for ep in (
+        _Endpoint("/v1/chat/completions"),
+        _Endpoint("/v1/completions"),
+        _Endpoint("/v1/embeddings"),
+        _Endpoint("/v1/responses"),
+        _Endpoint("/v1/responses/compact"),
+        _Endpoint("/v1/images/generations"),
+        _Endpoint("/v1/images/variations"),
+        _Endpoint("/v1/images/edits", multipart=True),
+        _Endpoint("/v1/audio/speech"),
+        _Endpoint("/v1/audio/transcriptions", multipart=True),
+        _Endpoint("/v1/audio/translations", multipart=True),
+        _Endpoint("/v1/moderations", requires_model=False, fanout=True),
+    )
+}
 
 
 @dataclass
@@ -91,19 +150,19 @@ def _response_headers(resp: httpx.Response) -> dict[str, str]:
     return {k: v for k, v in resp.headers.items() if k.lower() not in _DROP_RESPONSE_HEADERS}
 
 
-def _passthrough_json(resp: httpx.Response, resolved_model: str) -> Response:
+def _passthrough_json(resp: httpx.Response, resolved_model: str | None) -> Response:
     content_type = resp.headers.get("content-type", "application/json")
     status = resp.status_code
     if status < 400 and "application/json" in content_type:
         try:
             data = resp.json()
-            if isinstance(data, dict):
+            if isinstance(data, dict) and resolved_model is not None:
                 data["model"] = resolved_model
             content = json.dumps(data).encode("utf-8")
         except (ValueError, json.JSONDecodeError):
             content = resp.content
     else:
-        content = resp.content  # upstream errors forwarded unchanged (§7)
+        content = resp.content  # non-JSON (audio, images) and errors forwarded unchanged (§7)
     return Response(content=content, status_code=status, headers=_response_headers(resp), media_type=content_type)
 
 
@@ -122,7 +181,7 @@ def _pin_state(ctx: _Ctx, ch: Choice) -> str:
     return "hit" if ctx.pinned_id == ch.server.id else "renewed"
 
 
-def _log_row(ctx: _Ctx, ch: Choice, resolved: str, *, status: int, error_class: str | None,
+def _log_row(ctx: _Ctx, ch: Choice, resolved: str | None, *, status: int, error_class: str | None,
              latency_ms: int, ttft_ms: int | None, streamed: bool,
              prompt_tokens: int | None = None, completion_tokens: int | None = None) -> None:
     enqueue_log({
@@ -139,7 +198,7 @@ def _log_row(ctx: _Ctx, ch: Choice, resolved: str, *, status: int, error_class: 
     })
 
 
-def _record_failure(ctx: _Ctx, ch: Choice, resolved: str, status: int, error_class: str,
+def _record_failure(ctx: _Ctx, ch: Choice, resolved: str | None, status: int, error_class: str,
                     start: float, *, count_error: bool = True) -> None:
     latency_ms = int((time.monotonic() - start) * 1000)
     if count_error:
@@ -148,7 +207,22 @@ def _record_failure(ctx: _Ctx, ch: Choice, resolved: str, status: int, error_cla
              latency_ms=latency_ms, ttft_ms=None, streamed=False)
 
 
-async def _complete_success(ctx: _Ctx, ch: Choice, resolved: str, start: float,
+def _record_rejection(ctx: _Ctx, ch: Choice, resolved: str | None, start: float,
+                      resp: httpx.Response) -> None:
+    """Upstream 4xx that is an answer rather than a fault (§7): the engine took the request
+    and said no. Latency is sampled, but no success or failure verdict is recorded — a
+    client's bad payload is not the server's error, and treating it as a success would let
+    a server that rejects half its traffic look healthier than one that serves it.
+    No pin either: pinning the key here would send every follow-up to the server that just
+    refused it.
+    """
+    latency_ms = int((time.monotonic() - start) * 1000)
+    metrics_registry.get(ch.server.id).update(latency_ms=latency_ms, ttfb_ms=latency_ms, count=False)
+    _log_row(ctx, ch, resolved, status=resp.status_code, error_class="upstream_4xx",
+             latency_ms=latency_ms, ttft_ms=None, streamed=False)
+
+
+async def _complete_success(ctx: _Ctx, ch: Choice, resolved: str | None, start: float,
                             resp: httpx.Response) -> None:
     """Non-streaming completion: metrics + log + pin refresh + Responses response_id."""
     latency_ms = int((time.monotonic() - start) * 1000)
@@ -171,13 +245,13 @@ async def _complete_success(ctx: _Ctx, ch: Choice, resolved: str, start: float,
              latency_ms=latency_ms, ttft_ms=latency_ms, streamed=False,
              prompt_tokens=prompt_tokens, completion_tokens=completion_tokens)
     await pin_table.set(ctx.principal.key_id, ctx.requested, ch.server.id, get_settings().pin_ttl_s)
-    if ctx.path == "/v1/responses" and isinstance(data, dict):
+    if ctx.path in _RESPONSES_FAMILY and isinstance(data, dict):
         rid = data.get("id")
-        if isinstance(rid, str) and rid:
+        if isinstance(rid, str) and rid and resolved:
             await sticky.record(rid, ch.server.id, ctx.principal.key_id, resolved)
 
 
-def _make_completion(ctx: _Ctx, ch: Choice, resolved: str, start: float, slot: Slot):
+def _make_completion(ctx: _Ctx, ch: Choice, resolved: str | None, start: float, slot: Slot):
     """Streaming completion: returns (on_complete, on_first_chunk, on_usage) hooks."""
     state = {"ttft_ms": None, "prompt_tokens": None, "completion_tokens": None}
 
@@ -335,6 +409,24 @@ async def _order_choices(
     return choices, pinned_id
 
 
+async def _capability_candidates(db: AsyncSession, principal: KeyPrincipal) -> list[tuple[Server, ServerModel]]:
+    """Candidates for an endpoint that names no model (moderations): every authorized live
+    server, scored the same way a model request is. The synthesized `ServerModel` is a
+    scoring placeholder — it is never forwarded, and `retry_on_missing` routes around any
+    server whose engine does not actually implement the endpoint (§7).
+    """
+    servers = await authorized_servers(db, principal)
+    if not servers:
+        raise OpenAIAPIError(
+            404, "No server is available to this key", "invalid_request_error",
+            code="model_not_found", param="model",
+        )
+    return [
+        (s, ServerModel(server_id=s.id, model_id=_CAPABILITY_MODEL, status=ModelStatus.ready))
+        for s in servers
+    ]
+
+
 async def _sticky_choices(db: AsyncSession, prev_id: str, principal: KeyPrincipal) -> list[Choice]:
     state = await sticky.lookup(db, prev_id)
     if state is None:
@@ -358,51 +450,120 @@ async def _sticky_choices(db: AsyncSession, prev_id: str, principal: KeyPrincipa
 
 
 # --------------------------------------------------------------------------- dispatch
-async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, path: str) -> Response:
-    raw_body = await request.body()
-    try:
-        payload = json.loads(raw_body) if raw_body else {}
-    except json.JSONDecodeError:
-        raise OpenAIAPIError(400, "Request body is not valid JSON", "invalid_request_error")
-    if not isinstance(payload, dict):
-        raise OpenAIAPIError(400, "Request body must be a JSON object", "invalid_request_error")
+def _body_too_large(limit: int) -> OpenAIAPIError:
+    return OpenAIAPIError(
+        413, f"Request body exceeds the {max(1, limit // 1_048_576)} MB limit",
+        "invalid_request_error", code="request_too_large",
+    )
 
-    model = payload.get("model")
-    if not model or not isinstance(model, str):
-        raise OpenAIAPIError(400, "Missing 'model' field", "invalid_request_error", param="model")
-    stream = bool(payload.get("stream"))
+
+async def _read_body(request: Request) -> bytes:
+    """Read the request body with the size cap enforced *before* buffering it (§7): an
+    oversized Content-Length is refused outright instead of being pulled into memory. The
+    chunked-transfer case (no Content-Length) is caught by the post-read check.
+    """
+    limit = get_settings().max_request_body_bytes
+    announced = request.headers.get("content-length")
+    if announced and announced.isdigit() and int(announced) > limit:
+        raise _body_too_large(limit)
+    raw = await request.body()
+    if len(raw) > limit:
+        raise _body_too_large(limit)
+    return raw
+
+
+async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, path: str) -> Response:
+    endpoint = _ENDPOINTS[path]
+    raw_body = await _read_body(request)
+    # The client's content-type decides the body kind, so a JSON body posted to a
+    # multipart-capable endpoint (some engines accept base64 images that way) still works;
+    # only when it says nothing do we fall back to what the endpoint is declared to take.
+    content_type = request.headers.get("content-type", "")
+    if "multipart/form-data" in content_type:
+        is_multipart = True
+    elif "application/json" in content_type:
+        is_multipart = False
+    else:
+        is_multipart = endpoint.multipart
+
+    payload: dict | None = None
+    if is_multipart:
+        requested = multipart.form_model(raw_body)
+        stream = False  # upload endpoints do not stream
+    else:
+        try:
+            parsed = json.loads(raw_body) if raw_body else {}
+        except json.JSONDecodeError:
+            raise OpenAIAPIError(400, "Request body is not valid JSON", "invalid_request_error")
+        if not isinstance(parsed, dict):
+            raise OpenAIAPIError(400, "Request body must be a JSON object", "invalid_request_error")
+        payload = parsed
+        model = payload.get("model")
+        requested = model if isinstance(model, str) and model else None
+        stream = bool(payload.get("stream"))
+
+    if requested is None and endpoint.requires_model:
+        raise OpenAIAPIError(
+            400, "Missing 'model' form field" if is_multipart else "Missing 'model' field",
+            "invalid_request_error", param="model",
+        )
+
     request_priority = parse_request_priority(request.headers.get("x-priority"))
     rank = priority_rank(principal.priority, request_priority)
 
     # STICKY (§6.8) for the Responses API; otherwise resolve + filter + order.
-    sticky_route = path == "/v1/responses" and bool(payload.get("previous_response_id"))
+    prev_id = payload.get("previous_response_id") if payload is not None else None
+    sticky_route = path in _RESPONSES_FAMILY and bool(prev_id)
+    logged_model = requested or path  # a capability endpoint has no model to name
+    profile = None
     if sticky_route:
-        choices = await _sticky_choices(db, str(payload["previous_response_id"]), principal)
-        virtual_profile = None
+        choices = await _sticky_choices(db, str(prev_id), principal)
         pinned_id = None
     else:
-        cands, profile = await resolve_candidates_full(db, principal, model)
-        choices, pinned_id = await _order_choices(cands, profile, request_priority, principal, model)
-        virtual_profile = model if profile is not None else None
+        cands: list[tuple[Server, ServerModel]] | None = None
+        if requested is not None:
+            try:
+                cands, profile = await resolve_candidates_full(db, principal, requested)
+            except OpenAIAPIError:
+                if not endpoint.fanout:
+                    raise
+        if cands is None:
+            # No model to route on (moderations, or a moderation model this router does not
+            # list): route on the endpoint instead, and leave `model` untouched in the body.
+            cands = await _capability_candidates(db, principal)
+            profile = requested = None
+        choices, pinned_id = await _order_choices(cands, profile, request_priority, principal, logged_model)
 
-    ctx = _Ctx(principal=principal, requested=model, request_priority=request_priority,
-               virtual_profile=virtual_profile, path=path, pinned_id=pinned_id,
-               sticky=sticky_route)
+    ctx = _Ctx(principal=principal, requested=logged_model, request_priority=request_priority,
+               virtual_profile=logged_model if profile is not None else None, path=path,
+               pinned_id=pinned_id, sticky=sticky_route)
     headers = _forward_headers(request)
 
+    # Capability endpoints search for a server that implements the route, so they may walk
+    # further down the candidate list than a model request is allowed to (§7).
+    max_attempts = _FANOUT_MAX_ATTEMPTS if endpoint.fanout else _MAX_ATTEMPTS
     last_error: httpx.HTTPError | None = None
     last_failure: tuple[int, dict[str, str], bytes, str] | None = None
+    missing_endpoint = False
     attempts = 0
 
     for ch in choices:
-        if attempts >= _MAX_ATTEMPTS:
+        if attempts >= max_attempts:
             break
         attempts += 1
-        resolved = ch.model
-        forward_body = (
-            json.dumps({**payload, "model": resolved}).encode("utf-8")
-            if resolved != model else raw_body
-        )
+        resolved = ch.model if requested is not None else None
+        forward_body = raw_body
+        if requested is not None and resolved != requested:
+            if payload is None:  # multipart: splice the model part, keep the file bytes intact
+                rewritten = multipart.rewrite_model(raw_body, resolved)
+                if rewritten is None:
+                    raise OpenAIAPIError(
+                        400, "Could not rewrite the 'model' form field: send the model as a "
+                             "plain form field named 'model'", "invalid_request_error", param="model",
+                    )
+                forward_body = rewritten
+            else:
+                forward_body = json.dumps({**payload, "model": resolved}).encode("utf-8")
 
         try:
             enqueue_at = time.monotonic()
@@ -426,6 +587,15 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                     slot.release()
                     return Response(content=body, status_code=503, headers=_response_headers(resp),
                                     media_type=resp.headers.get("content-type", "application/json"))
+                if endpoint.retry_on_missing and resp.status_code in _UNSUPPORTED:
+                    body = await resp.aread()  # the engine has no such route: try the next server
+                    await resp.aclose()
+                    await client.aclose()
+                    _record_failure(ctx, ch, resolved, resp.status_code, "unsupported_endpoint",
+                                    start, count_error=False)
+                    slot.release()
+                    missing_endpoint = True
+                    continue
                 if resp.status_code >= 500:  # failure before first byte → failover
                     body = await resp.aread()
                     last_failure = (resp.status_code, _response_headers(resp), body,
@@ -435,6 +605,15 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                     _record_failure(ctx, ch, resolved, resp.status_code, "upstream_5xx", start)
                     slot.release()
                     continue
+                if resp.status_code >= 400:  # upstream rejection: read it and forward it verbatim
+                    body = await resp.aread()
+                    await resp.aclose()
+                    await client.aclose()
+                    _record_rejection(ctx, ch, resolved, start, resp)
+                    slot.release()
+                    return Response(content=body, status_code=resp.status_code,
+                                    headers=_response_headers(resp),
+                                    media_type=resp.headers.get("content-type", "application/json"))
                 media = resp.headers.get("content-type", "application/json")
                 is_sse = "text/event-stream" in media
                 on_complete, on_first_chunk, on_usage = _make_completion(ctx, ch, resolved, start, slot)
@@ -449,6 +628,15 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 _record_failure(ctx, ch, resolved, 503, "cold_model", start, count_error=False)
                 slot.release()
                 return _passthrough_json(resp, resolved)
+            if endpoint.retry_on_missing and resp.status_code in _UNSUPPORTED:
+                # The engine advertises this model but has no such route: fail over rather
+                # than serve the failure, and do not treat it as a health signal (§7).
+                await client.aclose()
+                _record_failure(ctx, ch, resolved, resp.status_code, "unsupported_endpoint",
+                                start, count_error=False)
+                slot.release()
+                missing_endpoint = True
+                continue
             if resp.status_code >= 500:  # failure before first byte → failover
                 last_failure = (resp.status_code, _response_headers(resp), resp.content,
                                 resp.headers.get("content-type", "application/json"))
@@ -456,6 +644,11 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 _record_failure(ctx, ch, resolved, resp.status_code, "upstream_5xx", start)
                 slot.release()
                 continue
+            if resp.status_code >= 400:  # upstream rejection: verbatim, no pin, no verdict (§7)
+                await client.aclose()
+                _record_rejection(ctx, ch, resolved, start, resp)
+                slot.release()
+                return _passthrough_json(resp, resolved)
             await client.aclose()
             await _complete_success(ctx, ch, resolved, start, resp)
             slot.release()
@@ -470,6 +663,12 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
     if last_failure is not None:
         status, hdrs, content, ct = last_failure
         return Response(content=content, status_code=status, headers=hdrs, media_type=ct)
+    if missing_endpoint:
+        named = path if requested is None else f"{path} for model '{requested}'"
+        raise OpenAIAPIError(
+            404, f"No authorized server implements {named}", "invalid_request_error",
+            code="endpoint_not_supported",
+        )
     raise OpenAIAPIError(502, f"Upstream request failed: {last_error}", "upstream_error")
 
 
@@ -510,6 +709,83 @@ async def responses(
     return await _handle(request, principal, db, "/v1/responses")
 
 
+@router.post("/responses/compact")
+async def responses_compact(
+    request: Request,
+    principal: KeyPrincipal = Depends(require_client_key),
+    db: AsyncSession = Depends(session_scope),
+) -> Response:
+    """Responses-API compaction. Routed like a create: a `previous_response_id` in the body
+    pins the request to the server that owns the chain (§6.8)."""
+    return await _handle(request, principal, db, "/v1/responses/compact")
+
+
+@router.post("/images/generations")
+async def images_generations(
+    request: Request,
+    principal: KeyPrincipal = Depends(require_client_key),
+    db: AsyncSession = Depends(session_scope),
+) -> Response:
+    return await _handle(request, principal, db, "/v1/images/generations")
+
+
+@router.post("/images/variations")
+async def images_variations(
+    request: Request,
+    principal: KeyPrincipal = Depends(require_client_key),
+    db: AsyncSession = Depends(session_scope),
+) -> Response:
+    return await _handle(request, principal, db, "/v1/images/variations")
+
+
+@router.post("/images/edits")
+async def images_edits(
+    request: Request,
+    principal: KeyPrincipal = Depends(require_client_key),
+    db: AsyncSession = Depends(session_scope),
+) -> Response:
+    return await _handle(request, principal, db, "/v1/images/edits")
+
+
+@router.post("/audio/speech")
+async def audio_speech(
+    request: Request,
+    principal: KeyPrincipal = Depends(require_client_key),
+    db: AsyncSession = Depends(session_scope),
+) -> Response:
+    """JSON in, audio out: the response body is forwarded byte-for-byte (§7)."""
+    return await _handle(request, principal, db, "/v1/audio/speech")
+
+
+@router.post("/audio/transcriptions")
+async def audio_transcriptions(
+    request: Request,
+    principal: KeyPrincipal = Depends(require_client_key),
+    db: AsyncSession = Depends(session_scope),
+) -> Response:
+    return await _handle(request, principal, db, "/v1/audio/transcriptions")
+
+
+@router.post("/audio/translations")
+async def audio_translations(
+    request: Request,
+    principal: KeyPrincipal = Depends(require_client_key),
+    db: AsyncSession = Depends(session_scope),
+) -> Response:
+    return await _handle(request, principal, db, "/v1/audio/translations")
+
+
+@router.post("/moderations")
+async def moderations(
+    request: Request,
+    principal: KeyPrincipal = Depends(require_client_key),
+    db: AsyncSession = Depends(session_scope),
+) -> Response:
+    """No moderation model in the catalog: routed to whichever authorized server implements
+    the endpoint, with the body's own `model` left untouched (§7)."""
+    return await _handle(request, principal, db, "/v1/moderations")
+
+
 @router.get("/models")
 async def list_models(
     principal: KeyPrincipal = Depends(require_client_key),
@@ -537,3 +813,155 @@ async def list_models(
         public = public_id(owner.username, profile.name)
         data[public] = {"id": public, "object": "model", "owned_by": owner.username, "created": 0}
     return {"object": "list", "data": list(data.values())}
+
+
+@router.get("/models/{model_id:path}")
+async def retrieve_model(
+    model_id: str,
+    principal: KeyPrincipal = Depends(require_client_key),
+    db: AsyncSession = Depends(session_scope),
+) -> dict:
+    """OpenAI model retrieve, answered from the router's own catalog (§6.6).
+
+    Served locally rather than proxied: the catalog is what discovery read from the engine's
+    `/v1/models`, so retrieving any advertised model works even when the engine implements no
+    retrieve route at all — and it costs no queue slot or upstream round-trip. Engine-reported
+    fields are carried through; the router's namespaced public id is what `id` reports.
+    """
+    cands, profile = await resolve_candidates_full(db, principal, model_id)
+    if profile is not None:
+        owner = await db.get(User, profile.owner_id)
+        return {
+            "id": public_id(owner.username, profile.name) if owner else model_id,
+            "object": "model", "created": 0,
+            "owned_by": owner.username if owner else "virtual",
+        }
+    server, sm = cands[0]
+    try:
+        meta = json.loads(sm.meta_json or "{}")
+    except json.JSONDecodeError:
+        meta = {}
+    body = {
+        **(meta if isinstance(meta, dict) else {}),
+        "id": public_id(server.name, sm.model_id),
+        "object": "model",
+        "created": int(sm.updated_at.timestamp()),
+        "owned_by": server.name,
+    }
+    if sm.context_length is not None:
+        body.setdefault("context_length", sm.context_length)
+    return body
+
+
+# --------------------------------------------------------------------------- sticky targets
+async def _response_target(db: AsyncSession, principal: KeyPrincipal,
+                           response_id: str) -> tuple[ResponseState, Server]:
+    """Resolve a response id to the server that produced it (§6.8).
+
+    A response owned by another key is answered as though it did not exist: the id is a
+    capability, and confirming that it exists under someone else's key would leak it.
+    """
+    state = await sticky.lookup(db, response_id)
+    if state is None or (state.key_id is not None and state.key_id != principal.key_id):
+        raise OpenAIAPIError(
+            404, f"No response with id '{response_id}'", "invalid_request_error",
+            code="response_not_found", param="id",
+        )
+    server = await db.get(Server, state.server_id)
+    if server is None or not is_live(server):
+        raise OpenAIAPIError(
+            503, "The server that produced this response is currently unavailable",
+            "server_error", code="sticky_target_unavailable",
+        )
+    return state, server
+
+
+async def _relay(request: Request, principal: KeyPrincipal, server: Server, method: str,
+                 path: str, resolved_model: str | None, label: str) -> Response:
+    """Forward one request to one known server: no candidate search, no queue slot, no
+    failover (§6.8).
+
+    These are Responses-API reads and deletes against the server that owns the chain. A 404
+    from the engine is its real answer — there is no such response — so it is forwarded
+    verbatim instead of being treated as a capability gap and retried elsewhere.
+
+    `label` is the route template rather than the concrete path: the request log records the
+    endpoint, so per-id calls do not each become a separate entry in the analytics by-model
+    table.
+    """
+    start = time.monotonic()
+    body = await request.body()
+    client = build_client(server)
+    try:
+        resp = await client.request(method, path, headers=_forward_headers(request), content=body or None)
+    except httpx.HTTPError as exc:
+        await client.aclose()
+        raise OpenAIAPIError(502, f"Upstream request failed: {exc}", "upstream_error")
+    try:
+        status = resp.status_code
+        return _passthrough_json(resp, resolved_model)
+    finally:
+        await client.aclose()
+        enqueue_log({
+            "key_id": principal.key_id, "user_id": principal.user_id, "server_id": server.id,
+            "model_requested": label, "model_resolved": resolved_model, "virtual_profile": None,
+            "status": status, "error_class": None if status < 400 else "upstream_4xx",
+            "latency_ms": int((time.monotonic() - start) * 1000), "ttft_ms": None,
+            "key_priority": principal.priority, "request_priority": None, "streamed": False,
+            "client_ip": principal.client_ip, "queue_wait_ms": None, "pin_state": "sticky",
+            "model_status": None,
+        })
+
+
+@router.get("/responses/{response_id}")
+async def retrieve_response(
+    request: Request,
+    response_id: str,
+    principal: KeyPrincipal = Depends(require_client_key),
+    db: AsyncSession = Depends(session_scope),
+) -> Response:
+    state, server = await _response_target(db, principal, response_id)
+    return await _relay(request, principal, server, "GET", f"/v1/responses/{response_id}",
+                        state.model, "/v1/responses/{response_id}")
+
+
+@router.delete("/responses/{response_id}")
+async def delete_response(
+    request: Request,
+    response_id: str,
+    principal: KeyPrincipal = Depends(require_client_key),
+    db: AsyncSession = Depends(session_scope),
+) -> Response:
+    state, server = await _response_target(db, principal, response_id)
+    resp = await _relay(request, principal, server, "DELETE", f"/v1/responses/{response_id}",
+                        state.model, "/v1/responses/{response_id}")
+    if resp.status_code < 400:
+        await sticky.forget(response_id)  # the chain is gone upstream; drop it here too
+    return resp
+
+
+@router.post("/responses/{response_id}/cancel")
+async def cancel_response(
+    request: Request,
+    response_id: str,
+    principal: KeyPrincipal = Depends(require_client_key),
+    db: AsyncSession = Depends(session_scope),
+) -> Response:
+    state, server = await _response_target(db, principal, response_id)
+    return await _relay(request, principal, server, "POST", f"/v1/responses/{response_id}/cancel",
+                        state.model, "/v1/responses/{response_id}/cancel")
+
+
+# --------------------------------------------------------------------------- catch-all
+@router.api_route("/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"])
+async def unsupported_endpoint(path: str) -> Response:
+    """Everything else under /v1 is outside this router's API surface (§5, docs/api.md).
+
+    Answered in OpenAI's error format rather than FastAPI's `{"detail": "Not Found"}`, so an
+    OpenAI SDK reports a real 404 for an endpoint the deployment does not offer instead of
+    tripping over an unrecognised error shape. Registered last: every real route wins first.
+    """
+    raise OpenAIAPIError(
+        404, f"This router does not support /v1/{path}", "invalid_request_error",
+        code="endpoint_not_supported",
+    )

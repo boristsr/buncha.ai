@@ -13,6 +13,7 @@ import httpx
 import uvicorn
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
+from sqlalchemy import func
 from sqlmodel import select
 
 from llm_router.db import get_engine, get_session_factory
@@ -244,10 +245,19 @@ async def test_dashboard_and_analytics_pages_render_for_admin():
         admin_id = await _ensure_admin()
         factory = get_session_factory()
         async with factory() as session:
-            session.add(RequestLog(
-                ts=utcnow(), model_requested="analytics-probe-model", status=200,
-                user_id=admin_id, key_id=None, server_id=None, latency_ms=42,
-            ))
+            # The analytics "by model" table is a top-20 ordered by request count, and other
+            # test modules have already logged their own port-unique models by now. Seed the
+            # probe model above the busiest of them so it surfaces regardless of test order.
+            top = (await session.exec(
+                select(func.count()).select_from(RequestLog)
+                .group_by(RequestLog.model_requested).order_by(func.count().desc()).limit(1)
+            )).all()
+            seed_n = (int(top[0]) if top else 0) + 2
+            for _ in range(seed_n):
+                session.add(RequestLog(
+                    ts=utcnow(), model_requested="analytics-probe-model", status=200,
+                    user_id=admin_id, key_id=None, server_id=None, latency_ms=42,
+                ))
             await session.commit()
 
         async with httpx.AsyncClient(

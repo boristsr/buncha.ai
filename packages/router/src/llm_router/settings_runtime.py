@@ -37,6 +37,8 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     "retention_interval_s": (float, 60.0, 86_400.0),
     "upstream_connect_timeout": (float, 0.5, 120.0),
     "upstream_read_timeout": (float, 1.0, 3600.0),
+    # Request body cap (§7): rejected with 413 before the body is buffered.
+    "max_request_body_bytes": (int, 1_048_576, 1_073_741_824),
     "score_w_tps": (float, 0.0, 1.0),
     "score_w_lat": (float, 0.0, 1.0),
     "score_w_err": (float, 0.0, 1.0),

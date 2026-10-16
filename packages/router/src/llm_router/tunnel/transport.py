@@ -10,7 +10,7 @@ import asyncio
 
 import httpx
 
-from .protocol import b64e
+from .protocol import MAX_BODY_CHUNK_BYTES, b64e
 from .registry import PendingRequest, registry
 
 
@@ -72,12 +72,21 @@ class TunnelTransport(httpx.AsyncBaseTransport):
                 "headers": [[k, v] for k, v in request.headers.items()],
             })
             body = await request.aread()
-            await conn.send({
-                "type": "req_data",
-                "id": pending.id,
-                "data": b64e(body),
-                "fin": True,
-            })
+            # One frame per MAX_BODY_CHUNK_BYTES of raw body, `fin` on the last. The agent
+            # already concatenates frames, so this is a router-side change only; it is what
+            # keeps a large multimodal request inside the 16 MB frame cap instead of
+            # tearing the tunnel down (§4). An empty body still sends one empty fin frame.
+            chunks = [
+                body[i:i + MAX_BODY_CHUNK_BYTES]
+                for i in range(0, len(body), MAX_BODY_CHUNK_BYTES)
+            ] or [b""]
+            for i, chunk in enumerate(chunks):
+                await conn.send({
+                    "type": "req_data",
+                    "id": pending.id,
+                    "data": b64e(chunk),
+                    "fin": i == len(chunks) - 1,
+                })
             status, headers = await asyncio.wait_for(pending.head, timeout=self.head_timeout)
         except asyncio.TimeoutError:
             await _abort(conn, pending.id)

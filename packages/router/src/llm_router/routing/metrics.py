@@ -39,13 +39,21 @@ class ServerRuntime:
         ttfb_ms: float | None = None,
         tps: float | None = None,
         ok: bool = True,
+        count: bool = True,
     ) -> None:
+        """Record one completion. Latency samples are always folded into the EWMA;
+        ``count=False`` records the latency without a success/failure verdict, so a
+        response that says nothing about the server's health (an upstream 4xx rejection)
+        neither rewards nor penalizes it (§7).
+        """
         if latency_ms is not None:
             self.ewma_latency_ms = self._ewma(self.ewma_latency_ms, latency_ms)
         if ttfb_ms is not None:
             self.ewma_ttfb_ms = self._ewma(self.ewma_ttfb_ms, ttfb_ms)
         if tps is not None:
             self.ewma_tps = self._ewma(self.ewma_tps, tps)
+        if not count:
+            return
         now = time.monotonic()
         self.outcomes.append((now, ok))
         self._trim(now)

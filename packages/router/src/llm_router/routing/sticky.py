@@ -24,6 +24,19 @@ async def lookup(db: AsyncSession, response_id: str) -> ResponseState | None:
     return state
 
 
+async def forget(response_id: str) -> None:
+    """Drop a response's routing record (DELETE /v1/responses/{id}): after the engine has
+    discarded the response, keeping the record would only send follow-ups somewhere that
+    can no longer resolve the chain."""
+    from ..db import get_session_factory
+    factory = get_session_factory()
+    async with factory() as session:
+        state = await session.get(ResponseState, response_id)
+        if state is not None:
+            await session.delete(state)
+            await session.commit()
+
+
 async def record(
     response_id: str, server_id: int, key_id: int | None, model: str
 ) -> None:

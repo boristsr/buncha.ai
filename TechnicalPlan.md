@@ -147,7 +147,7 @@ Applies to servers in **tunnel mode**. Direct-mode servers are dialed over plain
   | router → agent | `welcome` | `{server_id, heartbeat_interval}` |
   | both | `ping` / `pong` | `{ts}` (every 15 s) |
   | router → agent | `req` | `{id, method, path, headers: [[k,v],…]}` |
-  | router → agent | `req_data` | `{id, data: <base64>, fin: bool}` |
+  | router → agent | `req_data` | `{id, data: <base64>, fin: bool}` — one frame per 4 MB of body |
   | agent → router | `res` | `{id, status, headers: [[k,v],…]}` |
   | agent → router | `res_data` | `{id, data: <base64>, fin: bool}` |
   | router → agent | `cancel` | `{id}` (client disconnected) |
@@ -158,7 +158,7 @@ Applies to servers in **tunnel mode**. Direct-mode servers are dialed over plain
 - **Flow**: router sends `req` + `req_data*` (fin) → agent streams the call to the engine via `httpx` → `res` + `res_data*` (fin). SSE chunks flow through as small `res_data` messages.
 - **Liveness**: WS-level pings + app-level `ping`/`pong` every 15 s; a server is marked **offline** after 45 s of silence even if the socket is nominally open (half-open detection).
 - **Reconnect**: agent uses exponential backoff 1 s → 60 s with jitter. On (re)connect the router re-runs model discovery.
-- **Limits**: max message 16 MB; per-server in-flight requests capped at the server's `max_concurrent`.
+- **Limits**: max message 16 MB; per-server in-flight requests capped at the server's `max_concurrent`. Request bodies travel as a run of `req_data` frames of at most 4 MB raw each, so base64 inflation (4/3) stays far inside the message cap: the effective body limit is the router's `max_request_body_bytes` setting (§7), not the frame cap. Sending a whole body in one frame caps tunneled bodies at ~12 MB, and exceeding it drops the WebSocket and every request multiplexed on it.
 
 ---
 
@@ -291,6 +291,8 @@ Profiles `any`, `best`, `fastest` (plus optional custom profiles). Each profile 
 - If the owning server is offline/degraded, or the id is unknown/expired, the router returns an OpenAI-format error (`400` unknown id, or `503` + `Retry-After` if the server is temporarily down). It never silently reroutes a stateful follow-up, because that would lose the conversation state.
 - `store: false` Responses requests are stateless and follow normal routing.
 - Sticky routing is keyed by `response_id`, so it composes with (but takes precedence over) connection pinning.
+- The sub-resources — `GET`/`DELETE /v1/responses/{id}`, `POST /v1/responses/{id}/cancel`, `POST /v1/responses/compact` — follow the same ownership record: each is relayed to the owning server with no candidate search, no queue slot, and no failover, because there a `404` is the engine's real answer rather than a capability gap (§7).
+- Ownership is **key-scoped**: another key asking for the same id gets `404 response_not_found`, since confirming that an id exists under someone else's key would leak it. `DELETE` drops the router's record as well, closing the chain. The router stores the mapping only, never the response body — so these routes work against engines that implement retrieve themselves, and 404 cleanly against those that do not.
 
 ### 6.9 Model availability & cold start
 
@@ -312,9 +314,11 @@ Profiles `any`, `best`, `fastest` (plus optional custom profiles). Each profile 
 - **Timeouts** (all configurable): connect 5 s; non-stream read 300 s; stream idle 300 s (per chunk).
 - **Client disconnect**: detected via request-disconnect check / stream close → `cancel` sent to the agent (tunnel mode) / upstream request aborted (direct mode) → slot released.
 - **Failover**: if the upstream fails (connect error, 5xx) **before the first response byte**, retry once on the next candidate server for the same model. Never retry mid-stream (tokens already emitted).
-- **Bodies**: request bodies forwarded byte-for-byte (images, tool calls, etc. — no parsing beyond extracting `model`, `stream`, and usage). Responses forwarded as-is with `model` rewritten to the resolved model.
+- **Capability gaps**: an engine that advertises a model but answers `404` / `405` / `406` / `501` on the endpoint does not implement that route. That is treated as a failover trigger, not an outage: the next candidate is tried (capability endpoints, which search for a capable server, may walk up to four), the attempt is logged as `unsupported_endpoint`, and it is **not** counted in the server's error rate and creates **no pin** — a server that cannot do speech is still a good server for chat, and pinning to the server that just 404'd would send every follow-up there too. If no candidate implements it, the client gets `404` `endpoint_not_supported` in the OpenAI envelope.
+- **Upstream 4xx** (`400`, `409`, `413`, `422`, `429`, …) is the engine's own answer to this request: forwarded verbatim, latency sampled, but with **no success or failure verdict** and no pin. A rejected request says nothing about the server's health, and counting it as a success would make a server that refuses half its traffic look healthier than one that serves it.
+- **Bodies**: request bodies forwarded byte-for-byte (images, tool calls, etc. — no parsing beyond extracting `model`, `stream`, and usage). `multipart/form-data` bodies (audio and image uploads) are likewise forwarded intact with only the `model` part spliced in place, so boundaries and binary file parts survive; if the part cannot be located the request is rejected rather than forwarded with a namespaced id. Responses are forwarded as-is with `model` rewritten to the resolved model, except non-JSON bodies (audio, images) which are untouched. `max_request_body_bytes` (default 64 MiB) is checked against `Content-Length` before the body is buffered, so an oversized request is refused with `413` `request_too_large` instead of being read into memory.
 - **Usage/metrics**: from the `usage` field (non-stream); for streams, request `stream_options: {"include_usage": true}` when the engine supports it, else estimate from delta counts. Some engines (e.g. Strata `GET /metrics`) expose real per-request tokens/s and hit-rate that can enrich throughput scoring directly rather than inferring it.
-- **Error envelope**: router-generated errors use the OpenAI error shape — `{"error": {"message", "type", "code", "param"}}` — for `401` invalid key, `404` `model_not_found`, `400` unknown `previous_response_id`, `503` queue-full / sticky-target-down, `504` queue-timeout. Upstream errors pass through unchanged. This keeps OpenAI SDKs working without special-casing the router.
+- **Error envelope**: router-generated errors use the OpenAI error shape — `{"error": {"message", "type", "code", "param"}}` — for `401` invalid key, `404` `model_not_found`, `400` unknown `previous_response_id`, `503` queue-full / sticky-target-down, `504` queue-timeout. Upstream errors pass through unchanged. This keeps OpenAI SDKs working without special-casing the router. A catch-all route answers every other path under `/v1` with `404` `endpoint_not_supported` in the same envelope, so an endpoint this deployment does not offer is reported as a real 404 rather than as FastAPI's `{"detail": "Not Found"}`.
 - **Retry-After passthrough**: when an engine returns `503` + `Retry-After` (cold model, GPU busy — §6.9), the router forwards the status and header to the client and does not count it against the server's error rate for scoring.
 
 ---
@@ -550,7 +554,7 @@ llm_router/
 
 **Resolved in the requirements review:**
 
-- **v1 API surface**: `/v1/chat/completions`, `/v1/models`, `/v1/embeddings`, `/v1/completions` (legacy), and `/v1/responses` (Responses API, with sticky routing §6.8).
+- **v1 API surface** (revised after the endpoint audit in #31): chat completions, legacy completions, embeddings, models list + retrieve, the Responses API including `compact`, retrieve, cancel and delete (`/v1/responses*`, sticky routing §6.8), images (generations / variations / edits), audio (speech / transcriptions / translations), and moderations. Excluded deliberately: `realtime` (a bidirectional audio protocol, not a proxied HTTP request) and the fine-tuning / files / uploads control plane (long-lived jobs and artifacts on one specific engine, which pool routing cannot express). Everything else under `/v1` answers `404` `endpoint_not_supported`. Full matrix and error semantics: [`docs/api.md`](docs/api.md).
 - **Scale**: single process for v1 (tens of concurrent streams); queue/slot/pin state behind interfaces so horizontal scaling is a later swap, not a rewrite (§2.3, §13, §15).
 - **Signup**: invite-code / admin-approval gating; no open public signup (§10.4).
 - **Model load-state**: tracked per model; routing prefers warm models and surfaces cold models as `503` + `Retry-After` (§6.9, §8).
@@ -560,7 +564,7 @@ llm_router/
 **Still open:**
 
 - Default queue wait timeout (60 s) and caps (10× per server / 256 global) — validate against real client SDK timeout behavior.
-- JSON/base64 tunnel framing is fine for LLM-scale text, but base64 inflates multimodal **image** payloads ~33% and the per-message cap is 16 MB — confirm whether binary framing is needed sooner if image traffic is common.
+- JSON/base64 tunnel framing is fine for LLM-scale text, but base64 inflates multimodal **image** payloads ~33%. Chunked `req_data` frames (§4) have settled the *size* half of this — a request body is no longer bounded by the 16 MB message cap — leaving only throughput: confirm whether binary framing is worth the protocol-version bump if image traffic becomes heavy.
 - Agent image registry/org name (e.g. `ghcr.io/<org>/llm-router-agent`).
 - Whether low-priority requests should ever be *rejected* when fast nodes are busy but slow nodes are free (v1: no — scoring deprioritizes them instead).
 - Model load-state reporting differs per engine (Strata/llama.cpp report `unloaded`; Ollama/vLLM largely do not) — the router normalizes best-effort; confirm the exact `/v1/models` fields to parse per supported engine.

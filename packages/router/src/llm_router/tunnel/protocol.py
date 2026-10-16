@@ -1,8 +1,9 @@
 """Tunnel wire protocol — all-JSON framing (§4, decision D1).
 
 Message types: hello / welcome / ping / pong / req / req_data / res / res_data /
-cancel / error. Binary payloads are base64-encoded inside JSON. A binary-framing
-upgrade path is reserved via the protocol version field.
+cancel / error. Binary payloads are base64-encoded inside JSON, and a body of any size
+travels as a run of `req_data` / `res_data` frames with `fin` set on the last one.
+A binary-framing upgrade path is reserved via the protocol version field.
 """
 from __future__ import annotations
 
@@ -13,6 +14,13 @@ PROTOCOL_VERSION = 1
 MAX_MESSAGE_BYTES = 16 * 1024 * 1024  # 16 MB cap (§4)
 HEARTBEAT_INTERVAL_S = 15.0
 OFFLINE_TIMEOUT_S = 45.0  # mark offline after this much silence (§4)
+
+# Request bodies travel as a run of `req_data` frames, each carrying at most this many
+# raw bytes. Base64 inflates a body to 4/3 its size inside a JSON frame, so a single
+# frame would cap a tunneled request body at ~12 MB — and blowing past MAX_MESSAGE_BYTES
+# drops the whole WebSocket, killing every other request multiplexed on it. Chunking
+# keeps each frame far below the cap and makes the body limit a router setting instead.
+MAX_BODY_CHUNK_BYTES = 4 * 1024 * 1024
 
 # Hop-by-hop headers that must not be forwarded across the tunnel.
 HOP_BY_HOP = {

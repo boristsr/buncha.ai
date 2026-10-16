@@ -35,6 +35,11 @@ class Settings(BaseSettings):
     # Upstream proxy timeouts (§7).
     upstream_connect_timeout: float = 5.0
     upstream_read_timeout: float = 300.0
+    # Request body cap (§7). Checked against Content-Length before the body is buffered,
+    # so an oversized request is rejected with 413 instead of being read into memory.
+    # Tunneled servers need headroom: the body crosses the WebSocket in 4 MB frames, so
+    # this limit, not the 16 MB frame cap, is what bounds a request.
+    max_request_body_bytes: int = 64 * 1024 * 1024
     # Model discovery cadence (§6.6): on connect/reconnect + every N seconds.
     discovery_interval_seconds: int = 300
 
