@@ -1,0 +1,58 @@
+# AGENTS.md — driving LLM Router from an AI agent
+
+This file points an AI agent at the right contract for **operating** the router over
+its API (registering servers, keys, virtual profiles, settings). For *contributing to
+the codebase*, follow the structure and patterns in the source and the tests.
+
+## Start here
+
+1. **Machine-readable contract:** `GET /openapi.json` (Swagger at `/docs`, ReDoc at
+   `/redoc`). The admin API advertises an HTTP **bearer** security scheme, so the
+   schema itself tells you how to authenticate.
+2. **Human guide:** [`docs/admin-api.md`](docs/admin-api.md) — auth, token bootstrap,
+   the configure-a-live-server flow, and the full `/admin/api/v1` surface with `curl`
+   examples.
+3. **Proxy (client) surface:** [`docs/api.md`](docs/api.md) — the OpenAI-compatible
+   `/v1` API that inference clients call (authenticated with client keys, not admin
+   tokens).
+
+## Two different APIs — do not confuse them
+
+| Surface | Path | Auth | Purpose |
+|---|---|---|---|
+| Admin REST | `/admin/api/v1/...` | `Authorization: Bearer <admin token>` (or session cookie) | configure the router |
+| Proxy | `/v1/...` | client key `sk-lr-…` (`Authorization: Bearer <key>`) | run inference |
+
+## Configure a live server (shortest path)
+
+```bash
+BASE=http://localhost:8000
+AUTH=(-H "Authorization: Bearer $ADMIN_TOKEN")
+
+# who am I / is my token valid?
+curl -s "${AUTH[@]}" "$BASE/admin/api/v1/me"
+
+# create a tunnel server; capture the shown-once tunnel_token + docker_command
+curl -s -X POST "${AUTH[@]}" -H "Content-Type: application/json" \
+  "$BASE/admin/api/v1/servers" \
+  -d '{"name":"gpu1","connect_mode":"tunnel","engine_url":"http://127.0.0.1:8000","max_concurrent":4}'
+
+# run the returned docker_command on the inference host, then poll until online
+curl -s "${AUTH[@]}" "$BASE/admin/api/v1/servers/7"   # wait for "online": true
+```
+
+Direct mode (`"connect_mode":"direct"`) is live immediately — the create runs a health
+check that also discovers models. Tunnel mode needs the agent container to connect.
+
+## Rules an agent must respect
+
+- **Secrets are shown once** (`tunnel_token`, `key`, `docker_command`, admin `token`).
+  Capture them from the create response; they cannot be re-read.
+- **Ownership is enforced** (owner-or-admin) on every object; a normal-user token is
+  already blocked from users/settings/invites — use a dedicated operator account for
+  least privilege.
+- **Names** (server/username/profile) are slugs `[A-Za-z0-9_.-]`, unique among active
+  entries.
+- **Bulk setup:** `POST /admin/api/v1/config` is additive/idempotent (never deletes);
+  prefer it over many single calls for declarative configuration.
+- **Errors** on the admin API are `{"detail": "..."}` (FastAPI), not the OpenAI envelope.

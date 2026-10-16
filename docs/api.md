@@ -9,6 +9,10 @@ auth, queuing, failover, streaming, body handling — and forwards the actual in
 whichever engine you have registered. An endpoint being listed here means the router accepts
 it and knows how to route it; whether a request succeeds still depends on the engine.
 
+This document covers the **client** (`/v1`) surface inference callers hit. To configure the
+router itself — register servers, keys, virtual profiles, settings, including from an AI agent —
+see the admin REST API guide, [`docs/admin-api.md`](admin-api.md).
+
 ---
 
 ## 1. Supported endpoints

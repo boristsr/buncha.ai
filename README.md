@@ -188,7 +188,9 @@ data/                     # SQLite (WAL) + config.yaml (gitignored)
 
 - Requirements: [`ProjectRequirements.md`](ProjectRequirements.md)
 - Architecture: [`TechnicalPlan.md`](TechnicalPlan.md)
-- API surface: [`docs/api.md`](docs/api.md)
+- API surface (client `/v1`): [`docs/api.md`](docs/api.md)
+- Admin REST API (configure the router, incl. from an AI agent): [`docs/admin-api.md`](docs/admin-api.md)
+- Agent entry point: [`AGENTS.md`](AGENTS.md)
 - Deployment runbook: [`docs/deployment.md`](docs/deployment.md)
 - Security & hardening: [`docs/security.md`](docs/security.md)
 
