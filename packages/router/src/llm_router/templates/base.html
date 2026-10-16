@@ -66,5 +66,36 @@
       });
     })();
   </script>
+  <script>
+    // Localize timestamps (#40): the server renders UTC in a machine-readable attribute and a
+    // UTC fallback; here we rewrite each to the viewer's local time. Without JS the UTC text stays.
+    (function () {
+      function local(iso) {
+        var d = new Date(iso);
+        if (isNaN(d.getTime())) return null;
+        return d.toLocaleString(undefined, {
+          year: "numeric", month: "short", day: "2-digit",
+          hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
+        });
+      }
+      function run() {
+        document.querySelectorAll("time.ts").forEach(function (el) {
+          var iso = el.getAttribute("datetime");
+          var s = local(iso);
+          if (s) { el.textContent = s; el.setAttribute("title", iso); }
+        });
+        document.querySelectorAll("[data-utc]").forEach(function (el) {
+          var iso = el.getAttribute("data-utc");
+          var s = local(iso);
+          if (s) {
+            var suffix = el.getAttribute("data-suffix");
+            el.setAttribute("title", s + (suffix ? " — " + suffix : ""));
+          }
+        });
+      }
+      if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", run);
+      else run();
+    })();
+  </script>
 </body>
 </html>

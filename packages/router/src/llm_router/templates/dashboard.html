@@ -67,7 +67,7 @@
       <tbody>
         {% for r in recent %}
           <tr>
-            <td>{{ r.ts.strftime('%Y-%m-%d %H:%M:%S') }}</td>
+            <td><time class="ts" datetime="{{ r.ts | iso_utc }}">{{ r.ts.strftime('%Y-%m-%d %H:%M:%S') }}</time></td>
             <td>{{ r.model_requested }}</td>
             <td>{% if r.server_id in server_names %}{{ server_names[r.server_id] }} {% endif %}<span class="muted">#{{ r.server_id if r.server_id is not none else '—' }}</span></td>
             <td><span class="status status-{{ 'ok' if r.status < 400 else 'err' }}">{{ r.status }}</span></td>

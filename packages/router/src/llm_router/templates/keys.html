@@ -50,9 +50,9 @@
             <td><code>{{ k.key_prefix }}…</code></td>
             <td>{{ k.priority.value }}</td>
             <td>{{ 'own only' if k.privacy_mode else 'shared ok' }}</td>
-            <td>{{ k.created_at.strftime('%Y-%m-%d %H:%M') }}</td>
+            <td><time class="ts" datetime="{{ k.created_at | iso_utc }}">{{ k.created_at.strftime('%Y-%m-%d %H:%M') }}</time></td>
             <td>
-              {% if lu.get(k.id) %}{{ lu[k.id].strftime('%Y-%m-%d %H:%M') }}
+              {% if lu.get(k.id) %}<time class="ts" datetime="{{ lu[k.id] | iso_utc }}">{{ lu[k.id].strftime('%Y-%m-%d %H:%M') }}</time>
               {% else %}<span class="muted">never</span>{% endif %}
             </td>
             <td>

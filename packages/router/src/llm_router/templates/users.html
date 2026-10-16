@@ -82,7 +82,7 @@
           <tr>
             <td>{{ p.username }}</td>
             <td>{{ p.email if p.email else '—' }}</td>
-            <td>{{ p.requested_at.strftime('%Y-%m-%d %H:%M') }}</td>
+            <td><time class="ts" datetime="{{ p.requested_at | iso_utc }}">{{ p.requested_at.strftime('%Y-%m-%d %H:%M') }}</time></td>
             <td class="row-actions">
               <form method="post" action="/users/pending/{{ p.id }}/approve" class="inline">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -144,7 +144,7 @@
               {% set users = invite_users.get(inv.code, []) %}
               {% if users %}{{ users | join(', ') }}{% else %}<span class="muted">—</span>{% endif %}
             </td>
-            <td>{{ inv.expires_at.strftime('%Y-%m-%d %H:%M') }}</td>
+            <td><time class="ts" datetime="{{ inv.expires_at | iso_utc }}">{{ inv.expires_at.strftime('%Y-%m-%d %H:%M') }}</time></td>
             <td class="row-actions">
               {% if status == 'active' %}
                 <form method="post" action="/users/invites/{{ inv.code }}/expire" class="inline"

@@ -28,7 +28,7 @@
       <tbody>
         {% for r in requests %}
           <tr>
-            <td>{{ r.ts.strftime('%m-%d %H:%M:%S') }}</td>
+            <td><time class="ts" datetime="{{ r.ts | iso_utc }}">{{ r.ts.strftime('%m-%d %H:%M:%S') }}</time></td>
             <td><code>{{ r.client_ip or '—' }}</code></td>
             <td>{% if r.key_name or r.key_id is not none %}{{ r.key_name or '' }} <span class="muted">#{{ r.key_id }}</span>{% else %}—{% endif %}</td>
             <td>{{ r.username or '—' }}</td>

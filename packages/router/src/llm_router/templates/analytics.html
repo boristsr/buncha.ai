@@ -27,7 +27,7 @@
     {% set max_count = series | map(attribute='count') | max %}
     <div class="chart">
       {% for b in series %}
-        <div class="bar-col" title="{{ b.bucket.strftime('%Y-%m-%d %H:%M') }} — {{ b.count }} req, {{ b.errors }} err">
+        <div class="bar-col" data-utc="{{ b.bucket | iso_utc }}" data-suffix="{{ b.count }} req, {{ b.errors }} err" title="{{ b.bucket.strftime('%Y-%m-%d %H:%M') }} — {{ b.count }} req, {{ b.errors }} err">
           <div class="bar-err" style="height: {{ (b.errors / max_count * 100) if max_count else 0 }}%"></div>
           <div class="bar-ok" style="height: {{ ((b.count - b.errors) / max_count * 100) if max_count else 0 }}%"></div>
         </div>

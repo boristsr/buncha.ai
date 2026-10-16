@@ -1,7 +1,7 @@
 """Server-side-rendered auth pages: login, signup (gated), profile, dashboard stub (§10.1, §10.4)."""
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, Form, Query, Request
@@ -68,6 +68,23 @@ TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates"
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 # Exposed to every template so name/username inputs can show the same validation hint.
 templates.env.globals["SLUG_HINT"] = SLUG_HINT
+
+
+def _iso_utc(dt: datetime | None) -> str:
+    """ISO-8601 with an explicit UTC offset, so the browser can localize it (#40).
+
+    Reads come back tz-aware UTC, but a naive value is treated as UTC defensively. Templates
+    render timestamps as ``<time class="ts" datetime="...">``; a script in base.html rewrites
+    each to the viewer's local time, falling back to the UTC text when JS is off.
+    """
+    if dt is None:
+        return ""
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc).isoformat()
+
+
+templates.env.filters["iso_utc"] = _iso_utc
 
 MIN_PASSWORD_LEN = 8
 
