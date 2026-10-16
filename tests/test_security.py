@@ -325,3 +325,39 @@ def test_readyz_reports_draining_while_healthz_stays_ok():
             assert c.get("/healthz").status_code == 200
         finally:
             main._state["ready"] = True
+
+
+# --------------------------------------------------------------------------- password hashing via pwdlib (#41)
+def test_password_hash_roundtrip_and_rehash_policy():
+    from llm_router.security import hash_password, needs_rehash, verify_password
+
+    h = hash_password("correct horse battery")
+    assert h.startswith("$argon2id$")  # argon2id, unchanged format
+    assert verify_password(h, "correct horse battery") is True
+    assert verify_password(h, "wrong password") is False
+    assert needs_rehash(h) is False  # produced with the current parameters
+
+    # A hash made with weaker parameters is flagged for rehash under the current policy.
+    from pwdlib.hashers.argon2 import Argon2Hasher
+
+    weak = Argon2Hasher(time_cost=1, memory_cost=1024, parallelism=1).hash("x")
+    assert needs_rehash(weak) is True
+
+    # A malformed stored hash never authenticates and is flagged for refresh (no crash).
+    assert verify_password("not-a-real-hash", "x") is False
+    assert needs_rehash("not-a-real-hash") is True
+
+
+def test_existing_argon2_cffi_hashes_stay_valid_after_the_swap():
+    """pwdlib[argon2] wraps argon2-cffi with identical parameters, so hashes written before the
+    swap verify unchanged and need no rehash — no data migration is required."""
+    from argon2 import PasswordHasher
+
+    from llm_router.security import needs_rehash, verify_password
+
+    legacy = PasswordHasher(
+        time_cost=3, memory_cost=65_536, parallelism=4, hash_len=32
+    ).hash("pre-swap-password")
+    assert verify_password(legacy, "pre-swap-password") is True
+    assert verify_password(legacy, "nope") is False
+    assert needs_rehash(legacy) is False

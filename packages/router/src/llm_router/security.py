@@ -1,6 +1,6 @@
 """Password + secret hashing and at-rest encryption primitives (§11).
 
-- Passwords: argon2id (argon2-cffi's default type).
+- Passwords: argon2id via pwdlib (which wraps argon2-cffi, the same backend and hash format).
 - High-entropy secrets (client keys, tunnel tokens, admin tokens): SHA-256 only.
 - Upstream API keys: Fernet, key derived from the app secret.
 """
@@ -10,17 +10,17 @@ import base64
 import hashlib
 import secrets
 
-from argon2 import PasswordHasher
-from argon2.exceptions import InvalidHashError, VerifyMismatchError
 from cryptography.fernet import Fernet
+from pwdlib import PasswordHash
+from pwdlib.exceptions import UnknownHashError
+from pwdlib.hashers.argon2 import Argon2Hasher
 
-# argon2id with OWASP-recommended parameters (argon2-cffi defaults to Type.ID = argon2id).
-_hasher = PasswordHasher(
-    time_cost=3,
-    memory_cost=65_536,  # 64 MiB
-    parallelism=4,
-    hash_len=32,
-)
+# argon2id with OWASP-recommended parameters — the same settings the previous argon2-cffi
+# PasswordHasher used, so existing $argon2id$ hashes verify unchanged and need no rehash (#41).
+# pwdlib[argon2] wraps argon2-cffi, so the C backend and stored-hash format are unchanged.
+_hasher = PasswordHash((
+    Argon2Hasher(time_cost=3, memory_cost=65_536, parallelism=4, hash_len=32),  # 64 MiB
+))
 
 
 def hash_password(password: str) -> str:
@@ -28,17 +28,20 @@ def hash_password(password: str) -> str:
 
 
 def verify_password(password_hash: str, password: str) -> bool:
+    # pwdlib.verify takes (password, hash) — the reverse of the argon2-cffi order this helper has
+    # always exposed to callers. It returns False on a mismatch and raises UnknownHashError for an
+    # unrecognized hash, which we treat as "does not match".
     try:
-        return _hasher.verify(password_hash, password)
-    except (VerifyMismatchError, InvalidHashError):
+        return _hasher.verify(password, password_hash)
+    except UnknownHashError:
         return False
 
 
 def needs_rehash(password_hash: str) -> bool:
-    try:
-        return _hasher.check_needs_rehash(password_hash)
-    except InvalidHashError:
-        return True
+    hasher = _hasher.current_hasher
+    if not hasher.identify(password_hash):
+        return True  # unrecognized format: refresh it on the next successful login
+    return hasher.check_needs_rehash(password_hash)
 
 
 # --- high-entropy secrets -------------------------------------------------

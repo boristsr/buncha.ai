@@ -12,7 +12,10 @@ dependencies = [
     "pydantic>=2.9",
     "pydantic-settings>=2.6",
     "alembic>=1.14",
-    "argon2-cffi>=23.1",
+    # Password hashing (#41): pwdlib is the FastAPI-recommended wrapper. Its [argon2] extra
+    # installs argon2-cffi (the same argon2id backend and C extension as before), so existing
+    # $argon2id$ hashes stay valid with no migration.
+    "pwdlib[argon2]>=0.3.1",
     "cryptography>=43",
     "itsdangerous>=2.2",
     "structlog>=24.4",
