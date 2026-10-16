@@ -68,6 +68,25 @@
     })();
   </script>
   <script>
+    // Mobile table overflow (#68): wrap any data table that is not already in a scroll container
+    // so wide tables (settings routing, analytics, users, keys) scroll horizontally on narrow
+    // screens instead of overflowing the page. Purely presentational; tables already wrapped
+    // (e.g. the request log) are left alone.
+    (function () {
+      function run() {
+        document.querySelectorAll("table.data").forEach(function (t) {
+          if (t.closest(".table-scroll")) return;
+          var wrap = document.createElement("div");
+          wrap.className = "table-scroll";
+          t.parentNode.insertBefore(wrap, t);
+          wrap.appendChild(t);
+        });
+      }
+      if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", run);
+      else run();
+    })();
+  </script>
+  <script>
     // Localize timestamps (#40): the server renders UTC in a machine-readable attribute and a
     // UTC fallback; here we rewrite each to the viewer's local time. Without JS the UTC text stays.
     (function () {

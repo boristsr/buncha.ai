@@ -175,7 +175,7 @@ select, textarea {
 textarea { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 label.checkbox { flex-direction: row; align-items: center; gap: 0.4rem; }
 button.link.danger { color: var(--error); }
-.card.wide, .server-card, .settings-form { max-width: 720px; }
+.card.wide, .server-card { max-width: 720px; }
 .server-card { gap: 1rem; margin-bottom: 1.25rem; }
 .server-head { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; }
 .server-head .muted { font-size: 0.85rem; }
@@ -289,8 +289,21 @@ button.link.danger { color: var(--error); }
 .allowlist-card { display: flex; flex-direction: column; gap: 0.4rem; }
 .allowlist-card textarea { width: 100%; resize: vertical; }
 
+/* Settings page (#68): grouped section cards, tidy field footers, responsive tables. */
+.settings-form { display: flex; flex-direction: column; gap: 1rem; max-width: 760px; }
+.settings-section {
+  display: flex; flex-direction: column; gap: 0.6rem;
+  padding: 1rem 1.1rem; background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+}
+.settings-section h2 { margin: 0; font-size: 1.05rem; }
+.settings-section textarea { width: 100%; resize: vertical; }
+.field-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; }
+.settings-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem; }
+.settings-reset-all { color: var(--error); }
+.settings-table input, .settings-table select { width: 100%; min-width: 7rem; }
+
 /* Agent command & deployment settings card */
-.deployment-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.9rem; margin: 0.4rem 0 1rem; }
+.deployment-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.9rem; margin: 0.4rem 0 0; }
 .deployment-field { display: flex; flex-direction: column; gap: 0.3rem; }
 .deployment-field input, .deployment-field select { width: 100%; }
 .deployment-field .tag { margin-left: 0.4rem; }
@@ -361,5 +374,17 @@ button.link.danger { color: var(--error); }
   .feature-grid li:nth-child(4) { animation-delay: 0.18s; }
   .feature-grid li:nth-child(5) { animation-delay: 0.24s; }
   .feature-grid li:nth-child(6) { animation-delay: 0.30s; }
+}
+
+/* Mobile formatting (#68): tighten spacing and let wide tables scroll instead of overflow. */
+.table-scroll { -webkit-overflow-scrolling: touch; }
+@media (max-width: 640px) {
+  main { padding: 0 0.85rem; margin: 1rem auto; }
+  .card { padding: 1rem; }
+  .settings-section { padding: 0.85rem 0.9rem; }
+  table.data { font-size: 0.82rem; }
+  table.data th, table.data td { padding: 0.4rem 0.5rem; }
+  .landing-title { font-size: 1.6rem; }
+  .stat { min-width: 45%; }
 }
 

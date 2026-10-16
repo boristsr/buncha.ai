@@ -75,6 +75,22 @@ def test_settings_page_surfaces_deployment_fields():
     assert "allow_public_signup" in page.text
 
 
+def test_settings_page_is_grouped_into_section_cards():
+    """#68: the settings form is broken into labelled section cards, and the wide routing
+    table sits inside a horizontal-scroll wrapper so it degrades on mobile."""
+    _ensure_admin()
+    with TestClient(app) as c:
+        _login(c)
+        page = c.get("/settings")
+    assert page.status_code == 200
+    # Each labelled group is its own card.
+    assert page.text.count('class="settings-section"') >= 5
+    # The routing table is wrapped for horizontal scroll.
+    routing_idx = page.text.find("Routing &amp; system")
+    assert routing_idx != -1
+    assert 'class="table-scroll"' in page.text[routing_idx:routing_idx + 200]
+
+
 def test_agent_command_settings_editable_and_reset():
     _ensure_admin()
     try:
