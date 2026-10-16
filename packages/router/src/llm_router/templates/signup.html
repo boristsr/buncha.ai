@@ -2,17 +2,26 @@
 {% block title %}Sign up — LLM Router{% endblock %}
 {% block content %}
   {% set fe = field_errors if field_errors else {} %}
-  <h1>{% if allow_public_signup %}Request an account{% else %}Sign up with an invite code{% endif %}</h1>
-  {% if allow_public_signup %}
+  {% set auto = signup_auto_approve %}
+  <h1>
+    {% if not allow_public_signup %}Sign up with an invite code
+    {% elif auto %}Sign up
+    {% else %}Request an account{% endif %}
+  </h1>
+  {% if not allow_public_signup %}
+    <p class="muted">
+      Sign-up is invite-only right now. Enter an invite code from an admin and your account is
+      created immediately.
+    </p>
+  {% elif auto %}
+    <p class="muted">
+      Create your account below — it is ready to use immediately, no admin approval needed.
+    </p>
+  {% else %}
     <p class="muted">
       New accounts are reviewed by an admin: submit a request below and an admin will approve
       or deny it on the Users page before you can sign in. Have an invite code? Enter it to
       create your account immediately, without waiting for approval.
-    </p>
-  {% else %}
-    <p class="muted">
-      Sign-up is invite-only right now. Enter an invite code from an admin and your account is
-      created immediately.
     </p>
   {% endif %}
   {% if errors %}
@@ -46,16 +55,22 @@
     <label>Invite code
       <input name="code" value="{{ code }}" autocomplete="off"
              {% if not allow_public_signup %}required{% endif %}
-             placeholder="{{ 'required' if not allow_public_signup else 'optional — skips approval' }}">
+             placeholder="{{ 'required' if not allow_public_signup else ('optional' if auto else 'optional — skips approval') }}">
       <small class="hint">
-        {% if allow_public_signup %}
-          Optional. A valid invite code creates your account immediately, skipping admin approval.
-        {% else %}
+        {% if not allow_public_signup %}
           Required. Ask an admin for an invite code.
+        {% elif auto %}
+          Optional — not needed. Accounts are created immediately.
+        {% else %}
+          Optional. A valid invite code creates your account immediately, skipping admin approval.
         {% endif %}
       </small>
     </label>
-    <button type="submit">{% if allow_public_signup %}Request an account{% else %}Sign up{% endif %}</button>
+    <button type="submit">
+      {% if not allow_public_signup %}Sign up
+      {% elif auto %}Create account
+      {% else %}Request an account{% endif %}
+    </button>
   </form>
   <p>Already have an account? <a href="/login">Sign in</a>.</p>
   <script>

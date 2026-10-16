@@ -69,8 +69,8 @@
           </label>
           {% if f.help %}<small class="hint">{{ f.help }}</small>{% endif %}
           <select id="{{ f.key }}" name="{{ f.key }}">
-            <option value="true" {% if f.value %}selected{% endif %}>true — open requests allowed</option>
-            <option value="false" {% if not f.value %}selected{% endif %}>false — invite only</option>
+            <option value="true" {% if f.value %}selected{% endif %}>true</option>
+            <option value="false" {% if not f.value %}selected{% endif %}>false</option>
           </select>
           <small class="muted">
             env default:

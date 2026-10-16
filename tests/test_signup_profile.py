@@ -483,3 +483,63 @@ def test_profile_password_requires_confirmation():
             data={"username": username, "password": initial, "csrf_token": t},
             follow_redirects=False,
         ).status_code == 401
+
+
+# --------------------------------------------------------------------------- signup auto-approval (#39)
+def test_signup_auto_approve_creates_active_account_immediately():
+    """With signup_auto_approve on, a no-code public signup creates an ACTIVE account at once
+    (signed in immediately) and no pending request is queued for an admin."""
+    username = "auto-" + uuid.uuid4().hex[:8]
+    try:
+        with TestClient(app) as admin:
+            _login(admin)
+            saved = admin.post(
+                "/settings",
+                data={"csrf_token": _csrf(admin), "signup_auto_approve": "true"},
+                follow_redirects=False,
+            )
+            assert saved.status_code == 303
+            assert get_settings().signup_auto_approve is True
+
+        with TestClient(app) as c:
+            page = c.get("/signup")
+            assert page.status_code == 200
+            assert "no admin approval needed" in page.text
+            assert "Create account" in page.text
+
+            r = c.post(
+                "/signup",
+                data={"username": username, "password": "passw0rd123",
+                      "email": f"{username}@example.com", "csrf_token": _csrf(c)},
+                follow_redirects=False,
+            )
+            assert r.status_code == 303
+            assert c.get("/admin/api/v1/me").status_code == 200  # signed in immediately
+
+        with TestClient(app) as admin:
+            _login(admin)
+            pending = admin.get("/admin/api/v1/users/pending").json()
+            assert not any(p["username"] == username for p in pending)
+    finally:
+        asyncio.run(reset_runtime_settings())
+
+
+def test_signup_auto_approve_off_by_default_still_needs_approval():
+    """Default behaviour is unchanged: the setting defaults off and a no-code signup is reviewed."""
+    from llm_router.config import Settings
+
+    assert Settings().signup_auto_approve is False  # class default
+    asyncio.run(reset_runtime_settings())  # runtime baseline matches the default
+    with TestClient(app) as c:
+        page = c.get("/signup")
+        assert "reviewed by an admin" in page.text
+        assert "no admin approval needed" not in page.text
+
+
+def test_settings_page_surfaces_signup_auto_approve():
+    """The new toggle is editable on the Settings page."""
+    with TestClient(app) as c:
+        _login(c)
+        page = c.get("/settings")
+        assert page.status_code == 200
+        assert "signup_auto_approve" in page.text

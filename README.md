@@ -1,84 +1,180 @@
 # LLM Router
 
-A fully async **FastAPI** reverse-proxy router that sits in front of many OpenAI-compatible
-LLM inference engines and exposes a single OpenAI-compatible API — with priority-aware load
-balancing, connection pinning for prompt caching, virtual models, outbound WebSocket tunnels
-for privately hosted engines (direct connections for public ones), performance monitoring, and
-a server-side-rendered admin panel.
+**One OpenAI-compatible endpoint in front of all your inference engines.**
 
-- Requirements: [`ProjectRequirements.md`](ProjectRequirements.md)
-- Architecture: [`TechnicalPlan.md`](TechnicalPlan.md)
-- API surface: [`docs/api.md`](docs/api.md)
-- Deployment: [`docs/deployment.md`](docs/deployment.md)
-- Security: [`docs/security.md`](docs/security.md)
-- Tracking: Gitea issues under milestone **v1.0** (phases #1–#10, decisions #18–#23)
+LLM Router is a fully async FastAPI reverse proxy that sits in front of many OpenAI-compatible
+engines — LM Studio, oMLX, vLLM, llama.cpp, Strata, whatever you have running — and exposes a
+single OpenAI-compatible API. It is not an inference engine or a cluster: it is the smart layer
+between your apps and your hardware, handling routing, priorities, load balancing, private
+connectivity, monitoring, and administration.
 
-## Status
+It is built for the messy reality of self-hosted inference: your PCs shut down, engines unload
+models when idle, one box is fast but small and another is slow but huge. The router prefers
+warm models, fails over before the first byte, keeps prompt caches hot, and never assumes a
+static datacenter behind it.
 
-Under active development on branch `devnext`.
+## Why you'd want this
 
-- ✅ **Phase 1 — Scaffold** (uv workspace, config, async DB + Alembic, app factory, `/healthz`)
-- ✅ **Phase 2 — Auth & admin core** (users, argon2, signed-cookie sessions, CSRF, admin tokens)
-- ✅ **Phase 3 — Tunnel** (WS endpoint + registry + protocol, agent client, server registration)
-- ✅ **Phase 4 — Proxy core** (transport selection, `/v1` chat/completions/embeddings/models, discovery)
-- ✅ **Phase 5 — Streaming** (SSE passthrough, keep-alive, cancellation, failover-before-first-byte)
-- ✅ **Phase 6 — Routing** (priority queue, scoring, pinning, virtual models, sticky routing)
-- ✅ **Phase 7 — Monitoring** (health checks, EWMA metrics, request logs, dashboard + analytics)
-- ✅ **Phase 8 — Admin completion** (servers/keys/users/virtual/settings pages, REST API, config import/export)
-- ✅ **Phase 9 — Deployment** (Dockerfiles, Compose + `tls` profile, Coolify runbook, agent image)
-- ✅ **Phase 10 — Hardening** (SSRF guard, log redaction, per-key rate cap, error-envelope audit, drain-aware readiness, security docs)
-- ✅ **OpenAI API surface** (images / audio / moderations, Responses retrieve · cancel · delete · compact, model retrieve, multipart + binary passthrough, engine-capability failover) — [`docs/api.md`](docs/api.md)
+- **Need your local model reserved for you?** Set a server's share scope to *owner-only* and it
+  serves only you — and your requests always take priority **on your own hardware**. When you're
+  not using it, that capacity automatically returns to the shared pool. No reservation ceremony,
+  no reclamation step.
+- **Server too loud at night?** Silence it from the admin UI: regenerate the tunnel token and the
+  agent drops off immediately, the server leaves rotation, and new requests stop going there.
+  Ready again tomorrow? Paste the fresh one-line `docker run` command the UI prints and it's back.
+- **Privacy-sensitive work?** Give a client key *privacy mode* and its requests never leave your
+  own servers — no shared hardware, ever.
+- **Home server behind NAT and firewalls?** No port forwarding, no Cloudflare tunnels, no third
+  parties. A small agent container makes a single **outbound** WSS connection; the engine is
+  never publicly exposed.
+- **One API for every client.** OpenAI SDKs work unchanged: point `base_url` at the router and
+  your apps get chat completions, the Responses API (with stateful `previous_response_id`
+  chains), embeddings, images, audio, moderations, and a model catalog — across every engine.
 
-## Layout (uv workspace)
+## Key features
+
+**Routing & load balancing**
+- Priority queue per server: low / medium / high client keys and request priorities, dispatched
+  in strict rank order, with an owner-priority pass on each server's own hardware.
+- Scoring from live EWMA metrics (TTFB, latency, tokens/sec, error rate, free capacity) —
+  measured, not guessed.
+- **Connection pinning** for prompt caching: follow-up requests from the same key for the same
+  model return to the same server while the KV cache is hot.
+- **Warm-model preference**: per-model load state (`ready` / `loading` / `unloaded`) is tracked,
+  warm models beat cold ones, and cold engines are signalled rather than silently hit.
+- **Virtual models**: `any` (least-loaded), `best` (admin-curated quality ranking), `fastest`
+  (measured throughput), plus custom profiles — editable in the UI, with optional per-model
+  cost as a tie-breaker.
+- Sticky routing for the stateful Responses API: a `previous_response_id` is hard-routed back to
+  the engine that produced it, overriding everything else.
+- Failover before the first byte, mid-stream cancellation on client disconnect, capability-gap
+  failover when an engine advertises a model but not the endpoint.
+
+**Connectivity**
+- **Tunnel mode**: outbound-only WebSocket tunnel with heartbeat liveness — register a home
+  server with a single copy-pasted `docker run` command generated by the admin panel.
+- **Direct mode**: the router dials publicly reachable engines directly, with optional
+  per-engine API keys (encrypted at rest).
+- SSE streaming passthrough with keep-alive comments that survive nginx/Cloudflare/NAT idle
+  timeouts; multipart and binary bodies forwarded byte-for-byte.
+
+**Admin & monitoring**
+- Server-side-rendered admin panel (Jinja2, no JS framework): dashboard, servers, keys, users,
+  virtual models, model costs, analytics, settings.
+- Every user — not just admins — can register client keys and servers, and see their own usage
+  analytics: request volume over time, per-key / per-server / per-model usage, latency and error
+  breakdowns, pin and warm-model effectiveness.
+- Gated signup: invite codes or admin approval. Not an open registration service.
+- Full REST admin API (`/admin/api/v1`) plus JSON/YAML config export/import and first-boot
+  seeding from `config.yaml` — the whole system is **configurable by an AI agent**.
+
+**Security & hygiene**
+- argon2id passwords; client keys, tunnel tokens, and admin API tokens stored as hashes only;
+  upstream engine keys encrypted at rest (Fernet).
+- Signed-cookie sessions (`HttpOnly`, `SameSite=Lax`, `Secure` behind TLS) + CSRF on every form.
+- SSRF guard on direct-mode engine URLs, per-key rate caps, request body caps enforced before
+  buffering, log redaction — **no message contents, no secrets, ever logged**.
+
+## Quick start
+
+### Run from source
+
+Requires [uv](https://docs.astral.sh/uv/). Python is pinned to **3.13** (3.14 lacks wheels for
+argon2 and other C deps).
+
+```bash
+uv sync                                             # install the workspace
+cp .env.example .env                                # then set LLM_ROUTER_SECRET_KEY
+uv run alembic -c packages/router/alembic.ini upgrade head   # create the schema
+uv run llm-router                                   # http://0.0.0.0:8000
+uv run pytest                                       # tests
+```
+
+Open `http://localhost:8000` for the admin panel (bootstrap an admin via env vars or
+`data/config.yaml` on first boot), then register a server and a client key
+(`sk-lr-…`). Point any OpenAI SDK at `http://localhost:8000/v1`.
+
+### Run with Docker (recommended)
+
+```bash
+cp .env.example .env          # set LLM_ROUTER_SECRET_KEY
+docker compose up -d router   # HTTP on :8000; front it with your own TLS proxy
+```
+
+Behind TLS, set `LLM_ROUTER_PUBLIC_URL=https://router.example.com` and
+`LLM_ROUTER_COOKIE_SECURE=true` so generated agent commands advertise `wss://` and cookies carry
+the `Secure` flag. A standalone TLS stack (nginx + certbot) is available with
+`docker compose --profile tls up -d`. Coolify is the primary managed deployment target.
+
+### Connect a privately hosted engine
+
+Register the server in the admin panel (tunnel mode) and the UI prints a copy-paste command:
+
+```bash
+docker run -d --name llm-router-agent --restart unless-stopped \
+  --network host \
+  -e ROUTER_URL="wss://router.example.com/tunnel" \
+  -e TUNNEL_TOKEN="tun-…" \
+  -e ENGINE_URL="http://127.0.0.1:8000" \
+  <registry>/llm-router-agent:latest
+```
+
+Run it on the inference host. The agent connects outbound, the server flips online, models are
+discovered automatically, and nothing on that machine is exposed to the internet.
+
+## How it works (technical overview)
+
+- **Single async process, one event loop.** The router runs as one FastAPI process — a
+  deliberate choice sized for a shared pool of self-hosted engines (tens of concurrent streams)
+  — with SQLite (WAL) + Alembic for storage and a background writer for request logs.
+- **Transport abstraction.** Every engine is addressed through a uniform `httpx.AsyncBaseTransport`:
+  `TunnelTransport` maps HTTP requests onto tunnel frames, direct mode uses stock httpx. Routing
+  code is written as a plain HTTP proxy; connectivity is the only mode-specific layer.
+- **Request lifecycle.** Key auth → model resolution (namespaced ids: `server/model`,
+  `username/profile`) → candidate scoring → priority queue admission → slot → upstream dispatch →
+  streaming passthrough → metrics + request log. Queued requests are dispatched strictly by
+  priority rank; active requests are never preempted.
+- **Tunnel protocol.** A small WebSocket protocol (`hello`, `ping`/`pong`, `req`/`req_data`/`res`)
+  multiplexes many concurrent requests over one outbound connection, with chunked frames for
+  large bodies and liveness detection that catches half-open sockets.
+- **API surface.** The full OpenAI request surface the router implements — including what it
+  deliberately does *not* implement and how engine capability gaps are classified — is specified
+  in [`docs/api.md`](docs/api.md). Every router error uses the OpenAI envelope, so SDKs parse
+  them without knowing the router exists.
+
+### Stack & layout
+
+Python 3.13 · FastAPI · SQLModel + Pydantic · SQLite (WAL) + Alembic · Jinja2 SSR · uv workspace.
 
 ```
 pyproject.toml            # uv workspace root (members: packages/router, packages/agent)
 Dockerfile.router         # router image (multi-stage uv build, non-root, healthcheck)
-Dockerfile.agent          # agent image (tunnel client)
+Dockerfile.agent          # tunnel agent image
 docker-compose.yml        # router service + optional `tls` profile (nginx + certbot)
-docker-entrypoint.sh      # runs `alembic upgrade head`, then starts the router
-deploy/nginx/             # nginx site template for the standalone `tls` profile
-docs/api.md               # /v1 endpoint matrix, body + error semantics, engine capability gaps
-docs/deployment.md        # Compose / Coolify / bare-metal runbook
-docs/security.md          # secrets, SSRF guard, log redaction, rate cap, hardening checklist
 packages/
-  router/                 # main application  (importable as llm_router)
-    src/llm_router/       #   config, db, models, logging, main, admin, proxy, routing, tunnel, monitor
-    alembic/              #   migrations (async engine, SQLite batch mode)
+  router/                 # main application (importable as llm_router)
+    src/llm_router/       #   config, db, models, admin, proxy, routing, tunnel, monitor, auth
+    alembic/              #   migrations
   agent/                  # inference-server agent (importable as llm_agent)
 tests/
-data/                     # SQLite (WAL) + config.yaml  (gitignored)
+data/                     # SQLite (WAL) + config.yaml (gitignored)
 ```
 
-## Development
+## Documentation
 
-Requires [uv](https://docs.astral.sh/uv/). Python is pinned to **3.13** (3.14 lacks wheels for
-argon2 / other C deps).
+- Requirements: [`ProjectRequirements.md`](ProjectRequirements.md)
+- Architecture: [`TechnicalPlan.md`](TechnicalPlan.md)
+- API surface: [`docs/api.md`](docs/api.md)
+- Deployment runbook: [`docs/deployment.md`](docs/deployment.md)
+- Security & hardening: [`docs/security.md`](docs/security.md)
 
-```bash
-uv sync                              # create .venv, install all workspace members
-cp .env.example .env                 # then set LLM_ROUTER_SECRET_KEY
-uv run alembic -c packages/router/alembic.ini upgrade head   # create schema
-uv run llm-router                    # serve on 0.0.0.0:8000  (GET /healthz, /readyz)
-uv run pytest                        # tests
-```
+## Status
 
-## Deployment (Docker)
-
-The recommended path is Docker Compose; Coolify is the primary managed deployment. Full
-runbook: [`docs/deployment.md`](docs/deployment.md).
-
-```bash
-cp .env.example .env                 # set LLM_ROUTER_SECRET_KEY
-docker compose up -d router          # HTTP on :8000; front it with your own TLS proxy
-```
-
-Behind TLS, set `LLM_ROUTER_PUBLIC_URL=https://router.example.com` and
-`LLM_ROUTER_COOKIE_SECURE=true` so agent commands advertise `wss://` and cookies are `Secure`.
-An optional standalone TLS stack (nginx + certbot) is available via
-`docker compose --profile tls up -d`. Tunneled inference servers run a small agent container
-(`Dockerfile.agent`) that makes only an outbound WSS connection; the router prints a
-copy-paste `docker run` command at registration.
+v1 feature-complete on branch `devnext`: scaffold, auth, tunnel, proxy core, streaming, routing,
+monitoring, admin, deployment, hardening, and the extended OpenAI API surface (images / audio /
+moderations, Responses retrieve · cancel · delete · compact, multipart + binary passthrough) are
+all implemented and tracked under Gitea milestone **v1.0**. Designed-ahead for future work:
+model pairing (split short/long context across nodes) and smart complexity-based routing.
 
 ## References
 

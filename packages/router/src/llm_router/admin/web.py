@@ -160,7 +160,8 @@ async def signup_form(request: Request, user: User | None = Depends(get_current_
         return RedirectResponse("/", status_code=303)
     return render(request, "signup.html", errors=[], field_errors={}, username="", email="",
                   code="", min_password_len=MIN_PASSWORD_LEN,
-                  allow_public_signup=get_settings().allow_public_signup)
+                  allow_public_signup=get_settings().allow_public_signup,
+                  signup_auto_approve=get_settings().signup_auto_approve)
 
 
 @router.post("/signup")
@@ -179,6 +180,7 @@ async def signup_submit(
     code = code.strip()
     settings = get_settings()
     allow_public = settings.allow_public_signup
+    auto_approve = settings.signup_auto_approve
 
     # Per-field messages drive inline hints on the form; general messages go in the top flash.
     field_errors: dict[str, str] = {}
@@ -214,7 +216,7 @@ async def signup_submit(
     if not code:
         if not allow_public:
             general.append("Signup is invite-only right now — enter a valid invite code.")
-        else:
+        elif not auto_approve:
             pending = (
                 await db.exec(select(PendingSignup).where(PendingSignup.username == username))
             ).first()
@@ -234,10 +236,10 @@ async def signup_submit(
     if errors:
         return render(request, "signup.html", errors=general, field_errors=field_errors,
                       username=username, email=email, code=code,
-                      allow_public_signup=allow_public, min_password_len=MIN_PASSWORD_LEN,
-                      status_code=422)
+                      allow_public_signup=allow_public, signup_auto_approve=auto_approve,
+                      min_password_len=MIN_PASSWORD_LEN, status_code=422)
 
-    if not code:
+    if not code and not auto_approve:
         db.add(PendingSignup(username=username, email=email, password_hash=hash_password(password)))
         await db.commit()
         return await _redirect(
@@ -245,16 +247,19 @@ async def signup_submit(
             message="Signup request submitted — an admin must approve it before you can sign in.",
         )
 
+    # Active account created immediately: via a valid invite code, or public signup with
+    # auto-approval enabled (#39).
     user = User(username=username, email=email, password_hash=hash_password(password), is_admin=False)
     db.add(user)
     await db.commit()
     await db.refresh(user)
 
-    invite.use_count += 1
-    invite.used_by = user.id
-    db.add(invite)
-    db.add(InviteUse(code=invite.code, user_id=user.id))
-    await db.commit()
+    if invite is not None:
+        invite.use_count += 1
+        invite.used_by = user.id
+        db.add(invite)
+        db.add(InviteUse(code=invite.code, user_id=user.id))
+        await db.commit()
 
     response = RedirectResponse("/", status_code=303)
     set_session_cookie(response, user.id)
@@ -1277,6 +1282,7 @@ _DEPLOYMENT_SETTINGS: dict[str, str] = {
 # Account signup gate, surfaced as its own card so it is easy to find.
 _ACCOUNT_SETTINGS: dict[str, str] = {
     "allow_public_signup": "Allow visitors to submit a signup request with no invite code (it still needs admin approval on the Users page). Turn off to require a valid invite code, which pre-approves the account (created immediately).",
+    "signup_auto_approve": "When public signup is open, create the account immediately instead of holding it for admin approval. Off by default, so a new account waits for an admin to approve it on the Users page. Invite codes always pre-approve regardless of this setting.",
 }
 
 

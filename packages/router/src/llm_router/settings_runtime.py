@@ -59,6 +59,8 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     "allow_private_engine_urls": (bool, None, None),
     # Account signup gate (§10.4): read per signup request, so toggling it live takes effect at once.
     "allow_public_signup": (bool, None, None),
+    # Signup auto-approval (#39): create the account active immediately, skipping admin approval.
+    "signup_auto_approve": (bool, None, None),
 }
 
 

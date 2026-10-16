@@ -77,6 +77,13 @@ class Settings(BaseSettings):
     # (created immediately, valid for one sign-up). Either way an admin controls access.
     allow_public_signup: bool = True
 
+    # Signup auto-approval (#39). When True, a public signup (no invite code) creates an ACTIVE
+    # account immediately instead of a PendingSignup an admin must approve. Default False so
+    # admin approval stays required unless an operator deliberately opts in. Only affects the
+    # no-code public-signup path; invite codes always pre-approve, and closing public signup
+    # (allow_public_signup=False) still gates everything behind an invite.
+    signup_auto_approve: bool = False
+
     # Email deliverability check (§10.4 signup). When True (default), a signup email's
     # domain must resolve to a mail server — an MX record, or (per RFC 5321 §5) a
     # globally-routable A/AAAA fallback. Null-MX domains, NXDOMAIN, and domains with no
