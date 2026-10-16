@@ -2,13 +2,12 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Annotated, Any
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import AfterValidator, BaseModel, BeforeValidator, EmailStr, Field, field_validator
 
 from ..models import ConnectMode, KeyPriority, NodeType, ServerStatus, ShareScope, VirtualStrategy
 from ..names import SLUG_HINT, is_slug
-from ..email_validation import EMAIL_HINT, normalize_email
 
 
 def _slug_field(v: str) -> str:
@@ -23,21 +22,31 @@ def _slug_field(v: str) -> str:
     return v
 
 
-def _email_field(v: str | None) -> str | None:
-    """Normalize an optional email; reject a malformed one. None/empty stays None.
+def _email_blank_to_none(v: Any) -> Any:
+    """Map a blank / whitespace-only email to None before validation.
 
-    Syntax-only here (no network): the MX deliverability check lives in the request
-    handlers, where it can run off the event loop and be gated by a setting.
+    Admin and REST treat email as optional and clients commonly post an empty string; a bare
+    `EmailStr` would reject that, so we normalize it to None first.
     """
-    if v is None:
+    if isinstance(v, str) and not v.strip():
         return None
-    v = v.strip()
-    if not v:
-        return None
-    normalized = normalize_email(v)
-    if normalized is None:
-        raise ValueError(EMAIL_HINT)
-    return normalized
+    return v
+
+
+def _email_canonical(v: str | None) -> str | None:
+    """Lowercase a validated email so uniqueness stays case-insensitive."""
+    return v.lower() if isinstance(v, str) else v
+
+
+# Pydantic-native email validation — the same `email-validator` library the web signup uses,
+# syntax-only (the MX deliverability check lives in the request handlers, off the event loop).
+# BeforeValidator maps a blank string to None; AfterValidator lowercases for case-insensitive
+# uniqueness. Signup keeps its own path because it also needs the MX check and inline errors.
+EmailField = Annotated[
+    EmailStr | None,
+    BeforeValidator(_email_blank_to_none),
+    AfterValidator(_email_canonical),
+]
 
 
 class MeOut(BaseModel):
@@ -161,7 +170,7 @@ class SettingsOut(BaseModel):
 class UserCreate(BaseModel):
     username: str = Field(min_length=3, max_length=64)
     password: str = Field(min_length=8, max_length=256)
-    email: str | None = None
+    email: EmailField = None
     is_admin: bool = False
 
     @field_validator("username")
@@ -169,22 +178,12 @@ class UserCreate(BaseModel):
     def _slug(cls, v: str) -> str:
         return _slug_field(v)
 
-    @field_validator("email")
-    @classmethod
-    def _email(cls, v: str | None) -> str | None:
-        return _email_field(v)
-
 
 class UserUpdate(BaseModel):
-    email: str | None = None
+    email: EmailField = None
     is_admin: bool | None = None
     is_active: bool | None = None
     password: str | None = Field(default=None, min_length=8, max_length=256)
-
-    @field_validator("email")
-    @classmethod
-    def _email(cls, v: str | None) -> str | None:
-        return _email_field(v)
 
 
 class UserOut(BaseModel):
