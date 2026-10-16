@@ -257,13 +257,21 @@ button.link.danger { color: var(--error); }
 }
 .pool-item[draggable="true"] { cursor: grab; }
 .pool-item.pool-dragging { opacity: 0.4; }
-.pool-handle { color: var(--muted); cursor: grab; user-select: none; }
+.pool-handle { color: var(--muted); cursor: grab; user-select: none; touch-action: none; }
 .pool-model { flex: 1 1 auto; overflow-wrap: anywhere; }
 .pool-remove {
   border: none; background: transparent; color: var(--muted); cursor: pointer;
   font-size: 0.9rem; line-height: 1; padding: 0.15rem 0.4rem; border-radius: 6px;
 }
 .pool-remove:hover { color: var(--error); background: rgba(255,107,107,0.12); }
+/* Move up/down buttons (#70): the touch/keyboard-safe reorder path, always available. */
+.pool-move-group { display: inline-flex; gap: 0.15rem; flex: 0 0 auto; }
+.pool-move {
+  border: 1px solid var(--border); background: transparent; color: var(--muted); cursor: pointer;
+  font-size: 0.95rem; line-height: 1; padding: 0.2rem 0.5rem; border-radius: 6px;
+}
+.pool-move:hover { color: var(--accent); border-color: var(--accent); }
+.pool-move:disabled { opacity: 0.35; cursor: default; }
 .pool-item .status { flex: 0 0 auto; }
 .pool-item.is-offline { border-color: rgba(255,107,107,0.5); background: rgba(255,107,107,0.06); }
 .pool-item.is-unknown { border-color: rgba(255,179,71,0.45); background: rgba(255,179,71,0.05); }

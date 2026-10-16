@@ -178,6 +178,10 @@ def test_pool_renders_per_model_items_with_controls():
         assert f'data-model="{model}"' in html
         assert 'draggable="true"' in html
         assert 'aria-label="Remove ' in html                        # per-model ✕ button
+        # #70: touch/keyboard-safe reorder buttons on every editable row.
+        assert 'class="pool-move pool-move-up"' in html
+        assert 'class="pool-move pool-move-down"' in html
+        assert 'aria-label="Move ' in html
         assert 'name="entries" class="pool-data" hidden' in html   # hidden mirror textarea
         assert "data-pool-list" in html
     finally:
@@ -232,6 +236,9 @@ def test_readonly_shared_profile_has_no_edit_controls():
         assert "pool-readonly" in html                               # read-only list variant
         assert 'class="pool-remove"' not in html                    # no per-model remove buttons
         assert 'draggable="true"' not in html                       # not reorderable by a non-owner
+        # Server-rendered reorder buttons (class="pool-move …") are absent; the shared script text
+        # still mentions the class names, so match the attribute form the server emits.
+        assert 'class="pool-move' not in html
         assert f'ro-{tag}/m-{tag}' in html                          # the pool is still visible
     finally:
         _cleanup([srv], [pid], [viewer])

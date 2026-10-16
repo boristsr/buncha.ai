@@ -114,12 +114,16 @@
                     {% if st != 'ok' %}
                       <span class="status {{ 'status-offline' if st == 'offline' else 'status-degraded' }}">{{ st }}</span>
                     {% endif %}
+                    <span class="pool-move-group">
+                      <button type="button" class="pool-move pool-move-up" title="Move {{ m }} up" aria-label="Move {{ m }} up">↑</button>
+                      <button type="button" class="pool-move pool-move-down" title="Move {{ m }} down" aria-label="Move {{ m }} down">↓</button>
+                    </span>
                     <button type="button" class="pool-remove" title="Remove {{ m }}" aria-label="Remove {{ m }}">✕</button>
                   </li>
                 {% endfor %}
               </ol>
               <textarea name="entries" class="pool-data" hidden>{{ entries[p.id] | join('\n') }}</textarea>
-              <small class="hint">Top of the list is the first routing choice. Drag to reorder, ✕ to remove just that model.</small>
+              <small class="hint">Top of the list is the first routing choice. Drag (or use ↑ / ↓ on touch) to reorder, ✕ to remove just that model.</small>
               <div class="model-picker">
                 <select class="model-add" aria-label="Add a known model to the pool">
                   <option value="">Add a known model…</option>
@@ -234,17 +238,31 @@
           li.appendChild(flag);
         }
 
+        // Move up / down buttons: a reliable reorder path for touch, keyboard, and mouse.
+        var group = document.createElement('span');
+        group.className = 'pool-move-group';
+        var up = document.createElement('button');
+        up.type = 'button';
+        up.className = 'pool-move pool-move-up';
+        up.title = 'Move ' + model + ' up';
+        up.setAttribute('aria-label', 'Move ' + model + ' up');
+        up.textContent = '\u2191';
+        group.appendChild(up);
+        var down = document.createElement('button');
+        down.type = 'button';
+        down.className = 'pool-move pool-move-down';
+        down.title = 'Move ' + model + ' down';
+        down.setAttribute('aria-label', 'Move ' + model + ' down');
+        down.textContent = '\u2193';
+        group.appendChild(down);
+        li.appendChild(group);
+
         var rm = document.createElement('button');
         rm.type = 'button';
         rm.className = 'pool-remove';
         rm.title = 'Remove ' + model;
         rm.setAttribute('aria-label', 'Remove ' + model);
         rm.textContent = '\u2715';
-        rm.addEventListener('click', function () {
-          var pool = li.closest('.pool');
-          li.remove();
-          syncPool(pool);
-        });
         li.appendChild(rm);
         return li;
       }
@@ -256,11 +274,25 @@
         syncPool(pool);
       }
 
-      // Drag-and-drop reorder (list order == routing priority).
-      var dragEl = null;
-      function afterElement(list, y) {
+      // Reorder helpers. moveItem swaps a row with its neighbour (the ↑ / ↓ buttons);
+      // afterElement finds the insertion point used by both drag paths.
+      function moveItem(li, dir) {
+        var list = li.closest('[data-pool-list]');
+        if (!list) return;
+        if (dir < 0) {
+          var prev = li.previousElementSibling;
+          if (prev && prev.matches('li[data-model]')) list.insertBefore(li, prev);
+          else return;
+        } else {
+          var next = li.nextElementSibling;
+          if (next && next.matches('li[data-model]')) list.insertBefore(next, li);
+          else return;
+        }
+        syncPool(list.closest('.pool'));
+      }
+      function afterElement(list, draggingEl, y) {
         var els = Array.prototype.filter.call(
-          list.querySelectorAll('li[data-model]'), function (li) { return li !== dragEl; });
+          list.querySelectorAll('li[data-model]'), function (li) { return li !== draggingEl; });
         var closest = null, closestOffset = Number.NEGATIVE_INFINITY;
         els.forEach(function (li) {
           var box = li.getBoundingClientRect();
@@ -269,7 +301,10 @@
         });
         return closest;
       }
-      function wireDrag(list) {
+
+      // Mouse reorder via HTML5 drag-and-drop.
+      function wireMouseDrag(list) {
+        var dragEl = null;
         list.addEventListener('dragstart', function (e) {
           dragEl = e.target.closest('li[data-model]');
           if (dragEl) { dragEl.classList.add('pool-dragging'); e.dataTransfer.effectAllowed = 'move'; }
@@ -281,15 +316,57 @@
         list.addEventListener('dragover', function (e) {
           e.preventDefault();
           if (!dragEl) return;
-          var after = afterElement(list, e.clientY);
+          var after = afterElement(list, dragEl, e.clientY);
           if (after == null) list.appendChild(dragEl);
           else if (after !== dragEl) list.insertBefore(dragEl, after);
         });
       }
 
+      // Touch / pen reorder via pointer events on the handle. HTML5 drag-and-drop never fires
+      // on touch input, so this is what makes dragging work on an iPad or phone.
+      function wireTouchDrag(list) {
+        var dragEl = null;
+        list.addEventListener('pointerdown', function (e) {
+          if (e.pointerType === 'mouse') return;   // mouse is handled by HTML5 drag above
+          var handle = e.target.closest('.pool-handle');
+          if (!handle) return;
+          dragEl = handle.closest('li[data-model]');
+          if (!dragEl) return;
+          dragEl.classList.add('pool-dragging');
+          handle.setPointerCapture(e.pointerId);
+          e.preventDefault();
+        });
+        list.addEventListener('pointermove', function (e) {
+          if (!dragEl) return;
+          e.preventDefault();
+          var after = afterElement(list, dragEl, e.clientY);
+          if (after == null) list.appendChild(dragEl);
+          else if (after !== dragEl) list.insertBefore(dragEl, after);
+        });
+        function end() {
+          if (!dragEl) return;
+          dragEl.classList.remove('pool-dragging');
+          dragEl = null;
+          syncPool(list.closest('.pool'));
+        }
+        list.addEventListener('pointerup', end);
+        list.addEventListener('pointercancel', end);
+      }
+
       document.querySelectorAll('.pool').forEach(function (pool) {
         var list = pool.querySelector('[data-pool-list]');
-        if (list) wireDrag(list);
+        if (list) {
+          wireMouseDrag(list);
+          wireTouchDrag(list);
+          // Delegation covers server-rendered rows and JS-added rows alike.
+          list.addEventListener('click', function (e) {
+            var li = e.target.closest('li[data-model]');
+            if (!li) return;
+            if (e.target.closest('.pool-remove')) { li.remove(); syncPool(pool); }
+            else if (e.target.closest('.pool-move-up')) moveItem(li, -1);
+            else if (e.target.closest('.pool-move-down')) moveItem(li, 1);
+          });
+        }
 
         var sel = pool.querySelector('select.model-add');
         var custom = pool.querySelector('input.model-add-custom');
