@@ -204,20 +204,20 @@ open issues — see the Roadmap below.
 
 Active and planned work, tracked as Gitea issues:
 
-- Offline servers: cache their last-known models and answer with exponential `Retry-After`
-  backoff (capped at ~5 min) until the server is healthy again (#32).
 - Model pairing: one logical model split across a fast/small and a slow/large node, routed by
   prompt context size (#27 — the schema and virtual-profile plumbing are already in place).
 - Metering & billing: token usage metering and paid quotas on top of the free routing model
   (#37, future idea).
-- A branded public landing page (#45), per-model virtual-profile management (#36), bare model
-  ids in the catalog (#34), and starter virtual profiles seeded from `config.yaml` (#26).
+- A branded public landing page (#45) and starter virtual profiles seeded from `config.yaml` (#26).
 - Longer-term: smart complexity-based routing — send each request to the smallest model that can
   handle it, keeping the big models free — and realtime WebSocket / fine-tuning & files control
   plane (#43).
 
-Recently landed: manual server enable/disable (#33), signup auto-approval setting (#39), and
-local-time timestamps in the UI (#40).
+Recently landed: offline-server model caching with exponential `Retry-After` backoff (#32),
+per-model virtual-profile management — remove / drag-reorder / offline highlight (#36), bare model
+ids in the catalog (#34), aggregate usage analytics by user and key (#30), manual server
+enable/disable (#33), signup auto-approval setting (#39), local-time timestamps in the UI (#40),
+and the Python 3.14 upgrade (#41).
 
 ## References
 

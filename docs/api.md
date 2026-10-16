@@ -88,7 +88,12 @@ WebSocket, killing every other request multiplexed on it.
 - `server/model` pins to that server's copy of the model.
 - `username/profile` resolves a virtual profile.
 - A bare id matches concrete models first, then a uniquely-named shared profile.
-- Ids the router cannot resolve are a 404 with `code: "model_not_found"`.
+- Ids the router cannot resolve at all are a 404 with `code: "model_not_found"`.
+- A model the router *knows* — it is cached on a server the key is authorized to use — but whose
+  only hosts are currently offline / degraded / disabled is a **503** with `code: "model_unavailable"`
+  and a `Retry-After` header (the shortest wait across those unavailable servers). The router keeps
+  the model in the catalog while its server is down and backs off exponentially instead of pretending
+  the model vanished (#32).
 
 `POST /v1/moderations` is the one endpoint that does not need a resolvable model. If the
 body names a model the router can resolve, it is routed normally. Otherwise the router routes
@@ -106,7 +111,7 @@ classifies the engine's answer before it reaches the client.
 
 | Engine answer | Router behaviour |
 |---|---|
-| `503` + `Retry-After` | Model is cold (§6.9). Forwarded verbatim, not counted against the server. |
+| `503` + `Retry-After` | Model is cold (§6.9). Forwarded verbatim, not counted against the server. (Distinct from a router-generated `503` + `Retry-After` with `code: model_unavailable`, which means the model's only authorized servers are unavailable — see §4 / #32.) |
 | `404` / `405` / `406` / `501` on a proxied endpoint | **Capability gap.** Try the next candidate server. Logged as `unsupported_endpoint`, **not** counted in the server's error rate, and **no pin** is created — a server that cannot do speech is still a fine server for chat, and pinning a key to the server that just 404'd would send every follow-up there too. |
 | Any other `4xx` (`400`, `409`, `413`, `422`, `429`, …) | The engine's real answer to this request. Forwarded verbatim. Latency is sampled, but **no success or failure verdict** is recorded and **no pin** is created: a rejected request says nothing about the server's health, and counting it as a success would make a server that refuses half its traffic look healthier than one that serves it. |
 | `5xx` (other than cold) or a transport failure | Fail over to the next candidate, counted as an error. At most one retry per §7. |
@@ -160,6 +165,7 @@ code reaches the client.
 |---|---|---|
 | `endpoint_not_supported` | 404 | Path outside the API surface, or no authorized server implements it. |
 | `model_not_found` | 404 | No authorized server hosts that model. |
+| `model_unavailable` | 503 | Model is cached on a server the key may use, but that server is currently offline / degraded / disabled; `Retry-After` gives the next retry time (#32). |
 | `response_not_found` | 404 | Unknown (or another key's) `response_id`. |
 | `previous_response_id_not_found` | 400 | Chain expired, never recorded, or owned by another key. |
 | `request_too_large` | 413 | Body over `max_request_body_bytes`. |
