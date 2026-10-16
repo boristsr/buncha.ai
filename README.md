@@ -33,8 +33,8 @@ static datacenter behind it.
   not using it, that capacity automatically returns to the shared pool. No reservation ceremony,
   no reclamation step.
 - **Server too loud at night?** Flip its enable switch off in the admin UI and the box leaves
-  rotation immediately — new requests stop going there no matter how healthy it is. Flip it back
-  on in the morning and it rejoins the pool.
+  rotation immediately — new requests stop going there no matter how healthy it is, while
+  in-flight streams finish gracefully. Flip it back on in the morning and it rejoins the pool.
 - **Pooling hardware with friends or teammates?** Share scopes (owner-only, specific people, or
   everyone), per-key priorities, and owner-priority routing mean you can contribute your GPU to a
   shared pool without ever losing control of it — and everyone sees their own usage analytics.
@@ -67,6 +67,9 @@ static datacenter behind it.
   cost as a tie-breaker.
 - Sticky routing for the stateful Responses API: a `previous_response_id` is hard-routed back to
   the engine that produced it, overriding everything else.
+- **Manual enable/disable per server** (web + REST): an operator switch that gates routing
+  independent of health probes — disable a box to stop new requests while in-flight streams
+  finish, re-enable to restore it instantly.
 - Failover before the first byte, mid-stream cancellation on client disconnect, capability-gap
   failover when an engine advertises a model but not the endpoint.
 
@@ -84,8 +87,8 @@ static datacenter behind it.
 - Every user — not just admins — can register client keys and servers, and see their own usage
   analytics: request volume over time, per-key / per-server / per-model usage, latency and error
   breakdowns, pin and warm-model effectiveness.
-- Gated signup by default: invite codes or admin approval — with an option to open public
-  sign-up coming (see Roadmap).
+- Gated signup by default (invite codes or admin approval), with an optional setting to
+  auto-approve new accounts.
 - Full REST admin API (`/admin/api/v1`) plus JSON/YAML config export/import and first-boot
   seeding from `config.yaml` — the whole system is **configurable by an AI agent**.
 
@@ -201,20 +204,20 @@ open issues — see the Roadmap below.
 
 Active and planned work, tracked as Gitea issues:
 
-- **In progress:** manual server enable/disable — an admin-controlled offline toggle (web +
-  REST) that takes a server out of rotation independent of health probes (#33).
 - Offline servers: cache their last-known models and answer with exponential `Retry-After`
   backoff (capped at ~5 min) until the server is healthy again (#32).
 - Model pairing: one logical model split across a fast/small and a slow/large node, routed by
   prompt context size (#27 — the schema and virtual-profile plumbing are already in place).
 - Metering & billing: token usage metering and paid quotas on top of the free routing model
   (#37, future idea).
-- Optional public signup without admin approval (#39), a branded public landing page (#45),
-  per-model virtual-profile management (#36), bare model ids in the catalog (#34), and
-  local-time display in the UI (#40).
+- A branded public landing page (#45), per-model virtual-profile management (#36), bare model
+  ids in the catalog (#34), and starter virtual profiles seeded from `config.yaml` (#26).
 - Longer-term: smart complexity-based routing — send each request to the smallest model that can
   handle it, keeping the big models free — and realtime WebSocket / fine-tuning & files control
   plane (#43).
+
+Recently landed: manual server enable/disable (#33), signup auto-approval setting (#39), and
+local-time timestamps in the UI (#40).
 
 ## References
 
