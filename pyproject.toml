@@ -2,7 +2,7 @@
 name = "llm-router-workspace"
 version = "0.1.0"
 description = "Priority-aware, OpenAI-compatible LLM inference router (uv workspace root)."
-requires-python = ">=3.13,<3.14"
+requires-python = ">=3.14,<3.15"
 dependencies = [
     "llm-router",
     "llm-agent",

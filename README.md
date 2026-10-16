@@ -103,8 +103,8 @@ static datacenter behind it.
 
 ### Run from source
 
-Requires [uv](https://docs.astral.sh/uv/). Python is pinned to **3.13** (3.14 lacks wheels for
-argon2 and other C deps).
+Requires [uv](https://docs.astral.sh/uv/). Python is pinned to **3.14** (every C dependency ships
+cp314 wheels; 3.15 is held back until `pyyaml` publishes cp315 wheels).
 
 ```bash
 uv sync                                             # install the workspace
@@ -168,7 +168,7 @@ discovered automatically, and nothing on that machine is exposed to the internet
 
 ### Stack & layout
 
-Python 3.13 · FastAPI · SQLModel + Pydantic · SQLite (WAL) + Alembic · Jinja2 SSR · uv workspace.
+Python 3.14 · FastAPI · SQLModel + Pydantic · SQLite (WAL) + Alembic · Jinja2 SSR · uv workspace.
 
 ```
 pyproject.toml            # uv workspace root (members: packages/router, packages/agent)

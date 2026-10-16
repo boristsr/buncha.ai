@@ -5,7 +5,7 @@
 # installs the router package as a real (non-editable) wheel, so the runtime
 # image only needs the virtualenv plus the Alembic migration scripts.
 
-FROM python:3.13-slim AS builder
+FROM python:3.14-slim AS builder
 COPY --from=ghcr.io/astral-sh/uv:0.12.1 /uv /uvx /bin/
 
 ENV UV_LINK_MODE=copy \
@@ -21,7 +21,7 @@ COPY packages ./packages
 # Install only the router member and its dependencies (no dev/test extras).
 RUN uv sync --frozen --no-dev --no-editable --package llm-router
 
-FROM python:3.13-slim AS runtime
+FROM python:3.14-slim AS runtime
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
