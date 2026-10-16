@@ -418,6 +418,65 @@ body.has-save-bar { padding-bottom: 4.5rem; }
   .feature-grid li:nth-child(6) { animation-delay: 0.30s; }
 }
 
+/* Landing animated background (#77): a landing-only, behind-content layer with a faint node-link
+   network motif (on-theme for a router), drifting geometric outlines, and blurred accent glows.
+   Motion is GPU transform/opacity only, kept low-opacity, and every animation is gated behind
+   prefers-reduced-motion so the shapes stay put for users who opt out. The layer is aria-hidden and
+   pointer-events:none, and the content sections are raised above it so text contrast is preserved. */
+.landing-bg {
+  position: fixed; inset: 0; z-index: 0; overflow: hidden; pointer-events: none;
+}
+.landing-glow {
+  position: absolute; width: 48vmax; height: 48vmax; border-radius: 50%;
+  filter: blur(34px); opacity: 0.35;
+}
+.landing-glow-a { top: -14vmax; left: -12vmax;
+  background: radial-gradient(circle at center, rgba(79,140,255,0.30), transparent 62%); }
+.landing-glow-b { bottom: -16vmax; right: -14vmax;
+  background: radial-gradient(circle at center, rgba(126,86,255,0.22), transparent 62%); }
+.landing-geo { position: absolute; inset: 0; width: 100%; height: 100%; }
+.landing-geo .geo-edges line { stroke: var(--accent); stroke-width: 1; opacity: 0.16; }
+.landing-geo .geo-nodes circle { fill: var(--accent); opacity: 0.22; }
+.landing-geo .geo polygon, .landing-geo .geo rect {
+  fill: none; stroke: var(--accent); stroke-width: 1.5; opacity: 0.14;
+}
+.landing-geo .geo { transform-box: fill-box; transform-origin: center; }
+/* Content sits above the animated layer so text stays readable. */
+.landing-hero, .landing-features, .landing-shots { position: relative; z-index: 1; }
+
+@keyframes landing-glow-drift {
+  0% { transform: translate(0, 0) scale(1); }
+  50% { transform: translate(40px, -28px) scale(1.12); }
+  100% { transform: translate(0, 0) scale(1); }
+}
+@keyframes landing-geo-drift {
+  0% { transform: translate(0, 0) rotate(0deg); }
+  50% { transform: translate(16px, -12px) rotate(2deg); }
+  100% { transform: translate(0, 0) rotate(0deg); }
+}
+@keyframes landing-geo-drift-alt {
+  0% { transform: translate(0, 0) rotate(0deg); }
+  50% { transform: translate(-20px, 14px) rotate(-3deg); }
+  100% { transform: translate(0, 0) rotate(0deg); }
+}
+@keyframes landing-node-pulse {
+  0%, 100% { opacity: 0.18; }
+  50% { opacity: 0.42; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .landing-glow-a { animation: landing-glow-drift 24s ease-in-out infinite; }
+  .landing-glow-b { animation: landing-glow-drift 30s ease-in-out infinite reverse; }
+  .geo-net { animation: landing-geo-drift 26s ease-in-out infinite; }
+  .geo-tri { animation: landing-geo-drift-alt 22s ease-in-out infinite; }
+  .geo-hex { animation: landing-geo-drift 30s ease-in-out infinite reverse; }
+  .geo-sq-a { animation: landing-geo-drift-alt 18s ease-in-out infinite; }
+  .geo-sq-b { animation: landing-geo-drift 20s ease-in-out infinite reverse; }
+  .geo-nodes circle { animation: landing-node-pulse 6s ease-in-out infinite; }
+  .geo-nodes circle:nth-of-type(2n) { animation-delay: 1.2s; }
+  .geo-nodes circle:nth-of-type(3n) { animation-delay: 2.4s; }
+  .geo-nodes circle:nth-of-type(5n) { animation-delay: 3.6s; }
+}
+
 /* Mobile formatting (#68): tighten spacing and let wide tables scroll instead of overflow. */
 .table-scroll { -webkit-overflow-scrolling: touch; }
 @media (max-width: 640px) {

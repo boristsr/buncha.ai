@@ -1,6 +1,49 @@
 {% extends "base.html" %}
 {% block title %}{% if server_name %}{{ server_name }} — {% endif %}LLM Router{% endblock %}
 {% block content %}
+  {# #77: landing-only animated background — a faint node-link network motif (on-theme for a
+     router), drifting geometric outlines, and blurred accent glows. aria-hidden, pointer-events
+     none, and painted behind the content (see .landing-* z-index in style.css). All motion is
+     gated behind prefers-reduced-motion. #}
+  <div class="landing-bg" aria-hidden="true">
+    <span class="landing-glow landing-glow-a"></span>
+    <span class="landing-glow landing-glow-b"></span>
+    <svg class="landing-geo" viewBox="0 0 1200 800" preserveAspectRatio="xMidYMid slice" focusable="false">
+      <g class="geo geo-net">
+        <g class="geo-edges">
+          <line x1="150" y1="180" x2="360" y2="120"/>
+          <line x1="360" y1="120" x2="620" y2="240"/>
+          <line x1="150" y1="180" x2="300" y2="360"/>
+          <line x1="300" y1="360" x2="520" y2="520"/>
+          <line x1="620" y1="240" x2="820" y2="420"/>
+          <line x1="620" y1="240" x2="980" y2="180"/>
+          <line x1="820" y1="420" x2="1050" y2="560"/>
+          <line x1="520" y1="520" x2="720" y2="660"/>
+          <line x1="520" y1="520" x2="820" y2="420"/>
+          <line x1="300" y1="360" x2="240" y2="640"/>
+          <line x1="240" y1="640" x2="520" y2="520"/>
+          <line x1="1050" y1="560" x2="720" y2="660"/>
+        </g>
+        <g class="geo-nodes">
+          <circle cx="150" cy="180" r="10"/>
+          <circle cx="360" cy="120" r="8"/>
+          <circle cx="300" cy="360" r="12"/>
+          <circle cx="620" cy="240" r="9"/>
+          <circle cx="520" cy="520" r="14"/>
+          <circle cx="820" cy="420" r="10"/>
+          <circle cx="980" cy="180" r="8"/>
+          <circle cx="1050" cy="560" r="12"/>
+          <circle cx="720" cy="660" r="9"/>
+          <circle cx="240" cy="640" r="10"/>
+        </g>
+      </g>
+      <g class="geo geo-tri"><polygon points="90,540 220,540 155,410"/></g>
+      <g class="geo geo-hex"><polygon points="1070,150 1035,210.6 965,210.6 930,150 965,89.4 1035,89.4"/></g>
+      <g class="geo geo-sq geo-sq-a"><rect x="660" y="120" width="44" height="44"/></g>
+      <g class="geo geo-sq geo-sq-b"><rect x="430" y="650" width="30" height="30"/></g>
+    </svg>
+  </div>
+
   <section class="landing-hero">
     <h1 class="landing-title">
       {% if server_name %}{{ server_name }}{% else %}LLM Router{% endif %}
