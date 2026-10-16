@@ -38,9 +38,10 @@
     <a class="chip {% if deleted == 'deleted' %}chip-active{% endif %}" href="/keys?deleted=deleted">Revoked</a>
   </p>
   {% if keys %}
+    {% set lu = last_used if last_used else {} %}
     <table class="data">
       <thead>
-        <tr><th>Name</th><th>Prefix</th><th>Priority</th><th>Private</th><th>Created</th><th>Status</th><th></th></tr>
+        <tr><th>Name</th><th>Prefix</th><th>Priority</th><th>Private</th><th>Created</th><th>Last used</th><th>Status</th><th></th></tr>
       </thead>
       <tbody>
         {% for k in keys %}
@@ -50,6 +51,10 @@
             <td>{{ k.priority.value }}</td>
             <td>{{ 'own only' if k.privacy_mode else 'shared ok' }}</td>
             <td>{{ k.created_at.strftime('%Y-%m-%d %H:%M') }}</td>
+            <td>
+              {% if lu.get(k.id) %}{{ lu[k.id].strftime('%Y-%m-%d %H:%M') }}
+              {% else %}<span class="muted">never</span>{% endif %}
+            </td>
             <td>
               {% if k.revoked_at %}<span class="status status-offline">revoked</span>
               {% else %}<span class="status status-online">active</span>{% endif %}

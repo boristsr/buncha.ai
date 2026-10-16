@@ -5,7 +5,10 @@ so the key stops authenticating immediately.
 """
 from __future__ import annotations
 
+from datetime import datetime
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from sqlalchemy import func
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
@@ -13,17 +16,32 @@ from ..auth.deps import require_user
 from ..auth.keys import clear_key_cache
 from ..auth.tokens import generate_client_key, hash_token, key_prefix
 from ..db import session_scope
-from ..models import ClientKey, User, utcnow
+from ..models import ClientKey, RequestLog, User, utcnow
 from ..schemas.admin import KeyCreate, KeyCreated, KeyOut
 
 router = APIRouter(prefix="/admin/api/v1/keys", tags=["admin-keys"])
 
 
-def _to_out(record: ClientKey) -> KeyOut:
+async def last_used_by_key(db: AsyncSession, key_ids: list[int]) -> dict[int, datetime]:
+    """Newest ``RequestLog.ts`` per key id (§10.1). Derived from the request log rather than
+    a stored column, so there is no write on the hot request path. Shared by the REST and web
+    key views. Empty map for keys that have never been used."""
+    if not key_ids:
+        return {}
+    rows = (await db.exec(
+        select(RequestLog.key_id, func.max(RequestLog.ts))
+        .where(RequestLog.key_id.in_(key_ids))
+        .group_by(RequestLog.key_id)
+    )).all()
+    return {kid: ts for kid, ts in rows if kid is not None}
+
+
+def _to_out(record: ClientKey, last_used_at: datetime | None = None) -> KeyOut:
     return KeyOut(
         id=record.id, name=record.name, key_prefix=record.key_prefix,
         priority=record.priority, privacy_mode=record.privacy_mode,
         created_at=record.created_at, revoked_at=record.revoked_at,
+        last_used_at=last_used_at,
     )
 
 
@@ -64,7 +82,8 @@ async def list_keys(
     if not user.is_admin:
         stmt = stmt.where(ClientKey.user_id == user.id)
     rows = (await db.exec(stmt)).all()
-    return [_to_out(r) for r in rows]
+    last_used = await last_used_by_key(db, [r.id for r in rows])
+    return [_to_out(r, last_used.get(r.id)) for r in rows]
 
 
 @router.delete("/{key_id}", status_code=204)

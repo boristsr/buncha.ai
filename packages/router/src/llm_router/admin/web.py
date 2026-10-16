@@ -60,6 +60,7 @@ from ..settings_runtime import (
 )
 from ..tunnel.registry import registry
 from .cascade import deactivate_user, tombstone_server
+from .keys import last_used_by_key
 from .name_checks import active_server_name_taken, username_taken
 
 TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates"
@@ -635,7 +636,9 @@ async def keys_page(
         return RedirectResponse("/login", status_code=303)
     deleted = _norm_deleted(deleted)
     keys = await _list_keys(user, db, deleted=deleted)
-    return render(request, "keys.html", user=user, keys=keys, new_key=None, deleted=deleted)
+    last_used = await last_used_by_key(db, [k.id for k in keys])
+    return render(request, "keys.html", user=user, keys=keys, new_key=None, deleted=deleted,
+                  last_used=last_used)
 
 
 @router.post("/keys")
@@ -662,7 +665,10 @@ async def keys_create(
     )
     db.add(record)
     await db.commit()
-    return render(request, "keys.html", user=user, keys=await _list_keys(user, db), new_key=raw, deleted="all")
+    keys = await _list_keys(user, db)
+    last_used = await last_used_by_key(db, [k.id for k in keys])
+    return render(request, "keys.html", user=user, keys=keys, new_key=raw, deleted="all",
+                  last_used=last_used)
 
 
 @router.post("/keys/{key_id}/revoke")

@@ -124,6 +124,9 @@ class KeyOut(BaseModel):
     privacy_mode: bool
     created_at: datetime
     revoked_at: datetime | None = None
+    # Derived from the newest RequestLog row for this key (no stored column): the last time
+    # the key authenticated a /v1 request. None when the key has never been used.
+    last_used_at: datetime | None = None
 
 
 class KeyCreated(KeyOut):

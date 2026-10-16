@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import os
 import uuid
+from datetime import datetime, timedelta, timezone
 
 import yaml
 from fastapi.testclient import TestClient
@@ -381,6 +382,52 @@ def test_ssr_key_create_and_revoke():
         assert revoked.status_code == 303
         keys = c.get("/admin/api/v1/keys").json()
         assert next(k for k in keys if k["id"] == key_id)["revoked_at"] is not None
+
+
+# --------------------------------------------------------------------------- key last-used (§10.1)
+def _record_key_request(key_id: int) -> datetime:
+    """Insert two request-log rows for a key (5h-old + recent) and return the recent ts."""
+    recent = models.utcnow()
+    older = recent - timedelta(hours=5)
+
+    async def _go() -> None:
+        async with get_session_factory()() as session:
+            session.add(models.RequestLog(key_id=key_id, model_requested="lu-model", status=200, ts=older))
+            session.add(models.RequestLog(key_id=key_id, model_requested="lu-model", status=200, ts=recent))
+            await session.commit()
+
+    asyncio.run(_go())
+    return recent
+
+
+def test_key_last_used_derived_from_request_log():
+    """Key views show the newest request-log ts; a never-used key shows none."""
+    _ensure_admin()
+    with TestClient(app) as c:
+        _login(c)
+        used = c.post("/admin/api/v1/keys", json={"name": f"lu-{uuid.uuid4().hex[:8]}"}).json()
+        unused = c.post("/admin/api/v1/keys", json={"name": f"lu-unused-{uuid.uuid4().hex[:8]}"}).json()
+        key_id = used["id"]
+        # A brand-new key has no usage yet.
+        assert used["last_used_at"] is None
+        assert unused["last_used_at"] is None
+
+        recent = _record_key_request(key_id)
+        listed = next(k for k in c.get("/admin/api/v1/keys").json() if k["id"] == key_id)
+        assert listed["last_used_at"] is not None
+        parsed = datetime.fromisoformat(listed["last_used_at"])
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        # The newest ts wins over the 5h-old row.
+        assert abs((parsed - recent).total_seconds()) < 2
+
+        # The web page renders the derived column: used key shows a date, unused shows "never".
+        page = c.get("/keys")
+        assert page.status_code == 200
+        assert "never" in page.text
+
+        for kid in (key_id, unused["id"]):
+            c.post(f"/keys/{kid}/revoke", data={"csrf_token": _csrf(c)})
 
 
 def test_ssr_server_update_and_tombstone_delete():
