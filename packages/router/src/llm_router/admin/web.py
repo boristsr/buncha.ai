@@ -1373,8 +1373,39 @@ _BRANDING_SETTINGS: dict[str, str] = {
     "server_name": "Your instance name. Shown before the project name in the header and on the public landing page, so you can brand the server as your own. Leave blank to show just “LLM Router”.",
 }
 
-# Help text is looked up across every grouped card so each field renders its description.
-_SETTING_HELP: dict[str, str] = {**_BRANDING_SETTINGS, **_DEPLOYMENT_SETTINGS, **_ACCOUNT_SETTINGS}
+# Routing & system settings (#76): a short description for each knob that is not already grouped
+# into a dedicated card. Surfaced in the settings table as a tooltip behind a small "?" badge.
+_ROUTING_HELP: dict[str, str] = {
+    "log_level": "Python logging level for the router process (DEBUG, INFO, WARNING, ERROR, CRITICAL). Applies to newly written log lines.",
+    "queue_global_depth": "Maximum requests the router holds in its internal queue across all servers at once. Beyond this, new requests are rejected rather than queued.",
+    "queue_per_server_factor": "Per-server queue depth = a server's max concurrent requests × this factor. Bounds how many requests may wait on one server before it counts as saturated.",
+    "queue_wait_timeout_s": "How long a queued request waits for a free slot on its chosen server before the router gives up and returns an error.",
+    "pin_ttl_s": "How long a conversation stays pinned to the same server so multi-turn context stays warm. After this idle window the next request may route elsewhere.",
+    "keepalive_interval_s": "How often the router pings each tunnel WebSocket to detect dead connections quickly.",
+    "rate_limit_per_key_per_min": "Optional per-client-key request cap (token-bucket capacity per minute). 0 disables rate limiting; excess requests get 429 + Retry-After.",
+    "health_check_interval_s": "How often the router probes each server's GET /v1/models to check it is alive.",
+    "health_failure_threshold": "Consecutive failed health probes before a server is marked degraded and excluded from routing until it recovers.",
+    "request_log_retention_days": "How many days of request logs and server metrics to keep before the retention job prunes older rows.",
+    "retention_interval_s": "How often the retention job runs to prune old request logs, metrics, and expired routing state.",
+    "upstream_connect_timeout": "Maximum seconds to open a connection to an upstream engine before giving up.",
+    "upstream_read_timeout": "Maximum seconds to wait for data from an upstream engine once connected. Raise for slow or very large generations.",
+    "max_request_body_bytes": "Largest request body accepted. Checked against Content-Length before buffering, so an oversized request is rejected with 413 instead of read into memory.",
+    "score_w_tps": "Routing score weight for a server's throughput (tokens/sec); higher favours faster servers. Weights are relative and need not sum to 1.",
+    "score_w_lat": "Routing score weight for latency; lower latency scores better. Relative weight among the scoring factors.",
+    "score_w_err": "Routing score weight penalising a server's recent error rate; higher penalises flaky servers more.",
+    "score_w_load": "Routing score weight penalising how loaded a server currently is; higher spreads load across servers more aggressively.",
+    "score_w_node": "Routing score weight for node-type preference (fast vs slow hardware); higher favours fast nodes more.",
+    "node_fast_tps_threshold": "For auto node type: a server whose EWMA throughput is at or above this tokens/sec is treated as a fast node.",
+    "response_state_ttl_s": "How long Responses-API sticky-routing state is kept, so follow-up calls in a conversation return to the same server.",
+    "cookie_secure": "Mark session/CSRF cookies as Secure. Turn on when the router is served over HTTPS so cookies are never sent over plain HTTP.",
+    "trust_forwarded_for": "Read the client address from the leftmost X-Forwarded-For header instead of the direct TCP peer. Enable only behind a trusted reverse proxy, or clients can forge it.",
+}
+
+# Help text is looked up across every grouped card (and the routing/system table) so each field
+# renders its description.
+_SETTING_HELP: dict[str, str] = {
+    **_ROUTING_HELP, **_BRANDING_SETTINGS, **_DEPLOYMENT_SETTINGS, **_ACCOUNT_SETTINGS
+}
 
 
 @router.get("/settings")

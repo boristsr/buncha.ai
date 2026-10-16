@@ -323,6 +323,27 @@ body.has-save-bar { padding-bottom: 4.5rem; }
   .save-bar { animation: save-bar-in 0.2s ease both; }
 }
 
+/* Routing & system setting tooltips (#76): a small "?" badge beside each setting name signals
+   (to touch users especially) that a description is available. A shared fixed-position tooltip
+   reveals it on hover / focus / tap without being clipped by the scrolling table. */
+.tip {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 1.15rem; height: 1.15rem; margin-left: 0.45rem; padding: 0;
+  border: 1px solid var(--border); border-radius: 50%;
+  background: rgba(255,255,255,0.04); color: var(--muted);
+  font-size: 0.75rem; font-weight: 700; line-height: 1; cursor: help; vertical-align: middle;
+}
+.tip:hover, .tip:focus { color: var(--accent); border-color: var(--accent); outline: none; }
+.tooltip {
+  position: fixed; z-index: 60; max-width: 18rem; padding: 0.55rem 0.7rem;
+  background: var(--card); color: var(--fg); border: 1px solid var(--border); border-radius: 8px;
+  box-shadow: 0 8px 22px rgba(0,0,0,0.4); font-size: 0.82rem; line-height: 1.4; text-align: left;
+}
+.tooltip[hidden] { display: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .tip { transition: color 0.15s ease, border-color 0.15s ease; }
+}
+
 /* Tunnel command & deployment settings card */
 .deployment-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.9rem; margin: 0.4rem 0 0; }
 .deployment-field { display: flex; flex-direction: column; gap: 0.3rem; }

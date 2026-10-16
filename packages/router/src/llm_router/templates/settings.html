@@ -125,6 +125,10 @@
                 <td>
                   <code>{{ f.key }}</code>
                   {% if f.overridden %}<span class="tag">overridden</span>{% endif %}
+                  {% if f.help %}
+                    <button type="button" class="tip" data-tip="{{ f.help }}" title="{{ f.help }}"
+                            aria-label="More about {{ f.key }}">?</button>
+                  {% endif %}
                 </td>
                 <td>
                   {% if f.type == 'bool' %}
@@ -175,6 +179,11 @@
   <form method="post" id="reset-one" action="" class="inline" style="display:none">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   </form>
+
+  {# #76: one shared, fixed-position tooltip reused by every routing/system "?" badge, so it is
+     never clipped by the horizontally-scrolling settings table. #}
+  <div id="tooltip" class="tooltip" role="tooltip" hidden></div>
+
   <script>
     function resetSetting(key) {
       if (!confirm('Reset ' + key + ' to its environment default?')) return;
@@ -200,6 +209,53 @@
       }
       form.addEventListener('input', markDirty);
       form.addEventListener('change', markDirty);
+    })();
+
+    // #76: routing & system tooltips. Each small "?" badge reveals its setting's description on
+    // hover (desktop), focus (keyboard), and tap (touch). A single shared, fixed-position tooltip
+    // avoids clipping inside the horizontally-scrolling table. Without JS the description still
+    // shows as a native title tooltip and the "?" still signals that more info is available.
+    (function () {
+      var tip = document.getElementById('tooltip');
+      if (!tip) return;
+      var open = null;
+      function show(el) {
+        var text = el.getAttribute('data-tip');
+        if (!text) return;
+        tip.textContent = text;
+        tip.hidden = false;
+        var r = el.getBoundingClientRect();
+        var t = tip.getBoundingClientRect();
+        var left = r.left + r.width / 2 - t.width / 2;
+        left = Math.max(8, Math.min(left, window.innerWidth - t.width - 8));
+        var top = r.top - t.height - 8;
+        if (top < 8) top = r.bottom + 8;   // flip below when there is no room above
+        tip.style.left = left + 'px';
+        tip.style.top = top + 'px';
+        el.setAttribute('aria-describedby', 'tooltip');
+        open = el;
+      }
+      function hide() {
+        tip.hidden = true;
+        if (open) open.removeAttribute('aria-describedby');
+        open = null;
+      }
+      var badges = document.querySelectorAll('.tip');
+      for (var i = 0; i < badges.length; i++) {
+        (function (el) {
+          el.removeAttribute('title');   // the JS tooltip replaces the native one (no double-up)
+          el.addEventListener('mouseenter', function () { show(el); });
+          el.addEventListener('mouseleave', hide);
+          el.addEventListener('focus', function () { show(el); });
+          el.addEventListener('blur', hide);
+          el.addEventListener('click', function (e) {
+            e.preventDefault();
+            if (open === el) hide(); else show(el);
+          });
+        })(badges[i]);
+      }
+      document.addEventListener('keydown', function (e) { if (e.key === 'Escape') hide(); });
+      window.addEventListener('scroll', hide, true);
     })();
   </script>
 {% endblock %}

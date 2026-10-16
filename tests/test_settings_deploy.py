@@ -109,6 +109,25 @@ def test_settings_page_has_floating_save_bar():
     assert page.text.count(">Save settings<") >= 2
 
 
+def test_routing_settings_have_tooltips_and_help():
+    """#76: every Routing & system row carries a ? affordance and its help text renders."""
+    _ensure_admin()
+    with TestClient(app) as c:
+        _login(c)
+        html = c.get("/settings").text
+    # Shared tooltip container + reveal script are present.
+    assert 'id="tooltip"' in html
+    assert "querySelectorAll('.tip')" in html
+    # Each routing/system setting renders a ? badge carrying its help text.
+    for key in ("queue_global_depth", "upstream_read_timeout", "score_w_tps", "trust_forwarded_for"):
+        assert f'aria-label="More about {key}"' in html
+    # The help text itself is rendered (representative phrases from distinct settings).
+    assert "rejected with 413" in html
+    assert "leftmost X-Forwarded-For" in html
+    # One ? badge per routing/system setting (there are 23 of them).
+    assert html.count('class="tip"') >= 20
+
+
 def test_agent_command_settings_editable_and_reset():
     _ensure_admin()
     try:
