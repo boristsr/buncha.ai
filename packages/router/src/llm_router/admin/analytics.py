@@ -1,8 +1,8 @@
 """Analytics REST API (§10.2): JSON mirrors of the dashboard/analytics page queries.
 
-Scoping matches the SSR pages — admins see everything, other users see only their own
-requests and servers. A ``window`` query parameter selects the look-back (1h/24h/7d/30d
-or a raw number of hours, clamped to 1 hour .. 30 days).
+Scoping matches the SSR pages — admins see everything; a non-admin sees their own requests plus
+every request that landed on a server they own. A ``window`` query parameter selects the
+look-back (1h/24h/7d/30d or a raw number of hours, clamped to 1 hour .. 30 days).
 """
 from __future__ import annotations
 

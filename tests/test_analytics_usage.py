@@ -14,7 +14,7 @@ from llm_router import models
 from llm_router.auth.tokens import generate_client_key, hash_token
 from llm_router.db import get_engine, get_session_factory
 from llm_router.main import app
-from llm_router.models import ClientKey, RequestLog, User, utcnow
+from llm_router.models import ClientKey, ConnectMode, RequestLog, Server, User, utcnow
 from llm_router.monitor import analytics
 from llm_router.security import hash_password
 
@@ -143,6 +143,105 @@ def test_usage_grouping_is_scoped_to_the_requesting_user():
     keys = _run(lambda s: analytics.usage_by_key(
         s, since=utcnow() - timedelta(hours=1), user_id=info["bob_id"], limit=1000))
     assert {r["key_name"] for r in keys} == {info["b1"]}
+
+
+def _seed_owner() -> dict:
+    """A non-admin server owner, a guest who uses that server, and traffic that isolates the
+    ownership boundary.
+
+    ``owner`` owns server S. Requests (all one unique model):
+      R1 owner  on S       -> owner's own, on their server
+      R2 guest  on S       -> lands on the owner's server (owner SHOULD see it)
+      R3 guest  elsewhere  -> guest's own, not on the owner's server (owner must NOT see it)
+      R4 owner  elsewhere  -> owner's own, on no owned server (still visible to owner)
+    """
+    tag = uuid.uuid4().hex[:10]
+    owner, guest = f"owner-{tag}", f"guest-{tag}"
+    info: dict = {}
+
+    async def _go() -> None:
+        engine = get_engine()
+        async with engine.begin() as conn:
+            await conn.run_sync(models.SQLModel.metadata.create_all)
+        factory = get_session_factory()
+        async with factory() as session:
+            u_o = User(username=owner, password_hash=hash_password("passw0rd123"), is_admin=False)
+            u_g = User(username=guest, password_hash=hash_password("passw0rd123"), is_admin=False)
+            session.add_all([u_o, u_g])
+            await session.commit()
+            await session.refresh(u_o)
+            await session.refresh(u_g)
+
+            srv = Server(owner_id=u_o.id, name=f"owned-{tag}", connect_mode=ConnectMode.direct,
+                         engine_url="http://127.0.0.1:1")
+            session.add(srv)
+            await session.commit()
+            await session.refresh(srv)
+
+            def mk_key(user_id: int, name: str) -> ClientKey:
+                return ClientKey(user_id=user_id, name=name, key_hash=hash_token(generate_client_key()),
+                                 key_prefix="sk-lr-own")
+
+            k_o, k_g = mk_key(u_o.id, f"owner-key-{tag}"), mk_key(u_g.id, f"guest-key-{tag}")
+            session.add_all([k_o, k_g])
+            await session.commit()
+            await session.refresh(k_o)
+            await session.refresh(k_g)
+
+            model = f"own-{tag}"
+
+            def log(user_id, key_id, server_id, ptok, ctok) -> RequestLog:
+                return RequestLog(
+                    ts=utcnow(), model_requested=model, model_resolved=model,
+                    user_id=user_id, key_id=key_id, server_id=server_id, status=200,
+                    latency_ms=100, prompt_tokens=ptok, completion_tokens=ctok,
+                )
+
+            session.add_all([
+                log(u_o.id, k_o.id, srv.id, 10, 5),     # R1 owner on S
+                log(u_g.id, k_g.id, srv.id, 100, 200),  # R2 guest on S  (owner sees)
+                log(u_g.id, k_g.id, None, 7, 7),        # R3 guest elsewhere (owner must not see)
+                log(u_o.id, k_o.id, None, 1, 1),        # R4 owner elsewhere (owner sees own)
+            ])
+            await session.commit()
+            info.update(
+                owner=owner, guest=guest, model=model, owner_id=u_o.id, guest_id=u_g.id,
+                owner_key=k_o.name, guest_key=k_g.name,
+            )
+
+    asyncio.run(_go())
+    return info
+
+
+def test_server_owner_sees_all_traffic_on_their_servers():
+    info = _seed_owner()
+    since = utcnow() - timedelta(hours=1)
+
+    # The owner sees their own requests (R1+R4) plus the guest's request that landed on their
+    # server (R2) — but NOT the guest's traffic on servers they don't own (R3).
+    users = _run(lambda s: analytics.usage_by_user(s, since=since, user_id=info["owner_id"], limit=1000))
+    by_name = {r["username"]: r for r in users}
+    assert set(by_name) == {info["owner"], info["guest"]}
+    assert by_name[info["owner"]]["count"] == 2 and by_name[info["owner"]]["total_tokens"] == 17   # R1(15) + R4(2)
+    assert by_name[info["guest"]]["count"] == 1 and by_name[info["guest"]]["total_tokens"] == 300  # R2 only
+
+    keys = _run(lambda s: analytics.usage_by_key(s, since=since, user_id=info["owner_id"], limit=1000))
+    kby = {r["key_name"]: r for r in keys}
+    assert set(kby) == {info["owner_key"], info["guest_key"]}
+    assert kby[info["guest_key"]]["count"] == 1  # only the request that hit the owner's server
+
+    # Direction is one-way: the guest (who owns nothing) sees only their own two requests,
+    # never the owner's.
+    g_users = _run(lambda s: analytics.usage_by_user(s, since=since, user_id=info["guest_id"], limit=1000))
+    assert {r["username"] for r in g_users} == {info["guest"]}
+    assert next(r for r in g_users if r["username"] == info["guest"])["count"] == 2  # R2 + R3
+
+    # The per-request log widens the same way: the owner's log includes the guest's row on their
+    # server (R2) but not the guest's row elsewhere (R3).
+    rows = _run(lambda s: analytics.recent_requests(s, since=since, user_id=info["owner_id"], limit=1000))
+    mine = [r for r in rows if r["model"] == info["model"]]
+    assert len(mine) == 3  # R1, R2, R4
+    assert sum(1 for r in mine if r["username"] == info["guest"]) == 1  # only R2
 
 
 # --------------------------------------------------------------------------- SSR + REST surfaces

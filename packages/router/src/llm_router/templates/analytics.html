@@ -9,7 +9,7 @@
     <a class="{{ 'active' if window == 24 else '' }}" href="/analytics?window=24">24h</a> ·
     <a class="{{ 'active' if window == 168 else '' }}" href="/analytics?window=168">7d</a> ·
     <a class="{{ 'active' if window == 720 else '' }}" href="/analytics?window=720">30d</a>
-    — last {{ window }} hour{{ 's' if window != 1 else '' }}{% if not user.is_admin %} for your requests{% endif %}.
+    — last {{ window }} hour{{ 's' if window != 1 else '' }}{% if not user.is_admin %} for your requests and the servers you own{% endif %}.
   </p>
 
   <section class="stats">

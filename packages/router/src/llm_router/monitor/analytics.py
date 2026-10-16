@@ -1,7 +1,8 @@
 """Analytics queries backing the dashboard and analytics pages (§11).
 
 Read-only aggregates over `RequestLog` plus live in-memory scheduler/metrics state.
-Scoping: admins see everything; other users see only their own requests and servers.
+Scoping: admins see everything; a non-admin sees their own requests plus every request that
+landed on a server they own (so a server owner gets the full picture of their servers).
 Time bucketing is done in Python over a bounded window so it does not depend on the
 SQLite datetime storage format.
 """
@@ -19,10 +20,27 @@ from ..routing.metrics import metrics_registry
 from ..routing.scheduler import scheduler_registry
 
 
+def _owned_server_ids(user_id: int):
+    """Subquery of the server ids this user owns (any status).
+
+    Widens a non-admin's analytics to every request that landed on a server they own, not just
+    the requests they made themselves. Server ids are primary keys and never reused, so a
+    since-deleted server stays attributed to its original owner.
+    """
+    return select(Server.id).where(Server.owner_id == user_id)
+
+
 def _window(conds: list, since: datetime, user_id: int | None) -> list:
     conds.append(RequestLog.ts >= since)
     if user_id is not None:
-        conds.append(RequestLog.user_id == user_id)
+        # A viewer sees their own requests *plus* every request that landed on a server they
+        # own, so a server owner gets the full picture of their servers. Admins (user_id=None)
+        # skip this and see everything. A privacy-mode key never surfaces under another owner,
+        # because its traffic is confined to its own servers (see proxy/eligibility).
+        conds.append(or_(
+            RequestLog.user_id == user_id,
+            RequestLog.server_id.in_(_owned_server_ids(user_id)),
+        ))
     return conds
 
 
@@ -119,9 +137,10 @@ async def usage_by_user(
 ) -> list[dict]:
     """Requests + tokens grouped by the account that made them.
 
-    Admins (``user_id=None``) see every account; other users are scoped to their own rows, so
-    the table collapses to a single line for them. A NULL ``user_id`` (a request made under a
-    cached principal) surfaces as an anonymous row.
+    Admins (``user_id=None``) see every account. A non-admin sees their own requests plus every
+    request that landed on a server they own, so the table also lists the other accounts that
+    used their servers. A NULL ``user_id`` (a request made under a cached principal) surfaces as
+    an anonymous row, and only for admins.
     """
     conds = _window([], since, user_id)
     err = case((RequestLog.status >= 400, 1), else_=0)
@@ -163,8 +182,9 @@ async def usage_by_key(
 ) -> list[dict]:
     """Requests + tokens grouped by the API key that made them.
 
-    Scoped the same way as ``usage_by_user``: admins see every key, other users only their own.
-    A NULL ``key_id`` (a request with no key attribution) surfaces as an anonymous row.
+    Scoped the same way as ``usage_by_user``: admins see every key; a non-admin sees their own
+    keys plus the keys of other accounts that used a server they own. A NULL ``key_id`` (a
+    request with no key attribution) surfaces as an anonymous row, and only for admins.
     """
     conds = _window([], since, user_id)
     err = case((RequestLog.status >= 400, 1), else_=0)
