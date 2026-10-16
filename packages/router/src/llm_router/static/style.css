@@ -437,25 +437,25 @@ body.has-save-bar { padding-bottom: 4.5rem; }
   background: #000;
 }
 .landing-glow {
-  position: absolute; width: 52vmax; height: 52vmax; border-radius: 50%; opacity: 0.14;
+  position: absolute; width: 52vmax; height: 52vmax; border-radius: 50%; opacity: 0.18;
 }
 .landing-glow-a { top: -16vmax; left: -14vmax;
-  background: radial-gradient(circle at center, rgba(0,255,110,0.13), transparent 72%); }
+  background: radial-gradient(circle at center, rgba(0,255,110,0.17), transparent 72%); }
 .landing-glow-b { bottom: -18vmax; right: -16vmax;
-  background: radial-gradient(circle at center, rgba(0,210,95,0.10), transparent 72%); }
+  background: radial-gradient(circle at center, rgba(0,210,95,0.12), transparent 72%); }
 .landing-geo { position: absolute; inset: 0; width: 100%; height: 100%; }
-.landing-geo .geo-edges line { stroke: var(--landing-accent); stroke-width: 1; opacity: 0.08; }
+.landing-geo .geo-edges line { stroke: var(--landing-accent); stroke-width: 1; opacity: 0.07; }
 /* Filled geometric shapes (triangles + hexagon), not wireframe boxes. */
-.landing-geo .geo polygon { fill: var(--landing-accent); opacity: 0.06; stroke: none; }
+.landing-geo .geo polygon { fill: var(--landing-accent); opacity: 0.05; stroke: none; }
 /* Nodes: a solid, slightly blurred core (which hides the wires behind it) ringed by a larger soft
    halo that carries the pulse. Cores vary in size — hubs to minor nodes. */
-.landing-geo .node-cores circle { fill: var(--landing-accent); opacity: 0.5; filter: blur(1.2px); }
+.landing-geo .node-cores circle { fill: var(--landing-accent); opacity: 0.42; filter: blur(1.2px); }
 /* The halo is a radial-gradient disc (#haloGrad) rather than a blurred circle: the same soft glow,
    but no per-frame filter re-rasterisation, so the pulse animation is cheap. */
-.landing-geo .node-halos circle { fill: url(#haloGrad); opacity: 0.28; }
+.landing-geo .node-halos circle { fill: url(#haloGrad); opacity: 0.24; }
 #haloGrad stop { stop-color: var(--landing-accent); }
-#haloGrad .halo-core { stop-opacity: 0.42; }
-#haloGrad .halo-mid { stop-opacity: 0.18; }
+#haloGrad .halo-core { stop-opacity: 0.36; }
+#haloGrad .halo-mid { stop-opacity: 0.15; }
 #haloGrad .halo-edge { stop-opacity: 0; }
 /* Data-flow orbs: a bright round head dot tracing along each wire. Hidden until animated (so
    reduced-motion users see only the faint wires). pathLength=100 on each line normalises the dash
@@ -483,8 +483,8 @@ body.has-save-bar { padding-bottom: 4.5rem; }
   100% { transform: translate(0, 0) rotate(0deg); }
 }
 @keyframes landing-node-pulse {
-  0%, 100% { opacity: 0.16; }
-  50% { opacity: 0.4; }
+  0%, 100% { opacity: 0.13; }
+  50% { opacity: 0.34; }
 }
 @keyframes landing-flow {
   from { stroke-dashoffset: 100; }
@@ -505,7 +505,7 @@ body.has-save-bar { padding-bottom: 4.5rem; }
   /* Data-flow orbs: a bright round head dot per wire. Four synchronized waves, offset from each
      other, so the traffic reads as coordinated pulses rather than random static. */
   .landing-geo .geo-flow line {
-    opacity: 0.5; stroke-dasharray: 3 97; animation: landing-flow 3.4s linear infinite;
+    opacity: 0.42; stroke-dasharray: 3 97; animation: landing-flow 3.4s linear infinite;
   }
   .landing-geo .geo-flow line:nth-of-type(4n+1) { animation-delay: 0s; }
   .landing-geo .geo-flow line:nth-of-type(4n+2) { animation-delay: 0.85s; }
