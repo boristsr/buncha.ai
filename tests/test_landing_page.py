@@ -95,6 +95,17 @@ def test_landing_page_links_the_project_repo_by_default():
     assert "View the project repository" in r.text
 
 
+def test_landing_repo_link_is_a_button():
+    """#69: the repo link renders as a button, matching Log in / Create an account."""
+    with TestClient(app) as c:
+        html = c.get("/").text
+    idx = html.find(DEFAULT_REPO)
+    assert idx != -1
+    anchor = html.rfind("<a", 0, idx)
+    tag = html[anchor:idx]
+    assert 'class="btn landing-repo"' in tag
+
+
 def test_logged_out_side_nav_has_home_link():
     """The logged-out drawer nav exposes a Home link back to the landing page (#67)."""
     with TestClient(app) as c:
