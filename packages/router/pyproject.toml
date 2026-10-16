@@ -20,6 +20,9 @@ dependencies = [
     "jinja2>=3.1",
     "python-multipart>=0.0.12",
     "pyyaml>=6.0",
+    # Email validation for signup (§10.4): robust syntax + optional MX deliverability checks.
+    # Pulls in dnspython, which we also use directly for the MX lookup.
+    "email-validator>=2.2",
 ]
 
 [project.scripts]

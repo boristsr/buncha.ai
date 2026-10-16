@@ -72,6 +72,14 @@ class Settings(BaseSettings):
     # (created immediately, valid for one sign-up). Either way an admin controls access.
     allow_public_signup: bool = True
 
+    # Email deliverability check (§10.4 signup). When True (default), a signup email's
+    # domain must resolve to a mail server — an MX record, or (per RFC 5321 §5) a
+    # globally-routable A/AAAA fallback. Null-MX domains, NXDOMAIN, and domains with no
+    # MX/A/AAAA are rejected. The check fails *open* on transient DNS errors (timeout /
+    # all nameservers failed) so a resolver outage never blocks a genuine signup. Set
+    # False to validate syntax only — e.g. an offline deploy with no DNS.
+    email_check_deliverability: bool = True
+
     # First-boot bootstrap admin (optional; also seedable via data/config.yaml)
     bootstrap_admin_username: str | None = None
     bootstrap_admin_password: str | None = Field(default=None, repr=False)

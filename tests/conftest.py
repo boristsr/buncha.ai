@@ -14,6 +14,9 @@ os.environ["LLM_ROUTER_SECRET_KEY"] = "test-secret-key-change-me"
 os.environ["LLM_ROUTER_COOKIE_SECURE"] = "false"
 os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"] = "admin"
 os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"] = "admin-pass-123"
+# Keep the suite hermetic: signup validates email syntax only, never a live MX lookup.
+# The deliverability path itself is covered by dedicated tests that stub the resolver.
+os.environ["LLM_ROUTER_EMAIL_CHECK_DELIVERABILITY"] = "false"
 # Short SSE keep-alive interval so streaming tests can observe injection quickly.
 os.environ["LLM_ROUTER_KEEPALIVE_INTERVAL_S"] = "1"
 

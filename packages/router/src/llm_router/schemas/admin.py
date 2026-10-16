@@ -7,7 +7,8 @@ from typing import Any
 from pydantic import BaseModel, Field, field_validator
 
 from ..models import ConnectMode, KeyPriority, NodeType, ServerStatus, ShareScope, VirtualStrategy
-from ..names import EMAIL_HINT, SLUG_HINT, is_email, is_slug
+from ..names import SLUG_HINT, is_slug
+from ..email_validation import EMAIL_HINT, normalize_email
 
 
 def _slug_field(v: str) -> str:
@@ -23,13 +24,20 @@ def _slug_field(v: str) -> str:
 
 
 def _email_field(v: str | None) -> str | None:
-    """Normalize an optional email; reject a malformed one. None/empty stays None."""
+    """Normalize an optional email; reject a malformed one. None/empty stays None.
+
+    Syntax-only here (no network): the MX deliverability check lives in the request
+    handlers, where it can run off the event loop and be gated by a setting.
+    """
     if v is None:
         return None
-    v = v.strip().lower()
-    if v and not is_email(v):
+    v = v.strip()
+    if not v:
+        return None
+    normalized = normalize_email(v)
+    if normalized is None:
         raise ValueError(EMAIL_HINT)
-    return v or None
+    return normalized
 
 
 class MeOut(BaseModel):

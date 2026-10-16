@@ -13,8 +13,11 @@ import os
 import re
 import uuid
 
+import pytest
 from fastapi.testclient import TestClient
 
+from llm_router import email_validation
+from llm_router.config import get_settings
 from llm_router.main import app
 from llm_router.settings_runtime import reset_runtime_settings
 
@@ -300,6 +303,112 @@ def test_signup_password_too_short_shows_inline_hint():
         assert r.status_code == 422
         assert "Password must be at least 8 characters" in r.text
         assert 'class="field-error pw-live"' in r.text
+
+
+# --------------------------------------------------------------------------- email deliverability (MX)
+# Signup enforces the domain can actually receive mail (MX / A-AAAA fallback). The suite
+# runs with deliverability disabled (conftest) for hermeticity, so these tests flip the
+# setting on and stub the resolver verdict to exercise each outcome without live DNS.
+def _stub_deliverability(monkeypatch, verdict: str) -> None:
+    monkeypatch.setattr(get_settings(), "email_check_deliverability", True)
+
+    async def fake(email: str) -> str:
+        return verdict
+
+    monkeypatch.setattr(email_validation, "check_email_deliverability", fake)
+
+
+def test_signup_rejects_undeliverable_email(monkeypatch):
+    """With deliverability on, a domain that cannot receive mail is rejected inline."""
+    _stub_deliverability(monkeypatch, email_validation.UNDELIVERABLE)
+    username = "undeliv-" + uuid.uuid4().hex[:8]
+    with TestClient(app) as c:
+        c.get("/signup")
+        r = c.post(
+            "/signup",
+            data={"username": username, "password": "passw0rd123",
+                  "email": f"{username}@example.com", "csrf_token": _csrf(c)},
+            follow_redirects=False,
+        )
+        assert r.status_code == 422
+        assert "no mail servers found" in r.text  # Jinja escapes the apostrophe in "can't"
+        assert 'name="email"' in r.text  # form re-rendered, field intact
+
+
+def test_signup_accepts_a_deliverable_email(monkeypatch):
+    """A domain with a mail server passes the check and the signup proceeds as normal."""
+    _stub_deliverability(monkeypatch, email_validation.DELIVERABLE)
+    username = "deliv-" + uuid.uuid4().hex[:8]
+    with TestClient(app) as c:
+        c.get("/signup")
+        r = c.post(
+            "/signup",
+            data={"username": username, "password": "passw0rd123",
+                  "email": f"{username}@example.com", "csrf_token": _csrf(c)},
+            follow_redirects=False,
+        )
+        assert r.status_code == 303  # pending request created
+
+    with TestClient(app) as admin:
+        _login(admin)
+        for p in admin.get("/admin/api/v1/users/pending").json():
+            if p["username"] == username:
+                admin.post(f"/admin/api/v1/users/pending/{p['id']}/deny")  # clean up
+
+
+def test_signup_fails_open_when_dns_is_indeterminate(monkeypatch):
+    """A DNS outage (indeterminate deliverability) must NOT block a genuine signup."""
+    _stub_deliverability(monkeypatch, email_validation.UNKNOWN)
+    username = "failopen-" + uuid.uuid4().hex[:8]
+    with TestClient(app) as c:
+        c.get("/signup")
+        r = c.post(
+            "/signup",
+            data={"username": username, "password": "passw0rd123",
+                  "email": f"{username}@example.com", "csrf_token": _csrf(c)},
+            follow_redirects=False,
+        )
+        assert r.status_code == 303  # accepted despite the unknown verdict
+
+    with TestClient(app) as admin:
+        _login(admin)
+        for p in admin.get("/admin/api/v1/users/pending").json():
+            if p["username"] == username:
+                admin.post(f"/admin/api/v1/users/pending/{p['id']}/deny")  # clean up
+
+
+def test_deliverability_verdict_classifies_library_outcomes(monkeypatch):
+    """The verdict maps email-validator's outcomes onto DELIVERABLE / UNDELIVERABLE / UNKNOWN."""
+    from email_validator import EmailUndeliverableError
+
+    class _Info:
+        def __init__(self, mx):
+            self._mx = mx
+
+        def __getattr__(self, name):
+            if name in ("mx", "ascii_domain"):
+                return self._mx if name == "mx" else "example.com"
+            raise AttributeError(name)
+
+    def fake_validate(email, *, check_deliverability, timeout):
+        if email.endswith("@undeliverable.test"):
+            raise EmailUndeliverableError("no mail servers")
+        if email.endswith("@unknown.test"):
+            return _Info(None)  # fail-open case: .mx left unset
+        return _Info([(10, "mx.example.com")])  # a real MX
+
+    monkeypatch.setattr(email_validation, "validate_email", fake_validate)
+    assert email_validation._deliverability_verdict("a@mail.example") == email_validation.DELIVERABLE
+    assert email_validation._deliverability_verdict("a@undeliverable.test") == email_validation.UNDELIVERABLE
+    assert email_validation._deliverability_verdict("a@unknown.test") == email_validation.UNKNOWN
+
+
+def test_deliverability_real_mx_smoke():
+    """End-to-end MX check against a real domain; skipped when this environment has no DNS."""
+    verdict = asyncio.run(email_validation.check_email_deliverability("someone@gmail.com"))
+    if verdict == email_validation.UNKNOWN:
+        pytest.skip("no DNS available in this environment")
+    assert verdict == email_validation.DELIVERABLE
 
 
 # --------------------------------------------------------------------------- profile password (§10.1)

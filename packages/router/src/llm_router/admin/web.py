@@ -39,7 +39,8 @@ from ..models import (
     utcnow,
 )
 from ..monitor import analytics
-from ..names import EMAIL_HINT, SLUG_HINT, is_email, is_slug, public_id
+from ..names import SLUG_HINT, is_slug, public_id
+from .. import email_validation
 from ..proxy.discovery import discover_server
 from ..proxy.eligibility import accessible_profiles, authorized_servers, profile_is_accessible
 from ..proxy.ssrf import validate_engine_url
@@ -157,9 +158,10 @@ async def signup_submit(
 ):
     validate_csrf(request, csrf_token)
     username = username.strip()
-    email = email.strip().lower()
+    email_raw = (email or "").strip()
     code = code.strip()
-    allow_public = get_settings().allow_public_signup
+    settings = get_settings()
+    allow_public = settings.allow_public_signup
 
     # Per-field messages drive inline hints on the form; general messages go in the top flash.
     field_errors: dict[str, str] = {}
@@ -171,8 +173,18 @@ async def signup_submit(
         field_errors["username"] = SLUG_HINT
     if len(password) < MIN_PASSWORD_LEN:
         field_errors["password"] = f"Password must be at least {MIN_PASSWORD_LEN} characters."
-    if not is_email(email):
-        field_errors["email"] = EMAIL_HINT
+
+    # Email: normalize (syntax), then — when enabled — verify the domain can actually
+    # receive mail (MX). A DNS outage is indeterminate and accepted (fail open), so a
+    # resolver problem never blocks a genuine signup.
+    normalized = email_validation.normalize_email(email_raw)
+    email = normalized or email_raw  # normalized for storage/uniqueness; raw for redisplay
+    if normalized is None:
+        field_errors["email"] = email_validation.EMAIL_HINT
+    elif settings.email_check_deliverability:
+        verdict = await email_validation.check_email_deliverability(email)
+        if verdict == email_validation.UNDELIVERABLE:
+            field_errors["email"] = email_validation.UNDELIVERABLE_HINT
 
     if "username" not in field_errors and await username_taken(db, username):
         field_errors["username"] = "That username is already taken."
@@ -761,7 +773,7 @@ async def users_create(
         return resp
     validate_csrf(request, csrf_token)
     username = username.strip()
-    email = (email or "").strip().lower()
+    email_raw = (email or "").strip()
     if len(username) < 3 or len(password) < MIN_PASSWORD_LEN:
         return await _redirect(
             request, "/users", category="error",
@@ -769,14 +781,17 @@ async def users_create(
         )
     if not is_slug(username):
         return await _redirect(request, "/users", category="error", message=f"Username: {SLUG_HINT}")
-    if email and not is_email(email):
-        return await _redirect(request, "/users", category="error", message=EMAIL_HINT)
+    # Admin-created accounts are trusted, so we normalize the email (syntax) but skip the
+    # MX deliverability check — internal mailboxes need not be publicly reachable.
+    email = email_validation.normalize_email(email_raw) if email_raw else None
+    if email_raw and email is None:
+        return await _redirect(request, "/users", category="error", message=email_validation.EMAIL_HINT)
     if await username_taken(db, username):
         return await _redirect(request, "/users", category="error", message="Username already exists.")
     if email and await email_taken(db, email):
         return await _redirect(request, "/users", category="error", message="That email is already registered.")
     db.add(User(
-        username=username, email=email or None, password_hash=hash_password(password),
+        username=username, email=email, password_hash=hash_password(password),
         is_admin=is_admin is not None,
     ))
     await db.commit()
