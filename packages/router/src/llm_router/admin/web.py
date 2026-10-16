@@ -645,6 +645,28 @@ async def servers_regenerate(
     return await _render_servers(request, user, db, command=command, created_name=server.name)
 
 
+@router.post("/servers/{server_id}/enabled")
+async def servers_set_enabled(
+    request: Request,
+    server_id: int,
+    enabled: str = Form(...),
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    validate_csrf(request, csrf_token)
+    server = await _owned_server(server_id, user, db)
+    if server is None:
+        return await _redirect(request, "/servers", category="error", message="Server not found.")
+    server.enabled = enabled == "true"  # manual on/off switch (#33)
+    db.add(server)
+    await db.commit()
+    state = "enabled" if server.enabled else "disabled"
+    return await _redirect(request, "/servers", category="success", message=f"Server {state}.")
+
+
 @router.post("/servers/{server_id}/delete")
 async def servers_delete(
     request: Request,

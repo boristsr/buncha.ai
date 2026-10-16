@@ -13,15 +13,35 @@ models when idle, one box is fast but small and another is slow but huge. The ro
 warm models, fails over before the first byte, keeps prompt caches hot, and never assumes a
 static datacenter behind it.
 
+## Who it's for
+
+- **Self-hosters** running inference on their own hardware — a desktop with LM Studio, a Mac
+  with oMLX, a GPU box running vLLM — who want one clean API endpoint instead of juggling IPs,
+  ports, and per-machine quirks.
+- **People who share and pool their engines** — households, friend groups, homelab communities —
+  where machines from several people form one shared pool, and each owner keeps full control over
+  what their hardware shares, who may use it, and how their own requests get priority on it.
+- **Small businesses and teams** managing inference resources internally: a handful of GPU
+  workstations shared across projects and departments, with per-key priorities, concurrency
+  caps, usage analytics, and automation via API — while prompts, data, and models never leave
+  your own infrastructure.
+
 ## Why you'd want this
 
 - **Need your local model reserved for you?** Set a server's share scope to *owner-only* and it
   serves only you — and your requests always take priority **on your own hardware**. When you're
   not using it, that capacity automatically returns to the shared pool. No reservation ceremony,
   no reclamation step.
-- **Server too loud at night?** Silence it from the admin UI: regenerate the tunnel token and the
-  agent drops off immediately, the server leaves rotation, and new requests stop going there.
-  Ready again tomorrow? Paste the fresh one-line `docker run` command the UI prints and it's back.
+- **Server too loud at night?** Flip its enable switch off in the admin UI and the box leaves
+  rotation immediately — new requests stop going there no matter how healthy it is. Flip it back
+  on in the morning and it rejoins the pool.
+- **Pooling hardware with friends or teammates?** Share scopes (owner-only, specific people, or
+  everyone), per-key priorities, and owner-priority routing mean you can contribute your GPU to a
+  shared pool without ever losing control of it — and everyone sees their own usage analytics.
+- **Running it for a business?** Give each project, team, or client its own client key with its
+  own priority and privacy mode, cap each engine's concurrency, tag boxes as fast or slow nodes,
+  and drive the whole system through the admin REST API or config-as-code files — all on hardware
+  you own, with no tokens leaving your network.
 - **Privacy-sensitive work?** Give a client key *privacy mode* and its requests never leave your
   own servers — no shared hardware, ever.
 - **Home server behind NAT and firewalls?** No port forwarding, no Cloudflare tunnels, no third
@@ -64,7 +84,8 @@ static datacenter behind it.
 - Every user — not just admins — can register client keys and servers, and see their own usage
   analytics: request volume over time, per-key / per-server / per-model usage, latency and error
   breakdowns, pin and warm-model effectiveness.
-- Gated signup: invite codes or admin approval. Not an open registration service.
+- Gated signup by default: invite codes or admin approval — with an option to open public
+  sign-up coming (see Roadmap).
 - Full REST admin API (`/admin/api/v1`) plus JSON/YAML config export/import and first-boot
   seeding from `config.yaml` — the whole system is **configurable by an AI agent**.
 
@@ -173,8 +194,27 @@ data/                     # SQLite (WAL) + config.yaml (gitignored)
 v1 feature-complete on branch `devnext`: scaffold, auth, tunnel, proxy core, streaming, routing,
 monitoring, admin, deployment, hardening, and the extended OpenAI API surface (images / audio /
 moderations, Responses retrieve · cancel · delete · compact, multipart + binary passthrough) are
-all implemented and tracked under Gitea milestone **v1.0**. Designed-ahead for future work:
-model pairing (split short/long context across nodes) and smart complexity-based routing.
+all implemented and tracked under Gitea milestone **v1.0**. Post-v1 enhancements are tracked as
+open issues — see the Roadmap below.
+
+## Roadmap
+
+Active and planned work, tracked as Gitea issues:
+
+- **In progress:** manual server enable/disable — an admin-controlled offline toggle (web +
+  REST) that takes a server out of rotation independent of health probes (#33).
+- Offline servers: cache their last-known models and answer with exponential `Retry-After`
+  backoff (capped at ~5 min) until the server is healthy again (#32).
+- Model pairing: one logical model split across a fast/small and a slow/large node, routed by
+  prompt context size (#27 — the schema and virtual-profile plumbing are already in place).
+- Metering & billing: token usage metering and paid quotas on top of the free routing model
+  (#37, future idea).
+- Optional public signup without admin approval (#39), a branded public landing page (#45),
+  per-model virtual-profile management (#36), bare model ids in the catalog (#34), and
+  local-time display in the UI (#40).
+- Longer-term: smart complexity-based routing — send each request to the smallest model that can
+  handle it, keeping the big models free — and realtime WebSocket / fine-tuning & files control
+  plane (#43).
 
 ## References
 

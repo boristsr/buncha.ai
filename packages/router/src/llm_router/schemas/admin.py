@@ -116,6 +116,7 @@ class ServerOut(BaseModel):
     created_at: datetime
     last_seen_at: datetime | None = None
     online: bool = False  # live tunnel connection present (§4)
+    enabled: bool = True  # manual on/off switch (#33); disabled servers are never routed to
     deleted: bool = False  # soft-deleted tombstone (§16.8)
 
 
@@ -130,6 +131,8 @@ class ServerUpdate(BaseModel):
     max_concurrent: int | None = Field(default=None, ge=1, le=64)
     node_type: NodeType | None = None
     share_scope: ShareScope | None = None
+    # Manual enable/disable toggle (#33): None leaves it unchanged, True/False sets it.
+    enabled: bool | None = None
     # share_scope == specific: replace the grant list (§10.3).
     share_user_ids: list[int] | None = None
     # Upstream engine API key: None leaves it unchanged, "" clears it, a non-empty

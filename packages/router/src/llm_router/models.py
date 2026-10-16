@@ -118,6 +118,9 @@ class Server(SQLModel, table=True):
     tunnel_token_hash: str | None = Field(default=None, unique=True, index=True, repr=False)
     engine_api_key_enc: str | None = Field(default=None, repr=False)
     status: ServerStatus = ServerStatus.offline
+    # Manual on/off switch (#33): independent of health. A disabled server is never a routing
+    # candidate even while its tunnel is connected or a probe reports it online.
+    enabled: bool = True
     node_type: NodeType = NodeType.auto
     max_concurrent: int = 8  # router-side admission cap (§6.2); admins tune per engine
     share_scope: ShareScope = ShareScope.owner

@@ -55,6 +55,7 @@
             <span class="muted">anonymized · {{ s.connect_mode.value }}</span>
           {% else %}
             <span class="status status-{{ s.status.value }}">{{ s.status.value }}</span>
+            {% if not s.enabled %}<span class="status status-offline">disabled</span>{% endif %}
             {% if owned %}
               <span class="muted">{{ s.connect_mode.value }} · {{ s.engine_url }}</span>
               {% if s.engine_api_key_enc %}<span class="tag">key set</span>{% endif %}
@@ -125,6 +126,11 @@
               <button type="submit" class="link">Regenerate token</button>
             </form>
           {% endif %}
+          <form method="post" action="/servers/{{ s.id }}/enabled" class="inline">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="enabled" value="{{ 'false' if s.enabled else 'true' }}">
+            <button type="submit" class="link">{{ 'Disable' if s.enabled else 'Enable' }}</button>
+          </form>
           <form method="post" action="/servers/{{ s.id }}/delete" class="inline"
                 onsubmit="return confirm('Delete server {{ s.name }}? Its metrics and history are kept.');">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">

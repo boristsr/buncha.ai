@@ -50,6 +50,7 @@ def _to_out(server: Server) -> ServerOut:
         created_at=server.created_at,
         last_seen_at=server.last_seen_at,
         online=registry.is_online(server.id),
+        enabled=server.enabled,
         deleted=server.deleted_at is not None,
     )
 
@@ -184,6 +185,8 @@ async def update_server(
         server.node_type = payload.node_type
     if payload.share_scope is not None:
         server.share_scope = payload.share_scope
+    if payload.enabled is not None:
+        server.enabled = payload.enabled  # manual on/off toggle (#33)
     if payload.upstream_api_key is not None:
         # "" clears the stored key; a non-empty value replaces it; None leaves it be.
         server.engine_api_key_enc = (
@@ -243,6 +246,35 @@ async def revoke_server(
     await db.refresh(server)
     await _close_live(server_id)
     return _to_out(server)
+
+
+async def _set_enabled(server_id: int, user: User, db: AsyncSession, enabled: bool) -> ServerOut:
+    """Flip the manual on/off switch (#33). Disabling gates routing via eligibility without
+    dropping the tunnel socket, so in-flight streams finish; re-enabling restores candidacy."""
+    server = await _get_owned(server_id, user, db)
+    server.enabled = enabled
+    db.add(server)
+    await db.commit()
+    await db.refresh(server)
+    return _to_out(server)
+
+
+@router.post("/{server_id}/enable", response_model=ServerOut)
+async def enable_server(
+    server_id: int,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(session_scope),
+) -> ServerOut:
+    return await _set_enabled(server_id, user, db, True)
+
+
+@router.post("/{server_id}/disable", response_model=ServerOut)
+async def disable_server(
+    server_id: int,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(session_scope),
+) -> ServerOut:
+    return await _set_enabled(server_id, user, db, False)
 
 
 @router.delete("/{server_id}", status_code=204)

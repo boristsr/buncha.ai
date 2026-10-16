@@ -18,6 +18,10 @@ from .errors import OpenAIAPIError
 
 
 def _is_live(server: Server) -> bool:
+    # Manual disable (#33) overrides health: a disabled server is never eligible, whatever its
+    # tunnel connection or probe status says.
+    if not server.enabled:
+        return False
     if server.connect_mode == ConnectMode.tunnel:
         return registry.is_online(server.id)
     # Direct mode has no persistent connection; eligible unless a health check
