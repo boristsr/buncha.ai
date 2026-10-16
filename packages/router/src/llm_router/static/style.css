@@ -302,6 +302,27 @@ button.link.danger { color: var(--error); }
 .settings-reset-all { color: var(--error); }
 .settings-table input, .settings-table select { width: 100%; min-width: 7rem; }
 
+/* Floating Save bar (#74): pinned to the bottom of the viewport and revealed by JS only after
+   a setting changes, so an unsaved edit is obvious and always reachable. Hidden by default —
+   and without JS the inline Save button is the only path. The body gains bottom padding while
+   it is shown so the bar never covers the last row of content. */
+.save-bar {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 20;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 1rem;
+  padding: 0.75rem 1.1rem; background: var(--card);
+  border-top: 1px solid var(--border); box-shadow: 0 -4px 18px rgba(0,0,0,0.35);
+}
+.save-bar[hidden] { display: none; }
+.save-bar-msg { color: var(--muted); font-weight: 600; margin-right: auto; }
+body.has-save-bar { padding-bottom: 4.5rem; }
+@keyframes save-bar-in {
+  from { opacity: 0; transform: translateY(12px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .save-bar { animation: save-bar-in 0.2s ease both; }
+}
+
 /* Agent command & deployment settings card */
 .deployment-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.9rem; margin: 0.4rem 0 0; }
 .deployment-field { display: flex; flex-direction: column; gap: 0.3rem; }

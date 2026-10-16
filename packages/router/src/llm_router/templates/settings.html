@@ -158,6 +158,13 @@
       <button type="submit" class="link danger settings-reset-all"
               form="reset-all-form">Reset all to defaults</button>
     </div>
+
+    {# #74: floating Save bar, revealed by JS only after a setting changes. Hidden by default,
+       and without JS the inline Save button above is the only path. #}
+    <div class="save-bar" id="save-bar" hidden>
+      <span class="save-bar-msg">Unsaved changes</span>
+      <button type="submit" class="btn btn-primary">Save settings</button>
+    </div>
   </form>
 
   <form method="post" id="reset-all-form" action="/settings/reset" class="inline"
@@ -175,5 +182,24 @@
       f.action = '/settings/reset/' + key;
       f.submit();
     }
+
+    // #74: reveal a floating Save bar the first time any setting changes, so an unsaved edit
+    // is obvious and stays reachable at the bottom of the viewport. Progressive enhancement —
+    // the inline Save button above is the no-JS path.
+    (function () {
+      var form = document.querySelector('.settings-form');
+      var bar = document.getElementById('save-bar');
+      if (!form || !bar) return;
+      var dirty = false;
+      function markDirty() {
+        if (dirty) return;
+        dirty = true;
+        bar.hidden = false;
+        // Lift the page so the fixed bar never covers the last row of content.
+        document.body.classList.add('has-save-bar');
+      }
+      form.addEventListener('input', markDirty);
+      form.addEventListener('change', markDirty);
+    })();
   </script>
 {% endblock %}

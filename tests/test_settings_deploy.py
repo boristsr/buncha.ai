@@ -91,6 +91,24 @@ def test_settings_page_is_grouped_into_section_cards():
     assert 'class="table-scroll"' in page.text[routing_idx:routing_idx + 200]
 
 
+def test_settings_page_has_floating_save_bar():
+    """#74: the settings form ships a floating Save bar (hidden until a change) plus the
+    change-detection script, while keeping the inline Save button for the no-JS path."""
+    _ensure_admin()
+    with TestClient(app) as c:
+        _login(c)
+        page = c.get("/settings")
+    assert page.status_code == 200
+    # The floating bar is present but hidden until JS reveals it on a change.
+    assert 'class="save-bar" id="save-bar" hidden' in page.text
+    # Change-detection wiring: reveal the bar on input/change of the settings form.
+    assert "getElementById('save-bar')" in page.text
+    assert "addEventListener('input', markDirty)" in page.text
+    assert "addEventListener('change', markDirty)" in page.text
+    # The inline Save button (no-JS path) is still there, alongside the floating one.
+    assert page.text.count(">Save settings<") >= 2
+
+
 def test_agent_command_settings_editable_and_reset():
     _ensure_admin()
     try:
