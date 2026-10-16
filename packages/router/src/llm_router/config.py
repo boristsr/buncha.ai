@@ -32,6 +32,13 @@ class Settings(BaseSettings):
     # Container name used in the generated agent command (docker run --name …).
     agent_container_name: str = "llm-router-agent"
 
+    # Branding (#45): shown on the public landing page and in the header. ``server_name`` is
+    # displayed before the project name so an operator can brand the instance as their own;
+    # blank shows just "LLM Router". ``repo_url`` is the project repository linked from the
+    # landing page; blank hides the link. Both are runtime-editable on the Settings page.
+    server_name: str = ""
+    repo_url: str = "https://github.com/boristsr/buncha.ai"
+
     # Upstream proxy timeouts (§7).
     upstream_connect_timeout: float = 5.0
     upstream_read_timeout: float = 300.0

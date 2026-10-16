@@ -1,0 +1,64 @@
+{% extends "base.html" %}
+{% block title %}{% if server_name %}{{ server_name }} — {% endif %}LLM Router{% endblock %}
+{% block content %}
+  <section class="landing-hero">
+    <h1 class="landing-title">
+      {% if server_name %}{{ server_name }}{% else %}LLM Router{% endif %}
+    </h1>
+    <p class="landing-tagline">One OpenAI-compatible endpoint in front of all your inference engines.</p>
+    <p class="landing-lede">
+      LLM Router is a fast, self-hosted reverse proxy that sits in front of every OpenAI-compatible
+      engine you run — LM Studio, oMLX, vLLM, llama.cpp, Strata, and anything else — and exposes a
+      single OpenAI-compatible API. It is not an inference engine or a cluster: it is the smart layer
+      between your apps and your hardware, handling routing, priorities, load balancing, private
+      connectivity, monitoring, and administration. It is built for the messy reality of self-hosted
+      inference: your PCs shut down, engines unload models when idle, one box is fast but small and
+      another is slow but huge. The router prefers warm models, fails over before the first byte,
+      and never assumes a static datacenter behind it.
+    </p>
+    <div class="landing-actions">
+      <a class="btn btn-primary" href="/login">Log in</a>
+      <a class="btn" href="/signup">Create an account</a>
+      {% if repo_url %}<a class="landing-repo" href="{{ repo_url }}">View the project repository</a>{% endif %}
+    </div>
+  </section>
+
+  <section class="landing-features">
+    <h2>What it does</h2>
+    <ul class="feature-grid">
+      <li><strong>One API, many engines.</strong> Chat completions, the stateful Responses API, legacy text completions, embeddings, images, audio, moderations, and a model catalog — all through a single OpenAI-compatible endpoint.</li>
+      <li><strong>Smart routing.</strong> A priority queue, load balancing, warm-model preference, and failover before the first byte, so a cold or overloaded engine never stalls your request.</li>
+      <li><strong>Private by default.</strong> A reverse tunnel lets an inference host connect without exposing any public port — ideal for a home or LAN box behind NAT.</li>
+      <li><strong>Share and pool.</strong> Virtual models combine engines across machines into one requestable id, with per-model add, remove, and reorder control.</li>
+      <li><strong>Ownership and privacy.</strong> Per-server and per-model share scopes, a privacy mode that hides your activity from admins, and analytics scoped to what each user owns.</li>
+      <li><strong>Monitoring and analytics.</strong> Live server status, model discovery, and usage broken down by user, key, server, and model.</li>
+    </ul>
+  </section>
+
+  <section class="landing-shots">
+    <h2>Inside the router</h2>
+    <p class="muted">Screenshots coming soon — the boxes below describe what each image will show.</p>
+    <div class="landing-shot-grid">
+      <figure class="img-placeholder" role="img"
+              aria-label="Dashboard: live server status, request volume over the last 24 hours, and recent activity"
+              data-alt="Dashboard: live server status, request volume over the last 24 hours, and recent activity">
+        <figcaption>Dashboard — live server status, request volume, and recent activity</figcaption>
+      </figure>
+      <figure class="img-placeholder" role="img"
+              aria-label="Virtual models: an ordered model pool with per-model remove, drag-to-reorder, and offline highlighting"
+              data-alt="Virtual models: an ordered model pool with per-model remove, drag-to-reorder, and offline highlighting">
+        <figcaption>Virtual models — an ordered pool with per-model control</figcaption>
+      </figure>
+      <figure class="img-placeholder" role="img"
+              aria-label="Servers: register a tunnel server and copy the one-line docker command that connects it"
+              data-alt="Servers: register a tunnel server and copy the one-line docker command that connects it">
+        <figcaption>Servers — register a tunnel host and copy its connect command</figcaption>
+      </figure>
+      <figure class="img-placeholder" role="img"
+              aria-label="Analytics: request usage broken down by user, key, server, and model over time"
+              data-alt="Analytics: request usage broken down by user, key, server, and model over time">
+        <figcaption>Analytics — usage by user, key, server, and model</figcaption>
+      </figure>
+    </div>
+  </section>
+{% endblock %}

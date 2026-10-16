@@ -1,0 +1,185 @@
+"""Public landing page + instance branding (#45).
+
+Anonymous visitors to `/` get a sales-pitch landing page (login / sign-up entry points, a repo
+link, and image placeholders) instead of being bounced to the login form. An admin can set a
+`server_name` (shown before the project name in the header and on the landing page) and a
+`repo_url` (linked from the landing page) on the Settings page.
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+
+from fastapi.testclient import TestClient
+from sqlmodel import select
+
+from llm_router import models
+from llm_router.config import Settings, get_settings
+from llm_router.db import get_engine, get_session_factory
+from llm_router.main import app
+from llm_router.models import User
+from llm_router.security import hash_password
+from llm_router.settings_runtime import reset_runtime_settings
+
+ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+
+# Code defaults (env_file is disabled in conftest).
+DEFAULT_REPO = Settings().repo_url
+TAGLINE = "One OpenAI-compatible endpoint in front of all your inference engines."
+
+
+def _ensure_admin() -> None:
+    async def _go() -> None:
+        engine = get_engine()
+        async with engine.begin() as conn:
+            await conn.run_sync(models.SQLModel.metadata.create_all)
+        factory = get_session_factory()
+        async with factory() as session:
+            admin = (await session.exec(select(User).where(User.username == ADMIN_USER))).first()
+            if admin is None:
+                session.add(User(
+                    username=ADMIN_USER, password_hash=hash_password(ADMIN_PASS), is_admin=True
+                ))
+                await session.commit()
+
+    asyncio.run(_go())
+
+
+def _login(client: TestClient) -> None:
+    client.get("/login")
+    token = client.cookies.get("lr_csrf")
+    r = client.post(
+        "/login",
+        data={"username": ADMIN_USER, "password": ADMIN_PASS, "csrf_token": token},
+        follow_redirects=False,
+    )
+    assert r.status_code == 303
+
+
+def _csrf(client: TestClient) -> str:
+    return client.cookies.get("lr_csrf")
+
+
+def _set_branding(client: TestClient, **values: str) -> None:
+    data = {"csrf_token": _csrf(client), **values}
+    r = client.post("/settings", data=data, follow_redirects=False)
+    assert r.status_code == 303
+
+
+def _brand(text: str) -> str:
+    """The inner HTML of the header brand anchor."""
+    return text.split('<a class="brand"', 1)[1].split("</a>", 1)[0]
+
+
+# --------------------------------------------------------------------------- landing page
+
+def test_anonymous_root_renders_landing_page():
+    """An anonymous visitor to `/` gets the landing page (200), not a redirect to /login."""
+    with TestClient(app) as c:
+        r = c.get("/")
+    assert r.status_code == 200
+    assert TAGLINE in r.text
+    assert "What it does" in r.text
+    # Login / sign-up entry points are present on the page body, not just the side nav.
+    assert 'href="/login"' in r.text
+    assert 'href="/signup"' in r.text
+    assert "Log in" in r.text
+    assert "Create an account" in r.text
+
+
+def test_landing_page_links_the_project_repo_by_default():
+    with TestClient(app) as c:
+        r = c.get("/")
+    assert DEFAULT_REPO in r.text
+    assert "View the project repository" in r.text
+
+
+def test_landing_page_has_image_placeholders_with_alt_text():
+    """Screenshot boxes carry the alt text describing what each image will show."""
+    with TestClient(app) as c:
+        r = c.get("/")
+    assert "img-placeholder" in r.text
+    for alt in (
+        "Dashboard: live server status",
+        "Virtual models: an ordered model pool",
+        "Servers: register a tunnel server",
+        "Analytics: request usage broken down by user",
+    ):
+        assert alt in r.text
+
+
+def test_authenticated_root_still_renders_the_dashboard():
+    """A signed-in user at `/` gets the dashboard, not the landing page."""
+    _ensure_admin()
+    with TestClient(app) as c:
+        _login(c)
+        r = c.get("/")
+    assert r.status_code == 200
+    assert TAGLINE not in r.text          # landing-only copy is absent
+    assert "Create an account" not in r.text
+    assert "Sign out" in r.text           # authenticated nav is present
+
+
+# --------------------------------------------------------------------------- branding
+
+def test_default_brand_is_just_the_project_name():
+    with TestClient(app) as c:
+        r = c.get("/")
+    brand = _brand(r.text)
+    assert "LLM Router" in brand
+    assert "brand-sep" not in brand       # no separator when no instance name is set
+
+
+def test_server_name_shows_before_the_project_name():
+    _ensure_admin()
+    try:
+        with TestClient(app) as c:
+            _login(c)
+            _set_branding(c, server_name="Acme Inference")
+            assert get_settings().server_name == "Acme Inference"
+
+        # The branding is global: an anonymous visitor sees it too.
+        with TestClient(app) as c:
+            r = c.get("/")
+        brand = _brand(r.text)
+        assert "Acme Inference" in brand
+        assert "LLM Router" in brand
+        assert brand.index("Acme Inference") < brand.index("LLM Router")
+        assert "brand-sep" in brand
+        # The landing hero uses the instance name as its title.
+        assert "Acme Inference" in r.text
+    finally:
+        asyncio.run(reset_runtime_settings())
+
+
+def test_repo_url_override_and_blank_hides_the_link():
+    _ensure_admin()
+    try:
+        with TestClient(app) as c:
+            _login(c)
+            _set_branding(c, repo_url="https://example.com/my-fork")
+        with TestClient(app) as c:
+            r = c.get("/")
+        assert "https://example.com/my-fork" in r.text
+
+        # Blank repo_url hides the link entirely.
+        with TestClient(app) as c:
+            _login(c)
+            _set_branding(c, repo_url="")
+        with TestClient(app) as c:
+            r = c.get("/")
+        assert "View the project repository" not in r.text
+    finally:
+        asyncio.run(reset_runtime_settings())
+
+
+def test_settings_page_surfaces_branding_fields():
+    _ensure_admin()
+    with TestClient(app) as c:
+        _login(c)
+        page = c.get("/settings")
+    assert page.status_code == 200
+    assert "Branding" in page.text
+    assert "server_name" in page.text
+    assert "repo_url" in page.text

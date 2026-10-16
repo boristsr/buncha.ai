@@ -61,6 +61,11 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     "allow_public_signup": (bool, None, None),
     # Signup auto-approval (#39): create the account active immediately, skipping admin approval.
     "signup_auto_approve": (bool, None, None),
+    # Branding (#45): instance name shown before the project name, and the repo link on the
+    # landing page. Both are plain strings; blank server_name = just "LLM Router", blank
+    # repo_url = hide the link. Read at render time, so edits show up on the next page load.
+    "server_name": (str, None, None),
+    "repo_url": (str, None, None),
 }
 
 
@@ -85,6 +90,10 @@ def _coerce(key: str, value: Any) -> Any:
             if not s:
                 raise ValueError(f"{key} must not be empty")
             return s
+        if key in ("server_name", "repo_url"):
+            # Branding (#45): strip whitespace but allow blank — blank server_name falls back to
+            # the project name, blank repo_url hides the landing-page link.
+            return str(value).strip()
         return str(value)
     if lo is not None and val < lo:
         raise ValueError(f"{key} must be >= {lo}")

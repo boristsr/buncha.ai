@@ -15,7 +15,7 @@
       <span class="nav-burger-bar"></span>
       <span class="nav-burger-bar"></span>
     </label>
-    <a class="brand" href="/">LLM Router</a>
+    <a class="brand" href="/">{% if server_name %}{{ server_name }}<span class="brand-sep"> · </span>LLM Router{% else %}LLM Router{% endif %}</a>
   </header>
 
   <label for="nav-toggle" class="nav-overlay" aria-hidden="true"></label>

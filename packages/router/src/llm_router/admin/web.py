@@ -101,7 +101,18 @@ def render(request: Request, name: str, *, user: User | None = None,
            status_code: int = 200, **extra):
     token = get_csrf_token(request)
     flash = peek_flash(request)
-    context = {"csrf_token": token, "user": user, "flash": flash, **extra}
+    settings = get_settings()
+    # Branding (#45) is injected into every page so base.html can show the instance name
+    # before the project name and the landing page can link the repo, without each handler
+    # having to pass it.
+    context = {
+        "csrf_token": token,
+        "user": user,
+        "flash": flash,
+        "server_name": settings.server_name,
+        "repo_url": settings.repo_url,
+        **extra,
+    }
     response = templates.TemplateResponse(request, name, context, status_code=status_code)
     set_csrf_cookie(response, token)
     if flash:
@@ -320,7 +331,9 @@ async def dashboard(
     db: AsyncSession = Depends(session_scope),
 ):
     if user is None:
-        return RedirectResponse("/login", status_code=303)
+        # Public landing page (#45): anonymous visitors get the sales pitch + login / sign-up
+        # entry points instead of being bounced straight to the login form.
+        return render(request, "landing.html", user=None)
     since = utcnow() - timedelta(hours=24)
     scope = None if user.is_admin else user.id  # admins see everything (§10.1)
     servers = await analytics.server_status(db, user_id=user.id, is_admin=user.is_admin)
@@ -1353,6 +1366,16 @@ _ACCOUNT_SETTINGS: dict[str, str] = {
     "signup_auto_approve": "When public signup is open, create the account immediately instead of holding it for admin approval. Off by default, so a new account waits for an admin to approve it on the Users page. Invite codes always pre-approve regardless of this setting.",
 }
 
+# Branding (#45), surfaced as its own card: the instance name shown before the project name
+# and the repository link on the public landing page.
+_BRANDING_SETTINGS: dict[str, str] = {
+    "server_name": "Your instance name. Shown before the project name in the header and on the public landing page, so you can brand the server as your own. Leave blank to show just “LLM Router”.",
+    "repo_url": "Project repository linked from the public landing page. Point it at your own fork or repo; leave blank to hide the link.",
+}
+
+# Help text is looked up across every grouped card so each field renders its description.
+_SETTING_HELP: dict[str, str] = {**_BRANDING_SETTINGS, **_DEPLOYMENT_SETTINGS, **_ACCOUNT_SETTINGS}
+
 
 @router.get("/settings")
 async def settings_page(
@@ -1374,19 +1397,23 @@ async def settings_page(
             "default": defaults_map.get(key),
             "overridden": key in overrides,
             "lo": lo, "hi": hi,
-            "help": _DEPLOYMENT_SETTINGS.get(key),
+            "help": _SETTING_HELP.get(key),
         }
 
+    branding = [_field(k) for k in _BRANDING_SETTINGS]
     deployment = [_field(k) for k in _DEPLOYMENT_SETTINGS]
     account = [_field(k) for k in _ACCOUNT_SETTINGS]
     other = [
         _field(key)
         for key, (typ, _, _) in RUNTIME_SETTINGS.items()
-        if typ is not list and key not in _DEPLOYMENT_SETTINGS and key not in _ACCOUNT_SETTINGS
+        if typ is not list
+        and key not in _DEPLOYMENT_SETTINGS
+        and key not in _ACCOUNT_SETTINGS
+        and key not in _BRANDING_SETTINGS
     ]
     return render(
         request, "settings.html", user=user,
-        deployment=deployment, account=account, fields=other,
+        branding=branding, deployment=deployment, account=account, fields=other,
         allowlist=list(getattr(settings, "ip_allowlist", [])),
     )
 

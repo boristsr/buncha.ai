@@ -25,6 +25,32 @@
                 placeholder="192.168.0.0/16&#10;203.0.113.7">{{ allowlist | join('\n') }}</textarea>
     </div>
 
+    <h2>Branding</h2>
+    <p class="muted">
+      How this instance presents itself. The name appears before the project name in the header
+      and on the public landing page; the repository URL is linked from that landing page.
+    </p>
+    <div class="deployment-grid">
+      {% for f in branding %}
+        <div class="deployment-field">
+          <label for="{{ f.key }}">
+            <strong>{{ f.key }}</strong>
+            {% if f.overridden %}<span class="tag">overridden</span>{% endif %}
+          </label>
+          {% if f.help %}<small class="hint">{{ f.help }}</small>{% endif %}
+          <input id="{{ f.key }}" name="{{ f.key }}"
+                 value="{{ f.value if f.value is not none else '' }}">
+          <small class="muted">
+            env default:
+            <code>{{ f.default if f.default is not none else '—' }}</code>
+          </small>
+          {% if f.overridden %}
+            <button type="button" class="link" onclick="resetSetting('{{ f.key }}')">Reset to env</button>
+          {% endif %}
+        </div>
+      {% endfor %}
+    </div>
+
     <h2>Agent command &amp; deployment</h2>
     <p class="muted">
       These shape the Docker command shown when you register a tunnel server. Editing them
