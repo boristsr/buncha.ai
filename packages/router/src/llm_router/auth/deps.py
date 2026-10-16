@@ -1,7 +1,14 @@
-"""FastAPI auth dependencies: session cookie or Bearer admin token (§10.2)."""
+"""FastAPI auth dependencies: session cookie or Bearer admin token (§10.2).
+
+The Bearer path is declared as a FastAPI security scheme (``HTTPBearer``) so the
+generated OpenAPI schema advertises ``Authorization: Bearer <admin token>`` and AI
+agents can self-serve against the admin REST API (#58). It is ``auto_error=False``
+so the session-cookie path still works for the browser UI.
+"""
 from __future__ import annotations
 
-from fastapi import Depends, HTTPException, Request
+from fastapi import Depends, HTTPException, Request, Security
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
@@ -10,27 +17,31 @@ from ..models import AdminApiToken, User, utcnow
 from .sessions import SESSION_COOKIE, read_session_cookie
 from .tokens import hash_token
 
+# Advertised in OpenAPI as an HTTP/bearer scheme; auto_error=False keeps the
+# session-cookie path usable and lets get_current_user return None (401) itself.
+bearer_scheme = HTTPBearer(auto_error=False, description="Admin API token (for AI agents / scripts)")
+
 
 async def get_current_user(
     request: Request,
     db: AsyncSession = Depends(session_scope),
+    credentials: HTTPAuthorizationCredentials | None = Security(bearer_scheme),
 ) -> User | None:
     # 1) Bearer admin API token (long-lived, for AI agents / scripts).
-    auth = request.headers.get("authorization", "")
-    if auth.lower().startswith("bearer "):
-        raw = auth[len("bearer ") :].strip()
-        if raw:
-            token = (
-                await db.exec(
-                    select(AdminApiToken).where(AdminApiToken.token_hash == hash_token(raw))
-                )
-            ).first()
-            if token is not None:
-                token.last_used_at = utcnow()
-                db.add(token)
-                user = await db.get(User, token.user_id)
-                if user is not None and user.is_active:
-                    return user
+    if credentials is not None and credentials.credentials:
+        raw = credentials.credentials.strip()
+        token = (
+            await db.exec(
+                select(AdminApiToken).where(AdminApiToken.token_hash == hash_token(raw))
+            )
+        ).first()
+        if token is not None:
+            token.last_used_at = utcnow()
+            db.add(token)
+            user = await db.get(User, token.user_id)
+            if user is not None and user.is_active:
+                return user
+        # A Bearer header was present but invalid: do not fall back to the cookie.
         return None
 
     # 2) Signed session cookie (browser UI).
