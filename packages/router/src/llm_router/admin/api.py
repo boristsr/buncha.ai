@@ -11,8 +11,8 @@ from datetime import timedelta
 
 import yaml
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..auth.deps import require_admin, require_user
 from ..auth.tokens import generate_admin_token, hash_token

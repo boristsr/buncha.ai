@@ -10,8 +10,8 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import delete, func
-from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..auth.deps import require_user
 from ..auth.tokens import generate_tunnel_token, hash_token
@@ -157,8 +157,7 @@ async def create_server(
         await db.refresh(server)
 
     model_count = await _model_count(db, server.id)
-    out = ServerCreated(**_to_out(server, model_count).model_dump(), tunnel_token=token, docker_command=command)
-    return out
+    return ServerCreated(**_to_out(server, model_count).model_dump(), tunnel_token=token, docker_command=command)
 
 
 @router.get("", response_model=list[ServerOut])

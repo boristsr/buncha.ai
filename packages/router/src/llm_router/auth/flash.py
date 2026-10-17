@@ -27,7 +27,8 @@ def peek_flash(request: Request) -> dict | None:
     from itsdangerous import BadSignature
 
     try:
-        return flash_serializer().loads(raw)
+        value: dict = flash_serializer().loads(raw)
+        return value
     except BadSignature:
         return None
 

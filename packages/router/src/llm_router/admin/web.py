@@ -1,16 +1,17 @@
 """Server-side-rendered auth pages: login, signup (gated), profile, dashboard stub (§10.1, §10.4)."""
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, Form, Query, Request
 from fastapi.responses import RedirectResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import delete, or_
-from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
+from sqlmodel.ext.asyncio.session import AsyncSession
 
+from .. import email_validation
 from ..auth.csrf import get_csrf_token, set_csrf_cookie, validate_csrf
 from ..auth.deps import get_current_user
 from ..auth.flash import clear_flash, peek_flash, set_flash
@@ -40,12 +41,10 @@ from ..models import (
 )
 from ..monitor import analytics
 from ..names import SLUG_HINT, is_slug, public_id
-from .. import email_validation
 from ..proxy.discovery import discover_server
 from ..proxy.eligibility import (
     accessible_profiles,
     authorized_servers,
-    profile_is_accessible,
     resolve_candidates_full,
 )
 from ..proxy.errors import OpenAIAPIError
@@ -86,8 +85,8 @@ def _iso_utc(dt: datetime | None) -> str:
     if dt is None:
         return ""
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc).isoformat()
+        dt = dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC).isoformat()
 
 
 templates.env.filters["iso_utc"] = _iso_utc
@@ -342,7 +341,7 @@ async def dashboard(
     # id → name for every server (including tombstoned ones) so recent activity can label
     # a server by name even after it is deleted; friendly names are not unique, so the id
     # is always shown alongside.
-    server_names = {sid: nm for sid, nm in (await db.exec(select(Server.id, Server.name))).all()}
+    server_names = dict((await db.exec(select(Server.id, Server.name))).all())
     return render(
         request, "dashboard.html", user=user,
         servers=servers, recent=recent, stats=stats, server_names=server_names,
@@ -427,7 +426,7 @@ async def _list_servers(user: User, db: AsyncSession, *, deleted: str = "all") -
             Server.share_scope == ShareScope.all,
             granted,
         ))
-    return (await db.exec(stmt)).all()
+    return list((await db.exec(stmt)).all())
 
 
 async def _server_models_map(db: AsyncSession, servers: list[Server]) -> dict[int, list[ServerModel]]:
@@ -447,9 +446,8 @@ async def _server_models_map(db: AsyncSession, servers: list[Server]) -> dict[in
 
 async def _shareable_users(db: AsyncSession) -> list[User]:
     """Active users an owner/admin may grant `specific` sharing to."""
-    return (
-        await db.exec(select(User).where(User.is_active.is_(True)).order_by(User.username))
-    ).all()
+    rows = await db.exec(select(User).where(User.is_active.is_(True)).order_by(User.username))
+    return list(rows.all())
 
 
 async def _shared_users_map(db: AsyncSession, servers: list[Server]) -> dict[int, set[int]]:
@@ -714,7 +712,7 @@ async def _list_keys(user: User, db: AsyncSession, *, deleted: str = "all") -> l
     stmt = _apply_deleted(stmt, ClientKey.revoked_at, deleted)
     if not user.is_admin:
         stmt = stmt.where(ClientKey.user_id == user.id)
-    return (await db.exec(stmt)).all()
+    return list((await db.exec(stmt)).all())
 
 
 @router.get("/keys")
@@ -829,7 +827,7 @@ async def users_create(
     request: Request,
     username: str = Form(...),
     password: str = Form(...),
-    email: str = Form(default=""),
+    email: str | None = Form(default=""),
     is_admin: str | None = Form(default=None),
     csrf_token: str = Form(...),
     user: User | None = Depends(get_current_user),
@@ -1333,7 +1331,7 @@ async def models_page(
         {"model_id": mid, "servers": sorted(set(names))}
         for mid, names in bare_map.items()
     ]
-    bare.sort(key=lambda b: b["model_id"])
+    bare.sort(key=lambda b: str(b["model_id"]))
 
     profiles: list[dict] = []
     for p in await accessible_profiles(db, user.id):

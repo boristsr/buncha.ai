@@ -8,8 +8,8 @@ This is the data behind the MCP ``list_models`` tool and gives agents the exact
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends
-from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..auth.deps import require_user
 from ..db import session_scope

@@ -30,7 +30,7 @@ class QueueEntry:
     enqueue_time: float
     seq: int
     # Non-ordering payload (compare=False keeps the heap ordering on rank/time/seq).
-    future: "asyncio.Future[bool]" = field(compare=False)
+    future: asyncio.Future[bool] = field(compare=False)
     user_id: int = field(compare=False, default=0)
     cancelled: bool = field(default=False, compare=False)
 
@@ -150,7 +150,7 @@ scheduler_registry = SchedulerRegistry()
 class Slot:
     """A held slot that must be released exactly once (idempotent)."""
 
-    __slots__ = ("_sched", "_released")
+    __slots__ = ("_released", "_sched")
 
     def __init__(self, sched: ServerScheduler) -> None:
         self._sched = sched
@@ -187,16 +187,16 @@ async def acquire_slot(server: Server, user_id: int, rank: int) -> Slot:
     sched.enqueue(entry)
     try:
         await asyncio.wait_for(entry.future, timeout=settings.queue_wait_timeout_s)
-    except asyncio.TimeoutError:
+    except TimeoutError as exc:
         sched.cancel_waiter(entry)
         raise OpenAIAPIError(
             504, "Timed out waiting for a free slot", "server_error", code="queue_timeout"
-        )
+        ) from exc
     except asyncio.CancelledError:
         sched.cancel_waiter(entry)
         raise
-    except ConnectionError:
+    except ConnectionError as exc:
         raise OpenAIAPIError(
             503, "Server became unavailable while queued", "server_error", code="server_offline"
-        )
+        ) from exc
     return Slot(sched)

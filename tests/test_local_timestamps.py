@@ -11,7 +11,6 @@ import asyncio
 import os
 import re
 import uuid
-from datetime import timedelta
 
 from fastapi.testclient import TestClient
 from sqlmodel import select
@@ -81,7 +80,7 @@ def _login(client: TestClient) -> None:
 
 
 def test_request_log_emits_localizable_utc_timestamps():
-    model = _seed()
+    _seed()
     with TestClient(app) as c:
         _login(c)
         page = c.get("/requests?window=1")
@@ -109,7 +108,7 @@ def test_dashboard_and_keys_pages_localize_timestamps():
 
 
 def test_utc_fallback_text_remains_for_no_js():
-    model = _seed()
+    _seed()
     with TestClient(app) as c:
         _login(c)
         page = c.get("/requests?window=1")

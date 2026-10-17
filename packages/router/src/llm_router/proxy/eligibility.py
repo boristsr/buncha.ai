@@ -7,11 +7,22 @@ from __future__ import annotations
 
 import json
 
-from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..auth.keys import KeyPrincipal
-from ..models import ConnectMode, ModelStatus, ProfileUser, Server, ServerModel, ServerStatus, ServerUser, ShareScope, User, VirtualProfile
+from ..models import (
+    ConnectMode,
+    ModelStatus,
+    ProfileUser,
+    Server,
+    ServerModel,
+    ServerStatus,
+    ServerUser,
+    ShareScope,
+    User,
+    VirtualProfile,
+)
 from ..names import split_prefixed
 from ..tunnel.registry import registry
 from .backoff import retry_after_seconds
@@ -52,21 +63,19 @@ async def authorized_servers(
         # A privacy-mode key never leaves its owner's servers.
         if principal.privacy_mode and server.owner_id != principal.user_id:
             continue
-        if server.share_scope == ShareScope.owner:
-            if server.owner_id != principal.user_id:
-                continue
-        elif server.share_scope == ShareScope.specific:
-            if server.owner_id != principal.user_id:
-                link = (
-                    await db.exec(
-                        select(ServerUser).where(
-                            ServerUser.server_id == server.id,
-                            ServerUser.user_id == principal.user_id,
-                        )
+        if server.share_scope == ShareScope.owner and server.owner_id != principal.user_id:
+            continue
+        if server.share_scope == ShareScope.specific and server.owner_id != principal.user_id:
+            link = (
+                await db.exec(
+                    select(ServerUser).where(
+                        ServerUser.server_id == server.id,
+                        ServerUser.user_id == principal.user_id,
                     )
-                ).first()
-                if link is None:
-                    continue
+                )
+            ).first()
+            if link is None:
+                continue
         # share_scope == all → any active user's key qualifies.
         out.append(server)
     return out

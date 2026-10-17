@@ -241,7 +241,7 @@ def test_unknown_model_still_404_not_503():
     _seed_model(sid, f"known-{tag}")
     _set_server_status(sid, ServerStatus.degraded)             # degraded, but the requested id is absent
     try:
-        status, headers, code = _resolve_error(f"nope-{tag}", admin)
+        status, _, code = _resolve_error(f"nope-{tag}", admin)
         assert status == 404 and code == "model_not_found"
     finally:
         _cleanup([sid], [])

@@ -41,7 +41,7 @@ _ALWAYS_BLOCK_IPS = {
 }
 
 
-def _always_blocked(ip: ipaddress._BaseAddress) -> bool:
+def _always_blocked(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     if ip in _ALWAYS_BLOCK_IPS:
         return True
     if ip.is_unspecified or ip.is_multicast or ip.is_link_local or ip.is_reserved:
@@ -49,7 +49,7 @@ def _always_blocked(ip: ipaddress._BaseAddress) -> bool:
     return any(ip in net for net in _ALWAYS_BLOCK_NETS)
 
 
-def _private_or_loopback(ip: ipaddress._BaseAddress) -> bool:
+def _private_or_loopback(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     return ip.is_private or ip.is_loopback
 
 

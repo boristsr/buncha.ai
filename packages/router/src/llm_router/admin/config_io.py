@@ -16,15 +16,13 @@ import json
 from typing import Any
 
 import yaml
-from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..auth.tokens import generate_tunnel_token, hash_token
 from ..config import get_settings
 from ..db import get_session_factory
 from ..logging_config import get_logger
-from ..names import is_slug
-from ..proxy.ssrf import validate_engine_url
 from ..models import (
     ConnectMode,
     NodeType,
@@ -36,6 +34,8 @@ from ..models import (
     VirtualProfile,
     VirtualStrategy,
 )
+from ..names import is_slug
+from ..proxy.ssrf import validate_engine_url
 from ..settings_runtime import set_runtime_setting
 
 CONFIG_VERSION = 1

@@ -23,4 +23,4 @@ def test_health_and_ready():
 
 
 def test_all_schema_tables_defined():
-    assert EXPECTED_TABLES <= set(models.SQLModel.metadata.tables)
+    assert set(models.SQLModel.metadata.tables) >= EXPECTED_TABLES

@@ -95,7 +95,6 @@ def test_specific_share_grants_named_users():
 
     sid = _id_by_name(Server, "share-srv")
     bob = _user_id_by_name("bob")
-    owner = _user_id_by_name(ADMIN_USER)
 
     # Grant bob via the settings form.
     with TestClient(app) as c:

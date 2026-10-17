@@ -28,7 +28,7 @@ def run(
         asyncio.run(connect_and_run(router_url, tunnel_token, engine_url))
     except KeyboardInterrupt:
         log.info("agent_stopped")
-        raise typer.Exit(code=0)
+        raise typer.Exit(code=0) from None
 
 
 if __name__ == "__main__":

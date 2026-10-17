@@ -11,8 +11,8 @@ violate it.
 """
 from __future__ import annotations
 
-from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..models import Server, User
 

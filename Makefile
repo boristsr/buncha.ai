@@ -1,0 +1,27 @@
+# LLM Router — dev task runner. Uses uv (https://docs.astral.sh/uv/).
+# Run `make <target>` from the repo root. Bare `make` prints this help.
+
+.DEFAULT_GOAL := help
+.PHONY: help install sync lint fix typecheck test check
+
+help: ## Show available targets
+	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) \
+		| awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-11s\033[0m %s\n", $$1, $$2}'
+
+sync: ## uv sync — create .venv, install the workspace + dev group
+	@uv sync
+
+lint: ## Ruff — lint the whole workspace (no formatting churn)
+	@uv run ruff check .
+
+fix: ## Ruff — lint + apply safe autofixes
+	@uv run ruff check . --fix
+
+typecheck: ## mypy — type-check all three packages
+	@uv run mypy
+
+test: ## Run the full test suite
+	@uv run pytest
+
+check: lint typecheck test ## Full gate: lint + type-check + tests
+	@echo "✔ all checks passed"

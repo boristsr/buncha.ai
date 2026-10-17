@@ -29,7 +29,7 @@ class RouterClient:
         self._client = client
 
     @classmethod
-    def from_env(cls) -> "RouterClient":
+    def from_env(cls) -> RouterClient:
         """Build a client from ``LLM_ROUTER_BASE_URL`` + ``LLM_ROUTER_ADMIN_TOKEN``."""
         base = os.environ.get("LLM_ROUTER_BASE_URL", DEFAULT_BASE_URL)
         token = os.environ.get("LLM_ROUTER_ADMIN_TOKEN", "")
@@ -69,37 +69,47 @@ class RouterClient:
         return resp.json()
 
     # ---- server management ---------------------------------------------------------------
-    async def list_servers(self, deleted: str = "active") -> Any:
-        return await self._call("GET", "/admin/api/v1/servers", params={"deleted": deleted})
+    async def list_servers(self, deleted: str = "active") -> list[dict[str, Any]]:
+        data: list[dict[str, Any]] = await self._call("GET", "/admin/api/v1/servers", params={"deleted": deleted})
+        return data
 
-    async def get_server(self, server_id: int) -> Any:
-        return await self._call("GET", f"/admin/api/v1/servers/{server_id}")
+    async def get_server(self, server_id: int) -> dict[str, Any]:
+        data: dict[str, Any] = await self._call("GET", f"/admin/api/v1/servers/{server_id}")
+        return data
 
-    async def create_server(self, **fields: Any) -> Any:
-        return await self._call("POST", "/admin/api/v1/servers", json=fields)
+    async def create_server(self, **fields: Any) -> dict[str, Any]:
+        data: dict[str, Any] = await self._call("POST", "/admin/api/v1/servers", json=fields)
+        return data
 
-    async def update_server(self, server_id: int, **fields: Any) -> Any:
+    async def update_server(self, server_id: int, **fields: Any) -> dict[str, Any]:
         payload = {k: v for k, v in fields.items() if v is not None}
-        return await self._call("PATCH", f"/admin/api/v1/servers/{server_id}", json=payload)
+        data: dict[str, Any] = await self._call("PATCH", f"/admin/api/v1/servers/{server_id}", json=payload)
+        return data
 
-    async def enable_server(self, server_id: int) -> Any:
-        return await self._call("POST", f"/admin/api/v1/servers/{server_id}/enable")
+    async def enable_server(self, server_id: int) -> dict[str, Any]:
+        data: dict[str, Any] = await self._call("POST", f"/admin/api/v1/servers/{server_id}/enable")
+        return data
 
-    async def disable_server(self, server_id: int) -> Any:
-        return await self._call("POST", f"/admin/api/v1/servers/{server_id}/disable")
+    async def disable_server(self, server_id: int) -> dict[str, Any]:
+        data: dict[str, Any] = await self._call("POST", f"/admin/api/v1/servers/{server_id}/disable")
+        return data
 
-    async def revoke_server(self, server_id: int) -> Any:
-        return await self._call("POST", f"/admin/api/v1/servers/{server_id}/revoke")
+    async def revoke_server(self, server_id: int) -> dict[str, Any]:
+        data: dict[str, Any] = await self._call("POST", f"/admin/api/v1/servers/{server_id}/revoke")
+        return data
 
-    async def regenerate_token(self, server_id: int) -> Any:
-        return await self._call("POST", f"/admin/api/v1/servers/{server_id}/regenerate-token")
+    async def regenerate_token(self, server_id: int) -> dict[str, Any]:
+        data: dict[str, Any] = await self._call("POST", f"/admin/api/v1/servers/{server_id}/regenerate-token")
+        return data
 
     async def delete_server(self, server_id: int) -> Any:
         return await self._call("DELETE", f"/admin/api/v1/servers/{server_id}")
 
-    async def connect_instructions(self, server_id: int) -> Any:
-        return await self._call("GET", f"/admin/api/v1/servers/{server_id}/connect-instructions")
+    async def connect_instructions(self, server_id: int) -> dict[str, Any]:
+        data: dict[str, Any] = await self._call("GET", f"/admin/api/v1/servers/{server_id}/connect-instructions")
+        return data
 
     # ---- model catalog ---------------------------------------------------------------------
-    async def list_models(self) -> Any:
-        return await self._call("GET", "/admin/api/v1/model-catalog")
+    async def list_models(self) -> list[dict[str, Any]]:
+        data: list[dict[str, Any]] = await self._call("GET", "/admin/api/v1/model-catalog")
+        return data

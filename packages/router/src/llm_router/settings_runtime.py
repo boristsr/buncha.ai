@@ -77,7 +77,7 @@ def _coerce(key: str, value: Any) -> Any:
     if typ is list:  # IP allow list: normalize/validate entries to CIDR strings (§11)
         return parse_allowlist(value)
     if typ is int:
-        val = int(value)
+        val: int | float = int(value)
     elif typ is float:
         val = float(value)
     else:  # str

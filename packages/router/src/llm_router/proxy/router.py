@@ -33,8 +33,8 @@ from dataclasses import dataclass
 import httpx
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import StreamingResponse
-from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..auth.keys import KeyPrincipal, require_client_key
 from ..config import get_settings
@@ -279,7 +279,9 @@ async def _complete_success(ctx: _Ctx, ch: Choice, resolved: str | None, start: 
 
 def _make_completion(ctx: _Ctx, ch: Choice, resolved: str | None, start: float, slot: Slot):
     """Streaming completion: returns (on_complete, on_first_chunk, on_usage) hooks."""
-    state = {"ttft_ms": None, "prompt_tokens": None, "completion_tokens": None, "cached_tokens": None}
+    state: dict[str, int | None] = {
+        "ttft_ms": None, "prompt_tokens": None, "completion_tokens": None, "cached_tokens": None,
+    }
 
     def on_first_chunk() -> None:
         if state["ttft_ms"] is None:
@@ -546,8 +548,8 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
     else:
         try:
             parsed = json.loads(raw_body) if raw_body else {}
-        except json.JSONDecodeError:
-            raise OpenAIAPIError(400, "Request body is not valid JSON", "invalid_request_error")
+        except json.JSONDecodeError as exc:
+            raise OpenAIAPIError(400, "Request body is not valid JSON", "invalid_request_error") from exc
         if not isinstance(parsed, dict):
             raise OpenAIAPIError(400, "Request body must be a JSON object", "invalid_request_error")
         payload = parsed
@@ -974,7 +976,7 @@ async def _relay(request: Request, principal: KeyPrincipal, server: Server, meth
         resp = await client.request(method, path, headers=_forward_headers(request), content=body or None)
     except httpx.HTTPError as exc:
         await client.aclose()
-        raise OpenAIAPIError(502, f"Upstream request failed: {exc}", "upstream_error")
+        raise OpenAIAPIError(502, f"Upstream request failed: {exc}", "upstream_error") from exc
     try:
         status = resp.status_code
         return _passthrough_json(resp, resolved_model)

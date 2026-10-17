@@ -230,7 +230,7 @@ async def _shutdown(*pairs) -> None:
         if task is not None:
             try:
                 await asyncio.wait_for(task, timeout=5)
-            except (asyncio.CancelledError, asyncio.TimeoutError, Exception):
+            except (TimeoutError, asyncio.CancelledError, Exception):
                 pass
 
 
@@ -571,7 +571,7 @@ async def test_responses_retrieve_cancel_and_delete():
     router = await _start(router_app, router_port)
     try:
         admin_id = await _admin_id()
-        key, key_id = await _create_key(admin_id)
+        key, _ = await _create_key(admin_id)
         await _create_direct_server(admin_id, engine_port, name="direct")
 
         async with _client(router_port, key) as client:
@@ -700,6 +700,6 @@ async def test_tunnel_carries_a_body_larger_than_one_frame():
             agent_task.cancel()
             try:
                 await asyncio.wait_for(agent_task, timeout=5)
-            except (asyncio.CancelledError, asyncio.TimeoutError, Exception):
+            except (TimeoutError, asyncio.CancelledError, Exception):
                 pass
         await _shutdown(engine, router)

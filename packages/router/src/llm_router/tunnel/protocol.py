@@ -36,7 +36,8 @@ def encode(msg: dict) -> str:
 def decode(raw: str | bytes) -> dict:
     if isinstance(raw, (bytes, bytearray)):
         raw = raw.decode("utf-8")
-    return json.loads(raw)
+    decoded: dict = json.loads(raw)
+    return decoded
 
 
 def b64e(data: bytes) -> str:

@@ -12,8 +12,8 @@ from fastapi.testclient import TestClient
 from sqlmodel import select
 from structlog.testing import capture_logs
 
-from llm_router import main, models
 from llm_router import db as db_module
+from llm_router import main, models
 from llm_router.auth.keys import clear_key_cache
 from llm_router.auth.tokens import generate_client_key, hash_token
 from llm_router.bootstrap import bootstrap_admin

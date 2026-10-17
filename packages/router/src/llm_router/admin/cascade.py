@@ -15,8 +15,8 @@ from __future__ import annotations
 import secrets
 
 from sqlalchemy import delete
-from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..auth.keys import clear_key_cache
 from ..models import (

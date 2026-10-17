@@ -97,7 +97,7 @@ async def _shutdown(*pairs) -> None:
         if task is not None:
             try:
                 await asyncio.wait_for(task, timeout=5)
-            except (asyncio.CancelledError, asyncio.TimeoutError, Exception):
+            except (TimeoutError, asyncio.CancelledError, Exception):
                 pass
 
 
@@ -156,11 +156,10 @@ async def test_direct_chat_completion_and_embedding_round_trip():
     engine_port, router_port = _free_port(), _free_port()
     engine = await _start(engine_app, engine_port)
     router = await _start(router_app, router_port)
-    server_id = None
     try:
         admin_id = await _admin_id()
         key = await _create_key(admin_id)
-        server_id = await _create_direct_server(admin_id, engine_port)
+        await _create_direct_server(admin_id, engine_port)
 
         async with httpx.AsyncClient(
             base_url=f"http://127.0.0.1:{router_port}",
@@ -240,7 +239,7 @@ async def test_tunnel_chat_completion_round_trip():
             agent_task.cancel()
             try:
                 await asyncio.wait_for(agent_task, timeout=5)
-            except (asyncio.CancelledError, asyncio.TimeoutError, Exception):
+            except (TimeoutError, asyncio.CancelledError, Exception):
                 pass
         await _shutdown(engine, router)
 
@@ -249,7 +248,6 @@ async def test_authorization_reflects_share_scope():
     engine_port, router_port = _free_port(), _free_port()
     engine = await _start(engine_app, engine_port)
     router = await _start(router_app, router_port)
-    server_id = None
     try:
         admin_id = await _admin_id()
         factory = get_session_factory()
@@ -261,7 +259,7 @@ async def test_authorization_reflects_share_scope():
             bob_id = bob.id
 
         # Owner-scoped server owned by admin: only admin's key may use it.
-        server_id = await _create_direct_server(admin_id, engine_port, share_scope=ShareScope.owner)
+        await _create_direct_server(admin_id, engine_port, share_scope=ShareScope.owner)
 
         admin_key = await _create_key(admin_id)
         async with httpx.AsyncClient(

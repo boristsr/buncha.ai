@@ -54,8 +54,8 @@ async def _heartbeat(conn: TunnelConnection) -> None:
     try:
         while not conn.closed:
             await asyncio.sleep(conn.heartbeat_interval)
-            if conn.closed:
-                break
+            if conn.closed:  # may flip during the await above (reader task closes it)
+                break  # type: ignore[unreachable]
             await conn.send({"type": "ping", "ts": time.time()})
     except (ConnectionError, WebSocketDisconnect, asyncio.CancelledError):
         pass
@@ -68,7 +68,7 @@ async def _receive_loop(conn: TunnelConnection, log) -> None:
     while True:
         try:
             raw = await asyncio.wait_for(ws.receive_text(), timeout=OFFLINE_TIMEOUT_S)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             log.warning("tunnel_silence_timeout", server_id=conn.server_id)
             await conn.close(1000, "silence timeout")
             return
@@ -111,7 +111,7 @@ async def tunnel_ws(websocket: WebSocket) -> None:
     # Expect hello before welcome.
     try:
         hello = decode(await asyncio.wait_for(websocket.receive_text(), timeout=10))
-    except (asyncio.TimeoutError, WebSocketDisconnect):
+    except (TimeoutError, WebSocketDisconnect):
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
         return
     if hello.get("type") != "hello":

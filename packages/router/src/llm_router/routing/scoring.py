@@ -41,12 +41,10 @@ def _node_affinity(
     server: Server, ewma_tps: float | None, request_priority: KeyPriority,
     headroom: float, threshold: float,
 ) -> float:
-    node = server.node_type
+    node: NodeType | None = server.node_type
     if node == NodeType.auto:
-        if ewma_tps is None:
-            node = None  # unknown → neutral
-        else:
-            node = NodeType.fast if ewma_tps >= threshold else NodeType.slow
+        # unknown ewma → neutral (None); otherwise classify fast/slow by throughput.
+        node = None if ewma_tps is None else (NodeType.fast if ewma_tps >= threshold else NodeType.slow)
     if request_priority == KeyPriority.high:
         if node == NodeType.fast:
             return 1.0

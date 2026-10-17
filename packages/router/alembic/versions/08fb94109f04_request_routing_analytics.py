@@ -7,10 +7,9 @@ Create Date: 2026-10-15 20:40:17.502932
 """
 from __future__ import annotations
 
-from alembic import op
 import sqlalchemy as sa
 import sqlmodel
-
+from alembic import op
 
 revision = '08fb94109f04'
 down_revision = '29590d96f4af'

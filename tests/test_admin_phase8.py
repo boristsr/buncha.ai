@@ -7,7 +7,7 @@ from __future__ import annotations
 import asyncio
 import os
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import yaml
 from fastapi.testclient import TestClient
@@ -418,7 +418,7 @@ def test_key_last_used_derived_from_request_log():
         assert listed["last_used_at"] is not None
         parsed = datetime.fromisoformat(listed["last_used_at"])
         if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=timezone.utc)
+            parsed = parsed.replace(tzinfo=UTC)
         # The newest ts wins over the 5h-old row.
         assert abs((parsed - recent).total_seconds()) < 2
 

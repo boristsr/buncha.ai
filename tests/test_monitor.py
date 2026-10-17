@@ -16,9 +16,10 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import func
 from sqlmodel import select
 
+from llm_router import models
+from llm_router.config import get_settings
 from llm_router.db import get_engine, get_session_factory
 from llm_router.main import app as router_app
-from llm_router import models
 from llm_router.models import (
     ConnectMode,
     RequestLog,
@@ -32,7 +33,6 @@ from llm_router.models import (
 from llm_router.monitor.health import clear_health_state, failure_count, health_check_cycle
 from llm_router.monitor.retention import prune_expired
 from llm_router.security import hash_password
-from llm_router.config import get_settings
 
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
@@ -64,7 +64,7 @@ async def _shutdown(*pairs) -> None:
         if task is not None:
             try:
                 await asyncio.wait_for(task, timeout=5)
-            except (asyncio.CancelledError, asyncio.TimeoutError, Exception):
+            except (TimeoutError, asyncio.CancelledError, Exception):
                 pass
 
 

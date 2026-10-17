@@ -88,9 +88,9 @@ class TunnelTransport(httpx.AsyncBaseTransport):
                     "fin": i == len(chunks) - 1,
                 })
             status, headers = await asyncio.wait_for(pending.head, timeout=self.head_timeout)
-        except asyncio.TimeoutError:
+        except TimeoutError as exc:
             await _abort(conn, pending.id)
-            raise httpx.ConnectTimeout(f"tunnel head timeout for server {self.server_id}", request=request)
+            raise httpx.ConnectTimeout(f"tunnel head timeout for server {self.server_id}", request=request) from exc
         except BaseException:
             await _abort(conn, pending.id)
             raise

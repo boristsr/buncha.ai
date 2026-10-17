@@ -13,9 +13,8 @@ Create Date: 2026-10-16 19:30:00.000000
 """
 from __future__ import annotations
 
-from alembic import op
 import sqlalchemy as sa
-
+from alembic import op
 
 revision = 'd4e8f2a6c0b1'
 down_revision = 'b7d3f0a1c9e4'

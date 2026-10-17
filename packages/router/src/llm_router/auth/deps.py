@@ -9,8 +9,8 @@ from __future__ import annotations
 
 from fastapi import Depends, HTTPException, Request, Security
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..db import session_scope
 from ..models import AdminApiToken, User, utcnow

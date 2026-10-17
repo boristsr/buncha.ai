@@ -22,8 +22,67 @@ dev = [
     "pytest>=8.3",
     "pytest-asyncio>=0.24",
     "httpx>=0.27",
+    "ruff>=0.17.1",
+    "mypy>=2.4.0",
 ]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+
+# --- Linting / type-checking (added for extra validation) ---
+[tool.ruff]
+line-length = 120
+target-version = "py314"
+# First-party roots so isort/known-first-party resolves workspace packages correctly.
+src = ["packages/router/src", "packages/agent/src", "packages/mcp/src", "tests"]
+
+[tool.ruff.lint]
+# Curated rule set: real-bug / correctness families, not formatting churn.
+#   E4/E7/E9 pycodestyle (import order, statements), F pyflakes (unused/undefined),
+#   I isort (import sorting), UP pyupgrade (modern syntax), B bugbear (subtle bugs),
+#   C4 comprehensions, SIM simplifications, ASYNC async-correctness, RET early-return,
+#   RUF ruff-specific.
+select = ["E4", "E7", "E9", "F", "I", "UP", "B", "C4", "SIM", "ASYNC", "RET", "RUF"]
+# Excluded: E501 (repo wraps at ~120 by hand); B008 (FastAPI Depends/Query in defaults — the
+# idiomatic DI pattern, not a bug); RUF001/RUF002 (intentional →/× typography in strings &
+# docstrings); SIM105 (keep explicit try/except over contextlib.suppress); UP042 (keep
+# `str, Enum` — StrEnum changes member str()/value semantics the SQLModel enums rely on).
+ignore = ["E501", "B008", "RUF001", "RUF002", "SIM105", "UP042"]
+
+[tool.ruff.lint.per-file-ignores]
+# Tests legitimately use asserts, unused-exception-vars, and pre-return assignments.
+"tests/**" = ["B017", "B018", "RET504", "SIM117", "RUF012"]
+
+[tool.mypy]
+python_version = "3.14"
+plugins = ["pydantic.mypy"]
+files = ["packages/router/src", "packages/agent/src", "packages/mcp/src"]
+# Pragmatic strictness: validate bodies of untyped defs and catch real issues,
+# without demanding a full annotation on every FastAPI/SQLModel handler up front.
+check_untyped_defs = true
+warn_return_any = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+warn_unreachable = true
+strict_optional = true
+no_implicit_optional = true
+disallow_untyped_defs = false
+disallow_incomplete_defs = false
+disallow_any_generics = false
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["dns.*", "dnspython.*", "pwdlib.*", "argon2.*", "itsdangerous.*", "mcp.*", "websockets.*"]
+ignore_missing_imports = true
+
+# SQLModel exposes model columns to type checkers as plain Python types (it does not use
+# SQLAlchemy's Mapped[]/InstrumentedAttribute descriptor typing). Query-building idioms —
+# Model.col.is_(...)/.in_(...)/.desc(), .where(Model.col == x), select(...) overloads, and
+# passing a not-yet-flushed `Model.id` (int | None) to int params — are therefore unverifiable
+# without a per-line ignore. Disable exactly those codes for the router's data-access packages.
+# The codes kept enabled (assignment, return-value, unreachable, no-any-return, strict_optional,
+# call-arg, ...) still catch genuine mistakes in the same files.
+[[tool.mypy.overrides]]
+module = ["llm_router.*"]
+disable_error_code = ["arg-type", "union-attr", "attr-defined", "call-overload", "operator", "index", "misc"]

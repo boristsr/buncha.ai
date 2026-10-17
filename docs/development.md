@@ -24,10 +24,31 @@ uv run alembic -c packages/router/alembic.ini upgrade head    # create/upgrade t
 uv run llm-router                                             # dev router → http://0.0.0.0:8000
 uv run pytest                                                 # the whole suite
 uv run pytest tests/test_proxy.py -q                          # one file
+uv run ruff check .                                           # lint (Ruff)
+uv run ruff check . --fix                                     # lint + safe autofixes
+uv run mypy                                                   # type-check (mypy)
 ```
 
 The router entry point is `llm_router.main:run` (`[project.scripts] llm-router`); the app object
 is `llm_router.main:app` (what `TestClient` imports).
+
+### Lint & type-check
+
+[Ruff](https://docs.astral.sh/ruff/) and [mypy](https://mypy-lang.org/) are configured in the root
+`pyproject.toml` (`[tool.ruff]`, `[tool.mypy]`) and live in the `dev` group. Both are green across
+all three packages; keep them green before committing.
+
+- **Ruff** runs a curated rule set (`E`,`F`,`I`,`UP`,`B`,`C4`,`SIM`,`ASYNC`,`RET`,`RUF`) aimed at
+  real bugs and import hygiene, not formatting churn — `ruff format` is deliberately *not* wired in
+  so the repo's hand-wrapped ~120-col style is preserved. `E501` and `B008` (FastAPI `Depends`/`Query`
+  in argument defaults) are ignored; see the comments in `pyproject.toml` for the full rationale.
+- **mypy** runs in pragmatic mode (`check_untyped_defs`, `warn_return_any`, `warn_unreachable`,
+  `strict_optional`, the official `pydantic.mypy` plugin) rather than `--strict`, so it validates
+  function bodies without demanding a full annotation on every FastAPI/SQLModel handler. A scoped
+  override disables the codes SQLModel's typing makes unverifiable (`arg-type`, `union-attr`,
+  `attr-defined`, `call-overload`, `operator`, `index`, `misc` on `llm_router.*`) — SQLModel exposes
+  model columns as plain Python types, so query idioms like `Model.col.is_(...)` / `.where(...)` are
+  not checkable without a per-line ignore. Genuine issues still surface under the codes kept enabled.
 
 ### The migration gotcha (read this before any schema change)
 

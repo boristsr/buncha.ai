@@ -86,7 +86,7 @@ async def _shutdown(*pairs) -> None:
         if task is not None:
             try:
                 await asyncio.wait_for(task, timeout=5)
-            except (asyncio.CancelledError, asyncio.TimeoutError, Exception):
+            except (TimeoutError, asyncio.CancelledError, Exception):
                 pass
 
 

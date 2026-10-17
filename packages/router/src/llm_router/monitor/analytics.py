@@ -12,8 +12,8 @@ from collections import defaultdict
 from datetime import datetime
 
 from sqlalchemy import case, func, or_
-from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..models import ClientKey, RequestLog, Server, ServerUser, ShareScope, User
 from ..routing.metrics import metrics_registry

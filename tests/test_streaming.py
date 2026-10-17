@@ -139,7 +139,7 @@ async def _shutdown(*pairs) -> None:
         if task is not None:
             try:
                 await asyncio.wait_for(task, timeout=5)
-            except (asyncio.CancelledError, asyncio.TimeoutError, Exception):
+            except (TimeoutError, asyncio.CancelledError, Exception):
                 pass
 
 
@@ -295,7 +295,7 @@ async def test_sse_keepalive_injection_tunnel():
             agent_task.cancel()
             try:
                 await asyncio.wait_for(agent_task, timeout=5)
-            except (asyncio.CancelledError, asyncio.TimeoutError, Exception):
+            except (TimeoutError, asyncio.CancelledError, Exception):
                 pass
         await _shutdown(engine, router)
 
@@ -351,7 +351,7 @@ async def test_terminal_error_event_tunnel():
             agent_task.cancel()
             try:
                 await asyncio.wait_for(agent_task, timeout=5)
-            except (asyncio.CancelledError, asyncio.TimeoutError, Exception):
+            except (TimeoutError, asyncio.CancelledError, Exception):
                 pass
         await _shutdown(engine, router)
 
@@ -408,7 +408,7 @@ async def test_disconnect_cancels_upstream_tunnel():
             agent_task.cancel()
             try:
                 await asyncio.wait_for(agent_task, timeout=5)
-            except (asyncio.CancelledError, asyncio.TimeoutError, Exception):
+            except (TimeoutError, asyncio.CancelledError, Exception):
                 pass
         await _shutdown(engine, router)
 

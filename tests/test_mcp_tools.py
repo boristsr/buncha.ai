@@ -19,7 +19,7 @@ from llm_router.auth.tokens import hash_token
 from llm_router.db import get_session_factory
 from llm_router.main import app
 from llm_router.models import AdminApiToken, ModelStatus, ServerModel, User
-from llm_router_mcp.client import RouterClient, RouterAPIError
+from llm_router_mcp.client import RouterAPIError, RouterClient
 from llm_router_mcp.server import build_server
 
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]

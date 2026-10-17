@@ -24,7 +24,8 @@ def backoff_delay(attempt: int) -> float:
     """Exponential backoff for the Nth consecutive failure (1-based), capped at ``backoff_max_s``."""
     s = get_settings()
     attempt = max(1, attempt)
-    return min(s.backoff_base_s * (2 ** (attempt - 1)), s.backoff_max_s)
+    delay: float = min(s.backoff_base_s * (2 ** (attempt - 1)), s.backoff_max_s)
+    return delay
 
 
 def retry_after_seconds(server: Server) -> int:

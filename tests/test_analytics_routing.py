@@ -69,10 +69,10 @@ def _seed() -> dict:
             await session.commit()
             await session.refresh(server)
 
-            common = dict(
-                ts=utcnow(), model_requested=model, model_resolved=model,
-                user_id=admin.id, key_id=key.id, server_id=server.id,
-            )
+            common = {
+                "ts": utcnow(), "model_requested": model, "model_resolved": model,
+                "user_id": admin.id, "key_id": key.id, "server_id": server.id,
+            }
             session.add_all([
                 RequestLog(**common, status=200, latency_ms=1000, ttft_ms=200, queue_wait_ms=50,
                            prompt_tokens=100, completion_tokens=800, pin_state="hit",

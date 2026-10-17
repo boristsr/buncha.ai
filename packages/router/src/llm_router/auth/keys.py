@@ -10,21 +10,21 @@ from collections import OrderedDict
 from dataclasses import dataclass, replace
 
 from fastapi import Depends, Request
-from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
+from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..config import get_settings
 from ..db import session_scope
 from ..logging_config import get_logger
 from ..models import ClientKey, KeyPriority, User
 from ..net import client_ip, ip_in_allowlist
-from ..security import sha256_hex
 from ..proxy.errors import OpenAIAPIError
 from ..proxy.ratelimit import check_key_rate
+from ..security import sha256_hex
 
 _CACHE_TTL = 60.0
 _CACHE_MAX = 4096
-_cache: OrderedDict[str, tuple[float, "KeyPrincipal"]] = OrderedDict()
+_cache: OrderedDict[str, tuple[float, KeyPrincipal]] = OrderedDict()
 
 
 @dataclass(frozen=True)

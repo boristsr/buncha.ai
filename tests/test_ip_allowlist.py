@@ -160,7 +160,6 @@ def test_empty_allowlist_accepts_every_client():
 # --------------------------------------------------------------------------- settings surface (§10.1)
 def test_ip_allowlist_runtime_settings_rest_and_ssr():
     _ensure_admin_and_key()
-    settings = get_settings()
     try:
         with TestClient(app) as c:
             _login(c)
