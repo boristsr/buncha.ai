@@ -24,6 +24,7 @@ from ..db import session_scope
 from ..models import (
     ClientKey,
     ConnectMode,
+    EngineType,
     InviteCode,
     InviteUse,
     KeyPriority,
@@ -109,6 +110,24 @@ def _cap_list(raw: str | None) -> str:
 
 
 templates.env.filters["cap_list"] = _cap_list
+
+
+def _engine_label(raw: str | None) -> str:
+    """Human label for a detected engine family (#91).
+
+    The ``openai`` value is only the *floor* discovery falls back to when an endpoint answers
+    ``/v1/models`` but no distinctive native probe matches — it means "speaks the OpenAI wire
+    format", not "is OpenAI". So the UI renders it as **OpenAI-compatible** rather than over-claiming
+    OpenAI. Every genuinely-detected family (strata, lmstudio, ollama, llama.cpp, vllm, omlx) passes
+    through unchanged. This is display-only: the stored ``Server.engine_type`` value stays ``openai``
+    for the admin API / MCP / routing, which match on that value.
+    """
+    if not raw:
+        return ""
+    return "OpenAI-compatible" if raw == EngineType.openai.value else raw
+
+
+templates.env.filters["engine_label"] = _engine_label
 
 MIN_PASSWORD_LEN = 8
 

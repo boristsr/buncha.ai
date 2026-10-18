@@ -40,7 +40,9 @@ async def _ensure_tables() -> None:
         await conn.run_sync(SQLModel.metadata.create_all)
 
 
-async def _seed() -> tuple[str, str, str, str]:
+async def _seed(
+    engine_type: str = EngineType.strata.value, engine_version: str | None = "0.1.45",
+) -> tuple[str, str, str, str]:
     """A live direct server carrying a detected engine family + version, and one model with a
     context window and capability flags. Returns (username, password, server_name, model_id)."""
     owner_name = f"surf-owner-{uuid.uuid4().hex[:8]}"
@@ -55,7 +57,7 @@ async def _seed() -> tuple[str, str, str, str]:
         srv = Server(
             owner_id=owner.id, name=f"surf-{uuid.uuid4().hex[:8]}", connect_mode=ConnectMode.direct,
             engine_url="http://127.0.0.1:59999", share_scope=ShareScope.owner, enabled=True,
-            status=ServerStatus.online, engine_type=EngineType.strata.value, engine_version="0.1.45",
+            status=ServerStatus.online, engine_type=engine_type, engine_version=engine_version,
         )
         session.add(srv)
         await session.commit()
@@ -102,3 +104,28 @@ def test_model_browser_surfaces_engine_and_capabilities():
         assert model_id in html
         assert "strata" in html
         assert "vision" in html
+
+
+def test_servers_page_labels_openai_floor_as_compatible():
+    """A server discovery could only floor to the generic OpenAI candidate must read as
+    'OpenAI-compatible' on the card, never as a confident 'openai' (#91)."""
+    owner_name, owner_pass, _server_name, _model_id = asyncio.run(
+        _seed(engine_type=EngineType.openai.value, engine_version=None)
+    )
+    with TestClient(app) as c:
+        _login(c, owner_name, owner_pass)
+        html = c.get("/servers").text
+        assert "engine: OpenAI-compatible" in html
+        assert "engine: openai" not in html
+
+
+def test_model_browser_labels_openai_floor_as_compatible():
+    """The model browser's Engine column uses the same label for the generic floor (#91)."""
+    owner_name, owner_pass, _server_name, model_id = asyncio.run(
+        _seed(engine_type=EngineType.openai.value, engine_version=None)
+    )
+    with TestClient(app) as c:
+        _login(c, owner_name, owner_pass)
+        html = c.get("/models").text
+        assert model_id in html
+        assert "OpenAI-compatible" in html
