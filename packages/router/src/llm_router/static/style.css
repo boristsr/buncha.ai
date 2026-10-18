@@ -184,6 +184,12 @@ button.link.danger { color: var(--error); }
 .inline-form label { flex: 1 1 140px; }
 .server-actions { display: flex; gap: 1rem; align-items: center; }
 .row-actions { display: flex; flex-direction: column; gap: 0.25rem; }
+/* #79: live servers collapse to a single scannable row; settings/models hide behind a details. */
+.server-row { gap: 0.5rem; }
+.server-quick { margin-left: auto; }
+.server-settings { margin-top: 0.25rem; }
+.server-settings > summary { cursor: pointer; color: var(--accent); font-size: 0.9rem; }
+.server-settings[open] > summary { margin-bottom: 0.6rem; }
 
 /* Soft-delete tombstones + list filters (§16.8) */
 .filterbar { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin: 0 0 1rem; }

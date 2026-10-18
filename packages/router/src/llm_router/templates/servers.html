@@ -37,145 +37,162 @@
     <button type="submit">Register</button>
   </form>
 
-  <h2>Registered servers</h2>
+  {# #78: live and tombstoned servers are shown in separate sections, never interspersed. #}
+  {% set live_servers = servers | rejectattr('deleted_at') | list %}
+  {% set deleted_servers = servers | selectattr('deleted_at') | list %}
+
+  <h2>Live servers</h2>
   <p class="filterbar">
     Show:
     <a class="chip {% if deleted == 'all' %}chip-active{% endif %}" href="/servers?deleted=all">All</a>
     <a class="chip {% if deleted == 'active' %}chip-active{% endif %}" href="/servers?deleted=active">Active</a>
     <a class="chip {% if deleted == 'deleted' %}chip-active{% endif %}" href="/servers?deleted=deleted">Deleted</a>
   </p>
-  {% if servers %}
-    {% for s in servers %}
-      <div class="card server-card{% if s.deleted_at %} server-deleted{% endif %}">
+  {% if live_servers %}
+    {% for s in live_servers %}
+      {# #79: each live server is a single row (name + status + quick toggle); settings and
+         models collapse behind a details element so the list stays scannable. #}
+      <div class="card server-card server-row">
         {% set owned = user.is_admin or s.owner_id == user.id %}
+        {% set server_models = models.get(s.id, []) %}
         <div class="server-head">
           <strong>{{ s.name }}</strong> <span class="muted">#{{ s.id }}</span>
-          {% if s.deleted_at %}
-            <span class="status status-offline">deleted</span>
-            <span class="muted">anonymized · {{ s.connect_mode.value }}</span>
+          <span class="status status-{{ s.status.value }}">{{ s.status.value }}</span>
+          {% if not s.enabled %}<span class="status status-offline">disabled</span>{% endif %}
+          {% if owned %}
+            <span class="muted">{{ s.connect_mode.value }} · {{ server_models | length }} model(s)</span>
+            {% if s.engine_api_key_enc %}<span class="tag">key set</span>{% endif %}
           {% else %}
-            <span class="status status-{{ s.status.value }}">{{ s.status.value }}</span>
-            {% if not s.enabled %}<span class="status status-offline">disabled</span>{% endif %}
-            {% if owned %}
-              <span class="muted">{{ s.connect_mode.value }} · {{ s.engine_url }}</span>
-              {% if s.engine_api_key_enc %}<span class="tag">key set</span>{% endif %}
-            {% else %}
-              <span class="muted">{{ s.connect_mode.value }} · shared by {{ owner_names.get(s.owner_id, 'another user') }}</span>
-            {% endif %}
+            <span class="muted">{{ s.connect_mode.value }} · shared by {{ owner_names.get(s.owner_id, 'another user') }}</span>
           {% endif %}
-        </div>
-
-        {% if s.deleted_at %}
-          <p class="muted">Deleted server — its metrics and request history are retained for analytics.</p>
-        {% else %}
-        {% if owned %}
-        <form method="post" action="/servers/{{ s.id }}" class="inline-form">
-          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-          <label>Name <input name="name" value="{{ s.name }}" title="{{ SLUG_HINT }}"></label>
-          <label>Engine URL <input name="engine_url" value="{{ s.engine_url }}"></label>
-          <label>Max concurrent
-            <input type="number" name="max_concurrent" min="1" max="64" value="{{ s.max_concurrent }}">
-          </label>
-          <label>Node type
-            <select name="node_type">
-              {% for nt in ['auto', 'fast', 'slow'] %}
-                <option value="{{ nt }}" {% if s.node_type.value == nt %}selected{% endif %}>{{ nt }}</option>
-              {% endfor %}
-            </select>
-          </label>
-          <label>Share scope
-            <select name="share_scope">
-              {% for sc in ['owner', 'all', 'specific'] %}
-                <option value="{{ sc }}" {% if s.share_scope.value == sc %}selected{% endif %}>{{ sc }}</option>
-              {% endfor %}
-            </select>
-          </label>
-          <div class="share-users" data-share-picker>
-            <span class="share-users-label">Share with
-              <span class="muted">(used when scope = <code>specific</code>)</span>
-            </span>
-            {% set granted = shared.get(s.id) or [] %}
-            {% set candidates = all_users | selectattr('id', 'ne', s.owner_id) | list %}
-            {% if candidates %}
-              {# JS builds a searchable picker from these checkboxes and then removes this fallback. #}
-              <div class="user-picker">
-                <input type="search" class="user-search" autocomplete="off"
-                       placeholder="Search users to share with…" aria-label="Search users to share with">
-                <ul class="user-selected" aria-label="Currently shared with"></ul>
-                <ul class="user-candidates" aria-label="Users you can add"></ul>
-              </div>
-              <div class="chip-select user-picker-fallback">
-                {% for u in candidates %}
-                  <label class="chip-check">
-                    <input type="checkbox" name="share_user_ids" value="{{ u.id }}"
-                           data-name="{{ u.username }}" data-admin="{{ '1' if u.is_admin else '0' }}"
-                           {% if u.id in granted %}checked{% endif %}>
-                    {{ u.username }}{% if u.is_admin %} <span class="muted">· admin</span>{% endif %}
-                  </label>
-                {% endfor %}
-              </div>
-            {% else %}
-              <small class="muted">No other users to share with.</small>
-            {% endif %}
-          </div>
-          <label>Engine API key
-            <input type="password" name="upstream_api_key" autocomplete="new-password"
-                   placeholder="{{ 'unchanged' if s.engine_api_key_enc else 'none set' }}">
-            <small class="hint">{% if s.engine_api_key_enc %}Stored — leave blank to keep, type to replace.{% else %}Optional — set if the engine requires a key.{% endif %}</small>
-          </label>
-          <label class="checkbox"><input type="checkbox" name="clear_engine_key" value="1"> Clear stored key</label>
-          <button type="submit">Save settings</button>
-        </form>
-
-        <div class="server-actions">
-          {% if s.connect_mode.value == 'tunnel' %}
-            <form method="post" action="/servers/{{ s.id }}/regenerate" class="inline">
+          {% if owned %}
+            <form method="post" action="/servers/{{ s.id }}/enabled" class="inline server-quick">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-              <button type="submit" class="link">Regenerate token</button>
+              <input type="hidden" name="enabled" value="{{ 'false' if s.enabled else 'true' }}">
+              <button type="submit" class="link">{{ 'Disable' if s.enabled else 'Enable' }}</button>
             </form>
           {% endif %}
-          <form method="post" action="/servers/{{ s.id }}/enabled" class="inline">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-            <input type="hidden" name="enabled" value="{{ 'false' if s.enabled else 'true' }}">
-            <button type="submit" class="link">{{ 'Disable' if s.enabled else 'Enable' }}</button>
-          </form>
-          <form method="post" action="/servers/{{ s.id }}/delete" class="inline"
-                onsubmit="return confirm('Delete server {{ s.name }}? Its metrics and history are kept.');">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-            <button type="submit" class="link danger">Delete</button>
-          </form>
         </div>
-        {% else %}
-          <p class="muted">Shared server — settings, sharing, and deletion are managed by its owner.</p>
-        {% endif %}
 
-        <h3>Models</h3>
-        {% set server_models = models.get(s.id, []) %}
-        {% if server_models %}
-          <table class="data">
-            <thead>
-              <tr><th>Model</th><th>Load state</th><th>Context</th><th>Cost in/out</th></tr>
-            </thead>
-            <tbody>
-              {% for m in server_models %}
-                <tr>
-                  <td>{{ m.model_id }}</td>
-                  <td><span class="status status-{{ m.status.value }}">{{ m.status.value }}</span></td>
-                  <td>{{ m.context_length if m.context_length else '—' }}</td>
-                  <td>{{ m.cost_in_per_mtok if m.cost_in_per_mtok is not none else '—' }} /
-                      {{ m.cost_out_per_mtok if m.cost_out_per_mtok is not none else '—' }}</td>
-                </tr>
-              {% endfor %}
-            </tbody>
-          </table>
-        {% else %}
-          <p class="muted">No models discovered yet.</p>
-        {% endif %}
-        {% endif %}
+        <details class="server-settings">
+          <summary>{{ 'Settings &amp; models' if owned else 'Models' }}</summary>
+
+          {% if owned %}
+            <form method="post" action="/servers/{{ s.id }}" class="inline-form">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <label>Name <input name="name" value="{{ s.name }}" title="{{ SLUG_HINT }}"></label>
+              <label>Engine URL <input name="engine_url" value="{{ s.engine_url }}"></label>
+              <label>Max concurrent
+                <input type="number" name="max_concurrent" min="1" max="64" value="{{ s.max_concurrent }}">
+              </label>
+              <label>Node type
+                <select name="node_type">
+                  {% for nt in ['auto', 'fast', 'slow'] %}
+                    <option value="{{ nt }}" {% if s.node_type.value == nt %}selected{% endif %}>{{ nt }}</option>
+                  {% endfor %}
+                </select>
+              </label>
+              <label>Share scope
+                <select name="share_scope">
+                  {% for sc in ['owner', 'all', 'specific'] %}
+                    <option value="{{ sc }}" {% if s.share_scope.value == sc %}selected{% endif %}>{{ sc }}</option>
+                  {% endfor %}
+                </select>
+              </label>
+              <div class="share-users" data-share-picker>
+                <span class="share-users-label">Share with
+                  <span class="muted">(used when scope = <code>specific</code>)</span>
+                </span>
+                {% set granted = shared.get(s.id) or [] %}
+                {% set candidates = all_users | selectattr('id', 'ne', s.owner_id) | list %}
+                {% if candidates %}
+                  {# JS builds a searchable picker from these checkboxes and then removes this fallback. #}
+                  <div class="user-picker">
+                    <input type="search" class="user-search" autocomplete="off"
+                           placeholder="Search users to share with…" aria-label="Search users to share with">
+                    <ul class="user-selected" aria-label="Currently shared with"></ul>
+                    <ul class="user-candidates" aria-label="Users you can add"></ul>
+                  </div>
+                  <div class="chip-select user-picker-fallback">
+                    {% for u in candidates %}
+                      <label class="chip-check">
+                        <input type="checkbox" name="share_user_ids" value="{{ u.id }}"
+                               data-name="{{ u.username }}" data-admin="{{ '1' if u.is_admin else '0' }}"
+                               {% if u.id in granted %}checked{% endif %}>
+                        {{ u.username }}{% if u.is_admin %} <span class="muted">· admin</span>{% endif %}
+                      </label>
+                    {% endfor %}
+                  </div>
+                {% else %}
+                  <small class="muted">No other users to share with.</small>
+                {% endif %}
+              </div>
+              <label>Engine API key
+                <input type="password" name="upstream_api_key" autocomplete="new-password"
+                       placeholder="{{ 'unchanged' if s.engine_api_key_enc else 'none set' }}">
+                <small class="hint">{% if s.engine_api_key_enc %}Stored — leave blank to keep, type to replace.{% else %}Optional — set if the engine requires a key.{% endif %}</small>
+              </label>
+              <label class="checkbox"><input type="checkbox" name="clear_engine_key" value="1"> Clear stored key</label>
+              <button type="submit">Save settings</button>
+            </form>
+
+            <div class="server-actions">
+              {% if s.connect_mode.value == 'tunnel' %}
+                <form method="post" action="/servers/{{ s.id }}/regenerate" class="inline">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                  <button type="submit" class="link">Regenerate token</button>
+                </form>
+              {% endif %}
+              <form method="post" action="/servers/{{ s.id }}/delete" class="inline"
+                    onsubmit="return confirm('Delete server {{ s.name }}? Its metrics and history are kept.');">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <button type="submit" class="link danger">Delete</button>
+              </form>
+            </div>
+          {% else %}
+            <p class="muted">Shared server — settings, sharing, and deletion are managed by its owner.</p>
+          {% endif %}
+
+          <h3>Models</h3>
+          {% if server_models %}
+            <table class="data">
+              <thead>
+                <tr><th>Model</th><th>Load state</th><th>Context</th><th>Cost in/out</th></tr>
+              </thead>
+              <tbody>
+                {% for m in server_models %}
+                  <tr>
+                    <td>{{ m.model_id }}</td>
+                    <td><span class="status status-{{ m.status.value }}">{{ m.status.value }}</span></td>
+                    <td>{{ m.context_length if m.context_length else '—' }}</td>
+                    <td>{{ m.cost_in_per_mtok if m.cost_in_per_mtok is not none else '—' }} /
+                        {{ m.cost_out_per_mtok if m.cost_out_per_mtok is not none else '—' }}</td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          {% else %}
+            <p class="muted">No models discovered yet.</p>
+          {% endif %}
+        </details>
       </div>
     {% endfor %}
   {% else %}
-    <p class="muted">No servers registered.</p>
+    <p class="muted">No live servers.</p>
+  {% endif %}
+
+  {% if deleted_servers %}
+    <h2>Deleted servers</h2>
+    {% for s in deleted_servers %}
+      <div class="card server-card server-deleted">
+        <div class="server-head">
+          <strong>{{ s.name }}</strong> <span class="muted">#{{ s.id }}</span>
+          <span class="status status-offline">deleted</span>
+          <span class="muted">anonymized · {{ s.connect_mode.value }}</span>
+        </div>
+        <p class="muted">Deleted server — its metrics and request history are retained for analytics.</p>
+      </div>
+    {% endfor %}
   {% endif %}
   <script src="/static/share-picker.js"></script>
 {% endblock %}

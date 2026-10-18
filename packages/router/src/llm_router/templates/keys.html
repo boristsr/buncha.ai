@@ -37,14 +37,18 @@
     <a class="chip {% if deleted == 'active' %}chip-active{% endif %}" href="/keys?deleted=active">Active</a>
     <a class="chip {% if deleted == 'deleted' %}chip-active{% endif %}" href="/keys?deleted=deleted">Revoked</a>
   </p>
-  {% if keys %}
-    {% set lu = last_used if last_used else {} %}
+  {# #80: active and revoked keys are listed in separate sections, never mixed in one table. #}
+  {% set active_keys = keys | rejectattr('revoked_at') | list %}
+  {% set revoked_keys = keys | selectattr('revoked_at') | list %}
+  {% set lu = last_used if last_used else {} %}
+
+  {% if active_keys %}
     <table class="data">
       <thead>
         <tr><th>Name</th><th>Prefix</th><th>Priority</th><th>Private</th><th>Created</th><th>Last used</th><th>Status</th><th></th></tr>
       </thead>
       <tbody>
-        {% for k in keys %}
+        {% for k in active_keys %}
           <tr>
             <td>{{ k.name }} <span class="muted">#{{ k.id }}</span></td>
             <td><code>{{ k.key_prefix }}…</code></td>
@@ -55,24 +59,42 @@
               {% if lu.get(k.id) %}<time class="ts" datetime="{{ lu[k.id] | iso_utc }}">{{ lu[k.id].strftime('%Y-%m-%d %H:%M') }}</time>
               {% else %}<span class="muted">never</span>{% endif %}
             </td>
+            <td><span class="status status-online">active</span></td>
             <td>
-              {% if k.revoked_at %}<span class="status status-offline">revoked</span>
-              {% else %}<span class="status status-online">active</span>{% endif %}
-            </td>
-            <td>
-              {% if not k.revoked_at %}
-                <form method="post" action="/keys/{{ k.id }}/revoke" class="inline"
-                      onsubmit="return confirm('Revoke {{ k.name }}?');">
-                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                  <button type="submit" class="link danger">Revoke</button>
-                </form>
-              {% endif %}
+              <form method="post" action="/keys/{{ k.id }}/revoke" class="inline"
+                    onsubmit="return confirm('Revoke {{ k.name }}?');">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <button type="submit" class="link danger">Revoke</button>
+              </form>
             </td>
           </tr>
         {% endfor %}
       </tbody>
     </table>
-  {% else %}
-    <p class="muted">No keys yet.</p>
+  {% elif deleted != 'deleted' %}
+    <p class="muted">No active keys.</p>
+  {% endif %}
+
+  {% if revoked_keys %}
+    <h2>Revoked keys</h2>
+    <p class="muted">Revoked keys no longer authenticate requests; they are kept so request history stays attributed.</p>
+    <table class="data row-deleted">
+      <thead>
+        <tr><th>Name</th><th>Prefix</th><th>Priority</th><th>Private</th><th>Created</th><th>Revoked</th><th>Status</th></tr>
+      </thead>
+      <tbody>
+        {% for k in revoked_keys %}
+          <tr>
+            <td>{{ k.name }} <span class="muted">#{{ k.id }}</span></td>
+            <td><code>{{ k.key_prefix }}…</code></td>
+            <td>{{ k.priority.value }}</td>
+            <td>{{ 'own only' if k.privacy_mode else 'shared ok' }}</td>
+            <td><time class="ts" datetime="{{ k.created_at | iso_utc }}">{{ k.created_at.strftime('%Y-%m-%d %H:%M') }}</time></td>
+            <td><time class="ts" datetime="{{ k.revoked_at | iso_utc }}">{{ k.revoked_at.strftime('%Y-%m-%d %H:%M') }}</time></td>
+            <td><span class="status status-offline">revoked</span></td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
   {% endif %}
 {% endblock %}

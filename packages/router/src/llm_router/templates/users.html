@@ -29,26 +29,27 @@
     <a class="chip {% if deleted == 'active' %}chip-active{% endif %}" href="/users?deleted=active">Active</a>
     <a class="chip {% if deleted == 'deleted' %}chip-active{% endif %}" href="/users?deleted=deleted">Deleted</a>
   </p>
-  <table class="data">
-    <thead>
-      <tr><th>ID</th><th>Username</th><th>Email</th><th>Admin</th><th>Status</th><th>Actions</th></tr>
-    </thead>
-    <tbody>
-      {% for u in users %}
-        <tr{% if u.deleted_at %} class="row-deleted"{% endif %}>
-          <td>{{ u.id }}</td>
-          <td>{{ u.username }}</td>
-          <td>{{ u.email if u.email else '—' }}</td>
-          <td>{{ 'yes' if u.is_admin else 'no' }}</td>
-          <td>
-            {% if u.deleted_at %}<span class="status status-offline">deleted</span>
-            {% elif u.is_active %}<span class="status status-online">active</span>
-            {% else %}<span class="status status-offline">disabled</span>{% endif %}
-          </td>
-          <td class="row-actions">
-            {% if u.deleted_at %}
-              <span class="muted">anonymized</span>
-            {% else %}
+  {# #80: active and deleted accounts are listed in separate sections, never mixed in one table. #}
+  {% set active_users = users | rejectattr('deleted_at') | list %}
+  {% set deleted_users = users | selectattr('deleted_at') | list %}
+
+  {% if active_users %}
+    <table class="data">
+      <thead>
+        <tr><th>ID</th><th>Username</th><th>Email</th><th>Admin</th><th>Status</th><th>Actions</th></tr>
+      </thead>
+      <tbody>
+        {% for u in active_users %}
+          <tr>
+            <td>{{ u.id }}</td>
+            <td>{{ u.username }}</td>
+            <td>{{ u.email if u.email else '—' }}</td>
+            <td>{{ 'yes' if u.is_admin else 'no' }}</td>
+            <td>
+              {% if u.is_active %}<span class="status status-online">active</span>
+              {% else %}<span class="status status-offline">disabled</span>{% endif %}
+            </td>
+            <td class="row-actions">
               <form method="post" action="/users/{{ u.id }}/toggle-admin" class="inline">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                 <button type="submit" class="link">{{ 'revoke admin' if u.is_admin else 'make admin' }}</button>
@@ -64,12 +65,35 @@
                   <button type="submit" class="link danger">delete</button>
                 </form>
               {% endif %}
-            {% endif %}
-          </td>
-        </tr>
-      {% endfor %}
-    </tbody>
-  </table>
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% elif deleted != 'deleted' %}
+    <p class="muted">No active accounts.</p>
+  {% endif %}
+
+  {% if deleted_users %}
+    <h2>Deleted accounts</h2>
+    <p class="muted">Deleted accounts are anonymized; their request history and server metrics are retained for analytics.</p>
+    <table class="data row-deleted">
+      <thead>
+        <tr><th>ID</th><th>Username</th><th>Email</th><th>Admin</th><th>Status</th></tr>
+      </thead>
+      <tbody>
+        {% for u in deleted_users %}
+          <tr>
+            <td>{{ u.id }}</td>
+            <td>{{ u.username }}</td>
+            <td>{{ u.email if u.email else '—' }}</td>
+            <td>{{ 'yes' if u.is_admin else 'no' }}</td>
+            <td><span class="status status-offline">deleted</span></td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% endif %}
 
   <h2>Pending signup requests</h2>
   {% if pending %}
