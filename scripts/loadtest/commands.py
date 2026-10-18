@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import random
+import sys
 import time
 from collections import Counter, deque
 from dataclasses import dataclass, field
@@ -294,6 +295,9 @@ async def cmd_soak(
                 f"recent_reqs={done:>4} p50={percentile(window, 50):.0f}ms p95={percentile(window, 95):.0f}ms "
                 f"streak_fail={stats.consecutive_failures:>3} reconnects={stats.transport_errors:>3}"
             )
+            # Flush so redirected progress lands on disk live: a soak is meant to report periodically,
+            # and block-buffering (file redirection) would lose every checkpoint if the run is cut short.
+            sys.stdout.flush()
 
     tasks = [asyncio.create_task(worker()) for _ in range(concurrency)]
     report_task = asyncio.create_task(reporter())
