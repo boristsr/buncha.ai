@@ -434,6 +434,114 @@ async def routing_by_model(
     return out[:limit]
 
 
+# --------------------------------------------------------------------------- speed analytics (#86)
+# Columns a speed report aggregates over, in a fixed tuple order.
+_SPEED_COLS = (
+    RequestLog.status, RequestLog.latency_ms, RequestLog.ttft_ms,
+    RequestLog.prompt_tokens, RequestLog.completion_tokens,
+)
+_SP_ST, _SP_LAT, _SP_TTFT, _SP_PROMPT, _SP_COMPL = range(5)
+
+
+def _speed_metrics(rows: list[tuple], min_samples: int) -> dict:
+    """Prefill / decode / output tokens-per-second over served requests, with confidence.
+
+    Each rate is the mean of the per-request rates (same formulas as `_derived`). A rate is only
+    reported when at least ``min_samples`` requests actually produced one — a single sample is never
+    enough to rank a model, so a lone fast (or slow) request cannot skew the number. The per-metric
+    sample counts are returned so an agent knows how much each rate is worth.
+
+    decode_tps is only meaningful for streamed requests that report usage: a non-streamed request has
+    ``ttft ≈ latency`` so its decode window collapses to ~0 and is excluded here (and by the
+    ``latency > ttft`` guard).
+    """
+    served = [r for r in rows if r[_SP_ST] < 400]
+    prefill_vals: list[float] = []
+    decode_vals: list[float] = []
+    output_vals: list[float] = []
+    for r in served:
+        lat, ttft, ptok, ctok = r[_SP_LAT], r[_SP_TTFT], r[_SP_PROMPT], r[_SP_COMPL]
+        if ptok and ttft and ttft > 0:
+            prefill_vals.append(ptok / (ttft / 1000.0))
+        if ctok and lat is not None and ttft is not None and lat > ttft:
+            decode_vals.append(ctok / ((lat - ttft) / 1000.0))
+        if ctok and lat and lat > 0:
+            output_vals.append(ctok / (lat / 1000.0))
+
+    def rate(vals: list[float]) -> float | None:
+        if len(vals) < min_samples:
+            return None
+        return round(sum(vals) / len(vals), 1)
+
+    return {
+        "samples": len(served),
+        "prefill_samples": len(prefill_vals),
+        "decode_samples": len(decode_vals),
+        "output_samples": len(output_vals),
+        "prefill_tps": rate(prefill_vals),
+        "decode_tps": rate(decode_vals),
+        "output_tps": rate(output_vals),
+    }
+
+
+async def speed_report(
+    db: AsyncSession,
+    *,
+    since: datetime,
+    user_id: int | None = None,
+    min_samples: int = 3,
+    limit: int = 50,
+) -> dict:
+    """Tokens-per-second at three granularities: per model, per server, per (server, model).
+
+    Per-model-on-server groups by ``model_resolved`` — the concrete model actually served — not
+    ``model_requested`` (which may name a virtual profile). Returns the three lists plus the
+    ``window`` start and the ``min_samples`` gate so callers can reason about confidence.
+    """
+    conds = _window([], since, user_id)
+    rows = (
+        await db.exec(
+            select(RequestLog.server_id, RequestLog.model_resolved, Server.name, *_SPEED_COLS)
+            .outerjoin(Server, RequestLog.server_id == Server.id)
+            .where(*conds)
+        )
+    ).all()
+
+    by_model: dict[str, list[tuple]] = defaultdict(list)
+    by_server: dict[int | None, list[tuple]] = defaultdict(list)
+    by_server_model: dict[tuple[int | None, str], list[tuple]] = defaultdict(list)
+    server_names: dict[int | None, str | None] = {}
+    for row in rows:
+        sid, mres, sname = row[0], row[1], row[2]
+        metrics_row = row[3:]
+        by_server[sid].append(metrics_row)
+        server_names[sid] = sname
+        if mres:  # a concrete model was served; group it per-model and per-(server,model)
+            by_model[mres].append(metrics_row)
+            by_server_model[(sid, mres)].append(metrics_row)
+
+    models = [{"model": m, **_speed_metrics(v, min_samples)} for m, v in by_model.items()]
+    servers = [
+        {"server_id": sid, "server_name": server_names.get(sid), **_speed_metrics(v, min_samples)}
+        for sid, v in by_server.items()
+    ]
+    server_models = [
+        {"server_id": sid, "server_name": server_names.get(sid), "model": mres,
+         **_speed_metrics(v, min_samples)}
+        for (sid, mres), v in by_server_model.items()
+    ]
+    for lst in (models, servers, server_models):
+        lst.sort(key=lambda d: d["samples"], reverse=True)
+
+    return {
+        "window_start": since.isoformat(),
+        "min_samples": min_samples,
+        "models": models[:limit],
+        "servers": servers[:limit],
+        "server_models": server_models[:limit],
+    }
+
+
 async def recent_requests(
     db: AsyncSession, *, since: datetime, user_id: int | None = None, limit: int = 50
 ) -> list[dict]:

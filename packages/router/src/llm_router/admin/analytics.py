@@ -131,6 +131,24 @@ async def get_routing_models(
     return await analytics.routing_by_model(db, since=_since(window), user_id=_scope(user))
 
 
+@router.get("/speed")
+async def get_speed(
+    window: str = Query(default="24h"),
+    min_samples: int = Query(default=3, ge=1, le=100),
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(session_scope),
+) -> dict:
+    """Tokens/sec per model, per server, and per (server, model) — prefill + decode + output (#86).
+
+    Each rate is gated on at least `min_samples` served requests that produced one, so a lone sample
+    never ranks a model; every entry carries its sample counts and the window so an agent can judge
+    confidence. Per-model-on-server groups by the concrete model actually served (`model_resolved`).
+    """
+    return await analytics.speed_report(
+        db, since=_since(window), user_id=_scope(user), min_samples=min_samples
+    )
+
+
 @router.get("/requests")
 async def get_requests(
     window: str = Query(default="24h"),

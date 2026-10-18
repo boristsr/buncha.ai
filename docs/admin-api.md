@@ -278,7 +278,10 @@ schema (`ServerCreate`, `KeyCreate`, `VirtualProfileCreate`, `UserCreate`, …).
 ### Model catalog & capacity (`/model-catalog`, `/model-capacity`) — agent-facing model intelligence
 - `GET /model-catalog` → `ModelCatalogOut` rows: the concrete models you can route to, with the exact
   `public_id` (`<server>/<model_id>`) to send to `/v1`, plus `context_length`, normalized
-  `capabilities` (#85) and the hosting server's `engine_type` (#87).
+  `capabilities` (#85) and the hosting server's `engine_type` (#87). Each row also carries a speed
+  profile (#86) — `prefill_tps` / `decode_tps` / `output_tps` / `ewma_tps` over `window` (default
+  `24h`) with the `samples` behind each rate — so an agent can rank models by speed from the same
+  call it uses to discover them.
 - `GET /model-capacity` → `ModelCapacityOut` rows (#83): for each model, `capacity` = the sum of
   `max_concurrent` across the **live, enabled** servers offering it, and `servers[]` naming each
   contributor. Use it to self-throttle instead of guessing.
@@ -304,6 +307,11 @@ Both are scoped like the server CRUD surface: an admin sees every server, a norm
 - `GET /analytics/summary`, `/timeseries`, `/servers`, `/models`, `/users`, `/keys`, `/live`,
   `/routing`, `/routing/servers`, `/routing/models`, `/requests`. Non-admins see only their own
   scope; admins see everything.
+- `GET /analytics/speed?window=24h&min_samples=3` — tokens-per-second at three granularities
+  (#86): `models` (per model), `servers` (per server), and `server_models` (per model-on-server,
+  grouped by the concrete model actually served). Each entry carries `prefill_tps`, `decode_tps`,
+  `output_tps` and the sample counts behind them. A rate is `null` until `min_samples` served
+  requests produced one, so a lone request never ranks a model.
 
 ---
 

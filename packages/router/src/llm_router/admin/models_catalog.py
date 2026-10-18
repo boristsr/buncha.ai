@@ -4,22 +4,43 @@ The concrete models a caller can route to, scoped exactly like the server CRUD s
 an admin sees every server's models, a normal user sees only models on servers they own.
 This is the data behind the MCP ``list_models`` tool and gives agents the exact
 ``<server>/<model_id>`` ids to send to ``/v1``.
+
+Each row also carries a speed profile (#86) — prefill / decode / output tokens-per-second over a
+recent window for that model on that server, plus the server's live EWMA — so an agent ranking
+models by speed can do it from the same call it already uses to discover them. Rates are gated on a
+minimum sample count; the sample counts and window ride along so the agent knows the confidence.
 """
 from __future__ import annotations
 
 import json
+from datetime import datetime, timedelta
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..auth.deps import require_user
 from ..db import session_scope
-from ..models import Server, ServerModel, User
+from ..models import Server, ServerModel, User, utcnow
+from ..monitor import analytics
 from ..names import public_id
+from ..routing.metrics import metrics_registry
 from ..schemas.admin import ModelCatalogOut
 
 router = APIRouter(prefix="/admin/api/v1/model-catalog", tags=["admin-models"])
+
+_WINDOW_HOURS = {"1h": 1, "24h": 24, "7d": 168, "30d": 720}
+
+
+def _since(window: str) -> datetime:
+    hours = _WINDOW_HOURS.get(window)
+    if hours is None:
+        try:
+            hours = int(window)
+        except (TypeError, ValueError):
+            hours = 24
+    hours = max(1, min(hours, 720))
+    return utcnow() - timedelta(hours=hours)
 
 
 def _capabilities(sm: ServerModel) -> dict[str, bool]:
@@ -32,6 +53,7 @@ def _capabilities(sm: ServerModel) -> dict[str, bool]:
 
 @router.get("", response_model=list[ModelCatalogOut])
 async def list_models(
+    window: str = Query("24h", description="Speed look-back: 1h/24h/7d/30d or a number of hours."),
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> list[ModelCatalogOut]:
@@ -51,18 +73,38 @@ async def list_models(
             )
         )
     ).all()
-    out = [
-        ModelCatalogOut(
-            public_id=public_id(names[sm.server_id], sm.model_id),
-            server_id=sm.server_id,
-            server=names[sm.server_id],
-            model_id=sm.model_id,
-            status=sm.status.value,
-            context_length=sm.context_length,
-            capabilities=_capabilities(sm),
-            engine_type=engines.get(sm.server_id),
+
+    # Speed per (server, model_resolved) over the window, scoped to the caller (#86). model_resolved
+    # is the concrete engine id, which is exactly the catalog's model_id.
+    speed = await analytics.speed_report(
+        db, since=_since(window), user_id=(None if user.is_admin else user.id)
+    )
+    speed_map = {(sm["server_id"], sm["model"]): sm for sm in speed["server_models"]}
+
+    out = []
+    for sm in rows:
+        sp = speed_map.get((sm.server_id, sm.model_id))
+        m = metrics_registry.peek(sm.server_id)
+        out.append(
+            ModelCatalogOut(
+                public_id=public_id(names[sm.server_id], sm.model_id),
+                server_id=sm.server_id,
+                server=names[sm.server_id],
+                model_id=sm.model_id,
+                status=sm.status.value,
+                context_length=sm.context_length,
+                capabilities=_capabilities(sm),
+                engine_type=engines.get(sm.server_id),
+                prefill_tps=sp["prefill_tps"] if sp else None,
+                decode_tps=sp["decode_tps"] if sp else None,
+                output_tps=sp["output_tps"] if sp else None,
+                ewma_tps=round(m.ewma_tps, 1) if m and m.ewma_tps is not None else None,
+                samples=sp["samples"] if sp else 0,
+                prefill_samples=sp["prefill_samples"] if sp else 0,
+                decode_samples=sp["decode_samples"] if sp else 0,
+                output_samples=sp["output_samples"] if sp else 0,
+                window=window,
+            )
         )
-        for sm in rows
-    ]
     out.sort(key=lambda c: c.public_id)
     return out

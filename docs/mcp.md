@@ -66,7 +66,7 @@ LLM_ROUTER_ADMIN_TOKEN=lr-admin-… uv run llm-router-mcp --transport streamable
 | `regenerate_token(server_id)` | Mint a fresh `tunnel_token` + `docker_command` (shown once); invalidates the old one. |
 | `delete_server(server_id)` | Soft-delete (tombstone); metrics and request attribution are preserved. |
 | `connect_instructions(server_id)` | Copy-pasteable agent command **without** rotating the token (non-destructive). |
-| `list_models()` | Concrete models routable from this token's servers, with exact `<server>/<model_id>` ids. |
+| `list_models()` | Concrete models routable from this token's servers, with exact `<server>/<model_id>` ids, plus a speed profile (#86): prefill/decode/output tokens-per-second and the sample counts behind them. |
 | `model_capacity(model=None)` | Concurrency a model can back: live servers offering it × their `max_concurrent`. Omit `model` for all models; pass a bare model id for one model + its contributing servers. |
 
 ## The configure-a-live-server flow

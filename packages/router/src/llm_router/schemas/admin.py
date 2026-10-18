@@ -173,6 +173,18 @@ class ModelCatalogOut(BaseModel):
     # absent key means "unknown". Empty when the engine exposes nothing.
     capabilities: dict[str, bool] = {}
     engine_type: str | None = None  # detected engine family of the hosting server (#87)
+    # Speed (#86): tokens/sec over a recent window for this model on this server, from served
+    # requests. A rate is None when too few samples produced it (see `samples` / per-metric counts);
+    # `ewma_tps` is the server's live smoothed rate. `window` is the look-back the rates cover.
+    prefill_tps: float | None = None
+    decode_tps: float | None = None
+    output_tps: float | None = None
+    ewma_tps: float | None = None
+    samples: int = 0
+    prefill_samples: int = 0
+    decode_samples: int = 0
+    output_samples: int = 0
+    window: str = "24h"
 
 
 class ModelCapacityServer(BaseModel):
