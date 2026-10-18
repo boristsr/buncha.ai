@@ -62,6 +62,7 @@ class EngineType(str, enum.Enum):
     ollama = "ollama"
     llama_cpp = "llama.cpp"
     lmstudio = "lmstudio"
+    strata = "strata"
     openai = "openai"
     unknown = "unknown"
 

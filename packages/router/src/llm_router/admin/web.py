@@ -91,6 +91,25 @@ def _iso_utc(dt: datetime | None) -> str:
 
 templates.env.filters["iso_utc"] = _iso_utc
 
+
+def _cap_list(raw: str | None) -> str:
+    """Render a ``ServerModel.capabilities_json`` blob as a short human list of the flags it
+    reports true (#engine surfacing). An empty blob or a parse error renders as an empty string,
+    so the template can fall back to an em dash."""
+    if not raw:
+        return ""
+    import json
+    try:
+        caps = json.loads(raw)
+    except (ValueError, TypeError):
+        return ""
+    if not isinstance(caps, dict):
+        return ""
+    return ", ".join(flag for flag, on in caps.items() if on is True)
+
+
+templates.env.filters["cap_list"] = _cap_list
+
 MIN_PASSWORD_LEN = 8
 
 router = APIRouter()
@@ -1333,6 +1352,7 @@ async def models_page(
     )
     servers = await authorized_servers(db, principal)
     server_names = {s.id: s.name for s in servers}
+    server_engine = {s.id: s.engine_type for s in servers}
     concrete: list[dict] = []
     if servers:
         rows = (await db.exec(select(ServerModel).where(ServerModel.server_id.in_(list(server_names))))).all()
@@ -1344,6 +1364,9 @@ async def models_page(
                 "public_id": public_id(name, sm.model_id),
                 "server": name,
                 "model_id": sm.model_id,
+                # #engine: the hosting server's detected family + this model's capability flags.
+                "engine_type": server_engine.get(sm.server_id),
+                "capabilities_json": sm.capabilities_json,
                 "status": sm.status.value,
                 "context_length": sm.context_length,
             })

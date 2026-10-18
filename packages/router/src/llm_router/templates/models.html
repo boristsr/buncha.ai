@@ -13,15 +13,17 @@
     <div class="table-scroll">
     <table class="data model-browser">
       <thead>
-        <tr><th>Model id</th><th>Server</th><th>Status</th><th>Context</th><th></th></tr>
+        <tr><th>Model id</th><th>Server</th><th>Engine</th><th>Status</th><th>Context</th><th>Capabilities</th><th></th></tr>
       </thead>
       <tbody>
         {% for m in concrete %}
           <tr>
             <td><code class="copyable">{{ m.public_id }}</code></td>
             <td>{{ m.server }}</td>
+            <td>{{ m.engine_type or '—' }}</td>
             <td>{{ m.status }}</td>
             <td>{{ m.context_length if m.context_length is not none else '—' }}</td>
+            <td>{{ (m.capabilities_json | cap_list) or '—' }}</td>
             <td><button type="button" class="link copy-btn" data-copy="{{ m.public_id }}">Copy</button></td>
           </tr>
         {% endfor %}

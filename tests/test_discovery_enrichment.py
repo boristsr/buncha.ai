@@ -83,6 +83,64 @@ def _ollama_app() -> FastAPI:
     return app
 
 
+def _lmstudio_real_app() -> FastAPI:
+    """LM Studio's real /api/v0/models shape: max_context_length (not max_context), a capabilities
+    list, and a per-model type that distinguishes vlm / embeddings."""
+    app = FastAPI()
+
+    @app.get("/v1/models")
+    async def models():
+        return {"object": "list", "data": [
+            {"id": "gemma-embed", "object": "model", "owned_by": "lmstudio"},
+            {"id": "gemma-vlm", "object": "model", "owned_by": "lmstudio"},
+            {"id": "gemma-llm", "object": "model", "owned_by": "lmstudio"},
+        ]}
+
+    @app.get("/api/v0/models")
+    async def native():
+        return {"object": "list", "data": [
+            {"id": "gemma-embed", "type": "embeddings", "max_context_length": 512, "state": "not-loaded"},
+            {"id": "gemma-vlm", "type": "vlm", "max_context_length": 131072,
+             "capabilities": ["tool_use"], "state": "not-loaded"},
+            {"id": "gemma-llm", "type": "llm", "max_context_length": 32768,
+             "capabilities": ["tool_use"], "state": "loaded"},
+        ]}
+
+    return app
+
+
+def _strata_app() -> FastAPI:
+    app = FastAPI()
+
+    @app.get("/v1/models")
+    async def models():
+        return {"object": "list", "data": [{
+            "id": "qwen3.8-flash", "object": "model",
+            "meta": {"n_ctx": 131072},
+            "architecture": {"input_modalities": ["text", "image"]},
+            "status": {"value": "loaded"},
+        }]}
+
+    @app.get("/models")
+    async def native():
+        return {"object": "list", "data": [{
+            "id": "qwen3.8-flash", "object": "model",
+            "meta": {"n_ctx": 131072},
+            "architecture": {"input_modalities": ["text", "image"]},
+        }]}
+
+    @app.get("/health")
+    async def health():
+        return {"status": "ok", "service": "strata", "max_context": 131072, "images": True,
+                "model": "qwen3.8-flash"}
+
+    @app.get("/metrics")
+    async def metrics():
+        return {"engine": {"version": "0.1.45", "max_context": 131072}}
+
+    return app
+
+
 # --------------------------------------------------------------------------- harness
 def _free_port() -> int:
     s = socket.socket()
@@ -169,6 +227,23 @@ def test_lmstudio_context_and_capabilities():
     assert caps.get("vision") is False  # reported False is preserved, not treated as unknown
 
 
+def test_lmstudio_real_api_shape():
+    # Current LM Studio spells the context window ``max_context_length`` (the bug: the enricher
+    # read ``max_context`` and got nothing). A ``tool_use`` capability maps to tools; the model
+    # ``type`` distinguishes vlm (vision) from embeddings (embedding), which the caps list omits.
+    models = asyncio.run(_discover(_lmstudio_real_app()))
+    ctx, caps = models["gemma-llm"]
+    assert ctx == 32768  # read from max_context_length
+    assert caps.get("tools") is True
+    vlm_ctx, vlm_caps = models["gemma-vlm"]
+    assert vlm_ctx == 131072
+    assert vlm_caps.get("vision") is True  # inferred from type == vlm
+    assert vlm_caps.get("tools") is True  # capabilities list carried through
+    embed_ctx, embed_caps = models["gemma-embed"]
+    assert embed_ctx == 512
+    assert embed_caps.get("embedding") is True  # inferred from type == embeddings
+
+
 def test_llamacpp_context_and_capabilities():
     models = asyncio.run(_discover(_llamacpp_app()))
     ctx, caps = models["llama"]
@@ -184,6 +259,15 @@ def test_ollama_context_and_capabilities():
     assert caps.get("tools") is True
     assert caps.get("vision") is True
     assert "completion" not in caps  # unmapped names are dropped from the normalized vocabulary
+
+
+def test_strata_context_and_capabilities():
+    # Strata nests the window under meta.n_ctx on /v1/models (cross-checked against /health
+    # max_context) and its input types under architecture.input_modalities (image -> vision).
+    models = asyncio.run(_discover(_strata_app()))
+    ctx, caps = models["qwen3.8-flash"]
+    assert ctx == 131072
+    assert caps.get("vision") is True
 
 
 def test_catalog_exposes_capabilities_and_engine():

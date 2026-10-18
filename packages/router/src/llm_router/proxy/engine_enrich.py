@@ -58,9 +58,9 @@ async def _post_json(client: httpx.AsyncClient, path: str, body: dict):
 def _map_cap(name: str) -> str | None:
     """Map an engine's varied capability spelling onto the normalized vocabulary."""
     name = name.strip().lower()
-    if name in ("tools", "tool_calling", "tool-calling", "function_calling", "functions"):
+    if name in ("tools", "tool_calling", "tool-calling", "function_calling", "functions", "tool_use"):
         return "tools"
-    if name in ("vision", "images", "image_input", "mmproj", "multimodal", "is_multimodal"):
+    if name in ("vision", "images", "image", "image_input", "mmproj", "multimodal", "is_multimodal"):
         return "vision"
     if name == "audio":
         return "audio"
@@ -115,10 +115,23 @@ async def _enrich_lmstudio(client: httpx.AsyncClient) -> dict[str, dict]:
         for obj in data["data"]:
             if not isinstance(obj, dict) or not obj.get("id"):
                 continue
-            ctx = obj.get("max_context")
+            # LM Studio spells the context window ``max_context_length`` in the current API; older
+            # builds used ``max_context``. Read the current key first, fall back to the legacy one.
+            ctx = obj.get("max_context_length")
+            if not isinstance(ctx, int):
+                ctx = obj.get("max_context")
+            caps = normalize_capabilities(obj.get("capabilities"))
+            # The ``capabilities`` list flags tool_use but omits vision/embedding; the model ``type``
+            # distinguishes them (vlm -> vision, embeddings -> embedding). Infer only when not already
+            # reported so an explicit False is preserved.
+            mtype = str(obj.get("type", "")).strip().lower()
+            if mtype == "vlm":
+                caps.setdefault("vision", True)
+            elif mtype in ("embeddings", "embedding"):
+                caps.setdefault("embedding", True)
             out[str(obj["id"])] = {
                 "context_length": ctx if isinstance(ctx, int) else None,
-                "capabilities": normalize_capabilities(obj.get("capabilities")),
+                "capabilities": caps,
             }
     return out
 
@@ -170,6 +183,38 @@ async def _enrich_ollama(client: httpx.AsyncClient, model_ids: list[str]) -> dic
     return out
 
 
+async def _enrich_strata(client: httpx.AsyncClient, model_ids: list[str]) -> dict[str, dict]:
+    """Strata nests each model's context in ``meta.n_ctx`` and its input types in
+    ``architecture.input_modalities`` (image -> vision). The engine context from ``/health`` fills
+    any advertised model Strata lists but has not loaded (its ``meta`` is then absent)."""
+    data = await _get_json(client, "/models") or await _get_json(client, "/v1/models")
+    out: dict[str, dict] = {}
+    if isinstance(data, dict) and isinstance(data.get("data"), list):
+        for obj in data["data"]:
+            if not isinstance(obj, dict) or not obj.get("id"):
+                continue
+            meta = obj.get("meta") if isinstance(obj.get("meta"), dict) else {}
+            ctx = meta.get("n_ctx")
+            arch = obj.get("architecture") if isinstance(obj.get("architecture"), dict) else {}
+            out[str(obj["id"])] = {
+                "context_length": ctx if isinstance(ctx, int) else None,
+                "capabilities": normalize_capabilities(arch.get("input_modalities")),
+            }
+    if not out or any(v["context_length"] is None for v in out.values()):
+        health = await _get_json(client, "/health")
+        engine_ctx = health.get("max_context") if isinstance(health, dict) else None
+        engine_ctx = engine_ctx if isinstance(engine_ctx, int) else None
+        images = isinstance(health, dict) and health.get("images") is True
+        if engine_ctx is not None or images:
+            for mid in model_ids:
+                entry = out.setdefault(mid, {"context_length": None, "capabilities": {}})
+                if entry["context_length"] is None and engine_ctx is not None:
+                    entry["context_length"] = engine_ctx
+                if images:
+                    entry["capabilities"].setdefault("vision", True)
+    return out
+
+
 async def enrich_models(client: httpx.AsyncClient, engine_type: str | None, model_ids: list[str]) -> dict[str, dict]:
     """Return ``{model_id: {"context_length": int|None, "capabilities": {flag: bool}}}`` from the
     engine's native endpoint. Empty when the engine family exposes nothing extra (vLLM, hosted
@@ -180,4 +225,6 @@ async def enrich_models(client: httpx.AsyncClient, engine_type: str | None, mode
         return await _enrich_llamacpp(client, model_ids)
     if engine_type == EngineType.ollama.value:
         return await _enrich_ollama(client, model_ids)
+    if engine_type == EngineType.strata.value:
+        return await _enrich_strata(client, model_ids)
     return {}

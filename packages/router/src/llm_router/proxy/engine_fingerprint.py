@@ -52,13 +52,36 @@ async def fingerprint_engine(client: httpx.AsyncClient, model_entries: list) -> 
     if isinstance(data, dict) and "version" in data:
         return EngineType.ollama.value, str(data["version"])
 
-    # LM Studio: /api/v0/models returns rich objects (max_context / capabilities / state).
+    # LM Studio: /api/v0/models returns rich objects (max_context_length / capabilities / state).
     data = await _get_json(client, "/api/v0/models")
     if isinstance(data, dict) and isinstance(data.get("data"), list):
         objs = data["data"]
-        if any(isinstance(o, dict) and ("max_context" in o or "capabilities" in o or "state" in o) for o in objs):
+        keys = ("max_context", "max_context_length", "capabilities", "state", "publisher")
+        if any(isinstance(o, dict) and any(k in o for k in keys) for o in objs):
             version = data.get("version")
             return EngineType.lmstudio.value, str(version) if version is not None else None
+
+    # Strata: /health names its service explicitly ("service":"strata") and reports the engine
+    # context. Its version comes from /metrics engine.version (JSON) or the /props build_info
+    # line ("Strata <version>"). Strata also answers /props and /metrics, so match it BEFORE the
+    # llama.cpp and vLLM probes it would otherwise partly satisfy (its /metrics text carries
+    # strata:* series, and its /props has no top-level general/model/n_ctx that llama.cpp keys on).
+    data = await _get_json(client, "/health")
+    if isinstance(data, dict) and str(data.get("service", "")).strip().lower() == "strata":
+        version = None
+        metrics = await _get_json(client, "/metrics")
+        if isinstance(metrics, dict) and isinstance(metrics.get("engine"), dict):
+            v = metrics["engine"].get("version")
+            if v is not None:
+                version = str(v)
+        if version is None:
+            props = await _get_json(client, "/props")
+            if isinstance(props, dict) and isinstance(props.get("build_info"), str):
+                build = props["build_info"].strip()
+                parts = build.split()
+                if parts and parts[0].lower() == "strata" and len(parts) > 1:
+                    version = parts[-1]
+        return EngineType.strata.value, version
 
     # llama.cpp server: /props exposes general/model config (n_ctx, mmproj).
     data = await _get_json(client, "/props")
@@ -74,6 +97,12 @@ async def fingerprint_engine(client: httpx.AsyncClient, model_entries: list) -> 
             text = resp.text
         except Exception:
             text = ""
+        # Strata's distinctive Prometheus namespace (strata:*) is checked FIRST, so a deployment
+        # whose /health is unreachable is not mistaken for vLLM (its metrics may even echo vllm:*
+        # help lines). Match the series prefix, not the bare word, so a vLLM server that merely
+        # mentions "strata" in a model label is not misread.
+        if "strata:" in text:
+            return EngineType.strata.value, None
         if "vllm" in text:
             return EngineType.vllm.value, None
 

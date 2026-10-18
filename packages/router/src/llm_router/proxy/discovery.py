@@ -23,11 +23,16 @@ _LOADING = {"loading", "warming", "starting", "partial"}
 _UNLOADED = {"unloaded", "evicted", "not loaded", "cold", "offloaded"}
 
 # Engine families whose native endpoint carries context length and capabilities (#84, #85).
-_ENRICH_ENGINES = {EngineType.lmstudio.value, EngineType.llama_cpp.value, EngineType.ollama.value}
+_ENRICH_ENGINES = {
+    EngineType.lmstudio.value, EngineType.llama_cpp.value, EngineType.ollama.value, EngineType.strata.value,
+}
 
 
 def _normalize_load_state(entry: dict) -> ModelStatus:
     raw = entry.get("status") or entry.get("state") or entry.get("load_state")
+    # Some engines (Strata) report a dict like ``{"value": "loaded"}`` instead of a bare string.
+    if isinstance(raw, dict):
+        raw = raw.get("value") or raw.get("state")
     if isinstance(raw, str):
         s = raw.strip().lower()
         if s in _READY:
@@ -46,14 +51,16 @@ def _context_length(entry: dict) -> int | None:
     nested objects, and the Ollama-style ``<arch>.context_length`` model_info map. Engines that
     expose nothing here are enriched from their native endpoint instead (see engine_enrich).
     """
-    for key in ("context_length", "max_context", "n_ctx", "max_model_len", "max_position_embeddings", "context"):
+    for key in ("context_length", "max_context", "max_context_length", "n_ctx", "max_model_len", "max_position_embeddings", "context"):
         val = entry.get(key)
         if isinstance(val, int):
             return val
-    for nested_key in ("properties", "parameters", "details"):
+    # Strata nests the window under ``meta.n_ctx``; LM Studio/others nest it under properties/
+    # parameters/details. Scan each nested object for the same spellings.
+    for nested_key in ("properties", "parameters", "details", "meta"):
         nested = entry.get(nested_key)
         if isinstance(nested, dict):
-            for key in ("context_length", "max_context", "n_ctx", "num_ctx"):
+            for key in ("context_length", "max_context", "max_context_length", "n_ctx", "num_ctx"):
                 val = nested.get(key)
                 if isinstance(val, int):
                     return val

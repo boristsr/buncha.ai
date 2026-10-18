@@ -70,6 +70,58 @@ def _llamacpp_app() -> FastAPI:
     return app
 
 
+def _strata_app() -> FastAPI:
+    app = FastAPI()
+
+    @app.get("/v1/models")
+    async def models():
+        return {"object": "list", "data": [{
+            "id": "qwen3.8-flash", "object": "model",
+            "meta": {"n_ctx": 131072},
+            "architecture": {"input_modalities": ["text", "image"]},
+            "status": {"value": "loaded"},
+        }]}
+
+    # Strata's /props keys differently from llama.cpp: no top-level general/model/n_ctx. The
+    # llama.cpp probe must not claim it; only its build_info line reveals the engine + version.
+    @app.get("/props")
+    async def props():
+        return {"build_info": "Strata 0.1.45", "model_alias": "qwen3.8-flash", "total_slots": 1,
+                "default_generation_settings": {"n_ctx": 131072}}
+
+    # /health names the service explicitly — the primary, unambiguous discriminator.
+    @app.get("/health")
+    async def health():
+        return {"status": "ok", "service": "strata", "max_context": 131072, "images": True,
+                "model": "qwen3.8-flash"}
+
+    # Strata's default /metrics (no Accept negotiation) is JSON and carries the engine version.
+    @app.get("/metrics")
+    async def metrics():
+        return {"engine": {"version": "0.1.45", "engine": "0.1.45", "max_context": 131072}}
+
+    return app
+
+
+def _strata_metrics_only_app() -> FastAPI:
+    """A Strata deployment whose /health is not routed (404): detection must still fall back to the
+    distinctive strata:* Prometheus namespace instead of the vLLM floor."""
+    app = FastAPI()
+
+    @app.get("/v1/models")
+    async def models():
+        return {"object": "list", "data": [{"id": "qwen3.8-flash", "object": "model"}]}
+
+    @app.get("/metrics")
+    async def metrics():
+        return PlainTextResponse(
+            "# HELP strata:engine_max_context Engine context window\n"
+            "# TYPE strata:engine_max_context gauge\nstrata:engine_max_context 131072\n"
+        )
+
+    return app
+
+
 def _vllm_app() -> FastAPI:
     app = FastAPI()
 
@@ -191,6 +243,20 @@ def test_fingerprint_llamacpp():
     engine_type, version = asyncio.run(_detect(_llamacpp_app()))
     assert engine_type == EngineType.llama_cpp.value
     assert version == "b2000"
+
+
+def test_fingerprint_strata():
+    # /health names the service; the version comes from /metrics engine.version.
+    engine_type, version = asyncio.run(_detect(_strata_app()))
+    assert engine_type == EngineType.strata.value
+    assert version == "0.1.45"
+
+
+def test_fingerprint_strata_metrics_only():
+    # With no /health route, the distinctive strata:* metrics must still beat the vLLM floor and
+    # the llama.cpp /props probe (Strata's /props has no top-level general/model/n_ctx).
+    engine_type, _ = asyncio.run(_detect(_strata_metrics_only_app()))
+    assert engine_type == EngineType.strata.value
 
 
 def test_fingerprint_vllm():
