@@ -175,6 +175,27 @@ class ModelCatalogOut(BaseModel):
     engine_type: str | None = None  # detected engine family of the hosting server (#87)
 
 
+class ModelCapacityServer(BaseModel):
+    """One live server contributing its concurrency to a model (#83)."""
+
+    server_id: int
+    server: str
+    max_concurrent: int
+
+
+class ModelCapacityOut(BaseModel):
+    """How much concurrency the router can back for one model (#83).
+
+    ``capacity`` is the sum of ``max_concurrent`` across the live, enabled servers that currently
+    offer the model; ``servers`` lists each contributor so a client can see where the number comes
+    from. Tombstoned models and disabled or offline servers are excluded.
+    """
+
+    model: str  # bare engine model id
+    capacity: int  # sum of max_concurrent across contributing live servers
+    servers: list[ModelCapacityServer]
+
+
 class ServerConnectOut(BaseModel):
     """How to connect a server's agent, without rotating its shown-once tunnel token (#62)."""
 

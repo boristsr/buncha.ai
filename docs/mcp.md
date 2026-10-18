@@ -67,6 +67,7 @@ LLM_ROUTER_ADMIN_TOKEN=lr-admin-… uv run llm-router-mcp --transport streamable
 | `delete_server(server_id)` | Soft-delete (tombstone); metrics and request attribution are preserved. |
 | `connect_instructions(server_id)` | Copy-pasteable agent command **without** rotating the token (non-destructive). |
 | `list_models()` | Concrete models routable from this token's servers, with exact `<server>/<model_id>` ids. |
+| `model_capacity(model=None)` | Concurrency a model can back: live servers offering it × their `max_concurrent`. Omit `model` for all models; pass a bare model id for one model + its contributing servers. |
 
 ## The configure-a-live-server flow
 
@@ -87,6 +88,9 @@ Two admin endpoints back the tools and are also usable directly by scripts:
 - `GET /admin/api/v1/model-catalog` — the discovered-model catalog scoped to the caller
   (own servers, or all for an admin): `public_id`, `server`, `model_id`, `status`,
   `context_length`. (Distinct from the admin-only `GET /admin/api/v1/models` cost table.)
+- `GET /admin/api/v1/model-capacity` and `GET /admin/api/v1/model-capacity/{model_id}` — per-model
+  concurrency capacity (#83): live, enabled servers offering the model × their `max_concurrent`,
+  with the contributing servers listed. `404` when no live server offers the model.
 - `GET /admin/api/v1/servers/{id}/connect-instructions` — the non-destructive connect info.
 
 ## Tests

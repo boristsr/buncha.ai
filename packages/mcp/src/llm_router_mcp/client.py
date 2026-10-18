@@ -113,3 +113,11 @@ class RouterClient:
     async def list_models(self) -> list[dict[str, Any]]:
         data: list[dict[str, Any]] = await self._call("GET", "/admin/api/v1/model-catalog")
         return data
+
+    # ---- model capacity --------------------------------------------------------------------
+    async def model_capacity(self, model: str | None = None) -> Any:
+        """Capacity for every model (no `model`) or for one model (`model` = bare engine id)."""
+        path = "/admin/api/v1/model-capacity"
+        if model:
+            path = f"{path}/{model}"
+        return await self._call("GET", path)

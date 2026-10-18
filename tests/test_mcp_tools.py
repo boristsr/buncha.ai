@@ -73,7 +73,7 @@ async def test_mcp_server_exposes_expected_tools():
     required = {
         "list_servers", "get_server", "create_server", "update_server",
         "enable_server", "disable_server", "revoke_server", "list_models",
-        "connect_instructions",
+        "model_capacity", "connect_instructions",
     }
     assert required <= names, f"missing tools: {required - names}"
 
@@ -166,6 +166,32 @@ async def test_routable_and_list_models_flow():
         entry = next(m for m in models if m["server_id"] == sid)
         assert entry["public_id"] == "mcp-routable/gpt-test"
         assert entry["model_id"] == "gpt-test"
+
+
+async def test_model_capacity_flow():
+    """Capacity (#83): a live server offering a model contributes its max_concurrent."""
+    async with admin_client() as rc:
+        created = await rc.create_server(
+            name="mcp-cap", connect_mode="direct", engine_url="http://127.0.0.1:1", max_concurrent=5
+        )
+        sid = created["id"]
+        await _add_model(sid, "cap-model")
+
+        agg = await rc.model_capacity()
+        row = next((r for r in agg if r["model"] == "cap-model"), None)
+        assert row is not None and row["capacity"] == 5
+
+        one = await rc.model_capacity("cap-model")
+        assert one["capacity"] == 5
+        assert {s["server_id"] for s in one["servers"]} == {sid}
+
+        # A model no live server offers → 404 surfaced as RouterAPIError.
+        try:
+            await rc.model_capacity("no-such-model")
+        except RouterAPIError as exc:
+            assert exc.status_code == 404
+        else:  # pragma: no cover
+            raise AssertionError("expected RouterAPIError for an unoffered model")
 
 
 async def test_error_from_rest_is_surfaced():

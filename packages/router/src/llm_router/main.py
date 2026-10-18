@@ -14,6 +14,7 @@ from . import models
 from .admin import analytics as admin_analytics
 from .admin import api as admin_api
 from .admin import keys as admin_keys
+from .admin import model_capacity as admin_model_capacity
 from .admin import model_costs as admin_model_costs
 from .admin import models_catalog as admin_models
 from .admin import servers as admin_servers
@@ -125,6 +126,7 @@ def create_app() -> FastAPI:
     app.include_router(admin_keys.router)
     app.include_router(admin_servers.router)
     app.include_router(admin_models.router)  # discovered-model catalog (#62)
+    app.include_router(admin_model_capacity.router)  # per-model concurrency capacity (#83)
     app.include_router(admin_users.router)
     app.include_router(admin_virtual.router)
     app.include_router(admin_model_costs.router)

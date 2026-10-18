@@ -275,6 +275,19 @@ schema (`ServerCreate`, `KeyCreate`, `VirtualProfileCreate`, `UserCreate`, …).
 - `GET /models` → `ModelCostOut` rows. `PATCH /models/{row_id}` `{cost_in_per_mtok, cost_out_per_mtok}`
   (routing tie-breaker only).
 
+### Model catalog & capacity (`/model-catalog`, `/model-capacity`) — agent-facing model intelligence
+- `GET /model-catalog` → `ModelCatalogOut` rows: the concrete models you can route to, with the exact
+  `public_id` (`<server>/<model_id>`) to send to `/v1`, plus `context_length`, normalized
+  `capabilities` (#85) and the hosting server's `engine_type` (#87).
+- `GET /model-capacity` → `ModelCapacityOut` rows (#83): for each model, `capacity` = the sum of
+  `max_concurrent` across the **live, enabled** servers offering it, and `servers[]` naming each
+  contributor. Use it to self-throttle instead of guessing.
+- `GET /model-capacity/{model_id}` → one model's capacity; `404` when no live server currently offers
+  it. Disabled/offline servers and tombstoned models (#88) are excluded, so the number is what is
+  actually serveable right now.
+
+Both are scoped like the server CRUD surface: an admin sees every server, a normal user only their own.
+
 ### Users (`/users`) — admin only
 - `GET /users`, `POST /users` `{username, password, email, is_admin}`, `GET/PATCH /users/{id}`.
 - Pending signups: `GET /users/pending`, `POST /users/pending/{id}/approve`, `DELETE /users/pending/{id}`.

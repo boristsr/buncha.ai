@@ -117,6 +117,16 @@ def build_server(client: RouterClient) -> MCPServer:
         """Concrete models routable from the servers this token manages, with exact ids."""
         return await client.list_models()
 
+    @mcp.tool()
+    async def model_capacity(model: str | None = None) -> Any:
+        """How much concurrency a model can back: live servers offering it x their max_concurrent.
+
+        Omit `model` for every model at once; pass a bare engine model id for one model's total
+        capacity and the servers contributing it. Disabled/offline servers and tombstoned models are
+        excluded, so the number reflects what is actually serveable right now.
+        """
+        return await client.model_capacity(model)
+
     return mcp
 
 
