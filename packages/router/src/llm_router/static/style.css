@@ -195,6 +195,12 @@ button.link.danger { color: var(--error); }
 .model-tombstone { opacity: 0.55; }
 .model-tombstone td:first-child { text-decoration: line-through; }
 
+/* Models header + manual refresh (#81) */
+.models-head { display: flex; align-items: center; gap: 0.75rem; }
+.models-head h3 { margin: 0; }
+.models-refresh { margin-left: auto; }
+.models-cadence { font-size: 0.8rem; margin: 0.15rem 0 0.5rem; }
+
 /* Soft-delete tombstones + list filters (§16.8) */
 .filterbar { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin: 0 0 1rem; }
 .chip {

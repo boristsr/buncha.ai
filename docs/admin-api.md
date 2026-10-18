@@ -226,6 +226,34 @@ curl -s -X PATCH "$BASE/admin/api/v1/servers/7" \
   -d '{"share_scope":"specific","share_user_ids":[3,5],"upstream_api_key":"sk-…"}'
 ```
 
+### 4.5 Model discovery cadence + manual refresh (#81)
+
+Model discovery is not a separate poller — it rides on the health check. A background loop probes
+every reachable server's `GET /v1/models` once per `health_check_interval_s` (default **60s**), and
+that probe *is* discovery: it refreshes the model catalog, the engine fingerprint (#87), and each
+model's load state. Discovery also runs eagerly on create (direct mode) and when a tunnel agent
+first connects.
+
+What a cycle does, and what it deliberately does **not** redo:
+
+- **New models** are enriched once, on first sight — context length and capability flags are read
+  from the engine's native endpoint for its family (#84, #85).
+- **A steady server is not re-probed for metadata.** Its engine family is cached and only re-detected
+  while still `unknown`; already-known models are not re-fingerprinted or re-enriched every cycle.
+- **A model that disappears is tombstoned, not deleted** (#88): it stops being routed or presented
+  but its row (and analytics) survives, and it is revived automatically if the engine advertises it
+  again.
+
+When you change models on the engine (load/unload a model, swap a GGUF) and want the router to catch
+up **now** instead of on the next cycle, force a full re-probe:
+
+```bash
+curl -s -X POST "$BASE/admin/api/v1/servers/7/refresh" -H "Authorization: Bearer $ADMIN_TOKEN"
+```
+
+This re-detects the engine family and re-reads context + capabilities for **every** advertised model.
+The same action is the **"Refresh models"** button on the servers page.
+
 ---
 
 ## 5. The rest of the surface

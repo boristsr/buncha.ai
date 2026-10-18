@@ -684,6 +684,36 @@ async def servers_set_enabled(
     return await _redirect(request, "/servers", category="success", message=f"Server {state}.")
 
 
+@router.post("/servers/{server_id}/refresh")
+async def servers_refresh(
+    request: Request,
+    server_id: int,
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    """Re-probe a server's engine now, on demand (#81).
+
+    Discovery already runs on a cadence (health-check interval + a fresh probe when a server comes
+    back online). This is the manual override: it forces a full re-probe — re-fingerprinting the
+    engine family (#87) and re-reading context/capabilities for every advertised model (#84, #85) —
+    rather than only the models that changed. Use it after loading/unloading a model on the engine
+    without waiting for the next cycle.
+    """
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    validate_csrf(request, csrf_token)
+    server = await _owned_server(server_id, user, db)
+    if server is None:
+        return await _redirect(request, "/servers", category="error", message="Server not found.")
+    ok = await discover_server(server.id, force_reprobe=True)
+    if ok:
+        return await _redirect(request, "/servers", category="success", message=f"Models refreshed for {server.name}.")
+    return await _redirect(
+        request, "/servers", category="error", message=f"Refresh failed: {server.name} is unreachable."
+    )
+
+
 @router.post("/servers/{server_id}/delete")
 async def servers_delete(
     request: Request,

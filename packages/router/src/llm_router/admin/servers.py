@@ -359,6 +359,27 @@ async def disable_server(
     return await _set_enabled(server_id, user, db, False)
 
 
+@router.post("/{server_id}/refresh", response_model=ServerOut)
+async def refresh_server(
+    server_id: int,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(session_scope),
+) -> ServerOut:
+    """Force a full model re-probe now, on demand (#81).
+
+    Discovery normally rides the health-check cadence and only enriches models it has not seen
+    before. This forces a complete re-probe: re-detect the engine family (#87) and re-read context
+    length and capabilities for **every** advertised model (#84, #85). Use it after loading or
+    unloading a model on the engine rather than waiting for the next cycle. Returns the refreshed
+    server with its updated `model_count`; 502 if the engine is unreachable.
+    """
+    server = await _get_owned(server_id, user, db)
+    if not await discover_server(server_id, force_reprobe=True):
+        raise HTTPException(status_code=502, detail="Engine unreachable; refresh failed")
+    await db.refresh(server)
+    return _to_out(server, await _model_count(db, server_id))
+
+
 @router.delete("/{server_id}", status_code=204)
 async def delete_server(
     server_id: int,
