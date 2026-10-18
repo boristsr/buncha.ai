@@ -69,3 +69,11 @@ check that also discovers models. Tunnel mode needs the agent container to conne
 - **Bulk setup:** `POST /admin/api/v1/config` is additive/idempotent (never deletes);
   prefer it over many single calls for declarative configuration.
 - **Errors** on the admin API are `{"detail": "..."}` (FastAPI), not the OpenAI envelope.
+- **Free port 8000 carefully.** Never "clear" the port with a bare `lsof -ti:8000 | xargs kill`:
+  `lsof -ti:<port>` matches *every* process with a socket on that port, and the OpenCode server
+  itself is one — its agent testing (`curl http://127.0.0.1:8000/...`, fetch keep-alives) leaves
+  the OpenCode process holding a client connection to the router, so the kill takes OpenCode
+  down with the router (this killed two OpenCode servers on 2026-10-16). Kill only the listener
+  — `lsof -ti:8000 -sTCP:LISTEN | xargs -r kill` — or target the process by name
+  (`pkill -f 'llm-router'`) / PID instead. Same discipline applies to any port OpenCode is
+  testing in this machine.
