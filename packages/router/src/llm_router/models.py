@@ -50,6 +50,22 @@ class ModelStatus(str, enum.Enum):
     unloaded = "unloaded"
 
 
+class EngineType(str, enum.Enum):
+    """Inference-engine families the router can fingerprint from an endpoint's shape.
+
+    Stored on ``Server.engine_type`` as the plain string value (not the enum member name) so
+    ``llama.cpp`` keeps its canonical spelling. Discovery uses this to pick which engine-specific
+    endpoints to probe for context length and capabilities (#84, #85).
+    """
+
+    vllm = "vllm"
+    ollama = "ollama"
+    llama_cpp = "llama.cpp"
+    lmstudio = "lmstudio"
+    openai = "openai"
+    unknown = "unknown"
+
+
 class VirtualStrategy(str, enum.Enum):
     any = "any"
     best = "best"
@@ -118,6 +134,12 @@ class Server(SQLModel, table=True):
     tunnel_token_hash: str | None = Field(default=None, unique=True, index=True, repr=False)
     engine_api_key_enc: str | None = Field(default=None, repr=False)
     status: ServerStatus = ServerStatus.offline
+    # Engine fingerprint (#87): which inference engine family this endpoint runs, detected from
+    # the shape of its model/version endpoints. Drives which engine-specific probes discovery uses
+    # to read context length and capabilities (#84, #85). None until the first successful probe.
+    engine_type: str | None = None
+    engine_version: str | None = None
+    engine_detected_at: datetime | None = None
     # Manual on/off switch (#33): independent of health. A disabled server is never a routing
     # candidate even while its tunnel is connected or a probe reports it online.
     enabled: bool = True

@@ -58,6 +58,8 @@ def _to_out(server: Server, model_count: int) -> ServerOut:
         online=online,
         enabled=server.enabled,
         deleted=server.deleted_at is not None,
+        engine_type=server.engine_type,
+        engine_version=server.engine_version,
         model_count=model_count,
         routable=routable,
     )

@@ -12,8 +12,9 @@ from sqlmodel import select
 
 from ..db import get_session_factory
 from ..logging_config import get_logger
-from ..models import ConnectMode, ModelStatus, Server, ServerModel, ServerStatus, utcnow
+from ..models import ConnectMode, EngineType, ModelStatus, Server, ServerModel, ServerStatus, utcnow
 from ..tunnel.registry import registry
+from .engine_fingerprint import fingerprint_engine
 from .transport import build_client
 
 _READY = {"ready", "loaded", "running", "online"}
@@ -60,13 +61,16 @@ async def set_server_status(server_id: int, status: ServerStatus) -> None:
             await session.commit()
 
 
-async def discover_server(server_id: int) -> bool:
+async def discover_server(server_id: int, *, force_reprobe: bool = False) -> bool:
     """Fetch and cache a server's models. Returns True on a successful probe (even if
     the engine advertises zero models), False on transport failure or a non-200.
 
     Success → server marked online. A failed probe does NOT change status here; the
     health loop owns the degraded transition after `health_failure_threshold`
     consecutive failures (§11), so a single blip does not flap a server out of routing.
+
+    On the first successful probe (or when ``force_reprobe`` is set) the engine is also
+    fingerprinted (#87) and cached on the server, so later cycles skip the extra probes.
     """
     log = get_logger("discovery")
     factory = get_session_factory()
@@ -74,14 +78,19 @@ async def discover_server(server_id: int) -> bool:
         server = await session.get(Server, server_id)
         if server is None:
             return False
+        need_fingerprint = force_reprobe or server.engine_type in (None, EngineType.unknown.value)
 
     client = build_client(server)
+    engine_type: str | None = None
+    engine_version: str | None = None
     try:
         resp = await client.get("/v1/models")
         if resp.status_code != 200:
             log.warning("discovery_bad_status", server_id=server_id, status=resp.status_code)
             return False
         entries = resp.json().get("data", [])
+        if need_fingerprint:
+            engine_type, engine_version = await fingerprint_engine(client, entries)
     except Exception as exc:  # transport offline / engine unreachable
         log.warning("discovery_failed", server_id=server_id, error=str(exc))
         return False
@@ -128,10 +137,17 @@ async def discover_server(server_id: int) -> bool:
         if server is not None:
             server.status = ServerStatus.online
             server.last_seen_at = utcnow()
+            if engine_type is not None:
+                server.engine_type = engine_type
+                server.engine_version = engine_version
+                server.engine_detected_at = utcnow()
             session.add(server)
         await session.commit()
 
-    log.info("discovery_ok", server_id=server_id, models=len(seen))
+    log.info(
+        "discovery_ok", server_id=server_id, models=len(seen),
+        engine=engine_type or (server.engine_type if server else None),
+    )
     return True
 
 

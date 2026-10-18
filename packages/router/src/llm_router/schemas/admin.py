@@ -130,6 +130,10 @@ class ServerOut(BaseModel):
     online: bool = False  # live tunnel connection present (§4)
     enabled: bool = True  # manual on/off switch (#33); disabled servers are never routed to
     deleted: bool = False  # soft-deleted tombstone (§16.8)
+    # Engine fingerprint (#87): detected engine family and its reported version, once discovery
+    # has probed the endpoint. None until the first successful probe.
+    engine_type: str | None = None
+    engine_version: str | None = None
     # Confirm-routable signal (#61): discovered models on this server, and whether it can
     # currently serve at least one of them (enabled + live + has models + not deleted).
     model_count: int = 0
