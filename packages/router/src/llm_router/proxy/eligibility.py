@@ -24,6 +24,7 @@ from ..models import (
     VirtualProfile,
 )
 from ..names import split_prefixed
+from ..routing.last_used import last_used_registry
 from ..tunnel.registry import registry
 from .backoff import retry_after_seconds
 from .errors import OpenAIAPIError
@@ -153,21 +154,41 @@ async def _match_model(
 async def _profile_candidates(
     db: AsyncSession, servers: list[Server], profile: VirtualProfile
 ) -> list[tuple[Server, ServerModel]]:
-    """Gather candidates across a profile's pool, de-duplicating servers."""
+    """Gather candidates across a profile's pool, one model per server.
+
+    Each server contributes the first pool entry it offers (pool order is the ranking). #82 adds a
+    sticky preference: if a server has a fresh "last used model" signal and that model is one the pool
+    offers *on that server*, contribute it instead — it is known to be resident there, whereas another
+    pool model may have since unloaded. Falls back to pool order when the signal is absent, aged out,
+    or not part of this server's offering.
+    """
     try:
         entries = json.loads(profile.entries_json)
     except json.JSONDecodeError:
         entries = []
-    out: list[tuple[Server, ServerModel]] = []
-    seen: set[int] = set()
+    server_by_id = {s.id: s for s in servers}
+    # server_id -> ordered ServerModel matches (pool order, de-duplicated by model id). Insertion
+    # order of the dict preserves the order servers first appear across the pool.
+    matches: dict[int, list[ServerModel]] = {}
     for entry in entries:
         model = entry.get("model") if isinstance(entry, dict) else entry
         if not model:
             continue
         for s, sm in await _match_model(db, servers, str(model)):
-            if s.id not in seen:
-                seen.add(s.id)
-                out.append((s, sm))
+            bucket = matches.setdefault(s.id, [])
+            if all(existing.model_id != sm.model_id for existing in bucket):
+                bucket.append(sm)
+
+    out: list[tuple[Server, ServerModel]] = []
+    for sid, bucket in matches.items():
+        chosen = bucket[0]  # pool-order default
+        last = last_used_registry.peek(sid)
+        if last is not None:
+            for sm in bucket:
+                if sm.model_id == last:
+                    chosen = sm
+                    break
+        out.append((server_by_id[sid], chosen))
     return out
 
 

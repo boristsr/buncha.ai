@@ -119,6 +119,10 @@ class Settings(BaseSettings):
     queue_per_server_factor: int = 10
     queue_wait_timeout_s: float = 60.0
     pin_ttl_s: int = 600
+    # Virtual-model stickiness (#82): how long a server's "last used model" signal stays fresh. A
+    # virtual profile prefers that model (known to be resident there) over a pool model that may have
+    # since unloaded, falling back to normal selection once the signal ages out.
+    last_used_model_ttl_s: int = 300
     keepalive_interval_s: float = 15.0
     # Optional per-client-key request-rate cap (§11). Token-bucket capacity per minute;
     # 0 disables. Enforced in the /v1 auth dependency; excess → 429 + Retry-After.

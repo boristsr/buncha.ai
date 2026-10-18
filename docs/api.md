@@ -92,6 +92,12 @@ WebSocket, killing every other request multiplexed on it.
 - `server/model` pins to that server's copy of the model.
 - `username/profile` resolves a virtual profile.
 - A bare id matches concrete models first, then a uniquely-named shared profile.
+- **Virtual profiles prefer the model last used on a server** (#82). Models unload on engines over
+  time, so when a profile resolves to a concrete model on a given server, the router biases toward the
+  model that most recently served a request successfully there (a short-lived signal, TTL
+  `last_used_model_ttl_s`, default 300s) when that model is still offered by the server — falling back
+  to normal pool order when the signal is absent, aged out, or not part of the server's offering. This
+  reduces failed/unload surprises without overriding the profile's strategy across servers.
 - Ids the router cannot resolve at all are a 404 with `code: "model_not_found"`.
 - A model the router *knows* — it is cached on a server the key is authorized to use — but whose
   only hosts are currently offline / degraded / disabled is a **503** with `code: "model_unavailable"`

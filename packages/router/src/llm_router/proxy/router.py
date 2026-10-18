@@ -42,6 +42,7 @@ from ..db import session_scope
 from ..models import KeyPriority, ModelStatus, ResponseState, Server, ServerModel, User
 from ..names import public_id, split_prefixed
 from ..routing import sticky
+from ..routing.last_used import last_used_registry
 from ..routing.log_writer import enqueue_log
 from ..routing.metrics import metrics_registry
 from ..routing.pins import pin_table
@@ -266,6 +267,8 @@ async def _complete_success(ctx: _Ctx, ch: Choice, resolved: str | None, start: 
     if completion_tokens and latency_ms > 0:
         tps = completion_tokens / (latency_ms / 1000.0)
     metrics_registry.get(ch.server.id).update(latency_ms=latency_ms, ttfb_ms=latency_ms, tps=tps, ok=True)
+    if resolved:
+        last_used_registry.record(ch.server.id, resolved)  # stickiness signal for virtual pools (#82)
     _log_row(ctx, ch, resolved, status=resp.status_code, error_class=None,
              latency_ms=latency_ms, ttft_ms=latency_ms, streamed=False,
              prompt_tokens=prompt_tokens, completion_tokens=completion_tokens,
@@ -319,6 +322,8 @@ def _make_completion(ctx: _Ctx, ch: Choice, resolved: str | None, start: float, 
                  prompt_tokens=state["prompt_tokens"], completion_tokens=completion,
                  cached_tokens=state["cached_tokens"])
         if ok:
+            if resolved:
+                last_used_registry.record(ch.server.id, resolved)  # stickiness signal for virtual pools (#82)
             await pin_table.set(ctx.principal.key_id, ctx.requested, ch.server.id, get_settings().pin_ttl_s)
 
     return on_complete, on_first_chunk, on_usage
