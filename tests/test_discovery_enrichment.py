@@ -141,6 +141,22 @@ def _strata_app() -> FastAPI:
     return app
 
 
+def _omlx_app() -> FastAPI:
+    app = FastAPI(version="0.7.0")
+
+    @app.get("/v1/models")
+    async def models():
+        return {"object": "list", "data": [{"id": "Qwen3.5-4B-MLX-8bit", "object": "model",
+                                            "owned_by": "omlx", "max_model_len": 262144}]}
+
+    @app.get("/health")
+    async def health():
+        return {"status": "healthy", "default_model": "Qwen3.5-4B-MLX-8bit",
+                "engine_pool": {"model_count": 1, "loaded_count": 1}, "mcp": None}
+
+    return app
+
+
 # --------------------------------------------------------------------------- harness
 def _free_port() -> int:
     s = socket.socket()
@@ -268,6 +284,15 @@ def test_strata_context_and_capabilities():
     ctx, caps = models["qwen3.8-flash"]
     assert ctx == 131072
     assert caps.get("vision") is True
+
+
+def test_omlx_context_from_generic_scan():
+    # oMLX has no engine-specific enricher: its per-model max_model_len is read by the generic
+    # /v1/models scan (#84). Labelling it omlx must not regress that already-working context
+    # capture, so discovery still yields the window for an omlx server.
+    models = asyncio.run(_discover(_omlx_app()))
+    ctx, _caps = models["Qwen3.5-4B-MLX-8bit"]
+    assert ctx == 262144
 
 
 def test_catalog_exposes_capabilities_and_engine():

@@ -39,6 +39,17 @@ async def _get_json(client: httpx.AsyncClient, path: str):
         return None
 
 
+async def _openapi_version(client: httpx.AsyncClient) -> str | None:
+    """Some OpenAI-compatible servers (oMLX) publish their engine version only in the FastAPI
+    schema they serve: ``/openapi.json`` → ``info.version``. Returns None when absent."""
+    openapi = await _get_json(client, "/openapi.json")
+    if isinstance(openapi, dict):
+        info = openapi.get("info")
+        if isinstance(info, dict) and info.get("version") is not None:
+            return str(info["version"])
+    return None
+
+
 async def fingerprint_engine(client: httpx.AsyncClient, model_entries: list) -> tuple[str, str | None]:
     """Return ``(engine_type_value, version_or_None)`` for the engine behind ``client``.
 
@@ -61,27 +72,30 @@ async def fingerprint_engine(client: httpx.AsyncClient, model_entries: list) -> 
             version = data.get("version")
             return EngineType.lmstudio.value, str(version) if version is not None else None
 
-    # Strata: /health names its service explicitly ("service":"strata") and reports the engine
-    # context. Its version comes from /metrics engine.version (JSON) or the /props build_info
-    # line ("Strata <version>"). Strata also answers /props and /metrics, so match it BEFORE the
-    # llama.cpp and vLLM probes it would otherwise partly satisfy (its /metrics text carries
-    # strata:* series, and its /props has no top-level general/model/n_ctx that llama.cpp keys on).
+    # A single /health probe separates two llama.cpp-family servers that both answer it. Strata
+    # names its service ("service":"strata") and reports the engine context; its version comes
+    # from /metrics engine.version (fallback /props build_info "Strata <version>"). oMLX reports a
+    # model "engine_pool" and its version lives only in its FastAPI schema (/openapi.json). Match
+    # both BEFORE the llama.cpp and vLLM probes a Strata endpoint would otherwise partly satisfy
+    # (its /metrics carries strata:* series; its /props has no top-level general/model/n_ctx).
     data = await _get_json(client, "/health")
-    if isinstance(data, dict) and str(data.get("service", "")).strip().lower() == "strata":
-        version = None
-        metrics = await _get_json(client, "/metrics")
-        if isinstance(metrics, dict) and isinstance(metrics.get("engine"), dict):
-            v = metrics["engine"].get("version")
-            if v is not None:
-                version = str(v)
-        if version is None:
-            props = await _get_json(client, "/props")
-            if isinstance(props, dict) and isinstance(props.get("build_info"), str):
-                build = props["build_info"].strip()
-                parts = build.split()
-                if parts and parts[0].lower() == "strata" and len(parts) > 1:
-                    version = parts[-1]
-        return EngineType.strata.value, version
+    if isinstance(data, dict):
+        if str(data.get("service", "")).strip().lower() == "strata":
+            version = None
+            metrics = await _get_json(client, "/metrics")
+            if isinstance(metrics, dict) and isinstance(metrics.get("engine"), dict):
+                v = metrics["engine"].get("version")
+                if v is not None:
+                    version = str(v)
+            if version is None:
+                props = await _get_json(client, "/props")
+                if isinstance(props, dict) and isinstance(props.get("build_info"), str):
+                    parts = props["build_info"].strip().split()
+                    if parts and parts[0].lower() == "strata" and len(parts) > 1:
+                        version = parts[-1]
+            return EngineType.strata.value, version
+        if "engine_pool" in data:  # oMLX's model engine pool
+            return EngineType.omlx.value, await _openapi_version(client)
 
     # llama.cpp server: /props exposes general/model config (n_ctx, mmproj).
     data = await _get_json(client, "/props")
@@ -114,6 +128,8 @@ async def fingerprint_engine(client: httpx.AsyncClient, model_entries: list) -> 
         return EngineType.ollama.value, None
     if "llama.cpp" in owned or "llamacpp" in owned:
         return EngineType.llama_cpp.value, None
+    if "omlx" in owned:  # oMLX labels its /v1/models entries owned_by "omlx"
+        return EngineType.omlx.value, await _openapi_version(client)
 
     # The endpoint answered /v1/models, so it is at least OpenAI-compatible.
     return EngineType.openai.value, None

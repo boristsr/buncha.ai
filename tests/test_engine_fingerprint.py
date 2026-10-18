@@ -148,6 +148,40 @@ def _openai_app() -> FastAPI:
     return app
 
 
+def _omlx_app() -> FastAPI:
+    # FastAPI serves /openapi.json itself; the app version is what info.version reports, so set it
+    # to stand in for the oMLX release version a real oMLX publishes on its own schema.
+    app = FastAPI(version="0.7.0")
+
+    @app.get("/v1/models")
+    async def models():
+        return {"object": "list", "data": [{"id": "Qwen3.5-4B-MLX-8bit", "object": "model",
+                                            "owned_by": "omlx", "max_model_len": 262144}]}
+
+    # oMLX's /health names its model engine pool — the primary discriminator. It answers no
+    # /props or /metrics, so with /health absent the owned_by "omlx" hint (see the fallback test)
+    # still classifies it.
+    @app.get("/health")
+    async def health():
+        return {"status": "healthy", "default_model": "Qwen3.5-4B-MLX-8bit",
+                "engine_pool": {"model_count": 1, "loaded_count": 1}, "mcp": None}
+
+    return app
+
+
+def _omlx_owned_by_only_app() -> FastAPI:
+    """An oMLX build with no /health and no schema: the owned_by "omlx" hint must still classify
+    it, but with nothing to read the version stays unknown."""
+    app = FastAPI(openapi_url=None)
+
+    @app.get("/v1/models")
+    async def models():
+        return {"object": "list", "data": [{"id": "m", "object": "model", "owned_by": "omlx",
+                                            "max_model_len": 131072}]}
+
+    return app
+
+
 # --------------------------------------------------------------------------- harness
 def _free_port() -> int:
     s = socket.socket()
@@ -257,6 +291,20 @@ def test_fingerprint_strata_metrics_only():
     # the llama.cpp /props probe (Strata's /props has no top-level general/model/n_ctx).
     engine_type, _ = asyncio.run(_detect(_strata_metrics_only_app()))
     assert engine_type == EngineType.strata.value
+
+
+def test_fingerprint_omlx():
+    # /health engine_pool names the engine; its version comes from /openapi.json info.version.
+    engine_type, version = asyncio.run(_detect(_omlx_app()))
+    assert engine_type == EngineType.omlx.value
+    assert version == "0.7.0"
+
+
+def test_fingerprint_omlx_owned_by_fallback():
+    # With no /health route, the owned_by "omlx" hint still classifies it; no openapi → no version.
+    engine_type, version = asyncio.run(_detect(_omlx_owned_by_only_app()))
+    assert engine_type == EngineType.omlx.value
+    assert version is None
 
 
 def test_fingerprint_vllm():
