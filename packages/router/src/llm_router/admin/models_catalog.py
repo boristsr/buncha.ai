@@ -7,6 +7,8 @@ This is the data behind the MCP ``list_models`` tool and gives agents the exact
 """
 from __future__ import annotations
 
+import json
+
 from fastapi import APIRouter, Depends
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -20,6 +22,14 @@ from ..schemas.admin import ModelCatalogOut
 router = APIRouter(prefix="/admin/api/v1/model-catalog", tags=["admin-models"])
 
 
+def _capabilities(sm: ServerModel) -> dict[str, bool]:
+    try:
+        parsed = json.loads(sm.capabilities_json or "{}")
+    except (ValueError, TypeError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
 @router.get("", response_model=list[ModelCatalogOut])
 async def list_models(
     user: User = Depends(require_user),
@@ -30,6 +40,7 @@ async def list_models(
         stmt = stmt.where(Server.owner_id == user.id)
     servers = (await db.exec(stmt)).all()
     names = {s.id: s.name for s in servers}
+    engines = {s.id: s.engine_type for s in servers}
     if not names:
         return []
     rows = (
@@ -43,6 +54,8 @@ async def list_models(
             model_id=sm.model_id,
             status=sm.status.value,
             context_length=sm.context_length,
+            capabilities=_capabilities(sm),
+            engine_type=engines.get(sm.server_id),
         )
         for sm in rows
     ]

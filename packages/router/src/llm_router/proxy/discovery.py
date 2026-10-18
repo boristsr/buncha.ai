@@ -14,12 +14,16 @@ from ..db import get_session_factory
 from ..logging_config import get_logger
 from ..models import ConnectMode, EngineType, ModelStatus, Server, ServerModel, ServerStatus, utcnow
 from ..tunnel.registry import registry
+from .engine_enrich import enrich_models, normalize_capabilities
 from .engine_fingerprint import fingerprint_engine
 from .transport import build_client
 
 _READY = {"ready", "loaded", "running", "online"}
 _LOADING = {"loading", "warming", "starting", "partial"}
 _UNLOADED = {"unloaded", "evicted", "not loaded", "cold", "offloaded"}
+
+# Engine families whose native endpoint carries context length and capabilities (#84, #85).
+_ENRICH_ENGINES = {EngineType.lmstudio.value, EngineType.llama_cpp.value, EngineType.ollama.value}
 
 
 def _normalize_load_state(entry: dict) -> ModelStatus:
@@ -36,15 +40,27 @@ def _normalize_load_state(entry: dict) -> ModelStatus:
 
 
 def _context_length(entry: dict) -> int | None:
-    for key in ("context_length", "max_context", "n_ctx", "max_position_embeddings", "context"):
+    """Best-effort context length from an OpenAI ``/v1/models`` entry (#84).
+
+    Engines spell it many ways and sometimes nest it, so scan the common top-level keys, a few
+    nested objects, and the Ollama-style ``<arch>.context_length`` model_info map. Engines that
+    expose nothing here are enriched from their native endpoint instead (see engine_enrich).
+    """
+    for key in ("context_length", "max_context", "n_ctx", "max_model_len", "max_position_embeddings", "context"):
         val = entry.get(key)
         if isinstance(val, int):
             return val
-    props = entry.get("properties")
-    if isinstance(props, dict):
-        for key in ("context_length", "max_context"):
-            val = props.get(key)
-            if isinstance(val, int):
+    for nested_key in ("properties", "parameters", "details"):
+        nested = entry.get(nested_key)
+        if isinstance(nested, dict):
+            for key in ("context_length", "max_context", "n_ctx", "num_ctx"):
+                val = nested.get(key)
+                if isinstance(val, int):
+                    return val
+    model_info = entry.get("model_info")
+    if isinstance(model_info, dict):
+        for key, val in model_info.items():
+            if key.endswith(".context_length") and isinstance(val, int):
                 return val
     return None
 
@@ -78,11 +94,19 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
         server = await session.get(Server, server_id)
         if server is None:
             return False
-        need_fingerprint = force_reprobe or server.engine_type in (None, EngineType.unknown.value)
+        cached_engine = server.engine_type
+        need_fingerprint = force_reprobe or cached_engine in (None, EngineType.unknown.value)
+        known_ids = {
+            sm.model_id
+            for sm in (
+                await session.exec(select(ServerModel).where(ServerModel.server_id == server_id))
+            ).all()
+        }
 
     client = build_client(server)
     engine_type: str | None = None
     engine_version: str | None = None
+    enrichment: dict[str, dict] = {}
     try:
         resp = await client.get("/v1/models")
         if resp.status_code != 200:
@@ -91,6 +115,17 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
         entries = resp.json().get("data", [])
         if need_fingerprint:
             engine_type, engine_version = await fingerprint_engine(client, entries)
+        # Enrich context length + capabilities (#84, #85) from the engine's native endpoint, but
+        # only for models we have not already cached (or all of them on a forced reprobe), so a
+        # steady server is not re-probed every health cycle.
+        effective_engine = engine_type if engine_type is not None else cached_engine
+        advertised_ids = [str(e["id"]) for e in entries if isinstance(e, dict) and e.get("id")]
+        to_enrich = advertised_ids if force_reprobe else [m for m in advertised_ids if m not in known_ids]
+        if to_enrich and effective_engine in _ENRICH_ENGINES:
+            # Ollama fans out one /api/show per model, so bound it to the new models; the other
+            # families answer everything in a single call and use the full advertised set.
+            ids_for_engine = to_enrich if effective_engine == EngineType.ollama.value else advertised_ids
+            enrichment = await enrich_models(client, effective_engine, ids_for_engine)
     except Exception as exc:  # transport offline / engine unreachable
         log.warning("discovery_failed", server_id=server_id, error=str(exc))
         return False
@@ -115,17 +150,27 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
             seen.add(model_id)
             status = _normalize_load_state(entry)
             ctx = _context_length(entry)
+            caps = normalize_capabilities(entry.get("capabilities"))
+            enrich = enrichment.get(model_id)
+            if enrich:
+                if enrich.get("context_length") is not None:
+                    ctx = enrich["context_length"]
+                if enrich.get("capabilities"):
+                    caps = enrich["capabilities"]
             meta = json.dumps(entry)
             row = existing.get(model_id)
             if row is None:
                 session.add(ServerModel(
                     server_id=server_id, model_id=model_id, meta_json=meta,
-                    context_length=ctx, status=status, updated_at=utcnow(),
+                    context_length=ctx, capabilities_json=json.dumps(caps),
+                    status=status, updated_at=utcnow(),
                 ))
             else:
                 row.meta_json = meta
                 row.context_length = ctx
                 row.status = status
+                if caps:  # only overwrite when we actually learned something
+                    row.capabilities_json = json.dumps(caps)
                 row.updated_at = utcnow()
                 session.add(row)
 

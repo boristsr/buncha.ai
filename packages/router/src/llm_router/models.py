@@ -172,6 +172,10 @@ class ServerModel(SQLModel, table=True):
     model_id: str
     meta_json: str = Field(default="{}", sa_column=Column(Text))
     context_length: int | None = None
+    # Normalized capability flags read from the engine's native endpoint (#85): a JSON object of
+    # {flag: bool} where a present key means the engine reported it and an absent key means
+    # "unknown". Engines that expose nothing keep this "{}".
+    capabilities_json: str = Field(default="{}", sa_column=Column(Text))
     status: ModelStatus = ModelStatus.ready
     cost_in_per_mtok: float | None = None
     cost_out_per_mtok: float | None = None

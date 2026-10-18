@@ -169,6 +169,10 @@ class ModelCatalogOut(BaseModel):
     model_id: str  # bare engine id (no server prefix)
     status: str
     context_length: int | None = None
+    # Normalized engine capability flags (#85): a present key means the engine reported it, an
+    # absent key means "unknown". Empty when the engine exposes nothing.
+    capabilities: dict[str, bool] = {}
+    engine_type: str | None = None  # detected engine family of the hosting server (#87)
 
 
 class ServerConnectOut(BaseModel):
