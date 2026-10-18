@@ -1,0 +1,109 @@
+"""CLI for the router OpenAI-endpoint load tests: list / probe / random / stress / soak (#92, #93).
+
+Auth + connection settings are shared by every subcommand. The base URL and client key come from CLI
+flags or the ``LLM_ROUTER_BASE_URL`` / ``LLM_ROUTER_API_KEY`` environment variables; a key can also be
+read from a file (``--key-file``) so it never lands in shell history.
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import os
+import sys
+
+from .client import DEFAULT_BASE_URL, RouterClient
+from .commands import CHAT_PROMPT, cmd_list, cmd_probe, cmd_random, cmd_soak, cmd_stress
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--base-url", default=os.environ.get("LLM_ROUTER_BASE_URL", DEFAULT_BASE_URL))
+    common.add_argument("--api-key", default=os.environ.get("LLM_ROUTER_API_KEY"))
+    common.add_argument("--key-file", help="read the client key from this file (avoids shell history)")
+    common.add_argument("--timeout", type=float, default=120.0, help="per-request timeout, seconds")
+    common.add_argument("--insecure", action="store_true", help="skip TLS verification (https servers)")
+    common.add_argument("--prompt", default=CHAT_PROMPT)
+    common.add_argument("--stream", action="store_true", help="exercise the SSE streaming path")
+    common.add_argument(
+        "--filter", help="restrict the model surface to ids/servers containing this substring",
+    )
+
+    parser = argparse.ArgumentParser(prog="loadtest", description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    sub.add_parser("list", parents=[common], help="enumerate advertised models and their chosen route")
+    sub.add_parser("probe", parents=[common], help="sequential probe: one request to every model")
+
+    p_random = sub.add_parser("random", parents=[common], help="random probe: random model each iteration")
+    p_random.add_argument("--iterations", type=int, default=50)
+    p_random.add_argument("--report-every", type=int, default=10)
+
+    p_stress = sub.add_parser("stress", parents=[common], help="concurrency stress across the model surface")
+    p_stress.add_argument("--requests", type=int, default=200)
+    p_stress.add_argument("--concurrency", type=int, default=16)
+
+    p_soak = sub.add_parser("soak", parents=[common], help="long soak with periodic stability summaries")
+    p_soak.add_argument("--duration", type=float, default=3600.0, help="seconds to keep loading (default 1h)")
+    p_soak.add_argument("--concurrency", type=int, default=8)
+    p_soak.add_argument("--report-interval", type=float, default=30.0)
+    p_soak.add_argument("--delay", type=float, default=0.0, help="per-request delay, seconds (rate limiter)")
+
+    return parser
+
+
+def _resolve_api_key(args: argparse.Namespace) -> str | None:
+    if args.key_file:
+        with open(args.key_file, encoding="utf-8") as fh:
+            return fh.read().strip()
+    if args.api_key:
+        return args.api_key.strip()
+    return None
+
+
+async def _dispatch(client: RouterClient, args: argparse.Namespace) -> int:
+    if args.command == "list":
+        return await cmd_list(client, model_filter=args.filter)
+    if args.command == "probe":
+        return await cmd_probe(client, prompt=args.prompt, stream=args.stream, model_filter=args.filter)
+    if args.command == "random":
+        return await cmd_random(
+            client, iterations=args.iterations, prompt=args.prompt, stream=args.stream,
+            report_every=args.report_every, model_filter=args.filter,
+        )
+    if args.command == "stress":
+        return await cmd_stress(
+            client, requests=args.requests, concurrency=args.concurrency,
+            prompt=args.prompt, stream=args.stream, model_filter=args.filter,
+        )
+    if args.command == "soak":
+        return await cmd_soak(
+            client, duration=args.duration, concurrency=args.concurrency, prompt=args.prompt,
+            stream=args.stream, report_interval=args.report_interval, delay=args.delay,
+            model_filter=args.filter,
+        )
+    return 2
+
+
+async def _run(args: argparse.Namespace, api_key: str) -> int:
+    max_connections = max(1, getattr(args, "concurrency", 8))
+    async with RouterClient(
+        base_url=args.base_url, api_key=api_key, timeout=args.timeout,
+        max_connections=max_connections, verify=not args.insecure,
+    ) as client:
+        return await _dispatch(client, args)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    api_key = _resolve_api_key(args)
+    if api_key is None:
+        parser.error("no client key: pass --api-key, --key-file, or set LLM_ROUTER_API_KEY")
+    try:
+        return asyncio.run(_run(args, api_key))
+    except KeyboardInterrupt:
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())
