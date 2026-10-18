@@ -90,7 +90,9 @@ async def candidates_for_model(
     rows = (
         await db.exec(
             select(ServerModel).where(
-                ServerModel.server_id.in_(server_ids), ServerModel.model_id == model
+                ServerModel.server_id.in_(server_ids),
+                ServerModel.model_id == model,
+                ServerModel.deleted_at.is_(None),  # tombstoned models are not routable (#88)
             )
         )
     ).all()

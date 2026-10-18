@@ -44,7 +44,12 @@ async def list_models(
     if not names:
         return []
     rows = (
-        await db.exec(select(ServerModel).where(ServerModel.server_id.in_(list(names))))
+        await db.exec(
+            select(ServerModel).where(
+                ServerModel.server_id.in_(list(names)),
+                ServerModel.deleted_at.is_(None),  # tombstoned models are not routable (#88)
+            )
+        )
     ).all()
     out = [
         ModelCatalogOut(

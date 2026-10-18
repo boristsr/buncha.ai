@@ -876,7 +876,14 @@ async def list_models(
     data: dict[str, dict] = {}
     if servers:
         server_names = {s.id: s.name for s in servers}
-        rows = (await db.exec(select(ServerModel).where(ServerModel.server_id.in_(list(server_names))))).all()
+        rows = (
+            await db.exec(
+                select(ServerModel).where(
+                    ServerModel.server_id.in_(list(server_names)),
+                    ServerModel.deleted_at.is_(None),  # tombstoned models are not presented (#88)
+                )
+            )
+        ).all()
         for sm in rows:
             name = server_names.get(sm.server_id)
             if not name:

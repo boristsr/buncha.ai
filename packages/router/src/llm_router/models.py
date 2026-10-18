@@ -179,6 +179,10 @@ class ServerModel(SQLModel, table=True):
     status: ModelStatus = ModelStatus.ready
     cost_in_per_mtok: float | None = None
     cost_out_per_mtok: float | None = None
+    # Soft-delete tombstone (#88): a model that vanished from a re-online server is kept (for
+    # analytics and its stored context/cost/capabilities) but stops being routed or presented.
+    # Set when it disappears; cleared when the engine advertises it again ("may be available later").
+    deleted_at: datetime | None = None
     updated_at: datetime = Field(default_factory=utcnow)
 
 

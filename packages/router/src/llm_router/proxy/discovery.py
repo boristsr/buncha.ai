@@ -171,12 +171,17 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
                 row.status = status
                 if caps:  # only overwrite when we actually learned something
                     row.capabilities_json = json.dumps(caps)
+                row.deleted_at = None  # reappeared after a tombstone (#88): live again
                 row.updated_at = utcnow()
                 session.add(row)
 
+        # A model the engine no longer advertises is tombstoned, not deleted (#88): the row is
+        # kept for analytics and its stored context/cost/capabilities, but it stops being routed
+        # or presented. Already-tombstoned rows are left alone.
         for model_id, row in existing.items():
-            if model_id not in seen:
-                await session.delete(row)
+            if model_id not in seen and row.deleted_at is None:
+                row.deleted_at = utcnow()
+                session.add(row)
 
         server = await session.get(Server, server_id)
         if server is not None:

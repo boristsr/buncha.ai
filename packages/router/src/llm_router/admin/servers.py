@@ -68,7 +68,9 @@ def _to_out(server: Server, model_count: int) -> ServerOut:
 async def _model_count(db: AsyncSession, server_id: int) -> int:
     return int(
         await db.scalar(
-            select(func.count()).select_from(ServerModel).where(ServerModel.server_id == server_id)
+            select(func.count())
+            .select_from(ServerModel)
+            .where(ServerModel.server_id == server_id, ServerModel.deleted_at.is_(None))
         )
         or 0
     )
@@ -80,7 +82,7 @@ async def _model_counts(db: AsyncSession, server_ids: list[int]) -> dict[int, in
     rows = (
         await db.exec(
             select(ServerModel.server_id, func.count())
-            .where(ServerModel.server_id.in_(server_ids))
+            .where(ServerModel.server_id.in_(server_ids), ServerModel.deleted_at.is_(None))
             .group_by(ServerModel.server_id)
         )
     ).all()

@@ -55,12 +55,13 @@
       <div class="card server-card server-row">
         {% set owned = user.is_admin or s.owner_id == user.id %}
         {% set server_models = models.get(s.id, []) %}
+        {% set live_models = server_models | rejectattr('deleted_at') | list %}
         <div class="server-head">
           <strong>{{ s.name }}</strong> <span class="muted">#{{ s.id }}</span>
           <span class="status status-{{ s.status.value }}">{{ s.status.value }}</span>
           {% if not s.enabled %}<span class="status status-offline">disabled</span>{% endif %}
           {% if owned %}
-            <span class="muted">{{ s.connect_mode.value }} · {{ server_models | length }} model(s)</span>
+            <span class="muted">{{ s.connect_mode.value }} · {{ live_models | length }} model(s)</span>
             {% if s.engine_api_key_enc %}<span class="tag">key set</span>{% endif %}
           {% else %}
             <span class="muted">{{ s.connect_mode.value }} · shared by {{ owner_names.get(s.owner_id, 'another user') }}</span>
@@ -161,9 +162,15 @@
               </thead>
               <tbody>
                 {% for m in server_models %}
-                  <tr>
+                  <tr{% if m.deleted_at %} class="model-tombstone"{% endif %}>
                     <td>{{ m.model_id }}</td>
-                    <td><span class="status status-{{ m.status.value }}">{{ m.status.value }}</span></td>
+                    <td>
+                      {% if m.deleted_at %}
+                        <span class="status status-offline" title="The engine stopped advertising this model; it may come back.">may be available later</span>
+                      {% else %}
+                        <span class="status status-{{ m.status.value }}">{{ m.status.value }}</span>
+                      {% endif %}
+                    </td>
                     <td>{{ m.context_length if m.context_length else '—' }}</td>
                     <td>{{ m.cost_in_per_mtok if m.cost_in_per_mtok is not none else '—' }} /
                         {{ m.cost_out_per_mtok if m.cost_out_per_mtok is not none else '—' }}</td>
