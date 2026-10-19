@@ -1,4 +1,6 @@
 // Selective-sharing picker (#65): a searchable user picker that replaces the flat checkbox list.
+// #102: the candidate list is capped to the closest MAX_CANDIDATES matches (search-ranked) so a
+// router with hundreds of users never dumps them all into the card.
 //
 // Progressive enhancement. The server renders a plain checkbox list (`.user-picker-fallback`) so the
 // form works with no JavaScript at all. When JS runs we read those checkboxes, remove them, and rebuild
@@ -77,14 +79,38 @@
       });
     }
 
+    // Candidate cap (#102): with hundreds of users a flat candidate list is unusable, so only
+    // the MAX_CANDIDATES closest matches are shown — with a query, ranked closest first; with an
+    // empty box, an alphabetical shortlist — and the remainder collapses into a "N more" hint.
+    var MAX_CANDIDATES = 5;
+
+    function rankOf(u, q) {
+      // -1 = hidden; 0 = starts with the query; 1 = matches at a word start; 2 = substring match.
+      if (!q) return 0;
+      var name = u.name.toLowerCase();
+      var idx = name.indexOf(q);
+      if (idx === 0) return 0;
+      if (idx === -1) return -1;
+      if (!/[a-z0-9]/.test(name.charAt(idx - 1))) return 1;
+      return 2;
+    }
+
     function renderCandidates() {
       candidateList.innerHTML = "";
       var q = (search.value || "").trim().toLowerCase();
-      var shown = 0;
+      var pool = [];
       users.forEach(function (u) {
         if (u.selected) return; // already shared → not a candidate
-        if (q && u.name.toLowerCase().indexOf(q) === -1) return;
-        shown++;
+        var rank = rankOf(u, q);
+        if (rank < 0) return;
+        pool.push({ u: u, rank: rank });
+      });
+      pool.sort(function (a, b) {
+        return a.rank - b.rank || a.u.name.localeCompare(b.u.name);
+      });
+
+      pool.slice(0, MAX_CANDIDATES).forEach(function (entry) {
+        var u = entry.u;
         var li = document.createElement("li");
         li.className = "user-candidate";
         var btn = document.createElement("button");
@@ -98,11 +124,19 @@
         li.appendChild(btn);
         candidateList.appendChild(li);
       });
-      if (!shown) {
+
+      if (!pool.length) {
         var empty = document.createElement("li");
         empty.className = "user-candidates-empty muted";
         empty.textContent = q ? "No matching users." : "No users left to add.";
         candidateList.appendChild(empty);
+      } else if (pool.length > MAX_CANDIDATES) {
+        var more = document.createElement("li");
+        more.className = "user-candidates-more muted";
+        var extra = pool.length - MAX_CANDIDATES;
+        more.textContent = extra + " more " + (extra === 1 ? "user" : "users") +
+          " available — keep typing to narrow";
+        candidateList.appendChild(more);
       }
     }
 

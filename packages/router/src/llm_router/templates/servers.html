@@ -88,90 +88,117 @@
         </div>
 
         <details class="server-settings">
-          <summary>{{ 'Settings &amp; models' if owned else 'Models' }}</summary>
+          {# #102: a plain & in the Jinja string — autoescape emits the single entity. The old
+             '&amp;' literal inside {{ }} was escaped again and printed "&amp;" verbatim. #}
+          <summary>{{ 'Settings & models' if owned else 'Models' }}</summary>
 
           {% if owned %}
-            <form method="post" action="/servers/{{ s.id }}" class="inline-form">
+            {# #102: settings grouped into labelled fieldsets (Identity / Connection / Sharing /
+               Model availability / Engine API key) so the expanded card reads as sections instead of
+               one long vertical dump. Field names and the submitted contract are unchanged. #}
+            <form method="post" action="/servers/{{ s.id }}" class="server-form">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-              <label>Name <input name="name" value="{{ s.name }}" title="{{ SLUG_HINT }}"></label>
-              <label>Engine URL <input name="engine_url" value="{{ s.engine_url }}"></label>
-              <label>Max concurrent
-                <input type="number" name="max_concurrent" min="1" max="64" value="{{ s.max_concurrent }}">
-              </label>
-              <label>Node type
-                <select name="node_type">
-                  {% for nt in ['auto', 'fast', 'slow'] %}
-                    <option value="{{ nt }}" {% if s.node_type.value == nt %}selected{% endif %}>{{ nt }}</option>
-                  {% endfor %}
-                </select>
-              </label>
-              <label>Share scope
-                <select name="share_scope">
-                  {% for sc in ['owner', 'all', 'specific'] %}
-                    <option value="{{ sc }}" {% if s.share_scope.value == sc %}selected{% endif %}>{{ sc }}</option>
-                  {% endfor %}
-                </select>
-              </label>
-              <div class="share-users" data-share-picker>
-                <span class="share-users-label">Share with
-                  <span class="muted">(used when scope = <code>specific</code>)</span>
-                </span>
-                {% set granted = shared.get(s.id) or [] %}
-                {% set candidates = all_users | selectattr('id', 'ne', s.owner_id) | list %}
-                {% if candidates %}
-                  {# JS builds a searchable picker from these checkboxes and then removes this fallback. #}
-                  <div class="user-picker">
-                    <input type="search" class="user-search" autocomplete="off"
-                           placeholder="Search users to share with…" aria-label="Search users to share with">
-                    <ul class="user-selected" aria-label="Currently shared with"></ul>
-                    <ul class="user-candidates" aria-label="Users you can add"></ul>
-                  </div>
-                  <div class="chip-select user-picker-fallback">
-                    {% for u in candidates %}
-                      <label class="chip-check">
-                        <input type="checkbox" name="share_user_ids" value="{{ u.id }}"
-                               data-name="{{ u.username }}" data-admin="{{ '1' if u.is_admin else '0' }}"
-                               {% if u.id in granted %}checked{% endif %}>
-                        {{ u.username }}{% if u.is_admin %} <span class="muted">· admin</span>{% endif %}
-                      </label>
+
+              <fieldset class="settings-group">
+                <legend>Identity</legend>
+                <label>Name <input name="name" value="{{ s.name }}" title="{{ SLUG_HINT }}"></label>
+              </fieldset>
+
+              <fieldset class="settings-group">
+                <legend>Connection</legend>
+                <label>Engine URL <input name="engine_url" value="{{ s.engine_url }}"></label>
+                <label>Max concurrent
+                  <input type="number" name="max_concurrent" min="1" max="64" value="{{ s.max_concurrent }}">
+                </label>
+                <label>Node type
+                  <select name="node_type">
+                    {% for nt in ['auto', 'fast', 'slow'] %}
+                      <option value="{{ nt }}" {% if s.node_type.value == nt %}selected{% endif %}>{{ nt }}</option>
                     {% endfor %}
-                  </div>
-                {% else %}
-                  <small class="muted">No other users to share with.</small>
-                {% endif %}
-              </div>
-              <label>Model availability
-                <select name="model_access_mode" title="Which of this server's models the router advertises and routes (#99). The server and its models stay on the engine either way.">
-                  <option value="blocklist" {% if s.model_access_mode.value == 'blocklist' %}selected{% endif %}>all except selected (blocklist)</option>
-                  <option value="allowlist" {% if s.model_access_mode.value == 'allowlist' %}selected{% endif %}>only selected (allowlist)</option>
-                  <option value="disabled" {% if s.model_access_mode.value == 'disabled' %}selected{% endif %}>all disabled</option>
-                </select>
-              </label>
-              <div class="model-access-picker">
-                <span class="model-access-label">Selected models
-                  <span class="muted">({{ 'hidden from clients' if s.model_access_mode.value == 'blocklist' else ('the only routable ones' if s.model_access_mode.value == 'allowlist' else 'selection unused while disabled') }})</span>
-                </span>
-                {% if live_models %}
-                  <div class="chip-select">
-                    {% set selected_ids = model_selections.get(s.id) or [] %}
-                    {% for m in live_models %}
-                      <label class="chip-check">
-                        <input type="checkbox" name="model_selected" value="{{ m.model_id }}"
-                               {% if m.model_id in selected_ids %}checked{% endif %}>
-                        {{ m.model_id }}
-                      </label>
+                  </select>
+                </label>
+              </fieldset>
+
+              <fieldset class="settings-group">
+                <legend>Sharing</legend>
+                <label>Share scope
+                  <select name="share_scope">
+                    {% for sc in ['owner', 'all', 'specific'] %}
+                      <option value="{{ sc }}" {% if s.share_scope.value == sc %}selected{% endif %}>{{ sc }}</option>
                     {% endfor %}
-                  </div>
-                {% else %}
-                  <small class="muted">No live models to select yet — selections bind to bare engine ids and take effect as models are discovered.</small>
-                {% endif %}
-              </div>
-              <label>Engine API key
-                <input type="password" name="upstream_api_key" autocomplete="new-password"
-                       placeholder="{{ 'unchanged' if s.engine_api_key_enc else 'none set' }}">
-                <small class="hint">{% if s.engine_api_key_enc %}Stored — leave blank to keep, type to replace.{% else %}Optional — set if the engine requires a key.{% endif %}</small>
-              </label>
-              <label class="checkbox"><input type="checkbox" name="clear_engine_key" value="1"> Clear stored key</label>
+                  </select>
+                </label>
+                <div class="share-users span-all" data-share-picker>
+                  <span class="share-users-label">Share with
+                    <span class="muted">(used when scope = <code>specific</code>)</span>
+                  </span>
+                  {% set granted = shared.get(s.id) or [] %}
+                  {% set candidates = all_users | selectattr('id', 'ne', s.owner_id) | list %}
+                  {% if candidates %}
+                    {# JS builds a searchable picker from these checkboxes and then removes this
+                       fallback; the picker shows only the ~5 closest matches (#102). #}
+                    <div class="user-picker">
+                      <input type="search" class="user-search" autocomplete="off"
+                             placeholder="Search users to share with…" aria-label="Search users to share with">
+                      <ul class="user-selected" aria-label="Currently shared with"></ul>
+                      <ul class="user-candidates" aria-label="Users you can add"></ul>
+                    </div>
+                    <div class="chip-select user-picker-fallback">
+                      {% for u in candidates %}
+                        <label class="chip-check">
+                          <input type="checkbox" name="share_user_ids" value="{{ u.id }}"
+                                 data-name="{{ u.username }}" data-admin="{{ '1' if u.is_admin else '0' }}"
+                                 {% if u.id in granted %}checked{% endif %}>
+                          {{ u.username }}{% if u.is_admin %} <span class="muted">· admin</span>{% endif %}
+                        </label>
+                      {% endfor %}
+                    </div>
+                  {% else %}
+                    <small class="muted">No other users to share with.</small>
+                  {% endif %}
+                </div>
+              </fieldset>
+
+              <fieldset class="settings-group">
+                <legend>Model availability</legend>
+                <label>Mode
+                  <select name="model_access_mode" title="Which of this server's models the router advertises and routes (#99). The server and its models stay on the engine either way.">
+                    <option value="blocklist" {% if s.model_access_mode.value == 'blocklist' %}selected{% endif %}>all except selected (blocklist)</option>
+                    <option value="allowlist" {% if s.model_access_mode.value == 'allowlist' %}selected{% endif %}>only selected (allowlist)</option>
+                    <option value="disabled" {% if s.model_access_mode.value == 'disabled' %}selected{% endif %}>all disabled</option>
+                  </select>
+                </label>
+                <div class="model-access-picker span-all">
+                  <span class="model-access-label">Selected models
+                    <span class="muted">({{ 'hidden from clients' if s.model_access_mode.value == 'blocklist' else ('the only routable ones' if s.model_access_mode.value == 'allowlist' else 'selection unused while disabled') }})</span>
+                  </span>
+                  {% if live_models %}
+                    <div class="chip-select">
+                      {% set selected_ids = model_selections.get(s.id) or [] %}
+                      {% for m in live_models %}
+                        <label class="chip-check">
+                          <input type="checkbox" name="model_selected" value="{{ m.model_id }}"
+                                 {% if m.model_id in selected_ids %}checked{% endif %}>
+                          {{ m.model_id }}
+                        </label>
+                      {% endfor %}
+                    </div>
+                  {% else %}
+                    <small class="muted">No live models to select yet — selections bind to bare engine ids and take effect as models are discovered.</small>
+                  {% endif %}
+                </div>
+              </fieldset>
+
+              <fieldset class="settings-group">
+                <legend>Engine API key</legend>
+                <label>Key
+                  <input type="password" name="upstream_api_key" autocomplete="new-password"
+                         placeholder="{{ 'unchanged' if s.engine_api_key_enc else 'none set' }}">
+                  <small class="hint">{% if s.engine_api_key_enc %}Stored — leave blank to keep, type to replace.{% else %}Optional — set if the engine requires a key.{% endif %}</small>
+                </label>
+                <label class="checkbox"><input type="checkbox" name="clear_engine_key" value="1"> Clear stored key</label>
+              </fieldset>
+
               <button type="submit">Save settings</button>
             </form>
 

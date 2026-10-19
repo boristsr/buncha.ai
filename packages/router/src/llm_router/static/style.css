@@ -191,6 +191,21 @@ button.link.danger { color: var(--error); }
 .server-settings > summary { cursor: pointer; color: var(--accent); font-size: 0.9rem; }
 .server-settings[open] > summary { margin-bottom: 0.6rem; }
 
+/* #102: the expanded server card groups its settings into labelled fieldsets (grid rows, so a
+   phone-width card wraps cleanly) instead of one long inline dump. */
+.server-form { display: flex; flex-direction: column; }
+.settings-group {
+  border: 1px solid var(--border); border-radius: 10px; margin: 0 0 0.75rem;
+  padding: 0.65rem 0.8rem 0.8rem;
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0.6rem;
+}
+.settings-group legend {
+  padding: 0 0.35rem; font-size: 0.78rem; font-weight: 600; color: var(--muted);
+  letter-spacing: 0.04em; text-transform: uppercase;
+}
+.settings-group .span-all { grid-column: 1 / -1; }
+.user-candidates-more { font-size: 0.8rem; padding: 0.2rem 0; }
+
 /* #95: register form and deleted-servers list start collapsed; details works without JS. */
 .register-server > summary, .deleted-servers > summary {
   cursor: pointer; font-weight: 600; font-size: 1.15rem; margin-top: 1.25rem;
@@ -207,6 +222,12 @@ button.link.danger { color: var(--error); }
 .model-blocked { opacity: 0.6; }
 .model-blocked td:first-child { font-style: italic; }
 .model-access-picker { margin-top: 0.5rem; }
+/* #102: model-selection tiles become compact rounded rectangles — the 999px pills swelled into
+   big circular blobs once a long engine model id wrapped inside one. */
+.model-access-picker .chip-select { gap: 0.3rem; }
+.model-access-picker .chip-check {
+  border-radius: 0.5rem; padding: 0.25rem 0.55rem; font-size: 0.8rem; overflow-wrap: anywhere;
+}
 
 /* Models header + manual refresh (#81) */
 .models-head { display: flex; align-items: center; gap: 0.75rem; }
