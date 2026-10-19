@@ -253,19 +253,31 @@ async def cmd_stress(
 async def cmd_soak(
     client: RouterClient, *, duration: float, concurrency: int, prompt: str, stream: bool,
     report_interval: float, delay: float, model_filter: str | None = None,
+    failfast_after: int = 8, failfast_timeout: float = 15.0,
+    cool_off: float = 60.0, cool_off_after: int = 3,
 ) -> int:
-    models = _select(await client.list_models(), model_filter)
+    try:
+        models = _select(await client.list_models(), model_filter)
+    except Exception as exc:  # router unreachable at start: a clean error beats a traceback
+        print(f"model enumeration failed (router unreachable?): {exc}")
+        return 1
     if not models:
         print("no models advertised for this key")
         return 1
     _header(
         f"Soak — continuous load for {duration:.0f}s at concurrency {concurrency}",
         ["sustained connection stability / keep-alive", "queueing under continuous load",
-         "routing + failover over time", "latency drift and error-rate drift"],
+         "routing + failover over time", "latency drift and error-rate drift",
+         "engine-outage resilience: the run reaches its duration even when part of the fleet dies"],
         [f"{concurrency} concurrent workers send request-after-request on random models until the time limit",
          "each pick uses the chat/embeddings route-flip fallback, so a misclassified model is retried and "
          "4xx probe mismatches are separated from 5xx router faults in the final attribution",
-         f"print a stability summary every {report_interval:.0f}s, then a final cumulative summary"],
+         f"print a stability summary every {report_interval:.0f}s, then a final cumulative summary",
+         f"outage hardening: after {failfast_after} consecutive failures every attempt is capped at "
+         f"{failfast_timeout:.0f}s (recorded as transport stalls) instead of tying a worker up until the "
+         f"request timeout; a model failing {cool_off_after}x in a row is cooled off for "
+         f"{cool_off:.0f}s (kept in the pick pool once the window passes so the outage keeps being measured). "
+         "A dead engine is a REPORTED result — the soak always reaches --duration and prints the summary."],
     )
     stats = Stats()
     rng = random.Random()
@@ -273,11 +285,59 @@ async def cmd_soak(
     deadline = time.monotonic() + duration
     stop = asyncio.Event()
 
+    # Per-outage bookkeeping (#94): per-model failure streaks drive a cool-off window so a dead
+    # model stops absorbing worker slots, while the guard bounds every attempt under a streak.
+    model_fails: Counter[str] = Counter()
+    cool_until: dict[str, float] = {}
+    cool_off_events = 0
+    stall_guard_trips = 0
+
+    def pick_model() -> ModelSpec:
+        now = time.monotonic()
+        live = [m for m in models if cool_until.get(m.id, 0.0) <= now]
+        # Every model cooling → pick anyway: the outage is data the report must keep measuring.
+        return rng.choice(live or models)
+
+    def book_model(spec: ModelSpec, outcome: Outcome) -> None:
+        nonlocal cool_off_events
+        if not cool_off or cool_off_after <= 0:
+            return
+        if outcome.ok:
+            model_fails[spec.id] = 0
+            return
+        model_fails[spec.id] += 1
+        if model_fails[spec.id] >= cool_off_after:
+            cool_until[spec.id] = time.monotonic() + cool_off
+            model_fails[spec.id] = 0  # re-arm: a still-dead model re-enters cooldown next time
+            cool_off_events += 1
+            print(f"  [cool-off] {spec.id} for {cool_off:.0f}s after {cool_off_after} consecutive failures")
+            sys.stdout.flush()
+
+    async def one_attempt(spec: ModelSpec) -> Outcome:
+        # Fail-fast while a failure streak is active: cap the attempt so a wedged/dead engine
+        # can only burn `failfast_timeout`, never the full per-request timeout per worker slot.
+        fail_fast = stats.consecutive_failures >= failfast_after
+        probe = _probe_one(client, spec, prompt, stream)
+        if not fail_fast:
+            return await probe
+        return await asyncio.wait_for(probe, timeout=failfast_timeout)
+
     async def worker() -> None:
+        nonlocal stall_guard_trips
         while not stop.is_set() and time.monotonic() < deadline:
-            spec = rng.choice(models)
-            async with sem:
-                outcome = await _probe_one(client, spec, prompt, stream)
+            spec = pick_model()
+            try:
+                async with sem:
+                    outcome = await one_attempt(spec)
+            except asyncio.CancelledError:
+                raise
+            except TimeoutError:
+                stall_guard_trips += 1
+                outcome = Outcome(spec.id, "stall_guard", False,
+                                  error=f"stall_guard_timeout({failfast_timeout:.0f}s)")
+            except Exception as exc:  # a broken worker must never end the soak — record + continue
+                outcome = Outcome(spec.id, "probe", False, error=f"worker_error:{exc.__class__.__name__}")
+            book_model(spec, outcome)
             stats.record(outcome)
             if delay:
                 await asyncio.sleep(delay)
@@ -290,10 +350,12 @@ async def cmd_soak(
             done = stats.total - prev_total
             prev_total = stats.total
             rate = 100.0 * stats.ok / stats.total if stats.total else 0.0
+            cooling = sum(1 for until in cool_until.values() if until > time.monotonic())
             print(
                 f"  [soak t={stats.total:>6} reqs] success_rate={rate:.1f}% "
                 f"recent_reqs={done:>4} p50={percentile(window, 50):.0f}ms p95={percentile(window, 95):.0f}ms "
-                f"streak_fail={stats.consecutive_failures:>3} reconnects={stats.transport_errors:>3}"
+                f"streak_fail={stats.consecutive_failures:>3} reconnects={stats.transport_errors:>3} "
+                f"cooling_off={cooling:>2} stall_guard={stall_guard_trips:>3}"
             )
             # Flush so redirected progress lands on disk live: a soak is meant to report periodically,
             # and block-buffering (file redirection) would lose every checkpoint if the run is cut short.
@@ -317,4 +379,5 @@ async def cmd_soak(
     for line in stats.summary_lines():
         print(line)
     print(f"queue_events(503+504)={stats.queue_events()}  duration={duration:.0f}s  concurrency={concurrency}")
+    print(f"cool_off_events={cool_off_events}  stall_guard_trips={stall_guard_trips}")
     return 0

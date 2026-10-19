@@ -69,12 +69,17 @@ server) and, if that route errors, retries once on the other route before markin
 --prompt TEXT           chat prompt (default "Reply with exactly one word.")
 --stream                exercise the SSE streaming path instead of non-stream JSON
 --timeout SECONDS       per-request timeout      (default 120)
+--out PATH              append the whole run directly to PATH, flushed per write (#94):
+                        no shell redirection needed, so a reclaimed console cannot eat the report
 --insecure              skip TLS verification (for https servers)
 ```
 
 Stress:   `--requests N` (default 200)  `--concurrency N` (default 16)
 Soak:     `--duration SECONDS` (default 3600 = 1h)  `--concurrency N` (default 8)
           `--report-interval SECONDS` (default 30)  `--delay SECONDS` (per-request rate limiter)
+          `--failfast-after N` (default 8)  `--failfast-timeout SECONDS` (default 15)
+          `--cool-off SECONDS` (default 60)  `--cool-off-after N` (default 3)  — see
+          "Surviving an engine outage" below
 Random:   `--iterations N` (default 50)  `--report-every N` (default 10)
 
 ## Reading the reports
@@ -129,6 +134,38 @@ uv run python -m scripts.loadtest soak --key-file /tmp/lr_key.txt --filter 0.8b 
 
 The soak's `--delay` is a rate limiter — small delays keep a soak sustainable on capacity-limited
 engines and isolate genuine connection instability from load-induced churn.
+
+## Surviving an engine outage and writing the report to disk (#94)
+
+A soak exists to *measure* a fleet, including one that dies mid-run. Two hardening layers make an
+outage a **reported result** instead of a hang:
+
+- **Fail-fast guard:** once `--failfast-after` (default 8) consecutive failures pile up, every
+  further attempt is capped at `--failfast-timeout` seconds (default 15) instead of tying a worker
+  slot up until `--timeout`. Each capped attempt is recorded as `stall_guard_timeout(...)` (a
+  transport-class failure), and the final summary counts `stall_guard_trips`.
+- **Per-model cool-off:** a model failing `--cool-off-after` (default 3) requests in a row is skipped
+  from the pick pool for `--cool-off` seconds (default 60; `0` disables), printed as a
+  `[cool-off] <model>` checkpoint. When *every* model cools off, picks continue anyway — the outage
+  keeps being measured, and `cool_off_events` counts how often cooling fired.
+
+Together these guarantee the soak always reaches its `--duration` and prints the final cumulative
+summary; a wedged worker (even an unexpected exception, recorded as `worker_error:<Type>`) can never
+end the run early. `--filter` remains the way to *target* the healthy fleet while the outage is
+recorded in the histograms.
+
+**Direct file output.** Redirecting stdout to a file makes Python block-buffer it — the first real
+2-hour soak produced 13k requests but an empty report because the buffered checkpoints died with the
+reclaimed shell. Use `--out report.txt` instead of `>` : every line is flushed to disk as it is
+printed. For a genuine multi-hour run, detach it so harness cycles cannot reclaim it:
+
+```bash
+setsid nohup uv run python -m scripts.loadtest soak \
+  --key-file /tmp/lr_key.txt --filter 0.8b \
+  --duration 7200 --concurrency 4 --report-interval 900 \
+  --out /tmp/opencode/soak_2h.txt >/dev/null 2>&1 &
+tail -f /tmp/opencode/soak_2h.txt      # checkpoints land live, even mid-run
+```
 
 ## What each run is for
 

@@ -10,6 +10,7 @@ import argparse
 import asyncio
 import os
 import sys
+from typing import Any
 
 from .client import DEFAULT_BASE_URL, RouterClient
 from .commands import CHAT_PROMPT, cmd_list, cmd_probe, cmd_random, cmd_soak, cmd_stress
@@ -26,6 +27,10 @@ def _build_parser() -> argparse.ArgumentParser:
     common.add_argument("--stream", action="store_true", help="exercise the SSE streaming path")
     common.add_argument(
         "--filter", help="restrict the model surface to ids/servers containing this substring",
+    )
+    common.add_argument(
+        "--out", help="append the whole run to this file, flushed per write "
+        "(no shell redirection needed — survives harness reclamation of the console)",
     )
 
     parser = argparse.ArgumentParser(prog="loadtest", description=__doc__)
@@ -47,6 +52,22 @@ def _build_parser() -> argparse.ArgumentParser:
     p_soak.add_argument("--concurrency", type=int, default=8)
     p_soak.add_argument("--report-interval", type=float, default=30.0)
     p_soak.add_argument("--delay", type=float, default=0.0, help="per-request delay, seconds (rate limiter)")
+    p_soak.add_argument(
+        "--failfast-after", type=int, default=8,
+        help="consecutive failures that arm the fail-fast attempt cap (default 8)",
+    )
+    p_soak.add_argument(
+        "--failfast-timeout", type=float, default=15.0,
+        help="per-attempt cap while failed-fast is armed, seconds (default 15s)",
+    )
+    p_soak.add_argument(
+        "--cool-off", type=float, default=60.0,
+        help="seconds a repeatedly-failing model is skipped from picks (0 disables)",
+    )
+    p_soak.add_argument(
+        "--cool-off-after", type=int, default=3,
+        help="consecutive failures on one model before it cools off (default 3)",
+    )
 
     return parser
 
@@ -79,7 +100,9 @@ async def _dispatch(client: RouterClient, args: argparse.Namespace) -> int:
         return await cmd_soak(
             client, duration=args.duration, concurrency=args.concurrency, prompt=args.prompt,
             stream=args.stream, report_interval=args.report_interval, delay=args.delay,
-            model_filter=args.filter,
+            model_filter=args.filter, failfast_after=args.failfast_after,
+            failfast_timeout=args.failfast_timeout, cool_off=args.cool_off,
+            cool_off_after=args.cool_off_after,
         )
     return 2
 
@@ -93,16 +116,59 @@ async def _run(args: argparse.Namespace, api_key: str) -> int:
         return await _dispatch(client, args)
 
 
+class _Tee:
+    """Mirror every write to a console stream into a shared file handle, flushing per write (#94).
+
+    Redirecting stdout to a file makes Python block-buffer it; a long soak reclaimed mid-run
+    loses every buffered checkpoint (this is exactly what buried the first 2-hour soak). The tee
+    puts each line on disk the moment it is printed, so --out needs no shell redirection at all.
+    """
+
+    def __init__(self, stream: Any, file: Any) -> None:
+        self._stream = stream
+        self._file = file
+
+    def write(self, data: str) -> int:
+        self._stream.write(data)
+        self._file.write(data)
+        self._stream.flush()
+        self._file.flush()
+        return len(data)
+
+    def flush(self) -> None:
+        self._stream.flush()
+        self._file.flush()
+
+    def isatty(self) -> bool:
+        return False
+
+
+def _execute(args: argparse.Namespace, api_key: str) -> int:
+    try:
+        return asyncio.run(_run(args, api_key))
+    except KeyboardInterrupt:
+        return 130
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
     api_key = _resolve_api_key(args)
     if api_key is None:
         parser.error("no client key: pass --api-key, --key-file, or set LLM_ROUTER_API_KEY")
-    try:
-        return asyncio.run(_run(args, api_key))
-    except KeyboardInterrupt:
-        return 130
+    if not args.out:
+        return _execute(args, api_key)
+    console_out, console_err = sys.stdout, sys.stderr
+    # One append handle shared by stdout and stderr: checkpoints interleave cleanly on disk.
+    with open(args.out, "a", encoding="utf-8") as out_file:
+        tee_out, tee_err = _Tee(console_out, out_file), _Tee(console_err, out_file)
+        sys.stdout, sys.stderr = tee_out, tee_err
+        try:
+            return _execute(args, api_key)
+        finally:
+            sys.stdout, sys.stderr = console_out, console_err
+            tee_out.flush()
+            tee_err.flush()
 
 
 if __name__ == "__main__":
