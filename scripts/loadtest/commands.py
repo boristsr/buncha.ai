@@ -258,8 +258,8 @@ async def cmd_soak(
 ) -> int:
     try:
         models = _select(await client.list_models(), model_filter)
-    except Exception as exc:  # router unreachable at start: a clean error beats a traceback
-        print(f"model enumeration failed (router unreachable?): {exc}")
+    except Exception as exc:  # router unreachable / bad key at start: a clean error beats a traceback
+        print(f"model enumeration failed (router unreachable or client key rejected?): {exc}")
         return 1
     if not models:
         print("no models advertised for this key")
