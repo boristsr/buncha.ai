@@ -85,6 +85,8 @@
           <strong>{{ s.name }}</strong> <span class="muted">#{{ s.id }}</span>
           <span class="status status-{{ s.status.value }}">{{ s.status.value }}</span>
           {% if not s.enabled %}<span class="status status-offline">disabled</span>{% endif %}
+          {# #98: mode badge — visible without expanding the settings form. #}
+          {% if s.single_model_mode %}<span class="tag" title="Single-model mode (#98): this server only runs concurrent requests for one model; requests for other models queue until the served model drains.">single-model</span>{% endif %}
           {# #engine: the family + version fingerprinted from the endpoint's native API. #91: the generic floor renders as "OpenAI-compatible", not "openai". #}
           {% if s.engine_type %}<span class="tag" title="Engine family detected {{ s.engine_detected_at | iso_utc }}{% if s.engine_version %} · version {{ s.engine_version }}{% endif %}">engine: {{ s.engine_type | engine_label }}{% if s.engine_version %} {{ s.engine_version }}{% endif %}</span>{% endif %}
           {% if owned %}
@@ -131,6 +133,14 @@
                       <option value="{{ nt }}" {% if s.node_type.value == nt %}selected{% endif %}>{{ nt }}</option>
                     {% endfor %}
                   </select>
+                </label>
+                {# #98: single-model mode — for engines that keep one model resident. #}
+                <label class="chip-check">
+                  <input type="checkbox" name="single_model_mode" value="true"
+                         {% if s.single_model_mode %}checked{% endif %}
+                         title="Run concurrent requests only for one model at a time. Requests for other models queue until the served model fully drains, then admission follows the router's request-order priority (#98).">
+                  Single-model mode
+                  <span class="muted">— one model resident at a time (llama.cpp / LM Studio / oMLX); other models queue until it drains</span>
                 </label>
               </fieldset>
 

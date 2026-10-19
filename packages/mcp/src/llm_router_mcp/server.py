@@ -53,16 +53,19 @@ def build_server(client: RouterClient) -> MCPServer:
         node_type: str = "auto",
         share_scope: str = "owner",
         enabled: bool = True,
+        single_model_mode: bool = False,
     ) -> dict[str, Any]:
         """Register a server. Tunnel mode returns a shown-once tunnel_token + docker_command.
 
         name must be a slug [A-Za-z0-9_.-]. Pass enabled=false to stage a server before its
         agent connects. engine_url is the inference engine's OpenAI-compatible base URL.
+        single_model_mode=true restricts concurrent requests on this server to one model at
+        a time (#98) — use it for engines that keep only one model resident.
         """
         return await client.create_server(
             name=name, connect_mode=connect_mode, engine_url=engine_url,
             max_concurrent=max_concurrent, node_type=node_type, share_scope=share_scope,
-            enabled=enabled,
+            enabled=enabled, single_model_mode=single_model_mode,
         )
 
     @mcp.tool()
@@ -76,6 +79,7 @@ def build_server(client: RouterClient) -> MCPServer:
         enabled: bool | None = None,
         model_access_mode: str | None = None,
         model_selection: list[str] | None = None,
+        single_model_mode: bool | None = None,
     ) -> dict[str, Any]:
         """Edit a server's settings. Only the fields you pass are changed.
 
@@ -83,11 +87,15 @@ def build_server(client: RouterClient) -> MCPServer:
         selected), allowlist (only the selected), or disabled (none). model_selection replaces
         the selected ids — BARE engine ids as the server advertises them (the list_models tool
         shows each model's model_id and its server); pass [] to clear the selection.
+
+        Single-model mode (#98): true = the server only runs concurrent requests targeting
+        the same model; requests for other models queue until the served model drains.
         """
         return await client.update_server(
             server_id, name=name, engine_url=engine_url, max_concurrent=max_concurrent,
             node_type=node_type, share_scope=share_scope, enabled=enabled,
             model_access_mode=model_access_mode, model_selection=model_selection,
+            single_model_mode=single_model_mode,
         )
 
     @mcp.tool()

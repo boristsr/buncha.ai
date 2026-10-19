@@ -23,11 +23,15 @@ def _cost(sm: ServerModel) -> float:
     return (sm.cost_in_per_mtok or 0.0) + (sm.cost_out_per_mtok or 0.0)
 
 
-def _headroom_ratio(server: Server) -> float:
+def _headroom_ratio(server: Server, model: str = "") -> float:
     sched = scheduler_registry.peek(server.id)
     if sched is None or not sched.max_concurrent:
         return 1.0
-    return max(0, sched.max_concurrent - sched.active) / sched.max_concurrent
+    free = max(0, sched.max_concurrent - sched.active)
+    # #98: same gate as scoring — busy on another model, no headroom for this candidate.
+    if sched.single_model_mode and sched.active_by_model and model not in sched.active_by_model:
+        free = 0
+    return free / sched.max_concurrent
 
 
 def _tps(server: Server) -> float:
@@ -45,7 +49,7 @@ def order_pool(
     if strategy == VirtualStrategy.any:
         return sorted(
             candidates,
-            key=lambda t: (_WARM_TIER.get(t[1].status, 2), -_headroom_ratio(t[0]),
+            key=lambda t: (_WARM_TIER.get(t[1].status, 2), -_headroom_ratio(t[0], t[1].model_id),
                            _cost(t[1]), t[0].id or 0),
         )
 

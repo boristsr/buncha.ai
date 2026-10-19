@@ -750,6 +750,9 @@ async def servers_update(
     # and every discovered model's checkbox, so unchecked models clear and checked ones select.
     model_access_mode: str = Form("blocklist"),
     model_selected: list[str] = Form(default=[]),
+    # #98: single-model mode checkbox. The settings form always renders it, so this is
+    # replace semantics like the other fields: checked → True, absent (unchecked) → False.
+    single_model_mode: str | None = Form(default=None),
     upstream_api_key: str | None = Form(default=None),
     clear_engine_key: str | None = Form(default=None),
     csrf_token: str = Form(...),
@@ -800,6 +803,8 @@ async def servers_update(
     server.model_selection_json = json.dumps(
         sorted({m.strip() for m in model_selected if m.strip()})
     )
+    # #98: single-model admission flag (checked box submits "on"/"true"; unchecked is absent).
+    server.single_model_mode = (single_model_mode or "").strip().lower() in {"on", "true", "1", "yes"}
     # Engine key: the "clear" checkbox wipes it; a non-empty field replaces it; a blank
     # field (with no clear) leaves the stored key unchanged.
     if clear_engine_key is not None:

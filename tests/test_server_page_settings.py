@@ -99,7 +99,7 @@ def test_settings_form_contract_unchanged():
 
     for field in ('name="name"', 'name="engine_url"', 'name="max_concurrent"', 'name="node_type"',
                   'name="share_scope"', 'name="share_user_ids"', 'name="model_access_mode"',
-                  'name="upstream_api_key"', 'name="clear_engine_key"'):
+                  'name="single_model_mode"', 'name="upstream_api_key"', 'name="clear_engine_key"'):
         assert field in html, f"form lost {field}"
     assert "Save settings" in html
     assert "span-all" in html  # the picker blocks span their group's full width

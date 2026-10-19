@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import os
 import socket
+import time
 import uuid
 
 import httpx
@@ -68,6 +69,36 @@ def _make_engine(model_name: str, served_by: str, *, slow_s: float = 0.0) -> Fas
     return app
 
 
+def _make_recording_engine(
+    delays: dict[str, float], runs: list[tuple[str, float, float]]
+) -> FastAPI:
+    """A mock engine advertising every model in `delays`; logs (model, start, end) wall
+    intervals so a test can prove what actually overlapped on the engine (#98)."""
+    app = FastAPI()
+
+    @app.get("/v1/models")
+    async def _models():
+        return {"object": "list", "data": [
+            {"id": m, "object": "model", "owned_by": "mock"} for m in delays
+        ]}
+
+    @app.post("/v1/chat/completions")
+    async def _chat(request: Request):
+        body = await request.json()
+        model = body.get("model")
+        start = time.monotonic()
+        await asyncio.sleep(delays[model])
+        runs.append((model, start, time.monotonic()))
+        return {
+            "id": "chatcmpl-1", "object": "chat.completion", "model": model,
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"},
+                         "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        }
+
+    return app
+
+
 async def _start(app: FastAPI, port: int):
     config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="on")
     server = uvicorn.Server(config)
@@ -110,12 +141,15 @@ async def _create_key(user_id: int) -> str:
     return raw
 
 
-async def _create_server(owner_id: int, engine_port: int, *, max_concurrent: int = 1) -> int:
+async def _create_server(
+    owner_id: int, engine_port: int, *, max_concurrent: int = 1, single_model_mode: bool = False,
+) -> int:
     factory = get_session_factory()
     async with factory() as session:
         server = Server(
             owner_id=owner_id, name=f"direct-{engine_port}", connect_mode=ConnectMode.direct,
             engine_url=f"http://127.0.0.1:{engine_port}", max_concurrent=max_concurrent,
+            single_model_mode=single_model_mode,  # #98 admission flag
         )
         session.add(server)
         await session.commit()
@@ -258,5 +292,103 @@ async def test_queue_saturates_and_rejects_over_cap_with_503():
         rejected = next(r for code, r in results if code == 503)
         assert rejected.json()["error"]["code"] == "queue_full"
         assert "retry-after" in {k.lower() for k in rejected.headers}
+    finally:
+        await _shutdown(engine, router)
+
+
+async def test_single_model_mode_never_interleaves_models_on_a_server():
+    """#98 acceptance on a live router + recording engine, server flagged single_model_mode:
+    (a) the engine never runs two different models at once on that server; (b) a new request
+    for the served model jumps ahead of the queued other-model request (batch affinity);
+    (c) the deferred request starts only after the served model has FULLY drained; (d) same-
+    model requests still run concurrently (max_concurrent is not serialized)."""
+    uid = uuid.uuid4().hex[:8]
+    model_x, model_y = f"smmx-{uid}", f"smmy-{uid}"
+    delays = {model_x: 0.8, model_y: 0.4}
+    runs: list[tuple[str, float, float]] = []
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(_make_recording_engine(delays, runs), engine_port)
+    router = await _start(router_app, router_port)
+    try:
+        admin_id = await _admin_id()
+        key = await _create_key(admin_id)
+        server_id = await _create_server(
+            admin_id, engine_port, max_concurrent=2, single_model_mode=True
+        )
+        assert await _wait_models(server_id)
+
+        headers = {"Authorization": f"Bearer {key}"}
+
+        async def ask(model: str) -> int:
+            async with httpx.AsyncClient(
+                base_url=f"http://127.0.0.1:{router_port}", headers=headers, timeout=30
+            ) as cl:
+                r = await cl.post(
+                    "/v1/chat/completions",
+                    json={"model": model, "messages": [{"role": "user", "content": "hi"}]},
+                )
+                return r.status_code
+
+        t_x1 = asyncio.create_task(ask(model_x))
+        await asyncio.sleep(0.15)  # X1 is in flight on the engine
+        t_y1 = asyncio.create_task(ask(model_y))
+        await asyncio.sleep(0.15)  # Y1 sits deferred in the admission queue…
+        t_x2 = asyncio.create_task(ask(model_x))  # …a fresh X request piles onto the batch
+
+        statuses = await asyncio.gather(t_x1, t_y1, t_x2)
+        assert statuses == [200, 200, 200], "deferral must queue, not reject (no 503/504 here)"
+
+        runs.sort(key=lambda r: r[1])
+        xs = [r for r in runs if r[0] == model_x]
+        ys = [r for r in runs if r[0] == model_y]
+        assert len(xs) == 2 and len(ys) == 1
+
+        # (a) no cross-model overlap on the engine, ever
+        for x in xs:
+            for y in ys:
+                assert x[2] <= y[1] or y[2] <= x[1], f"cross-model overlap: {x} vs {y}"
+        # (b) batch affinity: X2 started before the queued Y1 got its turn
+        assert xs[1][1] < ys[0][1], "same-model arrival must skip the deferred waiter"
+        # (c) full drain before the model switch
+        assert ys[0][1] >= max(x[2] for x in xs), "Y must wait for X's complete drain"
+        # (d) X1 and X2 ran concurrently (same-model batch keeps engine throughput)
+        assert xs[1][1] < xs[0][2], "same-model requests must run concurrently, not serialize"
+    finally:
+        await _shutdown(engine, router)
+
+
+async def test_multi_model_server_still_interleaves_models():
+    """flag False (the default) leaves today's behaviour untouched: different models may
+    overlap freely on one server — #98 must not regress non-flagged servers."""
+    uid = uuid.uuid4().hex[:8]
+    model_c, model_d = f"smmc-{uid}", f"smmd-{uid}"
+    delays = {model_c: 0.5, model_d: 0.5}
+    runs: list[tuple[str, float, float]] = []
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(_make_recording_engine(delays, runs), engine_port)
+    router = await _start(router_app, router_port)
+    try:
+        admin_id = await _admin_id()
+        key = await _create_key(admin_id)
+        server_id = await _create_server(admin_id, engine_port, max_concurrent=2)
+        assert await _wait_models(server_id)
+
+        headers = {"Authorization": f"Bearer {key}"}
+
+        async def ask(model: str) -> int:
+            async with httpx.AsyncClient(
+                base_url=f"http://127.0.0.1:{router_port}", headers=headers, timeout=30
+            ) as cl:
+                r = await cl.post(
+                    "/v1/chat/completions",
+                    json={"model": model, "messages": [{"role": "user", "content": "hi"}]},
+                )
+                return r.status_code
+
+        statuses = await asyncio.gather(ask(model_c), ask(model_d))
+        assert statuses == [200, 200]
+        assert len(runs) == 2
+        (_, c1, c2), (_, d1, d2) = sorted(runs, key=lambda r: r[1])
+        assert c1 < d2 and d1 < c2, "unflagged servers must keep interleaving models"
     finally:
         await _shutdown(engine, router)

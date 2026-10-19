@@ -83,6 +83,7 @@ def _to_out(server: Server, model_count: int) -> ServerOut:
         routable=routable,
         model_access_mode=server.model_access_mode,
         model_selection=_selection_list(server),
+        single_model_mode=server.single_model_mode,
     )
 
 
@@ -164,6 +165,8 @@ async def create_server(
         # every discovered model available).
         model_access_mode=payload.model_access_mode,
         model_selection_json=json.dumps(payload.model_selection),
+        # #98: single-model admission flag (default False = the historical interleaving).
+        single_model_mode=payload.single_model_mode,
         status=ServerStatus.offline,
     )
     token: str | None = None
@@ -335,6 +338,8 @@ async def update_server(
         server.model_access_mode = payload.model_access_mode
     if payload.model_selection is not None:
         server.model_selection_json = json.dumps(payload.model_selection)
+    if payload.single_model_mode is not None:
+        server.single_model_mode = payload.single_model_mode  # #98 admission flag
     if payload.enabled is not None:
         server.enabled = payload.enabled  # manual on/off toggle (#33)
     if payload.upstream_api_key is not None:

@@ -203,6 +203,12 @@ code reaches the client.
 In a streaming response, a mid-stream upstream failure is delivered as a terminal SSE `error`
 event rather than a status code, because the status line has already been sent.
 
+Servers registered with **single-model mode** (#98, admin guide §4.4b) run one model at a
+time: a request for a different model waits in that server's admission queue until the model
+being served has fully drained, then freed slots follow the usual request-order priority.
+Waiting is normal queue admission — `503 queue_full` at queue capacity, `504 queue_timeout`
+after `queue_wait_timeout_s` — and scoring prefers other eligible servers while one is busy.
+
 ---
 
 ## 8. Realtime sessions — `GET /v1/realtime` (WebSocket) (#100)

@@ -173,6 +173,13 @@ class Server(SQLModel, table=True):
     backoff_until: datetime | None = None
     node_type: NodeType = NodeType.auto
     max_concurrent: int = 8  # router-side admission cap (§6.2); admins tune per engine
+    # Single-model mode (#98): some engines keep only ONE model resident (llama.cpp /
+    # LM Studio / oMLX); interleaving different models across this server's slots makes
+    # the engine unload a model mid-request. When True, concurrent requests on this
+    # server may only target the same model — a request for another model queues until
+    # the current model's requests have all drained, then admission follows the router's
+    # request-order priority (routing/scheduler.py).
+    single_model_mode: bool = False
     share_scope: ShareScope = ShareScope.owner
     # Per-server model availability control (#99): which models on this server are advertised
     # and routable — blocklist (all except selected — default), allowlist (only selected),

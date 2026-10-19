@@ -29,11 +29,16 @@ class Scored:
     active: int
 
 
-def _headroom(server: Server) -> tuple[float, int]:
+def _headroom(server: Server, model: str = "") -> tuple[float, int]:
     sched = scheduler_registry.peek(server.id)
     if sched is None or not sched.max_concurrent:
         return 1.0, 0  # no scheduler yet → assume fully free
     free = max(0, sched.max_concurrent - sched.active)
+    # #98: a single-model server busy on another model has no usable headroom for this
+    # request — it can only queue until the served model drains — so scoring ranks it
+    # behind servers that can actually take it.
+    if sched.single_model_mode and sched.active_by_model and model not in sched.active_by_model:
+        free = 0
     return free / sched.max_concurrent, sched.active
 
 
@@ -80,7 +85,7 @@ def rank_candidates(
     feats = []
     for server, sm in candidates:
         rt = metrics_registry.peek(server.id)
-        headroom, active = _headroom(server)
+        headroom, active = _headroom(server, sm.model_id)
         feats.append({
             "server": server, "sm": sm,
             "tps": rt.ewma_tps if rt else None,

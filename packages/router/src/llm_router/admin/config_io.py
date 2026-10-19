@@ -91,6 +91,8 @@ async def build_config(db: AsyncSession) -> dict[str, Any]:
             "max_concurrent": s.max_concurrent,
             "node_type": s.node_type.value,
             "share_scope": s.share_scope.value,
+            # #98: single-model admission flag round-trips through the config document.
+            "single_model_mode": s.single_model_mode,
             # #99: model availability control round-trips through the config document.
             "model_access_mode": s.model_access_mode.value,
             "model_selection": _selection_of(s),
@@ -178,6 +180,8 @@ async def _apply_servers(db: AsyncSession, section: Any, admin_id: int, result: 
                 max_concurrent=int(entry.get("max_concurrent") or 8),
                 node_type=NodeType(entry.get("node_type", NodeType.auto.value)),
                 share_scope=ShareScope(entry.get("share_scope", ShareScope.owner.value)),
+                # #98: single-model mode at creation (default False = historical interleaving).
+                single_model_mode=bool(entry.get("single_model_mode") or False),
                 # #99: availability control on create (mode defaults to blocklist, selection empty).
                 model_access_mode=ModelAccessMode(
                     entry.get("model_access_mode") or ModelAccessMode.blocklist.value
@@ -208,6 +212,10 @@ async def _apply_servers(db: AsyncSession, section: Any, admin_id: int, result: 
                 existing.node_type = NodeType(entry["node_type"])
             if entry.get("share_scope"):
                 existing.share_scope = ShareScope(entry["share_scope"])
+            # #98: declarative like max_concurrent — a present key is applied, absent leaves
+            # the server's flag untouched.
+            if entry.get("single_model_mode") is not None:
+                existing.single_model_mode = bool(entry["single_model_mode"])
             # #99: mode and selection are declarative — present keys are applied, absent
             # ones leave the server's control untouched (an explicit empty selection clears).
             if entry.get("model_access_mode"):

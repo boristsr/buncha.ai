@@ -273,6 +273,10 @@ async def server_status(db: AsyncSession, *, user_id: int | None, is_admin: bool
             "status": s.status.value,
             "node_type": s.node_type.value,
             "max_concurrent": s.max_concurrent,
+            # #98: single-model mode + the model currently being batched, so a dashboard can
+            # see why an enabled server shows queued requests while slots are free.
+            "single_model_mode": s.single_model_mode,
+            "serving_model": sched.current_model if sched else None,
             "owner_id": s.owner_id,
             "owner": owner_names.get(s.owner_id),
             "active": sched.active if sched else 0,

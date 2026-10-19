@@ -381,7 +381,7 @@ async def _run_turn(session: _Session, msg: dict[str, Any]) -> bool:
 
         try:
             enqueue_at = time.monotonic()
-            slot = await acquire_slot(ch.server, principal.user_id, rank)
+            slot = await acquire_slot(ch.server, principal.user_id, rank, ch.model)
             ctx.queue_wait_ms = int((time.monotonic() - enqueue_at) * 1000)
         except OpenAIAPIError as exc:
             # queue_full (503) / queue_timeout (504) / server_offline: terminal for the turn (§11).

@@ -428,10 +428,15 @@ async def _raw_stream(resp: httpx.Response, client: httpx.AsyncClient, on_comple
 
 
 # --------------------------------------------------------------------------- selection
-def _pin_has_capacity(server: Server) -> bool:
+def _pin_has_capacity(server: Server, model: str) -> bool:
     sched = scheduler_registry.peek(server.id)
     if sched is None:
         return True
+    # #98: a single-model server busy on a different model cannot admit this request
+    # until the served model drains — don't let a pin jump ahead of candidates that
+    # could take it now.
+    if sched.single_model_mode and sched.active_by_model and model not in sched.active_by_model:
+        return False
     return not sched.queue_full()
 
 
@@ -449,7 +454,7 @@ async def _order_choices(
     if pinned_id is not None:
         for i, ch in enumerate(choices):
             if ch.server.id == pinned_id:
-                if (ch.sm is None or ch.sm.status == ModelStatus.ready) and _pin_has_capacity(ch.server):
+                if (ch.sm is None or ch.sm.status == ModelStatus.ready) and _pin_has_capacity(ch.server, ch.model):
                     choices.insert(0, choices.pop(i))
                 break
     return choices, pinned_id
@@ -665,7 +670,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
 
         try:
             enqueue_at = time.monotonic()
-            slot = await acquire_slot(ch.server, principal.user_id, rank)
+            slot = await acquire_slot(ch.server, principal.user_id, rank, ch.model)
             # Time waiting for a slot (0 on a non-blocking grab, >0 when queued) (§11).
             ctx.queue_wait_ms = int((time.monotonic() - enqueue_at) * 1000)
         except OpenAIAPIError:

@@ -130,6 +130,9 @@ class ServerCreate(BaseModel):
     # = every discovered model available (the historical behaviour).
     model_access_mode: ModelAccessMode = ModelAccessMode.blocklist
     model_selection: list[str] = Field(default_factory=list)
+    # Single-model mode (#98) at creation: default False. True restricts this server's
+    # concurrent slots to one model at a time (see ServerUpdate for the queue semantics).
+    single_model_mode: bool = False
     # Direct mode only: the upstream engine's API key, encrypted at rest (§11).
     upstream_api_key: str | None = None
 
@@ -170,6 +173,9 @@ class ServerOut(BaseModel):
     # Per-server model availability control (#99): mode + the selected *bare* engine ids.
     model_access_mode: ModelAccessMode = ModelAccessMode.blocklist
     model_selection: list[str] = Field(default_factory=list)
+    # Single-model mode (#98): True = this server only runs concurrent requests for one
+    # model at a time; other-model requests queue until the served model drains.
+    single_model_mode: bool = False
 
 
 class ServerCreated(ServerOut):
@@ -193,6 +199,12 @@ class ServerUpdate(BaseModel):
     # as the engine advertises them (public ids carry the `<server>/` prefix).
     model_access_mode: ModelAccessMode | None = None
     model_selection: list[str] | None = None
+    # Single-model mode (#98): None leaves it unchanged, True/False sets it. True =
+    # concurrent requests on this server may only target the same model: while model X
+    # is served only X is admitted (same-model requests may pile up), requests for
+    # another model queue until X's in-flight requests have all drained, then the next
+    # admission follows the router's request-order priority (no priority reordering).
+    single_model_mode: bool | None = None
     # Upstream engine API key: None leaves it unchanged, "" clears it, a non-empty
     # value replaces it (encrypted at rest). Applies to direct and tunnel servers.
     upstream_api_key: str | None = None

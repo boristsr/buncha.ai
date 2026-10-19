@@ -156,6 +156,7 @@ unique among **active** entries; a violation is a `422`/`409`.
 | `enabled` | bool | `true` | register already-disabled (present but not routable) if `false` |
 | `model_access_mode` | `blocklist` \| `allowlist` \| `disabled` | `blocklist` | which models of this server are advertised/routable (#99, see 4.4a) |
 | `model_selection` | list of bare engine ids | `[]` | the ids the mode acts on (#99); `blocklist` + `[]` = everything available |
+| `single_model_mode` | bool | `false` | this engine runs concurrent requests for only one model at a time (#98, see 4.4b) |
 | `upstream_api_key` | string \| null | `null` | engine API key, encrypted at rest |
 
 ```bash
@@ -175,6 +176,7 @@ The response is a `ServerCreated` — the server plus two **shown-once** secrets
   "online": false, "enabled": true, "deleted": false,
   "model_count": 0, "routable": false,
   "model_access_mode": "blocklist", "model_selection": [],
+  "single_model_mode": false,
   "created_at": "2026-10-16T18:40:00Z", "last_seen_at": null,
   "tunnel_token": "tun-…",
   "docker_command": "docker run -d --name llm-router-agent-gpu1-7 --restart unless-stopped \\\n  --network host \\\n  -e ROUTER_URL=\"wss://router.example.com/tunnel\" \\\n  -e TUNNEL_TOKEN=\"tun-…\" \\\n  -e ENGINE_URL=\"http://127.0.0.1:8000\" \\\n  <registry>/llm-router-agent:latest"
@@ -216,7 +218,7 @@ an agent should poll.
 
 | Action | Endpoint | Body / effect |
 |---|---|---|
-| Edit fields | `PATCH /servers/{id}` | `ServerUpdate`: `name`, `engine_url`, `max_concurrent`, `node_type`, `share_scope`, `enabled`, `share_user_ids`, `model_access_mode`, `model_selection`, `upstream_api_key` (partial; `null` leaves unchanged) |
+| Edit fields | `PATCH /servers/{id}` | `ServerUpdate`: `name`, `engine_url`, `max_concurrent`, `node_type`, `share_scope`, `enabled`, `share_user_ids`, `model_access_mode`, `model_selection`, `single_model_mode`, `upstream_api_key` (partial; `null` leaves unchanged) |
 | List models with availability | `GET /servers/{id}/models` | each discovered model as `{model_id, public_id, status, available}` (#99) |
 | Gate routing off/on | `POST /servers/{id}/disable` · `/enable` | operator switch (#33), independent of health; disabled servers are never routed to |
 | Rotate tunnel token | `POST /servers/{id}/regenerate-token` | returns a new `ServerCreated` with a fresh `tunnel_token` + `docker_command` |
@@ -266,6 +268,35 @@ curl -s -X PATCH "$BASE/admin/api/v1/servers/7" -H "Authorization: Bearer $ADMIN
 
 # see each model's availability:
 curl -s "$BASE/admin/api/v1/servers/7/models" -H "Authorization: Bearer $ADMIN_TOKEN"
+```
+
+### 4.4b Single-model mode (#98)
+
+Some engines (llama.cpp / LM Studio / oMLX style) keep **one model resident at a time**:
+interleaving requests for different models across a server's concurrent slots makes the engine
+unload one model to load another, which can terminate in-flight requests to the previous one.
+`single_model_mode` gates a server's admission per model:
+
+- While the server is serving model X, **only X requests are admitted** — new X requests pile
+  up and run concurrently (many engines produce more total throughput that way), while
+  requests for any other model wait, *even when slots are free*.
+- Once X's in-flight requests have all drained, the server is idle and the next admission is
+  the best-ranked waiter across every model: the router's normal **request-order priority**
+  (server-owner pass, then key/request rank, then arrival order). Deferral never reorders the
+  priority queue and never preempts a running request — a queued lower-rank request can never
+  cut ahead of a higher-rank one when the server frees up.
+- Waiting uses the normal queue machinery: the waiter counts against the queue caps
+  (`503 queue_full`), and giving up after `queue_wait_timeout_s` is a `504 queue_timeout`.
+- Load scoring knows the gate: a single-model server busy on another model scores with zero
+  headroom for this model, so routing prefers a server that can actually take the request; a
+  pinned server in that state does not jump the queue.
+- The web UI shows a `single-model` badge on the server card, and the analytics server status
+  reports `single_model_mode` plus the `serving_model` currently batched.
+
+```bash
+curl -s -X PATCH "$BASE/admin/api/v1/servers/7" \
+  -H "Authorization: Bearer $ADMIN_TOKEN" -H "Content-Type: application/json" \
+  -d '{"single_model_mode":true}'
 ```
 
 ### 4.5 Model discovery cadence + manual refresh (#81)
@@ -374,7 +405,8 @@ Document shape (`version: 1`):
   "servers": [
     {"name": "gpu1", "connect_mode": "tunnel", "engine_url": "http://127.0.0.1:8000",
      "max_concurrent": 4, "node_type": "auto", "share_scope": "owner",
-     "model_access_mode": "blocklist", "model_selection": ["llama-3.1-8b"]}
+     "model_access_mode": "blocklist", "model_selection": ["llama-3.1-8b"],
+     "single_model_mode": true}
   ],
   "virtual_profiles": [
     {"name": "fast-pool", "owner": "admin", "strategy": "fastest",
@@ -387,7 +419,9 @@ Document shape (`version: 1`):
 Server entries carry the #99 availability control: `model_access_mode` (`blocklist` |
 `allowlist` | `disabled`) and `model_selection` (bare engine ids). Present keys are applied
 declaratively — `model_selection` **replaces** the stored list, `[]` clears it; omitting either
-key leaves that half unchanged. Export always includes both.
+key leaves that half unchanged. Export always includes both. `single_model_mode` (#98) follows
+the same rule: a present key is applied, an absent key leaves the server's flag untouched;
+export always includes it.
 
 The same builder seeds the system on first boot from `data/config.yaml`.
 

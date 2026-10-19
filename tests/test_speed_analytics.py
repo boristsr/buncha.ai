@@ -104,8 +104,13 @@ def test_speed_report_groups_and_gates():
     async def _go():
         await _ensure_tables()
         async with get_session_factory()() as s:
+            # limit=None → every (server, model) group, not just the top-50-by-samples board
+            # cut. This test seeds 1-3 sample groups; a full-suite run accumulates enough
+            # other groups that a seeded low-rank row would otherwise fall off the cut —
+            # the same silent-zero pitfall #86 flagged for the catalog.
             return await analytics.speed_report(
-                s, since=utcnow() - timedelta(hours=24), user_id=None, min_samples=3
+                s, since=utcnow() - timedelta(hours=24), user_id=None, min_samples=3,
+                limit=None,
             )
 
     report = asyncio.run(_go())
