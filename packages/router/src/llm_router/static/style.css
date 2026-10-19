@@ -202,6 +202,12 @@ button.link.danger { color: var(--error); }
 .model-tombstone { opacity: 0.55; }
 .model-tombstone td:first-child { text-decoration: line-through; }
 
+/* Model availability control (#99): blocked rows are dimmed (the model stays on the
+   engine — only the router hides it), and the picker sits under the mode select. */
+.model-blocked { opacity: 0.6; }
+.model-blocked td:first-child { font-style: italic; }
+.model-access-picker { margin-top: 0.5rem; }
+
 /* Models header + manual refresh (#81) */
 .models-head { display: flex; align-items: center; gap: 0.75rem; }
 .models-head h3 { margin: 0; }

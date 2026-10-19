@@ -58,9 +58,9 @@ LLM_ROUTER_ADMIN_TOKEN=lr-admin-… uv run llm-router-mcp --transport streamable
 | Tool | What it does |
 |---|---|
 | `list_servers(deleted="active")` | Servers this token can manage (`active` \| `all` \| `deleted`). |
-| `get_server(server_id)` | One server, including `online`, `model_count`, and the `routable` signal. |
+| `get_server(server_id)` | One server, including `online`, `model_count` (#99: the **available** model count), `model_access_mode` + `model_selection`, and the `routable` signal. |
 | `create_server(name, connect_mode="tunnel", engine_url, max_concurrent, node_type, share_scope, enabled)` | Register a server. **Tunnel** mode returns a shown-once `tunnel_token` + `docker_command`. |
-| `update_server(server_id, …)` | Edit settings; only the fields you pass change. |
+| `update_server(server_id, …)` | Edit settings; only the fields you pass change — including the #99 availability control: `model_access_mode` (`blocklist` \| `allowlist` \| `disabled`) and `model_selection` (bare engine ids; a present list **replaces** the stored one, `[]` clears it). |
 | `enable_server(server_id)` / `disable_server(server_id)` | Manual on/off switch (disabled servers leave rotation; in-flight streams finish). |
 | `revoke_server(server_id)` | Invalidate a tunnel server's current token and drop its agent connection. |
 | `regenerate_token(server_id)` | Mint a fresh `tunnel_token` + `docker_command` (shown once); invalidates the old one. |

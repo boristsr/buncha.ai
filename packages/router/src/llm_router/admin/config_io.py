@@ -25,6 +25,7 @@ from ..db import get_session_factory
 from ..logging_config import get_logger
 from ..models import (
     ConnectMode,
+    ModelAccessMode,
     NodeType,
     Server,
     ServerModel,
@@ -67,6 +68,15 @@ def _profile_entries(raw: str) -> list[str]:
 
 
 # --------------------------------------------------------------------------- export
+def _selection_of(server: Server) -> list[str]:
+    """#99: the server's model selection as a list (corrupt stored JSON → empty)."""
+    try:
+        raw = json.loads(server.model_selection_json or "[]")
+    except (json.JSONDecodeError, TypeError):
+        return []
+    return [str(x) for x in raw] if isinstance(raw, list) else []
+
+
 async def build_config(db: AsyncSession) -> dict[str, Any]:
     from ..settings_runtime import get_runtime_overrides
 
@@ -81,6 +91,9 @@ async def build_config(db: AsyncSession) -> dict[str, Any]:
             "max_concurrent": s.max_concurrent,
             "node_type": s.node_type.value,
             "share_scope": s.share_scope.value,
+            # #99: model availability control round-trips through the config document.
+            "model_access_mode": s.model_access_mode.value,
+            "model_selection": _selection_of(s),
         }
         for s in servers
     ]
@@ -165,6 +178,13 @@ async def _apply_servers(db: AsyncSession, section: Any, admin_id: int, result: 
                 max_concurrent=int(entry.get("max_concurrent") or 8),
                 node_type=NodeType(entry.get("node_type", NodeType.auto.value)),
                 share_scope=ShareScope(entry.get("share_scope", ShareScope.owner.value)),
+                # #99: availability control on create (mode defaults to blocklist, selection empty).
+                model_access_mode=ModelAccessMode(
+                    entry.get("model_access_mode") or ModelAccessMode.blocklist.value
+                ),
+                model_selection_json=json.dumps(
+                    [str(x) for x in entry.get("model_selection") or [] if str(x).strip()]
+                ),
             )
             if connect_mode == ConnectMode.tunnel:
                 server.tunnel_token_hash = hash_token(generate_tunnel_token())
@@ -188,6 +208,14 @@ async def _apply_servers(db: AsyncSession, section: Any, admin_id: int, result: 
                 existing.node_type = NodeType(entry["node_type"])
             if entry.get("share_scope"):
                 existing.share_scope = ShareScope(entry["share_scope"])
+            # #99: mode and selection are declarative — present keys are applied, absent
+            # ones leave the server's control untouched (an explicit empty selection clears).
+            if entry.get("model_access_mode"):
+                existing.model_access_mode = ModelAccessMode(str(entry["model_access_mode"]))
+            if "model_selection" in entry and isinstance(entry["model_selection"], list):
+                existing.model_selection_json = json.dumps(
+                    [str(x) for x in entry["model_selection"] if str(x).strip()]
+                )
             db.add(existing)
             await db.commit()
             result["servers_updated"] += 1

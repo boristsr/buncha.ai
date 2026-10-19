@@ -74,11 +74,20 @@ def build_server(client: RouterClient) -> MCPServer:
         node_type: str | None = None,
         share_scope: str | None = None,
         enabled: bool | None = None,
+        model_access_mode: str | None = None,
+        model_selection: list[str] | None = None,
     ) -> dict[str, Any]:
-        """Edit a server's settings. Only the fields you pass are changed."""
+        """Edit a server's settings. Only the fields you pass are changed.
+
+        Model availability (#99): model_access_mode = blocklist (all discovered except the
+        selected), allowlist (only the selected), or disabled (none). model_selection replaces
+        the selected ids — BARE engine ids as the server advertises them (the list_models tool
+        shows each model's model_id and its server); pass [] to clear the selection.
+        """
         return await client.update_server(
             server_id, name=name, engine_url=engine_url, max_concurrent=max_concurrent,
             node_type=node_type, share_scope=share_scope, enabled=enabled,
+            model_access_mode=model_access_mode, model_selection=model_selection,
         )
 
     @mcp.tool()

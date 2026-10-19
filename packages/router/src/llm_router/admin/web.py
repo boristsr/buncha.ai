@@ -28,6 +28,7 @@ from ..models import (
     InviteCode,
     InviteUse,
     KeyPriority,
+    ModelAccessMode,
     NodeType,
     PendingSignup,
     ProfileUser,
@@ -46,7 +47,9 @@ from ..proxy.discovery import discover_server
 from ..proxy.eligibility import (
     accessible_profiles,
     authorized_servers,
+    model_is_available,
     resolve_candidates_full,
+    selected_model_ids,
 )
 from ..proxy.errors import OpenAIAPIError
 from ..proxy.ssrf import validate_engine_url
@@ -528,6 +531,20 @@ async def _render_servers(
 ):
     servers = await _list_servers(user, db)
     models = await _server_models_map(db, servers)
+    # #99: the selection (for the picker's checkboxes) and the resulting availability flags
+    # (for the models table) are computed from mode+selection, exactly like routing does.
+    selections = {s.id: selected_model_ids(s) for s in servers}
+    availabilities = {
+        s.id: {m.model_id: model_is_available(s, m.model_id) for m in models.get(s.id, [])}
+        for s in servers
+    }
+    model_counts = {
+        s.id: sum(
+            1 for m in models.get(s.id, [])
+            if m.deleted_at is None and model_is_available(s, m.model_id)
+        )
+        for s in servers
+    }
     shared = await _shared_users_map(db, servers)
     all_users = await _shareable_users(db)
     owner_ids = {s.owner_id for s in servers}
@@ -538,6 +555,7 @@ async def _render_servers(
     return render(
         request, "servers.html", user=user, servers=servers, models=models,
         shared=shared, all_users=all_users, owner_names=owner_names,
+        model_selections=selections, model_availabilities=availabilities, model_counts=model_counts,
         command=command, created_name=created_name, status_code=status_code, status=status,
     )
 
@@ -621,6 +639,10 @@ async def servers_update(
     node_type: str = Form(...),
     share_scope: str = Form(...),
     share_user_ids: list[int] = Form(default=[]),
+    # #99: model availability control. The form always submits the full state: the mode select
+    # and every discovered model's checkbox, so unchecked models clear and checked ones select.
+    model_access_mode: str = Form("blocklist"),
+    model_selected: list[str] = Form(default=[]),
     upstream_api_key: str | None = Form(default=None),
     clear_engine_key: str | None = Form(default=None),
     csrf_token: str = Form(...),
@@ -657,6 +679,20 @@ async def servers_update(
     server.max_concurrent = max(1, min(int(max_concurrent), 64))
     server.node_type = NodeType(node_type)
     server.share_scope = ShareScope(share_scope)
+    # #99: availability control. An invalid mode falls back to a redirect (same pattern as
+    # the other selects). The selection is stored as bare engine ids; it is kept even under
+    # `disabled` so switching back to blocklist/allowlist restores the previous choice.
+    try:
+        server.model_access_mode = ModelAccessMode(model_access_mode)
+    except ValueError:
+        return await _redirect(
+            request, "/servers", category="error", message=f"Unknown model availability mode {model_access_mode!r}."
+        )
+    import json
+
+    server.model_selection_json = json.dumps(
+        sorted({m.strip() for m in model_selected if m.strip()})
+    )
     # Engine key: the "clear" checkbox wipes it; a non-empty field replaces it; a blank
     # field (with no clear) leaves the stored key unchanged.
     if clear_engine_key is not None:
@@ -1201,10 +1237,14 @@ async def virtual_page(
     server_names = {s.id: s.name for s in servers}
     available_models: list[str] = []
     if servers:
+        server_by_id = {s.id: s for s in servers}
         rows = (await db.exec(select(ServerModel).where(ServerModel.server_id.in_(list(server_names))))).all()
+        # #99: models blocked by a server's availability mode are not offered as pool candidates.
         available_models = sorted({
             public_id(server_names[sm.server_id], sm.model_id)
-            for sm in rows if sm.server_id in server_names
+            for sm in rows
+            if sm.server_id in server_names
+            and model_is_available(server_by_id[sm.server_id], sm.model_id)
         })
     # Per-model offline highlight (#36): classify every pool entry against what a request would hit.
     all_entries = [m for pool in entries.values() for m in pool]
@@ -1382,12 +1422,18 @@ async def models_page(
     servers = await authorized_servers(db, principal)
     server_names = {s.id: s.name for s in servers}
     server_engine = {s.id: s.engine_type for s in servers}
+    server_by_id = {s.id: s for s in servers}
     concrete: list[dict] = []
     if servers:
         rows = (await db.exec(select(ServerModel).where(ServerModel.server_id.in_(list(server_names))))).all()
         for sm in rows:
             name = server_names.get(sm.server_id)
             if not name:
+                continue
+            # #99: a model blocked by its server's availability mode is not advertised —
+            # hidden here exactly as /v1/models and the resolver hide it (this page exists to
+            # copy requestable ids, so a blocked id must not appear requestable).
+            if not model_is_available(server_by_id[sm.server_id], sm.model_id):
                 continue
             concrete.append({
                 "public_id": public_id(name, sm.model_id),

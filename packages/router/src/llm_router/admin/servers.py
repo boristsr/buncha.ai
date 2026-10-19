@@ -8,8 +8,10 @@ while preserving its metrics and request attribution (§16.8).
 """
 from __future__ import annotations
 
+import json
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from sqlalchemy import delete, func
+from sqlalchemy import delete
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -18,11 +20,19 @@ from ..auth.tokens import generate_tunnel_token, hash_token
 from ..command import container_name, generate_docker_command, tunnel_ws_url
 from ..config import get_settings
 from ..db import session_scope
-from ..models import ConnectMode, Server, ServerModel, ServerStatus, ServerUser, User
-from ..names import SLUG_HINT, is_slug
+from ..models import ConnectMode, ModelAccessMode, Server, ServerModel, ServerStatus, ServerUser, User
+from ..names import SLUG_HINT, is_slug, public_id
 from ..proxy.discovery import discover_server
+from ..proxy.eligibility import model_is_available
 from ..proxy.ssrf import validate_engine_url
-from ..schemas.admin import ServerConnectOut, ServerCreate, ServerCreated, ServerOut, ServerUpdate
+from ..schemas.admin import (
+    ServerConnectOut,
+    ServerCreate,
+    ServerCreated,
+    ServerModelAvailabilityOut,
+    ServerOut,
+    ServerUpdate,
+)
 from ..security import encrypt_secret
 from ..tunnel.registry import registry
 from .cascade import tombstone_server
@@ -37,11 +47,20 @@ async def _close_live(server_id: int) -> None:
         await conn.close(1000, "revoked")
 
 
+def _selection_list(server: Server) -> list[str]:
+    """The server's #99 model selection as a list (order preserved, corrupt JSON → empty)."""
+    try:
+        raw = json.loads(server.model_selection_json or "[]")
+    except (json.JSONDecodeError, TypeError):
+        return []
+    return [str(x) for x in raw] if isinstance(raw, list) else []
+
+
 def _to_out(server: Server, model_count: int) -> ServerOut:
     online = registry.is_online(server.id)
     # Live mirrors eligibility (_is_live): a tunnel server is live only with an online agent
     # connection; a direct server is live unless it is degraded. `routable` is the confirm
-    # signal an agent polls for (#61): enabled + live + at least one discovered model.
+    # signal an agent polls for (#61): enabled + live + at least one *available* model (#99).
     live = online if server.connect_mode == ConnectMode.tunnel else server.status != ServerStatus.degraded
     routable = bool(server.enabled and live and model_count > 0 and server.deleted_at is None)
     return ServerOut(
@@ -62,31 +81,43 @@ def _to_out(server: Server, model_count: int) -> ServerOut:
         engine_version=server.engine_version,
         model_count=model_count,
         routable=routable,
+        model_access_mode=server.model_access_mode,
+        model_selection=_selection_list(server),
     )
 
 
-async def _model_count(db: AsyncSession, server_id: int) -> int:
-    return int(
-        await db.scalar(
-            select(func.count())
-            .select_from(ServerModel)
-            .where(ServerModel.server_id == server_id, ServerModel.deleted_at.is_(None))
+async def _model_count(db: AsyncSession, server: Server) -> int:
+    """Discovered models this server's #99 availability mode actually makes routable."""
+    if server.model_access_mode == ModelAccessMode.disabled:
+        return 0
+    ids = (
+        await db.exec(
+            select(ServerModel.model_id).where(
+                ServerModel.server_id == server.id, ServerModel.deleted_at.is_(None)
+            )
         )
-        or 0
-    )
+    ).all()
+    return sum(1 for mid in ids if model_is_available(server, mid))
 
 
-async def _model_counts(db: AsyncSession, server_ids: list[int]) -> dict[int, int]:
-    if not server_ids:
+async def _model_counts(db: AsyncSession, servers: list[Server]) -> dict[int, int]:
+    """Per-server #99-aware model counts for the list view (one row query, Python filter)."""
+    by_id: dict[int, Server] = {s.id: s for s in servers if s.id is not None}
+    if not by_id:
         return {}
     rows = (
         await db.exec(
-            select(ServerModel.server_id, func.count())
-            .where(ServerModel.server_id.in_(server_ids), ServerModel.deleted_at.is_(None))
-            .group_by(ServerModel.server_id)
+            select(ServerModel.server_id, ServerModel.model_id).where(
+                ServerModel.server_id.in_(list(by_id)), ServerModel.deleted_at.is_(None)
+            )
         )
     ).all()
-    return {sid: int(cnt) for sid, cnt in rows}
+    counts: dict[int, int] = dict.fromkeys(by_id, 0)
+    for sid, mid in rows:
+        server = by_id.get(sid)
+        if server is not None and model_is_available(server, mid):
+            counts[sid] += 1
+    return counts
 
 
 async def _get_owned(
@@ -129,6 +160,10 @@ async def create_server(
         node_type=payload.node_type,
         share_scope=payload.share_scope,
         enabled=payload.enabled,  # #61: register disabled (not yet routable) if requested
+        # #99: availability control at creation (default blocklist + empty selection =
+        # every discovered model available).
+        model_access_mode=payload.model_access_mode,
+        model_selection_json=json.dumps(payload.model_selection),
         status=ServerStatus.offline,
     )
     token: str | None = None
@@ -160,7 +195,7 @@ async def create_server(
         await discover_server(server.id)
         await db.refresh(server)
 
-    model_count = await _model_count(db, server.id)
+    model_count = await _model_count(db, server)
     return ServerCreated(**_to_out(server, model_count).model_dump(), tunnel_token=token, docker_command=command)
 
 
@@ -178,7 +213,7 @@ async def list_servers(
     if not user.is_admin:
         stmt = stmt.where(Server.owner_id == user.id)
     rows = (await db.exec(stmt)).all()
-    counts = await _model_counts(db, [s.id for s in rows])
+    counts = await _model_counts(db, rows)
     return [_to_out(s, counts.get(s.id, 0)) for s in rows]
 
 
@@ -189,7 +224,35 @@ async def get_server(
     db: AsyncSession = Depends(session_scope),
 ) -> ServerOut:
     server = await _get_owned(server_id, user, db, include_deleted=True)
-    return _to_out(server, await _model_count(db, server_id))
+    return _to_out(server, await _model_count(db, server))
+
+
+@router.get("/{server_id}/models", response_model=list[ServerModelAvailabilityOut])
+async def server_models(
+    server_id: int,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(session_scope),
+) -> list[ServerModelAvailabilityOut]:
+    """#99: the server's discovered models, each flagged available / blocked under the
+    server's mode + selection. The bare `model_id` is what `model_selection` must list;
+    `public_id` is the exact id a client sends to /v1."""
+    server = await _get_owned(server_id, user, db)
+    rows = (
+        await db.exec(
+            select(ServerModel)
+            .where(ServerModel.server_id == server_id, ServerModel.deleted_at.is_(None))
+            .order_by(ServerModel.model_id)
+        )
+    ).all()
+    return [
+        ServerModelAvailabilityOut(
+            model_id=sm.model_id,
+            public_id=public_id(server.name, sm.model_id),
+            status=sm.status,
+            available=model_is_available(server, sm.model_id),
+        )
+        for sm in rows
+    ]
 
 
 @router.get("/{server_id}/connect-instructions", response_model=ServerConnectOut)
@@ -266,6 +329,12 @@ async def update_server(
         server.node_type = payload.node_type
     if payload.share_scope is not None:
         server.share_scope = payload.share_scope
+    # #99: availability control. Mode is switched directly; the selection is REPLACED
+    # ([] clears it). Selection ids are bare engine ids as this server advertises them.
+    if payload.model_access_mode is not None:
+        server.model_access_mode = payload.model_access_mode
+    if payload.model_selection is not None:
+        server.model_selection_json = json.dumps(payload.model_selection)
     if payload.enabled is not None:
         server.enabled = payload.enabled  # manual on/off toggle (#33)
     if payload.upstream_api_key is not None:
@@ -289,7 +358,7 @@ async def update_server(
     if url_changed and server.connect_mode == ConnectMode.direct:
         await discover_server(server_id)
         await db.refresh(server)
-    return _to_out(server, await _model_count(db, server_id))
+    return _to_out(server, await _model_count(db, server))
 
 
 @router.post("/{server_id}/regenerate-token", response_model=ServerCreated)
@@ -310,7 +379,7 @@ async def regenerate_token(
     await db.refresh(server)
     await _close_live(server_id)  # force the agent to reconnect with the new token
     command = generate_docker_command(settings, token, server.engine_url, request)
-    model_count = await _model_count(db, server_id)
+    model_count = await _model_count(db, server)
     return ServerCreated(**_to_out(server, model_count).model_dump(), tunnel_token=token, docker_command=command)
 
 
@@ -327,7 +396,7 @@ async def revoke_server(
     await db.commit()
     await db.refresh(server)
     await _close_live(server_id)
-    return _to_out(server, await _model_count(db, server_id))
+    return _to_out(server, await _model_count(db, server))
 
 
 async def _set_enabled(server_id: int, user: User, db: AsyncSession, enabled: bool) -> ServerOut:
@@ -338,7 +407,7 @@ async def _set_enabled(server_id: int, user: User, db: AsyncSession, enabled: bo
     db.add(server)
     await db.commit()
     await db.refresh(server)
-    return _to_out(server, await _model_count(db, server_id))
+    return _to_out(server, await _model_count(db, server))
 
 
 @router.post("/{server_id}/enable", response_model=ServerOut)
@@ -377,7 +446,7 @@ async def refresh_server(
     if not await discover_server(server_id, force_reprobe=True):
         raise HTTPException(status_code=502, detail="Engine unreachable; refresh failed")
     await db.refresh(server)
-    return _to_out(server, await _model_count(db, server_id))
+    return _to_out(server, await _model_count(db, server))
 
 
 @router.delete("/{server_id}", status_code=204)

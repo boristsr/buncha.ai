@@ -27,7 +27,7 @@ see the admin REST API guide, [`docs/admin-api.md`](admin-api.md).
 | `DELETE /v1/responses/{id}` | — | Delete. Also drops the router's routing record for that id. |
 | `POST /v1/responses/{id}/cancel` | — | Cancel a background response. |
 | `POST /v1/responses/compact` | JSON | Compaction; a `previous_response_id` pins it to the owning server. |
-| `GET /v1/models` | — | Namespaced catalog: `server/model` and `username/profile`. |
+| `GET /v1/models` | — | Namespaced catalog: `server/model` and `username/profile`. Models blocked by a server's availability control (#99) are not listed. |
 | `GET /v1/models/{model}` | — | Retrieve one model. Answered from the router's catalog, not proxied. |
 | `POST /v1/images/generations` | JSON | |
 | `POST /v1/images/variations` | JSON | |
@@ -104,6 +104,12 @@ WebSocket, killing every other request multiplexed on it.
   and a `Retry-After` header (the shortest wait across those unavailable servers). The router keeps
   the model in the catalog while its server is down and backs off exponentially instead of pretending
   the model vanished (#32).
+- **Server model availability control (#99):** a server can blocklist, allowlist, or fully disable
+  models without unregistering anything (server side: `docs/admin-api.md` §4.4a). A model that its
+  server currently blocks is treated as if it did not exist *on that server*: it is absent from
+  `GET /v1/models`, cannot be retrieved, is never routed to, and any request for it is a **404**
+  with `code: "model_not_found"` — never a 503, even when the hosting server is live. Selections
+  survive re-discovery, so a deliberately blocked model is never silently re-enabled.
 
 `POST /v1/moderations` is the one endpoint that does not need a resolvable model. If the
 body names a model the router can resolve, it is routed normally. Otherwise the router routes
@@ -161,7 +167,9 @@ against the engine that owns the chain.
 - Records are key-scoped. Another key asking for the same id gets 404 `response_not_found`,
   because confirming that an id exists under someone else's key would leak it.
 - `DELETE /v1/responses/{id}` drops the router's record as well, closing the chain.
-- If the owning server is offline: 503 `sticky_target_unavailable`.
+- If the owning server is offline: 503 `sticky_target_unavailable`. If the chain's model was
+  blocked on that server since (#99): 404 `model_not_found` — sticky routing never serves around
+  the availability control.
 
 Retrieving a model (`GET /v1/models/{model}`) is answered from the router's own catalog,
 which is what discovery read from the engine's `/v1/models`. It works for every advertised
@@ -179,7 +187,7 @@ code reaches the client.
 | `code` | Status | Meaning |
 |---|---|---|
 | `endpoint_not_supported` | 404 | Path outside the API surface, or no authorized server implements it. |
-| `model_not_found` | 404 | No authorized server hosts that model. |
+| `model_not_found` | 404 | No authorized server hosts that model — or its host blocks it under the #99 availability control (§4), or a sticky chain's model was blocked after the chain was created. |
 | `model_unavailable` | 503 | Model is cached on a server the key may use, but that server is currently offline / degraded / disabled; `Retry-After` gives the next retry time (#32). |
 | `response_not_found` | 404 | Unknown (or another key's) `response_id`. |
 | `previous_response_id_not_found` | 400 | Chain expired, never recorded, or owned by another key. |

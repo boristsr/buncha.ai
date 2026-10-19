@@ -24,6 +24,7 @@ from ..db import session_scope
 from ..models import Server, ServerModel, User, utcnow
 from ..monitor import analytics
 from ..names import public_id
+from ..proxy.eligibility import model_is_available
 from ..routing.metrics import metrics_registry
 from ..schemas.admin import ModelCatalogOut
 
@@ -63,6 +64,7 @@ async def list_models(
     servers = (await db.exec(stmt)).all()
     names = {s.id: s.name for s in servers}
     engines = {s.id: s.engine_type for s in servers}
+    server_by_id = {s.id: s for s in servers}
     if not names:
         return []
     rows = (
@@ -83,6 +85,10 @@ async def list_models(
 
     out = []
     for sm in rows:
+        # #99: a model blocked by its server's availability mode is not routable — exclude
+        # it from the catalog exactly as /v1/models and the resolver do.
+        if not model_is_available(server_by_id[sm.server_id], sm.model_id):
+            continue
         sp = speed_map.get((sm.server_id, sm.model_id))
         m = metrics_registry.peek(sm.server_id)
         out.append(

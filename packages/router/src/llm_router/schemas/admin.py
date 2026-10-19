@@ -6,7 +6,16 @@ from typing import Annotated, Any
 
 from pydantic import AfterValidator, BaseModel, BeforeValidator, EmailStr, Field, field_validator
 
-from ..models import ConnectMode, KeyPriority, NodeType, ServerStatus, ShareScope, VirtualStrategy
+from ..models import (
+    ConnectMode,
+    KeyPriority,
+    ModelAccessMode,
+    ModelStatus,
+    NodeType,
+    ServerStatus,
+    ShareScope,
+    VirtualStrategy,
+)
 from ..names import SLUG_HINT, is_slug
 
 
@@ -20,6 +29,16 @@ def _slug_field(v: str) -> str:
     if not is_slug(v):
         raise ValueError(SLUG_HINT)
     return v
+
+
+def _selection_field(v: list[str]) -> list[str]:
+    """Normalize a model-selection list (#99): strip ids, drop empties, dedupe preserving order."""
+    seen: list[str] = []
+    for raw in v:
+        mid = str(raw).strip()
+        if mid and mid not in seen:
+            seen.append(mid)
+    return seen
 
 
 def _email_blank_to_none(v: Any) -> Any:
@@ -107,6 +126,10 @@ class ServerCreate(BaseModel):
     # Manual on/off switch (#33) at creation (#61): default True; pass False to register a
     # server that is present but not yet routable (e.g. staged before its agent connects).
     enabled: bool = True
+    # Model availability control (#99) at creation: default blocklist with an empty selection
+    # = every discovered model available (the historical behaviour).
+    model_access_mode: ModelAccessMode = ModelAccessMode.blocklist
+    model_selection: list[str] = Field(default_factory=list)
     # Direct mode only: the upstream engine's API key, encrypted at rest (§11).
     upstream_api_key: str | None = None
 
@@ -114,6 +137,11 @@ class ServerCreate(BaseModel):
     @classmethod
     def _slug(cls, v: str) -> str:
         return _slug_field(v)
+
+    @field_validator("model_selection")
+    @classmethod
+    def _clean_selection(cls, v: list[str]) -> list[str]:
+        return _selection_field(v)
 
 
 class ServerOut(BaseModel):
@@ -134,10 +162,14 @@ class ServerOut(BaseModel):
     # has probed the endpoint. None until the first successful probe.
     engine_type: str | None = None
     engine_version: str | None = None
-    # Confirm-routable signal (#61): discovered models on this server, and whether it can
-    # currently serve at least one of them (enabled + live + has models + not deleted).
+    # Confirm-routable signal (#61): *available* models on this server (counted after the #99
+    # availability mode), and whether it can currently serve at least one of them
+    # (enabled + live + has models + not deleted).
     model_count: int = 0
     routable: bool = False
+    # Per-server model availability control (#99): mode + the selected *bare* engine ids.
+    model_access_mode: ModelAccessMode = ModelAccessMode.blocklist
+    model_selection: list[str] = Field(default_factory=list)
 
 
 class ServerCreated(ServerOut):
@@ -155,9 +187,29 @@ class ServerUpdate(BaseModel):
     enabled: bool | None = None
     # share_scope == specific: replace the grant list (§10.3).
     share_user_ids: list[int] | None = None
+    # Model availability control (#99): None leaves each unchanged. Setting model_access_mode
+    # switches the mode (blocklist / allowlist / disabled); setting model_selection REPLACES
+    # the selected bare engine ids ([] clears the selection). Selection ids are the bare ids
+    # as the engine advertises them (public ids carry the `<server>/` prefix).
+    model_access_mode: ModelAccessMode | None = None
+    model_selection: list[str] | None = None
     # Upstream engine API key: None leaves it unchanged, "" clears it, a non-empty
     # value replaces it (encrypted at rest). Applies to direct and tunnel servers.
     upstream_api_key: str | None = None
+
+    @field_validator("model_selection")
+    @classmethod
+    def _clean_selection(cls, v: list[str] | None) -> list[str] | None:
+        return None if v is None else _selection_field(v)
+
+
+class ServerModelAvailabilityOut(BaseModel):
+    """One discovered model of a server, flagged with its #99 availability under the mode."""
+
+    model_id: str  # bare engine id (what the selection lists use)
+    public_id: str  # "<server>/<model_id>" — the exact id a client sends to /v1
+    status: ModelStatus
+    available: bool  # routable under the server's mode + selection right now
 
 
 class ModelCatalogOut(BaseModel):

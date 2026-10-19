@@ -73,7 +73,7 @@
           {# #engine: the family + version fingerprinted from the endpoint's native API. #91: the generic floor renders as "OpenAI-compatible", not "openai". #}
           {% if s.engine_type %}<span class="tag" title="Engine family detected {{ s.engine_detected_at | iso_utc }}{% if s.engine_version %} · version {{ s.engine_version }}{% endif %}">engine: {{ s.engine_type | engine_label }}{% if s.engine_version %} {{ s.engine_version }}{% endif %}</span>{% endif %}
           {% if owned %}
-            <span class="muted">{{ s.connect_mode.value }} · {{ live_models | length }} model(s)</span>
+            <span class="muted">{{ s.connect_mode.value }} · {{ model_counts.get(s.id, 0) }}{% if model_counts.get(s.id, 0) != live_models | length %}/{{ live_models | length }}{% endif %} model(s)</span>
             {% if s.engine_api_key_enc %}<span class="tag">key set</span>{% endif %}
           {% else %}
             <span class="muted">{{ s.connect_mode.value }} · shared by {{ owner_names.get(s.owner_id, 'another user') }}</span>
@@ -140,6 +140,32 @@
                   <small class="muted">No other users to share with.</small>
                 {% endif %}
               </div>
+              <label>Model availability
+                <select name="model_access_mode" title="Which of this server's models the router advertises and routes (#99). The server and its models stay on the engine either way.">
+                  <option value="blocklist" {% if s.model_access_mode.value == 'blocklist' %}selected{% endif %}>all except selected (blocklist)</option>
+                  <option value="allowlist" {% if s.model_access_mode.value == 'allowlist' %}selected{% endif %}>only selected (allowlist)</option>
+                  <option value="disabled" {% if s.model_access_mode.value == 'disabled' %}selected{% endif %}>all disabled</option>
+                </select>
+              </label>
+              <div class="model-access-picker">
+                <span class="model-access-label">Selected models
+                  <span class="muted">({{ 'hidden from clients' if s.model_access_mode.value == 'blocklist' else ('the only routable ones' if s.model_access_mode.value == 'allowlist' else 'selection unused while disabled') }})</span>
+                </span>
+                {% if live_models %}
+                  <div class="chip-select">
+                    {% set selected_ids = model_selections.get(s.id) or [] %}
+                    {% for m in live_models %}
+                      <label class="chip-check">
+                        <input type="checkbox" name="model_selected" value="{{ m.model_id }}"
+                               {% if m.model_id in selected_ids %}checked{% endif %}>
+                        {{ m.model_id }}
+                      </label>
+                    {% endfor %}
+                  </div>
+                {% else %}
+                  <small class="muted">No live models to select yet — selections bind to bare engine ids and take effect as models are discovered.</small>
+                {% endif %}
+              </div>
               <label>Engine API key
                 <input type="password" name="upstream_api_key" autocomplete="new-password"
                        placeholder="{{ 'unchanged' if s.engine_api_key_enc else 'none set' }}">
@@ -179,17 +205,28 @@
           {% if server_models %}
             <table class="data">
               <thead>
-                <tr><th>Model</th><th>Load state</th><th>Context</th><th>Capabilities</th><th>Cost in/out</th></tr>
+                <tr><th>Model</th><th>Load state</th><th>Routing</th><th>Context</th><th>Capabilities</th><th>Cost in/out</th></tr>
               </thead>
               <tbody>
                 {% for m in server_models %}
-                  <tr{% if m.deleted_at %} class="model-tombstone"{% endif %}>
+                  {% set available = (model_availabilities.get(s.id) or {}).get(m.model_id, True) %}
+                  <tr{% if m.deleted_at %} class="model-tombstone"{% elif not available %} class="model-blocked"{% endif %}>
                     <td>{{ m.model_id }}</td>
                     <td>
                       {% if m.deleted_at %}
                         <span class="status status-offline" title="The engine stopped advertising this model; it may come back.">may be available later</span>
                       {% else %}
                         <span class="status status-{{ m.status.value }}">{{ m.status.value }}</span>
+                      {% endif %}
+                    </td>
+                    <td>
+                      {# #99: routing availability under the server's mode + selection. #}
+                      {% if m.deleted_at %}
+                        <span class="muted">—</span>
+                      {% elif available %}
+                        <span class="status status-online">routable</span>
+                      {% else %}
+                        <span class="status status-offline" title="Blocked by this server's model availability control ({{ s.model_access_mode.value }}{% if m.model_id in (model_selections.get(s.id) or []) %}; selected{% endif %}). It stays on the engine; toggle its checkbox (or the mode) to re-enable it.">blocked</span>
                       {% endif %}
                     </td>
                     <td>{{ m.context_length if m.context_length else '—' }}</td>

@@ -154,6 +154,8 @@ unique among **active** entries; a violation is a `422`/`409`.
 | `node_type` | `fast` \| `slow` \| `auto` | `auto` | node class for routing |
 | `share_scope` | `owner` \| `specific` \| `all` | `owner` | who may use it |
 | `enabled` | bool | `true` | register already-disabled (present but not routable) if `false` |
+| `model_access_mode` | `blocklist` \| `allowlist` \| `disabled` | `blocklist` | which models of this server are advertised/routable (#99, see 4.4a) |
+| `model_selection` | list of bare engine ids | `[]` | the ids the mode acts on (#99); `blocklist` + `[]` = everything available |
 | `upstream_api_key` | string \| null | `null` | engine API key, encrypted at rest |
 
 ```bash
@@ -172,6 +174,7 @@ The response is a `ServerCreated` — the server plus two **shown-once** secrets
   "node_type": "auto", "max_concurrent": 4, "share_scope": "owner",
   "online": false, "enabled": true, "deleted": false,
   "model_count": 0, "routable": false,
+  "model_access_mode": "blocklist", "model_selection": [],
   "created_at": "2026-10-16T18:40:00Z", "last_seen_at": null,
   "tunnel_token": "tun-…",
   "docker_command": "docker run -d --name llm-router-agent-gpu1-7 --restart unless-stopped \\\n  --network host \\\n  -e ROUTER_URL=\"wss://router.example.com/tunnel\" \\\n  -e TUNNEL_TOKEN=\"tun-…\" \\\n  -e ENGINE_URL=\"http://127.0.0.1:8000\" \\\n  <registry>/llm-router-agent:latest"
@@ -193,8 +196,10 @@ What "live" means depends on `connect_mode`:
 ### 4.3 Confirm it is routable
 
 Every server response carries a confirm-routable signal (#61): `model_count` (discovered
-models) and `routable` — `enabled` **and** live **and** at least one model **and** not
-deleted. Poll until `routable` is true:
+models that the server's #99 availability mode actually makes routable) and `routable` —
+`enabled` **and** live **and** at least one **available** model **and** not deleted. A server
+with every model blocked by #99 reads `model_count: 0, routable: false` while staying fully
+registered and discovered. Poll until `routable` is true:
 
 ```bash
 curl -s "$BASE/admin/api/v1/servers/7" -H "Authorization: Bearer $ADMIN_TOKEN"
@@ -211,7 +216,8 @@ an agent should poll.
 
 | Action | Endpoint | Body / effect |
 |---|---|---|
-| Edit fields | `PATCH /servers/{id}` | `ServerUpdate`: `name`, `engine_url`, `max_concurrent`, `node_type`, `share_scope`, `enabled`, `share_user_ids`, `upstream_api_key` (partial; `null` leaves unchanged) |
+| Edit fields | `PATCH /servers/{id}` | `ServerUpdate`: `name`, `engine_url`, `max_concurrent`, `node_type`, `share_scope`, `enabled`, `share_user_ids`, `model_access_mode`, `model_selection`, `upstream_api_key` (partial; `null` leaves unchanged) |
+| List models with availability | `GET /servers/{id}/models` | each discovered model as `{model_id, public_id, status, available}` (#99) |
 | Gate routing off/on | `POST /servers/{id}/disable` · `/enable` | operator switch (#33), independent of health; disabled servers are never routed to |
 | Rotate tunnel token | `POST /servers/{id}/regenerate-token` | returns a new `ServerCreated` with a fresh `tunnel_token` + `docker_command` |
 | Take offline now | `POST /servers/{id}/revoke` | drops the live tunnel connection |
@@ -224,6 +230,42 @@ curl -s -X PATCH "$BASE/admin/api/v1/servers/7" \
   -H "Authorization: Bearer $ADMIN_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"share_scope":"specific","share_user_ids":[3,5],"upstream_api_key":"sk-…"}'
+```
+
+### 4.4a Model availability control (#99)
+
+Per server, which of its discovered models are advertised to clients and routable — **without**
+removing the server or its models from the engine:
+
+| `model_access_mode` | Effect |
+|---|---|
+| `blocklist` (default) | every model available **except** the selected ids; empty selection = all available (the historical behaviour) |
+| `allowlist` | **only** the selected ids are available |
+| `disabled` | no model of this server is available (the server stays registered and keeps discovering) |
+
+`model_selection` is the list the mode acts on: **bare engine ids** (as the engine advertises
+them, not `server/model` public ids). A PATCH **replaces** the whole list; `[]` clears it;
+omitting the key leaves it unchanged. Ids need not exist yet — you can pre-select models before
+discovery finds them.
+
+The selection lives on the **server**, so availability is computed from mode + selection, never
+from what the engine last said: **re-discovery can never silently re-enable a blocked model**.
+A blocked model behaves exactly like a model that does not exist: it is omitted from
+`/v1/models`, `GET /servers/{id}/models` flags it `available: false` (its row stays `ready` —
+blocked ≠ tombstoned), and requesting it is a **404** `model_not_found`, never a 503.
+
+```bash
+# hide one model on server 7 (blocklist mode):
+curl -s -X PATCH "$BASE/admin/api/v1/servers/7" \
+  -H "Authorization: Bearer $ADMIN_TOKEN" -H "Content-Type: application/json" \
+  -d '{"model_access_mode":"blocklist","model_selection":["llama-3.1-8b"]}'
+
+# serve ONLY one model:
+curl -s -X PATCH "$BASE/admin/api/v1/servers/7" -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "Content-Type: application/json" -d '{"model_access_mode":"allowlist","model_selection":["qwen-7b"]}'
+
+# see each model's availability:
+curl -s "$BASE/admin/api/v1/servers/7/models" -H "Authorization: Bearer $ADMIN_TOKEN"
 ```
 
 ### 4.5 Model discovery cadence + manual refresh (#81)
@@ -331,7 +373,8 @@ Document shape (`version: 1`):
   "settings": { "signup_auto_approve": true },
   "servers": [
     {"name": "gpu1", "connect_mode": "tunnel", "engine_url": "http://127.0.0.1:8000",
-     "max_concurrent": 4, "node_type": "auto", "share_scope": "owner"}
+     "max_concurrent": 4, "node_type": "auto", "share_scope": "owner",
+     "model_access_mode": "blocklist", "model_selection": ["llama-3.1-8b"]}
   ],
   "virtual_profiles": [
     {"name": "fast-pool", "owner": "admin", "strategy": "fastest",
@@ -340,6 +383,11 @@ Document shape (`version: 1`):
   "model_costs": [ {"model": "gpu1/llama-3.1-8b", "cost_in_per_mtok": 0.1, "cost_out_per_mtok": 0.3} ]
 }
 ```
+
+Server entries carry the #99 availability control: `model_access_mode` (`blocklist` |
+`allowlist` | `disabled`) and `model_selection` (bare engine ids). Present keys are applied
+declaratively — `model_selection` **replaces** the stored list, `[]` clears it; omitting either
+key leaves that half unchanged. Export always includes both.
 
 The same builder seeds the system on first boot from `data/config.yaml`.
 

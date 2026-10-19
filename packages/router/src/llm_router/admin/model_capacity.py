@@ -19,7 +19,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from ..auth.deps import require_user
 from ..db import session_scope
 from ..models import Server, ServerModel, User
-from ..proxy.eligibility import is_live
+from ..proxy.eligibility import is_live, model_is_available
 from ..schemas.admin import ModelCapacityOut, ModelCapacityServer
 
 router = APIRouter(prefix="/admin/api/v1/model-capacity", tags=["admin-model-capacity"])
@@ -57,7 +57,9 @@ def _group_by_model(servers: dict[int, Server], offerings: list[tuple[int, str]]
     by_model: dict[str, list[Server]] = {}
     for sid, mid in offerings:
         server = servers.get(sid)
-        if server is not None:  # a model on a server that is no longer live is not counted
+        # A model on a server that is no longer live is not counted; #99: neither is a model
+        # blocked by its server's availability mode — a blocked model contributes zero capacity.
+        if server is not None and model_is_available(server, mid):
             by_model.setdefault(mid, []).append(server)
     return by_model
 

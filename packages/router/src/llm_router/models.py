@@ -50,6 +50,27 @@ class ModelStatus(str, enum.Enum):
     unloaded = "unloaded"
 
 
+class ModelAccessMode(str, enum.Enum):
+    """Per-server model availability modes (#99).
+
+    Controls which of a server's discovered models are advertised to clients and routable,
+    WITHOUT removing the server or its models from the engine:
+
+    - ``blocklist`` — every model available EXCEPT the selected ones. The default; with an
+      empty selection this is exactly the pre-#99 behaviour (all models available).
+    - ``allowlist`` — ONLY the selected models are available.
+    - ``disabled`` — no model from this server is available (the server stays registered and
+      discovered but serves nothing until models are re-enabled).
+
+    The selection lives on the **server** (bare engine ids in ``Server.model_selection_json``),
+    so a re-discovery can never silently re-enable a deliberately blocked model.
+    """
+
+    blocklist = "blocklist"
+    allowlist = "allowlist"
+    disabled = "disabled"
+
+
 class EngineType(str, enum.Enum):
     """Inference-engine families the router can fingerprint from an endpoint's shape.
 
@@ -153,6 +174,13 @@ class Server(SQLModel, table=True):
     node_type: NodeType = NodeType.auto
     max_concurrent: int = 8  # router-side admission cap (§6.2); admins tune per engine
     share_scope: ShareScope = ShareScope.owner
+    # Per-server model availability control (#99): which models on this server are advertised
+    # and routable — blocklist (all except selected — default), allowlist (only selected),
+    # disabled (none). The selection holds the *bare* engine ids as advertised by this server;
+    # it lives here rather than on ServerModel rows so re-discovery cannot re-enable a blocked
+    # model and can pre-select models the engine has not advertised (yet).
+    model_access_mode: ModelAccessMode = ModelAccessMode.blocklist
+    model_selection_json: str = Field(default="[]", sa_column=Column(Text))
     created_at: datetime = Field(default_factory=utcnow)
     last_seen_at: datetime | None = None
     # Soft-delete tombstone (§16.8): keep the row + ServerMetrics so request/metric

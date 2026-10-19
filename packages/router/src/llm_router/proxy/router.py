@@ -51,7 +51,13 @@ from ..routing.scheduler import Slot, acquire_slot, scheduler_registry
 from ..routing.scoring import rank_candidates
 from ..routing.virtual import order_pool
 from . import multipart
-from .eligibility import accessible_profiles, authorized_servers, is_live, resolve_candidates_full
+from .eligibility import (
+    accessible_profiles,
+    authorized_servers,
+    is_live,
+    model_is_available,
+    resolve_candidates_full,
+)
 from .errors import OpenAIAPIError
 from .transport import build_client
 
@@ -505,6 +511,13 @@ async def _sticky_choices(db: AsyncSession, state: ResponseState, principal: Key
             503, "The server that produced this response is currently unavailable",
             "server_error", code="sticky_target_unavailable",
         )
+    if not model_is_available(server, state.model):
+        # #99: the chain's model was blocked on this server after the chain was created —
+        # sticky routing must not serve around the availability control.
+        raise OpenAIAPIError(
+            404, "The model of this response chain is no longer available on its server",
+            "invalid_request_error", code="model_not_found", param="model",
+        )
     sm = ServerModel(server_id=server.id, model_id=state.model, status=ModelStatus.ready)
     return [Choice(server, state.model, sm)]
 
@@ -881,6 +894,7 @@ async def list_models(
     data: dict[str, dict] = {}
     if servers:
         server_names = {s.id: s.name for s in servers}
+        server_by_id = {s.id: s for s in servers}
         rows = (
             await db.exec(
                 select(ServerModel).where(
@@ -893,12 +907,18 @@ async def list_models(
             name = server_names.get(sm.server_id)
             if not name:
                 continue
+            # #99: a model blocked by its server's availability mode is not advertised.
+            if not model_is_available(server_by_id[sm.server_id], sm.model_id):
+                continue
             public = public_id(name, sm.model_id)
             data.setdefault(public, {
                 "id": public, "object": "model", "owned_by": name,
                 "created": int(sm.updated_at.timestamp()),
             })
-    for profile in await accessible_profiles(db, principal):
+    # The call wants the *user id*: passing the principal object made owner-scope profiles
+    # fail the equality check and vanish from the list (latent bug, found by the #99 tests —
+    # only share_scope==all profiles ever appeared here).
+    for profile in await accessible_profiles(db, principal.user_id):
         owner = await db.get(User, profile.owner_id)
         if not owner:
             continue

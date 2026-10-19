@@ -13,6 +13,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from ..auth.keys import KeyPrincipal
 from ..models import (
     ConnectMode,
+    ModelAccessMode,
     ModelStatus,
     ProfileUser,
     Server,
@@ -45,6 +46,31 @@ def _is_live(server: Server) -> bool:
 def is_live(server: Server) -> bool:
     """Public liveness check (used by sticky routing)."""
     return _is_live(server)
+
+
+def selected_model_ids(server: Server) -> set[str]:
+    """The server's selected *bare* model ids (#99), tolerating a corrupt/absent JSON list."""
+    try:
+        raw = json.loads(server.model_selection_json or "[]")
+    except (json.JSONDecodeError, TypeError):
+        return set()
+    return {str(x) for x in raw} if isinstance(raw, list) else set()
+
+
+def model_is_available(server: Server, model_id: str) -> bool:
+    """#99: is this model of this server advertised / routable under its availability mode?
+
+    blocklist = all except selected (default), allowlist = only selected, disabled = none.
+    The selection is read from the **server**, so re-discovery never re-enables a blocked
+    model: availability is computed from mode+selection, never from what the engine last said.
+    """
+    mode = server.model_access_mode or ModelAccessMode.blocklist
+    if mode == ModelAccessMode.disabled:
+        return False
+    selected = selected_model_ids(server)
+    if mode == ModelAccessMode.allowlist:
+        return model_id in selected
+    return model_id not in selected
 
 
 async def authorized_servers(
@@ -98,7 +124,14 @@ async def candidates_for_model(
         )
     ).all()
     by_server = {sm.server_id: sm for sm in rows}
-    cands = [(s, by_server[s.id]) for s in servers if s.id in by_server]
+    # #99: a model blocked by its server's availability mode is not a routing candidate —
+    # and because _unavailable_error resolves through here too, a blocked id 404s like an
+    # unknown one instead of looking "temporarily offline" (503).
+    cands = [
+        (s, by_server[s.id])
+        for s in servers
+        if s.id in by_server and model_is_available(s, by_server[s.id].model_id)
+    ]
     # Prefer warm (`ready`) models over cold/loading ones (§6.9), then by server id.
     cands.sort(key=lambda t: (0 if t[1].status == ModelStatus.ready else 1, t[0].id))
     return cands
