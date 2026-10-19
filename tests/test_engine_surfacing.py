@@ -106,6 +106,20 @@ def test_model_browser_surfaces_engine_and_capabilities():
         assert "vision" in html
 
 
+def test_engine_label_filter_maps_the_full_vocabulary():
+    """The filter rewrites only the generic floor and passes every other family through
+    unchanged, so a genuinely-detected engine is never relabelled (#91)."""
+    from llm_router.admin.web import _engine_label
+
+    assert _engine_label(EngineType.openai.value) == "OpenAI-compatible"
+    for family in (EngineType.vllm, EngineType.ollama, EngineType.llama_cpp, EngineType.lmstudio,
+                   EngineType.strata, EngineType.omlx, EngineType.unknown):
+        assert _engine_label(family.value) == family.value
+    # No detection yet: an empty label, so the templates fall back to their em dash.
+    assert _engine_label(None) == ""
+    assert _engine_label("") == ""
+
+
 def test_servers_page_labels_openai_floor_as_compatible():
     """A server discovery could only floor to the generic OpenAI candidate must read as
     'OpenAI-compatible' on the card, never as a confident 'openai' (#91)."""
