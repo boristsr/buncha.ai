@@ -53,6 +53,11 @@ class Outcome:
     # tool_calls response actually came back (the tool-calling mode's pass criterion).
     feature: str = ""
     tool_calls: bool = False
+    # #97: reasoning-mode extras — answer length in chars, reasoning-text length in chars, and
+    # reasoning tokens where the engine reports them (usage completion_tokens_details).
+    content_chars: int = 0
+    reasoning_chars: int = 0
+    reasoning_tokens: int | None = None
 
     @property
     def status_class(self) -> str:
@@ -89,6 +94,80 @@ def _payload_has_tool_calls(payload: dict | None) -> bool:
             if isinstance(message, dict) and message.get("tool_calls"):
                 return True
     return False
+
+
+def _extract_chat_answer(payload: Any) -> tuple[int, int, int | None]:
+    """Pull (answer_chars, reasoning_chars, reasoning_tokens) out of a chat-completion payload.
+
+    Reasoning text appears as message.reasoning (llama.cpp) or message.reasoning_content
+    (DeepSeek-style); reasoning tokens as usage.completion_tokens_details.reasoning_tokens
+    (OpenAI-style). Missing anywhere → zeros/None, which the reasoning mode reads as
+    "engine does not expose reasoning depth", not as a fault.
+    """
+    if not isinstance(payload, dict):
+        return 0, 0, None
+    answer_chars = reasoning_chars = 0
+    for choice in payload.get("choices") or []:
+        if not isinstance(choice, dict):
+            continue
+        message = choice.get("message")
+        if not isinstance(message, dict):
+            continue
+        for key, target in (("content", "answer"), ("reasoning", "reasoning"),
+                           ("reasoning_content", "reasoning")):
+            value = message.get(key)
+            if isinstance(value, str):
+                if target == "answer":
+                    answer_chars += len(value)
+                else:
+                    reasoning_chars += len(value)
+    usage = payload.get("usage")
+    if isinstance(usage, dict):
+        details = usage.get("completion_tokens_details")
+        if isinstance(details, dict) and isinstance(details.get("reasoning_tokens"), int):
+            return answer_chars, reasoning_chars, details["reasoning_tokens"]
+        if isinstance(usage.get("reasoning_tokens"), int):
+            return answer_chars, reasoning_chars, usage["reasoning_tokens"]
+    return answer_chars, reasoning_chars, None
+
+
+def _accumulate_sse(
+    raw: str, answer_chars: int, reasoning_chars: int,
+    completion_tokens: int | None, reasoning_tokens: int | None,
+) -> tuple[int, int, int | None, int | None]:
+    """Fold one SSE data-chunk into the capture counters (#97 streaming reasoning mode)."""
+    if not raw or raw == "[DONE]":
+        return answer_chars, reasoning_chars, completion_tokens, reasoning_tokens
+    try:
+        obj = json.loads(raw)
+    except (json.JSONDecodeError, ValueError):
+        return answer_chars, reasoning_chars, completion_tokens, reasoning_tokens
+    if not isinstance(obj, dict):
+        return answer_chars, reasoning_chars, completion_tokens, reasoning_tokens
+    for choice in obj.get("choices") or []:
+        if not isinstance(choice, dict):
+            continue
+        delta = choice.get("delta")
+        if not isinstance(delta, dict):
+            continue
+        for key, target in (("content", "answer"), ("reasoning", "reasoning"),
+                           ("reasoning_content", "reasoning")):
+            value = delta.get(key)
+            if isinstance(value, str):
+                if target == "answer":
+                    answer_chars += len(value)
+                else:
+                    reasoning_chars += len(value)
+    usage = obj.get("usage")
+    if isinstance(usage, dict):
+        if isinstance(usage.get("completion_tokens"), int):
+            completion_tokens = usage["completion_tokens"]
+        details = usage.get("completion_tokens_details")
+        if isinstance(details, dict) and isinstance(details.get("reasoning_tokens"), int):
+            reasoning_tokens = details["reasoning_tokens"]
+        elif isinstance(usage.get("reasoning_tokens"), int):
+            reasoning_tokens = usage["reasoning_tokens"]
+    return answer_chars, reasoning_chars, completion_tokens, reasoning_tokens
 
 
 def _truncate(text: Any, limit: int = 180) -> str | None:
@@ -158,15 +237,18 @@ class RouterClient:
             return await self._stream_chat(spec, body)
         return await self._post_json(spec, "/v1/chat/completions", body)
 
-    async def send_feature(self, spec: ModelSpec, *, feature: str, body: dict[str, Any], stream: bool) -> Outcome:
-        """Send one pre-shaped **feature body** (#96) on the chat route, flagged with its feature.
+    async def send_feature(
+        self, spec: ModelSpec, *, feature: str, body: dict[str, Any], stream: bool, capture: bool = False,
+    ) -> Outcome:
+        """Send one pre-shaped **feature body** (#96/#97) on the chat route, flagged with its feature.
 
-        The caller (features.py) owns the body so every request tests exactly one feature; the
-        client just executes it on the chosen transport and annotates the outcome (tool_calls
-        detection works for both JSON and SSE responses).
+        The caller (features.py / reasoning.py) owns the body so every request tests exactly one
+        feature; the client just executes it on the chosen transport and annotates the outcome
+        (tool_calls detection works for both JSON and SSE responses). ``capture`` additionally
+        parses the SSE deltas for the reasoning mode's char/token columns (#97).
         """
         if stream:
-            return await self._stream_chat(spec, {**body, "stream": True}, feature=feature)
+            return await self._stream_chat(spec, {**body, "stream": True}, feature=feature, capture=capture)
         return await self._post_json(spec, "/v1/chat/completions", body, feature=feature)
 
     async def _post_json(
@@ -186,11 +268,14 @@ class RouterClient:
         if resp.status_code == 200:
             usage = (payload or {}).get("usage") if isinstance(payload, dict) else None
             usage = usage if isinstance(usage, dict) else {}
+            answer_chars, reasoning_chars, reasoning_tokens = _extract_chat_answer(payload)
             return Outcome(
                 spec.id, endpoint, True, resp.status_code, latency_ms,
                 prompt_tokens=usage.get("prompt_tokens"),
                 completion_tokens=usage.get("completion_tokens"),
                 feature=feature, tool_calls=_payload_has_tool_calls(payload),
+                content_chars=answer_chars, reasoning_chars=reasoning_chars,
+                reasoning_tokens=reasoning_tokens,
             )
         return Outcome(
             spec.id, endpoint, False, resp.status_code, latency_ms,
@@ -198,14 +283,24 @@ class RouterClient:
             feature=feature,
         )
 
-    async def _stream_chat(self, spec: ModelSpec, body: dict[str, Any], *, feature: str = "") -> Outcome:
-        """Exercise the SSE streaming path and measure time-to-first-byte (keep-alive under stream)."""
+    async def _stream_chat(
+        self, spec: ModelSpec, body: dict[str, Any], *, feature: str = "", capture: bool = False,
+    ) -> Outcome:
+        """Exercise the SSE streaming path and measure time-to-first-byte (keep-alive under stream).
+
+        ``capture`` (#97) parses each data-chunk so the reasoning mode gets answer/reasoning char
+        counts and usage when the engine emits it; it stays off for stress/soak so the high-rate
+        paths keep their raw-line cost.
+        """
         endpoint = "/v1/chat/completions"
         body = {**body, "stream": True}
         start = time.perf_counter()
         ttfb_ms: int | None = None
         chunks = 0
         tool_calls = False
+        answer_chars = reasoning_chars = 0
+        completion_tokens: int | None = None
+        reasoning_tokens: int | None = None
         try:
             async with self._http.stream("POST", endpoint, json=body) as resp:
                 if resp.status_code != 200:
@@ -221,6 +316,10 @@ class RouterClient:
                     chunks += 1
                     if '"tool_calls"' in line:  # SSE delta carrying a tool call (#96 tool mode)
                         tool_calls = True
+                    if capture and line.startswith("data:"):
+                        answer_chars, reasoning_chars, completion_tokens, reasoning_tokens = _accumulate_sse(
+                            line[5:].strip(), answer_chars, reasoning_chars, completion_tokens, reasoning_tokens,
+                        )
                     if line.startswith("data:") and "[DONE]" in line:
                         break
         except httpx.HTTPError as exc:
@@ -228,4 +327,6 @@ class RouterClient:
                            feature=feature)
         latency_ms = int((time.perf_counter() - start) * 1000)
         return Outcome(spec.id, f"{endpoint} (stream)", True, 200, latency_ms, ttfb_ms=ttfb_ms,
-                       detail=f"chunks={chunks}", feature=feature, tool_calls=tool_calls)
+                       detail=f"chunks={chunks}", feature=feature, tool_calls=tool_calls,
+                       completion_tokens=completion_tokens, content_chars=answer_chars,
+                       reasoning_chars=reasoning_chars, reasoning_tokens=reasoning_tokens)

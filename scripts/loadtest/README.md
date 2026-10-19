@@ -11,6 +11,8 @@ name the feature each run exercised**. It is built for two jobs from the dev-app
   connection-stability summary.
 - **#96 — feature coverage:** a **features** matrix (short/long context, image, tool-calling,
   parallel queue) where every request tests exactly one feature, on both transports.
+- **#97 — reasoning effort:** a **reasoning** comparison that asks the SAME question at each
+  reasoning-effort level per model and reports whether the knob changes output depth/length.
 
 Only `httpx` is used (already a router dependency). Run it as a module from the repo root:
 
@@ -57,6 +59,7 @@ already has `RequestLog` rows cannot be hard-deleted without a foreign-key viola
 | `stress` | N requests capped to `--concurrency` in-flight over one shared connection pool | burst |
 | `soak`   | Continuous load for `--duration` seconds with periodic stability summaries | sustained |
 | `features` | Single-feature matrix: short / long / image / tools / queue, on both transports | 1-per-model or N-at-one-model |
+| `reasoning` | Reasoning-effort comparison: same question × each effort, per model, both transports | 1 baseline + 1-per-effort-per-model |
 
 `probe`, `random`, `stress`, and `soak` all use a **route-flip fallback**: the `/v1/models` *list*
 carries no capability flags, so the tool guesses chat-vs-embedding from the model id (and the owning
@@ -86,6 +89,9 @@ Soak:     `--duration SECONDS` (default 3600 = 1h)  `--concurrency N` (default 8
 Random:   `--iterations N` (default 50)  `--report-every N` (default 10)
 Features: `--feature short|long|image|tools|queue` (repeatable; default: all five)
           `--context-tokens N` (default 2048)  `--parallel N` (default 8, queue mode)
+Reasoning: `--question TEXT` (fixed multi-step word problem by default)
+           `--efforts a,b,c` (default `low,medium,high`)  `--max-tokens N` (default 1024)
+           `--knob NAME` (default `reasoning_effort` — override for engine-specific equivalents)
 
 ## Reading the reports
 
@@ -146,6 +152,43 @@ Embedding-only models are excluded (all feature modes are chat-route). A run loo
 uv run python -m scripts.loadtest features --key-file /tmp/lr_key.txt --filter apoc \
   --feature long --feature tools --feature queue --context-tokens 2048 --parallel 6 \
   --out /tmp/opencode/features.txt
+```
+
+## Reasoning-effort comparison (`reasoning`, #97)
+
+The knob under test is the OpenAI-compatible **`reasoning_effort`** request field. The router
+forwards client bodies to the engine **verbatim** (only `model` is rewritten), so the field reaches
+the engine untouched and a rejection comes back as the engine's own 4xx — which the mode attributes
+as *knob rejection*, separately from a model fault. `--knob` renames the field for engines that
+spell the equivalent differently (thinking budgets etc.).
+
+Per model, one **fixed question** is asked repeatedly — the *only* thing varied is the effort value:
+
+1. a **baseline** request with **no knob at all** (reference length; also the attribution anchor —
+   a 4xx here means the model is unusable, a 2xx here plus 4xx on knob runs means the knob itself
+   was rejected);
+2. one request per effort (`low`/`medium`/`high`, `--efforts`) per transport — non-streaming JSON
+   *and* SSE streaming (`--stream` forces stream-only).
+
+The per-model table reports, per row: status, **completion tokens**, **reported reasoning tokens**
+(`usage.completion_tokens_details.reasoning_tokens` — where the engine exposes it), **answer/reasoning
+character counts** (reasoning text read from `message.reasoning` / `reasoning_content`, or from the
+SSE deltas under streaming), and **latency + TTFB**. The verdict per model:
+
+- **VARIES** — output length or reasoning depth materially changes across efforts (the acceptance
+  criterion for a reasoning-capable model);
+- **IGNORED** — the engine accepts the knob but every effort produced identical output;
+- **SKIPPED** — the engine rejects the knob (4xx) or the model rejects even the baseline: a clean
+  skip, never a manufactured failure;
+- **FAULTED** — every comparison run hit 5xx/transport.
+
+Only 5xx/transport errors are faults (exit **2**); VARIES/IGNORED/SKIPPED all exit **0**. A 401
+aborts immediately (exit 1). `--max-tokens` defaults to 1024 so the effort can express itself;
+capped runs (`tok=1024` rows) show it explicitly rather than hiding it.
+
+```bash
+uv run python -m scripts.loadtest reasoning --key-file /tmp/lr_key.txt --filter apoc \
+  --max-tokens 1024 --out /tmp/opencode/reasoning.txt
 ```
 
 ## Choosing load shape (engines are small)

@@ -1,4 +1,4 @@
-"""CLI for the router OpenAI-endpoint load tests: list / probe / random / stress / soak / features (#92-#96).
+"""CLI for the router OpenAI-endpoint load tests: list / probe / random / stress / soak / features / reasoning (#92-#97).
 
 Auth + connection settings are shared by every subcommand. The base URL and client key come from CLI
 flags or the ``LLM_ROUTER_BASE_URL`` / ``LLM_ROUTER_API_KEY`` environment variables; a key can also be
@@ -15,6 +15,7 @@ from typing import Any
 from .client import DEFAULT_BASE_URL, RouterClient
 from .commands import CHAT_PROMPT, cmd_list, cmd_probe, cmd_random, cmd_soak, cmd_stress
 from .features import cmd_features
+from .reasoning import DEFAULT_EFFORTS, DEFAULT_KNOB, REASONING_PROMPT, cmd_reasoning
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -64,6 +65,19 @@ def _build_parser() -> argparse.ArgumentParser:
         "--parallel", type=int, default=8,
         help="queue mode: simultaneous identical requests per model (default 8)",
     )
+
+    p_reason = sub.add_parser(
+        "reasoning", parents=[common],
+        help="reasoning-effort comparison: SAME question x each effort, per model, both transports",
+    )
+    p_reason.add_argument("--question", default=REASONING_PROMPT,
+                          help="fixed question asked at every effort (kept constant by design)")
+    p_reason.add_argument("--efforts", default=",".join(DEFAULT_EFFORTS),
+                          help="comma-separated effort levels (default low,medium,high)")
+    p_reason.add_argument("--max-tokens", type=int, default=1024,
+                          help="generous output cap so effort can express itself (default 1024)")
+    p_reason.add_argument("--knob", default=DEFAULT_KNOB,
+                          help="request field carrying the effort; override for engine-specific equivalents")
 
     p_soak = sub.add_parser("soak", parents=[common], help="long soak with periodic stability summaries")
     p_soak.add_argument("--duration", type=float, default=3600.0, help="seconds to keep loading (default 1h)")
@@ -118,6 +132,15 @@ async def _dispatch(client: RouterClient, args: argparse.Namespace) -> int:
         return await cmd_features(
             client, features=args.feature, stream=args.stream, context_tokens=args.context_tokens,
             parallel=args.parallel, model_filter=args.filter,
+        )
+    if args.command == "reasoning":
+        efforts = [e.strip() for e in args.efforts.split(",") if e.strip()]
+        if not efforts:
+            print("--efforts parsed empty — nothing to compare")
+            return 1
+        return await cmd_reasoning(
+            client, question=args.question, knob=args.knob, efforts=efforts, max_tokens=args.max_tokens,
+            stream=args.stream, model_filter=args.filter,
         )
     if args.command == "soak":
         return await cmd_soak(
