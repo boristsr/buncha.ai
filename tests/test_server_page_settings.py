@@ -12,6 +12,10 @@ Three defects from the reporter's phone screenshot:
 3. The sharing picker's candidate list dumped every user (no cap), and model-selection chips were
    999px pills that swelled into circular blobs around long model ids. The picker script now caps
    candidates to the closest MAX_CANDIDATES matches; the chips are compact rectangles (CSS).
+   The scale follow-up (reporter: a hundreds-of-checkboxes initial DOM): the page no longer
+   renders one fallback checkbox per user — grantees always render, candidates are a
+   CANDIDATE_LIMIT shortlist, further matches stream from GET /users/search (JS) or a page-level
+   no-JS search form (?share_q=), keeping the card DOM proportional to grants + 5.
 
 Like the other page tests here, the JS-side cap cannot be executed under TestClient, so the script
 is asserted as served content; the server-rendered contract is asserted on the page itself.
@@ -89,7 +93,9 @@ def test_settings_form_contract_unchanged():
     _seed_server("contract-srv", peer="contractpeer")
     with TestClient(app) as c:
         _login(c)
-        html = c.get("/servers").text
+        # share_q guarantees the peer is inside the candidate shortlist; without a query the
+        # shortlist is only the 5 alphabetically-first users (#102).
+        html = c.get("/servers", params={"share_q": "contractpeer"}).text
 
     for field in ('name="name"', 'name="engine_url"', 'name="max_concurrent"', 'name="node_type"',
                   'name="share_scope"', 'name="share_user_ids"', 'name="model_access_mode"',
@@ -143,14 +149,16 @@ def test_model_chips_are_compact_rectangles():
 
 
 def test_picker_script_caps_and_ranks_candidates():
-    """#102: the served picker script must cap the candidate list and rank the closest matches
-    first, so a router with hundreds of users shows ≤ MAX_CANDIDATES candidates at a time."""
+    """#102: the served picker script must cap the visible candidates and drive further matches
+    from the server-side search endpoint, so a router with hundreds of users shows
+    ≤ MAX_CANDIDATES candidates at a time without preloading the rest."""
     with TestClient(app) as c:
         js = c.get("/static/share-picker.js")
         assert js.status_code == 200
         body = js.text
 
     assert "MAX_CANDIDATES = 5" in body
-    assert "rankOf" in body                      # closest-match-first ranking
-    assert "pool.slice(0, MAX_CANDIDATES)" in body
+    assert "cands.slice(0, MAX_CANDIDATES)" in body
     assert "user-candidates-more" in body        # the collapsed "N more — keep typing" hint
+    assert "/users/search" in body               # the endpoint-driven candidate source
+    assert "searchRemote" in body and "rankOf" in body  # remote search + local optimistic ranking

@@ -1,20 +1,33 @@
 // Selective-sharing picker (#65): a searchable user picker that replaces the flat checkbox list.
-// #102: the candidate list is capped to the closest MAX_CANDIDATES matches (search-ranked) so a
-// router with hundreds of users never dumps them all into the card.
+// #102 scale fix: candidates are never preloaded wholesale. The page renders the grantees plus a
+// CANDIDATE_LIMIT shortlist (server-ranked for ?share_q=); the picker shows at most
+// MAX_CANDIDATES candidates at a time — the seeded shortlist while the search box is empty, and
+// typing fetches the closest matches from GET /users/search — so a router with hundreds of users
+// costs the same DOM as one with ten.
 //
-// Progressive enhancement. The server renders a plain checkbox list (`.user-picker-fallback`) so the
-// form works with no JavaScript at all. When JS runs we read those checkboxes, remove them, and rebuild
+// Progressive enhancement. The server renders a plain checkbox list (`.user-picker-fallback`) so
+// the form works with no JavaScript at all: grantees (always checked — a submit must never drop
+// them), the shortlisted candidates, and a noscript GET search form (?share_q= re-renders a ≤5
+// match shortlist server-side). When JS runs we read those checkboxes, remove them, and rebuild
 // the selection as a search box + candidate list + removable chips. Each chip carries a hidden
-// `share_user_ids` input, so the submitted form contract (a repeated `share_user_ids` key) is identical
-// to the checkbox version and the server-side handlers are unchanged.
+// `share_user_ids` input, so the submitted form contract (a repeated `share_user_ids` key) is
+// identical to the checkbox version and the server-side handlers are unchanged.
 //
 // Used by both the Servers page (server sharing) and the Virtual Models page (profile sharing).
 (function () {
+  var MAX_CANDIDATES = 5; // mirrors CANDIDATE_LIMIT in admin/web.py
+  var SEARCH_DEBOUNCE_MS = 150;
+
   function initSharePicker(root) {
     var fallback = root.querySelector(".user-picker-fallback");
     if (!fallback) return;
 
-    // Seed the user set from the no-JS checkboxes (id / name / admin / currently-granted).
+    var endpoint = root.getAttribute("data-users-endpoint") || null;
+    var ownerId = root.getAttribute("data-owner-id") || "";
+    // "N further users" for the empty-box shortlist, as counted server-side.
+    var remainingSeed = parseInt(root.getAttribute("data-remaining") || "0", 10) || 0;
+
+    // Seed the user set from the no-JS checkboxes (grantees checked, shortlisted candidates not).
     var boxes = Array.prototype.slice.call(
       fallback.querySelectorAll('input[type="checkbox"][name="share_user_ids"]')
     );
@@ -26,6 +39,8 @@
         selected: cb.checked,
       };
     });
+    var byId = {};
+    users.forEach(function (u) { byId[u.id] = u; });
 
     // Drop the fallback so only the chip picker's hidden inputs are submitted (no duplicates).
     fallback.remove();
@@ -79,13 +94,9 @@
       });
     }
 
-    // Candidate cap (#102): with hundreds of users a flat candidate list is unusable, so only
-    // the MAX_CANDIDATES closest matches are shown — with a query, ranked closest first; with an
-    // empty box, an alphabetical shortlist — and the remainder collapses into a "N more" hint.
-    var MAX_CANDIDATES = 5;
-
     function rankOf(u, q) {
       // -1 = hidden; 0 = starts with the query; 1 = matches at a word start; 2 = substring match.
+      // Mirrors _rank_share_users() in admin/web.py, used for the optimistic/fallback rendering.
       if (!q) return 0;
       var name = u.name.toLowerCase();
       var idx = name.indexOf(q);
@@ -95,22 +106,9 @@
       return 2;
     }
 
-    function renderCandidates() {
+    function renderCandidateList(cands, extra, note) {
       candidateList.innerHTML = "";
-      var q = (search.value || "").trim().toLowerCase();
-      var pool = [];
-      users.forEach(function (u) {
-        if (u.selected) return; // already shared → not a candidate
-        var rank = rankOf(u, q);
-        if (rank < 0) return;
-        pool.push({ u: u, rank: rank });
-      });
-      pool.sort(function (a, b) {
-        return a.rank - b.rank || a.u.name.localeCompare(b.u.name);
-      });
-
-      pool.slice(0, MAX_CANDIDATES).forEach(function (entry) {
-        var u = entry.u;
+      cands.slice(0, MAX_CANDIDATES).forEach(function (u) {
         var li = document.createElement("li");
         li.className = "user-candidate";
         var btn = document.createElement("button");
@@ -125,27 +123,105 @@
         candidateList.appendChild(li);
       });
 
-      if (!pool.length) {
+      if (!cands.length) {
         var empty = document.createElement("li");
         empty.className = "user-candidates-empty muted";
-        empty.textContent = q ? "No matching users." : "No users left to add.";
+        empty.textContent = note || ((search.value || "").trim()
+          ? "No matching users." : "No users left to add.");
         candidateList.appendChild(empty);
-      } else if (pool.length > MAX_CANDIDATES) {
+      } else if (extra > 0) {
         var more = document.createElement("li");
         more.className = "user-candidates-more muted";
-        var extra = pool.length - MAX_CANDIDATES;
         more.textContent = extra + " more " + (extra === 1 ? "user" : "users") +
           " available — keep typing to narrow";
         candidateList.appendChild(more);
       }
     }
 
-    function renderAll() {
-      renderSelected();
-      renderCandidates();
+    // Local rendering: the seeded pool (grantees removed from candidate view), ranked the same way
+    // the server ranks. Used for an empty search box, before the endpoint exists, or when a fetch
+    // fails (then it only covers the users the page already loaded).
+    function renderLocal(note) {
+      var q = (search.value || "").trim().toLowerCase();
+      var pool = users.filter(function (u) { return !u.selected && u.id !== ownerId; });
+      if (q) {
+        pool = pool
+          .filter(function (u) { return rankOf(u, q) >= 0; })
+          .sort(function (a, b) {
+            return rankOf(a, q) - rankOf(b, q) || a.name.localeCompare(b.name);
+          });
+      }
+      var extra = remainingSeed + Math.max(pool.length - MAX_CANDIDATES, 0);
+      renderCandidateList(pool, extra, note);
     }
 
-    search.addEventListener("input", renderCandidates);
+    var lastRemote = null; // { q, data } of the newest successful search, for chip-only re-renders
+
+    function renderRemote(data) {
+      var cands = [];
+      data.users.forEach(function (raw) {
+        var id = String(raw.id);
+        if (id === ownerId) return;
+        var u = byId[id];
+        if (!u) {
+          u = byId[id] = { id: id, name: raw.name, admin: !!raw.admin, selected: false };
+        }
+        if (!u.selected) cands.push(u);
+      });
+      renderCandidateList(cands, data.remaining);
+    }
+
+    var requestToken = 0;
+    function searchRemote(q) {
+      var token = ++requestToken;
+      var params = new URLSearchParams();
+      params.set("q", q);
+      if (ownerId) params.append("exclude", ownerId);
+      users.forEach(function (u) {
+        if (u.selected && u.id !== ownerId) params.append("exclude", u.id);
+      });
+      fetch(endpoint + "?" + params.toString(), { credentials: "same-origin" })
+        .then(function (r) {
+          if (!r.ok) throw new Error("search failed: " + r.status);
+          return r.json();
+        })
+        .then(function (data) {
+          if (token !== requestToken) return; // a newer query is in flight — drop this response
+          lastRemote = { q: q, data: data };
+          renderRemote(data);
+        })
+        .catch(function () {
+          if (token !== requestToken) return;
+          renderLocal("Search unavailable — showing only the users already listed.");
+        });
+    }
+
+    function renderAll() {
+      renderSelected();
+      var q = (search.value || "").trim().toLowerCase();
+      if (endpoint && q && lastRemote && lastRemote.q === q) {
+        renderRemote(lastRemote.data); // chip add/remove with the same query: no refetch needed
+      } else {
+        renderLocal();
+      }
+    }
+
+    var debounceTimer = null;
+    search.addEventListener("input", function () {
+      var q = (search.value || "").trim();
+      if (!q) {
+        lastRemote = null;
+        renderLocal();
+        return;
+      }
+      if (!endpoint) {
+        renderLocal();
+        return;
+      }
+      renderLocal(); // optimistic from the seeded pool while the request is in flight
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(function () { searchRemote(q.toLowerCase()); }, SEARCH_DEBOUNCE_MS);
+    });
     renderAll();
   }
 

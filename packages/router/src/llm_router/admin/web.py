@@ -1,13 +1,14 @@
 """Server-side-rendered auth pages: login, signup (gated), profile, dashboard stub (§10.1, §10.4)."""
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, Form, Query, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
-from sqlalchemy import delete, or_
+from sqlalchemy import delete, func, or_
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -501,6 +502,62 @@ async def _shareable_users(db: AsyncSession) -> list[User]:
     return list(rows.all())
 
 
+# #102 scale fix: a sharing card never preloads the whole user table. The page renders the
+# granted users plus a CANDIDATE_LIMIT shortlist, and further matches come from
+# GET /users/search on demand, so the page DOM stays proportional to grants + 5 candidates.
+CANDIDATE_LIMIT = 5
+_RANK_FETCH = 200  # bound on rows pulled for ranking when a query is given
+
+
+def _escape_like(term: str) -> str:
+    """Escape LIKE wildcards so a typed % or _ matches literally."""
+    return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _user_matches(u: User, q: str) -> bool:
+    return not q or q.lower() in u.username.lower()
+
+
+def _rank_share_users(users: list[User], q: str, limit: int) -> list[User]:
+    """Closest first: starts-with → word-start → substring; alphabetical tie-break.
+    Mirrors share-picker.js so the server shortlist and endpoint rank identically."""
+    if not q:
+        return users[:limit]
+    ql = q.lower()
+
+    def rank(u: User) -> int:
+        name = u.username.lower()
+        i = name.find(ql)
+        if i == 0:
+            return 0
+        if not re.fullmatch(r"[a-z0-9]", name[i - 1]):
+            return 1
+        return 2
+
+    pool = [u for u in users if ql in u.username.lower()]
+    pool.sort(key=lambda u: (rank(u), u.username))
+    return pool[:limit]
+
+
+async def _share_candidates(
+    db: AsyncSession, *, q: str, exclude_rows: list[User]
+) -> tuple[list[User], int]:
+    """One sharing card's candidate shortlist: up to CANDIDATE_LIMIT ranked active users, plus a
+    count of further matching users. exclude_rows (the card's owner and its current grantees) are
+    dropped from both the list and the count; grantee rows may be inactive (kept as chips)."""
+    exclude_ids = {u.id for u in exclude_rows}
+    conds = [User.is_active.is_(True)]
+    if q:
+        conds.append(User.username.like(f"%{_escape_like(q)}%", escape="\\"))
+    total = (await db.exec(select(func.count()).select_from(User).where(*conds))).one()
+    rows = list(
+        (await db.exec(select(User).where(*conds).order_by(User.username).limit(_RANK_FETCH))).all()
+    )
+    shown = _rank_share_users([u for u in rows if u.id not in exclude_ids], q, CANDIDATE_LIMIT)
+    excluded_matching = sum(1 for u in exclude_rows if u.is_active and _user_matches(u, q))
+    return shown, max(total - excluded_matching - len(shown), 0)
+
+
 async def _shared_users_map(db: AsyncSession, servers: list[Server]) -> dict[int, set[int]]:
     """server_id -> granted user ids (ServerUser rows backing share_scope == specific)."""
     ids = [s.id for s in servers]
@@ -527,7 +584,7 @@ async def _owned_server(
 
 
 async def _render_servers(
-    request, user, db, *, command=None, created_name=None, status_code=200, status="all"
+    request, user, db, *, command=None, created_name=None, status_code=200, status="all", share_q=""
 ):
     servers = await _list_servers(user, db)
     models = await _server_models_map(db, servers)
@@ -546,15 +603,38 @@ async def _render_servers(
         for s in servers
     }
     shared = await _shared_users_map(db, servers)
-    all_users = await _shareable_users(db)
     owner_ids = {s.owner_id for s in servers}
-    owner_names = (
-        {u.id: u.username for u in (await db.exec(select(User).where(User.id.in_(owner_ids)))).all()}
-        if owner_ids else {}
+    owner_rows = (
+        list((await db.exec(select(User).where(User.id.in_(owner_ids)))).all()) if owner_ids else []
     )
+    owner_names = {u.id: u.username for u in owner_rows}
+    owner_by_id = {u.id: u for u in owner_rows}
+    # #102: candidates are narrowed per owned card (a CANDIDATE_LIMIT shortlist matching share_q
+    # plus a further-match count); grantees always render so the no-JS submit preserves them.
+    grantee_ids = {uid for ids in shared.values() for uid in ids}
+    grantee_rows = (
+        list((await db.exec(select(User).where(User.id.in_(grantee_ids)))).all()) if grantee_ids else []
+    )
+    grantee_by_id = {u.id: u for u in grantee_rows}
+    share_selected: dict[int, list[User]] = {}
+    share_candidates: dict[int, list[User]] = {}
+    share_remaining: dict[int, int] = {}
+    for s in servers:
+        if s.id is None or (s.owner_id != user.id and not user.is_admin):
+            continue  # only owned cards render the sharing editor
+        granted = shared.get(s.id) or set()
+        share_selected[s.id] = [grantee_by_id[uid] for uid in sorted(granted) if uid in grantee_by_id]
+        exclude_rows: list[User] = []
+        if s.owner_id in owner_by_id:
+            exclude_rows.append(owner_by_id[s.owner_id])
+        exclude_rows += [grantee_by_id[uid] for uid in granted if uid in grantee_by_id]
+        share_candidates[s.id], share_remaining[s.id] = await _share_candidates(
+            db, q=share_q, exclude_rows=exclude_rows
+        )
     return render(
         request, "servers.html", user=user, servers=servers, models=models,
-        shared=shared, all_users=all_users, owner_names=owner_names,
+        owner_names=owner_names, share_selected=share_selected,
+        share_candidates=share_candidates, share_remaining=share_remaining, share_q=share_q,
         model_selections=selections, model_availabilities=availabilities, model_counts=model_counts,
         command=command, created_name=created_name, status_code=status_code, status=status,
     )
@@ -564,12 +644,39 @@ async def _render_servers(
 async def servers_page(
     request: Request,
     status: str = Query("all"),
+    share_q: str = Query(""),
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
 ):
     if user is None:
         return RedirectResponse("/login", status_code=303)
-    return await _render_servers(request, user, db, status=_norm_status(status))
+    return await _render_servers(
+        request, user, db, status=_norm_status(status), share_q=share_q.strip()
+    )
+
+
+@router.get("/users/search")
+async def users_search(
+    request: Request,
+    q: str = Query(""),
+    exclude: list[int] = Query(default=[]),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    """Share-picker search source (#102): the CANDIDATE_LIMIT active users whose names closest
+    match q, as JSON, so sharing cards never preload the user table. exclude (the card's owner
+    and the picker's current selection) drops out of the results and the remaining count. The
+    picker supplies these ids from data it already renders; visibility matches the page today."""
+    if user is None:
+        return JSONResponse({"detail": "login required"}, status_code=401)
+    exclude_rows = (
+        list((await db.exec(select(User).where(User.id.in_(exclude)))).all()) if exclude else []
+    )
+    users, remaining = await _share_candidates(db, q=q.strip(), exclude_rows=exclude_rows)
+    return JSONResponse({
+        "users": [{"id": u.id, "name": u.username, "admin": u.is_admin} for u in users],
+        "remaining": remaining,
+    })
 
 
 @router.post("/servers")
@@ -1215,18 +1322,36 @@ async def _entry_availability(
 @router.get("/virtual")
 async def virtual_page(
     request: Request,
+    share_q: str = Query(""),
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
 ):
     """Per-user virtual models: profiles you own plus those shared to you (§6.5)."""
     if user is None:
         return RedirectResponse("/login", status_code=303)
+    share_q = share_q.strip()
     profiles = await accessible_profiles(db, user.id)
     profiles.sort(key=lambda p: (p.owner_id != user.id, p.name))
     entries = {p.id: _profile_entries(p) for p in profiles}
     grants = await _profile_grants_map(db, profiles)
-    all_users = await _shareable_users(db)
-    owner_names = {u.id: u.username for u in (await db.exec(select(User))).all()}
+    all_user_rows = list((await db.exec(select(User))).all())
+    owner_names = {u.id: u.username for u in all_user_rows}
+    user_by_id = {u.id: u for u in all_user_rows}
+    # #102: sharing candidates narrowed like the servers page — shortlist + remaining count per
+    # editable profile (shared profiles render no picker), and one shortlist for the create form.
+    create_candidates, create_remaining = await _share_candidates(db, q=share_q, exclude_rows=[user])
+    share_selected: dict[int, list[User]] = {}
+    share_candidates: dict[int, list[User]] = {}
+    share_remaining: dict[int, int] = {}
+    for p in profiles:
+        if p.id is None or (p.owner_id != user.id and not user.is_admin):
+            continue
+        granted = set(grants.get(p.id) or [])
+        share_selected[p.id] = [user_by_id[uid] for uid in sorted(granted) if uid in user_by_id]
+        exclude_rows = [user_by_id[i] for i in ({p.owner_id} | granted) if i in user_by_id]
+        share_candidates[p.id], share_remaining[p.id] = await _share_candidates(
+            db, q=share_q, exclude_rows=exclude_rows
+        )
     # Known model ids on servers this user can route to, offered as prefixed `server/model`
     # ids so a pool entry can pin a specific server (or stay bare to span servers).
     principal = KeyPrincipal(
@@ -1251,7 +1376,9 @@ async def virtual_page(
     entry_status = await _entry_availability(db, principal, all_entries)
     return render(
         request, "virtual.html", user=user, profiles=profiles, entries=entries,
-        grants=grants, all_users=all_users, owner_names=owner_names,
+        share_selected=share_selected, share_candidates=share_candidates,
+        share_remaining=share_remaining, share_q=share_q, create_candidates=create_candidates,
+        create_remaining=create_remaining, owner_names=owner_names,
         available_models=available_models, entry_status=entry_status,
     )
 

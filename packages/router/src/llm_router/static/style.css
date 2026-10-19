@@ -285,6 +285,17 @@ button.link.danger { color: var(--error); }
 .user-add:hover { border-color: var(--accent); color: var(--accent); border-style: solid; }
 .user-candidates-empty { font-size: 0.85rem; padding: 0.2rem 0; }
 
+/* #102 scale fix: the fallback shows grantees + a shortlist only; these mark the collapse and
+   carry the no-JS search (GET ?share_q=) that re-renders a ≤5 match shortlist server-side. */
+.picker-more { flex: 1 1 100%; font-size: 0.8rem; }
+.picker-noscript {
+  flex: 1 1 100%; display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; margin-top: 0.3rem;
+}
+.picker-noscript input[type="search"] {
+  flex: 1 1 12rem; max-width: 20rem; padding: 0.4rem 0.6rem; border: 1px solid var(--border);
+  border-radius: 8px; background: #0b0d11; color: var(--fg); font: inherit;
+}
+
 .model-picker { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin: 0.5rem 0; }
 .model-picker select { min-width: 15rem; }
 .btn-add-model {

@@ -58,6 +58,21 @@
     <a class="chip {% if status == 'online' %}chip-active{% endif %}" href="/servers?status=online">Online</a>
     <a class="chip {% if status == 'offline' %}chip-active{% endif %}" href="/servers?status=offline">Offline</a>
   </p>
+  {# #102: no-JS user search. Page-level (never nested in a card's POST form — nested forms are
+     invalid and browsers ignore the inner one), it re-renders every card's ≤5 candidate shortlist
+     for share_q; JS users search live through the picker instead. #}
+  <noscript>
+    <form method="get" action="/servers" class="picker-noscript">
+      <input type="hidden" name="status" value="{{ status }}">
+      <label>Search users to share with
+        <input type="search" name="share_q" value="{{ share_q }}" placeholder="Search users…">
+      </label>
+      <button type="submit">Search</button>
+      {% if share_q %}
+        <a href="/servers?status={{ status }}">clear user search</a>
+      {% endif %}
+    </form>
+  </noscript>
   {% if live_servers %}
     {% for s in live_servers %}
       {# #79: each live server is a single row (name + status + quick toggle); settings and
@@ -128,15 +143,19 @@
                     {% endfor %}
                   </select>
                 </label>
-                <div class="share-users span-all" data-share-picker>
+                <div class="share-users span-all" data-share-picker data-users-endpoint="/users/search"
+                     data-owner-id="{{ s.owner_id }}" data-remaining="{{ share_remaining.get(s.id, 0) }}">
                   <span class="share-users-label">Share with
                     <span class="muted">(used when scope = <code>specific</code>)</span>
                   </span>
-                  {% set granted = shared.get(s.id) or [] %}
-                  {% set candidates = all_users | selectattr('id', 'ne', s.owner_id) | list %}
-                  {% if candidates %}
-                    {# JS builds a searchable picker from these checkboxes and then removes this
-                       fallback; the picker shows only the ~5 closest matches (#102). #}
+                  {# #102 scale fix: the fallback carries the grantees (always, checked — a submit
+                     must never silently drop them) plus a CANDIDATE_LIMIT shortlist matching
+                     share_q. Further users come from /users/search via the JS picker; without JS
+                     the page-level search form re-renders a ≤5 match shortlist here. #}
+                  {% set grant_users = share_selected.get(s.id) or [] %}
+                  {% set cand_users = share_candidates.get(s.id) or [] %}
+                  {% set cand_more = share_remaining.get(s.id, 0) %}
+                  {% if grant_users or cand_users or cand_more %}
                     <div class="user-picker">
                       <input type="search" class="user-search" autocomplete="off"
                              placeholder="Search users to share with…" aria-label="Search users to share with">
@@ -144,14 +163,24 @@
                       <ul class="user-candidates" aria-label="Users you can add"></ul>
                     </div>
                     <div class="chip-select user-picker-fallback">
-                      {% for u in candidates %}
+                      {% for u in grant_users %}
                         <label class="chip-check">
                           <input type="checkbox" name="share_user_ids" value="{{ u.id }}"
                                  data-name="{{ u.username }}" data-admin="{{ '1' if u.is_admin else '0' }}"
-                                 {% if u.id in granted %}checked{% endif %}>
+                                 checked>
                           {{ u.username }}{% if u.is_admin %} <span class="muted">· admin</span>{% endif %}
                         </label>
                       {% endfor %}
+                      {% for u in cand_users %}
+                        <label class="chip-check">
+                          <input type="checkbox" name="share_user_ids" value="{{ u.id }}"
+                                 data-name="{{ u.username }}" data-admin="{{ '1' if u.is_admin else '0' }}">
+                          {{ u.username }}{% if u.is_admin %} <span class="muted">· admin</span>{% endif %}
+                        </label>
+                      {% endfor %}
+                      {% if cand_more %}
+                        <small class="muted picker-more">+{{ cand_more }} more {{ 'user' if cand_more == 1 else 'users' }} — search to list them</small>
+                      {% endif %}
                     </div>
                   {% else %}
                     <small class="muted">No other users to share with.</small>

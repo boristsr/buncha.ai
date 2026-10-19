@@ -7,6 +7,19 @@
     request one by its namespaced id <code>{{ user.username }}/name</code>. Share a profile
     (scope <code>all</code> or <code>specific</code>) to let other users request it too.
   </p>
+  {# #102: no-JS user search. Page-level (never nested in a profile form — nested forms are
+     invalid), it re-renders the ≤5 candidate shortlists for share_q. #}
+  <noscript>
+    <form method="get" action="/virtual" class="picker-noscript">
+      <label>Search users to share with
+        <input type="search" name="share_q" value="{{ share_q }}" placeholder="Search users…">
+      </label>
+      <button type="submit">Search</button>
+      {% if share_q %}
+        <a href="/virtual">clear user search</a>
+      {% endif %}
+    </form>
+  </noscript>
 
   <h2>Create a profile</h2>
   <form method="post" action="/virtual" class="card">
@@ -50,13 +63,14 @@
         <option value="specific">specific users</option>
       </select>
     </label>
-    <div class="share-users" data-share-picker hidden>
+    <div class="share-users" data-share-picker hidden data-users-endpoint="/users/search"
+         data-owner-id="{{ user.id }}" data-remaining="{{ create_remaining }}">
       <span class="share-users-label">Share with
         <span class="muted">(used when scope = <code>specific</code>)</span>
       </span>
-      {% set candidates = all_users | selectattr('id', 'ne', user.id) | list %}
-      {% if candidates %}
-        {# JS builds a searchable picker from these checkboxes and then removes this fallback. #}
+      {% if create_candidates or create_remaining %}
+        {# #102: only a CANDIDATE_LIMIT shortlist is rendered; /users/search supplies further
+           matches, and the page-level no-JS search form re-renders ≤5 matches here. #}
         <div class="user-picker">
           <input type="search" class="user-search" autocomplete="off"
                  placeholder="Search users to share with…" aria-label="Search users to share with">
@@ -64,13 +78,16 @@
           <ul class="user-candidates" aria-label="Users you can add"></ul>
         </div>
         <div class="chip-select user-picker-fallback">
-          {% for u in candidates %}
+          {% for u in create_candidates %}
             <label class="chip-check">
               <input type="checkbox" name="share_user_ids" value="{{ u.id }}"
                      data-name="{{ u.username }}" data-admin="{{ '1' if u.is_admin else '0' }}">
               {{ u.username }}{% if u.is_admin %} <span class="muted">· admin</span>{% endif %}
             </label>
           {% endfor %}
+          {% if create_remaining %}
+            <small class="muted picker-more">+{{ create_remaining }} more {{ 'user' if create_remaining == 1 else 'users' }} — search to list them</small>
+          {% endif %}
         </div>
       {% else %}
         <small class="muted">No other users to share with.</small>
@@ -143,14 +160,17 @@
                 {% endfor %}
               </select>
             </label>
-            <div class="share-users" data-share-picker>
+            <div class="share-users" data-share-picker data-users-endpoint="/users/search"
+                 data-owner-id="{{ p.owner_id }}" data-remaining="{{ share_remaining.get(p.id, 0) }}">
               <span class="share-users-label">Share with
                 <span class="muted">(used when scope = <code>specific</code>)</span>
               </span>
-              {% set granted = grants.get(p.id) or [] %}
-              {% set candidates = all_users | selectattr('id', 'ne', p.owner_id) | list %}
-              {% if candidates %}
-                {# JS builds a searchable picker from these checkboxes and then removes this fallback. #}
+              {# #102 scale fix: grantees always render (checked); candidates are a
+                 CANDIDATE_LIMIT shortlist matching share_q, more on demand. #}
+              {% set grant_users = share_selected.get(p.id) or [] %}
+              {% set cand_users = share_candidates.get(p.id) or [] %}
+              {% set cand_more = share_remaining.get(p.id, 0) %}
+              {% if grant_users or cand_users or cand_more %}
                 <div class="user-picker">
                   <input type="search" class="user-search" autocomplete="off"
                          placeholder="Search users to share with…" aria-label="Search users to share with">
@@ -158,14 +178,24 @@
                   <ul class="user-candidates" aria-label="Users you can add"></ul>
                 </div>
                 <div class="chip-select user-picker-fallback">
-                  {% for u in candidates %}
+                  {% for u in grant_users %}
                     <label class="chip-check">
                       <input type="checkbox" name="share_user_ids" value="{{ u.id }}"
                              data-name="{{ u.username }}" data-admin="{{ '1' if u.is_admin else '0' }}"
-                             {% if u.id in granted %}checked{% endif %}>
+                             checked>
                       {{ u.username }}{% if u.is_admin %} <span class="muted">· admin</span>{% endif %}
                     </label>
                   {% endfor %}
+                  {% for u in cand_users %}
+                    <label class="chip-check">
+                      <input type="checkbox" name="share_user_ids" value="{{ u.id }}"
+                             data-name="{{ u.username }}" data-admin="{{ '1' if u.is_admin else '0' }}">
+                      {{ u.username }}{% if u.is_admin %} <span class="muted">· admin</span>{% endif %}
+                    </label>
+                  {% endfor %}
+                  {% if cand_more %}
+                    <small class="muted picker-more">+{{ cand_more }} more {{ 'user' if cand_more == 1 else 'users' }} — search to list them</small>
+                  {% endif %}
                 </div>
               {% else %}
                 <small class="muted">No other users to share with.</small>
