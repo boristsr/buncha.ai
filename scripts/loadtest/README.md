@@ -9,6 +9,8 @@ name the feature each run exercised**. It is built for two jobs from the dev-app
 - **#93 — load generation:** a concurrency **stress** run (many in-flight requests to exercise
   queueing, load-balancing, failover, keep-alive) and a multi-**hour soak** that reports a running
   connection-stability summary.
+- **#96 — feature coverage:** a **features** matrix (short/long context, image, tool-calling,
+  parallel queue) where every request tests exactly one feature, on both transports.
 
 Only `httpx` is used (already a router dependency). Run it as a module from the repo root:
 
@@ -54,6 +56,7 @@ already has `RequestLog` rows cannot be hard-deleted without a foreign-key viola
 | `random` | N iterations, each picks a uniformly random advertised model | sequential |
 | `stress` | N requests capped to `--concurrency` in-flight over one shared connection pool | burst |
 | `soak`   | Continuous load for `--duration` seconds with periodic stability summaries | sustained |
+| `features` | Single-feature matrix: short / long / image / tools / queue, on both transports | 1-per-model or N-at-one-model |
 
 `probe`, `random`, `stress`, and `soak` all use a **route-flip fallback**: the `/v1/models` *list*
 carries no capability flags, so the tool guesses chat-vs-embedding from the model id (and the owning
@@ -81,6 +84,8 @@ Soak:     `--duration SECONDS` (default 3600 = 1h)  `--concurrency N` (default 8
           `--cool-off SECONDS` (default 60)  `--cool-off-after N` (default 3)  — see
           "Surviving an engine outage" below
 Random:   `--iterations N` (default 50)  `--report-every N` (default 10)
+Features: `--feature short|long|image|tools|queue` (repeatable; default: all five)
+          `--context-tokens N` (default 2048)  `--parallel N` (default 8, queue mode)
 
 ## Reading the reports
 
@@ -111,6 +116,37 @@ The **`attribution`** line is the one to trust when something looks alarming:
 For a soak, a healthy run is **5xx_upstream=0, transport=0, queue_events=0** with a stable
 `max_consecutive_failures`. A drift of 502s late in a run (100% early, degrading later) is the
 signature of **engine model churn**, not a router queue problem — see below.
+
+## Single-feature modes (`features`, #96)
+
+The spec rule: **each request tests exactly ONE feature**. `features` runs a matrix — every chosen
+feature on every chat model, each on both transports (non-streaming JSON *and* SSE streaming), plus
+a final comparison table that lines the sections up side by side (`--stream` forces stream-only).
+
+| Feature | The one thing it exercises | Pass criterion |
+|---|---|---|
+| `short`  | baseline chat route, one-word prompt | 2xx |
+| `long`   | a ~`--context-tokens`-word prompt filling the input context — nothing else mixed in | 2xx |
+| `image`  | one tiny 8x8 PNG via the OpenAI `image_url` content part | 2xx |
+| `tools`  | a `get_weather` tools schema + trigger prompt (short prompt only) | a `tool_calls` response — a plain answer is recorded as a **miss** |
+| `queue`  | `--parallel` simultaneous identical requests at **one** model — admission/queueing only | 2xx/503/504 all measured; 503/504 are the *intended signal*, not faults |
+
+Classification is deliberately three-way so results stay honest:
+
+- **skip** — a 4xx: the engine rejects that feature shape (e.g. a vision-less model on `image`).
+  Counted as `skipped_4xx(unsupported)`, never as a failure. (The router's client-facing model
+  retrieve carries no capability flags, so this conservative probe *is* the detection.)
+- **miss** — 2xx but the feature wasn't demonstrated (tool request answered without a tool call).
+- **failure** — 5xx/transport. Any of these makes the matrix exit **2**; skips/misses do not.
+  A 401 aborts the whole matrix immediately (exit 1).
+
+Embedding-only models are excluded (all feature modes are chat-route). A run looks like:
+
+```bash
+uv run python -m scripts.loadtest features --key-file /tmp/lr_key.txt --filter apoc \
+  --feature long --feature tools --feature queue --context-tokens 2048 --parallel 6 \
+  --out /tmp/opencode/features.txt
+```
 
 ## Choosing load shape (engines are small)
 
@@ -177,6 +213,9 @@ tail -f /tmp/opencode/soak_2h.txt      # checkpoints land live, even mid-run
   client's keep-alive pool behave at the concurrency ceiling? Watch `queue_events(503+504)`.
 - **`soak`** — does the connection stay stable over time? Watch `reconnects(transport)`,
   `max_consecutive_failures`, and late-run 5xx drift.
+- **`features`** — per-capability breadth with single-feature requests (long context, images, tool
+  calls, queue admission), non-stream vs stream kept comparable. Watch `skipped_4xx` (engine doesn't
+  support the feature), `misses` (2xx without demonstrating it), and `queue_events` in queue mode.
 
 ## Relationship to the admin API
 

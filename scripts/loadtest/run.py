@@ -1,4 +1,4 @@
-"""CLI for the router OpenAI-endpoint load tests: list / probe / random / stress / soak (#92, #93).
+"""CLI for the router OpenAI-endpoint load tests: list / probe / random / stress / soak / features (#92-#96).
 
 Auth + connection settings are shared by every subcommand. The base URL and client key come from CLI
 flags or the ``LLM_ROUTER_BASE_URL`` / ``LLM_ROUTER_API_KEY`` environment variables; a key can also be
@@ -14,6 +14,7 @@ from typing import Any
 
 from .client import DEFAULT_BASE_URL, RouterClient
 from .commands import CHAT_PROMPT, cmd_list, cmd_probe, cmd_random, cmd_soak, cmd_stress
+from .features import cmd_features
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -46,6 +47,23 @@ def _build_parser() -> argparse.ArgumentParser:
     p_stress = sub.add_parser("stress", parents=[common], help="concurrency stress across the model surface")
     p_stress.add_argument("--requests", type=int, default=200)
     p_stress.add_argument("--concurrency", type=int, default=16)
+
+    p_features = sub.add_parser(
+        "features", parents=[common],
+        help="single-feature modes: short|long|image|tools|queue — each request tests exactly one feature",
+    )
+    p_features.add_argument(
+        "--feature", action="append", choices=["short", "long", "image", "tools", "queue"],
+        help="repeatable to pick sections (default: all five)",
+    )
+    p_features.add_argument(
+        "--context-tokens", type=int, default=2048,
+        help="long mode: approximate prompt size in tokens (default 2048)",
+    )
+    p_features.add_argument(
+        "--parallel", type=int, default=8,
+        help="queue mode: simultaneous identical requests per model (default 8)",
+    )
 
     p_soak = sub.add_parser("soak", parents=[common], help="long soak with periodic stability summaries")
     p_soak.add_argument("--duration", type=float, default=3600.0, help="seconds to keep loading (default 1h)")
@@ -95,6 +113,11 @@ async def _dispatch(client: RouterClient, args: argparse.Namespace) -> int:
         return await cmd_stress(
             client, requests=args.requests, concurrency=args.concurrency,
             prompt=args.prompt, stream=args.stream, model_filter=args.filter,
+        )
+    if args.command == "features":
+        return await cmd_features(
+            client, features=args.feature, stream=args.stream, context_tokens=args.context_tokens,
+            parallel=args.parallel, model_filter=args.filter,
         )
     if args.command == "soak":
         return await cmd_soak(

@@ -49,6 +49,10 @@ class Outcome:
     detail: str | None = None
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
+    # #96: feature-mode extras — which single feature this request tested, and whether a
+    # tool_calls response actually came back (the tool-calling mode's pass criterion).
+    feature: str = ""
+    tool_calls: bool = False
 
     @property
     def status_class(self) -> str:
@@ -73,6 +77,18 @@ def _error_message(payload: dict | None) -> str:
     if isinstance(err, dict):
         return str(err.get("code") or err.get("type") or err.get("message") or "engine_error")
     return "engine_error"
+
+
+def _payload_has_tool_calls(payload: dict | None) -> bool:
+    """True when a chat completion response carries at least one tool call (#96 tool mode)."""
+    if not isinstance(payload, dict):
+        return False
+    for choice in payload.get("choices") or []:
+        if isinstance(choice, dict):
+            message = choice.get("message")
+            if isinstance(message, dict) and message.get("tool_calls"):
+                return True
+    return False
 
 
 def _truncate(text: Any, limit: int = 180) -> str | None:
@@ -142,12 +158,26 @@ class RouterClient:
             return await self._stream_chat(spec, body)
         return await self._post_json(spec, "/v1/chat/completions", body)
 
-    async def _post_json(self, spec: ModelSpec, endpoint: str, body: dict[str, Any]) -> Outcome:
+    async def send_feature(self, spec: ModelSpec, *, feature: str, body: dict[str, Any], stream: bool) -> Outcome:
+        """Send one pre-shaped **feature body** (#96) on the chat route, flagged with its feature.
+
+        The caller (features.py) owns the body so every request tests exactly one feature; the
+        client just executes it on the chosen transport and annotates the outcome (tool_calls
+        detection works for both JSON and SSE responses).
+        """
+        if stream:
+            return await self._stream_chat(spec, {**body, "stream": True}, feature=feature)
+        return await self._post_json(spec, "/v1/chat/completions", body, feature=feature)
+
+    async def _post_json(
+        self, spec: ModelSpec, endpoint: str, body: dict[str, Any], *, feature: str = "",
+    ) -> Outcome:
         start = time.perf_counter()
         try:
             resp = await self._http.post(endpoint, json=body)
         except httpx.HTTPError as exc:
-            return Outcome(spec.id, endpoint, False, error=f"transport_error:{exc.__class__.__name__}")
+            return Outcome(spec.id, endpoint, False, error=f"transport_error:{exc.__class__.__name__}",
+                           feature=feature)
         latency_ms = int((time.perf_counter() - start) * 1000)
         try:
             payload = resp.json()
@@ -160,35 +190,42 @@ class RouterClient:
                 spec.id, endpoint, True, resp.status_code, latency_ms,
                 prompt_tokens=usage.get("prompt_tokens"),
                 completion_tokens=usage.get("completion_tokens"),
+                feature=feature, tool_calls=_payload_has_tool_calls(payload),
             )
         return Outcome(
             spec.id, endpoint, False, resp.status_code, latency_ms,
             error=_error_message(payload), detail=_truncate((payload or {}).get("error") if payload else resp.text),
+            feature=feature,
         )
 
-    async def _stream_chat(self, spec: ModelSpec, body: dict[str, Any]) -> Outcome:
+    async def _stream_chat(self, spec: ModelSpec, body: dict[str, Any], *, feature: str = "") -> Outcome:
         """Exercise the SSE streaming path and measure time-to-first-byte (keep-alive under stream)."""
         endpoint = "/v1/chat/completions"
         body = {**body, "stream": True}
         start = time.perf_counter()
         ttfb_ms: int | None = None
         chunks = 0
+        tool_calls = False
         try:
             async with self._http.stream("POST", endpoint, json=body) as resp:
                 if resp.status_code != 200:
-                    await resp.aread()
+                    payload_text = (await resp.aread()).decode("utf-8", "replace")
                     return Outcome(spec.id, endpoint, False, resp.status_code,
-                                   int((time.perf_counter() - start) * 1000), error=f"http_{resp.status_code}")
+                                   int((time.perf_counter() - start) * 1000), error=f"http_{resp.status_code}",
+                                   feature=feature, detail=_truncate(payload_text))
                 async for line in resp.aiter_lines():
                     if not line:
                         continue
                     if ttfb_ms is None:
                         ttfb_ms = int((time.perf_counter() - start) * 1000)
                     chunks += 1
+                    if '"tool_calls"' in line:  # SSE delta carrying a tool call (#96 tool mode)
+                        tool_calls = True
                     if line.startswith("data:") and "[DONE]" in line:
                         break
         except httpx.HTTPError as exc:
-            return Outcome(spec.id, endpoint, False, error=f"stream_error:{exc.__class__.__name__}")
+            return Outcome(spec.id, endpoint, False, error=f"stream_error:{exc.__class__.__name__}",
+                           feature=feature)
         latency_ms = int((time.perf_counter() - start) * 1000)
         return Outcome(spec.id, f"{endpoint} (stream)", True, 200, latency_ms, ttfb_ms=ttfb_ms,
-                       detail=f"chunks={chunks}")
+                       detail=f"chunks={chunks}", feature=feature, tool_calls=tool_calls)
