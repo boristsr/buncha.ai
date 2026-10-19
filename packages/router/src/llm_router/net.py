@@ -13,7 +13,8 @@ from __future__ import annotations
 import ipaddress
 from typing import Any
 
-from fastapi import Request
+from starlette.requests import Request
+from starlette.websockets import WebSocket
 
 
 def parse_allowlist(raw: Any) -> list[str]:
@@ -82,8 +83,11 @@ def ip_in_allowlist(ip: str | None, allowlist: list[str]) -> bool:
     return False
 
 
-def client_ip(request: Request, *, trust_forwarded_for: bool) -> str | None:
+def client_ip(request: Request | WebSocket, *, trust_forwarded_for: bool) -> str | None:
     """Resolve the client address for allow-list checks and request logging.
+
+    Accepts an HTTP request or a WebSocket handshake (both expose ``headers`` and
+    ``client``); the realtime path (#100) resolves the peer at the upgrade.
 
     With ``trust_forwarded_for`` set, the leftmost ``X-Forwarded-For`` entry is used —
     the standard layout behind one or more reverse proxies. Otherwise the direct TCP peer

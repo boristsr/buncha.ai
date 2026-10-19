@@ -28,6 +28,7 @@ from .db import dispose_engine, get_engine
 from .logging_config import configure_logging, get_logger
 from .monitor.health import health_check_loop
 from .monitor.retention import retention_loop
+from .proxy import realtime as proxy_realtime
 from .proxy import router as proxy_router
 from .proxy.errors import OpenAIAPIError
 from .routing.log_writer import flush_logs, init_log_queue, log_writer_loop
@@ -122,6 +123,7 @@ def create_app() -> FastAPI:
 
     app.include_router(tunnel_endpoint.router)
     app.include_router(proxy_router.router)  # OpenAI-compatible /v1
+    app.include_router(proxy_realtime.router)  # /v1/realtime WebSocket turn path (#100)
     app.include_router(admin_api.router)
     app.include_router(admin_keys.router)
     app.include_router(admin_servers.router)

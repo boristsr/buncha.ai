@@ -36,12 +36,13 @@ see the admin REST API guide, [`docs/admin-api.md`](admin-api.md).
 | `POST /v1/audio/transcriptions` | multipart | |
 | `POST /v1/audio/translations` | multipart | |
 | `POST /v1/moderations` | JSON | `model` optional — see §4. |
+| `GET /v1/realtime` (WebSocket) | JSON events | The realtime turn session API (#100) — see §8. Plain HTTP methods on this path still answer the 404 below. |
 
 Anything else under `/v1` gets an OpenAI-format 404 with `code: "endpoint_not_supported"`,
 never FastAPI's `{"detail": "Not Found"}`:
 
 ```json
-{"error": {"message": "This router does not support /v1/realtime",
+{"error": {"message": "This router does not support /v1/batches",
            "type": "invalid_request_error", "param": null, "code": "endpoint_not_supported"}}
 ```
 
@@ -49,12 +50,15 @@ never FastAPI's `{"detail": "Not Found"}`:
 
 | Endpoint | Why |
 |---|---|
-| `POST /v1/realtime` (and the WebSocket it upgrades to) | A bidirectional audio protocol, not a proxied HTTP request. It needs its own multiplexed frame protocol, its own auth, and its own session lifecycle — a protocol-version change, not a route. |
 | `/v1/fine_tuning/jobs*`, `/v1/files*`, `/v1/uploads*` | Control plane, not inference. These create long-lived jobs and stored artifacts on one specific engine; routing them across a pool of engines has no coherent meaning, and the router's model catalog says nothing about who can train what. |
 | `GET /v1/batches`, `/v1/evals*`, `/v1/assistants*`, `/v1/vector_stores*` | Batch/agent-platform features that belong to a single provider's account, not to a router in front of many engines. |
 
 A client calling any of these gets the 404 above. It is a clean, machine-readable "this
 deployment does not offer that", which is what an OpenAI SDK needs to report it usefully.
+
+(Realtime was once on this list. As of #100 the router offers a realtime *session* API of its
+own — turn-based, text-first, mapped onto the streaming chat surface — as §8. OpenAI's own
+`/v1/realtime` audio wire remains out: no engine in this fleet speaks it.)
 
 ---
 
@@ -198,3 +202,79 @@ code reaches the client.
 
 In a streaming response, a mid-stream upstream failure is delivered as a terminal SSE `error`
 event rather than a status code, because the status line has already been sent.
+
+---
+
+## 8. Realtime sessions — `GET /v1/realtime` (WebSocket) (#100)
+
+The fleet speaks OpenAI *HTTP*; no engine implements OpenAI's bidirectional Realtime *audio*
+wire, so a wire-for-wire Realtime proxy would have nothing to proxy to. The realtime path is a
+**router-native turn protocol**: one WebSocket carrying JSON events, mapping realtime semantics
+— a persistent authenticated session, request → continuously streamed response turns — onto
+the same machinery the HTTP streaming path uses: eligibility and pin routing, scoring, per-server
+queue admission, failover before the first byte, EWMA metrics, and the RequestLog. Event names
+mirror OpenAI's Realtime API where the semantics match one-to-one. Text turns only; audio,
+tool-call deltas, and server-side conversation state are out (each turn carries its own history,
+exactly like the HTTP chat path).
+
+**Connecting.** `ws(s)://<router>/v1/realtime?model=<id>` — the model is required at the
+handshake; an optional subprotocol `realtime.v1.lr` is echoed when offered. Auth is a client
+key: `Authorization: Bearer sk-lr-…` on the upgrade request, or `?access_token=sk-lr-…` for
+browsers that cannot set headers. The key's IP allow list and rate cap apply.
+
+Every rejection lands **before** the upgrade completes, as an HTTP denial response carrying the
+usual §7 error envelope: 401 `missing_key` / `invalid_api_key`, 403 `ip_not_allowed`,
+400 (no `model` param), 404 `model_not_found` (unknown *or blocked* under #99), 503
+`model_unavailable` + `Retry-After`. A session that cannot exist fails the handshake cleanly;
+no socket opens only to hang.
+
+**Events** (JSON text frames; every frame carries a `type`):
+
+| Direction | Event | Shape / meaning |
+|---|---|---|
+| → client | `session.created` | `{session: {id, model, protocol}}` immediately after accept. |
+| client → | `session.update` | `{model?, session?: {temperature, max_tokens, …}}` — session-scoped defaults. A model switch is validated immediately; a bad one answers `error` and keeps the old model. |
+| client → | `response.create` | `{input: "<text>" \| messages: […], model?, temperature?, …}` — start one turn. Any field other than `type`/`input`/`messages`/`model` rides into the chat payload as a sampling override, beating the session defaults. |
+| → client | `response.created` | `{response: {id, model, server, server_id}}` — the turn started; names the engine model and the server actually serving it. |
+| → client | `response.output_text.delta` | `{response_id, delta}` — one streamed chunk. |
+| → client | `response.output_text.done` | `{response_id, text}` — the full accumulated answer. |
+| → client | `response.completed` | `{response: {id, status: "completed", model, server, usage}}` — `usage` is `{input_tokens, output_tokens}` (Realtime names), or `null` when the engine reported none. |
+| → client | `error` | `{error: {message, type, param, code, retry_after?}}` — the §7 error object as an event. |
+| → client | `response.failed` | `{response: {id, status: "failed"}}` — closes a turn that already sent `response.created`. |
+
+**Turn semantics.**
+
+- Turns serialize per session: a `response.create` sent while a turn is streaming is read after
+  it finishes. Idle sessions hold **no** queue slot; a turn holds one slot on its server for its
+  duration, exactly like an HTTP streaming request, so it participates in the §6.2 admission
+  accounting (active/queued counters, `queue_wait_ms` in the RequestLog).
+- Failure before the first delta behaves like HTTP routing: engine 5xx / transport error →
+  next candidate, then `error` `upstream_error`; an engine 4xx is relayed as its own error
+  object; an engine advertising the model without a chat route gives `endpoint_not_supported`
+  (a capability gap, not a health fault). A cold model (engine 503 + `Retry-After`) answers an
+  `error` event carrying `retry_after`.
+- Failure after the first delta never swaps servers over delivered output: the turn closes with
+  `error` (`stream_error`) + `response.failed`, the slot is released, and the session stays
+  usable — for the next turn or a `session.update` to a different model.
+- A key revoked mid-session ends the session at its next turn: `error` `invalid_api_key`, then
+  close code 1008. Bad client frames (invalid JSON, unknown `type`, a frame over
+  `max_request_body_bytes`) get an `error` event and the session lives.
+
+```python
+import asyncio, json
+from websockets.asyncio.client import connect
+
+async def main():
+    uri = "ws://localhost:8000/v1/realtime?model=llm-chat/qwen"
+    async with connect(uri, additional_headers={"Authorization": "Bearer sk-lr-…"}) as ws:
+        print(json.loads(await ws.recv()))                      # session.created
+        await ws.send(json.dumps({"type": "response.create", "input": "hi"}))
+        while True:
+            ev = json.loads(await ws.recv())
+            if ev["type"] == "response.output_text.delta":
+                print(ev["delta"], end="", flush=True)
+            elif ev["type"] in ("response.completed", "response.failed", "error"):
+                print("\n", ev["type"]); break
+
+asyncio.run(main())
+```

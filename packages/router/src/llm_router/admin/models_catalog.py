@@ -77,9 +77,10 @@ async def list_models(
     ).all()
 
     # Speed per (server, model_resolved) over the window, scoped to the caller (#86). model_resolved
-    # is the concrete engine id, which is exactly the catalog's model_id.
+    # is the concrete engine id, which is exactly the catalog's model_id. limit=None: the catalog is
+    # a full table — the top-N cut belongs on the speed board, not here.
     speed = await analytics.speed_report(
-        db, since=_since(window), user_id=(None if user.is_admin else user.id)
+        db, since=_since(window), user_id=(None if user.is_admin else user.id), limit=None
     )
     speed_map = {(sm["server_id"], sm["model"]): sm for sm in speed["server_models"]}
 

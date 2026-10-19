@@ -490,13 +490,16 @@ async def speed_report(
     since: datetime,
     user_id: int | None = None,
     min_samples: int = 3,
-    limit: int = 50,
+    limit: int | None = 50,
 ) -> dict:
     """Tokens-per-second at three granularities: per model, per server, per (server, model).
 
     Per-model-on-server groups by ``model_resolved`` — the concrete model actually served — not
     ``model_requested`` (which may name a virtual profile). Returns the three lists plus the
     ``window`` start and the ``min_samples`` gate so callers can reason about confidence.
+    Each list is ranked by samples and cut at ``limit`` (the speed board's top-N); ``limit=None``
+    returns every group — the model catalog needs the full table, not a leaderboard, or a
+    low-rank model's row would silently report zero samples (#86, found by the #100 suite).
     """
     conds = _window([], since, user_id)
     rows = (

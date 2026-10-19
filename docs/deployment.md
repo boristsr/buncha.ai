@@ -89,7 +89,9 @@ Open `http://<host>:8000/` and log in (bootstrap admin, or register via an invit
 
 For a VPS with no front proxy, the `tls` profile adds nginx (80/443) + a certbot sidecar.
 nginx proxies with **buffering disabled** and **long read timeouts**, which is required for
-SSE streaming and the `/tunnel` WebSocket.
+SSE streaming, the `/tunnel` WebSocket, and the `/v1/realtime` client WebSocket (§8 of
+[`docs/api.md`](api.md)) — the template passes `Upgrade`/`Connection` on every route, so no
+extra nginx config is needed for realtime sessions.
 
 ```bash
 # 1. Point DNS for your domain at this host, then start nginx + router.

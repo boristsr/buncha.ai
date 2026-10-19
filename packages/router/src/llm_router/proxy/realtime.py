@@ -1,0 +1,580 @@
+"""Client-facing realtime path — the ``/v1/realtime`` WebSocket (#100).
+
+Design decision (ticket #100): the fleet speaks OpenAI *HTTP*. None of the engines implements
+OpenAI's bidirectional Realtime *wire* (audio buffers, server-side conversation state), so a
+wire-for-wire Realtime proxy has nothing upstream to proxy to. The realtime path is instead a
+**router-native turn protocol**: a client-facing WebSocket carrying JSON events that maps
+realtime semantics — a persistent authenticated session; request → continuously streamed
+response turns — onto the existing HTTP streaming machinery (eligibility, scoring, pins, queue
+admission, failover-before-first-byte, metrics, RequestLog) as a ``POST /v1/chat/completions``
+with ``stream: true`` per turn. This is also the first consumer of the wire-adapter seam
+proposed in #90: the turn executor is exactly where a non-OpenAI engine dialect would plug in.
+
+Event names mirror OpenAI's Realtime API wherever the semantics match one-to-one, so a
+Realtime-flavoured client can drive text turns without learning a bespoke protocol — and the
+realtime load-test mode (#101) can script them. Out of scope in v1, because the upstream HTTP
+chat surface cannot express them: audio, tool-call streaming deltas, and server-side
+conversation state (each turn carries its own history, exactly like the HTTP chat path).
+
+Wire shape — JSON text frames in both directions:
+
+  client → router                          router → client
+  ─────────────────────────────────────────────────────────────────────────────
+  connect ?model=…  (+ bearer key)   →    session.created
+  session.update  {model?, session?}  →   error
+  response.create {input | messages,     response.created
+                    model?, <overrides>}  response.output_text.delta
+                                          response.output_text.done
+                                          response.completed / response.failed
+
+Admission: a turn is a streaming chat request and holds one queue slot on its server for its
+duration (§6.2) — an idle session consumes no capacity, and every realtime turn appears in the
+same active/queued counters, EWMA metrics, and RequestLog as an HTTP streaming request.
+Failover only ever happens before the first byte, exactly as on the HTTP surface (§7).
+
+Auth is a client key on the upgrade request: ``Authorization: Bearer sk-lr-…``, or
+``?access_token=sk-lr-…`` for browsers that cannot set headers on a WebSocket. Every rejection —
+bad or revoked key, IP allow list, unknown model, blocked model (#99), offline-only model —
+lands *before* the upgrade completes, as an HTTP denial response carrying the usual OpenAI error
+envelope (401 / 403 / 404 / 503 + Retry-After). A session that cannot exist fails the handshake
+cleanly; it does not open and hang.
+"""
+from __future__ import annotations
+
+import json
+import time
+import uuid
+from dataclasses import dataclass, field, replace
+from typing import Any
+
+import httpx
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect, status
+from starlette.websockets import WebSocketDisconnected
+
+from ..auth.keys import KeyPrincipal, authenticate_client_key
+from ..config import get_settings
+from ..db import get_session_factory
+from ..logging_config import get_logger
+from ..models import KeyPriority
+from ..net import client_ip, ip_in_allowlist
+from ..routing.priority import parse_request_priority, priority_rank
+from ..routing.scheduler import acquire_slot
+from .eligibility import resolve_candidates_full
+from .errors import OpenAIAPIError
+from .ratelimit import check_key_rate
+from .router import (
+    _MAX_ATTEMPTS,
+    _UNSUPPORTED,
+    _Ctx,
+    _extract_cached_tokens,
+    _make_completion,
+    _order_choices,
+    _record_failure,
+    _record_rejection,
+)
+from .transport import build_client
+
+router = APIRouter(prefix="/v1", tags=["openai-realtime"])
+
+# The subprotocol a client may offer on the upgrade; echoed back when requested.
+PROTOCOL = "realtime.v1.lr"
+_ACCEPTED_SUBPROTOCOLS = (PROTOCOL, "realtime.v1")
+# response.create fields that configure the turn itself rather than the chat payload.
+_TURN_META_KEYS = frozenset({"type", "input", "messages", "model"})
+
+
+@dataclass
+class _Session:
+    websocket: WebSocket
+    raw_key: str
+    model: str  # as named by the client (bare or namespaced); may change via session.update
+    request_priority: KeyPriority  # from the handshake's x-priority header
+    peer_ip: str | None  # resolved once: a WebSocket's peer cannot change mid-session
+    session_id: str
+    defaults: dict[str, Any] = field(default_factory=dict)  # session.update 'session' overrides
+    turns: int = 0
+
+
+# --------------------------------------------------------------------------- events
+async def _send(sess: _Session, event: str, **fields: Any) -> None:
+    await sess.websocket.send_json({"type": event, **fields})
+
+
+async def _send_error(sess: _Session, exc: OpenAIAPIError) -> None:
+    """Router-generated failures surface as an `error` event holding the OpenAI error object,
+    with the retry-after wait (when the error carries one) as a plain `retry_after` field."""
+    error: dict[str, Any] = {
+        "message": exc.message, "type": exc.err_type, "param": exc.param, "code": exc.code,
+    }
+    retry = (exc.headers or {}).get("retry-after")
+    if retry is not None:
+        error["retry_after"] = retry
+    await _send(sess, "error", error=error)
+
+
+async def _send_engine_error(sess: _Session, body: bytes) -> None:
+    """An upstream 4xx is the engine's own answer, not the router's (§7): relay its error
+    object as an error event, or a truncated snippet when it sent no envelope."""
+    try:
+        parsed = json.loads(body)
+    except (ValueError, json.JSONDecodeError):
+        parsed = None
+    err = parsed.get("error") if isinstance(parsed, dict) else None
+    if isinstance(err, dict):
+        await _send(sess, "error", error={
+            "message": err.get("message") or "Upstream rejected the request",
+            "type": err.get("type") or "invalid_request_error",
+            "param": err.get("param"),
+            "code": err.get("code") or "upstream_rejection",
+        })
+    else:
+        snippet = body[:200].decode("utf-8", "replace")
+        await _send(sess, "error", error={
+            "message": f"Upstream rejected the request: {snippet}",
+            "type": "invalid_request_error", "param": None, "code": "upstream_rejection",
+        })
+
+
+def _realtime_usage(usage: dict[str, Any]) -> dict[str, int] | None:
+    """Engine usage (``prompt_tokens``/``completion_tokens``) → Realtime-style
+    ``input_tokens``/``output_tokens``. None when the engine reported nothing: attaching usage
+    to a stream is optional for engines, so a completed turn may legitimately have no usage."""
+    inp = usage.get("prompt_tokens")
+    out = usage.get("completion_tokens")
+    if inp is None and out is None:
+        return None
+    return {
+        "input_tokens": inp if isinstance(inp, int) else 0,
+        "output_tokens": out if isinstance(out, int) else 0,
+    }
+
+
+# --------------------------------------------------------------------------- handshake
+@router.websocket("/realtime")
+async def realtime_ws(websocket: WebSocket) -> None:
+    log = get_logger("realtime")
+    settings = get_settings()
+
+    async def deny(exc: OpenAIAPIError) -> None:
+        # Pre-accept denial: an HTTP response carrying the standard OpenAI envelope. The
+        # handshake never upgrades when the session cannot exist.
+        await websocket.send_denial_response(exc.to_response())
+
+    auth = websocket.headers.get("authorization", "")
+    if auth.lower().startswith("bearer "):
+        raw_key = auth[len("bearer "):].strip()
+    else:
+        # Browsers cannot set headers on a WebSocket upgrade; OpenAI's own Realtime API
+        # accepts a query credential for exactly this reason. The header is preferred.
+        raw_key = (websocket.query_params.get("access_token") or "").strip()
+    if not raw_key:
+        await deny(OpenAIAPIError(401, "Missing API key", "authentication_error", code="missing_key"))
+        return
+
+    requested = (websocket.query_params.get("model") or "").strip()
+    if not requested:
+        await deny(OpenAIAPIError(
+            400, "A realtime session must name a model (query param 'model')",
+            "invalid_request_error", param="model",
+        ))
+        return
+
+    factory = get_session_factory()
+    async with factory() as db:
+        principal = await authenticate_client_key(raw_key, db)
+        if principal is None:
+            await deny(OpenAIAPIError(401, "Invalid API key", "authentication_error", code="invalid_api_key"))
+            return
+        peer_ip = client_ip(websocket, trust_forwarded_for=settings.trust_forwarded_for)
+        if not ip_in_allowlist(peer_ip, settings.ip_allowlist):
+            log.warning("client_ip_blocked", ip=peer_ip, key_id=principal.key_id)
+            await deny(OpenAIAPIError(403, "Source address is not in the allow list",
+                                      "permission_error", code="ip_not_allowed"))
+            return
+        try:
+            check_key_rate(principal.key_id)
+        except OpenAIAPIError as exc:
+            await deny(exc)
+            return
+        try:
+            # The handshake validates routability through the same eligibility choke point a
+            # turn uses: unknown model → 404, blocked model (#99) → 404, cached-only-on-an-
+            # unavailable-server → 503 + Retry-After (§8, #32).
+            await resolve_candidates_full(db, principal, requested)
+        except OpenAIAPIError as exc:
+            await deny(exc)
+            return
+
+    offered = {p.strip() for p in websocket.headers.get("sec-websocket-protocol", "").split(",") if p.strip()}
+    subprotocol = next((p for p in _ACCEPTED_SUBPROTOCOLS if p in offered), None)
+    await websocket.accept(subprotocol=subprotocol)
+
+    session = _Session(
+        websocket=websocket, raw_key=raw_key, model=requested,
+        request_priority=parse_request_priority(websocket.headers.get("x-priority")),
+        peer_ip=peer_ip, session_id=f"sess_{uuid.uuid4().hex[:24]}",
+    )
+    log.info("realtime_session_open", session_id=session.session_id, model=requested,
+             key_id=principal.key_id, server_address=peer_ip)
+    await _send(session, "session.created", session={
+        "id": session.session_id, "model": session.model, "protocol": PROTOCOL,
+    })
+
+    try:
+        while True:
+            raw = await websocket.receive_text()
+            if len(raw.encode("utf-8")) > settings.max_request_body_bytes:
+                # The same body cap as the HTTP surface (§7); the session survives a bad frame.
+                await _send_error(session, OpenAIAPIError(
+                    413, f"Event exceeds the {max(1, settings.max_request_body_bytes // 1_048_576)} MB limit",
+                    "invalid_request_error", code="request_too_large",
+                ))
+                continue
+            try:
+                msg = json.loads(raw)
+            except json.JSONDecodeError:
+                await _send_error(session, OpenAIAPIError(400, "Event is not valid JSON", "invalid_request_error"))
+                continue
+            if not isinstance(msg, dict):
+                await _send_error(session, OpenAIAPIError(400, "Event must be a JSON object", "invalid_request_error"))
+                continue
+
+            etype = msg.get("type")
+            if etype == "session.update":
+                keep_open = await _session_update(session, msg)
+            elif etype == "response.create":
+                # Turns serialize per session: the receive loop only runs the next event
+                # after the current turn finishes, so a response.create sent during a turn
+                # waits its turn (queue accounting arbitrates across sessions, §6.2).
+                session.turns += 1
+                keep_open = await _run_turn(session, msg)
+            else:
+                await _send(session, "error", error={
+                    "message": f"Unknown event type {etype!r}", "type": "invalid_request_error",
+                    "param": "type", "code": "unknown_event_type",
+                })
+                continue
+            if not keep_open:
+                break
+    except WebSocketDisconnect:
+        pass
+    finally:
+        log.info("realtime_session_close", session_id=session.session_id, turns=session.turns)
+
+
+# --------------------------------------------------------------------------- session
+async def _reauthenticate(session: _Session) -> KeyPrincipal | None:
+    """Re-run key auth at the start of every operation: the cached lookup is cheap, and a key
+    revoked mid-session ends the session at its next turn rather than riding the handshake."""
+    factory = get_session_factory()
+    async with factory() as db:
+        return await authenticate_client_key(session.raw_key, db)
+
+
+async def _close_invalid(session: _Session) -> None:
+    await _send_error(session, OpenAIAPIError(
+        401, "This key has been revoked or disabled", "authentication_error", code="invalid_api_key",
+    ))
+    await session.websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+
+
+async def _session_update(session: _Session, msg: dict[str, Any]) -> bool:
+    """Session-scoped defaults. A model switch is validated immediately (catalog +
+    availability), so a bad switch answers with an error event and keeps the old model."""
+    new_model = msg.get("model")
+    if new_model is not None:
+        if not isinstance(new_model, str) or not new_model.strip():
+            await _send_error(session, OpenAIAPIError(
+                400, "'model' must be a non-empty string", "invalid_request_error", param="model"))
+            return True
+        principal = await _reauthenticate(session)
+        if principal is None:
+            await _close_invalid(session)
+            return False
+        factory = get_session_factory()
+        async with factory() as db:
+            try:
+                await resolve_candidates_full(db, principal, new_model.strip())
+            except OpenAIAPIError as exc:
+                await _send_error(session, exc)
+                return True
+        session.model = new_model.strip()
+
+    defaults = msg.get("session")
+    if defaults is not None:
+        if not isinstance(defaults, dict):
+            await _send_error(session, OpenAIAPIError(
+                400, "'session' must be a JSON object", "invalid_request_error", param="session"))
+            return True
+        session.defaults.update(defaults)
+    return True
+
+
+# --------------------------------------------------------------------------- turn
+async def _run_turn(session: _Session, msg: dict[str, Any]) -> bool:
+    """Execute one response turn — the realtime equivalent of ``_handle``'s streaming branch,
+    sharing its machinery (§5, §7). Returns False when the session was closed and the receive
+    loop must end."""
+    principal = await _reauthenticate(session)
+    if principal is None:
+        await _close_invalid(session)
+        return False
+    try:
+        check_key_rate(principal.key_id)
+    except OpenAIAPIError as exc:
+        await _send_error(session, exc)  # rate_limit_exceeded: the turn is rejected, not the session
+        return True
+
+    named_model = msg.get("model")
+    if named_model is not None:
+        if not isinstance(named_model, str) or not named_model.strip():
+            await _send_error(session, OpenAIAPIError(
+                400, "'model' must be a non-empty string", "invalid_request_error", param="model"))
+            return True
+        named = named_model.strip()
+    else:
+        named = session.model
+
+    messages = msg.get("messages")
+    if isinstance(messages, list) and messages:
+        turn_messages: list[Any] = messages
+    else:
+        text = msg.get("input")
+        if isinstance(text, str) and text.strip():
+            turn_messages = [{"role": "user", "content": text}]
+        else:
+            await _send_error(session, OpenAIAPIError(
+                400, "response.create needs an 'input' string or a non-empty 'messages' array",
+                "invalid_request_error", param="input",
+            ))
+            return True
+
+    factory = get_session_factory()
+    async with factory() as db:
+        try:
+            cands, profile = await resolve_candidates_full(db, principal, named)
+        except OpenAIAPIError as exc:
+            # Unknown model 404, offline-only 503 + retry_after, blocked model 404 (#99):
+            # the turn fails, the session lives — the client can switch models and retry.
+            await _send_error(session, exc)
+            return True
+        choices, pinned_id = await _order_choices(cands, profile, session.request_priority, principal, named)
+
+    principal = replace(principal, client_ip=session.peer_ip)
+    ctx = _Ctx(principal=principal, requested=named, request_priority=session.request_priority,
+               virtual_profile=named if profile is not None else None, path="/v1/realtime",
+               pinned_id=pinned_id)
+    rank = priority_rank(principal.priority, session.request_priority)
+
+    # Sampling overrides ride the turn (and the session defaults), like a chat body would.
+    overrides = {k: v for k, v in msg.items() if k not in _TURN_META_KEYS}
+    last_error: httpx.HTTPError | None = None
+    last_failure_status: int | None = None
+    missing_endpoint = False
+    attempts = 0
+
+    for ch in choices:
+        if attempts >= _MAX_ATTEMPTS:
+            break
+        attempts += 1
+        resolved = ch.model
+
+        try:
+            enqueue_at = time.monotonic()
+            slot = await acquire_slot(ch.server, principal.user_id, rank)
+            ctx.queue_wait_ms = int((time.monotonic() - enqueue_at) * 1000)
+        except OpenAIAPIError as exc:
+            # queue_full (503) / queue_timeout (504) / server_offline: terminal for the turn (§11).
+            await _send_error(session, exc)
+            return True
+
+        payload: dict[str, Any] = {**session.defaults, **overrides,
+                                   "model": resolved, "messages": turn_messages, "stream": True}
+        # Best effort: ask for usage in the final chunk so completed turns can report it.
+        # Engines that ignore the field simply never send a usage chunk (usage → null).
+        payload.setdefault("stream_options", {"include_usage": True})
+
+        start = time.monotonic()
+        client = build_client(ch.server)
+        resp: httpx.Response | None = None
+        hooks: tuple[Any, Any, Any] | None = None  # (on_complete, on_first_chunk, on_usage)
+        response_id = ""
+        created_sent = False
+
+        try:
+            req = client.build_request(
+                "POST", "/v1/chat/completions",
+                headers={"content-type": "application/json", "accept": "text/event-stream",
+                         "accept-encoding": "identity"},
+                content=json.dumps(payload).encode("utf-8"),
+            )
+            resp = await client.send(req, stream=True)
+
+            if resp.status_code == 503 and "retry-after" in resp.headers:  # cold model (§6.9)
+                await resp.aclose()
+                await client.aclose()
+                _record_failure(ctx, ch, resolved, 503, "cold_model", start, count_error=False)
+                slot.release()
+                await _send(session, "error", error={
+                    "message": "The model is cold on its server; retry shortly",
+                    "type": "server_error", "param": "model", "code": "model_unavailable",
+                    "retry_after": resp.headers.get("retry-after"),
+                })
+                return True
+            if resp.status_code in _UNSUPPORTED:
+                # The engine advertises the model but has no chat route: try the next
+                # candidate — a capability gap is not a health signal (§7).
+                await resp.aclose()
+                await client.aclose()
+                _record_failure(ctx, ch, resolved, resp.status_code, "unsupported_endpoint",
+                                start, count_error=False)
+                slot.release()
+                missing_endpoint = True
+                continue
+            if resp.status_code >= 500:  # failure before any delta → failover
+                await resp.aread()
+                await resp.aclose()
+                await client.aclose()
+                last_failure_status = resp.status_code
+                _record_failure(ctx, ch, resolved, resp.status_code, "upstream_5xx", start)
+                slot.release()
+                continue
+            if resp.status_code >= 400:  # the engine's own answer: relay it, no failover (§7)
+                body = await resp.aread()
+                await resp.aclose()
+                await client.aclose()
+                _record_rejection(ctx, ch, resolved, start, resp)
+                slot.release()
+                await _send_engine_error(session, body)
+                return True
+
+            media = resp.headers.get("content-type", "")
+            hooks = _make_completion(ctx, ch, resolved, start, slot)
+            on_complete, on_first_chunk, on_usage = hooks
+            response_id = f"resp_{uuid.uuid4().hex[:20]}"
+            await _send(session, "response.created", response={
+                "id": response_id, "object": "response", "model": resolved,
+                "server": ch.server.name, "server_id": ch.server.id,
+            })
+            created_sent = True
+
+            pieces: list[str] = []
+            usage: dict[str, Any] = {}
+
+            if "text/event-stream" in media:
+                async for line in resp.aiter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    data = line[len("data:"):].strip()
+                    if data == "[DONE]":
+                        break
+                    on_first_chunk()
+                    try:
+                        chunk = json.loads(data)
+                    except json.JSONDecodeError:
+                        continue
+                    if not isinstance(chunk, dict):
+                        continue
+                    chunk_usage = chunk.get("usage")
+                    if isinstance(chunk_usage, dict):
+                        usage.update(chunk_usage)
+                        on_usage(chunk_usage.get("prompt_tokens"),
+                                 chunk_usage.get("completion_tokens"),
+                                 _extract_cached_tokens(chunk_usage))
+                    for choice in chunk.get("choices") or []:
+                        if not isinstance(choice, dict):
+                            continue
+                        delta = choice.get("delta")
+                        piece = delta.get("content") if isinstance(delta, dict) else None
+                        if isinstance(piece, str) and piece:
+                            pieces.append(piece)
+                            await _send(session, "response.output_text.delta",
+                                        response_id=response_id, delta=piece)
+            else:
+                # An engine that ignores "stream" still answers the turn: the JSON body's
+                # content becomes a single delta.
+                body = await resp.aread()
+                await resp.aclose()
+                await client.aclose()
+                on_first_chunk()
+                try:
+                    answer = json.loads(body)
+                except (ValueError, json.JSONDecodeError):
+                    answer = None
+                if not isinstance(answer, dict):
+                    await on_complete(ok=False, status=resp.status_code)
+                    await _send_error(session, OpenAIAPIError(
+                        502, "Upstream returned an unreadable response body",
+                        "upstream_error", code="upstream_error"))
+                    await _send(session, "response.failed", response={
+                        "id": response_id, "object": "response", "status": "failed"})
+                    return True
+                if isinstance(answer.get("usage"), dict):
+                    usage.update(answer["usage"])
+                answer_choices = answer.get("choices") or []
+                first = answer_choices[0] if answer_choices and isinstance(answer_choices[0], dict) else None
+                message = first.get("message") if first is not None and isinstance(first.get("message"), dict) else None
+                piece = message.get("content") if isinstance(message, dict) else None
+                if isinstance(piece, str) and piece:
+                    pieces.append(piece)
+                    await _send(session, "response.output_text.delta",
+                                response_id=response_id, delta=piece)
+                await on_complete(ok=True, status=resp.status_code)
+
+            if "text/event-stream" in media:
+                await resp.aclose()
+                await client.aclose()
+                await on_complete(ok=True, status=resp.status_code)
+            await _send(session, "response.output_text.done",
+                        response_id=response_id, text="".join(pieces))
+            await _send(session, "response.completed", response={
+                "id": response_id, "object": "response", "status": "completed",
+                "model": resolved, "server": ch.server.name, "server_id": ch.server.id,
+                "usage": _realtime_usage(usage),
+            })
+            return True
+
+        except httpx.HTTPError as exc:
+            # Transport failure. Before any delta reached the client: failover to the next
+            # candidate. After the first delta: no server swap over delivered output — the
+            # turn is closed honestly (§7, mid-stream semantics).
+            await client.aclose()
+            if created_sent and hooks is not None:
+                if resp is not None:
+                    await resp.aclose()
+                await hooks[0](ok=False, status=200)  # logs status 502 · error_class stream_error
+                await _send_error(session, OpenAIAPIError(
+                    502, f"Upstream stream failed: {exc}", "upstream_error", code="stream_error"))
+                await _send(session, "response.failed", response={
+                    "id": response_id, "object": "response", "status": "failed",
+                    "error": {"code": "stream_error"},
+                })
+                return True
+            _record_failure(ctx, ch, resolved, 0, "transport_error", start)
+            slot.release()
+            last_error = exc
+            continue
+        except (WebSocketDisconnected, ConnectionError):
+            # The realtime client vanished mid-turn (send hit a closed socket): abort the
+            # upstream (a tunnel server's in-flight engine request is cancelled too) and log
+            # the turn as a completed stream — the HTTP surface's disconnect semantics (§5).
+            await client.aclose()
+            if resp is not None:
+                await resp.aclose()
+            if hooks is not None:
+                await hooks[0](ok=True)
+            return False
+
+    if missing_endpoint:
+        await _send_error(session, OpenAIAPIError(
+            404, f"No authorized server implements chat completions for model '{named}'",
+            "invalid_request_error", code="endpoint_not_supported"))
+        return True
+    if last_failure_status is not None:
+        await _send_error(session, OpenAIAPIError(
+            last_failure_status, "Upstream failed before the turn could start",
+            "upstream_error", code="upstream_error"))
+        return True
+    await _send_error(session, OpenAIAPIError(
+        502, f"Upstream request failed: {last_error}", "upstream_error", code="upstream_error"))
+    return True

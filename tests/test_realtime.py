@@ -1,0 +1,700 @@
+"""Realtime WebSocket path tests (/v1/realtime, #100).
+
+Exercises the client-facing turn protocol end to end against a mock engine:
+- handshake: client-key auth (header + query fallback), denials carry the OpenAI error
+  envelope (401 / 404 / 503 + Retry-After), blocked models (#99) never connect;
+- a streaming turn: response.created → output_text.delta(s) → output_text.done →
+  completed with Realtime-style usage, mirrored into RequestLog + scheduler accounting;
+- admission: turns hold queue slots like HTTP streaming requests;
+- session.update model switch + sampling overrides reach the engine;
+- clean failures: engine 5xx, engine 4xx relay, engines without a chat route, mid-stream
+  engine death — all end the turn with an error event and keep the session usable;
+- a key revoked mid-session ends the session (1008), not the socket hanging.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import socket
+
+import uvicorn
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, StreamingResponse
+from sqlmodel import select
+from websockets.asyncio.client import connect
+from websockets.exceptions import ConnectionClosedError, InvalidStatus
+from websockets.typing import Subprotocol
+
+from llm_router.auth.keys import clear_key_cache
+from llm_router.auth.tokens import generate_client_key, hash_token
+from llm_router.config import get_settings
+from llm_router.db import get_session_factory
+from llm_router.main import app as router_app
+from llm_router.models import (
+    ClientKey,
+    ConnectMode,
+    KeyPriority,
+    ModelAccessMode,
+    RequestLog,
+    Server,
+    ServerModel,
+    ServerStatus,
+    ShareScope,
+    User,
+    utcnow,
+)
+from llm_router.proxy.discovery import discover_server
+from llm_router.routing.log_writer import flush_logs
+from llm_router.routing.scheduler import scheduler_registry
+
+ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
+
+# Model ids are "{kind}-{serving port}", so each test's servers advertise distinct,
+# non-colliding models and the engine picks its behaviour from the kind prefix.
+_KINDS = ("rt", "rt-slow", "rt-boom", "rt-json", "rt-500", "rt-reject", "rt-echo")
+
+engine_app = FastAPI()
+
+
+def _frame(payload: dict) -> str:
+    return "data: " + json.dumps(payload) + "\n\n"
+
+
+def _sse(model: str, pieces: list[str], *, delay: float = 0.0) -> StreamingResponse:
+    async def gen():
+        for piece in pieces:
+            yield _frame({
+                "id": "chunk-1", "object": "chat.completion.chunk", "model": model,
+                "choices": [{"index": 0, "delta": {"content": piece}, "finish_reason": None}],
+            })
+            if delay:
+                await asyncio.sleep(delay)
+        yield _frame({
+            "id": "chunk-1", "object": "chat.completion.chunk", "model": model, "choices": [],
+            "usage": {"prompt_tokens": 7, "completion_tokens": len(pieces),
+                      "total_tokens": 7 + len(pieces)},
+        })
+        yield "data: [DONE]\n\n"
+
+    return StreamingResponse(gen(), media_type="text/event-stream")
+
+
+@engine_app.get("/v1/models")
+async def _models(request: Request):
+    port = request.url.port
+    return {"object": "list", "data": [
+        {"id": f"{kind}-{port}", "object": "model", "owned_by": "mock", "context_length": 4096}
+        for kind in _KINDS
+    ]}
+
+
+@engine_app.post("/v1/chat/completions")
+async def _chat(request: Request):
+    body = await request.json()
+    model = body.get("model") or ""
+    kind = model.rsplit("-", 1)[0]
+
+    if kind == "rt-500":  # engine fault before any byte of answer
+        return JSONResponse(
+            {"error": {"message": "engine exploded", "type": "server_error",
+                       "code": "internal_error", "param": None}}, status_code=500)
+    if kind == "rt-reject":  # engine answers a 4xx in OpenAI format (not a fault)
+        return JSONResponse(
+            {"error": {"message": "context too long", "type": "invalid_request_error",
+                       "code": "context_length_exceeded", "param": "messages"}}, status_code=400)
+    if kind == "rt-json":  # engine ignores "stream": answers with a JSON completion
+        return JSONResponse({
+            "id": "chatcmpl-1", "object": "chat.completion", "model": model,
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"},
+                         "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        })
+    if kind == "rt-boom":  # dies mid-stream after one delivered delta
+        async def gen():
+            yield _frame({
+                "id": "chunk-1", "object": "chat.completion.chunk", "model": model,
+                "choices": [{"index": 0, "delta": {"content": "first"}, "finish_reason": None}],
+            })
+            await asyncio.sleep(0.05)
+            raise RuntimeError("engine died mid-stream")
+
+        return StreamingResponse(gen(), media_type="text/event-stream")
+    if kind == "rt-echo":  # echoes what the router actually sent, for wire-shape assertions
+        return _sse(model, [f"t={body.get('temperature')}", f"stream={body.get('stream')}"])
+    if kind == "rt-slow":  # slow stream so admission/queueing is observable
+        return _sse(model, ["slow", "stream"], delay=0.35)
+    return _sse(model, ["Hel", "lo", " there"])
+
+
+# An engine that advertises a model but has no chat route at all (embedding-only stand-in):
+# realtime must fail the turn cleanly, not hang or blame the server's health.
+nochat_app = FastAPI()
+
+
+@nochat_app.get("/v1/models")
+async def _nochat_models(request: Request):
+    port = request.url.port
+    return {"object": "list", "data": [{"id": f"rt-nochat-{port}", "object": "model",
+                                        "owned_by": "mock"}]}
+
+
+def _free_port() -> int:
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+async def _start(app: FastAPI, port: int):
+    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="on")
+    server = uvicorn.Server(config)
+    task = asyncio.create_task(server.serve())
+    for _ in range(200):
+        if server.started:
+            return server, task
+        await asyncio.sleep(0.05)
+    raise RuntimeError(f"server on port {port} failed to start")
+
+
+async def _shutdown(*pairs) -> None:
+    for server, task in pairs:
+        if server is not None:
+            server.should_exit = True
+        if task is not None:
+            try:
+                await asyncio.wait_for(task, timeout=5)
+            except (TimeoutError, asyncio.CancelledError, Exception):
+                pass
+
+
+async def _admin_id() -> int:
+    factory = get_session_factory()
+    async with factory() as session:
+        admin = (await session.exec(select(User).where(User.username == ADMIN_USER))).first()
+        assert admin is not None and admin.id is not None
+        return admin.id
+
+
+async def _create_key(user_id: int) -> tuple[str, int]:
+    raw = generate_client_key()
+    factory = get_session_factory()
+    async with factory() as session:
+        key = ClientKey(
+            user_id=user_id, name="rt-key", key_hash=hash_token(raw),
+            key_prefix="sk-lr-test", priority=KeyPriority.medium,
+        )
+        session.add(key)
+        await session.commit()
+        await session.refresh(key)
+        return raw, key.id
+
+
+async def _create_direct_server(owner_id: int, engine_port: int, name: str,
+                                app: FastAPI = engine_app,
+                                max_concurrent: int | None = None) -> int:
+    factory = get_session_factory()
+    async with factory() as session:
+        server = Server(
+            owner_id=owner_id, name=name, connect_mode=ConnectMode.direct,
+            engine_url=f"http://127.0.0.1:{engine_port}", share_scope=ShareScope.all,
+            **({"max_concurrent": max_concurrent} if max_concurrent else {}),
+        )
+        session.add(server)
+        await session.commit()
+        await session.refresh(server)
+        server_id = server.id
+    await discover_server(server_id)
+    return server_id
+
+
+async def _log_rows(model_requested: str) -> list[RequestLog]:
+    await flush_logs()
+    factory = get_session_factory()
+    async with factory() as session:
+        return list((await session.exec(
+            select(RequestLog).where(RequestLog.model_requested == model_requested)
+        )).all())
+
+
+def _ws_uri(port: int, model: str, **params) -> str:
+    query = "&".join([f"model={model}"] + [f"{k}={v}" for k, v in params.items()])
+    return f"ws://127.0.0.1:{port}/v1/realtime?{query}"
+
+
+async def _connect(router_port: int, model: str, key: str | None = None,
+                   **params):
+    headers = {"Authorization": f"Bearer {key}"} if key else {}
+    return await connect(_ws_uri(router_port, model, **params),
+                         additional_headers=headers, close_timeout=3)
+
+
+async def _denial(router_port: int, model: str, key: str | None = None, **params):
+    """Attempt a handshake that must be denied; returns (status, error-object, headers)."""
+    try:
+        ws = await _connect(router_port, model, key, **params)
+    except InvalidStatus as exc:
+        return exc.response.status_code, json.loads(exc.response.body)["error"], exc.response.headers
+    await ws.close()
+    raise AssertionError("expected the handshake to be denied")
+
+
+async def _recv(ws, wait_s: float = 15.0) -> dict:
+    async with asyncio.timeout(wait_s):
+        return json.loads(await ws.recv())
+
+
+async def _turn(ws, *, terminal: tuple[str, ...] = ("response.completed",
+                                                    "response.failed", "error"), **fields) -> list[dict]:
+    """Send a response.create and collect events until the turn's terminal event."""
+    await ws.send(json.dumps({"type": "response.create", **fields}))
+    events: list[dict] = []
+    async with asyncio.timeout(25):
+        while True:
+            ev = json.loads(await ws.recv())
+            events.append(ev)
+            if ev.get("type") in terminal:
+                return events
+
+
+def _text(events: list[dict]) -> str:
+    return "".join(ev["delta"] for ev in events if ev.get("type") == "response.output_text.delta")
+
+
+async def test_realtime_stream_round_trip():
+    """Happy path: session.created, streamed deltas, done + completed with usage, and the
+    turn lands in RequestLog + scheduler accounting exactly like an HTTP streaming request."""
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(engine_app, engine_port)
+    router = await _start(router_app, router_port)
+    try:
+        admin_id = await _admin_id()
+        key, _ = await _create_key(admin_id)
+        server_id = await _create_direct_server(admin_id, engine_port, "rt-direct")
+
+        ws = await connect(
+            _ws_uri(router_port, f"rt-{engine_port}"),
+            additional_headers={"Authorization": f"Bearer {key}"},
+            subprotocols=[Subprotocol("realtime.v1.lr")], close_timeout=3,
+        )
+        async with ws:
+            assert ws.subprotocol == "realtime.v1.lr"  # our subprotocol is echoed
+            created = await _recv(ws)
+            assert created["type"] == "session.created"
+            assert created["session"]["model"] == f"rt-{engine_port}"
+            assert created["session"]["protocol"] == "realtime.v1.lr"
+
+            events = await _turn(ws, input="hi there")
+            types = [e["type"] for e in events]
+            assert types[0] == "response.created"
+            assert events[0]["response"]["server"] == "rt-direct"
+            assert types[-1] == "response.completed"
+            assert _text(events) == "Hello there"
+            done = next(e for e in events if e["type"] == "response.output_text.done")
+            assert done["text"] == "Hello there"
+            completed = events[-1]["response"]
+            assert completed["status"] == "completed"
+            assert completed["model"] == f"rt-{engine_port}"
+            assert completed["usage"] == {"input_tokens": 7, "output_tokens": 3}
+
+        rows = await _log_rows(f"rt-{engine_port}")
+        assert len(rows) == 1
+        row = rows[0]
+        assert (row.status, row.error_class) == (200, None)
+        assert row.streamed is True
+        assert row.model_resolved == f"rt-{engine_port}"
+        assert row.prompt_tokens == 7 and row.completion_tokens == 3
+        assert row.queue_wait_ms is not None
+        sched = scheduler_registry.peek(server_id)
+        assert sched is not None and sched.active == 0 and sched.queued == 0  # slot released
+    finally:
+        await _shutdown(engine, router)
+
+
+async def test_realtime_handshake_denials():
+    """Every rejection that prevents a session lands before the upgrade, carrying the usual
+    OpenAI error envelope — no socket opens only to die."""
+    engine_port, dead_port, router_port = _free_port(), _free_port(), _free_port()
+    engine = await _start(engine_app, engine_port)
+    router = await _start(router_app, router_port)
+    try:
+        admin_id = await _admin_id()
+        key, _ = await _create_key(admin_id)
+        server_id = await _create_direct_server(admin_id, engine_port, "rt-denial")
+        # Blocked model (#99): an allow-list that excludes rt-{port} from this server.
+        factory = get_session_factory()
+        async with factory() as session:
+            server = await session.get(Server, server_id)
+            server.model_access_mode = ModelAccessMode.allowlist
+            server.model_selection_json = json.dumps([f"rt-slow-{engine_port}"])
+            session.add(server)
+            await session.commit()
+        # A model known only to a degraded server → 503 + Retry-After, like HTTP (§8, #32).
+        async with factory() as session:
+            session.add(Server(
+                owner_id=admin_id, name="rt-degraded", connect_mode=ConnectMode.direct,
+                engine_url=f"http://127.0.0.1:{dead_port}", share_scope=ShareScope.all,
+                status=ServerStatus.degraded,
+            ))
+            await session.commit()
+            degraded = (await session.exec(
+                select(Server).where(Server.name == "rt-degraded")
+            )).first()
+            session.add(ServerModel(server_id=degraded.id, model_id="rt-dead-model"))
+            await session.commit()
+
+        status, err, _headers = await _denial(router_port, f"rt-{engine_port}")
+        assert (status, err["code"]) == (401, "missing_key")
+
+        status, err, _headers = await _denial(router_port, f"rt-{engine_port}", "sk-lr-not-a-key")
+        assert (status, err["code"]) == (401, "invalid_api_key")
+
+        status, err, _headers = await _denial(router_port, "model-that-does-not-exist", key)
+        assert (status, err["code"]) == (404, "model_not_found")
+
+        status, err, _headers = await _denial(router_port, f"rt-{engine_port}", key)  # blocked by allow-list
+        assert (status, err["code"]) == (404, "model_not_found")
+
+        status, err, headers = await _denial(router_port, "rt-dead-model", key)
+        assert (status, err["code"]) == (503, "model_unavailable")
+        assert "retry-after" in headers  # the denial carries it as a real HTTP header, like /v1
+
+        # A session must name a model on the upgrade: 400, not an open-then-die socket.
+        try:
+            ws = await connect(f"ws://127.0.0.1:{router_port}/v1/realtime",
+                               additional_headers={"Authorization": f"Bearer {key}"})
+        except InvalidStatus as exc:
+            body = json.loads(exc.response.body)["error"]
+            assert (exc.response.status_code, body["type"], body["param"]) == (
+                400, "invalid_request_error", "model")
+        else:
+            await ws.close()
+            raise AssertionError("expected a model-less handshake to be denied")
+    finally:
+        await _shutdown(engine, router)
+
+
+async def test_realtime_access_token_query_auth():
+    """Browsers cannot set headers on an upgrade; ?access_token= authenticates too."""
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(engine_app, engine_port)
+    router = await _start(router_app, router_port)
+    try:
+        admin_id = await _admin_id()
+        key, _ = await _create_key(admin_id)
+        await _create_direct_server(admin_id, engine_port, "rt-query")
+
+        ws = await _connect(router_port, f"rt-{engine_port}", access_token=key)  # no header at all
+        async with ws:
+            assert (await _recv(ws))["type"] == "session.created"
+            events = await _turn(ws, input="hi")
+            assert events[-1]["type"] == "response.completed"
+            assert _text(events) == "Hello there"
+    finally:
+        await _shutdown(engine, router)
+
+
+async def test_realtime_admission_serializes_turns():
+    """Turns hold a queue slot on their server for their duration (§6.2): with
+    max_concurrent=1, a second session's turn queues behind the first — the queue wait is
+    recorded in RequestLog, and the accounting ends at zero."""
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(engine_app, engine_port)
+    router = await _start(router_app, router_port)
+    try:
+        admin_id = await _admin_id()
+        key, _ = await _create_key(admin_id)
+        server_id = await _create_direct_server(admin_id, engine_port, "rt-admit",
+                                                 max_concurrent=1)
+
+        ws1 = await _connect(router_port, f"rt-slow-{engine_port}", key)
+        ws2 = await _connect(router_port, f"rt-slow-{engine_port}", key)
+        async with ws1, ws2:
+            await _recv(ws1)
+            await _recv(ws2)
+            turn1 = asyncio.create_task(_turn(ws1, input="one"))
+            await asyncio.sleep(0.15)  # turn 1 is mid-stream (0.7 s), holding the only slot
+
+            await ws2.send(json.dumps({"type": "response.create", "input": "two"}))
+            await asyncio.sleep(0.15)
+            sched = scheduler_registry.peek(server_id)
+            assert sched is not None and sched.active == 1 and sched.queued == 1
+
+            events1 = await turn1
+            events2 = await _until(ws2, "response.completed")
+            assert _text(events1) == "slowstream"
+            assert _text(events2) == "slowstream"
+
+        sched = scheduler_registry.peek(server_id)
+        assert sched.active == 0 and sched.queued == 0
+        rows = await _log_rows(f"rt-slow-{engine_port}")
+        assert len(rows) == 2
+        waits = sorted(r.queue_wait_ms or 0 for r in rows)
+        assert waits[0] == 0            # the first turn took the slot immediately
+        assert waits[1] >= 100          # the second queued behind it (≈0.4 s of stream left)
+    finally:
+        await _shutdown(engine, router)
+
+
+async def _until(ws, event_type: str, wait_s: float = 25.0) -> list[dict]:
+    events: list[dict] = []
+    async with asyncio.timeout(wait_s):
+        while True:
+            ev = json.loads(await ws.recv())
+            events.append(ev)
+            if ev.get("type") == event_type:
+                return events
+
+
+async def test_realtime_session_update_and_overrides():
+    """session.update sets session-scoped sampling defaults; a per-turn override wins.
+    The engine echoes what the router actually forwarded, so the wire shape is verified."""
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(engine_app, engine_port)
+    router = await _start(router_app, router_port)
+    try:
+        admin_id = await _admin_id()
+        key, _ = await _create_key(admin_id)
+        await _create_direct_server(admin_id, engine_port, "rt-update")
+
+        async with await _connect(router_port, f"rt-echo-{engine_port}", key) as ws:
+            await _recv(ws)
+            await ws.send(json.dumps({"type": "session.update", "session": {"temperature": 0.7}}))
+            events = await _turn(ws, input="a")
+            assert _text(events) == "t=0.7stream=True"  # session default + forced stream
+
+            events = await _turn(ws, input="b", temperature=0.2)  # per-turn override wins
+            assert _text(events) == "t=0.2stream=True"
+
+            # A model switch is validated immediately; a bad one errors and keeps the old model.
+            await ws.send(json.dumps({"type": "session.update", "model": "no-such-model"}))
+            err = await _recv(ws)
+            assert (err["type"], err["error"]["code"]) == ("error", "model_not_found")
+            events = await _turn(ws, input="c")  # still on rt-echo
+            assert _text(events) == "t=0.7stream=True"
+
+            await ws.send(json.dumps({"type": "session.update", "model": f"rt-{engine_port}"}))
+            events = await _turn(ws, input="d")
+            assert _text(events) == "Hello there"
+    finally:
+        await _shutdown(engine, router)
+
+
+async def test_realtime_unsupported_engine_fails_the_turn_not_the_session():
+    """An engine that advertises a model but has no chat route: the turn ends with a clean
+    endpoint_not_supported error event (capability gap, not a health fault — no penalty) and
+    the session recovers by switching to a capable engine."""
+    nochat_port, engine_port, router_port = _free_port(), _free_port(), _free_port()
+    nochat = await _start(nochat_app, nochat_port)
+    engine = await _start(engine_app, engine_port)
+    router = await _start(router_app, router_port)
+    try:
+        admin_id = await _admin_id()
+        key, _ = await _create_key(admin_id)
+        await _create_direct_server(admin_id, nochat_port, "rt-nochat", app=nochat_app)
+        await _create_direct_server(admin_id, engine_port, "rt-capable")
+
+        async with await _connect(router_port, f"rt-nochat-{nochat_port}", key) as ws:
+            await _recv(ws)
+            events = await _turn(ws, input="hi")
+            assert events[0]["type"] == "error"
+            assert events[0]["error"]["code"] == "endpoint_not_supported"
+
+            await ws.send(json.dumps({"type": "session.update", "model": f"rt-{engine_port}"}))
+            events = await _turn(ws, input="now then")
+            assert events[-1]["type"] == "response.completed"
+            assert _text(events) == "Hello there"
+
+        rows = await _log_rows(f"rt-nochat-{nochat_port}")
+        assert len(rows) == 1
+        assert rows[0].error_class == "unsupported_endpoint"  # recorded, not counted (§7)
+    finally:
+        await _shutdown(nochat, engine, router)
+
+
+async def test_realtime_upstream_5xx_ends_turn_with_upstream_error():
+    """A fault before the first byte: every candidate is attempted, then the turn closes
+    with an upstream_error event; the session survives for the next model."""
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(engine_app, engine_port)
+    router = await _start(router_app, router_port)
+    try:
+        admin_id = await _admin_id()
+        key, _ = await _create_key(admin_id)
+        server_id = await _create_direct_server(admin_id, engine_port, "rt-500")
+
+        async with await _connect(router_port, f"rt-500-{engine_port}", key) as ws:
+            await _recv(ws)
+            events = await _turn(ws, input="hi")
+            assert events[0]["type"] == "error"
+            assert events[0]["error"]["code"] == "upstream_error"
+            assert events[0]["error"]["message"] == "Upstream failed before the turn could start"
+
+            events = await _turn(ws, input="retry me", model=f"rt-{engine_port}")
+            assert events[-1]["type"] == "response.completed"  # per-turn model override
+
+        sched = scheduler_registry.peek(server_id)
+        assert sched is not None and sched.active == 0 and sched.queued == 0
+        rows = await _log_rows(f"rt-500-{engine_port}")
+        assert len(rows) == 1  # one candidate: failover is across candidates, not per server
+        assert all(r.error_class == "upstream_5xx" and r.status == 500 for r in rows)
+    finally:
+        await _shutdown(engine, router)
+
+
+async def test_realtime_engine_rejection_is_relayed_verbatim():
+    """An engine 4xx is an answer, not a fault (§7): its own error object rides into the
+    error event, the log records upstream_4xx, and the session keeps serving."""
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(engine_app, engine_port)
+    router = await _start(router_app, router_port)
+    try:
+        admin_id = await _admin_id()
+        key, _ = await _create_key(admin_id)
+        await _create_direct_server(admin_id, engine_port, "rt-reject")
+
+        async with await _connect(router_port, f"rt-reject-{engine_port}", key) as ws:
+            await _recv(ws)
+            events = await _turn(ws, input="hi")
+            err = events[0]["error"]
+            assert events[0]["type"] == "error"
+            assert (err["code"], err["message"]) == ("context_length_exceeded", "context too long")
+
+            events = await _turn(ws, input="ok now", model=f"rt-{engine_port}")
+            assert events[-1]["type"] == "response.completed"
+
+        rows = await _log_rows(f"rt-reject-{engine_port}")
+        assert len(rows) == 1
+        assert (rows[0].status, rows[0].error_class) == (400, "upstream_4xx")
+    finally:
+        await _shutdown(engine, router)
+
+
+async def test_realtime_midstream_failure_closes_the_turn_honestly():
+    """Engine dies after one delivered delta: no server swap over delivered output —
+    error event + response.failed, slot released, log shows the stream_error, and the
+    session stays usable for the next turn."""
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(engine_app, engine_port)
+    router = await _start(router_app, router_port)
+    try:
+        admin_id = await _admin_id()
+        key, _ = await _create_key(admin_id)
+        server_id = await _create_direct_server(admin_id, engine_port, "rt-boom")
+
+        async with await _connect(router_port, f"rt-boom-{engine_port}", key) as ws:
+            await _recv(ws)
+            events = await _turn(ws, terminal=("response.failed",), input="hi")
+            types = [e["type"] for e in events]
+            assert types[0] == "response.created"
+            assert "response.output_text.delta" in types  # the first delta was delivered
+            assert types[-2] == "error" and types[-1] == "response.failed"
+            assert events[-2]["error"]["code"] == "stream_error"
+
+            events = await _turn(ws, input="still alive", model=f"rt-{engine_port}")
+            assert events[-1]["type"] == "response.completed"  # session never hung
+
+        sched = scheduler_registry.peek(server_id)
+        assert sched is not None and sched.active == 0 and sched.queued == 0
+        rows = await _log_rows(f"rt-boom-{engine_port}")
+        assert len(rows) == 1
+        assert (rows[0].status, rows[0].error_class) == (502, "stream_error")
+    finally:
+        await _shutdown(engine, router)
+
+
+async def test_realtime_nonstreaming_engine_answer_emulates_a_turn():
+    """An engine that ignores "stream" still answers the turn: the JSON completion becomes
+    a single delta, and its usage lands in response.completed."""
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(engine_app, engine_port)
+    router = await _start(router_app, router_port)
+    try:
+        admin_id = await _admin_id()
+        key, _ = await _create_key(admin_id)
+        await _create_direct_server(admin_id, engine_port, "rt-json")
+
+        async with await _connect(router_port, f"rt-json-{engine_port}", key) as ws:
+            await _recv(ws)
+            events = await _turn(ws, input="hi")
+            assert _text(events) == "hello"
+            completed = events[-1]["response"]
+            assert completed["status"] == "completed"
+            assert completed["usage"] == {"input_tokens": 1, "output_tokens": 1}
+    finally:
+        await _shutdown(engine, router)
+
+
+async def test_realtime_bad_frames_error_but_do_not_kill_the_session():
+    """Garbage in: invalid JSON, an unknown event type, and an oversized frame each get an
+    error event; the session keeps serving turns."""
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(engine_app, engine_port)
+    router = await _start(router_app, router_port)
+    settings = get_settings()
+    original_limit = settings.max_request_body_bytes
+    try:
+        admin_id = await _admin_id()
+        key, _ = await _create_key(admin_id)
+        await _create_direct_server(admin_id, engine_port, "rt-badframes")
+        settings.max_request_body_bytes = 4096  # a frame cap the session can trip
+
+        async with await _connect(router_port, f"rt-{engine_port}", key) as ws:
+            await _recv(ws)
+
+            await ws.send("this is not json")
+            err = (await _recv(ws))["error"]
+            assert err["type"] == "invalid_request_error"
+
+            await ws.send(json.dumps({"type": "conversation.item.create", "whatever": 1}))
+            err = (await _recv(ws))["error"]
+            assert err["code"] == "unknown_event_type"
+
+            await ws.send(json.dumps({"type": "response.create", "input": "x" * 5000}))
+            err = (await _recv(ws))["error"]
+            assert err["code"] == "request_too_large"
+
+            events = await _turn(ws, input="still fine")
+            assert events[-1]["type"] == "response.completed"
+    finally:
+        settings.max_request_body_bytes = original_limit
+        await _shutdown(engine, router)
+
+
+async def test_realtime_revoked_key_ends_the_session_immediately():
+    """A key revoked mid-session is caught at the next turn: error event, close 1008 —
+    the session does not keep riding the handshake."""
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(engine_app, engine_port)
+    router = await _start(router_app, router_port)
+    try:
+        admin_id = await _admin_id()
+        key, key_id = await _create_key(admin_id)
+        await _create_direct_server(admin_id, engine_port, "rt-revoke")
+
+        async with await _connect(router_port, f"rt-{engine_port}", key) as ws:
+            await _recv(ws)
+            events = await _turn(ws, input="first works")
+            assert events[-1]["type"] == "response.completed"
+
+            factory = get_session_factory()
+            async with factory() as session:
+                row = await session.get(ClientKey, key_id)
+                row.revoked_at = utcnow()
+                session.add(row)
+                await session.commit()
+            clear_key_cache()
+
+            await ws.send(json.dumps({"type": "response.create", "input": "revoked"}))
+            err = (await _recv(ws))["error"]
+            assert err["code"] == "invalid_api_key"
+            try:
+                async with asyncio.timeout(5):
+                    await ws.recv()
+            except ConnectionClosedError as exc:
+                assert exc.rcvd.code == 1008  # policy violation, cleanly
+            else:
+                raise AssertionError("expected the session to close with 1008")
+    finally:
+        await _shutdown(engine, router)

@@ -215,10 +215,11 @@ Active and planned work, tracked as Gitea issues:
   (#37, future idea).
 - A branded public landing page (#45) and starter virtual profiles seeded from `config.yaml` (#26).
 - Longer-term: smart complexity-based routing — send each request to the smallest model that can
-  handle it, keeping the big models free — and realtime WebSocket / fine-tuning & files control
-  plane (#43).
+  handle it, keeping the big models free — and the fine-tuning & files control plane (#43).
 
-Recently landed: offline-server model caching with exponential `Retry-After` backoff (#32),
+Recently landed: a client-facing realtime session API — `GET /v1/realtime` WebSocket turns
+routed and load-balanced like streaming chat (#100), per-server model availability control
+(#99), offline-server model caching with exponential `Retry-After` backoff (#32),
 per-model virtual-profile management — remove / drag-reorder / offline highlight (#36), bare model
 ids in the catalog (#34), aggregate usage analytics by user and key (#30), manual server
 enable/disable (#33), signup auto-approval setting (#39), local-time timestamps in the UI (#40),
