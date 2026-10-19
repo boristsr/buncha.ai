@@ -1,0 +1,311 @@
+"""#93 batchsoak: warm-up sweep, sticky batch-affinity phases, cool-off eviction, quiet drain,
+per-server attribution.
+
+Same stub-client technique as test_loadtest_soak_hardening — no live router, no sockets. batchsoak
+semantics are inherently about *time* (sticky windows, burst scheduling, drain), so these tests run
+the real clock with short windows rather than mocking it away.
+"""
+from __future__ import annotations
+
+import asyncio
+import io
+import json
+import pathlib
+import re
+import sys
+
+_ROOT = pathlib.Path(__file__).resolve().parents[1]
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+from scripts.loadtest.batchsoak import cmd_batchsoak, size_weight  # noqa: E402
+from scripts.loadtest.client import ModelSpec, Outcome  # noqa: E402
+from scripts.loadtest.run import _build_parser  # noqa: E402
+
+A = ModelSpec(id="srvA/tiny-0.8b")
+B = ModelSpec(id="srvA/mid-9b")
+C = ModelSpec(id="srvB/heavy-35b")
+DEAD = ModelSpec(id="srvB/dead-model")
+CHAT = [A, B, C]
+
+
+class _StubClient:
+    """Records every call tagged by phase (warm / steady / burst); optionally 502s chosen ids."""
+
+    def __init__(self, models: list[ModelSpec], fail_ids: tuple[str, ...] = (), slow: float = 0.0) -> None:
+        self._models = models
+        self._fail_ids = fail_ids
+        self._slow = slow
+        self.calls: list[tuple[str, str]] = []  # (model_id, feature)
+
+    async def list_models(self) -> list[ModelSpec]:
+        return list(self._models)
+
+    def _outcome(self, spec: ModelSpec, endpoint: str, latency: int) -> Outcome:
+        if spec.id in self._fail_ids:
+            return Outcome(spec.id, endpoint, False, 502, latency, error="upstream_error")
+        return Outcome(spec.id, endpoint, True, 200, latency)
+
+    async def send(self, spec: ModelSpec, *, prompt: str, stream: bool = False) -> Outcome:
+        self.calls.append((spec.id, "warm"))
+        if self._slow:
+            await asyncio.sleep(self._slow)
+        return self._outcome(spec, "/v1/chat/completions", 5)
+
+    async def send_feature(self, spec: ModelSpec, *, feature: str, body: dict, stream: bool,
+                           capture: bool = False) -> Outcome:
+        self.calls.append((spec.id, feature))
+        if self._slow:
+            await asyncio.sleep(self._slow)
+        return self._outcome(spec, "/v1/chat/completions", 7)
+
+
+class _GatedClient(_StubClient):
+    """One send_feature stays in-flight until `release` is set — the quiet-drain probe."""
+
+    def __init__(self, models: list[ModelSpec]) -> None:
+        super().__init__(models)
+        self.release = asyncio.Event()
+
+    async def send_feature(self, spec: ModelSpec, *, feature: str, body: dict, stream: bool,
+                           capture: bool = False) -> Outcome:
+        self.calls.append((spec.id, feature))
+        await self.release.wait()
+        return self._outcome(spec, "/v1/chat/completions", 7)
+
+
+class _StubSampler:
+    """Duck-typed LiveSampler: canned /admin/api/v1/analytics/live rows."""
+
+    def __init__(self, rows: list[dict]) -> None:
+        self._rows = rows
+        self.snapshots = 0
+        self.closed = False
+
+    async def snapshot(self) -> list[dict]:
+        self.snapshots += 1
+        return [dict(row) for row in self._rows]
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+class _BlipSampler(_StubSampler):
+    async def snapshot(self) -> list[dict]:
+        self.snapshots += 1
+        raise RuntimeError("admin api unreachable")
+
+
+def _kwargs(**over) -> dict:
+    base = {
+        "duration": 0.6, "concurrency": 1, "prompt": "p", "stream": False, "report_interval": 10.0,
+        "delay": 0.01, "jitter": 0.0, "sticky_min": 3, "sticky_max": 4, "max_tokens": 24,
+        "warm_up": False, "burst_every": 0.0, "burst_k": 2, "quiet": 0.1, "drain_grace": 1.0,
+        "weighted": False, "model_filter": None, "cool_off": 0.0, "cool_off_after": 3,
+    }
+    base.update(over)
+    return base
+
+
+def _calls_of(client: _StubClient, feature: str) -> list[str]:
+    return [mid for mid, f in client.calls if f == feature]
+
+
+def _runs(ids: list[str]) -> list[list[str]]:
+    """Run-length-encode a request sequence into consecutive same-model phases."""
+    groups: list[list[str]] = []
+    for mid in ids:
+        if groups and groups[-1][-1] == mid:
+            groups[-1].append(mid)
+        else:
+            groups.append([mid])
+    return groups
+
+
+def _final(out: str, key: str) -> int:
+    m = re.findall(rf"{key}=\s*(\d+)", out)  # \s*: checkpoint lines pad the numeric fields
+    assert m, f"{key} missing from:\n{out}"
+    return int(m[-1])
+
+
+# --------------------------------------------------------------------------- pure helpers
+def test_size_weight_tiers():
+    assert size_weight("2080ti/qwen3.5-0.8b") == 3
+    assert size_weight("gemma-4-e2b") == 3  # "2b" hint → small tier
+    assert size_weight("Qwen3.5-2B") == 3  # case-insensitive
+    assert size_weight("2080ti/qwen/qwen3.5-9b") == 2
+    assert size_weight("gemma-4-e4b") == 2
+    assert size_weight("box-anon/qwen3.6-35b-a3b-mtp@q6_k") == 1  # max hint wins
+    assert size_weight("gpt-oss-120b") == 1
+    assert size_weight("admin/fast") == 2  # profile id, no size hint → mid
+    assert size_weight("phi-4-mini") == 2  # "4-" is not a size hint
+
+
+def test_batchsoak_parser_flags():
+    args = _build_parser().parse_args(["batchsoak", "--api-key", "sk-lr-x"])
+    assert args.command == "batchsoak"
+    assert args.warm_up is True and args.weighted is True
+    assert args.concurrency == 2 and args.sticky_min == 15 and args.sticky_max == 28
+    assert args.burst_every == 300.0 and args.burst_k == 4
+    assert args.quiet == 30.0 and args.drain_grace == 120.0 and args.max_tokens == 24
+
+    args = _build_parser().parse_args(
+        ["batchsoak", "--api-key", "k", "--no-warmup", "--no-weight", "--burst-every", "0",
+         "--json-out", "/tmp/opencode/bs.jsonl"]
+    )
+    assert args.warm_up is False and args.weighted is False and args.burst_every == 0.0
+    assert args.json_out == "/tmp/opencode/bs.jsonl"
+
+
+# --------------------------------------------------------------------------- warm-up + sticky
+async def test_batchsoak_warms_every_model_once_then_keeps_sticky_phases(capsys):
+    client = _StubClient(CHAT, slow=0.005)
+    rc = await cmd_batchsoak(client, **_kwargs(
+        duration=0.5, quiet=0.1, delay=0.01, warm_up=True, sticky_min=3, sticky_max=4, weighted=True,
+    ))
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "warm-up done: 3/3 ok" in out
+
+    warm = _calls_of(client, "warm")
+    assert warm == [A.id, B.id, C.id]  # one sequential warm request per chat model, in order
+
+    runs = _runs(_calls_of(client, "steady"))
+    assert len(runs) >= 3, runs  # sticky phases: few switches, not per-request randomization
+    assert all(len(run) >= 3 for run in runs[:-1]), runs  # every complete phase ≥ sticky_min
+    assert all(set(run) <= {A.id, B.id, C.id} for run in runs)
+    assert _final(out, "model_switches") == len(runs) - 1  # every run boundary was one counted switch
+
+
+# --------------------------------------------------------------------------- outage hardening
+async def test_batchsoak_cools_off_a_dead_model_and_switches_the_worker_off_it(capsys):
+    client = _StubClient([*CHAT, DEAD], fail_ids=(DEAD.id,), slow=0.005)
+    rc = await cmd_batchsoak(client, **_kwargs(
+        duration=1.0, quiet=0.1, cool_off=0.3, cool_off_after=1,
+    ))
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert f"[cool-off] {DEAD.id}" in out
+
+    steady = _calls_of(client, "steady")
+    dead = sum(1 for mid in steady if mid == DEAD.id)
+    live = len(steady) - dead
+    assert dead >= 1 and live >= 5  # the dead model is still measured…
+    assert dead <= max(4, len(steady) // 4)  # …but cool-off + forced switch keep it a minority of the run
+    assert _final(out, "cool_off_events") >= 1
+    assert _final(out, "drain_abandoned") == 0
+
+
+# --------------------------------------------------------------------------- quiet drain
+async def test_batchsoak_quiet_drain_lands_an_inflight_request_instead_of_cancelling_it(capsys):
+    """A request issued before the quiet window lands *after* the deadline and is still counted.
+
+    A cancelled client request would never reach stats.record — seeing it as a *success* is the
+    proof that the drain waits for in-flight work instead of severing it.
+    """
+    client = _GatedClient(CHAT)
+
+    async def release_after(delay: float) -> None:
+        await asyncio.sleep(delay)
+        client.release.set()
+
+    releaser = asyncio.create_task(release_after(0.6))  # in-flight across quiet (0.3) AND deadline (0.4)
+    rc = await cmd_batchsoak(client, **_kwargs(
+        duration=0.4, quiet=0.1, drain_grace=3.0, sticky_min=50, sticky_max=50, delay=0.0,
+    ))
+    await releaser
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert _calls_of(client, "steady")  # exactly the one in-flight request was issued
+    assert "requests=1  success=1" in out  # it LANDED (a cancelled request never reaches stats.record)
+    assert _final(out, "drain_abandoned") == 0
+
+
+async def test_batchsoak_bursts_fire_on_schedule_not_back_to_back(capsys):
+    client = _StubClient(CHAT, slow=0.005)
+    rc = await cmd_batchsoak(client, **_kwargs(
+        duration=1.0, quiet=0.25, burst_every=0.3, burst_k=2,
+        sticky_min=100, sticky_max=100,  # steady worker stays on one model; bursts are the only switches
+    ))
+    assert rc == 0
+    burst = _calls_of(client, "burst")
+    # schedule: 0.3s and 0.6s fire; the third (0.9s) falls past the issue deadline (0.75s) and is skipped.
+    assert len(burst) == 4, burst  # exactly two bursts of burst_k=2 — no schedule pile-up
+    assert burst[0] != burst[1] and burst[2] != burst[3]  # each burst hits two DISTINCT models → collisions
+    assert _calls_of(client, "steady")  # steady traffic kept flowing between bursts
+
+
+# --------------------------------------------------------------------------- admin attribution
+async def test_batchsoak_admin_attribution_prints_server_lines_and_counts_queue_episodes(capsys):
+    sampler = _StubSampler([
+        {"name": "srvA", "active": 2, "queued": 1, "serving_model": A.id, "single_model_mode": True, "deleted": False},
+        {"name": "srvB", "active": 0, "queued": 0, "serving_model": None, "single_model_mode": True, "deleted": False},
+        {"name": "gone-server", "active": 0, "queued": 0, "serving_model": None, "single_model_mode": False, "deleted": True},
+    ])
+    sink = io.StringIO()  # in-memory stand-in for the --json-out handle run.py main opens (ASYNC230)
+    rc = await cmd_batchsoak(
+        _StubClient(CHAT, slow=0.005), sampler=sampler, json_file=sink, **_kwargs(
+            duration=0.6, quiet=0.1, report_interval=0.15,
+        )
+    )
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "[servers]" in out
+    assert "srvA: active=2 queued=1" in out
+    assert f"serving={A.id}" in out and "single_model=true" in out
+    assert "gone-server" not in out  # deleted rows are filtered out of attribution
+    assert "[servers final]" in out
+    assert _final(out, "queue_episodes") >= 1  # every snapshot had srvA queueing
+    assert sampler.snapshots >= 2 and sampler.closed
+
+    lines = [json.loads(line) for line in sink.getvalue().splitlines()]
+    assert lines and all("servers" in line for line in lines)
+    servers = lines[-1]["servers"]
+    assert set(servers) == {"srvA", "srvB"}
+    assert servers["srvA"]["queued"] == 1 and servers["srvA"]["single_model"] is True
+
+
+async def test_batchsoak_attribution_blip_does_not_stop_the_load_half(capsys):
+    sampler = _BlipSampler([])
+    client = _StubClient(CHAT, slow=0.005)
+    rc = await cmd_batchsoak(client, sampler=sampler, **_kwargs(duration=0.6, quiet=0.1, report_interval=0.15))
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "[attribution blip] RuntimeError" in out
+    assert _calls_of(client, "steady")  # load kept running while the admin API was unreachable
+    assert _final(out, "queue_episodes") == 0
+    assert sampler.closed
+
+
+# --------------------------------------------------------------------------- jsonl + failure modes
+async def test_batchsoak_json_out_writes_parseable_checkpoint_lines():
+    sink = io.StringIO()  # in-memory stand-in for the --json-out handle run.py main opens (ASYNC230)
+    client = _StubClient(CHAT, slow=0.005)
+    rc = await cmd_batchsoak(client, json_file=sink, **_kwargs(
+        duration=0.5, quiet=0.1, report_interval=0.15, burst_every=0.3, burst_k=2,
+    ))
+    assert rc == 0
+    lines = [json.loads(line) for line in sink.getvalue().splitlines()]
+    assert len(lines) >= 2  # at least one checkpoint + the final line
+    final = lines[-1]
+    for key in ("t", "sent", "ok", "by_status", "by_model", "lat_ms_p50", "model_switches",
+                "queue_episodes", "cool_off_events", "stall_guard_trips", "servers"):
+        assert key in final, key
+    assert sum(final["by_model"].values()) == final["sent"]  # per-model attribution covers every request
+    assert final["servers"] == {}  # no --admin-token → purely client-side run
+    assert _calls_of(client, "burst")  # json mirrors a run that had both steady and burst phases
+
+
+async def test_batchsoak_without_chat_models_exits_1(capsys):
+    client = _StubClient([ModelSpec(id="srvC/text-embedding-3-small", embedding=True)])
+    assert await cmd_batchsoak(client, **_kwargs()) == 1
+    assert "no chat-route models" in capsys.readouterr().out
+
+
+async def test_batchsoak_unreachable_router_reports_cleanly(capsys):
+    class _Boom:
+        async def list_models(self):
+            raise ConnectionError("unreachable")
+
+    assert await cmd_batchsoak(_Boom(), **_kwargs()) == 1
+    assert "model enumeration failed" in capsys.readouterr().out

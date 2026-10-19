@@ -1,6 +1,6 @@
 """CLI for the router OpenAI-endpoint load tests (#92-#101): every request style the router serves.
 
-Modes: list / probe / random / stress / soak / features / reasoning / realtime.
+Modes: list / probe / random / stress / soak / batchsoak / features / reasoning / realtime.
 Auth + connection settings are shared by every subcommand. The base URL and client key come from CLI
 flags or the ``LLM_ROUTER_BASE_URL`` / ``LLM_ROUTER_API_KEY`` environment variables; a key can also be
 read from a file (``--key-file``) so it never lands in shell history.
@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import os
 import sys
 from typing import Any
 
+from .batchsoak import LiveSampler, cmd_batchsoak
 from .client import DEFAULT_BASE_URL, RouterClient
 from .commands import CHAT_PROMPT, cmd_list, cmd_probe, cmd_random, cmd_soak, cmd_stress
 from .features import cmd_features
@@ -119,6 +121,55 @@ def _build_parser() -> argparse.ArgumentParser:
         help="consecutive failures on one model before it cools off (default 3)",
     )
 
+    p_batch = sub.add_parser(
+        "batchsoak", parents=[common],
+        help="batch-affinity soak for single-model-mode servers: sticky model phases, warm-up sweep, "
+             "periodic gate-collision bursts, quiet drain, opt-in per-server attribution",
+    )
+    p_batch.add_argument("--duration", type=float, default=3600.0, help="seconds to keep loading (default 1h)")
+    p_batch.add_argument("--concurrency", type=int, default=2, help="steady sticky workers (default 2)")
+    p_batch.add_argument("--report-interval", type=float, default=30.0)
+    p_batch.add_argument("--delay", type=float, default=6.0, help="minimum seconds between a worker's requests")
+    p_batch.add_argument("--jitter", type=float, default=4.0, help="extra random 0..jitter seconds on the delay")
+    p_batch.add_argument("--sticky-min", type=int, default=15, help="requests per model phase (minimum)")
+    p_batch.add_argument("--sticky-max", type=int, default=28, help="requests per model phase (maximum)")
+    p_batch.add_argument("--max-tokens", type=int, default=24, help="output cap for steady/burst requests")
+    p_batch.add_argument(
+        "--no-warmup", dest="warm_up", action="store_false",
+        help="skip the sequential warm-up sweep that loads every pool model once before the timed phase",
+    )
+    p_batch.set_defaults(warm_up=True)
+    p_batch.add_argument(
+        "--burst-every", type=float, default=300.0,
+        help="seconds between gate-collision bursts (0 disables the burst loop)",
+    )
+    p_batch.add_argument("--burst-k", type=int, default=4, help="concurrent burst requests on distinct models")
+    p_batch.add_argument(
+        "--quiet", type=float, default=30.0,
+        help="stop issuing this many seconds before the deadline (quiet drain window)",
+    )
+    p_batch.add_argument(
+        "--drain-grace", type=float, default=120.0,
+        help="max extra seconds to wait for in-flight requests to land before abandoning them",
+    )
+    p_batch.add_argument(
+        "--no-weight", dest="weighted", action="store_false",
+        help="uniform model picks instead of the default size-hint weighting (<=3B x3, mid x2, >=20B x1)",
+    )
+    p_batch.set_defaults(weighted=True)
+    p_batch.add_argument("--cool-off", type=float, default=60.0)
+    p_batch.add_argument("--cool-off-after", type=int, default=3)
+    p_batch.add_argument("--failfast-after", type=int, default=8)
+    p_batch.add_argument("--failfast-timeout", type=float, default=15.0)
+    p_batch.add_argument(
+        "--admin-token", default=os.environ.get("LLM_ROUTER_ADMIN_TOKEN"),
+        help="optional admin bearer token (or LLM_ROUTER_ADMIN_TOKEN): samples the read-only "
+             "GET /admin/api/v1/analytics/live at every checkpoint for per-server attribution",
+    )
+    p_batch.add_argument(
+        "--json-out", help="append one JSON stats line per checkpoint to this file (machine-readable soak)",
+    )
+
     return parser
 
 
@@ -131,7 +182,7 @@ def _resolve_api_key(args: argparse.Namespace) -> str | None:
     return None
 
 
-async def _dispatch(client: RouterClient, args: argparse.Namespace) -> int:
+async def _dispatch(client: RouterClient, args: argparse.Namespace, json_file: Any = None) -> int:
     if args.command == "list":
         return await cmd_list(client, model_filter=args.filter)
     if args.command == "probe":
@@ -168,11 +219,27 @@ async def _dispatch(client: RouterClient, args: argparse.Namespace) -> int:
             failfast_timeout=args.failfast_timeout, cool_off=args.cool_off,
             cool_off_after=args.cool_off_after,
         )
+    if args.command == "batchsoak":
+        sampler = (
+            LiveSampler(args.base_url, args.admin_token, verify=not args.insecure)
+            if args.admin_token else None
+        )
+        return await cmd_batchsoak(
+            client, duration=args.duration, concurrency=args.concurrency, prompt=args.prompt,
+            stream=args.stream, report_interval=args.report_interval, delay=args.delay,
+            jitter=args.jitter, sticky_min=args.sticky_min, sticky_max=args.sticky_max,
+            max_tokens=args.max_tokens, warm_up=args.warm_up, burst_every=args.burst_every,
+            burst_k=args.burst_k, quiet=args.quiet, drain_grace=args.drain_grace,
+            weighted=args.weighted, model_filter=args.filter, cool_off=args.cool_off,
+            cool_off_after=args.cool_off_after, failfast_after=args.failfast_after,
+            failfast_timeout=args.failfast_timeout, sampler=sampler, json_file=json_file,
+        )
     return 2
 
 
-async def _run(args: argparse.Namespace, api_key: str) -> int:
-    max_connections = max(1, getattr(args, "concurrency", 8))
+async def _run(args: argparse.Namespace, api_key: str, json_file: Any = None) -> int:
+    # burstsoak bursts ride on top of the steady workers, so the pool must cover both at once.
+    max_connections = max(1, getattr(args, "concurrency", 8) + getattr(args, "burst_k", 0))
     async with RouterClient(
         base_url=args.base_url, api_key=api_key, timeout=args.timeout,
         max_connections=max_connections, verify=not args.insecure,
@@ -187,7 +254,7 @@ async def _run(args: argparse.Namespace, api_key: str) -> int:
                 client, rt, prompt=args.prompt, turns=args.turns, concurrency=args.concurrency,
                 sessions=args.sessions, duration=args.duration, model_filter=args.filter,
             )
-        return await _dispatch(client, args)
+        return await _dispatch(client, args, json_file)
 
 
 class _Tee:
@@ -217,9 +284,9 @@ class _Tee:
         return False
 
 
-def _execute(args: argparse.Namespace, api_key: str) -> int:
+def _execute(args: argparse.Namespace, api_key: str, json_file: Any = None) -> int:
     try:
-        return asyncio.run(_run(args, api_key))
+        return asyncio.run(_run(args, api_key, json_file))
     except KeyboardInterrupt:
         return 130
 
@@ -230,15 +297,22 @@ def main(argv: list[str] | None = None) -> int:
     api_key = _resolve_api_key(args)
     if api_key is None:
         parser.error("no client key: pass --api-key, --key-file, or set LLM_ROUTER_API_KEY")
-    if not args.out:
+    json_path = getattr(args, "json_out", None)
+    if not args.out and not json_path:
         return _execute(args, api_key)
     console_out, console_err = sys.stdout, sys.stderr
-    # One append handle shared by stdout and stderr: checkpoints interleave cleanly on disk.
-    with open(args.out, "a", encoding="utf-8") as out_file:
+    # Output files are opened in this sync scope (mid-run blocking open() is a no-go) and passed
+    # down as open handles — the load generators only ever write + flush.
+    with contextlib.ExitStack() as stack:
+        out_file = stack.enter_context(open(args.out, "a", encoding="utf-8")) if args.out else None
+        json_file = stack.enter_context(open(json_path, "w", encoding="utf-8")) if json_path else None
+        if out_file is None:
+            return _execute(args, api_key, json_file)
+        # One append handle shared by stdout and stderr: checkpoints interleave cleanly on disk.
         tee_out, tee_err = _Tee(console_out, out_file), _Tee(console_err, out_file)
         sys.stdout, sys.stderr = tee_out, tee_err
         try:
-            return _execute(args, api_key)
+            return _execute(args, api_key, json_file)
         finally:
             sys.stdout, sys.stderr = console_out, console_err
             tee_out.flush()

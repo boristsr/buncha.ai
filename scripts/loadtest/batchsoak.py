@@ -1,0 +1,399 @@
+"""Batch-affinity soak (#93, #98): sticky-model phases for single-model-mode fleets.
+
+Plain `soak` randomizes every pick; on a server flagged single-model-mode (#98) a request for a
+new model defers behind the drain of the served model, so randomized steady traffic spends the
+run queueing behind model churn (and 503s once the deferral queue fills). This mode mirrors how
+such engines want to be driven, and measures the gate paths deliberately:
+
+- `--concurrency` steady workers, each sticky on ONE advertised model for
+  `--sticky-min..--sticky-max` requests (batch affinity), then switching — every switch
+  exercises the deferral + drain path instead of randomizing it away.
+- a sequential warm-up sweep (`--no-warmup` skips it) loads every pool model once before the
+  timed run starts: a freshly (re)booted LM Studio / oMLX refuses connections while it
+  cold-loads, and that churn must not pollute the soak's steady-state stats.
+- every `--burst-every` seconds a burst of `--burst-k` concurrent requests on distinct models
+  collides with whatever is being served: queue caps (503 queue_full / 504 queue_timeout) are
+  the intended signal, reported as queue events.
+- per-server attribution (#93): with `--admin-token` the tool samples the read-only admin
+  analytics snapshot (`GET /admin/api/v1/analytics/live`) at every checkpoint and reports each
+  server's active/queued/serving_model, counting `queue_episodes` — checkpoints where any
+  server was queueing. Without the token the run is client-side only.
+- a quiet drain (`--quiet`) stops issuing before the deadline and waits for in-flight requests
+  to land (`--drain-grace` bounds the wait): a cancelled client request still burns engine time
+  behind the router, so a clean soak drains rather than severs. `drain_abandoned=0` is what a
+  healthy run must show.
+- outage hardening shared with `soak` (#94): per-model cool-off streaks (a worker is forced off
+  a cooling model immediately) and the fail-fast attempt cap. A dead engine stays reported data.
+
+The pool is every chat-route model the key advertises (embeddings excluded; virtual profiles
+stay in — cool-off retires any whose servers die mid-run). Picks are weighted by the size hint
+in the model id (`--no-weight` for uniform): small models x3, mid x2, >=20B x1 — heavier models
+serve and drain slower and would otherwise soak over-serve them.
+"""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import random
+import re
+import sys
+import time
+from typing import Any
+
+import httpx
+
+from .client import ModelSpec, Outcome, RouterClient, percentile
+from .commands import Stats, _header, _select
+
+WARM_PROMPT = "warm"
+
+# Size-hint tiers parsed from the model id ("0.8b" x3, "9b" x2, "35b" x1). A heuristic like the
+# embedding-id regex in client.py: the advertised list carries no size/capability metadata.
+_SIZE_RE = re.compile(r"(\d+(?:\.\d+)?)b\b", re.IGNORECASE)
+
+
+def size_weight(model_id: str) -> int:
+    """Pick weight from the largest size hint in the id: <=3B → 3, >=20B → 1, else 2.
+
+    No numeric hint (short names, virtual-profile ids) → 2 (mid share).
+    """
+    sizes = [float(x) for x in _SIZE_RE.findall(model_id)]
+    if not sizes:
+        return 2
+    largest = max(sizes)
+    if largest >= 20.0:
+        return 1
+    if largest <= 3.0:
+        return 3
+    return 2
+
+
+class LiveSampler:
+    """Read-only per-server snapshot from the admin analytics API (opt-in via --admin-token).
+
+    The load tool otherwise never touches the admin surface; per-server attribution — active /
+    queued / serving_model, the live view of the #98 model gate — only exists there.
+    """
+
+    def __init__(self, base_url: str, admin_token: str, *, verify: bool = True, timeout: float = 15.0) -> None:
+        self._http = httpx.AsyncClient(
+            base_url=base_url.rstrip("/"),
+            headers={"Authorization": f"Bearer {admin_token}"},
+            timeout=timeout,
+            verify=verify,
+        )
+
+    async def snapshot(self) -> list[dict]:
+        resp = await self._http.get("/admin/api/v1/analytics/live")
+        resp.raise_for_status()
+        rows = resp.json()
+        if not isinstance(rows, list):
+            return []
+        return [r for r in rows if isinstance(r, dict) and not r.get("deleted")]
+
+    async def aclose(self) -> None:
+        await self._http.aclose()
+
+
+def _server_line(rows: list[dict]) -> str:
+    parts = []
+    for row in rows:
+        serving = row.get("serving_model") or "-"
+        parts.append(
+            f"{row.get('name', '?')}: active={row.get('active', '?')} queued={row.get('queued', 0)} "
+            f"serving={serving} single_model={str(row.get('single_model_mode', '?')).lower()}"
+        )
+    return " | ".join(parts)
+
+
+async def cmd_batchsoak(
+    client: RouterClient, *, duration: float, concurrency: int, prompt: str, stream: bool,
+    report_interval: float, delay: float, jitter: float, sticky_min: int, sticky_max: int,
+    max_tokens: int, warm_up: bool, burst_every: float, burst_k: int, quiet: float,
+    drain_grace: float, weighted: bool, model_filter: str | None,
+    cool_off: float = 60.0, cool_off_after: int = 3,
+    failfast_after: int = 8, failfast_timeout: float = 15.0,
+    sampler: object | None = None, json_file: Any | None = None,
+) -> int:
+    try:
+        models = _select(await client.list_models(), model_filter)
+    except Exception as exc:  # router unreachable / bad key: a clean error beats a traceback
+        print(f"model enumeration failed (router unreachable or client key rejected?): {exc}")
+        return 1
+    chat = [m for m in models if not m.embedding]
+    if not chat:
+        print("no chat-route models advertised for this key")
+        return 1
+
+    _header(
+        f"Batch-affinity soak — {len(chat)} chat model(s), {concurrency} sticky worker(s), {duration:.0f}s",
+        ["batch affinity on single-model-mode servers (sticky model phases, #98)",
+         "model-gate deferral + drain (every phase switch is a collision)",
+         "queue caps under periodic bursts (503 queue_full / 504 queue_timeout = intended signal)",
+         "connection stability over a long run (keep-alive, latency/error drift)",
+         "outage hardening: cool-off + fail-fast, the run always reaches --duration (#94)",
+         "per-server attribution via opt-in admin analytics sampling (queue_episodes)"],
+        ["warm-up: one sequential request per model before the timed phase (skipped with --no-warmup)",
+         f"each worker stays on one model for {sticky_min}..{sticky_max} requests, then switches",
+         f"burst of {burst_k} concurrent requests on distinct models every {burst_every:.0f}s "
+         "(0 disables), colliding with whatever is served",
+         f"quiet drain: issuing stops {quiet:.0f}s before the deadline; in-flight requests land "
+         f"(grace {drain_grace:.0f}s) instead of being cancelled",
+         "model picks are size-weighted by id hint" + (" (uniform with --no-weight)" if weighted else ""),
+         "admin analytics sampled at every checkpoint" if sampler is not None
+         else "admin analytics NOT sampled (pass --admin-token for per-server attribution)"],
+    )
+
+    # ---------------------------------------------------------------- warm-up sweep
+    if warm_up:
+        warm_start = time.monotonic()
+        warmed, failed = 0, 0
+        print(f"  warm-up sweep over {len(chat)} model(s)…")
+        sys.stdout.flush()
+        for spec in chat:
+            ok = False
+            for attempt in (1, 2):
+                start = time.perf_counter()
+                outcome = await client.send(spec, prompt=WARM_PROMPT, stream=False)
+                ms = int((time.perf_counter() - start) * 1000)
+                if outcome.ok:
+                    ok = True
+                    break
+                if attempt == 1:  # a cold-load hiccup is worth one retry after a short pause
+                    print(f"    [warm-retry] {spec.id} status={outcome.status_code} {outcome.error or ''} ({ms}ms)")
+                    sys.stdout.flush()
+                    await asyncio.sleep(min(15.0, cool_off) if cool_off > 0 else 15.0)
+            if ok:
+                warmed += 1
+            else:
+                failed += 1
+                print(f"    [warm-fail] {spec.id} — keeping it in the pool; cool-off will retire it if it stays dead")
+            sys.stdout.flush()
+        print(f"  warm-up done: {warmed}/{len(chat)} ok ({failed} failed) in {time.monotonic() - warm_start:.1f}s")
+        sys.stdout.flush()
+
+    pool = [spec for spec in chat for _ in range(size_weight(spec.id) if weighted else 1)] or list(chat)
+    stats = Stats()
+    rng = random.Random()
+    by_model: dict[str, int] = {}
+    switches = 0
+    queue_episodes = 0
+    stall_guard_trips = 0
+    cool_off_events = 0
+    inflight = 0
+    drain_abandoned = 0
+    snap_rows: list[dict] = []
+
+    timed_start = time.monotonic()
+    issue_deadline = timed_start + max(0.0, duration - quiet)
+    deadline = timed_start + duration
+    quiet_event = asyncio.Event()
+    idle_event = asyncio.Event()
+    idle_event.set()  # nothing in flight yet
+
+    def elapsed() -> float:
+        return time.monotonic() - timed_start
+
+    # Cool-off bookkeeping shared with cmd_soak (#94): a model failing cool_off_after in a row is
+    # skipped from picks for cool_off seconds; when everything cools, picks continue anyway.
+    model_fails: dict[str, int] = {}
+    cool_until: dict[str, float] = {}
+
+    def book_model(spec: ModelSpec, outcome: Outcome) -> None:
+        nonlocal cool_off_events
+        if not cool_off or cool_off_after <= 0:
+            return
+        if outcome.ok:
+            model_fails[spec.id] = 0
+            return
+        model_fails[spec.id] = model_fails.get(spec.id, 0) + 1
+        if model_fails[spec.id] >= cool_off_after:
+            cool_until[spec.id] = time.monotonic() + cool_off
+            model_fails[spec.id] = 0
+            cool_off_events += 1
+            print(f"  [cool-off] {spec.id} for {cool_off:.0f}s after {cool_off_after} consecutive failures")
+            sys.stdout.flush()
+
+    def pick(avoid: str | None = None) -> ModelSpec | None:
+        now = time.monotonic()
+        live = [s for s in pool if cool_until.get(s.id, 0.0) <= now and (avoid is None or s.id != avoid)]
+        if not live:
+            if avoid is not None:
+                live = [s for s in pool if s.id != avoid]  # avoid one but every model is cooling: still switch
+            if not live:
+                return None  # single-model surface: nothing to switch to
+        return rng.choice(live)
+
+    def request_body(spec: ModelSpec) -> dict:
+        return {"model": spec.id, "messages": [{"role": "user", "content": prompt}], "max_tokens": max_tokens}
+
+    async def run_request(spec: ModelSpec, feature: str) -> Outcome:
+        nonlocal inflight, stall_guard_trips
+        inflight += 1
+        idle_event.clear()
+        try:
+            fail_fast = stats.consecutive_failures >= failfast_after
+            probe = client.send_feature(spec, feature=feature, body=request_body(spec), stream=stream)
+            try:
+                if fail_fast:
+                    outcome = await asyncio.wait_for(probe, timeout=failfast_timeout)
+                else:
+                    outcome = await probe
+            except asyncio.CancelledError:
+                raise
+            except TimeoutError:
+                stall_guard_trips += 1
+                outcome = Outcome(spec.id, f"batch ({feature})", False,
+                                  error=f"stall_guard_timeout({failfast_timeout:.0f}s)")
+            except Exception as exc:  # a broken request path must never end the soak
+                outcome = Outcome(spec.id, f"batch ({feature})", False, error=f"worker_error:{exc.__class__.__name__}")
+            book_model(spec, outcome)
+            stats.record(outcome)
+            by_model[spec.id] = by_model.get(spec.id, 0) + 1
+            return outcome
+        finally:
+            inflight -= 1
+            if inflight == 0:
+                idle_event.set()  # last in-flight request landed — the drain can stop waiting
+
+    async def worker() -> None:
+        nonlocal switches
+        spec = pick()
+        if spec is None:
+            return
+        since, sticky = 0, rng.randint(sticky_min, sticky_max)
+        while not quiet_event.is_set() and time.monotonic() < issue_deadline:
+            await run_request(spec, "steady")
+            since += 1
+            cooling = cool_until.get(spec.id, 0.0) > time.monotonic()
+            if since >= sticky or cooling:
+                nxt = pick(avoid=spec.id)
+                if nxt is not None:
+                    switches += 1
+                    spec, since, sticky = nxt, 0, rng.randint(sticky_min, sticky_max)
+            if delay > 0 or jitter > 0:
+                await asyncio.sleep(rng.uniform(delay, delay + max(0.0, jitter)))
+
+    async def burst_loop() -> None:
+        if burst_every <= 0:
+            return
+        next_at = timed_start + burst_every
+        while not quiet_event.is_set():
+            now = time.monotonic()
+            if next_at >= issue_deadline:
+                return  # the next burst would fall inside the quiet drain
+            await asyncio.sleep(max(0.0, next_at - now))
+            if quiet_event.is_set() or time.monotonic() >= issue_deadline:
+                return
+            next_at += burst_every  # advance the schedule before firing, or bursts stack back-to-back
+            specs = rng.sample(chat, min(burst_k, len(chat)))
+            await asyncio.gather(*(run_request(spec, "burst") for spec in specs))
+
+    def json_line() -> None:
+        if json_file is None:
+            return
+        line = {
+            "t": round(elapsed(), 1), "sent": stats.total, "ok": stats.ok,
+            "by_status": {str(k): v for k, v in stats.status_hist.items()},
+            "by_model": dict(by_model),
+            "lat_ms_p50": percentile(list(stats.lat_window), 50),
+            "lat_ms_p95": percentile(list(stats.lat_window), 95),
+            "lat_ms_p99": percentile(list(stats.lat_window), 99),
+            "model_switches": switches, "queue_episodes": queue_episodes,
+            "cool_off_events": cool_off_events, "stall_guard_trips": stall_guard_trips,
+            "servers": {
+                str(row.get("name", "?")): {
+                    "active": row.get("active"), "queued": row.get("queued"),
+                    "serving": row.get("serving_model"), "single_model": row.get("single_model_mode"),
+                }
+                for row in snap_rows
+            },
+        }
+        json_file.write(json.dumps(line) + "\n")
+        json_file.flush()
+
+    async def reporter() -> None:
+        nonlocal queue_episodes, snap_rows
+        prev_total = 0
+        while not quiet_event.is_set() and time.monotonic() < deadline:
+            await asyncio.sleep(report_interval)
+            if sampler is not None:
+                try:
+                    rows = await sampler.snapshot()  # type: ignore[union-attr]
+                    # Consumer-side guarantee: deleted servers never enter attribution, whatever
+                    # sampler implementation produced the rows.
+                    snap_rows = [row for row in rows if not row.get("deleted")]
+                    if any((row.get("queued") or 0) > 0 for row in snap_rows):
+                        queue_episodes += 1
+                except Exception as exc:  # an admin blip must not kill the soak's client-side half
+                    print(f"  [attribution blip] {exc.__class__.__name__}: {str(exc)[:100]}")
+            window = list(stats.lat_window)
+            done = stats.total - prev_total
+            prev_total = stats.total
+            rate = 100.0 * stats.ok / stats.total if stats.total else 0.0
+            cooling = sum(1 for until in cool_until.values() if until > time.monotonic())
+            print(
+                f"  [batchsoak t={elapsed():>6.0f}s reqs={stats.total:>6}] success_rate={rate:.1f}% "
+                f"recent_reqs={done:>4} p50={percentile(window, 50):.0f}ms p95={percentile(window, 95):.0f}ms "
+                f"switches={switches:>3} queue_episodes={queue_episodes:>3} cooling={cooling:>2} "
+                f"stall_guard={stall_guard_trips:>3}"
+            )
+            if snap_rows:
+                print(f"  [servers] {_server_line(snap_rows)}")
+            sys.stdout.flush()
+            json_line()
+
+    tasks = [asyncio.create_task(worker()) for _ in range(concurrency)]
+    tasks.append(asyncio.create_task(burst_loop()))
+    tasks.append(asyncio.create_task(reporter()))
+    try:
+        await asyncio.sleep(max(0.0, issue_deadline - time.monotonic()))
+    except KeyboardInterrupt:
+        print("\n(batchsoak interrupted — draining, then summarizing)")
+    finally:
+        quiet_event.set()
+        # Quiet drain: in-flight requests land on their own; only hung ones are cut after the grace.
+        try:
+            while inflight > 0 and time.monotonic() < deadline + drain_grace:
+                with contextlib.suppress(TimeoutError):
+                    remaining = deadline + drain_grace - time.monotonic()
+                    await asyncio.wait_for(idle_event.wait(), timeout=min(1.0, remaining))
+        except KeyboardInterrupt:
+            print("\n(drain interrupted — abandoning in-flight requests)")
+        drain_abandoned = inflight
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        if sampler is not None:
+            with contextlib.suppress(Exception):
+                await sampler.aclose()  # type: ignore[attr-defined, union-attr]
+        if json_file is not None:
+            json_line()  # final cumulative state; the opener (run.py main) owns the handle
+
+    print("\n--- batchsoak final summary ---")
+    for line in stats.summary_lines():
+        print(line)
+    print(
+        f"queue_events(503+504)={stats.queue_events()}  duration={duration:.0f}s  concurrency={concurrency}  "
+        f"model_switches={switches}  by_model={_fmt_counter(by_model)}"
+    )
+    print(
+        f"cool_off_events={cool_off_events}  stall_guard_trips={stall_guard_trips}  "
+        f"drain_abandoned={drain_abandoned}"
+    )
+    if sampler is not None:
+        print(
+            f"queue_episodes={queue_episodes}  (checkpoints with a server queueing: the #98 deferral path "
+            "was active under this load)"
+        )
+        if snap_rows:
+            print(f"  [servers final] {_server_line(snap_rows)}")
+    return 0
+
+
+def _fmt_counter(counter: dict[str, int]) -> str:
+    if not counter:
+        return "none"
+    return ", ".join(f"{key}={val}" for key, val in sorted(counter.items(), key=lambda kv: -kv[1]))

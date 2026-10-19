@@ -7,8 +7,9 @@ name the feature each run exercised**. It is built for two jobs from the dev-app
 - **#92 — functional probe:** list every advertised model, then exercise each one (sequentially and
   in random mode), across both the chat and embeddings routes.
 - **#93 — load generation:** a concurrency **stress** run (many in-flight requests to exercise
-  queueing, load-balancing, failover, keep-alive) and a multi-**hour soak** that reports a running
-  connection-stability summary.
+  queueing, load-balancing, failover, keep-alive), a multi-**hour soak** that reports a running
+  connection-stability summary, and a **batchsoak** shaped for single-model-mode fleets (#98):
+  warm-up, sticky model phases, gate-collision bursts, quiet drain, opt-in per-server attribution.
 - **#96 — feature coverage:** a **features** matrix (short/long context, image, tool-calling,
   parallel queue) where every request tests exactly one feature, on both transports.
 - **#97 — reasoning effort:** a **reasoning** comparison that asks the SAME question at each
@@ -63,6 +64,7 @@ already has `RequestLog` rows cannot be hard-deleted without a foreign-key viola
 | `random` | N iterations, each picks a uniformly random advertised model | sequential |
 | `stress` | N requests capped to `--concurrency` in-flight over one shared connection pool | burst |
 | `soak`   | Continuous load for `--duration` seconds with periodic stability summaries | sustained |
+| `batchsoak` | Sticky-model soak for single-model-mode servers: warm-up, batch-affinity phases, periodic gate-collision bursts, quiet drain, opt-in attribution | sustained sticky + periodic bursts |
 | `features` | Single-feature matrix: short / long / image / tools / queue, on both transports | 1-per-model or N-at-one-model |
 | `reasoning` | Reasoning-effort comparison: same question × each effort, per model, both transports | 1 baseline + 1-per-effort-per-model |
 | `realtime` | Realtime websocket sessions on `/v1/realtime`: style comparison, concurrent sessions, sustained sessions + reconnects | 1-per-model-per-style, N-at-one-model, held sessions |
@@ -92,6 +94,14 @@ Soak:     `--duration SECONDS` (default 3600 = 1h)  `--concurrency N` (default 8
           `--failfast-after N` (default 8)  `--failfast-timeout SECONDS` (default 15)
           `--cool-off SECONDS` (default 60)  `--cool-off-after N` (default 3)  — see
           "Surviving an engine outage" below
+Batchsoak: `--duration SECONDS` (default 3600 = 1h)  `--concurrency N` (default 2 sticky workers)
+          `--delay SECONDS` (default 6, per-worker floor)  `--jitter SECONDS` (default 4 added at random)
+          `--sticky-min/--sticky-max N` (default 15..28 requests per model phase)  `--max-tokens N` (default 24)
+          `--no-warmup`  `--burst-every SECONDS` (default 300; 0 disables)  `--burst-k N` (default 4)
+          `--quiet SECONDS` (default 30)  `--drain-grace SECONDS` (default 120)  `--no-weight`
+          `--cool-off`/`--cool-off-after`/`--failfast-after`/`--failfast-timeout` as for Soak
+          `--admin-token TOKEN` (opt-in read-only per-server attribution)  `--json-out PATH`
+          — see "Batch-affinity soak" below
 Random:   `--iterations N` (default 50)  `--report-every N` (default 10)
 Features: `--feature short|long|image|tools|queue` (repeatable; default: all five)
           `--context-tokens N` (default 2048)  `--parallel N` (default 8, queue mode)
@@ -307,6 +317,63 @@ setsid nohup uv run python -m scripts.loadtest soak \
 tail -f /tmp/opencode/soak_2h.txt      # checkpoints land live, even mid-run
 ```
 
+## Batch-affinity soak (`batchsoak`, #93 + #98)
+
+Plain `soak` re-picks a random model **every request**. On servers in single-model mode
+(servers flagged `single_model_mode` — LM Studio / oMLX batch-serving only the one loaded model,
+#98) that shape is exactly wrong: a request for a new model defers behind the drain of the served
+one, so randomized steady traffic spends the whole run queueing behind model churn and filling
+the deferral queue. `batchsoak` drives such fleets the way they *want* to be driven and measures
+the gate path instead of randomizing it away:
+
+- **Sticky model phases** — `--concurrency` workers (default 2), each staying on **one** model for
+  `--sticky-min..--sticky-max` requests (default 15..28 — enough requests to batch a served model),
+  then switching. Every switch is a deliberate collision with the gate: watch the switch-side
+  requests' queue wait and `queue_events` growth.
+- **Warm-up sweep** (`--no-warmup` skips it) — one sequential one-token request per pool model
+  *before* the timed phase. A freshly (re)booted engine **refuses connections while it cold-loads**
+  (its HTTP listener stalls until the load completes); without warm-up that churn pollutes the
+  soak's steady-state latency/error stats. A warm failure is reported, not fatal — cool-off retires
+  models that stay dead.
+- **Collision bursts** — every `--burst-every` seconds (default 300; `0` disables), `--burst-k`
+  requests (default 4) land **concurrently on distinct models**: some hit the batch-affinity gate,
+  some defer in the queue, some reach the queue cap. In this mode queue events during bursts are
+  the **intended signal** (like `features`' queue mode) — what matters is that *steady* requests
+  avoid them and that bursts drain.
+- **Size-weighted picks** — the size hint in the model id weights picks (`<=3B` ×3, mid ×2,
+  `>=20B` ×1; `--no-weight` for uniform): heavier models serve and drain slower, so a uniform pool
+  would over-serve them. The pool is every chat model the key advertises (embeddings excluded;
+  virtual profiles stay in — cool-off retires one whose servers die mid-run); `--filter` narrows
+  to one server/family as usual.
+- **Quiet drain** — issuing stops `--quiet` seconds (default 30) before the deadline and in-flight
+  requests land on their own (`--drain-grace` bounds the wait, default 120) instead of being
+  severed: a cancelled client request keeps burning engine time server-side after the client gave
+  up, so a healthy batchsoak must show `drain_abandoned=0`.
+- **Per-server attribution (opt-in)** — `--admin-token` (or `LLM_ROUTER_ADMIN_TOKEN`) lets the tool
+  sample the **read-only** admin snapshot `GET /admin/api/v1/analytics/live` at every checkpoint
+  and print a `[servers]` line with each server's `active / queued / serving / single_model` state.
+  `queue_episodes` counts checkpoints where any server was queueing — direct server-side evidence
+  that the deferral path was active under this load. A failed admin fetch prints
+  `[attribution blip]` and never disturbs the load half. Without the token the run is purely
+  client-side like every other mode.
+- **Machine-readable output** — `--json-out stats.jsonl` appends one JSON line per checkpoint (sent/ok,
+  status + per-model histograms, latency percentiles, switches/queue-episodes/cool-off/stall-guard
+  counters, per-server live snapshot when sampled) for post-run analysis; `--out` stays the
+  human-readable report tee.
+
+Cool-off and fail-fast hardening behave exactly as in `soak` (#94), with one batchsoak-specific
+twist: a sticky worker on a dying model is **forced off it immediately** once the model cools off,
+so a phase can never spend its whole request budget hammering a dead engine.
+
+```bash
+# one-hour batch-affinity soak over a live single-model-mode fleet, with server attribution
+setsid nohup uv run python -m scripts.loadtest batchsoak \
+  --key-file /tmp/lr_key.txt --admin-token "$ADMIN_TOKEN" \
+  --duration 3600 --concurrency 2 \
+  --out /tmp/opencode/batchsoak.txt --json-out /tmp/opencode/batchsoak.jsonl >/dev/null 2>&1 &
+tail -f /tmp/opencode/batchsoak.txt    # checkpoints + [servers] lines land live, even mid-run
+```
+
 ## What each run is for
 
 - **`probe`** — breadth: does every advertised model answer on its correct route? Failures point at a
@@ -317,6 +384,10 @@ tail -f /tmp/opencode/soak_2h.txt      # checkpoints land live, even mid-run
   client's keep-alive pool behave at the concurrency ceiling? Watch `queue_events(503+504)`.
 - **`soak`** — does the connection stay stable over time? Watch `reconnects(transport)`,
   `max_consecutive_failures`, and late-run 5xx drift.
+- **`batchsoak`** — the batch-affinity shape: do sticky phases keep single-model-mode engines warm,
+  do the gate's defer-and-drain paths behave on phase switches and bursts, and does the fleet return
+  to zero queueing during the quiet drain? Watch `model_switches`, `queue_events`, `queue_episodes`,
+  `drain_abandoned`, and the `[servers]` checkpoint lines.
 - **`features`** — per-capability breadth with single-feature requests (long context, images, tool
   calls, queue admission), non-stream vs stream kept comparable. Watch `skipped_4xx` (engine doesn't
   support the feature), `misses` (2xx without demonstrating it), and `queue_events` in queue mode.
@@ -327,6 +398,8 @@ tail -f /tmp/opencode/soak_2h.txt      # checkpoints land live, even mid-run
 
 ## Relationship to the admin API
 
-This tool exercises the **proxy** surface only (`/v1/...`, client-key auth). It does **not** call the
-admin REST API (`/admin/api/v1/...`). Use the admin API — or the `llm-router-configure` skill — to
-register servers, set `max_concurrent`, and mint/revoke keys; use this tool to put load on the result.
+This tool exercises the **proxy** surface (`/v1/...`, client-key auth). It does **not** call the
+admin REST API (`/admin/api/v1/...`) — with one opt-in exception: `batchsoak --admin-token` samples
+the **read-only** analytics snapshot (`GET /admin/api/v1/analytics/live`) for per-server attribution
+and nothing else. Use the admin API — or the `llm-router-configure` skill — to register servers,
+set `max_concurrent`, and mint/revoke keys; use this tool to put load on the result.
