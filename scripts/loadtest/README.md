@@ -13,8 +13,13 @@ name the feature each run exercised**. It is built for two jobs from the dev-app
   parallel queue) where every request tests exactly one feature, on both transports.
 - **#97 — reasoning effort:** a **reasoning** comparison that asks the SAME question at each
   reasoning-effort level per model and reports whether the knob changes output depth/length.
+- **#101 — realtime sessions:** a **realtime** mode that drives the router's WebSocket
+  `/v1/realtime` turn protocol (#100) — open/close, concurrent sessions, sustained load with
+  reconnects — and lines realtime sessions up against plain-HTTP and SSE request styles.
 
-Only `httpx` is used (already a router dependency). Run it as a module from the repo root:
+Only `httpx` is used (already a router dependency); the `realtime` mode additionally uses the
+`websockets` client (already a workspace dependency — the same one the router's own realtime
+tests drive). Run it as a module from the repo root:
 
 ```bash
 uv run python -m scripts.loadtest <subcommand> [flags]
@@ -60,6 +65,7 @@ already has `RequestLog` rows cannot be hard-deleted without a foreign-key viola
 | `soak`   | Continuous load for `--duration` seconds with periodic stability summaries | sustained |
 | `features` | Single-feature matrix: short / long / image / tools / queue, on both transports | 1-per-model or N-at-one-model |
 | `reasoning` | Reasoning-effort comparison: same question × each effort, per model, both transports | 1 baseline + 1-per-effort-per-model |
+| `realtime` | Realtime websocket sessions on `/v1/realtime`: style comparison, concurrent sessions, sustained sessions + reconnects | 1-per-model-per-style, N-at-one-model, held sessions |
 
 `probe`, `random`, `stress`, and `soak` all use a **route-flip fallback**: the `/v1/models` *list*
 carries no capability flags, so the tool guesses chat-vs-embedding from the model id (and the owning
@@ -92,6 +98,11 @@ Features: `--feature short|long|image|tools|queue` (repeatable; default: all fiv
 Reasoning: `--question TEXT` (fixed multi-step word problem by default)
            `--efforts a,b,c` (default `low,medium,high`)  `--max-tokens N` (default 1024)
            `--knob NAME` (default `reasoning_effort` — override for engine-specific equivalents)
+Realtime:  `--turns N` (default 2 — comparison turns per model, per style)
+           `--concurrency N` (default 8 — simultaneous sessions per model)  `--sessions N` (default 4)
+           `--duration SECONDS` (default 30 — window the sessions are held open)
+           `--max-tokens N` (default 128 — output cap applied *identically* to all three styles;
+           large enough that reasoning engines reach visible output, small enough to bound each turn)
 
 ## Reading the reports
 
@@ -191,6 +202,56 @@ uv run python -m scripts.loadtest reasoning --key-file /tmp/lr_key.txt --filter 
   --max-tokens 1024 --out /tmp/opencode/reasoning.txt
 ```
 
+## Realtime websocket sessions (`realtime`, #101)
+
+The router's realtime turn protocol (#100 — `GET /v1/realtime`, docs/api.md §8) is a WebSocket
+session: the client connects with a client key, sends `response.create` turns, and receives
+`response.output_text.delta` chunks ending in `response.completed`. This mode drives that surface
+the way the other modes drive HTTP, and a realtime turn carries **only the fixed prompt** (no
+tools, images, or reasoning knobs), so a failure points at the realtime path alone — the #96
+single-feature rule.
+
+Three sections, one report:
+
+1. **Request-style comparison** — the *same* fixed prompt and the same `--max-tokens` cap run three
+   ways per model, `--turns` times: plain `POST /v1/chat/completions`, SSE streaming, and a whole
+   realtime session (open → turn → close). Only the request style varies. The final table lines the
+   three styles up side by side — counts per bucket, p50/p95 turn latency, p50 TTFB — plus a
+   `connect_ms` p50/p95 for the websocket handshake alone and the total delta-chunk count.
+2. **Concurrent sessions** — `--concurrency` full open→turn→close sessions at **one** model at the
+   same time, models loaded one at a time so the session count is per-model, not smeared. Turns
+   queue behind each other on busy engines exactly like HTTP streaming requests (#100):
+   `queue_full` / `queue_timeout` here are the *intended* signal.
+3. **Sustained sessions + reconnects** — `--sessions` websocket sessions held open for
+   `--duration` seconds, running turns back-to-back until the deadline; then closed cleanly and
+   re-opened once each. A session that dies before the deadline is **dropped**; a failed reconnect
+   is a **fault**.
+
+Attribution mirrors the feature matrix, using the router's own error codes (§7 envelope, §8 error
+events):
+
+- **skip** — request-shape / capability signals: 4xx handshake denials (unknown/blocked model),
+  engine 4xx relays (`upstream_rejection`), engines without a chat route (`endpoint_not_supported`).
+  Never faults.
+- **admission** — intended router load decisions, counted separately like queue mode's 503/504:
+  `queue_full`, `queue_timeout`, `model_unavailable` (cold model), `server_offline`,
+  `rate_limit_exceeded`.
+- **fault** — what the mode exists to catch: `upstream_error`, `stream_error` (mid-stream engine
+  death), transport socket drops, hung turns, failed reconnects. Any fault makes the run exit **2**;
+  skips and admission signals do not.
+
+A 401 — key rejected at connect, or revoked mid-session (the router closes with 1008) — aborts the
+whole run immediately (exit 1). The summary adds `sessions_held/dropped`,
+`reconnects_ok/failed`, and the skip/admission/fault code histograms. Every realtime turn lands in
+`RequestLog` (`streamed=1`, `ttft_ms`, queue wait) exactly like an HTTP request, so the admin
+analytics boards show realtime traffic beside HTTP traffic.
+
+```bash
+uv run python -m scripts.loadtest realtime --key-file /tmp/lr_key.txt --filter apoc \
+  --turns 2 --concurrency 4 --sessions 2 --duration 20 \
+  --out /tmp/opencode/realtime.txt
+```
+
 ## Choosing load shape (engines are small)
 
 The advertised model surface is usually **much larger** than the fleet can serve at once: each server
@@ -259,6 +320,10 @@ tail -f /tmp/opencode/soak_2h.txt      # checkpoints land live, even mid-run
 - **`features`** — per-capability breadth with single-feature requests (long context, images, tool
   calls, queue admission), non-stream vs stream kept comparable. Watch `skipped_4xx` (engine doesn't
   support the feature), `misses` (2xx without demonstrating it), and `queue_events` in queue mode.
+- **`realtime`** — the websocket turn protocol under load: do sessions open/stream/close cleanly, do
+  N concurrent sessions share a busy model politely, and do held sessions survive and reconnect?
+  Watch the style-comparison table (realtime vs stream vs http latency and TTFB),
+  `sessions_dropped`, and `reconnects_failed`.
 
 ## Relationship to the admin API
 

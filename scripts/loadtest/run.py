@@ -1,5 +1,6 @@
-"""CLI for the router OpenAI-endpoint load tests: list / probe / random / stress / soak / features / reasoning (#92-#97).
+"""CLI for the router OpenAI-endpoint load tests (#92-#101): every request style the router serves.
 
+Modes: list / probe / random / stress / soak / features / reasoning / realtime.
 Auth + connection settings are shared by every subcommand. The base URL and client key come from CLI
 flags or the ``LLM_ROUTER_BASE_URL`` / ``LLM_ROUTER_API_KEY`` environment variables; a key can also be
 read from a file (``--key-file``) so it never lands in shell history.
@@ -15,6 +16,7 @@ from typing import Any
 from .client import DEFAULT_BASE_URL, RouterClient
 from .commands import CHAT_PROMPT, cmd_list, cmd_probe, cmd_random, cmd_soak, cmd_stress
 from .features import cmd_features
+from .realtime import _RealtimeConnection, cmd_realtime
 from .reasoning import DEFAULT_EFFORTS, DEFAULT_KNOB, REASONING_PROMPT, cmd_reasoning
 
 
@@ -78,6 +80,22 @@ def _build_parser() -> argparse.ArgumentParser:
                           help="generous output cap so effort can express itself (default 1024)")
     p_reason.add_argument("--knob", default=DEFAULT_KNOB,
                           help="request field carrying the effort; override for engine-specific equivalents")
+
+    p_realtime = sub.add_parser(
+        "realtime", parents=[common],
+        help="realtime websocket mode: /v1/realtime sessions, concurrency, sustained + reconnects, "
+             "compared against both HTTP styles",
+    )
+    p_realtime.add_argument("--turns", type=int, default=2,
+                            help="style-comparison turns per model (default 2)")
+    p_realtime.add_argument("--concurrency", type=int, default=8,
+                            help="simultaneous sessions per model in the concurrent section (default 8)")
+    p_realtime.add_argument("--sessions", type=int, default=4,
+                            help="sessions held open in the sustained section (default 4)")
+    p_realtime.add_argument("--duration", type=float, default=30.0,
+                            help="seconds of sustained session load (default 30)")
+    p_realtime.add_argument("--max-tokens", type=int, default=128,
+                            help="output cap applied identically to all three styles (default 128)")
 
     p_soak = sub.add_parser("soak", parents=[common], help="long soak with periodic stability summaries")
     p_soak.add_argument("--duration", type=float, default=3600.0, help="seconds to keep loading (default 1h)")
@@ -159,6 +177,16 @@ async def _run(args: argparse.Namespace, api_key: str) -> int:
         base_url=args.base_url, api_key=api_key, timeout=args.timeout,
         max_connections=max_connections, verify=not args.insecure,
     ) as client:
+        if args.command == "realtime":
+            # The realtime mode owns its websocket connections (a websocket IS a session — no
+            # pool to reuse); the HTTP client still enumerates models and drives the compared
+            # plain/SSE styles.
+            rt = _RealtimeConnection(args.base_url, api_key, timeout=args.timeout,
+                                     verify=not args.insecure, max_tokens=args.max_tokens)
+            return await cmd_realtime(
+                client, rt, prompt=args.prompt, turns=args.turns, concurrency=args.concurrency,
+                sessions=args.sessions, duration=args.duration, model_filter=args.filter,
+            )
         return await _dispatch(client, args)
 
 
