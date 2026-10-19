@@ -448,9 +448,19 @@ def _norm_deleted(value: str) -> str:
     return value if value in ("all", "active", "deleted") else "all"
 
 
-async def _list_servers(user: User, db: AsyncSession, *, deleted: str = "all") -> list[Server]:
+def _norm_status(value: str) -> str:
+    """Clamp the live-server filter to one of all/online/offline (#95).
+
+    Tombstones no longer belong to this filter: the servers page always lists
+    them in its own collapsed section, so the row filter went away with the
+    obsolete "Deleted" chip. "Offline" groups degraded servers too.
+    """
+    return value if value in ("all", "online", "offline") else "all"
+
+
+async def _list_servers(user: User, db: AsyncSession) -> list[Server]:
+    """All accessible servers, live and tombstoned; the template splits them (#95)."""
     stmt = select(Server).order_by(Server.id)
-    stmt = _apply_deleted(stmt, Server.deleted_at, deleted)
     if not user.is_admin:
         # Show servers the user can access: their own plus any shared to them
         # (scope=all, or a specific ServerUser grant). Management is gated in the template.
@@ -514,9 +524,9 @@ async def _owned_server(
 
 
 async def _render_servers(
-    request, user, db, *, command=None, created_name=None, status_code=200, deleted="all"
+    request, user, db, *, command=None, created_name=None, status_code=200, status="all"
 ):
-    servers = await _list_servers(user, db, deleted=deleted)
+    servers = await _list_servers(user, db)
     models = await _server_models_map(db, servers)
     shared = await _shared_users_map(db, servers)
     all_users = await _shareable_users(db)
@@ -528,20 +538,20 @@ async def _render_servers(
     return render(
         request, "servers.html", user=user, servers=servers, models=models,
         shared=shared, all_users=all_users, owner_names=owner_names,
-        command=command, created_name=created_name, status_code=status_code, deleted=deleted,
+        command=command, created_name=created_name, status_code=status_code, status=status,
     )
 
 
 @router.get("/servers")
 async def servers_page(
     request: Request,
-    deleted: str = Query("all"),
+    status: str = Query("all"),
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
 ):
     if user is None:
         return RedirectResponse("/login", status_code=303)
-    return await _render_servers(request, user, db, deleted=_norm_deleted(deleted))
+    return await _render_servers(request, user, db, status=_norm_status(status))
 
 
 @router.post("/servers")

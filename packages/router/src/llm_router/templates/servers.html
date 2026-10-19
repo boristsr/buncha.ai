@@ -10,43 +10,53 @@
     <pre class="cmd">{{ command }}</pre>
   {% endif %}
 
-  <h2>Register a server</h2>
-  <p class="muted">
-    Tunnel mode needs no port forwarding: the agent connects outbound to
-    <code>/tunnel</code>. Direct mode makes the router call the engine URL directly.
-  </p>
-  <form method="post" action="/servers" class="card">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <label>Name
-      <input name="name" placeholder="my-vllm" required pattern="[A-Za-z0-9_.\-]+" title="{{ SLUG_HINT }}">
-      <small class="hint">{{ SLUG_HINT }}</small>
-    </label>
-    <label>Engine URL
-      <input name="engine_url" value="http://127.0.0.1:8000" required>
-    </label>
-    <label>Connection mode
-      <select name="connect_mode">
-        <option value="tunnel">Tunnel (agent connects out)</option>
-        <option value="direct">Direct (router calls engine)</option>
-      </select>
-    </label>
-    <label>Engine API key (optional)
-      <input type="password" name="upstream_api_key" autocomplete="off" placeholder="sk-…">
-      <small class="hint">Stored encrypted in the router and sent to the engine as <code>Authorization: Bearer …</code>. Direct mode: the router sends it directly. Tunnel mode: the router attaches it to each request and the agent relays it — so you can rotate it here without redeploying the agent.</small>
-    </label>
-    <button type="submit">Register</button>
-  </form>
+  {# #95: the register form is collapsed by default so the server list stays the focus of the page. #}
+  <details class="register-server">
+    <summary>Register a server</summary>
+    <p class="muted">
+      Tunnel mode needs no port forwarding: the agent connects outbound to
+      <code>/tunnel</code>. Direct mode makes the router call the engine URL directly.
+    </p>
+    <form method="post" action="/servers" class="card">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label>Name
+        <input name="name" placeholder="my-vllm" required pattern="[A-Za-z0-9_.\-]+" title="{{ SLUG_HINT }}">
+        <small class="hint">{{ SLUG_HINT }}</small>
+      </label>
+      <label>Engine URL
+        <input name="engine_url" value="http://127.0.0.1:8000" required>
+      </label>
+      <label>Connection mode
+        <select name="connect_mode">
+          <option value="tunnel">Tunnel (agent connects out)</option>
+          <option value="direct">Direct (router calls engine)</option>
+        </select>
+      </label>
+      <label>Engine API key (optional)
+        <input type="password" name="upstream_api_key" autocomplete="off" placeholder="sk-…">
+        <small class="hint">Stored encrypted in the router and sent to the engine as <code>Authorization: Bearer …</code>. Direct mode: the router sends it directly. Tunnel mode: the router attaches it to each request and the agent relays it — so you can rotate it here without redeploying the agent.</small>
+      </label>
+      <button type="submit">Register</button>
+    </form>
+  </details>
 
-  {# #78: live and tombstoned servers are shown in separate sections, never interspersed. #}
+  {# #78: live and tombstoned servers are shown in separate sections, never interspersed.
+     #95: the live-server filter is All/Online/Offline; tombstones always live in their own
+     collapsed section below, so no filter chip controls them. #}
   {% set live_servers = servers | rejectattr('deleted_at') | list %}
   {% set deleted_servers = servers | selectattr('deleted_at') | list %}
+  {% if status == 'online' %}
+    {% set live_servers = live_servers | selectattr('status', 'equalto', 'online') | list %}
+  {% elif status == 'offline' %}
+    {% set live_servers = live_servers | rejectattr('status', 'equalto', 'online') | list %}
+  {% endif %}
 
   <h2>Live servers</h2>
   <p class="filterbar">
     Show:
-    <a class="chip {% if deleted == 'all' %}chip-active{% endif %}" href="/servers?deleted=all">All</a>
-    <a class="chip {% if deleted == 'active' %}chip-active{% endif %}" href="/servers?deleted=active">Active</a>
-    <a class="chip {% if deleted == 'deleted' %}chip-active{% endif %}" href="/servers?deleted=deleted">Deleted</a>
+    <a class="chip {% if status == 'all' %}chip-active{% endif %}" href="/servers?status=all">All</a>
+    <a class="chip {% if status == 'online' %}chip-active{% endif %}" href="/servers?status=online">Online</a>
+    <a class="chip {% if status == 'offline' %}chip-active{% endif %}" href="/servers?status=offline">Offline</a>
   </p>
   {% if live_servers %}
     {% for s in live_servers %}
@@ -197,21 +207,24 @@
       </div>
     {% endfor %}
   {% else %}
-    <p class="muted">No live servers.</p>
+    <p class="muted">{{ 'No servers match this filter.' if status != 'all' else 'No live servers.' }}</p>
   {% endif %}
 
   {% if deleted_servers %}
-    <h2>Deleted servers</h2>
-    {% for s in deleted_servers %}
-      <div class="card server-card server-deleted">
-        <div class="server-head">
-          <strong>{{ s.name }}</strong> <span class="muted">#{{ s.id }}</span>
-          <span class="status status-offline">deleted</span>
-          <span class="muted">anonymized · {{ s.connect_mode.value }}</span>
+    {# #95: tombstones are collapsed by default — the list is expandable, not deleted. #}
+    <details class="deleted-servers">
+      <summary>Deleted servers ({{ deleted_servers | length }})</summary>
+      {% for s in deleted_servers %}
+        <div class="card server-card server-deleted">
+          <div class="server-head">
+            <strong>{{ s.name }}</strong> <span class="muted">#{{ s.id }}</span>
+            <span class="status status-offline">deleted</span>
+            <span class="muted">anonymized · {{ s.connect_mode.value }}</span>
+          </div>
+          <p class="muted">Deleted server — its metrics and request history are retained for analytics.</p>
         </div>
-        <p class="muted">Deleted server — its metrics and request history are retained for analytics.</p>
-      </div>
-    {% endfor %}
+      {% endfor %}
+    </details>
   {% endif %}
   <script src="/static/share-picker.js"></script>
 {% endblock %}
