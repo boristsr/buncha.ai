@@ -220,7 +220,7 @@ an agent should poll.
 |---|---|---|
 | Edit fields | `PATCH /servers/{id}` | `ServerUpdate`: `name`, `engine_url`, `max_concurrent`, `node_type`, `share_scope`, `enabled`, `share_user_ids`, `model_access_mode`, `model_selection`, `single_model_mode`, `upstream_api_key` (partial; `null` leaves unchanged) |
 | List models with availability | `GET /servers/{id}/models` | each discovered model as `{model_id, public_id, status, available}` (#99) |
-| Gate routing off/on | `POST /servers/{id}/disable` · `/enable` | operator switch (#33), independent of health; disabled servers are never routed to |
+| Gate routing off/on | `POST /servers/{id}/disable` · `/enable` | operator switch (#33), independent of health. Disable gates admission, it does not cut (#124): in-flight requests finish and already-queued requests keep their place and drain as slots free. Only `regenerate-token` / `revoke` / `DELETE` (and a tunnel dropping) fail queued waiters, with 503 |
 | Rotate tunnel token | `POST /servers/{id}/regenerate-token` | returns a new `ServerCreated` with a fresh `tunnel_token` + `docker_command` |
 | Take offline now | `POST /servers/{id}/revoke` | drops the live tunnel connection |
 | Soft-delete | `DELETE /servers/{id}` (204) | tombstone: anonymizes the server but keeps its analytics |

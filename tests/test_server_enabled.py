@@ -5,6 +5,10 @@ is never a routing candidate — even a direct server that would otherwise be us
 server whose agent is connected. The switch is exposed on the REST API (explicit enable/disable
 endpoints plus the PATCH field), the SSR page (a toggle button and a "disabled" badge), and the
 eligibility layer that gates routing.
+
+#124 pinned what the switch means: disable is an admission gate, not a cut. Requests already in
+flight finish, and requests already queued keep their place and drain as slots free up; only a
+server actually going away (tunnel close, revoke, delete) fails queued waiters with 503.
 """
 from __future__ import annotations
 
@@ -17,8 +21,9 @@ from sqlmodel import select
 from llm_router.auth.keys import KeyPrincipal
 from llm_router.db import get_session_factory
 from llm_router.main import app
-from llm_router.models import KeyPriority, Server, User
+from llm_router.models import ConnectMode, KeyPriority, Server, User
 from llm_router.proxy.eligibility import authorized_servers
+from llm_router.routing.scheduler import acquire_slot, scheduler_registry
 
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
@@ -122,6 +127,39 @@ def test_disabled_server_is_not_a_routing_candidate():
 
     asyncio.run(_enable())
     assert sid in _eligible_server_ids(owner)
+
+
+# --------------------------------------------------------------------------- drain semantics (#124)
+def test_disable_drains_in_flight_and_queued_work():
+    """The switch gates new admissions only — it never aborts admitted work.
+
+    The scheduler never reads `enabled`, and disable calls nothing that fails waiters, so a
+    waiter queued on a saturated server is still handed the slot when it frees even though the
+    server was disabled in between. The disappearance paths (tunnel close / revoke / delete →
+    `fail_all`) are the only cut (pinned in test_routing_units.py); new admissions are gated by
+    eligibility (pinned above).
+    """
+
+    async def _go() -> None:
+        scheduler_registry.clear()
+        srv = Server(id=901, owner_id=1, name="drain-semantics", connect_mode=ConnectMode.direct,
+                     engine_url="http://engine.invalid/901", max_concurrent=1)
+        sched = scheduler_registry.get(srv)
+
+        held = await acquire_slot(srv, user_id=1, rank=4)  # the only slot: "in flight"
+        waiter = asyncio.create_task(acquire_slot(srv, user_id=1, rank=4))
+        await asyncio.sleep(0.05)
+        assert sched.queued == 1  # parked in the queue at disable time
+
+        srv.enabled = False  # the operator flips the switch mid-traffic
+        held.release()       # the in-flight holder is untouched; the freed slot hands on
+
+        granted = await asyncio.wait_for(waiter, timeout=2)  # drain: dispatched despite disabled
+        assert sched.active == 1
+        granted.release()
+        scheduler_registry.clear()
+
+    asyncio.run(_go())
 
 
 # --------------------------------------------------------------------------- REST surface

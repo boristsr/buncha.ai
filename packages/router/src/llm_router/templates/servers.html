@@ -99,7 +99,7 @@
           {# #115: a degraded engine is an engine the health monitor cannot reach — the badge
              says "unreachable" (the title keeps the technical term + when the retry happens). #}
           <span class="status status-{{ s.status.value }}" title="{% if s.status.value == 'degraded' %}degraded: the health monitor cannot reach this engine, so it is excluded from routing and retried automatically{% if s.backoff_until %} (next probe after {{ s.backoff_until | iso_utc }}){% endif %}{% endif %}">{{ s.status.value | status_label }}</span>
-          {% if not s.enabled %}<span class="status status-offline" title="disabled by its owner: excluded from routing regardless of health (#114)">disabled</span>{% endif %}
+          {% if not s.enabled %}<span class="status status-offline" title="disabled by its owner: no new requests are routed here, but requests already running or queued finish on their own — drain, not cut (#114, #124)">disabled</span>{% endif %}
           {# #98: mode badge — visible without expanding the settings form. #}
           {% if s.single_model_mode %}<span class="tag" title="Single-model mode (#98): this server only runs concurrent requests for one model; requests for other models queue until the served model drains.">single-model</span>{% endif %}
           {# #engine: the family + version fingerprinted from the endpoint's native API. #91: the generic floor renders as "OpenAI-compatible", not "openai". #}
@@ -114,7 +114,10 @@
             <form method="post" action="/servers/{{ s.id }}/enabled" class="inline server-quick">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
               <input type="hidden" name="enabled" value="{{ 'false' if s.enabled else 'true' }}">
-              <button type="submit" class="link">{{ 'Disable' if s.enabled else 'Enable' }}</button>
+              {# #124: the switch gates admission; it never aborts admitted work. Say it where
+                 an operator is about to click it. #}
+              <button type="submit" class="link"
+                      title="{{ 'Disable: no new requests are admitted; requests already running finish, and queued ones keep their place and drain. Disconnecting or deleting the server is what cuts them.' if s.enabled else 'Enable: routable again; its pins and discovered models are unchanged.' }}">{{ 'Disable' if s.enabled else 'Enable' }}</button>
             </form>
           {% endif %}
         </div>
