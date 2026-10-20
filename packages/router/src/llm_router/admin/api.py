@@ -30,6 +30,7 @@ from ..schemas.admin import (
 from ..security import new_invite_code
 from ..settings_runtime import (
     RUNTIME_SETTINGS,
+    clear_runtime_setting,
     defaults,
     get_runtime_overrides,
     set_runtime_setting,
@@ -215,7 +216,14 @@ async def update_settings(
         if key not in RUNTIME_SETTINGS:
             raise HTTPException(status_code=422, detail=f"Unknown setting: {key}")
         try:
-            await set_runtime_setting(key, value)
+            if value is None:
+                # #121: PUT merges, so removing an override needs an explicit signal — a
+                # `null` value drops it and the key reverts to its env/startup default,
+                # mirroring the settings page's Reset action. Idempotent: clearing a key
+                # that carries no override is a no-op.
+                await clear_runtime_setting(key)
+            else:
+                await set_runtime_setting(key, value)
         except (ValueError, TypeError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 

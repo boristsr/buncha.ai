@@ -327,6 +327,45 @@ curl -s -X POST "$BASE/admin/api/v1/servers/7/refresh" -H "Authorization: Bearer
 This re-detects the engine family and re-reads context + capabilities for **every** advertised model.
 The same action is the **"Refresh models"** button on the servers page.
 
+### 4.6 Health marking: when the UI calls a server offline or "unreachable" (#121)
+
+Two surfaces feed a server's `status`, and the UI badge wording follows #115: the internal
+`degraded` is displayed as **unreachable**.
+
+**Direct servers.** Liveness is the health loop (§4.5): one cycle every
+`health_check_interval_s` (default **60 s**; the loop sleeps *first*, so the first probe after a
+router restart lands one interval in). A probe success sets `online` immediately; probe failures
+are counted consecutively and only `health_failure_threshold` **consecutive** failures (default
+**3**) mark `degraded` — which is also what excludes the server from routing. A server that dies
+between probes is therefore marked **2–3 × interval after it died** (120–180 s at defaults: the
+next three cycles each record a failure). Recovery needs one successful probe (0–60 s). Both
+numbers are runtime-editable knobs (§5, `GET /settings` shows bounds): interval 1–3600 s,
+threshold 1–100; the loop re-reads them every cycle, so a change takes effect on the next cycle
+without a restart.
+
+This delay is not a 3-minute routing hole: the consecutive-failure rule is *anti-flap hysteresis
+for the status badge*, while live traffic reacts in seconds — every failed request records a bad
+outcome in the server's sliding window and the routing score carries a
+`w_err · (1 − error_rate)` term, so a dead server is de-prioritized after a handful of requests.
+The marking gate is deliberately wide because engine restarts and model swaps routinely take
+1–3 minutes (their probes time out meanwhile) while the server otherwise serves fine: with
+threshold 1 the badge would flap on every swap.
+
+**Tunnel servers.** Liveness is the WebSocket itself, so marking is near-immediate: a clean close
+flips `offline` at once (queued requests fail, pins drop — §6.2); a half-open TCP connection is
+caught by the protocol's **45 s** silence timeout (`OFFLINE_TIMEOUT_S`, a fixed constant in
+`tunnel/protocol.py` that pairs with the agent heartbeat cadence — deliberately *not* a knob). A
+reconnect restores `online` at once and resets the failure count. Health probes run only while
+the tunnel is online and catch an engine that is down *inside* a live tunnel — same threshold
+rule.
+
+**What the window looks like from the outside.** Until the badge flips, a dead direct server is
+still eligible and requests sent to it fail as ordinary upstream/transport errors — visible
+immediately in the dashboard's last-hour graph as red error slices (#120) before the status
+wording changes. Once marked, its cached models answer `503 model_unavailable` + `Retry-After`
+(#32, capped ~5 min, #128). The consecutive-failure count is in-memory: a router restart resets
+marking progress (worst case threshold × interval again).
+
 ---
 
 ## 5. The rest of the surface
@@ -374,6 +413,9 @@ Both are scoped like the server CRUD surface: an admin sees every server, a norm
 ### Runtime settings (`/settings`) — admin only
 - `GET /settings` → `{effective, overrides, defaults}`.
 - `PUT /settings` with a flat object of runtime-editable keys, e.g. `{"signup_auto_approve": true}`.
+  PUT **merges** key-by-key; only the keys in the body are touched. A key sent as `null` drops its
+  override and reverts to the env/startup default — the REST counterpart of the settings page's
+  per-field Reset (#121).
   Unknown keys are rejected with `422`.
 
 ### Analytics (`/analytics`)

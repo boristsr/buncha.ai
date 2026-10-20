@@ -109,6 +109,20 @@ def test_settings_api_update_and_reset():
         bad = c.put("/admin/api/v1/settings", json={"queue_global_depth": 0})
         assert bad.status_code == 422
 
+        # #121: PUT *merges*, so the REST way to undo an override is an explicit `null` —
+        # it drops the override and the key reverts live to its default, mirroring the
+        # settings page's Reset. Other overrides in the body scope are untouched.
+        nulled = c.put("/admin/api/v1/settings", json={"queue_global_depth": None})
+        assert nulled.status_code == 200
+        assert "queue_global_depth" not in nulled.json()["overrides"]
+        assert nulled.json()["effective"]["queue_global_depth"] == default_depth
+        assert get_settings().queue_global_depth == default_depth  # restored in the live app
+        assert nulled.json()["overrides"]["score_w_tps"] == 0.5
+        # Clearing a key with no override is an idempotent no-op; unknown keys still 422.
+        again = c.put("/admin/api/v1/settings", json={"queue_global_depth": None})
+        assert again.status_code == 200
+        assert c.put("/admin/api/v1/settings", json={"nope": None}).status_code == 422
+
         # SSR reset restores defaults.
         reset = c.post("/settings/reset", data={"csrf_token": _csrf(c)}, follow_redirects=False)
         assert reset.status_code == 303
