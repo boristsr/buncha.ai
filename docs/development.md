@@ -107,6 +107,15 @@ Match these when adding code; several are backed by DB constraints or shared hel
 - **Namespaced ids.** Virtual profiles and discovered models are namespaced (e.g. `server/model`)
   so the same bare model name on two servers stays distinct. Reuse the existing helpers rather than
   hand-rolling separators.
+- **Surrogate ids.** Internal entities get an integer autoincrement primary key — SQLite's rowid
+  alias, the cheapest and most local index there is (monotonic append, ≤ 8-byte keys), and numeric
+  is safe because every id-keyed surface (`/admin/.../{id}` API and SSR paths) sits behind
+  owner-or-admin auth while the `/v1` surface identifies models by **name**, never by internal id.
+  Objects whose identity exists *outside* the database take a string natural key instead
+  (`response_state.response_id` is engine-issued, `invite_code.code`, `setting.key`). If a feature
+  ever needs a client-visible unguessable id (share links, public webhooks), add a per-table
+  `uuid.uuid7()` external column (stdlib since Python 3.14; time-ordered, so index-local) rather
+  than replacing rowid pk — the scheme was evaluated and kept in #119.
 - **Slug names + active-scoped uniqueness.** Server / username / profile names are slugs
   (`[A-Za-z0-9_.-]`) and unique **among active rows** (partial unique indexes like
   `ix_server_name_active`). Deleting tombstones the row (`deleted_at`) so the name frees up; do not
