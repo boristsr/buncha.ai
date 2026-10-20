@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import os
 import socket
 import time
@@ -403,6 +404,34 @@ async def test_stuck_load_times_out_to_503_model_warming_without_touching_engine
         assert int(r.headers["retry-after"]) >= 1
         assert events == []                 # the engine was never handed a completion request
         assert await _log_rows(m_b) == []   # a gate skip is an admission refusal: no row
+    finally:
+        await _teardown(client, engine, router)
+
+
+async def test_stream_request_to_a_wedged_warm_model_is_refused_before_any_delta():
+    """#126 stream twin: the warm guard gates admission, not transport — a `stream: true` request
+    against a wedged-warming model gets the same 503 `model_warming` + Retry-After envelope, the
+    SSE never begins, and the engine is still never attempted."""
+    uid = uuid.uuid4().hex[:8]
+    m_b = f"lmsstuck-{uid}"
+    events: list[tuple[str, str, int]] = []
+    engine_app = _make_jit_engine({m_b: 0.6}, events, kind="lmstudio", external={m_b: None})
+    engine, router, key, _sid, client = await _boot(engine_app)
+    try:
+        with _settings(warm_state_cache_s=0.3, warm_wait_timeout_s=0.6):
+            async with client.stream(
+                "POST", "/v1/chat/completions",
+                headers={"Authorization": f"Bearer {key}"},
+                json={"model": m_b, "messages": [{"role": "user", "content": "hello"}], "stream": True},
+            ) as r:
+                status, ctype = r.status_code, r.headers.get("content-type", "")
+                body = (await r.aread()).decode("utf-8", "replace")
+        assert status == 503, body
+        assert json.loads(body)["error"]["code"] == "model_warming"
+        assert "event-stream" not in ctype      # admission refused: the SSE stream was never opened
+        assert int(r.headers.get("retry-after", "0")) >= 1
+        assert events == []                     # the engine was never handed a completion request
+        assert await _log_rows(m_b) == []       # same admission-refusal rule on the stream transport
     finally:
         await _teardown(client, engine, router)
 

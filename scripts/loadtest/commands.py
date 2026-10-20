@@ -12,6 +12,7 @@ import sys
 import time
 from collections import Counter, deque
 from dataclasses import dataclass, field
+from typing import Any
 
 from .client import ModelSpec, Outcome, RouterClient, percentile
 
@@ -31,6 +32,94 @@ def _select(models: list[ModelSpec], model_filter: str | None) -> list[ModelSpec
 
 
 @dataclass
+class TransportStats:
+    """Per-transport counters (#126): the same view Stats keeps globally, split by the transport each
+    request actually rode (JSON POST vs SSE stream), so a mixed `--stream-pct` run attributes latency,
+    TTFB, and faults per transport instead of blending them into one average."""
+
+    total: int = 0
+    ok: int = 0
+    status_hist: Counter[int] = field(default_factory=Counter)
+    error_hist: Counter[str] = field(default_factory=Counter)
+    lat_window: deque[int] = field(default_factory=lambda: deque(maxlen=2000))
+    ttfb_window: deque[int] = field(default_factory=lambda: deque(maxlen=2000))
+
+    def record(self, outcome: Outcome) -> None:
+        self.total += 1
+        self.status_hist[outcome.status_code] += 1
+        if outcome.ok:
+            self.ok += 1
+            if outcome.latency_ms:
+                self.lat_window.append(outcome.latency_ms)
+            if outcome.ttfb_ms is not None:
+                self.ttfb_window.append(outcome.ttfb_ms)
+        else:
+            self.error_hist[outcome.error or "unknown"] += 1
+
+    def summary(self) -> dict[str, Any]:
+        """The same numbers in JSON form (batchsoak `--json-out` transport split)."""
+        out: dict[str, Any] = {
+            "sent": self.total, "ok": self.ok,
+            "by_status": dict(self.status_hist), "by_error": dict(self.error_hist),
+            "lat_ms_p50": percentile(list(self.lat_window), 50), "lat_ms_p95": percentile(list(self.lat_window), 95),
+        }
+        if self.ttfb_window:
+            out["ttfb_ms_p50"] = percentile(list(self.ttfb_window), 50)
+            out["ttfb_ms_p95"] = percentile(list(self.ttfb_window), 95)
+        return out
+
+    def line(self, name: str) -> str:
+        rate = 100.0 * self.ok / self.total if self.total else 0.0
+        parts = [
+            f"[{name}] requests={self.total} ok={self.ok} rate={rate:.1f}%",
+            "status: " + _hist(self.status_hist),
+            "errors: " + (_hist(self.error_hist) if self.error_hist else "none"),
+            f"latency_ms p50={percentile(list(self.lat_window), 50):.0f} "
+            f"p95={percentile(list(self.lat_window), 95):.0f}",
+        ]
+        if self.ttfb_window:
+            parts.append(
+                f"ttfb_ms p50={percentile(list(self.ttfb_window), 50):.0f} "
+                f"p95={percentile(list(self.ttfb_window), 95):.0f}"
+            )
+        return "  ".join(parts)
+
+
+class TransportMix:
+    """Per-request transport choice (#126): ``pct``% of eligible requests ride the SSE path, the rest JSON.
+
+    Embedding-flagged specs are never eligible — embeddings have no SSE form (#113) — so the mix splits
+    exactly the chat-style requests, where stream-vs-JSON failover semantics differ. At 0 or 100 the mix
+    consumes no randomness, so a pure default or `--stream` run behaves like before.
+    """
+
+    def __init__(self, pct: float, rng: random.Random) -> None:
+        self.pct = max(0.0, min(100.0, float(pct)))
+        self._rng = rng
+
+    @property
+    def mixed(self) -> bool:
+        return 0.0 < self.pct < 100.0
+
+    def pick(self, spec: ModelSpec | None = None) -> bool:
+        if spec is not None and spec.embedding:
+            return False
+        if self.pct >= 100.0:
+            return True
+        if self.pct <= 0.0:
+            return False
+        return self._rng.random() * 100.0 < self.pct
+
+    def note(self) -> str:
+        if self.mixed:
+            return (f"transport mix: {self.pct:.0f}% of eligible requests ride the SSE path, the rest the "
+                    "JSON path (embeddings are never eligible — they have no SSE form)")
+        if self.pct >= 100.0:
+            return "transport: every eligible request rides the SSE path (--stream)"
+        return "transport: every request takes the JSON path"
+
+
+@dataclass
 class Stats:
     """Aggregate outcome counters + a rolling latency window for percentiles."""
 
@@ -46,10 +135,16 @@ class Stats:
     transport_errors: int = 0
     consecutive_failures: int = 0
     max_consecutive_failures: int = 0
+    # #126: JSON-vs-SSE split, filled for every run (every Outcome carries its transport); reported
+    # only when both buckets actually saw traffic, so single-transport reports stay as they were.
+    buckets: dict[str, TransportStats] = field(
+        default_factory=lambda: {"json": TransportStats(), "stream": TransportStats()}
+    )
 
     def record(self, outcome: Outcome) -> None:
         self.total += 1
         self.status_hist[outcome.status_code] += 1
+        (self.buckets["stream"] if outcome.streamed else self.buckets["json"]).record(outcome)
         if outcome.status_code == 0:
             self.transport_errors += 1
         if outcome.ok:
@@ -97,6 +192,18 @@ class Stats:
         server_5xx = sum(v for k, v in self.status_hist.items() if 500 <= k < 600)
         transport = self.status_hist.get(0, 0)
         return f"attribution: 4xx_probe_or_request={client_4xx}  5xx_upstream={server_5xx}  transport={transport}"
+
+    def transport_lines(self) -> list[str]:
+        """#126: the per-transport split — only printed when a run genuinely mixed transports."""
+        j, s = self.buckets["json"], self.buckets["stream"]
+        if not j.total or not s.total:
+            return []
+        pct = 100.0 * s.total / self.total
+        return [
+            f"transport mix: {s.total}/{self.total} requests rode the SSE path ({pct:.1f}%)",
+            j.line("json"),
+            s.line("stream"),
+        ]
 
 
 def _hist(counter: Counter) -> str:
@@ -218,12 +325,14 @@ async def cmd_random(
 
 async def cmd_stress(
     client: RouterClient, *, requests: int, concurrency: int, prompt: str, stream: bool,
-    model_filter: str | None = None,
+    model_filter: str | None = None, stream_pct: float | None = None,
 ) -> int:
     models = _select(await client.list_models(), model_filter)
     if not models:
         print("no models advertised for this key")
         return 1
+    rng = random.Random()
+    mix = TransportMix(stream_pct if stream_pct is not None else (100.0 if stream else 0.0), rng)
     _header(
         "Concurrency stress — many in-flight requests across the model surface",
         ["priority queueing + slot acquisition (503 full / 504 queue-timeout)", "load balancing across servers",
@@ -231,15 +340,15 @@ async def cmd_stress(
         [f"{requests} total requests dispatched as asyncio tasks, capped to {concurrency} concurrent in-flight "
          f"requests over a single shared {concurrency}-connection client (so keep-alive reuse is exercised); "
          "a misclassified model is retried on the alternate route, so throughput reflects engine behaviour "
-         "rather than probe mismatches"],
+         "rather than probe mismatches",
+         mix.note()],  # #126: --stream-pct runs attribute faults per transport
     )
     stats = Stats()
-    rng = random.Random()
     lock = asyncio.Lock()
 
     async def one() -> None:
         spec = rng.choice(models)
-        outcome = await _probe_one(client, spec, prompt, stream)
+        outcome = await _probe_one(client, spec, prompt, mix.pick(spec))
         async with lock:  # single-threaded loop, but keeps the record explicit
             stats.record(outcome)
 
@@ -255,6 +364,8 @@ async def cmd_stress(
     print("\n--- stress summary ---")
     for line in stats.summary_lines():
         print(line)
+    for line in stats.transport_lines():  # #126: per-transport split (mixed runs only)
+        print(line)
     thr = stats.total / elapsed if elapsed > 0 else 0.0
     print(f"elapsed={elapsed:.1f}s  throughput={thr:.1f} req/s  concurrency={concurrency}  "
           f"queue_events(503+504)={stats.queue_events()}")
@@ -265,7 +376,7 @@ async def cmd_soak(
     client: RouterClient, *, duration: float, concurrency: int, prompt: str, stream: bool,
     report_interval: float, delay: float, model_filter: str | None = None,
     failfast_after: int = 8, failfast_timeout: float = 15.0,
-    cool_off: float = 60.0, cool_off_after: int = 3,
+    cool_off: float = 60.0, cool_off_after: int = 3, stream_pct: float | None = None,
 ) -> int:
     try:
         models = _select(await client.list_models(), model_filter)
@@ -275,6 +386,10 @@ async def cmd_soak(
     if not models:
         print("no models advertised for this key")
         return 1
+    stats = Stats()
+    rng = random.Random()
+    # #126: per-request transport choice; pct None → the legacy all-or-nothing `stream` flag.
+    mix = TransportMix(stream_pct if stream_pct is not None else (100.0 if stream else 0.0), rng)
     _header(
         f"Soak — continuous load for {duration:.0f}s at concurrency {concurrency}",
         ["sustained connection stability / keep-alive", "queueing under continuous load",
@@ -288,10 +403,9 @@ async def cmd_soak(
          f"{failfast_timeout:.0f}s (recorded as transport stalls) instead of tying a worker up until the "
          f"request timeout; a model failing {cool_off_after}x in a row is cooled off for "
          f"{cool_off:.0f}s (kept in the pick pool once the window passes so the outage keeps being measured). "
-         "A dead engine is a REPORTED result — the soak always reaches --duration and prints the summary."],
+         "A dead engine is a REPORTED result — the soak always reaches --duration and prints the summary.",
+         mix.note()],  # #126: --stream-pct runs attribute faults per transport
     )
-    stats = Stats()
-    rng = random.Random()
     sem = asyncio.Semaphore(concurrency)
     deadline = time.monotonic() + duration
     stop = asyncio.Event()
@@ -324,11 +438,11 @@ async def cmd_soak(
             print(f"  [cool-off] {spec.id} for {cool_off:.0f}s after {cool_off_after} consecutive failures")
             sys.stdout.flush()
 
-    async def one_attempt(spec: ModelSpec) -> Outcome:
+    async def one_attempt(spec: ModelSpec, use_stream: bool) -> Outcome:
         # Fail-fast while a failure streak is active: cap the attempt so a wedged/dead engine
         # can only burn `failfast_timeout`, never the full per-request timeout per worker slot.
         fail_fast = stats.consecutive_failures >= failfast_after
-        probe = _probe_one(client, spec, prompt, stream)
+        probe = _probe_one(client, spec, prompt, use_stream)
         if not fail_fast:
             return await probe
         return await asyncio.wait_for(probe, timeout=failfast_timeout)
@@ -337,17 +451,19 @@ async def cmd_soak(
         nonlocal stall_guard_trips
         while not stop.is_set() and time.monotonic() < deadline:
             spec = pick_model()
+            use_stream = mix.pick(spec)  # #126: this request's transport — synthesized faults carry it too
             try:
                 async with sem:
-                    outcome = await one_attempt(spec)
+                    outcome = await one_attempt(spec, use_stream)
             except asyncio.CancelledError:
                 raise
             except TimeoutError:
                 stall_guard_trips += 1
                 outcome = Outcome(spec.id, "stall_guard", False,
-                                  error=f"stall_guard_timeout({failfast_timeout:.0f}s)")
+                                  error=f"stall_guard_timeout({failfast_timeout:.0f}s)", streamed=use_stream)
             except Exception as exc:  # a broken worker must never end the soak — record + continue
-                outcome = Outcome(spec.id, "probe", False, error=f"worker_error:{exc.__class__.__name__}")
+                outcome = Outcome(spec.id, "probe", False, error=f"worker_error:{exc.__class__.__name__}",
+                                  streamed=use_stream)
             book_model(spec, outcome)
             stats.record(outcome)
             if delay:
@@ -362,11 +478,13 @@ async def cmd_soak(
             prev_total = stats.total
             rate = 100.0 * stats.ok / stats.total if stats.total else 0.0
             cooling = sum(1 for until in cool_until.values() if until > time.monotonic())
+            transport = (f" json={stats.buckets['json'].total} stream={stats.buckets['stream'].total}"
+                         if mix.mixed else "")  # #126: per-transport counts in mixed checkpoint lines
             print(
                 f"  [soak t={stats.total:>6} reqs] success_rate={rate:.1f}% "
                 f"recent_reqs={done:>4} p50={percentile(window, 50):.0f}ms p95={percentile(window, 95):.0f}ms "
                 f"streak_fail={stats.consecutive_failures:>3} reconnects={stats.transport_errors:>3} "
-                f"cooling_off={cooling:>2} stall_guard={stall_guard_trips:>3}"
+                f"cooling_off={cooling:>2} stall_guard={stall_guard_trips:>3}{transport}"
             )
             # Flush so redirected progress lands on disk live: a soak is meant to report periodically,
             # and block-buffering (file redirection) would lose every checkpoint if the run is cut short.
@@ -388,6 +506,8 @@ async def cmd_soak(
 
     print("\n--- soak final summary ---")
     for line in stats.summary_lines():
+        print(line)
+    for line in stats.transport_lines():  # #126: per-transport split (mixed runs only)
         print(line)
     print(f"queue_events(503+504)={stats.queue_events()}  duration={duration:.0f}s  concurrency={concurrency}")
     print(f"cool_off_events={cool_off_events}  stall_guard_trips={stall_guard_trips}")

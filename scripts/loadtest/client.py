@@ -62,6 +62,10 @@ class Outcome:
     # payload is validated (_post_json rejects structurally bad embeddings envelopes outright).
     embeddings: int = 0
     embed_dim: int = 0
+    # #126: which transport this outcome came from — True when the request rode the SSE path.
+    # Set only by _stream_chat (and the embeddings stream guard), so the load commands can split
+    # latency/TTFB and error attribution per transport in a mixed `--stream-pct` run.
+    streamed: bool = False
 
     @property
     def status_class(self) -> str:
@@ -288,7 +292,7 @@ class RouterClient:
         """
         if spec.embedding and stream:
             return Outcome(spec.id, "/v1/embeddings", False,
-                           error="stream_not_supported_for_embeddings", feature=feature)
+                           error="stream_not_supported_for_embeddings", feature=feature, streamed=True)
         if spec.embedding:
             return await self._post_json(spec, "/v1/embeddings", body, feature=feature)
         if stream:
@@ -362,7 +366,7 @@ class RouterClient:
                     payload_text = (await resp.aread()).decode("utf-8", "replace")
                     return Outcome(spec.id, endpoint, False, resp.status_code,
                                    int((time.perf_counter() - start) * 1000), error=f"http_{resp.status_code}",
-                                   feature=feature, detail=_truncate(payload_text))
+                                   feature=feature, detail=_truncate(payload_text), streamed=True)
                 async for line in resp.aiter_lines():
                     if not line:
                         continue
@@ -379,9 +383,9 @@ class RouterClient:
                         break
         except httpx.HTTPError as exc:
             return Outcome(spec.id, endpoint, False, error=f"stream_error:{exc.__class__.__name__}",
-                           feature=feature)
+                           feature=feature, streamed=True)
         latency_ms = int((time.perf_counter() - start) * 1000)
         return Outcome(spec.id, f"{endpoint} (stream)", True, 200, latency_ms, ttfb_ms=ttfb_ms,
                        detail=f"chunks={chunks}", feature=feature, tool_calls=tool_calls,
                        completion_tokens=completion_tokens, content_chars=answer_chars,
-                       reasoning_chars=reasoning_chars, reasoning_tokens=reasoning_tokens)
+                       reasoning_chars=reasoning_chars, reasoning_tokens=reasoning_tokens, streamed=True)

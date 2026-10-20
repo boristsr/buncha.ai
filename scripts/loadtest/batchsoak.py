@@ -24,6 +24,10 @@ such engines want to be driven, and measures the gate paths deliberately:
   healthy run must show.
 - outage hardening shared with `soak` (#94): per-model cool-off streaks (a worker is forced off
   a cooling model immediately) and the fail-fast attempt cap. A dead engine stays reported data.
+- `--stream-pct N` (#126) mixes transports per request: ~N% of chat requests ride the SSE path and
+  the rest take JSON (embeddings are never eligible — they have no SSE form), so stream and
+  non-stream fault/failover behaviour collide in ONE run under the same queue/pin dynamics. The
+  report splits latency, TTFB, and error attribution per transport.
 
 The pool is every model the key advertises — **chat and embeddings both** (#113): an
 embedding-flagged model rides the same sticky-phase machinery on its own route
@@ -47,7 +51,7 @@ from typing import Any
 import httpx
 
 from .client import ModelSpec, Outcome, RouterClient, percentile
-from .commands import Stats, _header, _select
+from .commands import Stats, TransportMix, _header, _select
 
 WARM_PROMPT = "warm"
 
@@ -118,6 +122,7 @@ async def cmd_batchsoak(
     cool_off: float = 60.0, cool_off_after: int = 3,
     failfast_after: int = 8, failfast_timeout: float = 15.0,
     sampler: object | None = None, json_file: Any | None = None,
+    stream_pct: float | None = None,
 ) -> int:
     try:
         models = _select(await client.list_models(), model_filter)
@@ -130,6 +135,9 @@ async def cmd_batchsoak(
         return 1
     embed_n = sum(1 for m in pool_models if m.embedding)
 
+    rng = random.Random()
+    # #126: per-request transport choice; pct None → the legacy all-or-nothing `stream` flag.
+    mix = TransportMix(stream_pct if stream_pct is not None else (100.0 if stream else 0.0), rng)
     _header(
         f"Batch-affinity soak — {len(pool_models)} model(s) "
         f"({len(pool_models) - embed_n} chat, {embed_n} embedding), {concurrency} sticky worker(s), {duration:.0f}s",
@@ -149,7 +157,8 @@ async def cmd_batchsoak(
          f"(grace {drain_grace:.0f}s) instead of being cancelled",
          "model picks are size-weighted by id hint" + (" (uniform with --no-weight)" if weighted else ""),
          "admin analytics sampled at every checkpoint" if sampler is not None
-         else "admin analytics NOT sampled (pass --admin-token for per-server attribution)"],
+         else "admin analytics NOT sampled (pass --admin-token for per-server attribution)",
+         mix.note()],  # #126: --stream-pct splits the run across transports per request
     )
 
     # ---------------------------------------------------------------- warm-up sweep
@@ -182,7 +191,6 @@ async def cmd_batchsoak(
 
     pool = [spec for spec in pool_models for _ in range(size_weight(spec.id) if weighted else 1)] or list(pool_models)
     stats = Stats()
-    rng = random.Random()
     by_model: dict[str, int] = {}
     switches = 0
     queue_episodes = 0
@@ -245,7 +253,8 @@ async def cmd_batchsoak(
         idle_event.clear()
         try:
             fail_fast = stats.consecutive_failures >= failfast_after
-            probe = client.send_feature(spec, feature=feature, body=request_body(spec), stream=stream)
+            use_stream = mix.pick(spec)  # #126: this request's transport (embeddings never eligible)
+            probe = client.send_feature(spec, feature=feature, body=request_body(spec), stream=use_stream)
             try:
                 if fail_fast:
                     outcome = await asyncio.wait_for(probe, timeout=failfast_timeout)
@@ -256,9 +265,10 @@ async def cmd_batchsoak(
             except TimeoutError:
                 stall_guard_trips += 1
                 outcome = Outcome(spec.id, f"batch ({feature})", False,
-                                  error=f"stall_guard_timeout({failfast_timeout:.0f}s)")
+                                  error=f"stall_guard_timeout({failfast_timeout:.0f}s)", streamed=use_stream)
             except Exception as exc:  # a broken request path must never end the soak
-                outcome = Outcome(spec.id, f"batch ({feature})", False, error=f"worker_error:{exc.__class__.__name__}")
+                outcome = Outcome(spec.id, f"batch ({feature})", False, error=f"worker_error:{exc.__class__.__name__}",
+                                  streamed=use_stream)
             book_model(spec, outcome)
             stats.record(outcome)
             by_model[spec.id] = by_model.get(spec.id, 0) + 1
@@ -308,6 +318,8 @@ async def cmd_batchsoak(
             "t": round(elapsed(), 1), "sent": stats.total, "ok": stats.ok,
             "by_status": {str(k): v for k, v in stats.status_hist.items()},
             "by_model": dict(by_model),
+            # #126: per-transport split — sent/ok, status+error histograms, latency, stream TTFB.
+            "transport": {name: stats.buckets[name].summary() for name in ("json", "stream")},
             "lat_ms_p50": percentile(list(stats.lat_window), 50),
             "lat_ms_p95": percentile(list(stats.lat_window), 95),
             "lat_ms_p99": percentile(list(stats.lat_window), 99),
@@ -350,6 +362,9 @@ async def cmd_batchsoak(
                 f"switches={switches:>3} queue_episodes={queue_episodes:>3} cooling={cooling:>2} "
                 f"stall_guard={stall_guard_trips:>3}"
             )
+            if mix.mixed:  # #126: per-transport counts ride every checkpoint
+                j, s = stats.buckets["json"], stats.buckets["stream"]
+                print(f"  [transport] json={j.total}(ok {j.ok}) stream={s.total}(ok {s.ok})")
             if snap_rows:
                 print(f"  [servers] {_server_line(snap_rows)}")
             sys.stdout.flush()
@@ -385,6 +400,8 @@ async def cmd_batchsoak(
 
     print("\n--- batchsoak final summary ---")
     for line in stats.summary_lines():
+        print(line)
+    for line in stats.transport_lines():  # #126: per-transport split (mixed runs only)
         print(line)
     print(
         f"queue_events(503+504)={stats.queue_events()}  duration={duration:.0f}s  concurrency={concurrency}  "

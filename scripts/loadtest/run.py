@@ -22,6 +22,17 @@ from .realtime import _RealtimeConnection, cmd_realtime
 from .reasoning import DEFAULT_EFFORTS, DEFAULT_KNOB, REASONING_PROMPT, cmd_reasoning
 
 
+def _pct_arg(text: str) -> float:
+    """Validate --stream-pct: a 0..100 transport ratio (#126)."""
+    try:
+        value = float(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"must be a number 0..100, got {text!r}") from exc
+    if not 0.0 <= value <= 100.0:
+        raise argparse.ArgumentTypeError(f"must be within 0..100, got {value}")
+    return value
+
+
 def _build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--base-url", default=os.environ.get("LLM_ROUTER_BASE_URL", DEFAULT_BASE_URL))
@@ -52,6 +63,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p_stress = sub.add_parser("stress", parents=[common], help="concurrency stress across the model surface")
     p_stress.add_argument("--requests", type=int, default=200)
     p_stress.add_argument("--concurrency", type=int, default=16)
+    p_stress.add_argument(
+        "--stream-pct", type=_pct_arg, default=None, metavar="PCT",
+        help="mixed transport run (#126): ~PCT%% of chat requests ride SSE, the rest JSON (embeddings are "
+             "always non-stream); replaces --stream, splits the report's stats per transport",
+    )
 
     p_features = sub.add_parser(
         "features", parents=[common],
@@ -102,6 +118,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p_soak = sub.add_parser("soak", parents=[common], help="long soak with periodic stability summaries")
     p_soak.add_argument("--duration", type=float, default=3600.0, help="seconds to keep loading (default 1h)")
     p_soak.add_argument("--concurrency", type=int, default=8)
+    p_soak.add_argument(
+        "--stream-pct", type=_pct_arg, default=None, metavar="PCT",
+        help="mixed transport soak (#126): ~PCT%% of chat requests ride SSE, the rest JSON (embeddings are "
+             "always non-stream); replaces --stream, splits the report's stats per transport",
+    )
     p_soak.add_argument("--report-interval", type=float, default=30.0)
     p_soak.add_argument("--delay", type=float, default=0.0, help="per-request delay, seconds (rate limiter)")
     p_soak.add_argument(
@@ -169,6 +190,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p_batch.add_argument(
         "--json-out", help="append one JSON stats line per checkpoint to this file (machine-readable soak)",
     )
+    p_batch.add_argument(
+        "--stream-pct", type=_pct_arg, default=None, metavar="PCT",
+        help="mixed transport batchsoak (#126): ~PCT%% of chat requests ride SSE, the rest JSON (embeddings "
+             "are never eligible); replaces --stream, splits checkpoints and --json-out stats per transport",
+    )
 
     return parser
 
@@ -196,6 +222,7 @@ async def _dispatch(client: RouterClient, args: argparse.Namespace, json_file: A
         return await cmd_stress(
             client, requests=args.requests, concurrency=args.concurrency,
             prompt=args.prompt, stream=args.stream, model_filter=args.filter,
+            stream_pct=args.stream_pct,
         )
     if args.command == "features":
         return await cmd_features(
@@ -217,7 +244,7 @@ async def _dispatch(client: RouterClient, args: argparse.Namespace, json_file: A
             stream=args.stream, report_interval=args.report_interval, delay=args.delay,
             model_filter=args.filter, failfast_after=args.failfast_after,
             failfast_timeout=args.failfast_timeout, cool_off=args.cool_off,
-            cool_off_after=args.cool_off_after,
+            cool_off_after=args.cool_off_after, stream_pct=args.stream_pct,
         )
     if args.command == "batchsoak":
         sampler = (
@@ -233,6 +260,7 @@ async def _dispatch(client: RouterClient, args: argparse.Namespace, json_file: A
             weighted=args.weighted, model_filter=args.filter, cool_off=args.cool_off,
             cool_off_after=args.cool_off_after, failfast_after=args.failfast_after,
             failfast_timeout=args.failfast_timeout, sampler=sampler, json_file=json_file,
+            stream_pct=args.stream_pct,
         )
     return 2
 
@@ -294,6 +322,9 @@ def _execute(args: argparse.Namespace, api_key: str, json_file: Any = None) -> i
 def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
+    # #126: --stream is the all-or-nothing legacy knob; --stream-pct is the mixed one — pick one.
+    if getattr(args, "stream_pct", None) is not None and args.stream:
+        parser.error("--stream and --stream-pct are mutually exclusive: choose one transport policy")
     api_key = _resolve_api_key(args)
     if api_key is None:
         parser.error("no client key: pass --api-key, --key-file, or set LLM_ROUTER_API_KEY")

@@ -1,4 +1,4 @@
-"""Non-stream pre-first-byte failover accounting and bounded backoff (#104).
+"""Pre-first-byte failover accounting and bounded backoff (#104; stream twins #126).
 
 The 2026-10-20 soak made non-stream client traffic look like transport failures, but the
 audit (see #104) showed the router already fails over *before the first byte* when an
@@ -9,6 +9,10 @@ retry lands seconds later, not microseconds later (`failover_backoff_s`).
 The soak's 1:1 client failures were single-candidate models: with no second server,
 failover has nowhere to go. These tests always give the request a real second candidate
 and assert the rescue, the rows, and the backoff bounds.
+
+#126 adds `stream: true` twins of each non-stream assertion: the rescue, the pause, the
+passthrough and the transport-error accounting must hold identically at the pre-first-delta
+boundary, where a stream client could otherwise be left half-served.
 """
 from __future__ import annotations
 
@@ -222,6 +226,19 @@ async def _chat(h, model: str) -> tuple[httpx.Response, float]:
     return r, time.monotonic() - t0
 
 
+async def _stream(h, model: str) -> tuple[int, str, str, float]:
+    """Streaming twin of `_chat`: returns (status, content-type, full body, elapsed)."""
+    t0 = time.monotonic()
+    async with h["client"].stream(
+        "POST", "/v1/chat/completions",
+        headers={"Authorization": f"Bearer {h['key']}"},
+        json={"model": model, "messages": [{"role": "user", "content": "hello"}], "stream": True},
+    ) as r:
+        status, ctype = r.status_code, r.headers.get("content-type", "")
+        body = (await r.aread()).decode("utf-8", "replace")
+    return status, ctype, body, time.monotonic() - t0
+
+
 # --------------------------------------------------------------------------- non-stream rescue
 async def test_nonstream_5xx_is_rescued_by_the_second_server_after_a_pause():
     """Engine A 500s the request; before the first byte reaches the client the router
@@ -320,6 +337,68 @@ async def test_transport_error_attempt_is_looked_up_and_rescued_with_a_pause():
         with _settings(failover_backoff_s=0.4):
             r, elapsed = await _chat(h, model)
         assert r.status_code == 200 and r.json()["served_by"] == "B", r.text
+        assert elapsed >= 0.4, f"no bounded pause between attempts ({elapsed:.3f}s)"
+        rows = await _log_rows(model)
+        assert [(row.server_id, row.status, row.error_class) for row in rows] == [
+            (h["servers"][0], 0, "transport_error"),
+            (h["servers"][1], 200, None),
+        ], [(row.server_id, row.status, row.error_class) for row in rows]
+    finally:
+        await _teardown(h)
+
+
+# --------------------------------------------------------------------------- stream twins (#126)
+async def test_stream_zero_backoff_skips_the_pause():
+    """Stream twin of the zero-backoff rescue: with `failover_backoff_s=0` the stream attempt is
+    re-dispatched without pause and the client still receives a clean 200 SSE from B."""
+    model = f"fo-{uuid.uuid4().hex[:8]}"
+    h = await _boot_two(model, {"fail": True}, {"stream_ok": True})
+    try:
+        with _settings(failover_backoff_s=0.0):
+            status, ctype, body, elapsed = await _stream(h, model)
+        assert status == 200 and "text/event-stream" in ctype, (status, ctype)
+        assert "Hello" in body and "[DONE]" in body, body
+        assert elapsed < 0.35, f"paused anyway ({elapsed:.3f}s)"
+        assert len(h["hits"][0]) == 1 and len(h["hits"][1]) == 1
+    finally:
+        await _teardown(h)
+
+
+async def test_stream_both_servers_failing_passes_through_the_last_answer():
+    """Stream twin of the double-failure passthrough: no rescue exists, the SSE never begins, and
+    the last-attempted engine's 500 body reaches the client as a plain error envelope — with
+    exactly one pause between the two attempts."""
+    model = f"fo-{uuid.uuid4().hex[:8]}"
+    h = await _boot_two(model, {"fail": True}, {"fail": True})
+    try:
+        with _settings(failover_backoff_s=0.4):
+            status, ctype, body, elapsed = await _stream(h, model)
+        assert status == 500, body
+        assert "event-stream" not in ctype  # the failure lands pre-delta, never mid-stream
+        assert "B-fail" in body  # passthrough of the last-attempted candidate's body
+        assert len(h["hits"][0]) == 1 and len(h["hits"][1]) == 1
+        assert 0.4 <= elapsed < 0.85, f"pause count wrong ({elapsed:.3f}s)"  # one pause only
+        rows = await _log_rows(model)
+        assert [(row.server_id, row.status, row.error_class) for row in rows] == [
+            (h["servers"][0], 500, "upstream_5xx"),
+            (h["servers"][1], 500, "upstream_5xx"),
+        ], [(row.server_id, row.status, row.error_class) for row in rows]
+    finally:
+        await _teardown(h)
+
+
+async def test_stream_transport_error_attempt_is_rescued_with_a_pause():
+    """Stream twin of the transport-error rescue: engine A's listener is gone before the attempt,
+    the stream attempt records status 0 / transport_error, and B answers a clean 200 SSE after a
+    bounded pause — a dead candidate never leaves a stream request half-open."""
+    model = f"fo-{uuid.uuid4().hex[:8]}"
+    h = await _boot_two(model, {}, {"stream_ok": True})
+    try:
+        await _shutdown(*h["engines"][:1])  # A was discovered online, then its engine dies
+        with _settings(failover_backoff_s=0.4):
+            status, ctype, body, elapsed = await _stream(h, model)
+        assert status == 200 and "text/event-stream" in ctype, (status, ctype)
+        assert "Hello" in body and "[DONE]" in body, body
         assert elapsed >= 0.4, f"no bounded pause between attempts ({elapsed:.3f}s)"
         rows = await _log_rows(model)
         assert [(row.server_id, row.status, row.error_class) for row in rows] == [

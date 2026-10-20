@@ -82,6 +82,8 @@ server) and, if that route errors, retries once on the other route before markin
                         (e.g. --filter apoc, --filter 0.8b) — see "Choosing load shape" below
 --prompt TEXT           chat prompt (default "Reply with exactly one word.")
 --stream                exercise the SSE streaming path instead of non-stream JSON
+                        (stress/soak/batchsoak instead accept --stream-pct to mix the two per
+                         request — see below; the two flags are mutually exclusive)
 --timeout SECONDS       per-request timeout      (default 120)
 --out PATH              append the whole run directly to PATH, flushed per write (#94):
                         no shell redirection needed, so a reclaimed console cannot eat the report
@@ -89,11 +91,13 @@ server) and, if that route errors, retries once on the other route before markin
 ```
 
 Stress:   `--requests N` (default 200)  `--concurrency N` (default 16)
+          `--stream-pct PCT` (#126): ~PCT% of chat requests ride SSE, the rest JSON
 Soak:     `--duration SECONDS` (default 3600 = 1h)  `--concurrency N` (default 8)
           `--report-interval SECONDS` (default 30)  `--delay SECONDS` (per-request rate limiter)
           `--failfast-after N` (default 8)  `--failfast-timeout SECONDS` (default 15)
           `--cool-off SECONDS` (default 60)  `--cool-off-after N` (default 3)  — see
           "Surviving an engine outage" below
+          `--stream-pct PCT` (#126): ~PCT% of chat requests ride SSE, the rest JSON
 Batchsoak: `--duration SECONDS` (default 3600 = 1h)  `--concurrency N` (default 2 sticky workers)
           `--delay SECONDS` (default 6, per-worker floor)  `--jitter SECONDS` (default 4 added at random)
           `--sticky-min/--sticky-max N` (default 15..28 requests per model phase)  `--max-tokens N` (default 24)
@@ -101,6 +105,7 @@ Batchsoak: `--duration SECONDS` (default 3600 = 1h)  `--concurrency N` (default 
           `--quiet SECONDS` (default 30)  `--drain-grace SECONDS` (default 120)  `--no-weight`
           `--cool-off`/`--cool-off-after`/`--failfast-after`/`--failfast-timeout` as for Soak
           `--admin-token TOKEN` (opt-in read-only per-server attribution)  `--json-out PATH`
+          `--stream-pct PCT` (#126): mix transports per request — see "Batch-affinity soak" below
           — see "Batch-affinity soak" below
 Random:   `--iterations N` (default 50)  `--report-every N` (default 10)
 Features: `--feature short|long|image|tools|queue` (repeatable; default: all five)
@@ -127,6 +132,9 @@ latency_ms: mean=… min=… p50=… p95=… p99=… max=…
 reconnects(transport): N  max_consecutive_failures: N
 attribution: 4xx_probe_or_request=N  5xx_upstream=N  transport=N
 queue_events(503+504)=N                     # stress / soak only
+transport mix: N/M requests rode the SSE path (P%)      # only when a run genuinely mixed transports
+[json] requests=… ok=… rate=…%  status: …  errors: …  latency_ms p50=… p95=…
+[stream] requests=… ok=… rate=…%  status: …  errors: …  latency_ms p50=… p95=…  ttfb_ms p50=… p95=…
 ```
 
 The **`attribution`** line is the one to trust when something looks alarming:
@@ -139,6 +147,11 @@ The **`attribution`** line is the one to trust when something looks alarming:
   a slot.
 - **transport** (`status 0`) counts connection-level failures (reconnects); `max_consecutive_failures`
   shows the worst sustained-failure streak.
+
+The **`transport mix`** block (#126) prints only when a run genuinely mixed transports (a
+`--stream-pct` run, or a `--stream` run whose pool holds embeddings): per-transport success rate,
+status/error histograms and latency — plus **TTFB** on the SSE side — so a stream-only fault cannot
+hide inside a blended average. Embeddings always count as `json` (they have no SSE form, #113).
 
 For a soak, a healthy run is **5xx_upstream=0, transport=0, queue_events=0** with a stable
 `max_consecutive_failures`. A drift of 502s late in a run (100% early, degrading later) is the
@@ -360,6 +373,12 @@ the gate path instead of randomizing it away:
   status + per-model histograms, latency percentiles, switches/queue-episodes/cool-off/stall-guard
   counters, per-server live snapshot when sampled) for post-run analysis; `--out` stays the
   human-readable report tee.
+- **Mixed transports per request** (`--stream-pct N`, #126) — ~N% of chat requests ride SSE and the
+  rest JSON inside the same sticky phases and queue dynamics, so stream and non-stream
+  fault/failover behaviour collide in ONE run; embeddings are never eligible (they have no SSE form).
+  Mixed checkpoints carry a `[transport] json=…(ok …) stream=…(ok …)` sub-line, every `--json-out`
+  line a `transport` split (sent/ok, status+error histograms, latency, stream TTFB), and the final
+  summary its `transport mix` + `[json]`/`[stream]` split lines.
 
 Cool-off and fail-fast hardening behave exactly as in `soak` (#94), with one batchsoak-specific
 twist: a sticky worker on a dying model is **forced off it immediately** once the model cools off,

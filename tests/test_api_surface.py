@@ -12,17 +12,20 @@ engine's own answer means:
 - any other upstream 4xx is forwarded verbatim: no pin, no success/failure verdict
 - an oversized body is refused before it is buffered
 - a tunneled request body bigger than one 16 MB frame survives, and the tunnel survives
+- stream twins of the failure-path rules (#126): a capability gap and an upstream refusal behave
+  identically for `stream: true` requests — the pre-first-delta boundary holds
 """
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import socket
 
 import httpx
 import uvicorn
 from fastapi import FastAPI, Request, Response
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from sqlmodel import select
 
 from llm_agent.client import connect_and_run
@@ -88,6 +91,12 @@ async def _chat(request: Request):
                        "param": "messages", "code": "context_length_exceeded"}},
             status_code=422,
         )
+    if body.get("stream"):  # #126: stream twins need the mock engine to answer in SSE form too
+        async def _sse():
+            yield 'data: {"choices":[{"delta":{"content":"hello"}}]}\n\n'
+            yield 'data: {"choices":[{"delta":{"content":" world"}}]}\n\n'
+            yield "data: [DONE]\n\n"
+        return StreamingResponse(_sse(), media_type="text/event-stream")
     return {
         "id": "chatcmpl-1", "object": "chat.completion", "model": model,
         "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"},
@@ -470,6 +479,51 @@ async def test_capability_gap_fails_over_without_pin_or_penalty():
         await _shutdown(engine, bare, router)
 
 
+async def test_capability_gap_fails_over_for_stream_requests_too():
+    """#126 stream twin: the pre-first-delta boundary must hold across a capability gap too — the
+    incapable server emits nothing, the client gets a clean 200 SSE from the server that can
+    answer, and the gap still costs no pin and no health penalty."""
+    engine_port, bare_port, router_port = _free_port(), _free_port(), _free_port()
+    engine = await _start(engine_app, engine_port)
+    _bare_advertises[:] = [f"chat-{engine_port}"]  # both servers advertise the same model
+    bare = await _start(bare_app, bare_port)
+    router = await _start(router_app, router_port)
+    incapable = capable = None
+    try:
+        admin_id = await _admin_id()
+        key, key_id = await _create_key(admin_id)
+        incapable = await _create_direct_server(admin_id, bare_port, name="bare")  # lower id: tried first
+        capable = await _create_direct_server(admin_id, engine_port, name="full")
+        metrics_registry.drop(incapable)
+        metrics_registry.drop(capable)
+        model = f"chat-{engine_port}"
+
+        async with _client(router_port, key) as client:
+            async with client.stream(
+                "POST", "/v1/chat/completions",
+                json={"model": model, "messages": [{"role": "user", "content": "hi"}], "stream": True},
+            ) as resp:
+                assert resp.status_code == 200, resp.status_code
+                assert "text/event-stream" in resp.headers.get("content-type", "")
+                body = (await resp.aread()).decode()
+        assert '"hello"' in body and "[DONE]" in body, body
+
+        rows = await _log_rows(model)
+        gap = [r for r in rows if r.error_class == "unsupported_endpoint"]
+        served = [r for r in rows if r.status == 200]
+        assert len(gap) == 1 and gap[0].server_id == incapable and gap[0].status == 404
+        assert len(served) == 1 and served[0].server_id == capable
+        assert metrics_registry.peek(incapable) is None  # the gap still costs no health sample
+        assert pin_table.get(key_id, model) == capable
+    finally:
+        for server_id in (incapable, capable):
+            if server_id is not None:
+                metrics_registry.drop(server_id)
+                pin_table.invalidate_server(server_id)
+        _bare_advertises[:] = []
+        await _shutdown(engine, bare, router)
+
+
 async def test_endpoint_missing_everywhere_is_an_openai_404():
     engine_port, router_port = _free_port(), _free_port()
     _bare_advertises[:] = [f"chat-{engine_port}"]
@@ -526,6 +580,41 @@ async def test_upstream_rejection_is_forwarded_without_pin_or_verdict():
 
         rows = await _log_rows(model)
         assert len(rows) == 1 and rows[0].error_class == "upstream_4xx" and rows[0].status == 422
+    finally:
+        if server_id is not None:
+            metrics_registry.drop(server_id)
+            pin_table.invalidate_server(server_id)
+        await _shutdown(engine, router)
+
+
+async def test_stream_upstream_rejection_answers_json_before_any_delta():
+    """#126 stream twin: an engine that refuses the request does so before any stream byte — the
+    `stream: true` client gets the engine's JSON error envelope (never a half-open SSE stream),
+    and the same no-verdict / no-pin rules apply."""
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(engine_app, engine_port)
+    router = await _start(router_app, router_port)
+    server_id = None
+    try:
+        admin_id = await _admin_id()
+        key, key_id = await _create_key(admin_id)
+        server_id = await _create_direct_server(admin_id, engine_port, name="direct")
+        metrics_registry.drop(server_id)
+        model = f"reject-{engine_port}"
+
+        async with _client(router_port, key) as client:
+            async with client.stream(
+                "POST", "/v1/chat/completions",
+                json={"model": model, "messages": [{"role": "user", "content": "hi"}], "stream": True},
+            ) as resp:
+                assert resp.status_code == 422, resp.status_code
+                assert "event-stream" not in resp.headers.get("content-type", "")
+                body = json.loads((await resp.aread()).decode())
+        assert body["error"]["code"] == "context_length_exceeded"  # the engine's own error, pre-delta
+
+        rt = metrics_registry.peek(server_id)
+        assert rt is not None and not rt.outcomes  # latency sampled, no verdict — as on the JSON path
+        assert pin_table.get(key_id, model) is None
     finally:
         if server_id is not None:
             metrics_registry.drop(server_id)
