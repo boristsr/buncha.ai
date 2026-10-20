@@ -203,6 +203,35 @@ Run migrations manually against a mounted data dir:
 docker compose run --rm router alembic -c packages/router/alembic.ini upgrade head
 ```
 
+### Upgrade semantics and the bootstrap trap
+
+The revision chain is single-head and linear, and `upgrade head` applies only the revisions
+newer than the `alembic_version` stamped inside the database file — so it replays nothing on a
+restart or redeploy of the same image (a clean no-op) and runs pending steps in order when a
+newer release lands on a persistent volume. The entrypoint's `set -e` makes a failing migration
+abort the container before the app starts, so a bad migration surfaces as a failed deploy rather
+than a half-migrated schema. Migrations complete in about a second, well inside the image's
+20 s healthcheck start period.
+
+**Bootstrap trap.** A database built by the app's `create_all` — from running `llm-router`
+directly against a production data dir, or from a container booted once with
+`LLM_ROUTER_RUN_MIGRATIONS=0` — has every table but no `alembic_version`. The next
+migration-enabled boot replays the baseline `create_table` and dies with
+`table modelpair already exists` (exit 1). Bring such a database under migration management by
+stamping it once, before any normal boot:
+
+```bash
+docker compose run --rm router alembic -c packages/router/alembic.ini stamp head
+```
+
+(`stamp head` is correct for a database created by the current code; for an older schema, stamp
+the revision matching that release instead.)
+
+Upgrades are forward-only: the entrypoint never runs `downgrade`, so rolling back an image
+against a volume that already carries a newer schema is not supported. Keep the service at one
+replica — SQLite is single-writer, and because the entrypoint migrates before the app starts, a
+redeploy (old task stops, new task starts) never has concurrent-migration exposure.
+
 ---
 
 ## 7. Health, readiness, and graceful shutdown
