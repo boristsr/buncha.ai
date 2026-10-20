@@ -64,34 +64,41 @@ async def health_check_cycle() -> None:
     for server_id, connect_mode, enabled in servers:
         if server_id is None:
             continue
-        # Only probe a server that is enabled and reachable: a direct server always, a tunnel
-        # server only while its WS is online. A disabled server (manual off, #33) or a tunnel
-        # server whose WS is down is not probed — but it is unavailable, so advance its backoff
-        # (#32) rather than probing it.
-        probeable = enabled and (
-            connect_mode != ConnectMode.tunnel or registry.is_online(server_id)
-        )
-        if not probeable:
-            # Not probed this cycle (WS down, or disabled): it is unavailable, so grow its backoff
-            # (#32) WITHOUT recording a probe failure — the endpoint owns tunnel liveness and a
-            # disabled server is intentionally off, so neither should feed the degraded threshold.
-            await advance_backoff(server_id)
-            continue
+        # Belt-and-braces (#128): one server row that raises for any reason must not abort the
+        # cycle for the rest of the fleet — every health transition downstream of the bad row
+        # silently stopped happening. Log it and move on to the next server.
+        try:
+            # Only probe a server that is enabled and reachable: a direct server always, a tunnel
+            # server only while its WS is online. A disabled server (manual off, #33) or a tunnel
+            # server whose WS is down is not probed — but it is unavailable, so advance its backoff
+            # (#32) rather than probing it.
+            probeable = enabled and (
+                connect_mode != ConnectMode.tunnel or registry.is_online(server_id)
+            )
+            if not probeable:
+                # Not probed this cycle (WS down, or disabled): it is unavailable, so grow its backoff
+                # (#32) WITHOUT recording a probe failure — the endpoint owns tunnel liveness and a
+                # disabled server is intentionally off, so neither should feed the degraded threshold.
+                await advance_backoff(server_id)
+                continue
 
-        if await discover_server(server_id):  # success also sets status online
-            if _failures.pop(server_id, 0):
-                log.info("health_recovered", server_id=server_id)
-            await reset_backoff(server_id)
-            continue
+            if await discover_server(server_id):  # success also sets status online
+                if _failures.pop(server_id, 0):
+                    log.info("health_recovered", server_id=server_id)
+                await reset_backoff(server_id)
+                continue
 
-        count = _failures.get(server_id, 0) + 1
-        _failures[server_id] = count
-        await record_probe_failure(server_id, count)
-        if count >= threshold:
-            await set_server_status(server_id, ServerStatus.degraded)
-            log.warning("health_degraded", server_id=server_id, consecutive_failures=count)
-        else:
-            log.info("health_probe_failed", server_id=server_id, consecutive_failures=count)
+            count = _failures.get(server_id, 0) + 1
+            _failures[server_id] = count
+            await record_probe_failure(server_id, count)
+            if count >= threshold:
+                await set_server_status(server_id, ServerStatus.degraded)
+                log.warning("health_degraded", server_id=server_id, consecutive_failures=count)
+            else:
+                log.info("health_probe_failed", server_id=server_id, consecutive_failures=count)
+        except Exception as exc:
+            # Deliberately broad (#128): whatever a bad row raises, the cycle must survive it.
+            log.warning("health_server_check_failed", server_id=server_id, error=str(exc))
 
 
 async def health_check_loop() -> None:

@@ -9,6 +9,11 @@ only authorized hosts are currently unavailable, gets a ``503`` with an exponent
 The wait starts at ``backoff_base_s`` and doubles per consecutive failed health probe, capped at
 ``backoff_max_s`` (~5 minutes). A successful probe resets the streak, so the backoff only persists
 "until the server becomes healthy again."
+
+Both the arithmetic and the persisted counter are bounded (#128): the doubling saturates at the cap,
+and ``backoff_attempt`` is clamped to the crossover attempt where the delay already equals the cap —
+a server down across many restarts could otherwise grow the column without limit until ``2 ** attempt``
+overflows float conversion and raises, which used to abort the whole health cycle.
 """
 from __future__ import annotations
 
@@ -19,12 +24,33 @@ from ..config import get_settings
 from ..db import get_session_factory
 from ..models import Server, utcnow
 
+# Hard ceiling on the doubling exponent (#128): 2**64 dwarfs any sane backoff cap, so beyond this
+# point the delay saturates at backoff_max_s and the clamp is behaviorally invisible — but it keeps
+# the float arithmetic safe for a `backoff_attempt` poisoned by older, unbounded code.
+_EXPONENT_CLAMP = 64
+
+
+def _attempt_ceiling(base: float, cap: float) -> int:
+    """The consecutive-failure count at which the delay first reaches ``cap``.
+
+    ``backoff_attempt`` exists only to feed ``backoff_delay``; once the delay saturates, further
+    growth is pointless and drifts toward the float ceiling that caused #128. Persisted attempts
+    stop at this crossover instead.
+    """
+    if cap <= base:
+        return 1
+    return math.ceil(math.log2(cap / base)) + 1
+
 
 def backoff_delay(attempt: int) -> float:
-    """Exponential backoff for the Nth consecutive failure (1-based), capped at ``backoff_max_s``."""
+    """Exponential backoff for the Nth consecutive failure (1-based), capped at ``backoff_max_s``.
+
+    The exponent is clamped (#128): an old ``backoff_attempt`` of 1000+ must return the cap, not
+    raise ``OverflowError: int too large to convert to float`` the way the unclamped doubling did.
+    """
     s = get_settings()
     attempt = max(1, attempt)
-    delay: float = min(s.backoff_base_s * (2 ** (attempt - 1)), s.backoff_max_s)
+    delay: float = min(s.backoff_base_s * (2 ** min(attempt - 1, _EXPONENT_CLAMP)), s.backoff_max_s)
     return delay
 
 
@@ -45,7 +71,15 @@ def retry_after_seconds(server: Server) -> int:
 
 
 async def record_probe_failure(server_id: int, attempt: int) -> None:
-    """Persist a server's consecutive-failure count and its next-retry time after a failed probe."""
+    """Persist a server's consecutive-failure count and its next-retry time after a failed probe.
+
+    The persisted attempt is clamped to ``_attempt_ceiling`` (#128): the delay it drives is already
+    capped there, so storing anything larger only serves to march the column toward the overflow
+    this fix prevents.
+    """
+    s = get_settings()
+    ceiling = _attempt_ceiling(s.backoff_base_s, s.backoff_max_s)
+    attempt = min(max(1, attempt), ceiling)
     delay = backoff_delay(attempt)
     factory = get_session_factory()
     async with factory() as session:
@@ -62,12 +96,20 @@ async def advance_backoff(server_id: int) -> None:
     tunnel WS is down, or it is disabled. Leaves the health probe-failure counter untouched (the
     endpoint owns tunnel liveness; a disabled server is intentionally off), so it does not feed the
     degraded threshold; it only advances the persisted backoff so requests to its cached models
-    get a growing Retry-After (#32)."""
+    get a growing Retry-After (#32).
+
+    The counter stops growing at ``_attempt_ceiling`` (#128): the Retry-After it produces is
+    already ``backoff_max_s`` there, so growing past that point was the unbounded drift that
+    overflowed the delay math and killed the health loop. A row already poisoned by the old code
+    self-heals on its next advance.
+    """
+    s = get_settings()
+    ceiling = _attempt_ceiling(s.backoff_base_s, s.backoff_max_s)
     factory = get_session_factory()
     async with factory() as session:
         server = await session.get(Server, server_id)
         if server is not None:
-            attempt = max(1, server.backoff_attempt + 1)
+            attempt = min(max(1, server.backoff_attempt + 1), ceiling)
             server.backoff_attempt = attempt
             server.backoff_until = utcnow() + timedelta(seconds=backoff_delay(attempt))
             session.add(server)
