@@ -9,13 +9,13 @@ SQLite datetime storage format.
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from sqlalchemy import case, func, or_
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from ..models import ClientKey, RequestLog, Server, ServerUser, ShareScope, User
+from ..models import ClientKey, RequestLog, Server, ServerUser, ShareScope, User, utcnow
 from ..routing.metrics import metrics_registry
 from ..routing.scheduler import scheduler_registry
 
@@ -100,6 +100,50 @@ async def usage_over_time(
         if status >= 400 or cls is not None:  # #125: transport failures count as errors too
             buckets[key]["errors"] += 1
     return [{"bucket": k, "count": v["count"], "errors": v["errors"]} for k, v in sorted(buckets.items())]
+
+
+async def minute_series(
+    db: AsyncSession, *, minutes: int, user_id: int | None = None
+) -> list[dict]:
+    """Per-minute throughput/errors/latency buckets for the last `minutes` minutes (#120).
+
+    Errors use the #125 predicate (status >= 400 **or** a recorded error_class, which also
+    captures status-0 transport failures). Unlike ``usage_over_time`` this back-fills empty
+    minutes with zero buckets: a graph needs a continuous timeline, and the final bucket is the
+    (partial) current minute, which is what makes the dashboard graph live. Timestamps are
+    tz-aware on both sides (UTCDateTime returns aware values on read, see models.utcnow).
+    """
+    last = utcnow().replace(second=0, microsecond=0)
+    first = last - timedelta(minutes=minutes - 1)
+    conds = _window([], first, user_id)
+    rows = (
+        await db.exec(select(
+            RequestLog.ts, RequestLog.status, RequestLog.error_class, RequestLog.latency_ms
+        ).where(*conds))
+    ).all()
+    buckets = {
+        last - timedelta(minutes=offset): [0, 0, 0.0, 0]  # count, errors, latency_sum, latency_n
+        for offset in range(minutes)
+    }
+    for ts, status, cls, lat in rows:
+        bucket = buckets.get(ts.replace(second=0, microsecond=0))
+        if bucket is None:
+            continue  # row outside the aligned bucket timeline (e.g. future-skewed ts)
+        bucket[0] += 1
+        if status >= 400 or cls is not None:
+            bucket[1] += 1
+        if lat is not None:
+            bucket[2] += lat
+            bucket[3] += 1
+    return [
+        {
+            "minute": k,
+            "count": v[0],
+            "errors": v[1],
+            "avg_latency_ms": round(v[2] / v[3], 1) if v[3] else None,
+        }
+        for k, v in sorted(buckets.items())
+    ]
 
 
 async def usage_by_server(

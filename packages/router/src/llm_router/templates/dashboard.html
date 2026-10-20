@@ -7,6 +7,23 @@
     Metrics below cover the last 24 hours.
   </p>
 
+  {# #120: with JavaScript the page refreshes itself; hidden stays until dashboard.js runs, #}
+  {# so a no-JS visitor is not promised live updates. #}
+  <p class="muted" id="live-note" hidden>
+    Live counts and the graph refresh every 5 s without a reload.
+  </p>
+
+  <section class="stats" id="live-state">
+    <div class="stat">
+      <span class="stat-value" id="live-active-total">{{ live_active }}</span>
+      <span class="stat-label">Requests in flight</span>
+    </div>
+    <div class="stat">
+      <span class="stat-value" id="live-queued-total">{{ live_queued }}</span>
+      <span class="stat-label">Requests queued</span>
+    </div>
+  </section>
+
   <section class="stats">
     <div class="stat">
       <span class="stat-value">{{ stats.total | nsep }}</span>
@@ -38,6 +55,13 @@
     </div>
   </section>
 
+  <h2>Last hour</h2>
+  <figure class="graph" id="hour-graph">{{ graph_svg | safe }}</figure>
+  <p class="muted graph-legend">
+    Bars: requests per minute (red = failed attempts) · dashed line: mean latency, own scale ·
+    minute buckets include the current (partial) minute.
+  </p>
+
   <h2>Servers</h2>
   <p class="muted">Servers you can access — your own plus any shared with you{% if not user.is_admin %} (servers you don't own are managed by their owner){% endif %}.</p>
   {% if servers %}
@@ -56,9 +80,10 @@
               {% if s.owner_id != user.id %}<span class="tag">shared · {{ s.owner }}</span>{% endif %}
             </td>
             <td>{{ s.connect_mode }}</td>
-            {# #115: same "unreachable" wording as the servers page. #}
-            <td><span class="status status-{{ s.status }}"{% if s.status == 'degraded' %} title="degraded: the health monitor cannot reach this engine, so it is excluded from routing"{% endif %}>{{ s.status | status_label }}</span></td>
-            <td>{{ s.active }} / {{ s.queued }} <span class="muted">of {{ s.max_concurrent }}</span></td>
+            {# #115: same "unreachable" wording as the servers page. #120: ids so the live #}
+            {# poll can refresh status and active/queued without a reload. #}
+            <td><span class="status status-{{ s.status }}"{% if s.status == 'degraded' %} title="degraded: the health monitor cannot reach this engine, so it is excluded from routing"{% endif %} id="live-status-{{ s.id }}">{{ s.status | status_label }}</span></td>
+            <td><span id="live-active-{{ s.id }}">{{ s.active }}</span> / <span id="live-queued-{{ s.id }}">{{ s.queued }}</span> <span class="muted">of {{ s.max_concurrent }}</span></td>
             <td>{{ s.ewma_ttfb_ms | nsep }}</td>
             <td>{{ s.ewma_latency_ms | nsep }}</td>
             <td>{{ s.ewma_tps | nsep }}</td>
@@ -95,4 +120,7 @@
   {% else %}
     <p class="muted">No requests logged yet.</p>
   {% endif %}
+
+  {# #120 progressive enhancement: without this script the page is a first-paint snapshot. #}
+  <script src="/static/dashboard.js"></script>
 {% endblock %}

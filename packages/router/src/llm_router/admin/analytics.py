@@ -102,6 +102,40 @@ async def get_live(
     return await analytics.server_status(db, user_id=user.id, is_admin=user.is_admin)
 
 
+@router.get("/dashboard")
+async def get_dashboard(
+    minutes: int = Query(default=60, ge=10, le=360),
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(session_scope),
+) -> dict:
+    """One poll payload for the live dashboard (#120): live per-server state, the in-flight and
+    queued totals, and the per-minute graph series for the last `minutes` minutes.
+
+    The SSR page renders the same numbers on first paint; ``static/dashboard.js`` polls this
+    endpoint every few seconds so the page updates without a manual refresh. Totals are summed
+    over the servers this viewer can see — the same scope as the server table — so the tiles
+    never describe traffic the page cannot account for.
+    """
+    servers = await analytics.server_status(db, user_id=user.id, is_admin=user.is_admin)
+    series = await analytics.minute_series(db, minutes=minutes, user_id=_scope(user))
+    return {
+        "servers": servers,
+        "totals": {
+            "active": sum(s["active"] for s in servers),
+            "queued": sum(s["queued"] for s in servers),
+        },
+        "series": [
+            {
+                "minute": b["minute"].isoformat(),
+                "count": b["count"],
+                "errors": b["errors"],
+                "avg_latency_ms": b["avg_latency_ms"],
+            }
+            for b in series
+        ],
+    }
+
+
 # --------------------------------------------------------------------------- routing analytics (§11)
 @router.get("/routing")
 async def get_routing(

@@ -1,0 +1,310 @@
+"""Live dashboard tests (#120).
+
+Covers the per-minute graph series (``minute_series``), the polling payload
+(``GET /admin/api/v1/analytics/dashboard``), the server-side SVG builder, and the SSR
+dashboard's live tiles / graph / live-updated table cells. RequestLog rows seeded by other
+tests stay out of the exact assertions by using fresh users and servers (the conftest
+fixture tombstones leftover servers after every test).
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+import uuid
+from datetime import datetime, timedelta
+
+from fastapi.testclient import TestClient
+from sqlmodel import select
+
+from llm_router import models
+from llm_router.admin.web import _hour_graph_svg
+from llm_router.db import get_engine, get_session_factory
+from llm_router.main import app
+from llm_router.models import ConnectMode, RequestLog, Server, User, utcnow
+from llm_router.monitor import analytics
+from llm_router.routing.scheduler import scheduler_registry
+from llm_router.security import hash_password
+
+ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+
+
+# --------------------------------------------------------------------------- helpers
+def _ensure_schema() -> None:
+    """Create the test schema (normally the TestClient lifespan does this; the direct
+    ``minute_series`` tests below never build the app, so they need it explicitly)."""
+
+    async def _go() -> None:
+        engine = get_engine()
+        async with engine.begin() as conn:
+            await conn.run_sync(models.SQLModel.metadata.create_all)
+
+    asyncio.run(_go())
+
+
+def _ensure_admin() -> int:
+    """Guarantee the bootstrap admin exists; return its id (owned-row scoping below)."""
+
+    async def _go() -> int:
+        engine = get_engine()
+        async with engine.begin() as conn:
+            await conn.run_sync(models.SQLModel.metadata.create_all)
+        factory = get_session_factory()
+        async with factory() as session:
+            admin = (await session.exec(select(User).where(User.username == ADMIN_USER))).first()
+            if admin is None:
+                admin = User(
+                    username=ADMIN_USER, password_hash=hash_password(ADMIN_PASS), is_admin=True
+                )
+                session.add(admin)
+                await session.commit()
+                await session.refresh(admin)
+            return admin.id
+
+    return asyncio.run(_go())
+
+
+def _ensure_user(username: str, password: str) -> int:
+    """Create a regular (non-admin) user directly and return its id."""
+
+    async def _go() -> int:
+        factory = get_session_factory()
+        async with factory() as session:
+            user = User(username=username, password_hash=hash_password(password))
+            session.add(user)
+            await session.commit()
+            await session.refresh(user)
+            return user.id
+
+    return asyncio.run(_go())
+
+
+def _login_as(client: TestClient, username: str, password: str) -> None:
+    client.get("/login")
+    token = client.cookies.get("lr_csrf")
+    r = client.post(
+        "/login",
+        data={"username": username, "password": password, "csrf_token": token},
+        follow_redirects=False,
+    )
+    assert r.status_code == 303
+
+
+def _login(client: TestClient) -> None:
+    _login_as(client, ADMIN_USER, ADMIN_PASS)
+
+
+def _seed_server(owner_id: int, name: str) -> int:
+
+    async def _go() -> int:
+        factory = get_session_factory()
+        async with factory() as session:
+            server = Server(
+                owner_id=owner_id, name=name, connect_mode=ConnectMode.direct,
+                engine_url="http://127.0.0.1:1",
+            )
+            session.add(server)
+            await session.commit()
+            await session.refresh(server)
+            return server.id
+
+    return asyncio.run(_go())
+
+
+def _seed_logs(rows: list[dict]) -> None:
+    """Insert RequestLog rows exactly as given (ts must be explicit for bucket math)."""
+
+    async def _go() -> None:
+        factory = get_session_factory()
+        async with factory() as session:
+            for row in rows:
+                session.add(RequestLog(**row))
+            await session.commit()
+
+    asyncio.run(_go())
+
+
+def _minute_series(user_id: int | None, minutes: int = 60) -> list[dict]:
+
+    async def _go() -> list[dict]:
+        factory = get_session_factory()
+        async with factory() as session:
+            return await analytics.minute_series(session, minutes=minutes, user_id=user_id)
+
+    return asyncio.run(_go())
+
+
+def _anchor() -> datetime:
+    """A timestamp safely inside the current minute (seeding and querying share it)."""
+    return utcnow().replace(second=0, microsecond=0) + timedelta(seconds=1)
+
+
+# --------------------------------------------------------------------------- minute_series
+def test_minute_series_buckets_backfills_and_prunes_out_of_window():
+    _ensure_schema()
+    uid = _ensure_user(f"series-{uuid.uuid4().hex[:8]}", "pw-series-123")
+    sid = _seed_server(uid, "series-owner")
+    floor = _anchor().replace(second=0, microsecond=0)
+    _seed_logs([
+        # current (partial) minute: 200s with latency → avg 200.0
+        {"user_id": uid, "server_id": sid, "model_requested": "m",
+         "ts": floor + timedelta(seconds=2), "status": 200, "latency_ms": 100.0},
+        {"user_id": uid, "server_id": sid, "model_requested": "m",
+         "ts": floor + timedelta(seconds=5), "status": 200, "latency_ms": 300.0},
+        # 3 minutes back: server error with latency
+        {"user_id": uid, "server_id": sid, "model_requested": "m",
+         "ts": floor - timedelta(minutes=3), "status": 500, "latency_ms": 900.0,
+         "error_class": "upstream_5xx"},
+        # 7 minutes back: #125 transport failure — status 0 counts as an error, no latency
+        {"user_id": uid, "server_id": sid, "model_requested": "m",
+         "ts": floor - timedelta(minutes=7), "status": 0, "error_class": "transport_error"},
+        # 61 minutes back: outside the window entirely
+        {"user_id": uid, "server_id": sid, "model_requested": "m",
+         "ts": floor - timedelta(minutes=61), "status": 200, "latency_ms": 1.0},
+    ])
+
+    series = _minute_series(uid)
+    by_minute = {b["minute"]: b for b in series}
+    assert len(series) == 60
+    # Continuous timeline: every minute floored(start)..floored(end), no gaps.
+    for i in range(1, 60):
+        assert series[i]["minute"] - series[i - 1]["minute"] == timedelta(minutes=1)
+    # Exact buckets (looked up by value, so a minute rollover during the test can't flake).
+    assert by_minute[floor] == {
+        "minute": floor, "count": 2, "errors": 0, "avg_latency_ms": 200.0,
+    }
+    b3 = by_minute[floor - timedelta(minutes=3)]
+    assert b3["count"] == 1 and b3["errors"] == 1 and b3["avg_latency_ms"] == 900.0
+    b7 = by_minute[floor - timedelta(minutes=7)]
+    assert b7["count"] == 1 and b7["errors"] == 1 and b7["avg_latency_ms"] is None
+    # A zero minute sits between the seeded ones (back-filled, not omitted).
+    empty = by_minute[floor - timedelta(minutes=2)]
+    assert empty == {"minute": floor - timedelta(minutes=2), "count": 0, "errors": 0,
+                     "avg_latency_ms": None}
+    assert floor - timedelta(minutes=61) not in by_minute
+    # The window is exactly the requested number of buckets ending at the current minute.
+    assert series[-1]["minute"] >= floor
+    assert series[0]["minute"] == series[-1]["minute"] - timedelta(minutes=59)
+
+
+def test_minute_series_scopes_to_own_requests_and_owned_servers():
+    """A viewer sees their own traffic and traffic on servers they own — nothing else."""
+    _ensure_schema()
+    uid_a = _ensure_user(f"scope-a-{uuid.uuid4().hex[:8]}", "pw-scope-123")
+    uid_b = _ensure_user(f"scope-b-{uuid.uuid4().hex[:8]}", "pw-scope-123")
+    sid_a = _seed_server(uid_a, "scope-a-srv")
+    sid_b = _seed_server(uid_b, "scope-b-srv")
+    floor = _anchor().replace(second=0, microsecond=0)
+    _seed_logs([
+        # A's own request on A's server — invisible to B (B neither made nor owns it).
+        {"user_id": uid_a, "server_id": sid_a, "model_requested": "m",
+         "ts": floor + timedelta(seconds=2), "status": 200},
+        # A's request that landed on B's server — visible to B (server-owner widening).
+        {"user_id": uid_a, "server_id": sid_b, "model_requested": "m",
+         "ts": floor + timedelta(seconds=3), "status": 404},
+    ])
+
+    bucket_b = next(b for b in _minute_series(uid_b) if b["minute"] == floor)
+    assert bucket_b["count"] == 1 and bucket_b["errors"] == 1  # only the request on B's server
+    # A made both requests, so it sees both; B's server is irrelevant to A's scope.
+    assert sum(b["count"] for b in _minute_series(uid_a)) == 2
+    assert sum(b["count"] for b in _minute_series(uid_b)) == 1
+
+
+# --------------------------------------------------------------------------- graph builder
+def test_hour_graph_svg_renders_bars_errors_and_latency_line():
+    series = [
+        {"count": 0, "errors": 0, "avg_latency_ms": None},
+        {"count": 4, "errors": 2, "avg_latency_ms": 120.0},
+        {"count": 2, "errors": 0, "avg_latency_ms": 60.0},
+    ]
+    svg = _hour_graph_svg(series)
+    assert svg.startswith('<svg viewBox="0 0 600 170"')
+    assert svg.count('class="graph-count"') == 2  # the zero minute renders no bar
+    assert svg.count('class="graph-error"') == 1  # red slice only where attempts failed
+    assert 'class="graph-latency"' in svg and "polyline" in svg  # >=2 timed minutes → line
+    assert "peak 4 req/min" in svg and "latency ≤ 120 ms" in svg
+    assert "last 3 min → now" in svg
+
+    single = _hour_graph_svg([{"count": 1, "errors": 1, "avg_latency_ms": 33.0}])
+    assert 'class="graph-latency-dot"' in single and "polyline" not in single
+    assert _hour_graph_svg([]) == ""
+    idle = _hour_graph_svg([{"count": 0, "errors": 0, "avg_latency_ms": None}] * 3)
+    assert "graph-count" not in idle and "peak 0 req/min" in idle  # scale fallback, no /0
+
+
+# --------------------------------------------------------------------------- endpoint
+def test_dashboard_endpoint_payload_totals_and_live_state():
+    admin_id = _ensure_admin()
+    sid = _seed_server(admin_id, "live-dash")
+    try:
+        async def _prime() -> None:
+            factory = get_session_factory()
+            async with factory() as session:
+                row = await session.get(Server, sid)
+                sched = scheduler_registry.get(row)
+                sched.active = 2
+                sched.queued = 3
+
+        asyncio.run(_prime())
+        floor = _anchor().replace(second=0, microsecond=0)
+        _seed_logs([
+            {"user_id": admin_id, "server_id": sid, "model_requested": "m",
+             "ts": floor + timedelta(seconds=2), "status": 200, "latency_ms": 150.0},
+        ])
+        with TestClient(app) as c:
+            anon = c.get("/admin/api/v1/analytics/dashboard")
+            assert anon.status_code == 401  # auth is required like every admin surface
+            _login(c)
+            clamp = c.get("/admin/api/v1/analytics/dashboard?minutes=5")
+            assert clamp.status_code == 422  # window clamped to 10..360 minutes
+            r = c.get("/admin/api/v1/analytics/dashboard")
+            assert r.status_code == 200
+            data = r.json()
+            assert set(data) == {"servers", "totals", "series"}
+            # Only this test's server is active (conftest tombstones leftovers), so the
+            # server list and the summed totals can be asserted exactly.
+            assert [s["id"] for s in data["servers"]] == [sid]
+            mine = data["servers"][0]
+            assert mine["active"] == 2 and mine["queued"] == 3  # live scheduler state
+            assert data["totals"] == {"active": 2, "queued": 3}
+            series = data["series"]
+            assert len(series) == 60
+            assert all(set(b) == {"minute", "count", "errors", "avg_latency_ms"} for b in series)
+            datetime.fromisoformat(series[0]["minute"])
+            datetime.fromisoformat(series[-1]["minute"])
+            # The seeded request (ts built on this test's `floor`) must land in the polled
+            # series. Admins see every row, so other tests' recent rows may add on top.
+            assert any(b["minute"] == floor.isoformat() and b["count"] >= 1 for b in series)
+    finally:
+        scheduler_registry.drop(sid)
+
+
+# --------------------------------------------------------------------------- SSR page
+def test_dashboard_ssr_renders_live_tiles_graph_and_cells():
+    admin_id = _ensure_admin()
+    sid = _seed_server(admin_id, "ssr-live")
+    floor = _anchor().replace(second=0, microsecond=0)
+    _seed_logs([
+        {"user_id": admin_id, "server_id": sid, "model_requested": "m",
+         "ts": floor + timedelta(seconds=2), "status": 200, "latency_ms": 100.0},
+        {"user_id": admin_id, "server_id": sid, "model_requested": "m",
+         "ts": floor + timedelta(seconds=3), "status": 502, "error_class": "upstream_5xx"},
+    ])
+    with TestClient(app) as c:
+        _login(c)
+        body = c.get("/").text
+        # Live tiles, the graph element + a real SVG, the enhancement note, and the per-server
+        # cell hooks that dashboard.js refreshes.
+        assert 'id="live-active-total"' in body and "Requests in flight" in body
+        assert 'id="live-queued-total"' in body and "Requests queued" in body
+        assert 'id="hour-graph"' in body and "<svg" in body and "graph-error" in body
+        assert "peak " in body  # the label row is part of the server-rendered graph
+        assert f'id="live-active-{sid}"' in body and f'id="live-status-{sid}"' in body
+        assert 'src="/static/dashboard.js"' in body
+        # The note promising auto-refresh stays hidden until dashboard.js unhides it —
+        # a no-JS visitor is not promised live updates.
+        assert '<p class="muted" id="live-note" hidden>' in body
+    with TestClient(app) as anon:
+        landing = anon.get("/").text
+        assert "Requests in flight" not in landing  # anonymous visitors keep the landing page

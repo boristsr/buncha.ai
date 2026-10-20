@@ -411,6 +411,69 @@ async def profile_password(
 
 
 # --------------------------------------------------------------------------- dashboard
+# Last-hour graph geometry (#120). static/dashboard.js redraws the identical geometry from
+# the live poll, so the two renderers must keep these constants in sync.
+_GRAPH_W = 600
+_GRAPH_H = 170
+_GRAPH_BASE = 152.0  # bars grow upward from this baseline
+_GRAPH_PLOT_H = 128.0
+_GRAPH_LAT_H = 124.0  # latency line uses its own scale, just below the label row
+
+
+def _hour_graph_svg(series: list[dict]) -> str:
+    """Inline SVG of the last hour (#120): bars = requests per minute (red fraction stacked
+    at the baseline = failures), dashed line = mean latency on its own scale. Rendered
+    server-side so the graph exists without JavaScript; the polling script replaces it with
+    the fresh series from the analytics dashboard endpoint.
+    """
+    n = len(series)
+    if not n:
+        return ""
+    peak_count = max((b["count"] for b in series), default=0)
+    max_lat = max((b["avg_latency_ms"] for b in series if b["avg_latency_ms"] is not None), default=0.0)
+    scale = peak_count or 1  # avoid /0 when the hour is idle
+    slot = _GRAPH_W / n
+    bw = slot * 0.7
+    parts = [f'<text class="graph-peak" x="2" y="14">peak {peak_count} req/min</text>']
+    if max_lat:
+        parts.append(
+            f'<text class="graph-peak graph-peak-latency" x="{_GRAPH_W // 2}" y="14" '
+            f'text-anchor="middle">latency ≤ {max_lat:.0f} ms</text>'
+        )
+    parts.append(f'<text class="graph-axis" x="{_GRAPH_W - 2}" y="14" text-anchor="end">last {n} min → now</text>')
+    for i, b in enumerate(series):
+        x = i * slot + (slot - bw) / 2
+        if b["count"]:
+            h = b["count"] / scale * _GRAPH_PLOT_H
+            parts.append(
+                f'<rect class="graph-count" x="{x:.1f}" y="{_GRAPH_BASE - h:.1f}" '
+                f'width="{bw:.1f}" height="{h:.1f}" rx="1"/>'
+            )
+        if b["errors"]:
+            eh = b["errors"] / scale * _GRAPH_PLOT_H
+            parts.append(
+                f'<rect class="graph-error" x="{x:.1f}" y="{_GRAPH_BASE - eh:.1f}" '
+                f'width="{bw:.1f}" height="{eh:.1f}" rx="1"/>'
+            )
+    lat_pts = [
+        (i * slot + slot / 2, _GRAPH_BASE - b["avg_latency_ms"] / max_lat * _GRAPH_LAT_H)
+        for i, b in enumerate(series)
+        if b["avg_latency_ms"] is not None
+    ] if max_lat else []
+    if len(lat_pts) > 1:
+        pts = " ".join(f"{x:.1f},{y:.1f}" for x, y in lat_pts)
+        parts.append(f'<polyline class="graph-latency" fill="none" points="{pts}"/>')
+    elif lat_pts:
+        x, y = lat_pts[0]
+        parts.append(f'<circle class="graph-latency-dot" cx="{x:.1f}" cy="{y:.1f}" r="2.5"/>')
+    aria = f"Requests per minute, errors, and mean latency over the last {n} minutes"
+    return (
+        f'<svg viewBox="0 0 {_GRAPH_W} {_GRAPH_H}" role="img" aria-label="{aria}">'
+        + "".join(parts)
+        + "</svg>"
+    )
+
+
 @router.get("/")
 async def dashboard(
     request: Request,
@@ -426,6 +489,10 @@ async def dashboard(
     servers = await analytics.server_status(db, user_id=user.id, is_admin=user.is_admin)
     recent = await analytics.recent_activity(db, user_id=scope, limit=15)
     stats = await analytics.summary(db, since=since, user_id=scope)
+    # #120: live tiles + last-hour graph. Totals are summed over the servers this viewer can
+    # see (same scope as the server table), mirroring what GET /admin/api/v1/analytics/dashboard
+    # returns to the polling script.
+    live_series = await analytics.minute_series(db, minutes=60, user_id=scope)
     # id → name for every server (including tombstoned ones) so recent activity can label
     # a server by name even after it is deleted; friendly names are not unique, so the id
     # is always shown alongside.
@@ -433,6 +500,9 @@ async def dashboard(
     return render(
         request, "dashboard.html", user=user,
         servers=servers, recent=recent, stats=stats, server_names=server_names,
+        live_active=sum(s["active"] for s in servers),
+        live_queued=sum(s["queued"] for s in servers),
+        graph_svg=_hour_graph_svg(live_series),
     )
 
 

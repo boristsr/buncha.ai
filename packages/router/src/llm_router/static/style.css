@@ -568,6 +568,25 @@ body.has-save-bar { padding-bottom: 4.5rem; }
   .landing-geo .geo-flow line:nth-of-type(4n+4) { animation-delay: 2.55s; }
 }
 
+/* Live dashboard graph (#120): server-rendered SVG, redrawn by dashboard.js from
+   GET /admin/api/v1/analytics/dashboard every poll. */
+.graph {
+  margin: 0.25rem 0 0.25rem;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.6rem 0.75rem;
+}
+.graph svg { display: block; width: 100%; height: auto; max-height: 210px; }
+.graph-legend { margin-top: 0.35rem; font-size: 0.82rem; }
+.graph-count { fill: var(--accent); }
+.graph-error { fill: var(--error); }
+.graph-latency { stroke: var(--success); stroke-width: 1.5; stroke-dasharray: 4 3; }
+.graph-latency-dot { fill: var(--success); }
+.graph-peak { fill: var(--muted); font-size: 11px; }
+.graph-peak-latency { fill: var(--success); }
+.graph-axis { fill: var(--muted); font-size: 11px; }
+
 /* Mobile formatting (#68): tighten spacing and let wide tables scroll instead of overflow. */
 .table-scroll { -webkit-overflow-scrolling: touch; }
 @media (max-width: 640px) {

@@ -213,8 +213,9 @@ def test_degraded_badge_reads_unreachable_everywhere():
         assert "retried automatically" in zone     # tooltip explains the recovery mechanism
         assert f"<strong>{online}</strong>" in page
 
-        # The dashboard table uses the same wording.
+        # The dashboard table uses the same wording. (#120 added live-poll hooks to these
+        # rows, so the slice window covers the extra attributes.)
         dash = c.get("/").text
-        dzone = dash[dash.index(unreachable) :][:300]
+        dzone = dash[dash.index(unreachable) :][:450]
         assert ">unreachable</span>" in dzone
         assert ">degraded<" not in dzone
