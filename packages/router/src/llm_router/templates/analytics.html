@@ -13,15 +13,15 @@
   </p>
 
   <section class="stats">
-    <div class="stat"><span class="stat-value">{{ stats.total }}</span><span class="stat-label">Requests</span></div>
-    <div class="stat"><span class="stat-value">{{ stats.errors }}</span><span class="stat-label">Errors</span></div>
+    <div class="stat"><span class="stat-value">{{ stats.total | nsep }}</span><span class="stat-label">Requests</span></div>
+    <div class="stat"><span class="stat-value">{{ stats.errors | nsep }}</span><span class="stat-label">Errors</span></div>
     <div class="stat"><span class="stat-value">{{ '%.1f%%' % (stats.error_rate * 100) }}</span><span class="stat-label">Error rate</span></div>
-    <div class="stat"><span class="stat-value">{{ stats.avg_latency_ms if stats.avg_latency_ms is not none else '—' }}</span><span class="stat-label">Avg latency (ms)</span></div>
-    <div class="stat"><span class="stat-value">{{ stats.avg_ttft_ms if stats.avg_ttft_ms is not none else '—' }}</span><span class="stat-label">Avg TTFT (ms)</span></div>
-    <div class="stat"><span class="stat-value">{{ stats.prompt_tokens }}</span><span class="stat-label">Prompt tokens</span></div>
-    <div class="stat"><span class="stat-value">{{ stats.completion_tokens }}</span><span class="stat-label">Completion tokens</span></div>
-    <div class="stat"><span class="stat-value">{{ stats.cached_tokens }}</span><span class="stat-label">Cached input</span></div>
-    <div class="stat"><span class="stat-value">{{ stats.uncached_tokens }}</span><span class="stat-label">Uncached input</span></div>
+    <div class="stat"><span class="stat-value">{{ stats.avg_latency_ms | nsep }}</span><span class="stat-label">Avg latency (ms)</span></div>
+    <div class="stat"><span class="stat-value">{{ stats.avg_ttft_ms | nsep }}</span><span class="stat-label">Avg TTFT (ms)</span></div>
+    <div class="stat"><span class="stat-value">{{ stats.prompt_tokens | nsep }}</span><span class="stat-label">Prompt tokens</span></div>
+    <div class="stat"><span class="stat-value">{{ stats.completion_tokens | nsep }}</span><span class="stat-label">Completion tokens</span></div>
+    <div class="stat"><span class="stat-value">{{ stats.cached_tokens | nsep }}</span><span class="stat-label">Cached input</span></div>
+    <div class="stat"><span class="stat-value">{{ stats.uncached_tokens | nsep }}</span><span class="stat-label">Uncached input</span></div>
   </section>
 
   <h2>Requests over time</h2>
@@ -29,14 +29,14 @@
     {% set max_count = series | map(attribute='count') | max %}
     <div class="chart">
       {% for b in series %}
-        <div class="bar-col" data-utc="{{ b.bucket | iso_utc }}" data-suffix="{{ b.count }} req, {{ b.errors }} err" title="{{ b.bucket.strftime('%Y-%m-%d %H:%M') }} — {{ b.count }} req, {{ b.errors }} err">
+        <div class="bar-col" data-utc="{{ b.bucket | iso_utc }}" data-suffix="{{ b.count | nsep }} req, {{ b.errors | nsep }} err" title="{{ b.bucket.strftime('%Y-%m-%d %H:%M') }} — {{ b.count | nsep }} req, {{ b.errors | nsep }} err">
           <div class="bar-err" style="height: {{ (b.errors / max_count * 100) if max_count else 0 }}%"></div>
           <div class="bar-ok" style="height: {{ ((b.count - b.errors) / max_count * 100) if max_count else 0 }}%"></div>
         </div>
       {% endfor %}
     </div>
     <p class="muted chart-legend">
-      Each bar is one hour (green = served, red = errored). Peak: {{ max_count }} req/hour.
+      Each bar is one hour (green = served, red = errored). Peak: {{ max_count | nsep }} req/hour.
     </p>
   {% else %}
     <p class="muted">No requests in this window.</p>
@@ -50,9 +50,9 @@
         {% for row in by_server %}
           <tr>
             <td>{% if row.server_name or row.server_id is not none %}{{ row.server_name or '' }} <span class="muted">#{{ row.server_id }}</span>{% else %}—{% endif %}</td>
-            <td>{{ row.count }}</td>
-            <td>{{ row.errors }}</td>
-            <td>{{ row.avg_latency_ms if row.avg_latency_ms is not none else '—' }}</td>
+            <td>{{ row.count | nsep }}</td>
+            <td>{{ row.errors | nsep }}</td>
+            <td>{{ row.avg_latency_ms | nsep }}</td>
           </tr>
         {% endfor %}
       </tbody>
@@ -67,7 +67,7 @@
       <thead><tr><th>Model</th><th>Requests</th></tr></thead>
       <tbody>
         {% for row in by_model %}
-          <tr><td>{{ row.model }}</td><td>{{ row.count }}</td></tr>
+          <tr><td>{{ row.model }}</td><td>{{ row.count | nsep }}</td></tr>
         {% endfor %}
       </tbody>
     </table>
@@ -83,14 +83,14 @@
         {% for row in by_user %}
           <tr>
             <td>{% if row.username or row.user_id is not none %}{{ row.username or '' }} <span class="muted">#{{ row.user_id }}</span>{% else %}anonymous{% endif %}</td>
-            <td>{{ row.count }}</td>
-            <td>{{ row.errors }}</td>
-            <td>{{ row.prompt_tokens }}</td>
-            <td>{{ row.cached_tokens }}</td>
-            <td>{{ row.uncached_tokens }}</td>
-            <td>{{ row.completion_tokens }}</td>
-            <td>{{ row.total_tokens }}</td>
-            <td>{{ row.avg_latency_ms if row.avg_latency_ms is not none else '—' }}</td>
+            <td>{{ row.count | nsep }}</td>
+            <td>{{ row.errors | nsep }}</td>
+            <td>{{ row.prompt_tokens | nsep }}</td>
+            <td>{{ row.cached_tokens | nsep }}</td>
+            <td>{{ row.uncached_tokens | nsep }}</td>
+            <td>{{ row.completion_tokens | nsep }}</td>
+            <td>{{ row.total_tokens | nsep }}</td>
+            <td>{{ row.avg_latency_ms | nsep }}</td>
           </tr>
         {% endfor %}
       </tbody>
@@ -107,14 +107,14 @@
         {% for row in by_key %}
           <tr>
             <td>{% if row.key_name or row.key_id is not none %}{{ row.key_name or '' }} <span class="muted">#{{ row.key_id }}</span>{% else %}anonymous{% endif %}</td>
-            <td>{{ row.count }}</td>
-            <td>{{ row.errors }}</td>
-            <td>{{ row.prompt_tokens }}</td>
-            <td>{{ row.cached_tokens }}</td>
-            <td>{{ row.uncached_tokens }}</td>
-            <td>{{ row.completion_tokens }}</td>
-            <td>{{ row.total_tokens }}</td>
-            <td>{{ row.avg_latency_ms if row.avg_latency_ms is not none else '—' }}</td>
+            <td>{{ row.count | nsep }}</td>
+            <td>{{ row.errors | nsep }}</td>
+            <td>{{ row.prompt_tokens | nsep }}</td>
+            <td>{{ row.cached_tokens | nsep }}</td>
+            <td>{{ row.uncached_tokens | nsep }}</td>
+            <td>{{ row.completion_tokens | nsep }}</td>
+            <td>{{ row.total_tokens | nsep }}</td>
+            <td>{{ row.avg_latency_ms | nsep }}</td>
           </tr>
         {% endfor %}
       </tbody>
@@ -131,22 +131,22 @@
   </p>
   <section class="stats">
     <div class="stat"><span class="stat-value">{{ '%.0f%%' % (routing.pin_hit_rate * 100) if routing.pin_hit_rate is not none else '—' }}</span><span class="stat-label">Pin hit rate</span></div>
-    <div class="stat"><span class="stat-value">{{ routing.pin_hit }}</span><span class="stat-label">Pin hits</span></div>
-    <div class="stat"><span class="stat-value">{{ routing.pin_renewed }}</span><span class="stat-label">Re-pinned</span></div>
-    <div class="stat"><span class="stat-value">{{ routing.pin_created }}</span><span class="stat-label">New pins</span></div>
+    <div class="stat"><span class="stat-value">{{ routing.pin_hit | nsep }}</span><span class="stat-label">Pin hits</span></div>
+    <div class="stat"><span class="stat-value">{{ routing.pin_renewed | nsep }}</span><span class="stat-label">Re-pinned</span></div>
+    <div class="stat"><span class="stat-value">{{ routing.pin_created | nsep }}</span><span class="stat-label">New pins</span></div>
     <div class="stat"><span class="stat-value">{{ '%.0f%%' % (routing.warm_ready_rate * 100) if routing.warm_ready_rate is not none else '—' }}</span><span class="stat-label">Warm (ready) rate</span></div>
-    <div class="stat"><span class="stat-value">{{ routing.warm_loading + routing.warm_unloaded }}</span><span class="stat-label">Cold dispatches</span></div>
+    <div class="stat"><span class="stat-value">{{ (routing.warm_loading + routing.warm_unloaded) | nsep }}</span><span class="stat-label">Cold dispatches</span></div>
   </section>
 
   <h2>Latency &amp; throughput</h2>
   <section class="stats">
-    <div class="stat"><span class="stat-value">{{ routing.avg_queue_wait_ms if routing.avg_queue_wait_ms is not none else '—' }}</span><span class="stat-label">Avg queue wait (ms)</span></div>
-    <div class="stat"><span class="stat-value">{{ routing.avg_ttft_ms if routing.avg_ttft_ms is not none else '—' }}</span><span class="stat-label">Avg prefill / TTFT (ms)</span></div>
-    <div class="stat"><span class="stat-value">{{ routing.avg_decode_ms if routing.avg_decode_ms is not none else '—' }}</span><span class="stat-label">Avg decode (ms)</span></div>
-    <div class="stat"><span class="stat-value">{{ routing.avg_latency_ms if routing.avg_latency_ms is not none else '—' }}</span><span class="stat-label">Avg total (ms)</span></div>
-    <div class="stat"><span class="stat-value">{{ routing.avg_prefill_tps if routing.avg_prefill_tps is not none else '—' }}</span><span class="stat-label">Prefill tok/s</span></div>
-    <div class="stat"><span class="stat-value">{{ routing.avg_decode_tps if routing.avg_decode_tps is not none else '—' }}</span><span class="stat-label">Decode tok/s</span></div>
-    <div class="stat"><span class="stat-value">{{ routing.avg_output_tps if routing.avg_output_tps is not none else '—' }}</span><span class="stat-label">Output tok/s</span></div>
+    <div class="stat"><span class="stat-value">{{ routing.avg_queue_wait_ms | nsep }}</span><span class="stat-label">Avg queue wait (ms)</span></div>
+    <div class="stat"><span class="stat-value">{{ routing.avg_ttft_ms | nsep }}</span><span class="stat-label">Avg prefill / TTFT (ms)</span></div>
+    <div class="stat"><span class="stat-value">{{ routing.avg_decode_ms | nsep }}</span><span class="stat-label">Avg decode (ms)</span></div>
+    <div class="stat"><span class="stat-value">{{ routing.avg_latency_ms | nsep }}</span><span class="stat-label">Avg total (ms)</span></div>
+    <div class="stat"><span class="stat-value">{{ routing.avg_prefill_tps | nsep }}</span><span class="stat-label">Prefill tok/s</span></div>
+    <div class="stat"><span class="stat-value">{{ routing.avg_decode_tps | nsep }}</span><span class="stat-label">Decode tok/s</span></div>
+    <div class="stat"><span class="stat-value">{{ routing.avg_output_tps | nsep }}</span><span class="stat-label">Output tok/s</span></div>
   </section>
 
   <h2>Routing by server</h2>
@@ -157,12 +157,12 @@
         {% for row in routing_servers %}
           <tr>
             <td>{% if row.server_name or row.server_id is not none %}{{ row.server_name or '' }} <span class="muted">#{{ row.server_id }}</span>{% else %}—{% endif %}</td>
-            <td>{{ row.requests }}</td>
+            <td>{{ row.requests | nsep }}</td>
             <td>{{ '%.0f%%' % (row.pin_hit_rate * 100) if row.pin_hit_rate is not none else '—' }}</td>
             <td>{{ '%.0f%%' % (row.warm_ready_rate * 100) if row.warm_ready_rate is not none else '—' }}</td>
-            <td>{{ row.avg_ttft_ms if row.avg_ttft_ms is not none else '—' }}</td>
-            <td>{{ row.avg_decode_ms if row.avg_decode_ms is not none else '—' }}</td>
-            <td>{{ row.avg_decode_tps if row.avg_decode_tps is not none else '—' }}</td>
+            <td>{{ row.avg_ttft_ms | nsep }}</td>
+            <td>{{ row.avg_decode_ms | nsep }}</td>
+            <td>{{ row.avg_decode_tps | nsep }}</td>
           </tr>
         {% endfor %}
       </tbody>
@@ -179,11 +179,11 @@
         {% for row in routing_models %}
           <tr>
             <td>{{ row.model }}</td>
-            <td>{{ row.requests }}</td>
+            <td>{{ row.requests | nsep }}</td>
             <td>{{ '%.0f%%' % (row.pin_hit_rate * 100) if row.pin_hit_rate is not none else '—' }}</td>
             <td>{{ '%.0f%%' % (row.warm_ready_rate * 100) if row.warm_ready_rate is not none else '—' }}</td>
-            <td>{{ row.avg_ttft_ms if row.avg_ttft_ms is not none else '—' }}</td>
-            <td>{{ row.avg_decode_tps if row.avg_decode_tps is not none else '—' }}</td>
+            <td>{{ row.avg_ttft_ms | nsep }}</td>
+            <td>{{ row.avg_decode_tps | nsep }}</td>
           </tr>
         {% endfor %}
       </tbody>

@@ -133,6 +133,28 @@ def _engine_label(raw: str | None) -> str:
 
 templates.env.filters["engine_label"] = _engine_label
 
+
+def _nsep(v) -> str:
+    """Thousands-separated number (#112).
+
+    Token totals and latency sums on the analytics/dashboard/requests tables run past four
+    digits and become unreadable in dense aligned columns. Ints get separators on every group;
+    floats keep up to ten fixed decimals (long enough to preserve the analytics-rounded values,
+    short enough to hide binary representation noise) with trailing zeros trimmed; ``None``
+    renders an em dash, so templates can write ``{{ x | nsep }}`` instead of repeating the
+    ``if x is not none else '—'`` dance. Percentages keep their own formatting.
+    """
+    if v is None:
+        return "—"
+    if isinstance(v, int):  # bool is an int subclass and formats fine as 0/1
+        return f"{v:,}"
+    s = f"{float(v):,.10f}"
+    return s.rstrip("0").rstrip(".")
+
+
+templates.env.filters["nsep"] = _nsep
+
+
 MIN_PASSWORD_LEN = 8
 
 router = APIRouter()

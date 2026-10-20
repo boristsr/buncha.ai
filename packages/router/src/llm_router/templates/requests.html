@@ -36,13 +36,13 @@
             <td>{{ r.model }}</td>
             <td>{% if r.server_name or r.server_id is not none %}{{ r.server_name or '' }} <span class="muted">#{{ r.server_id }}</span>{% else %}—{% endif %}</td>
             <td class="{{ 'badge-err' if r.status >= 400 else 'badge-ok' }}">{{ r.status }}</td>
-            <td>{{ r.queue_wait_ms if r.queue_wait_ms is not none else '—' }}</td>
-            <td>{{ r.ttft_ms if r.ttft_ms is not none else '—' }}</td>
-            <td>{{ r.latency_ms if r.latency_ms is not none else '—' }}</td>
-            <td>{{ r.prompt_tokens or 0 }} / {{ r.completion_tokens or 0 }}</td>
-            <td>{{ r.cached_tokens if r.cached_tokens is not none else '—' }} / {{ r.uncached_tokens if r.uncached_tokens is not none else '—' }}</td>
-            <td>{{ r.prefill_tps if r.prefill_tps is not none else '—' }}</td>
-            <td>{{ r.decode_tps if r.decode_tps is not none else '—' }}</td>
+            <td>{{ r.queue_wait_ms | nsep }}</td>
+            <td>{{ r.ttft_ms | nsep }}</td>
+            <td>{{ r.latency_ms | nsep }}</td>
+            <td>{{ (r.prompt_tokens or 0) | nsep }} / {{ (r.completion_tokens or 0) | nsep }}</td>
+            <td>{{ r.cached_tokens | nsep }} / {{ r.uncached_tokens | nsep }}</td>
+            <td>{{ r.prefill_tps | nsep }}</td>
+            <td>{{ r.decode_tps | nsep }}</td>
             <td>{{ r.pin_state or '—' }}</td>
             <td>{{ r.model_status or '—' }}</td>
           </tr>
