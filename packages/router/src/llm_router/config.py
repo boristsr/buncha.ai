@@ -138,6 +138,32 @@ class Settings(BaseSettings):
     # server becomes healthy again.
     backoff_base_s: float = 1.0
     backoff_max_s: float = 300.0
+    # Warm-handoff guard (#103): gate requests to a cold or mid-swap model on a
+    # single-model server, so client traffic never lands in the window where the engine
+    # refuses every attempt in milliseconds. Kill switch: set False to route exactly as
+    # before (failover absorbs swap-window 5xx instead of preventing them).
+    warm_guard_enabled: bool = True
+    # Native engine load-state reads (LM Studio /api/v0/models, Ollama /api/ps) are cached
+    # this long per server; it is also the poll interval while waiting out a "loading" state.
+    warm_state_cache_s: float = 2.0
+    # A model proven warm (native state / probe / served request) stays believed warm for
+    # up to this long; on a single-model server a served request for a *different* model
+    # clears it immediately (swap inference).
+    warm_valid_s: float = 120.0
+    # An internal 1-token warm-up probe waits this long for a JIT engine to load the model
+    # and answer.
+    warm_probe_timeout_s: float = 180.0
+    # When the engine reports the model as "loading", wait this long for it to finish.
+    warm_wait_timeout_s: float = 60.0
+    # After a failed warm probe, skip that candidate for this long.
+    warm_cooldown_s: float = 30.0
+    # An upstream 5xx that arrives faster than this is the swap-window signature: it
+    # demotes the model's warm verdict so the next arrival re-checks before real traffic.
+    warm_instant_failure_ms: int = 150
+    # Failover backoff (#104): pause before transparently retrying the next candidate after
+    # an upstream 5xx / transport failure, so a retry never hammers a mid-swap engine.
+    # 0 disables the pause.
+    failover_backoff_s: float = 0.25
     # Retention (§9): prune RequestLog / ServerMetrics older than this many days, and
     # expired ResponseState, on this cadence.
     request_log_retention_days: int = 30

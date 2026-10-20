@@ -68,6 +68,10 @@ class ServerScheduler:
         self.single_model_mode = single_model_mode
         self.active_by_model: dict[str, int] = {}
         self.current_model: str | None = None
+        # Warm-handoff guard (#103): models with an internal warm-up probe in flight. While a
+        # model is probing, no slot — even a free one — may be granted to a request for it:
+        # the engine is mid-load, and a real request landing in that window is refused.
+        self.probing: set[str] = set()
 
     def headroom(self, model: str | None = None) -> int:
         free = max(0, self.max_concurrent - self.active)
@@ -95,14 +99,27 @@ class ServerScheduler:
         """Non-blocking slot grab (§5 step 7). Returns True if a slot was taken.
 
         A single-model server rejects a different-model grab even when slots are free:
-        that request must wait for the current model's batch to drain (#98).
+        that request must wait for the current model's batch to drain (#98). A model
+        with a warm-up probe in flight is also rejected (#103): the probe itself is
+        the request that triggers the engine-side load.
         """
         if self.closed or self.active >= self.max_concurrent:
+            return False
+        if model in self.probing:
             return False
         if self.single_model_mode and self._model_gate_closed(model):
             return False
         self._occupy(model)
         return True
+
+    def begin_probe(self, model: str) -> None:
+        """Mark `model` as warming: grants for it are blocked until end_probe (#103)."""
+        self.probing.add(model)
+
+    def end_probe(self, model: str) -> None:
+        self.probing.discard(model)
+        # Waiters held out of the swap window can go now if the engine warmed up.
+        self._dispatch_next()
 
     def enqueue(self, entry: QueueEntry) -> None:
         heap = self.owner_heap if entry.user_id == self.owner_id else self.shared_heap
@@ -127,17 +144,27 @@ class ServerScheduler:
             self.current_model = next(iter(self.active_by_model), None)
         self._dispatch_next()
 
-    def _pop_next(self) -> QueueEntry | None:
+    def _pop_next(self, exclude: set[str] | None = None) -> QueueEntry | None:
         # Owner pass first, then shared pass (§6.2). Cancelled entries are skipped.
-        while self.owner_heap:
-            entry = heapq.heappop(self.owner_heap)
-            if not entry.cancelled:
-                return entry
-        while self.shared_heap:
-            entry = heapq.heappop(self.shared_heap)
-            if not entry.cancelled:
-                return entry
-        return None
+        # `exclude` (probing models, #103) parks matching entries in a stash and re-pushes
+        # them, exactly like _pop_for_model's affinity rescan.
+        stashed: list[tuple[list[QueueEntry], QueueEntry]] = []
+        found: QueueEntry | None = None
+        for heap in (self.owner_heap, self.shared_heap):
+            while heap:
+                entry = heapq.heappop(heap)
+                if entry.cancelled:
+                    continue
+                if exclude and entry.model in exclude:
+                    stashed.append((heap, entry))
+                    continue
+                found = entry
+                break
+            if found is not None:
+                break
+        for heap, entry in stashed:
+            heapq.heappush(heap, entry)
+        return found
 
     def _pop_for_model(self, model: str) -> QueueEntry | None:
         """Owner→shared passes restricted to waiters targeting `model` (#98 affinity).
@@ -179,15 +206,18 @@ class ServerScheduler:
             entry: QueueEntry | None = None
             if self.single_model_mode and self.active_by_model:
                 # Busy: freed slots go only to waiters for an in-flight model. Other-model
-                # waiters stay queued until that model has fully drained (#98).
+                # waiters stay queued until that model has fully drained (#98). A model with
+                # a warm probe in flight is skipped too — the engine is mid-load (#103).
                 for model in self._active_model_order():
+                    if model in self.probing:
+                        continue
                     entry = self._pop_for_model(model)
                     if entry is not None:
                         break
             else:
                 # Idle (or multi-model mode): the best-ranked waiter across all models —
                 # the router's request-order priority, exactly as before (§6.2).
-                entry = self._pop_next()
+                entry = self._pop_next(exclude=self.probing or None)
             if entry is None:
                 break
             self._occupy(entry.model)
@@ -216,6 +246,7 @@ class ServerScheduler:
         self.queued = 0
         self.active_by_model.clear()
         self.current_model = None
+        self.probing.clear()
 
 
 class SchedulerRegistry:

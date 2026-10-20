@@ -18,6 +18,7 @@ from fastapi import FastAPI, Request
 from sqlmodel import select
 
 from llm_router.auth.tokens import generate_client_key, hash_token
+from llm_router.config import get_settings
 from llm_router.db import get_session_factory
 from llm_router.main import app as router_app
 from llm_router.models import ClientKey, ConnectMode, KeyPriority, Server, ServerModel, User
@@ -309,6 +310,12 @@ async def test_single_model_mode_never_interleaves_models_on_a_server():
     engine_port, router_port = _free_port(), _free_port()
     engine = await _start(_make_recording_engine(delays, runs), engine_port)
     router = await _start(router_app, router_port)
+    # The warm-handoff guard (#103) would add 1-token probe requests that this mock engine
+    # must record as runs (they are real engine traffic by design) and that would skew the
+    # run-counting below. This test isolates the #98 admission-queue semantics; the guard's
+    # behaviour on the same harness is asserted in tests/test_warm_guard.py.
+    settings = get_settings()
+    settings.warm_guard_enabled = False
     try:
         admin_id = await _admin_id()
         key = await _create_key(admin_id)
@@ -354,6 +361,7 @@ async def test_single_model_mode_never_interleaves_models_on_a_server():
         # (d) X1 and X2 ran concurrently (same-model batch keeps engine throughput)
         assert xs[1][1] < xs[0][2], "same-model requests must run concurrently, not serialize"
     finally:
+        settings.warm_guard_enabled = True
         await _shutdown(engine, router)
 
 

@@ -1,0 +1,690 @@
+"""Warm-handoff guard on single-model servers (#103).
+
+Mock engines here behave like a one-resident-model engine (LM Studio / ollama / llama.cpp
+on a JIT): loading a model takes time, and during the swap window the engine refuses
+*every* completion attempt in a few milliseconds — the 2026-10-20 2080ti soak signature
+(951 × 500 at ~11 ms). The guard's contract: client traffic never lands inside that
+window; an internal 1-token probe (or a native-state read) carries the engine through
+the load instead.
+
+Coverage: Tier 1 native-state admission (lmstudio `/api/v0/models`, ollama `/api/ps`),
+Tier 2 probing on opaque engines, verdict policy for probe answers (2xx / slow 4xx /
+fast 4xx / 5xx), warmth invalidation on model swap, Tier 3 demotion after an instant
+upstream 5xx, the `model_warming` 503 + Retry-After when every candidate is gated, and
+the scheduler-level probing gate + pin-headroom rule (#122) that keeps queue grants from
+re-entering the swap window.
+"""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import os
+import socket
+import time
+import uuid
+
+import httpx
+import uvicorn
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+from sqlmodel import select
+
+from llm_router.auth.tokens import generate_client_key, hash_token
+from llm_router.config import get_settings
+from llm_router.db import get_session_factory
+from llm_router.main import app as router_app
+from llm_router.models import (
+    ClientKey,
+    ConnectMode,
+    KeyPriority,
+    RequestLog,
+    Server,
+    ServerModel,
+    User,
+)
+from llm_router.proxy.discovery import discover_server
+from llm_router.proxy.router import _pin_has_capacity
+from llm_router.routing import warmth
+from llm_router.routing.log_writer import flush_logs
+from llm_router.routing.scheduler import QueueEntry, ServerScheduler, scheduler_registry
+
+ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
+DEAD_ENGINE = "http://127.0.0.1:59999"
+
+LOADED, LOADING, NOT_LOADED = "loaded", "loading", "not-loaded"
+
+
+# --------------------------------------------------------------------------- settings / harness
+@contextlib.contextmanager
+def _settings(**overrides):
+    """Override live settings on the cached instance (restored afterwards)."""
+    s = get_settings()
+    prev = {k: getattr(s, k) for k in overrides}
+    for k, v in overrides.items():
+        setattr(s, k, v)
+    try:
+        yield
+    finally:
+        for k, v in prev.items():
+            setattr(s, k, v)
+
+
+def _free_port() -> int:
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+async def _start(app: FastAPI, port: int):
+    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="on")
+    server = uvicorn.Server(config)
+    task = asyncio.create_task(server.serve())
+    for _ in range(200):
+        if server.started:
+            return server, task
+        await asyncio.sleep(0.05)
+    raise RuntimeError(f"server on port {port} failed to start")
+
+
+async def _shutdown(*pairs) -> None:
+    for server, task in pairs:
+        if server is not None:
+            server.should_exit = True
+        if task is not None:
+            try:
+                await asyncio.wait_for(task, timeout=5)
+            except (TimeoutError, asyncio.CancelledError, Exception):
+                pass
+
+
+async def _admin_id() -> int:
+    factory = get_session_factory()
+    async with factory() as session:
+        admin = (await session.exec(select(User).where(User.username == ADMIN_USER))).first()
+        assert admin is not None and admin.id is not None
+        return admin.id
+
+
+async def _create_key(user_id: int) -> str:
+    raw = generate_client_key()
+    factory = get_session_factory()
+    async with factory() as session:
+        session.add(ClientKey(
+            user_id=user_id, name="warm-key", key_hash=hash_token(raw),
+            key_prefix="sk-lr-test", priority=KeyPriority.medium, privacy_mode=False,
+        ))
+        await session.commit()
+    return raw
+
+
+async def _create_server(
+    owner_id: int, engine_port: int, *, max_concurrent: int = 1, single_model_mode: bool = True,
+) -> int:
+    factory = get_session_factory()
+    async with factory() as session:
+        server = Server(
+            owner_id=owner_id, name=f"warm-{engine_port}", connect_mode=ConnectMode.direct,
+            engine_url=f"http://127.0.0.1:{engine_port}", max_concurrent=max_concurrent,
+            single_model_mode=single_model_mode,
+        )
+        session.add(server)
+        await session.commit()
+        await session.refresh(server)
+        server_id = server.id
+    await discover_server(server_id)
+    return server_id
+
+
+async def _wait_models(server_id: int, timeout_s: float = 10.0) -> bool:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout_s
+    factory = get_session_factory()
+    while loop.time() < deadline:
+        async with factory() as session:
+            rows = (await session.exec(
+                select(ServerModel).where(ServerModel.server_id == server_id)
+            )).all()
+        if rows:
+            return True
+        await asyncio.sleep(0.05)
+    return False
+
+
+async def _boot(engine_app: FastAPI, *, max_concurrent: int = 2, single_model_mode: bool = True):
+    """Engine + router + key + server (discovered), plus a chat client."""
+    warmth.reset()
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(engine_app, engine_port)
+    router = await _start(router_app, router_port)
+    admin_id = await _admin_id()
+    key = await _create_key(admin_id)
+    server_id = await _create_server(
+        admin_id, engine_port, max_concurrent=max_concurrent, single_model_mode=single_model_mode
+    )
+    assert await _wait_models(server_id)
+    client = httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}", timeout=30)
+    return engine, router, key, server_id, client
+
+
+async def _teardown(client: httpx.AsyncClient, *pairs) -> None:
+    await client.aclose()
+    await _shutdown(*pairs)
+
+
+async def _chat(client: httpx.AsyncClient, key: str, model: str) -> httpx.Response:
+    return await client.post(
+        "/v1/chat/completions",
+        headers={"Authorization": f"Bearer {key}"},
+        json={"model": model, "messages": [{"role": "user", "content": "hello"}]},
+    )
+
+
+async def _log_rows(model: str) -> list[RequestLog]:
+    await flush_logs()
+    factory = get_session_factory()
+    async with factory() as session:
+        rows = (await session.exec(
+            select(RequestLog).where(RequestLog.model_requested == model)
+        )).all()
+    return list(rows)
+
+
+def _kinds(events: list[tuple[str, str, int]]) -> list[tuple[str, str]]:
+    return [(model, kind) for model, kind, _ in events]
+
+
+# --------------------------------------------------------------------------- JIT engine mock
+def _make_jit_engine(
+    loads: dict[str, float],                 # model -> load time (seconds)
+    events: list[tuple[str, str, int]],      # records (model, probe|real, engine status)
+    *,
+    kind: str = "opaque",                    # "lmstudio" | "ollama" | "opaque"
+    initial_loaded: set[str] | None = None,  # models resident at engine start
+    external: dict[str, float | None] | None = None,  # model -> secs (load starts on first
+    # native read; None = wedged loading forever),
+    probe_override: tuple[int, float, bool] | None = None,  # every probe -> (status, delay, load_after)
+    abort_first: set[str] | None = None,     # first probe load is aborted right after it
+    # "succeeds" (2080ti behavior: warm verdict, cold engine)
+    serve_cold_real: bool = False,           # real traffic JIT-loads instead of refusing
+) -> FastAPI:
+    """Mock single-resident-model engine. `is_probe` is decided by the router's internal
+    1-token warmup payload (`_warm_probe_body` in proxy/router.py): content "warmup"
+    with max_tokens 1 — real client traffic in these tests never looks like that."""
+    states: dict[str, str] = dict.fromkeys(loads, NOT_LOADED)
+    for m in (initial_loaded or ()):
+        states[m] = LOADED
+    external_secs = dict(external or {})
+    for m in external_secs:
+        states[m] = LOADING  # the engine is already mid-swap before the router ever looks
+    external_until: dict[str, float] = {}
+    aborts = set(abort_first or ())
+    resident: str | None = next(iter(initial_loaded), None) if initial_loaded else None
+    load_lock = asyncio.Lock()
+
+    def _load(model: str) -> None:
+        nonlocal resident
+        if resident and resident != model:
+            states[resident] = NOT_LOADED  # single-model engine: swap evicts the previous model
+        states[model] = LOADED
+        resident = model
+
+    def _refuse(model: str) -> JSONResponse:
+        # The swap-window signature: refusal with ~0 latency while the model is cold.
+        return JSONResponse(
+            {"error": {"message": f"model '{model}' is loading", "type": "server_error",
+                       "code": "model_loading"}},
+            status_code=500,
+        )
+
+    def _completion(model: str) -> dict:
+        return {
+            "id": f"chatcmpl-{uuid.uuid4().hex[:8]}", "object": "chat.completion",
+            "created": int(time.time()), "model": model, "served_by": "jit",
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"},
+                         "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        }
+
+    def _external_tick() -> None:
+        now = time.monotonic()
+        for m, secs in external_secs.items():
+            if secs is None:
+                continue  # wedged load: never completes, engine keeps reporting "loading"
+            if m not in external_until:
+                external_until[m] = now + secs  # the load starts when the router first looks
+            elif states[m] == LOADING and external_until[m] <= now:
+                _load(m)
+
+    app = FastAPI(openapi_version=None)
+
+    @app.get("/v1/models")
+    async def _models():  # OpenAI listing: no state fields (like real LM Studio)
+        return {"object": "list", "data": [{"id": m, "object": "model", "owned_by": "mock"}
+                                           for m in loads]}
+
+    # Engine fingerprint markers are gated by `kind`: exposing them unconditionally makes
+    # the fingerprinter classify every mock as ollama (it checks /api/version first) and
+    # Tier 1 then reads the wrong native API.
+    @app.get("/api/v0/models")  # LM Studio native API: per-model `state`
+    async def _native_models():
+        if kind != "lmstudio":
+            return JSONResponse({"detail": "Not Found"}, status_code=404)
+        _external_tick()
+        return {"data": [{"id": m, "type": "llm", "state": states[m], "publisher": "mock",
+                          "max_context_length": 4096} for m in loads]}
+
+    @app.get("/api/version")  # ollama marker for the fingerprinter
+    async def _version():
+        if kind != "ollama":
+            return JSONResponse({"detail": "Not Found"}, status_code=404)
+        return {"version": "0.0.0-mock"}
+
+    @app.get("/api/ps")  # ollama residency list
+    async def _ps():
+        if kind != "ollama":
+            return JSONResponse({"detail": "Not Found"}, status_code=404)
+        _external_tick()
+        return {"models": ([{"model": resident}] if resident else [])}
+
+    @app.post("/v1/chat/completions")
+    async def _chat(request: Request):
+        nonlocal resident
+        body = await request.json()
+        model = str(body.get("model") or "")
+        msgs = body.get("messages") or []
+        is_probe = body.get("max_tokens") == 1 and bool(msgs) and msgs[0].get("content") == "warmup"
+        if model not in states:
+            return JSONResponse(
+                {"error": {"message": f"model {model} not found", "type": "invalid_request_error"}},
+                status_code=404,
+            )
+        if is_probe and probe_override is not None:
+            status, delay, load_after = probe_override
+            await asyncio.sleep(delay)
+            if load_after:
+                _load(model)
+            events.append((model, "probe", status))
+            return JSONResponse(
+                {"error": {"message": "probe rejected", "type": "invalid_request_error"}},
+                status_code=status,
+            )
+        if states[model] == LOADING:
+            until = external_until.get(model)
+            if not is_probe:
+                events.append((model, "real", 500))
+                return _refuse(model)
+            if until is None:  # wedged load: a probe cannot complete it either
+                events.append((model, "probe", 500))
+                return _refuse(model)
+            await asyncio.sleep(max(0.0, until - time.monotonic()))
+            _load(model)
+            events.append((model, "probe", 200))
+            return _completion(model)
+        if states[model] == NOT_LOADED:
+            if not is_probe and not serve_cold_real:
+                events.append((model, "real", 500))
+                return _refuse(model)
+            lied = False
+            async with load_lock:
+                if states[model] == NOT_LOADED:
+                    states[model] = LOADING
+                    await asyncio.sleep(loads[model])
+                    _load(model)
+                    if model in aborts:  # reports ready, then aborts the load anyway
+                        aborts.discard(model)
+                        states[model] = NOT_LOADED
+                        resident = None
+                        lied = is_probe
+            status = 200 if states[model] == LOADED or lied else 500
+            events.append((model, "probe" if is_probe else "real", status))
+            return _completion(model) if status == 200 else _refuse(model)
+        await asyncio.sleep(0.02)  # resident model: fast answer
+        events.append((model, "probe" if is_probe else "real", 200))
+        return _completion(model)
+
+    return app
+
+
+# --------------------------------------------------------------------------- Tier 1: native state
+async def test_native_cold_model_is_probed_real_traffic_never_hits_swap_window():
+    """LM Studio-like server: native state says not-loaded → the router probes (carrying
+    the engine through the load) before it dispatches the client's real request."""
+    uid = uuid.uuid4().hex[:8]
+    m_a, m_b = f"lms-a-{uid}", f"lms-b-{uid}"
+    events: list[tuple[str, str, int]] = []
+    engine_app = _make_jit_engine({m_a: 0.4, m_b: 0.45}, events, kind="lmstudio")
+    engine, router, key, _sid, client = await _boot(engine_app)
+    try:
+        r_b = await _chat(client, key, m_b)
+        r_a = await _chat(client, key, m_a)
+        assert r_b.status_code == 200 and r_a.status_code == 200, (r_b.text, r_a.text)
+        assert _kinds(events) == [
+            (m_b, "probe"), (m_b, "real"),   # first arrival for B: probe carries the load
+            (m_a, "probe"), (m_a, "real"),   # swap to A: same protection
+        ], events
+        assert all(status < 500 for _, _, status in events), events  # window never saw client traffic
+    finally:
+        await _teardown(client, engine, router)
+
+
+async def test_native_loading_state_is_polled_not_probed():
+    """Engine already mid-swap: the router waits on the native state instead of poking
+    the swap window with a probe; the engine only ever sees the real request."""
+    uid = uuid.uuid4().hex[:8]
+    m_b = f"lmsload-{uid}"
+    events: list[tuple[str, str, int]] = []
+    engine_app = _make_jit_engine({m_b: 0.6}, events, kind="lmstudio", external={m_b: 1.2})
+    engine, router, key, _sid, client = await _boot(engine_app)
+    try:
+        with _settings(warm_state_cache_s=0.3):
+            r = await _chat(client, key, m_b)
+        assert r.status_code == 200, r.text
+        assert events == [(m_b, "real", 200)], events  # zero probes: pure state polling
+    finally:
+        await _teardown(client, engine, router)
+
+
+async def test_stuck_load_times_out_to_503_model_warming_without_touching_engine():
+    """A wedged load (2080ti aborts) must not stall the request forever: after
+    `warm_wait_timeout_s` of polling the client gets 503 `model_warming` + Retry-After,
+    and — no engine attempt — no requestlog row."""
+    uid = uuid.uuid4().hex[:8]
+    m_b = f"lmsstuck-{uid}"
+    events: list[tuple[str, str, int]] = []
+    engine_app = _make_jit_engine({m_b: 0.6}, events, kind="lmstudio", external={m_b: None})
+    engine, router, key, _sid, client = await _boot(engine_app)
+    try:
+        with _settings(warm_state_cache_s=0.3, warm_wait_timeout_s=0.6):
+            r = await _chat(client, key, m_b)
+        assert r.status_code == 503, r.text
+        assert r.json()["error"]["code"] == "model_warming"
+        assert int(r.headers["retry-after"]) >= 1
+        assert events == []                 # the engine was never handed a completion request
+        assert await _log_rows(m_b) == []   # a gate skip is an admission refusal: no row
+    finally:
+        await _teardown(client, engine, router)
+
+
+async def test_ollama_residency_is_read_from_api_ps():
+    """Tier 1 for ollama: `/api/ps` lists the resident model — no probe for it; a model
+    absent from `/api/ps` is probed."""
+    uid = uuid.uuid4().hex[:8]
+    m_1, m_2 = f"ollama-1-{uid}", f"ollama-2-{uid}"
+    events: list[tuple[str, str, int]] = []
+    engine_app = _make_jit_engine(
+        {m_1: 0.3, m_2: 0.3}, events, kind="ollama", initial_loaded={m_1}
+    )
+    engine, router, key, _sid, client = await _boot(engine_app)
+    try:
+        r1 = await _chat(client, key, m_1)
+        r2 = await _chat(client, key, m_2)
+        assert r1.status_code == 200 and r2.status_code == 200, (r1.text, r2.text)
+        assert _kinds(events) == [
+            (m_1, "real"),                 # resident per /api/ps → admitted directly
+            (m_2, "probe"), (m_2, "real"),  # absent → probed, then served
+        ], events
+    finally:
+        await _teardown(client, engine, router)
+
+
+# --------------------------------------------------------------------------- Tier 2: probes
+async def test_opaque_engine_probes_then_reprobes_after_a_model_swap():
+    """No native state (openai-family mock): first arrival for a model is a 1-token probe;
+    warm hits within `warm_valid_s` skip re-probing; serving a *different* model demotes
+    the previous warm verdict (a single-model engine swapped away from it) → re-probe."""
+    uid = uuid.uuid4().hex[:8]
+    m_a, m_b = f"opaque-a-{uid}", f"opaque-b-{uid}"
+    events: list[tuple[str, str, int]] = []
+    engine_app = _make_jit_engine({m_a: 0.3, m_b: 0.3}, events, kind="opaque")
+    engine, router, key, _sid, client = await _boot(engine_app)
+    try:
+        for model in (m_a, m_a, m_b, m_a):
+            r = await _chat(client, key, model)
+            assert r.status_code == 200, r.text
+        assert _kinds(events) == [
+            (m_a, "probe"), (m_a, "real"),
+            (m_a, "real"),                  # warm verdict reused, no re-probe
+            (m_b, "probe"), (m_b, "real"),  # B cold → probe; serving B swaps out A
+            (m_a, "probe"), (m_a, "real"),  # A demoted by the swap → re-verified
+        ], events
+        assert all(status == 200 for _, _, status in events), events
+    finally:
+        await _teardown(client, engine, router)
+
+
+async def test_probe_5xx_cools_down_and_yields_503_model_warming():
+    """Probe fails → cooldown: the client gets 503 `model_warming` + Retry-After, the
+    failed probe is logged (502 / warm_probe_failed), and the next arrival is refused
+    without re-probing (cooldown, no row)."""
+    uid = uuid.uuid4().hex[:8]
+    model = f"wedged-{uid}"
+    events: list[tuple[str, str, int]] = []
+    engine_app = _make_jit_engine(
+        {model: 0.3}, events, kind="opaque", probe_override=(500, 0.01, False)
+    )
+    engine, router, key, _sid, client = await _boot(engine_app)
+    try:
+        r1 = await _chat(client, key, model)
+        r2 = await _chat(client, key, model)  # immediate retry: must hit the cooldown
+        assert r1.status_code == 503 and r1.json()["error"]["code"] == "model_warming", r1.text
+        ra2 = int(r2.headers["retry-after"])
+        assert r2.status_code == 503 and r2.json()["error"]["code"] == "model_warming", r2.text
+        assert 1 <= ra2 <= get_settings().warm_cooldown_s + 1
+        assert _kinds(events) == [(model, "probe")], events  # exactly one probe: cooldown held
+        rows = await _log_rows(model)
+        assert [(row.status, row.error_class) for row in rows] == [(502, "warm_probe_failed")], [
+            (row.status, row.error_class) for row in rows
+        ]
+    finally:
+        await _teardown(client, engine, router)
+
+
+async def test_fast_4xx_probe_is_inconclusive_real_request_still_served():
+    """A ~instant 404 says the engine answers HTTP but not this probe payload — not a
+    warmth verdict and not a failure: the real request proceeds immediately, no cooldown.
+    Serving that real request successfully is Tier 3 evidence (the model *was* resident),
+    so the next arrival reuses the warm verdict instead of poking it again."""
+    uid = uuid.uuid4().hex[:8]
+    model = f"refused-{uid}"
+    events: list[tuple[str, str, int]] = []
+    engine_app = _make_jit_engine(
+        {model: 0.3}, events, kind="opaque",
+        probe_override=(404, 0.01, False), serve_cold_real=True,
+    )
+    engine, router, key, _sid, client = await _boot(engine_app)
+    try:
+        r1 = await _chat(client, key, model)
+        r2 = await _chat(client, key, model)
+        assert r1.status_code == 200 and r2.status_code == 200, (r1.text, r2.text)
+        assert _kinds(events) == [
+            (model, "probe"), (model, "real"),   # refused probe → real served anyway
+            (model, "real"),                     # real success confirmed warm → no re-probe
+        ], events
+        # The refusal is a 4xx, not a 5xx: it never enters cooldown, so both client
+        # requests completed 200 and the second one didn't even re-probe.
+        assert [s for _, k, s in events if k == "probe"] == [404], events
+        assert [s for _, k, s in events if k == "real"] == [200, 200], events
+    finally:
+        await _teardown(client, engine, router)
+
+
+async def test_slow_4xx_probe_confirms_warm():
+    """A 4xx *after* the engine spent its load time means the model loaded and only the
+    synthetic body was rejected: warm verdict, no re-probe on the next arrival."""
+    uid = uuid.uuid4().hex[:8]
+    model = f"slow4xx-{uid}"
+    events: list[tuple[str, str, int]] = []
+    engine_app = _make_jit_engine(
+        {model: 0.3}, events, kind="opaque", probe_override=(400, 0.35, True)
+    )
+    engine, router, key, _sid, client = await _boot(engine_app)
+    try:
+        r1 = await _chat(client, key, model)
+        r2 = await _chat(client, key, model)
+        assert r1.status_code == 200 and r2.status_code == 200, (r1.text, r2.text)
+        assert _kinds(events) == [
+            (model, "probe"), (model, "real"),
+            (model, "real"),  # probe_4xx_warm confirmed: no second probe
+        ], events
+    finally:
+        await _teardown(client, engine, router)
+
+
+# --------------------------------------------------------------------------- Tier 3: feedback
+async def test_instant_upstream_5xx_demotes_warm_verdict_for_recheck():
+    """Engine lies about readiness (probe "succeeds", then aborts the load — the 2080ti
+    `gemma-4-12b` behavior): the first real request gets the swap-window 500, the
+    instant-failure hook demotes the model, and the *next* arrival re-probes before
+    touching the engine with real traffic → success."""
+    uid = uuid.uuid4().hex[:8]
+    model = f"abort-{uid}"
+    events: list[tuple[str, str, int]] = []
+    engine_app = _make_jit_engine({model: 0.35}, events, kind="opaque", abort_first={model})
+    engine, router, key, _sid, client = await _boot(engine_app)
+    try:
+        r1 = await _chat(client, key, model)
+        r2 = await _chat(client, key, model)
+        assert r1.status_code == 500 and "error" in r1.json(), r1.text  # passthrough
+        assert r2.status_code == 200, r2.text
+        assert _kinds(events) == [
+            (model, "probe"), (model, "real"),   # false-warm → instant 500
+            (model, "probe"), (model, "real"),   # demoted → re-probe carried the real load
+        ], events
+        assert [status for _, _, status in events] == [200, 500, 200, 200], events
+        rows = [(row.status, row.error_class) for row in await _log_rows(model)]
+        assert (500, "upstream_5xx") in rows and (200, None) in rows, rows
+    finally:
+        await _teardown(client, engine, router)
+
+
+# --------------------------------------------------------------------------- scope & kill switch
+async def test_multi_model_servers_are_not_gated():
+    """The guard exists for single-model engines; a multi-model server keeps the old
+    behavior (no probes at all)."""
+    uid = uuid.uuid4().hex[:8]
+    model = f"multi-{uid}"
+    events: list[tuple[str, str, int]] = []
+    engine_app = _make_jit_engine({model: 0.3}, events, kind="opaque")
+    engine, router, key, _sid, client = await _boot(engine_app, single_model_mode=False)
+    try:
+        r = await _chat(client, key, model)  # old behavior: cold engine answers (refuses)
+        assert r.status_code == 500, r.text
+        assert _kinds(events) == [(model, "real")], events  # zero probes on a multi-model server
+    finally:
+        await _teardown(client, engine, router)
+
+
+async def test_guard_kill_switch_restores_pre_guard_behavior():
+    """`warm_guard_enabled=False` → no probes, direct dispatch, exactly the old path."""
+    uid = uuid.uuid4().hex[:8]
+    model = f"killswitch-{uid}"
+    events: list[tuple[str, str, int]] = []
+    engine_app = _make_jit_engine(
+        {model: 0.3}, events, kind="opaque", serve_cold_real=True
+    )
+    engine, router, key, _sid, client = await _boot(engine_app)
+    try:
+        with _settings(warm_guard_enabled=False):
+            r = await _chat(client, key, model)
+        assert r.status_code == 200, r.text
+        assert _kinds(events) == [(model, "real")], events  # no probe was ever sent
+    finally:
+        await _teardown(client, engine, router)
+
+
+def test_warm_gate_scope_is_chat_style_paths_only():
+    """Capability paths (embeddings/images/audios) select servers by capability and are
+    covered by their own failover; the gate must stay scoped to completion paths."""
+    from llm_router.proxy import router as proxy_router
+
+    assert frozenset({"/v1/chat/completions", "/v1/completions"}) == proxy_router._WARM_GATE_PATHS
+
+
+# --------------------------------------------------------------------------- scheduler & pins
+async def test_probing_gate_holds_same_model_waiters_until_probe_ends():
+    """While the leader's probe runs on its slot, grants for that model are blocked —
+    even with free slots — and `end_probe` dispatches the held waiter immediately."""
+    sched = ServerScheduler(
+        server_id=777001, owner_id=100, max_concurrent=2, single_model_mode=True
+    )
+    assert sched.try_acquire("X")           # leader holds its slot across the probe
+    sched.begin_probe("X")
+    waiter = QueueEntry(
+        rank=1, enqueue_time=1.0, seq=1, future=asyncio.get_running_loop().create_future(),
+        user_id=200, model="X",
+    )
+    sched.enqueue(waiter)
+    assert not waiter.future.done()         # queued behind the probe…
+    assert not sched.try_acquire("X")       # …free slots exist, but grants are blocked (#103)
+    sched.end_probe("X")
+    assert waiter.future.done()             # end_probe hands the freed gate to the waiter
+    assert sched.active == 2                # leader slot + granted waiter
+
+
+async def test_fail_all_clears_probing_state():
+    sched = ServerScheduler(
+        server_id=777002, owner_id=100, max_concurrent=2, single_model_mode=True
+    )
+    assert sched.try_acquire("X")
+    sched.begin_probe("X")
+    waiter = QueueEntry(
+        rank=1, enqueue_time=1.0, seq=1, future=asyncio.get_running_loop().create_future(),
+        user_id=200, model="X",
+    )
+    sched.enqueue(waiter)
+    sched.fail_all(RuntimeError("server gone"))
+    assert waiter.future.done()
+    assert not sched.probing                # a closed server must not leave a gate behind
+    waiter.future.exception()               # consume the set exception (no warnings)
+
+
+async def test_pin_requires_usable_headroom_not_just_queue_room():
+    """#122: `_pin_has_capacity` must mean *usable* headroom. A saturated pinned server —
+    or one with waiters already queued, where a fresh grab would queue-jump them — is
+    skipped so the request can go to an idle candidate instead."""
+    sid = 7_700_000 + int(uuid.uuid4().hex[:5], 16)
+    server = Server(
+        id=sid, owner_id=100, name=f"cap-{uuid.uuid4().hex[:8]}", connect_mode=ConnectMode.tunnel,
+        engine_url=DEAD_ENGINE, max_concurrent=1, single_model_mode=True,
+    )
+    sched = scheduler_registry.get(server)
+    waiter = QueueEntry(
+        rank=1, enqueue_time=1.0, seq=1, future=asyncio.get_running_loop().create_future(),
+        user_id=200, model="X",
+    )
+    try:
+        assert _pin_has_capacity(server, "X")          # idle pin: usable
+        assert sched.try_acquire("X")
+        assert not _pin_has_capacity(server, "X")      # saturated (headroom 0): skip the pin
+        sched.enqueue(waiter)
+        assert not _pin_has_capacity(server, "X")      # waiter queued: never overtake it
+        sched.release("X")                         # release dispatches the held waiter
+        assert waiter.future.done()
+        assert not _pin_has_capacity(server, "X")      # waiter now active: still saturated
+        # Queued-while-free case (probe gate): headroom exists but a waiter must go first.
+        sched2_sid = sid + 1
+        server2 = Server(
+            id=sched2_sid, owner_id=100, name=f"cap2-{uuid.uuid4().hex[:8]}",
+            connect_mode=ConnectMode.tunnel, engine_url=DEAD_ENGINE,
+            max_concurrent=2, single_model_mode=True,
+        )
+        sched2 = scheduler_registry.get(server2)
+        assert sched2.try_acquire("X")
+        sched2.begin_probe("X")
+        waiter2 = QueueEntry(
+            rank=1, enqueue_time=1.0, seq=1, future=asyncio.get_running_loop().create_future(),
+            user_id=200, model="X",
+        )
+        sched2.enqueue(waiter2)
+        assert sched2.headroom("X") > 0 and sched2.queued > 0
+        assert not _pin_has_capacity(server2, "X")     # queued waiter outranks a fresh pin grab
+    finally:
+        for entry in (waiter,):
+            if not entry.future.done():
+                entry.future.cancel()
+            else:
+                entry.future.exception()               # consume (no "never retrieved" noise)
+        scheduler_registry.drop(sid)
+        scheduler_registry.drop(sid + 1)

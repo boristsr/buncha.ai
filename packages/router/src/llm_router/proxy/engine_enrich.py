@@ -129,9 +129,21 @@ async def _enrich_lmstudio(client: httpx.AsyncClient) -> dict[str, dict]:
                 caps.setdefault("vision", True)
             elif mtype in ("embeddings", "embedding"):
                 caps.setdefault("embedding", True)
+            # #103 Tier 1: LM Studio reports a per-model `state` (loaded / loading /
+            # not-loaded) natively, but not through its OpenAI /v1/models list. Carry it
+            # so discovery can store the truthful ServerModel.status (see discovery.py).
+            raw_state = str(obj.get("state", "")).strip().lower()
+            state: str | None = None
+            if raw_state in ("loaded", "ready"):
+                state = "loaded"
+            elif raw_state in ("loading", "warming"):
+                state = "loading"
+            elif raw_state:  # "not-loaded" and any future spelling: the engine says it is cold
+                state = "not-loaded"
             out[str(obj["id"])] = {
                 "context_length": ctx if isinstance(ctx, int) else None,
                 "capabilities": caps,
+                "state": state,
             }
     return out
 

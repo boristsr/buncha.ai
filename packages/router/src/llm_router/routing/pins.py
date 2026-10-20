@@ -9,6 +9,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass
 
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlmodel import select
 
 from ..db import get_session_factory
@@ -54,20 +55,21 @@ class PinTable:
             factory = get_session_factory()
             async with factory() as session:
                 from datetime import timedelta
-                existing = (await session.exec(
-                    select(ConnectionPin).where(
-                        ConnectionPin.key_id == key_id, ConnectionPin.model == model
-                    )
-                )).first()
                 expires_at = utcnow() + timedelta(seconds=ttl_s)
-                if existing is None:
-                    session.add(ConnectionPin(
-                        key_id=key_id, model=model, server_id=server_id, expires_at=expires_at
-                    ))
-                else:
-                    existing.server_id = server_id
-                    existing.expires_at = expires_at
-                    session.add(existing)
+                # Atomic upsert on the (key_id, model) primary key. A same-model batch
+                # completes concurrently, and a check-then-insert can have two sessions
+                # both see "no row" and collide on INSERT with a UNIQUE error.
+                stmt = sqlite_insert(ConnectionPin).values(
+                    key_id=key_id, model=model, server_id=server_id, expires_at=expires_at
+                )
+                stmt = stmt.on_conflict_do_update(
+                    index_elements=["key_id", "model"],
+                    set_={
+                        "server_id": stmt.excluded.server_id,
+                        "expires_at": stmt.excluded.expires_at,
+                    },
+                )
+                await session.exec(stmt)
                 await session.commit()
         except Exception as exc:  # pragma: no cover - pins are best-effort persistence
             get_logger("pins").warning("pin_persist_failed", error=str(exc))

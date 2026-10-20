@@ -1,0 +1,330 @@
+"""Non-stream pre-first-byte failover accounting and bounded backoff (#104).
+
+The 2026-10-20 soak made non-stream client traffic look like transport failures, but the
+audit (see #104) showed the router already fails over *before the first byte* when an
+engine 5xx's or refuses the request: what was missing was (a) evidence — per-attempt
+requestlog rows proving the rescue — and (b) a bounded pause between attempts so a
+retry lands seconds later, not microseconds later (`failover_backoff_s`).
+
+The soak's 1:1 client failures were single-candidate models: with no second server,
+failover has nowhere to go. These tests always give the request a real second candidate
+and assert the rescue, the rows, and the backoff bounds.
+"""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import os
+import socket
+import time
+import uuid
+
+import httpx
+import uvicorn
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, StreamingResponse
+from sqlmodel import select
+
+from llm_router.auth.tokens import generate_client_key, hash_token
+from llm_router.config import get_settings
+from llm_router.db import get_session_factory
+from llm_router.main import app as router_app
+from llm_router.models import ClientKey, ConnectMode, KeyPriority, RequestLog, Server, ServerModel, User
+from llm_router.proxy.discovery import discover_server
+from llm_router.routing.log_writer import flush_logs
+
+ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
+
+
+# --------------------------------------------------------------------------- settings / harness
+@contextlib.contextmanager
+def _settings(**overrides):
+    s = get_settings()
+    prev = {k: getattr(s, k) for k in overrides}
+    for k, v in overrides.items():
+        setattr(s, k, v)
+    try:
+        yield
+    finally:
+        for k, v in prev.items():
+            setattr(s, k, v)
+
+
+def _free_port() -> int:
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+async def _start(app: FastAPI, port: int):
+    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="on")
+    server = uvicorn.Server(config)
+    task = asyncio.create_task(server.serve())
+    for _ in range(200):
+        if server.started:
+            return server, task
+        await asyncio.sleep(0.05)
+    raise RuntimeError(f"server on port {port} failed to start")
+
+
+async def _shutdown(*pairs) -> None:
+    for server, task in pairs:
+        if server is not None:
+            server.should_exit = True
+        if task is not None:
+            try:
+                await asyncio.wait_for(task, timeout=5)
+            except (TimeoutError, asyncio.CancelledError, Exception):
+                pass
+
+
+async def _admin_id() -> int:
+    factory = get_session_factory()
+    async with factory() as session:
+        admin = (await session.exec(select(User).where(User.username == ADMIN_USER))).first()
+        assert admin is not None and admin.id is not None
+        return admin.id
+
+
+async def _create_key(user_id: int) -> str:
+    raw = generate_client_key()
+    factory = get_session_factory()
+    async with factory() as session:
+        session.add(ClientKey(
+            user_id=user_id, name="fo-key", key_hash=hash_token(raw),
+            key_prefix="sk-lr-test", priority=KeyPriority.medium, privacy_mode=False,
+        ))
+        await session.commit()
+    return raw
+
+
+async def _create_server(
+    owner_id: int, engine_port: int, *, max_concurrent: int = 2, name: str = "fo",
+) -> int:
+    factory = get_session_factory()
+    async with factory() as session:
+        server = Server(
+            owner_id=owner_id, name=f"{name}-{engine_port}", connect_mode=ConnectMode.direct,
+            engine_url=f"http://127.0.0.1:{engine_port}", max_concurrent=max_concurrent,
+        )
+        session.add(server)
+        await session.commit()
+        await session.refresh(server)
+        server_id = server.id
+    await discover_server(server_id)
+    return server_id
+
+
+async def _wait_models(server_id: int, timeout_s: float = 10.0) -> bool:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout_s
+    factory = get_session_factory()
+    while loop.time() < deadline:
+        async with factory() as session:
+            rows = (await session.exec(
+                select(ServerModel).where(ServerModel.server_id == server_id)
+            )).all()
+        if rows:
+            return True
+        await asyncio.sleep(0.05)
+    return False
+
+
+async def _log_rows(model: str) -> list[RequestLog]:
+    await flush_logs()
+    factory = get_session_factory()
+    async with factory() as session:
+        rows = (await session.exec(
+            select(RequestLog).where(RequestLog.model_requested == model)
+        )).all()
+    return list(rows)
+
+
+# --------------------------------------------------------------------------- engine mock
+def _make_engine(
+    model: str, served_by: str, hits: list[dict], *,
+    fail: bool = False,        # every completion attempt -> instant engine 500
+    slow_s: float = 0.0,
+    stream_ok: bool = False,   # stream requests answered with a normal SSE flow
+) -> FastAPI:
+    app = FastAPI(openapi_version=None)
+
+    @app.get("/v1/models")
+    async def _models():
+        return {"object": "list", "data": [{"id": model, "object": "model", "owned_by": "mock"}]}
+
+    @app.post("/v1/chat/completions")
+    async def _chat(request: Request):
+        hits.append({"served_by": served_by, "at": time.monotonic()})
+        body = await request.json()
+        if fail:
+            return JSONResponse(
+                {"error": {"message": f"{served_by}-fail", "type": "server_error", "code": "engine_500"}},
+                status_code=500,
+            )
+        if slow_s:
+            await asyncio.sleep(slow_s)
+        if body.get("stream") and stream_ok:
+            async def _gen():
+                yield b'data: {"choices":[{"delta":{"content":"Hello"}}]}\n\n'
+                await asyncio.sleep(0.05)
+                yield b'data: {"choices":[{"delta":{"content":" world"}}],"usage":{"prompt_tokens":1,"completion_tokens":2,"total_tokens":3}}\n\n'
+                yield b"data: [DONE]\n\n"
+            return StreamingResponse(_gen(), media_type="text/event-stream")
+        return {
+            "id": f"chatcmpl-{uuid.uuid4().hex[:8]}", "object": "chat.completion",
+            "created": int(time.time()), "model": model, "served_by": served_by,
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"},
+                         "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        }
+
+    return app
+
+
+async def _boot_two(model: str, spec_a: dict, spec_b: dict):
+    """Router + two direct servers hosting the same model id. Server A is created first,
+    so with everything else tied the deterministic rank tiebreak (server id) puts it
+    first: it is the failing *first* attempt in every test here."""
+    hits_a: list[dict] = []
+    hits_b: list[dict] = []
+    port_a, port_b, router_port = _free_port(), _free_port(), _free_port()
+    engine_a = await _start(_make_engine(model, "A", hits_a, **spec_a), port_a)
+    engine_b = await _start(_make_engine(model, "B", hits_b, **spec_b), port_b)
+    router = await _start(router_app, router_port)
+    admin_id = await _admin_id()
+    key = await _create_key(admin_id)
+    server_a = await _create_server(admin_id, port_a, name="foa")
+    server_b = await _create_server(admin_id, port_b, name="fob")
+    assert server_a < server_b
+    assert await _wait_models(server_a) and await _wait_models(server_b)
+    client = httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}", timeout=30)
+    return {
+        "client": client, "key": key, "servers": (server_a, server_b), "hits": (hits_a, hits_b),
+        "engines": (engine_a, engine_b), "router": router,
+    }
+
+
+async def _teardown(h) -> None:
+    await h["client"].aclose()
+    await _shutdown(*h["engines"], h["router"])
+
+
+async def _chat(h, model: str) -> tuple[httpx.Response, float]:
+    t0 = time.monotonic()
+    r = await h["client"].post(
+        "/v1/chat/completions",
+        headers={"Authorization": f"Bearer {h['key']}"},
+        json={"model": model, "messages": [{"role": "user", "content": "hello"}]},
+    )
+    return r, time.monotonic() - t0
+
+
+# --------------------------------------------------------------------------- non-stream rescue
+async def test_nonstream_5xx_is_rescued_by_the_second_server_after_a_pause():
+    """Engine A 500s the request; before the first byte reaches the client the router
+    re-dispatches to B with a bounded pause, and both attempts are visible in the log."""
+    model = f"fo-{uuid.uuid4().hex[:8]}"
+    h = await _boot_two(model, {"fail": True}, {})
+    try:
+        with _settings(failover_backoff_s=0.4):
+            r, elapsed = await _chat(h, model)
+        assert r.status_code == 200 and r.json()["served_by"] == "B", r.text
+        assert len(h["hits"][0]) == 1 and len(h["hits"][1]) == 1  # each engine attempted once
+        assert elapsed >= 0.4, f"no bounded pause between attempts ({elapsed:.3f}s)"
+        rows = await _log_rows(model)
+        assert [(row.server_id, row.status, row.error_class) for row in rows] == [
+            (h["servers"][0], 500, "upstream_5xx"),   # attempt 1: the engine 500, logged
+            (h["servers"][1], 200, None),             # attempt 2: the rescue, client saw only this
+        ], [(row.server_id, row.status, row.error_class) for row in rows]
+    finally:
+        await _teardown(h)
+
+
+async def test_failover_with_zero_backoff_skips_the_pause():
+    """`failover_backoff_s=0` keeps the old microsecond-scale retry: the rescue still
+    happens, without sleeping between attempts."""
+    model = f"fo-{uuid.uuid4().hex[:8]}"
+    h = await _boot_two(model, {"fail": True}, {})
+    try:
+        with _settings(failover_backoff_s=0.0):
+            r, elapsed = await _chat(h, model)
+        assert r.status_code == 200 and r.json()["served_by"] == "B", r.text
+        assert elapsed < 0.35, f"paused anyway ({elapsed:.3f}s)"
+        assert len(h["hits"][0]) == 1 and len(h["hits"][1]) == 1
+    finally:
+        await _teardown(h)
+
+
+async def test_both_servers_failing_passes_through_the_last_engines_answer():
+    """No rescue possible: each candidate is attempted exactly once (no engine re-hits,
+    no attempt past `candidates`), the last engine's 500 body reaches the client
+    untouched, and only one backoff pause runs (between attempts, never after the last)."""
+    model = f"fo-{uuid.uuid4().hex[:8]}"
+    h = await _boot_two(model, {"fail": True}, {"fail": True})
+    try:
+        with _settings(failover_backoff_s=0.4):
+            r, elapsed = await _chat(h, model)
+        assert r.status_code == 500, r.text
+        assert "B-fail" in r.text  # passthrough of the last-attempted candidate's body
+        assert len(h["hits"][0]) == 1 and len(h["hits"][1]) == 1  # each engine hit exactly once
+        assert 0.4 <= elapsed < 0.85, f"pause count wrong ({elapsed:.3f}s)"  # one pause only
+        rows = await _log_rows(model)
+        assert [(row.server_id, row.status, row.error_class) for row in rows] == [
+            (h["servers"][0], 500, "upstream_5xx"),
+            (h["servers"][1], 500, "upstream_5xx"),
+        ], [(row.server_id, row.status, row.error_class) for row in rows]
+    finally:
+        await _teardown(h)
+
+
+# --------------------------------------------------------------------------- stream & transport
+async def test_stream_failover_before_first_delta_rescues_to_the_streaming_engine():
+    """A stream request whose first upstream answer is a 500 is re-dispatched before any
+    delta reaches the client: the client sees a clean 200 SSE from B."""
+    model = f"fo-{uuid.uuid4().hex[:8]}"
+    h = await _boot_two(model, {"fail": True}, {"stream_ok": True})
+    try:
+        with _settings(failover_backoff_s=0.4):
+            t0 = time.monotonic()
+            async with h["client"].stream(
+                "POST", "/v1/chat/completions",
+                headers={"Authorization": f"Bearer {h['key']}"},
+                json={"model": model, "messages": [{"role": "user", "content": "hello"}],
+                      "stream": True},
+            ) as r:
+                assert r.status_code == 200, r.status_code
+                body = (await r.aread()).decode()
+                elapsed = time.monotonic() - t0
+        assert "Hello" in body and "[DONE]" in body, body
+        assert len(h["hits"][0]) == 1 and len(h["hits"][1]) == 1
+        assert elapsed >= 0.4, f"no bounded pause between attempts ({elapsed:.3f}s)"
+        rows = await _log_rows(model)
+        assert [(row.server_id, row.status, row.error_class) for row in rows] == [
+            (h["servers"][0], 500, "upstream_5xx"),
+            (h["servers"][1], 200, None),
+        ], [(row.server_id, row.status, row.error_class) for row in rows]
+    finally:
+        await _teardown(h)
+
+
+async def test_transport_error_attempt_is_looked_up_and_rescued_with_a_pause():
+    """Engine refuses the connection outright: the attempt is recorded (status 0 /
+    transport_error), the backoff pauses before the next candidate, and B answers 200."""
+    model = f"fo-{uuid.uuid4().hex[:8]}"
+    h = await _boot_two(model, {}, {})
+    try:
+        await _shutdown(*h["engines"][:1])  # A was discovered online, then its engine dies
+        with _settings(failover_backoff_s=0.4):
+            r, elapsed = await _chat(h, model)
+        assert r.status_code == 200 and r.json()["served_by"] == "B", r.text
+        assert elapsed >= 0.4, f"no bounded pause between attempts ({elapsed:.3f}s)"
+        rows = await _log_rows(model)
+        assert [(row.server_id, row.status, row.error_class) for row in rows] == [
+            (h["servers"][0], 0, "transport_error"),
+            (h["servers"][1], 200, None),
+        ], [(row.server_id, row.status, row.error_class) for row in rows]
+    finally:
+        await _teardown(h)

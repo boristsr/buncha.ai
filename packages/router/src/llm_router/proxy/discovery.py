@@ -20,7 +20,7 @@ from .transport import build_client
 
 _READY = {"ready", "loaded", "running", "online"}
 _LOADING = {"loading", "warming", "starting", "partial"}
-_UNLOADED = {"unloaded", "evicted", "not loaded", "cold", "offloaded"}
+_UNLOADED = {"unloaded", "evicted", "not loaded", "not-loaded", "cold", "offloaded"}
 
 # Engine families whose native endpoint carries context length and capabilities (#84, #85).
 _ENRICH_ENGINES = {
@@ -42,6 +42,19 @@ def _normalize_load_state(entry: dict) -> ModelStatus:
         if s in _UNLOADED:
             return ModelStatus.unloaded
     return ModelStatus.ready  # best-effort default (§6.9)
+
+
+def _reports_load_state(entry: dict) -> bool:
+    """True when an OpenAI ``/v1/models`` entry itself carries a load-state field.
+
+    Used to decide whether a native-endpoint state (engine_enrich) may override the
+    OpenAI-list status: an explicit engine statement always wins over the enrichment
+    (#103).
+    """
+    raw = entry.get("status") or entry.get("state") or entry.get("load_state")
+    if isinstance(raw, dict):
+        raw = raw.get("value") or raw.get("state")
+    return isinstance(raw, str) and bool(raw.strip())
 
 
 def _context_length(entry: dict) -> int | None:
@@ -164,6 +177,13 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
                     ctx = enrich["context_length"]
                 if enrich.get("capabilities"):
                     caps = enrich["capabilities"]
+                # #103: LM Studio reports per-model load state on its native endpoint but
+                # omits it from the OpenAI /v1/models list. Take the native state whenever
+                # the OpenAI entry says nothing, so a periodic discovery cycle cannot
+                # clobber a loading / not-loaded verdict back to "ready" behind the warm
+                # guard's back.
+                if enrich.get("state") and not _reports_load_state(entry):
+                    status = _normalize_load_state({"status": enrich["state"]})
             meta = json.dumps(entry)
             row = existing.get(model_id)
             if row is None:

@@ -1,0 +1,204 @@
+"""Warmth state machine for single-model servers (#103).
+
+A single-model engine keeps one model resident; the first real request for a cold or
+mid-swap model lands inside the window where the engine refuses *every* attempt in
+milliseconds (the 2026-10-20 soak: 951 × 500 at ~11 ms on 2080ti). `ensure_warm` gates
+that first request:
+
+* Tier 1 — engines that publish native load state (`proxy.engine_state`) are read fresh
+  (cached for `warm_state_cache_s`): loaded → admit; loading → wait-poll the state;
+  not-loaded → probe.
+* Tier 2 — opaque engines: run an internal `max_tokens: 1` probe first. On JIT engines
+  the probe *is* the load — a 1-token generation answers in load-time + ε — and only the
+  probe is exposed to the swap window, never client traffic.
+* Tier 3 — feedback: a successful dispatch confirms warmth (and demotes the server's
+  other models: serving X means the engine swapped away from them), an instant upstream
+  5xx demotes the model so the next arrival re-checks before sending real traffic.
+
+While a probe is in flight the scheduler's probing gate (#98's per-server queue) blocks
+slot grants for that model, so same-model waiters queue through the load instead of
+landing in it. A probe failure sets a cooldown: further requests skip the candidate
+without hammering the engine, and the client gets a 503 `model_warming` with
+Retry-After instead of a storm of upstream 500s.
+
+All state is in-memory: a restart re-derives it from the engines (native state) or the
+first probe (opaque). `warm_guard_enabled: False` is the kill switch.
+"""
+from __future__ import annotations
+
+import asyncio
+import math
+import time
+
+import httpx
+
+from ..config import get_settings
+from ..logging_config import get_logger
+from ..models import Server
+from ..proxy.engine_state import LOADED, LOADING, load_state_map
+from ..proxy.transport import build_client
+from .scheduler import scheduler_registry
+
+log = get_logger("warmth")
+
+# (server_id, model) → monotonic deadline. `_warm`: proven warm (probe/native/served).
+# `_cooldown`: probe just failed — do not re-probe until the deadline.
+_warm: dict[tuple[int, str], float] = {}
+_cooldown: dict[tuple[int, str], float] = {}
+# server_id → (monotonic fetch time, native map or None when the engine is opaque).
+_native: dict[int, tuple[float, dict[str, str] | None]] = {}
+_locks: dict[int, asyncio.Lock] = {}
+
+
+def reset() -> None:
+    """Drop all learned state (test isolation / server removal)."""
+    _warm.clear()
+    _cooldown.clear()
+    _native.clear()
+    _locks.clear()  # locks bind to the loop they were created on; never reuse across tests
+
+
+def _confirm(server_id: int, model: str, single_model: bool) -> None:
+    settings = get_settings()
+    _warm[(server_id, model)] = time.monotonic() + max(1.0, settings.warm_valid_s)
+    if single_model:
+        # Swap inference: a single-model engine hosts one model at a time, so serving
+        # this one means the others were evicted. They must re-verify on their next
+        # arrival instead of trusting a stale warm flag.
+        for key in [k for k in _warm if k[0] == server_id and k[1] != model]:
+            _warm.pop(key, None)
+
+
+def confirm(server_id: int, model: str, single_model: bool) -> None:
+    """Router hook: a dispatch succeeded → the engine is warm for `model`."""
+    _confirm(server_id, model, single_model)
+
+
+def demote(server_id: int, model: str) -> None:
+    """Router hook (Tier 3): an instant upstream 5xx is the swap-window signature —
+    forget the warm verdict so the next arrival re-checks (or probes) first."""
+    _warm.pop((server_id, model), None)
+
+
+def retry_after(server_id: int, model: str, reason: str) -> int:
+    """Retry-After hint for the 503 `model_warming` refusal."""
+    if reason == "cooldown":
+        return max(1, math.ceil(_cooldown.get((server_id, model), 0.0) - time.monotonic()))
+    return 5
+
+
+async def _native_map(server: Server) -> dict[str, str] | None:
+    """Fresh-enough native load-state map, shared across concurrent admissions: one
+    fetch per `warm_state_cache_s` per server, serialized by a lock so a queue of
+    waiting requests cannot turn admission into a GET storm."""
+    settings = get_settings()
+    lock = _locks.setdefault(server.id, asyncio.Lock())
+    async with lock:
+        now = time.monotonic()
+        fetched, states = _native.get(server.id, (0.0, None))
+        if now - fetched >= max(settings.warm_state_cache_s, 0.25):
+            states = await load_state_map(server)
+            _native[server.id] = (time.monotonic(), states)
+        return states
+
+
+async def _probe(server: Server, model: str, path: str, probe_body: dict) -> tuple[bool, str]:
+    """Tier 2 (and Tier 1 not-loaded): an internal 1-token request that carries the
+    engine through the load. The caller holds this request's scheduler slot across the
+    probe; the scheduler's probing gate keeps same-model waiters queued until it ends."""
+    settings = get_settings()
+    sched = scheduler_registry.get(server)
+    sched.begin_probe(model)
+    start = time.monotonic()
+    status: int | None = None
+    try:
+        client = build_client(server)
+        try:
+            resp = await client.post(
+                path,
+                json=probe_body,
+                timeout=httpx.Timeout(
+                    connect=settings.upstream_connect_timeout,
+                    read=settings.warm_probe_timeout_s,
+                    write=settings.upstream_connect_timeout,
+                    pool=settings.upstream_connect_timeout,
+                ),
+            )
+            status = resp.status_code
+        finally:
+            await client.aclose()
+    except Exception:
+        status = None
+    latency_ms = int((time.monotonic() - start) * 1000)
+    try:
+        if status is not None and status < 400:
+            _confirm(server.id, model, single_model=True)
+            log.info("warm_probe_ok", server_id=server.id, model=model, latency_ms=latency_ms)
+            return True, "probed"
+        if status is not None and status < 500:
+            if latency_ms > settings.warm_instant_failure_ms:
+                # The engine spent time on the warmup payload: the model loaded, it only
+                # rejected the synthetic body. Warm enough for real traffic.
+                _confirm(server.id, model, single_model=True)
+                log.info("warm_probe_4xx_warm", server_id=server.id, model=model,
+                         status=status, latency_ms=latency_ms)
+                return True, "probe_4xx_warm"
+            # A fast 4xx means the engine answers HTTP but not this probe route/payload
+            # (e.g. an embeddings-only model). Not a warmth verdict — let the real
+            # request through so the engine can answer the client directly.
+            log.debug("warm_probe_refused", server_id=server.id, model=model, status=status)
+            return True, "probe_refused"
+        # 5xx / transport failure: the load itself failed (or the engine is swapping).
+    finally:
+        sched.end_probe(model)
+    _warm.pop((server.id, model), None)
+    _cooldown[(server.id, model)] = time.monotonic() + settings.warm_cooldown_s
+    log.warning("warm_probe_failed", server_id=server.id, model=model, probe=status,
+                latency_ms=latency_ms, cooldown_s=settings.warm_cooldown_s)
+    return False, "probe_failed"
+
+
+async def ensure_warm(server: Server, model: str, path: str, probe_body: dict) -> tuple[bool, str]:
+    """May this request be handed to the engine now?
+
+    Returns ``(ok, reason)``. When ok is False the caller must skip this candidate
+    (failover semantics, no client-visible attempt happened); the reason drives the
+    client-facing 503 `model_warming` fallback and its Retry-After when no candidate
+    could serve.
+    """
+    settings = get_settings()
+    if not settings.warm_guard_enabled:
+        return True, "guard_off"
+    key = (server.id, model)
+    now = time.monotonic()
+    cd_until = _cooldown.get(key)
+    if cd_until is not None:
+        if cd_until > now:
+            return False, "cooldown"
+        _cooldown.pop(key, None)
+    if _warm.get(key, 0.0) > now:
+        return True, "warm"
+
+    states = await _native_map(server)
+    if states is not None:
+        state = states.get(model)
+        if state == LOADED:
+            _confirm(server.id, model, single_model=server.single_model_mode)
+            return True, "native_loaded"
+        if state == LOADING:
+            # The engine is already swapping (external load, or one we triggered that
+            # outlived its probe): wait the load out by polling state — probing now
+            # would only poke the swap window.
+            deadline = time.monotonic() + settings.warm_wait_timeout_s
+            interval = max(0.25, settings.warm_state_cache_s)
+            while time.monotonic() < deadline:
+                await asyncio.sleep(interval)
+                states = await _native_map(server)
+                if states is not None and states.get(model) == LOADED:
+                    _confirm(server.id, model, single_model=server.single_model_mode)
+                    log.info("warm_native_warmed", server_id=server.id, model=model)
+                    return True, "native_warmed"
+            return False, "loading_timeout"
+        # state == NOT_LOADED, or the model is absent from the native map: probe.
+
+    return await _probe(server, model, path, probe_body)

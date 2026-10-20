@@ -33,6 +33,16 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     "rate_limit_per_key_per_min": (int, 0, 1_000_000),
     "health_check_interval_s": (float, 1.0, 3600.0),
     "health_failure_threshold": (int, 1, 100),
+    # Warm-handoff guard (#103) + failover backoff (#104): all read per request / per
+    # admission, so edits take effect immediately.
+    "warm_guard_enabled": (bool, None, None),
+    "warm_state_cache_s": (float, 0.25, 60.0),
+    "warm_valid_s": (float, 1.0, 3600.0),
+    "warm_probe_timeout_s": (float, 1.0, 900.0),
+    "warm_wait_timeout_s": (float, 0.0, 3600.0),
+    "warm_cooldown_s": (float, 0.0, 3600.0),
+    "warm_instant_failure_ms": (int, 0, 60_000),
+    "failover_backoff_s": (float, 0.0, 30.0),
     "request_log_retention_days": (int, 1, 3650),
     "retention_interval_s": (float, 60.0, 86_400.0),
     "upstream_connect_timeout": (float, 0.5, 120.0),

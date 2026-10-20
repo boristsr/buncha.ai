@@ -41,7 +41,7 @@ from ..config import get_settings
 from ..db import session_scope
 from ..models import KeyPriority, ModelStatus, ResponseState, Server, ServerModel, User
 from ..names import public_id, split_prefixed
-from ..routing import sticky
+from ..routing import sticky, warmth
 from ..routing.last_used import last_used_registry
 from ..routing.log_writer import enqueue_log
 from ..routing.metrics import metrics_registry
@@ -92,6 +92,20 @@ _CAPABILITY_MODEL = "*"
 # Responses-family paths whose 2xx body carries a response_id worth recording for sticky
 # routing (§6.8).
 _RESPONSES_FAMILY = frozenset({"/v1/responses", "/v1/responses/compact"})
+
+# Paths the warm-handoff guard (#103) gates on single-model servers: chat-style requests,
+# where the engine must have the named model resident before it can answer. Capability
+# endpoints select servers by capability instead and are handled by their own failover.
+_WARM_GATE_PATHS = frozenset({"/v1/chat/completions", "/v1/completions"})
+
+
+def _warm_probe_body(path: str, model: str) -> dict:
+    """1-token internal warm-up payload (#103 Tier 2). A minimal, valid request on the
+    target path: on a JIT engine the probe *is* the model load, and only the probe is
+    exposed to the swap window — never client traffic."""
+    if path == "/v1/completions":
+        return {"model": model, "prompt": "warmup", "max_tokens": 1}
+    return {"model": model, "messages": [{"role": "user", "content": "warmup"}], "max_tokens": 1}
 
 
 @dataclass(frozen=True)
@@ -212,6 +226,18 @@ def _record_failure(ctx: _Ctx, ch: Choice, resolved: str | None, status: int, er
     latency_ms = int((time.monotonic() - start) * 1000)
     if count_error:
         metrics_registry.get(ch.server.id).update(latency_ms=latency_ms, ok=False)
+    if (
+        error_class == "upstream_5xx"
+        and resolved is not None
+        and ch.server.single_model_mode
+        and latency_ms <= get_settings().warm_instant_failure_ms
+    ):
+        # Warmth feedback (#103 Tier 3): an upstream 5xx that arrives in a few
+        # milliseconds is the swap-window signature — the engine refused because it was
+        # loading, not because the request was wrong. Forget the verdict that this server
+        # is warm for that model, so the next arrival re-checks (or probes) before real
+        # traffic hits the engine again.
+        warmth.demote(ch.server.id, resolved)
     _log_row(ctx, ch, resolved, status=status, error_class=error_class,
              latency_ms=latency_ms, ttft_ms=None, streamed=False)
 
@@ -275,6 +301,9 @@ async def _complete_success(ctx: _Ctx, ch: Choice, resolved: str | None, start: 
     metrics_registry.get(ch.server.id).update(latency_ms=latency_ms, ttfb_ms=latency_ms, tps=tps, ok=True)
     if resolved:
         last_used_registry.record(ch.server.id, resolved)  # stickiness signal for virtual pools (#82)
+        # Warmth feedback (#103 Tier 3): a completed dispatch proves the engine served
+        # this model; on a single-model server the other models just became cold.
+        warmth.confirm(ch.server.id, resolved, single_model=ch.server.single_model_mode)
     _log_row(ctx, ch, resolved, status=resp.status_code, error_class=None,
              latency_ms=latency_ms, ttft_ms=latency_ms, streamed=False,
              prompt_tokens=prompt_tokens, completion_tokens=completion_tokens,
@@ -295,6 +324,10 @@ def _make_completion(ctx: _Ctx, ch: Choice, resolved: str | None, start: float, 
     def on_first_chunk() -> None:
         if state["ttft_ms"] is None:
             state["ttft_ms"] = int((time.monotonic() - start) * 1000)
+            if resolved is not None:
+                # Warmth feedback (#103 Tier 3): the first delta arrived, so the engine
+                # served this model — confirm warmth for follow-up admissions.
+                warmth.confirm(ch.server.id, resolved, single_model=ch.server.single_model_mode)
 
     def on_usage(prompt_tokens: int | None, completion_tokens: int | None,
                  cached_tokens: int | None = None) -> None:
@@ -330,6 +363,8 @@ def _make_completion(ctx: _Ctx, ch: Choice, resolved: str | None, start: float, 
         if ok:
             if resolved:
                 last_used_registry.record(ch.server.id, resolved)  # stickiness signal for virtual pools (#82)
+                # Raw (non-SSE) streams never fire on_first_chunk; confirm warmth here too.
+                warmth.confirm(ch.server.id, resolved, single_model=ch.server.single_model_mode)
             await pin_table.set(ctx.principal.key_id, ctx.requested, ch.server.id, get_settings().pin_ttl_s)
 
     return on_complete, on_first_chunk, on_usage
@@ -436,6 +471,12 @@ def _pin_has_capacity(server: Server, model: str) -> bool:
     # until the served model drains — don't let a pin jump ahead of candidates that
     # could take it now.
     if sched.single_model_mode and sched.active_by_model and model not in sched.active_by_model:
+        return False
+    # #122: "has capacity" must mean usable headroom. A saturated pinned server — or
+    # one with waiters already queued, where a fresh grab would overtake them — is not
+    # worth the pin when idle candidates sit behind it: let the pin fall through to
+    # the candidate ranking instead of queueing the request on the busy server.
+    if sched.headroom(model) <= 0 or sched.queued > 0:
         return False
     return not sched.queue_full()
 
@@ -640,6 +681,20 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
     last_failure: tuple[int, dict[str, str], bytes, str] | None = None
     missing_endpoint = False
     attempts = 0
+    # #103: candidates held out by the warm-handoff gate (probe cooldown / load-timeout).
+    # If nothing else answers, the client gets one honest 503 model_warming rather than
+    # an engine 500 it would misread as a broken request.
+    warm_skipped = False
+    warm_retry_after = 0
+
+    async def failover_pause() -> None:
+        # #104: a transparent retry must not hammer an engine that is mid-swap or wedged.
+        # A short pause before the next candidate keeps failover gentle on a struggling
+        # fleet and spaces out the retry window; it is only paid when a next candidate
+        # attempt will actually run.
+        backoff = get_settings().failover_backoff_s
+        if backoff > 0 and attempts < max_attempts and attempts < len(choices):
+            await asyncio.sleep(backoff)
 
     for ch in choices:
         if attempts >= max_attempts:
@@ -677,6 +732,40 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             raise  # queue-full (503) / queue-timeout (504) is terminal for this request
 
         start = time.monotonic()
+
+        # Warm-handoff guard (#103): on a single-model server, the first request for a
+        # model passes a native load-state read (LM Studio / Ollama publish it) or an
+        # internal 1-token probe (opaque engines) — on a JIT engine the probe *is* the
+        # load, so only the probe is ever exposed to the swap window, never client
+        # traffic. A candidate that fails the gate is skipped like any other failure.
+        if (
+            ch.server.single_model_mode
+            and payload is not None
+            and resolved is not None
+            and path in _WARM_GATE_PATHS
+        ):
+            warm_ok, warm_reason = await warmth.ensure_warm(
+                ch.server, resolved, path, _warm_probe_body(path, resolved)
+            )
+            if not warm_ok:
+                warm_skipped = True
+                warm_retry_after = max(
+                    warm_retry_after, warmth.retry_after(ch.server.id, resolved, warm_reason)
+                )
+                if warm_reason == "probe_failed":
+                    # The probe touched the engine and failed: record the attempt as it
+                    # happened. Cooldown/timeout skips left no engine attempt at all —
+                    # like an admission refusal, they leave no row.
+                    _record_failure(ctx, ch, resolved, 502, "warm_probe_failed", start)
+                slot.release()
+                continue
+            # The gate can spend seconds carrying the engine through a load. From here on
+            # the attempt clock measures the engine request itself — EWMA latency, row
+            # latency, and the instant-failure demotion signature (#103 Tier 3) must not
+            # be inflated by a wait we did on the engine's behalf (like queue wait, which
+            # starts this clock after acquire_slot).
+            start = time.monotonic()
+
         client = build_client(ch.server)
         try:
             if stream:
@@ -707,6 +796,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                     await client.aclose()
                     _record_failure(ctx, ch, resolved, resp.status_code, "upstream_5xx", start)
                     slot.release()
+                    await failover_pause()  # #104: give the engine a beat before retrying
                     continue
                 if resp.status_code >= 400:  # upstream rejection: read it and forward it verbatim
                     body = await resp.aread()
@@ -746,6 +836,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 await client.aclose()
                 _record_failure(ctx, ch, resolved, resp.status_code, "upstream_5xx", start)
                 slot.release()
+                await failover_pause()  # #104: give the engine a beat before retrying
                 continue
             if resp.status_code >= 400:  # upstream rejection: verbatim, no pin, no verdict (§7)
                 await client.aclose()
@@ -761,11 +852,22 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             _record_failure(ctx, ch, resolved, 0, "transport_error", start)
             slot.release()
             last_error = exc
+            await failover_pause()  # #104: a wedged engine gets the same breathing room
             continue
 
     if last_failure is not None:
         status, hdrs, content, ct = last_failure
         return Response(content=content, status_code=status, headers=hdrs, media_type=ct)
+    if warm_skipped and last_error is None:
+        # Every reachable candidate was held out by the warm gate (#103) and nothing ever
+        # reached an engine: the model is loading (or its probe just failed). Say so, with
+        # a Retry-After, instead of claiming no server implements the route — one does,
+        # shortly. No requestlog row: a gate skip is an admission refusal, not an attempt.
+        raise OpenAIAPIError(
+            503, "The model is warming up on its only server; retry shortly",
+            "server_error", code="model_warming",
+            headers={"retry-after": str(max(1, warm_retry_after))},
+        )
     if missing_endpoint:
         named = path if requested is None else f"{path} for model '{requested}'"
         raise OpenAIAPIError(
