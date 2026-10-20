@@ -61,6 +61,7 @@
             </td>
             <td><span class="status status-online">active</span></td>
             <td>
+              <a href="/keys/{{ k.id }}/config">Config</a>
               <form method="post" action="/keys/{{ k.id }}/revoke" class="inline"
                     onsubmit="return confirm('Revoke {{ k.name }}?');">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">

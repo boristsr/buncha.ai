@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import func
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -15,9 +15,11 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from ..auth.deps import require_user
 from ..auth.keys import clear_key_cache
 from ..auth.tokens import generate_client_key, hash_token, key_prefix
+from ..config import get_settings
 from ..db import session_scope
 from ..models import ClientKey, RequestLog, User, utcnow
-from ..schemas.admin import KeyCreate, KeyCreated, KeyOut
+from ..schemas.admin import KeyCreate, KeyCreated, KeyOut, KeySnippetsOut
+from .snippets import client_base_url, render_snippets, validated_base_override
 
 router = APIRouter(prefix="/admin/api/v1/keys", tags=["admin-keys"])
 
@@ -84,6 +86,38 @@ async def list_keys(
     rows = (await db.exec(stmt)).all()
     last_used = await last_used_by_key(db, [r.id for r in rows])
     return [_to_out(r, last_used.get(r.id)) for r in rows]
+
+
+@router.get("/{key_id}/snippets", response_model=KeySnippetsOut)
+async def key_snippets(
+    key_id: int,
+    request: Request,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(session_scope),
+    base_url: str | None = Query(
+        None, description="Override the public base URL the snippets call /v1 on (http/https)."
+    ),
+    model: str | None = Query(None, description="Concrete model id to bake in; default is a placeholder."),
+) -> KeySnippetsOut:
+    """Ready-to-paste client configs for this key (#123): OpenCode, Codex, Claude Code,
+    Open WebUI and a generic OpenAI-compatible block. Snippets reference the key only through
+    ``LLM_ROUTER_API_KEY`` — the secret was shown once at creation and is never re-read here."""
+    record = await db.get(ClientKey, key_id)
+    if record is None or (record.user_id != user.id and not user.is_admin):
+        raise HTTPException(status_code=404, detail="Key not found")
+    try:
+        override = validated_base_override(base_url)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    base = override or client_base_url(get_settings(), request)
+    return KeySnippetsOut(
+        key_id=record.id,
+        key_name=record.name,
+        key_prefix=record.key_prefix,
+        revoked=record.revoked_at is not None,
+        base_url=base,
+        tools=render_snippets(base, model),
+    )
 
 
 @router.delete("/{key_id}", status_code=204)

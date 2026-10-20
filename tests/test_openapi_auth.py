@@ -43,6 +43,7 @@ ADMIN_OPS = [
     ("put", "/admin/api/v1/settings"),
     ("get", "/admin/api/v1/keys"),
     ("post", "/admin/api/v1/keys"),
+    ("get", "/admin/api/v1/keys/{key_id}/snippets"),  # #123
     ("get", "/admin/api/v1/virtual"),
     ("get", "/admin/api/v1/users"),
     ("get", "/admin/api/v1/models"),

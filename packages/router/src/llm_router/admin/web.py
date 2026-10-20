@@ -75,6 +75,7 @@ from ..tunnel.registry import registry
 from .cascade import deactivate_user, tombstone_server
 from .keys import last_used_by_key
 from .name_checks import active_server_name_taken, email_taken, username_taken
+from .snippets import client_base_url, render_snippets, validated_base_override
 
 TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates"
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
@@ -1151,6 +1152,60 @@ async def keys_revoke(
         await db.commit()
     clear_key_cache()
     return await _redirect(request, "/keys", category="success", message="Key revoked.")
+
+
+async def _default_catalog_model_id(db: AsyncSession, user: User) -> str | None:
+    """First live catalog model, scoped exactly like the model catalog (#62): admins see every
+    server's models, normal users only their own. None when the catalog is empty — the snippets
+    then show their placeholder and the embedded models-curl tells the user what to use."""
+    stmt = (
+        select(ServerModel, Server)
+        .join(Server, ServerModel.server_id == Server.id)
+        .where(Server.deleted_at.is_(None), ServerModel.deleted_at.is_(None))
+        .order_by(ServerModel.id)
+        .limit(1)
+    )
+    if not user.is_admin:
+        stmt = stmt.where(Server.owner_id == user.id)
+    row = (await db.exec(stmt)).first()
+    if row is None:
+        return None
+    model_row, server = row
+    return public_id(server.name, model_row.model_id)
+
+
+@router.get("/keys/{key_id}/config")
+async def keys_config(
+    request: Request,
+    key_id: int,
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+    base_url: str | None = Query(None),
+):
+    """Per-key ready-to-paste client configs for common tools (#123): OpenCode, Codex, Claude
+    Code, Open WebUI and a generic OpenAI-compatible block. Snippets reference the key only as
+    ``$LLM_ROUTER_API_KEY`` — the secret was shown once at creation and is never re-read here.
+    ``?base_url=`` overrides the public base the snippets print; invalid values are ignored."""
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    record = await db.get(ClientKey, key_id)
+    if record is None or (record.user_id != user.id and not user.is_admin):
+        return await _redirect(request, "/keys", category="error", message="Key not found.")
+    try:
+        override = validated_base_override(base_url)
+    except ValueError:
+        override = None
+    base = override or client_base_url(get_settings(), request)
+    default_model = await _default_catalog_model_id(db, user)
+    return render(
+        request,
+        "keys_config.html",
+        user=user,
+        key=record,
+        base_url=base,
+        model=default_model,
+        tools=render_snippets(base, default_model),
+    )
 
 
 # --------------------------------------------------------------------------- users (§10.1, §10.4)

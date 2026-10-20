@@ -305,6 +305,24 @@ class KeyOut(BaseModel):
     last_used_at: datetime | None = None
 
 
+class SnippetToolOut(BaseModel):
+    """One ready-to-paste client config for a named tool (#123)."""
+
+    id: str
+    label: str
+    note: str  # where the snippet belongs + tool-specific caveats
+    snippet: str  # paste-ready text; references LLM_ROUTER_API_KEY, never the secret itself
+
+
+class KeySnippetsOut(BaseModel):
+    key_id: int
+    key_name: str
+    key_prefix: str  # display-only; the secret was shown once at creation (#64)
+    revoked: bool  # revoked keys' snippets will not authenticate
+    base_url: str  # public base the snippets call /v1 on (public_url setting, else request host)
+    tools: list[SnippetToolOut]
+
+
 class KeyCreated(KeyOut):
     key: str  # full secret, shown once
 

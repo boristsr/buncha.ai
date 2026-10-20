@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% block title %}Client Config — {{ key.name }} — LLM Router{% endblock %}
+{% block content %}
+  <h1>Client config — {{ key.name }}</h1>
+  <p class="muted">
+    Ready-to-paste configs for common tools, pointed at <code>{{ base_url }}/v1</code>
+    {% if model %}with model <code>{{ model }}</code>{% else %}with a model placeholder{% endif %}.
+    Every snippet authenticates through <code>LLM_ROUTER_API_KEY</code>: paste the
+    <code>export</code> line once with this key's secret — it was shown when the key was created
+    and cannot be retrieved later (prefix <code>{{ key.key_prefix }}…</code>).
+  </p>
+
+  {% if key.revoked_at %}
+    <div class="flash flash-error">
+      This key is revoked — the snippets below will not authenticate. Create a new key first.
+    </div>
+  {% endif %}
+
+  <h2>Snippets</h2>
+  {% for tool in tools %}
+    <h3>{{ tool.label }}</h3>
+    <p class="muted">{{ tool.note }}</p>
+    <pre class="cmd" id="sn-{{ tool.id }}">{{ tool.snippet }}</pre>
+    <button type="button" class="link copy-btn" data-copy-target="sn-{{ tool.id }}">Copy</button>
+  {% endfor %}
+
+  <h2>Base URL</h2>
+  <p class="muted">
+    Snippets use <code>{{ base_url }}</code>
+    (the <code>public_url</code> setting when set, otherwise the host you are browsing as —
+    same derivation as the tunnel agent's <code>ROUTER_URL</code>).
+  </p>
+  <form method="get" class="card">
+    <label>Override for this page
+      <input name="base_url" placeholder="{{ base_url }}"
+             value="{{ request.query_params.get('base_url') or '' }}">
+    </label>
+    <button type="submit">Apply</button>
+  </form>
+
+  <p><a href="/keys">&larr; Client Keys</a></p>
+
+  <script>
+    // Copy a whole snippet to the clipboard (#123); select the block where unsupported.
+    document.querySelectorAll('.copy-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var block = document.getElementById(btn.getAttribute('data-copy-target'));
+        if (!block) return;
+        function flashBtn() {
+          var prev = btn.textContent;
+          btn.textContent = 'Copied';
+          setTimeout(function () { btn.textContent = prev; }, 1200);
+        }
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(block.innerText).then(flashBtn, function () {});
+        } else {
+          var range = document.createRange();
+          range.selectNodeContents(block);
+          var sel = window.getSelection();
+          sel.removeAllRanges();
+          sel.addRange(range);
+        }
+      });
+    });
+  </script>
+{% endblock %}
