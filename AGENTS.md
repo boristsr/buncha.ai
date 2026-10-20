@@ -27,6 +27,10 @@ development guide: [`docs/development.md`](docs/development.md).
    routable inference server. OpenCode auto-discovers it from `.opencode/skills/` for any
    agent working in this repo; load it explicitly with the `skill` tool (id
    `llm-router-configure`) or `@llm-router-configure`.
+7. **Load-test tooling:** [`scripts/loadtest/README.md`](scripts/loadtest/README.md) — probe / stress /
+   soak / batchsoak / features / reasoning / realtime against a live router: recommended load
+   profiles, the full flag reference, how to read the reports and reconcile them with the
+   requestlog, safe kill patterns, and a worked queue-stress example. Put load only on fleets you own.
 
 ## Two different APIs — do not confuse them
 

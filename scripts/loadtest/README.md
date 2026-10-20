@@ -106,7 +106,6 @@ Batchsoak: `--duration SECONDS` (default 3600 = 1h)  `--concurrency N` (default 
           `--cool-off`/`--cool-off-after`/`--failfast-after`/`--failfast-timeout` as for Soak
           `--admin-token TOKEN` (opt-in read-only per-server attribution)  `--json-out PATH`
           `--stream-pct PCT` (#126): mix transports per request — see "Batch-affinity soak" below
-          — see "Batch-affinity soak" below
 Random:   `--iterations N` (default 50)  `--report-every N` (default 10)
 Features: `--feature short|long|image|tools|queue` (repeatable; default: all five)
           `--context-tokens N` (default 2048)  `--parallel N` (default 8, queue mode)
@@ -298,6 +297,57 @@ uv run python -m scripts.loadtest soak --key-file /tmp/lr_key.txt --filter 0.8b 
 The soak's `--delay` is a rate limiter — small delays keep a soak sustainable on capacity-limited
 engines and isolate genuine connection instability from load-induced churn.
 
+## Recommended load profiles
+
+| Goal | Recipe | What it measures |
+|---|---|---|
+| Fleet-health baseline | `soak --filter <family> --concurrency 4 --delay 0.5 --duration 3600` | steady-state stability: reconnects, `max_consecutive_failures`, late-run 5xx drift |
+| Queue stress | `stress --concurrency 16 --requests 200` — concurrency **above** total fleet capacity (sum of `max_concurrent`) | the router's admission decisions: `503 queue_full` vs `504 queue_timeout`, `queue_events` |
+| Routing & failover behaviour | `stress`, or `batchsoak --stream-pct 50`, over a warm `--filter` set | pre-first-byte rescues, per-attempt requestlog rows (#104), per-transport split (#126) |
+| Feature breadth | `features` / `reasoning` / `realtime` | capability matrices and comparison tables — deliberately *not* load |
+
+**Match client patience to the router's queue settings.** A queued request waits for a slot
+server-side up to `queue_wait_timeout_s` (default 60 s; the waiting depth per server is
+`queue_per_server_factor` × that server's `max_concurrent`, capped overall by
+`queue_global_depth`). The load client's `--timeout` (default 120 s) must stay **above** the
+router's wait timeout: then an oversubscribed fleet produces the router's own
+`504 queue_timeout` — a measured router decision, visible in `queue_events` — instead of the
+client hanging up mid-queue, which records a client-side `status 0` transport failure while the
+server-side half keeps burning engine time and lands as an orphan (the drain lesson of #98).
+Only set `--timeout` *below* the queue timeout when measuring client abandonment on purpose —
+and then read the transport line accordingly.
+
+**One fresh key per run.** Mint a throwaway key per run (`mint_key create --name <ticket>-<date>`,
+see "Authentication") so the run's `RequestLog` rows are tagged with that key: post-run
+reconciliation isolates one run at a time (see "Reconciling with the requestlog" below), and
+revoking it afterwards makes the run self-cleaning.
+
+## Reconciling client numbers with the server-side requestlog
+
+The client report and `RequestLog` are two views of one ledger. The rules that make them reconcile
+(the same accounting the #104 audit used; the code's own statement is `monitor/analytics._failed`):
+
+- **One client request = one *or more* rows.** Every dispatched attempt logs its own row: a failover
+  rescue writes the failed-attempt row (`upstream_5xx`, or `transport_error`/status 0) **plus** the
+  eventual 200 row — identically on the SSE transport before the first delta (#126 twins). Client
+  failures matching server-side 5xx/0 rows exactly (1:1) is the signature of *no rescue firing*;
+  fewer client failures than rows means rescues happened.
+- **Some rows have no client-side twin at all.** When a candidate must load a model before serving,
+  the router runs its internal warm-up probe (#103); a failed probe logs a `warm_probe_failed` row
+  (502) under the requesting key even though the client never sees that probe's status. Expect the
+  row histogram to contain classes the client report cannot show.
+- **Admission refusals leave no row.** Requests the router never dispatched — `503 queue_full`,
+  `504 queue_timeout`, `model_unavailable` / `server_offline` (#32/#124), warm-guard
+  `model_warming` (#103) — are answered before any attempt: they exist in the *client* histograms
+  only, and no RequestLog predicate can count them. Their server-side footprint is the live queue
+  snapshot (`GET /admin/api/v1/analytics/live`; `batchsoak --admin-token` prints it per checkpoint).
+- **Filter to the run's key.** `/admin/api/v1/analytics/requests?window=…&limit=…` (or the Requests
+  page) lists per-request detail — key name, server, `error_class`, queue wait, pin state — so
+  every client-visible failure of *this* run is explicable. Error-class semantics are api.md §7.
+- **The ratio names the broken half.** Client 5xx-heavy counts *far above* same-window rows mean the
+  excess was admission refusals (rowless), not engine errors. Rows *far above* client failures mean
+  failover rescued requests that never looked like failures client-side.
+
 ## Surviving an engine outage and writing the report to disk (#94)
 
 A soak exists to *measure* a fleet, including one that dies mid-run. Two hardening layers make an
@@ -329,6 +379,14 @@ setsid nohup uv run python -m scripts.loadtest soak \
   --out /tmp/opencode/soak_2h.txt >/dev/null 2>&1 &
 tail -f /tmp/opencode/soak_2h.txt      # checkpoints land live, even mid-run
 ```
+
+**Stopping a detached run (or a router) safely.** Kill a run by pattern, `pkill -f 'scripts.loadtest'`,
+never by port. `lsof -ti:8000 | xargs kill` matches every process *holding a socket* on that port —
+which includes OpenCode's own server, since agent `curl`/fetch testing against the router leaves
+client connections held there; that exact one-liner took down two OpenCode servers (2026-10-20).
+The same discipline applies to the router listener: kill only the LISTEN socket
+(`lsof -ti:8000 -sTCP:LISTEN | xargs -r kill`) or target the process by name/PID — AGENTS.md
+carries the same warning for the same reason.
 
 ## Batch-affinity soak (`batchsoak`, #93 + #98)
 
@@ -372,7 +430,11 @@ the gate path instead of randomizing it away:
 - **Machine-readable output** — `--json-out stats.jsonl` appends one JSON line per checkpoint (sent/ok,
   status + per-model histograms, latency percentiles, switches/queue-episodes/cool-off/stall-guard
   counters, per-server live snapshot when sampled) for post-run analysis; `--out` stays the
-  human-readable report tee.
+  human-readable report tee. Checkpoint-line schema: `t`, `sent`, `ok`, `by_status`, `by_model`,
+  `lat_ms_p50/p95/p99`, `model_switches`, `queue_episodes`, `cool_off_events`,
+  `stall_guard_trips`, `transport` (#126: the `json`/`stream` buckets, each `sent`/`ok`/
+  `by_status`/`by_error`/`lat_ms_p50/p95`, plus `ttfb_ms_p50/p95` on `stream`), and `servers`
+  (name → `active`/`queued`/`serving`/`single_model`; empty without `--admin-token`).
 - **Mixed transports per request** (`--stream-pct N`, #126) — ~N% of chat requests ride SSE and the
   rest JSON inside the same sticky phases and queue dynamics, so stream and non-stream
   fault/failover behaviour collide in ONE run; embeddings are never eligible (they have no SSE form).
@@ -392,6 +454,48 @@ setsid nohup uv run python -m scripts.loadtest batchsoak \
   --out /tmp/opencode/batchsoak.txt --json-out /tmp/opencode/batchsoak.jsonl >/dev/null 2>&1 &
 tail -f /tmp/opencode/batchsoak.txt    # checkpoints + [servers] lines land live, even mid-run
 ```
+
+## Worked example: reproducing the 2026-10-20 queue stress (#92 → #104)
+
+The queue-stress soak of 2026-10-20 shaped this tooling and opened #104: against a fleet of six
+servers at `max_concurrent=1` — **6 fleet slots** — it ran **16 workers**, oversubscribing ~2.7×
+so the router's queue became the thing under test. A clean reproduction end-to-end:
+
+```bash
+# 1. mint a throwaway key, captured once — it tags every requestlog row of this run
+uv run python -m scripts.loadtest.mint_key create --user admin --name stress-20261020
+printf '%s' '<raw_key>' > /tmp/lr_key.txt
+
+# 2. queue stress: concurrency above fleet capacity, client patience above the router's queue timeout
+uv run python -m scripts.loadtest stress --key-file /tmp/lr_key.txt \
+  --requests 200 --concurrency 16 --timeout 120 --out /tmp/opencode/qs.txt
+
+# 3. analyse from the server side: per-attempt rows with key name, server, error_class, queue wait
+curl -s -H "Authorization: Bearer $ADMIN_TOKEN" \
+  "$BASE/admin/api/v1/analytics/requests?window=1h&limit=200"
+
+# 4. revoke the key when the analysis is done (self-cleaning run)
+uv run python -m scripts.loadtest.mint_key revoke --id <key_id>
+```
+
+What the original run's numbers teach (from the #104 audit):
+
+- **1083 client failures split cleanly into two buckets:** 953 × `no_json_body` — 2080ti's engine
+  500s passed through verbatim, 1:1 — plus 130 × `model_unavailable` from a dead `admin/fast`
+  virtual profile: *admission refusals*, which leave no server-side row at all. The attribution
+  line is what kept the two signatures apart, and they demand different responses.
+- **The 1:1 ratio itself was the finding:** client failures matched server-side 5xx counts exactly —
+  proof the non-stream path fired *zero* rescues while box-anon, on the same key, served
+  2179/2181 attempts in the same window. Today the same shape shows *row pairs* (failed-attempt
+  row + rescued 200 row) wherever a rescue fires; a 1:1 match now means genuinely nowhere to fail over.
+- `max_consecutive_failures=12` bounded the outage window; queue pressure stayed visible in
+  `queue_events(503+504)`, not in the fault bucket.
+
+What a healthy reproduction looks like on today's build: all 200 requests complete — the queue
+absorbs 16-vs-6 at defaults (`queue_wait_ms` rises, latency p95 stretches), `5xx_upstream=0`, and
+`queue_events` only fire when the wait actually exceeds `queue_wait_timeout_s` or a queue fills.
+That is the router *deciding*, measured. ~90 s of deliberate pressure on a fleet: run it against
+fleets you own.
 
 ## What each run is for
 

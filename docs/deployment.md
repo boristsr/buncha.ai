@@ -50,6 +50,7 @@ Key variables (all prefixed `LLM_ROUTER_`):
 | `LLM_ROUTER_COOKIE_SECURE` | `false` | Set `true` behind TLS so session/CSRF cookies carry the `Secure` flag. |
 | `LLM_ROUTER_AGENT_IMAGE` | `boristsr/llm-router-agent:latest` | Image reference used in the generated agent `docker run` command. Point it at your registry (see §5). |
 | `LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME` / `_PASSWORD` | — | Optional first-boot admin account (alternative to `data/config.yaml` seeding). |
+| `LLM_ROUTER_NOTIFY_GOTIFY_URL` / `LLM_ROUTER_NOTIFY_GOTIFY_TOKEN` | unset | Gotify provider (#111): app URL + app token, **env-only** — the provider registers at boot only when both are set, and the token never becomes a runtime setting or page/REST-visible value. Everything else about notifications is a `notify_*` runtime setting (admin-api.md §5). |
 
 Runtime-tunable settings (queue depths, timeouts, health thresholds, retention windows, …)
 are edited on the **Settings** page or `PUT /admin/api/v1/settings` and take effect without

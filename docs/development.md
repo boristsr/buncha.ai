@@ -170,6 +170,16 @@ The suite lives in `tests/` and runs with `asyncio_mode = "auto"` (async test fu
 
 Run the full suite before committing; it is the contract for behaviour, copy, and alt-text.
 
+### Load-testing against a live router (`scripts/loadtest`)
+
+Where the pytest suite pins *behaviour*, `scripts/loadtest` puts *load* on a live router: probe /
+stress / soak / batchsoak / features / reasoning / realtime against `/v1`, with reports that name
+the feature each run exercised, per-transport splits (#126), and an opt-in read-only admin-analytics
+attribution sample. It is how queue-stress findings like #104 are reproduced and how routing changes
+get verified against a real fleet. Load profiles, the full flag reference, metric interpretation,
+requestlog reconciliation, and a worked queue-stress example live in
+[`scripts/loadtest/README.md`](../scripts/loadtest/README.md); AGENTS.md links it too.
+
 ## Adding a feature end-to-end
 
 The shortest path, using **cached vs uncached input tokens (#66)** as the worked example:

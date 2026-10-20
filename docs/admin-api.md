@@ -421,6 +421,14 @@ Both are scoped like the server CRUD surface: an admin sees every server, a norm
   override and reverts to the env/startup default — the REST counterpart of the settings page's
   per-field Reset (#121).
   Unknown keys are rejected with `422`.
+  Runtime-editable keys include the notification bus (#110/#111): the `notify_enabled` master
+  switch, `notify_disabled_providers` (providers off by name), bus cadence + storm guards
+  (`notify_check_interval_s`, `notify_rate_limit_per_min`, `notify_queue_max`), traffic-spike
+  detection (`notify_spike_window_s` / `_factor` / `_min_rpm` / `_cooldown_s`), event gating
+  (`notify_status_enabled`, `notify_signup_enabled`, `notify_servers` allow-list — empty = every
+  server) and `notify_gotify_priority` (0 quiet .. 10 loud). Notification **secrets** are env-only
+  by design — Gotify's `LLM_ROUTER_NOTIFY_GOTIFY_URL` / `_TOKEN` never become Setting rows and are
+  never readable through the admin API or pages (deployment.md's variable table).
 
 ### Analytics (`/analytics`)
 - `GET /analytics/summary`, `/timeseries`, `/servers`, `/models`, `/users`, `/keys`, `/live`,
@@ -431,6 +439,10 @@ Both are scoped like the server CRUD surface: an admin sees every server, a norm
   grouped by the concrete model actually served). Each entry carries `prefill_tps`, `decode_tps`,
   `output_tps` and the sample counts behind them. A rate is `null` until `min_samples` served
   requests produced one, so a lone request never ranks a model.
+- `GET /analytics/dashboard?window=…` — the composite payload the live dashboard page polls every
+  5 s (#120): the last-hour per-minute series (throughput bars, red error slice, latency line) plus
+  the current in-flight / queued tiles. The SSR page renders it once without JS (first-paint
+  snapshot); `dashboard.js` re-polls this endpoint for the live view.
 
 ---
 
