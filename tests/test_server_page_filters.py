@@ -3,6 +3,9 @@
 The live-server filter is exactly All / Online / Offline (the row-level "Active"/"Deleted"
 chips were obsolete: tombstones always render in their own collapsed section). The register
 form and the deleted-servers list start collapsed (details elements — no-JS collapse).
+
+#114 extends the same filter bar with an orthogonal All/Enabled/Disabled group (operator
+gate vs observed health); #115 renames the *displayed* degraded badge to "unreachable".
 """
 from __future__ import annotations
 
@@ -13,10 +16,12 @@ import uuid
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
+from llm_router import models
 from llm_router.admin.web import _status_label
-from llm_router.db import get_session_factory
+from llm_router.db import get_engine, get_session_factory
 from llm_router.main import app
 from llm_router.models import ConnectMode, Server, ServerStatus, User
+from llm_router.security import hash_password
 
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
@@ -35,21 +40,38 @@ def _login(client: TestClient) -> None:
     assert r.status_code == 303
 
 
-def _seed_servers(statuses: list[ServerStatus]) -> list[str]:
-    """Insert direct servers with fixed statuses; returns their unique names."""
+def _seed_servers(
+    statuses: list[ServerStatus], enabled: list[bool] | None = None
+) -> list[str]:
+    """Insert direct servers with fixed statuses (+ #114 enabled flags); returns their names."""
     names = [f"f95-{s.value}-{uuid.uuid4().hex[:8]}" for s in statuses]
+    flags = enabled if enabled is not None else [True] * len(statuses)
 
     async def _go() -> None:
+        # Bring up the schema if this file is the suite's first DB touch (conftest wipes it).
+        engine = get_engine()
+        async with engine.begin() as conn:
+            await conn.run_sync(models.SQLModel.metadata.create_all)
         factory = get_session_factory()
         async with factory() as session:
             admin = (await session.exec(
                 select(User).where(User.username == ADMIN_USER)
             )).first()
-            assert admin is not None
-            for name, status in zip(names, statuses, strict=True):
+            if admin is None:
+                # Same self-sufficiency as the file's create_all: the admin row exists before
+                # the first TestClient startup bootstraps it.
+                admin = User(
+                    username=ADMIN_USER,
+                    password_hash=hash_password(ADMIN_PASS),
+                    is_admin=True,
+                )
+                session.add(admin)
+                await session.commit()
+                await session.refresh(admin)
+            for name, status, en in zip(names, statuses, flags, strict=True):
                 session.add(Server(
                     owner_id=admin.id, name=name, connect_mode=ConnectMode.direct,
-                    engine_url=DEAD_ENGINE, status=status,
+                    engine_url=DEAD_ENGINE, status=status, enabled=en,
                 ))
             await session.commit()
 
@@ -124,6 +146,49 @@ def test_status_filter_splits_live_servers():
         clamped = c.get("/servers?status=bogus").text
         assert 'class="chip chip-active" href="/servers?status=all"' in clamped
         assert all(f"<strong>{n}</strong>" in clamped for n in (online, offline, degraded))
+
+
+# --------------------------------------------------------------------------- #114 enabled filter
+def test_state_chips_present_and_link_together():
+    with TestClient(app) as c:
+        _login(c)
+        page = c.get("/servers").text
+        # A second chip group (State: All/Enabled/Disabled) with its own hrefs.
+        for v in ("all", "enabled", "disabled"):
+            assert f'href="/servers?status=all&enabled={v}"' in page
+        assert 'class="chip chip-active" href="/servers?status=all&enabled=all"' in page
+        # The health group carries the enabled selection into its links when it is not "all".
+        combo = c.get("/servers?status=online&enabled=disabled").text
+        assert 'class="chip chip-active" href="/servers?status=online&enabled=disabled"' in combo
+        assert "?deleted=" not in combo
+
+
+def test_enabled_filter_splits_live_servers():
+    turned_on, turned_off = _seed_servers(
+        [ServerStatus.online, ServerStatus.online], enabled=[True, False]
+    )
+    with TestClient(app) as c:
+        _login(c)
+        all_page = c.get("/servers").text
+        assert turned_on in all_page and turned_off in all_page
+
+        only_enabled = c.get("/servers?enabled=enabled").text
+        assert turned_on in only_enabled
+        assert turned_off not in only_enabled
+
+        only_disabled = c.get("/servers?enabled=disabled").text
+        assert turned_off in only_disabled
+        assert turned_on not in only_disabled
+
+        # Orthogonal combination: health AND operator state at once.
+        combo = c.get("/servers?status=online&enabled=disabled").text
+        assert turned_off in combo
+        assert turned_on not in combo
+
+        # Unknown enabled values clamp to All (State All chip active, both servers visible).
+        clamped = c.get("/servers?enabled=bogus").text
+        assert 'class="chip chip-active" href="/servers?status=all&enabled=all"' in clamped
+        assert turned_off in clamped
 
 
 # --------------------------------------------------------------------------- #115 status wording

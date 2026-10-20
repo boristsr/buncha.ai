@@ -505,6 +505,16 @@ def _norm_status(value: str) -> str:
     return value if value in ("all", "online", "offline") else "all"
 
 
+def _norm_enabled(value: str) -> str:
+    """Clamp the enabled/disabled filter to one of all/enabled/disabled (#114).
+
+    Orthogonal to the status chip: `enabled` is an operator setting (the server's
+    routing-eligibility gate), `status` is observed health — one filter bar that
+    conflated them could not express "show me the servers I turned off".
+    """
+    return value if value in ("all", "enabled", "disabled") else "all"
+
+
 async def _list_servers(user: User, db: AsyncSession) -> list[Server]:
     """All accessible servers, live and tombstoned; the template splits them (#95)."""
     stmt = select(Server).order_by(Server.id)
@@ -627,7 +637,8 @@ async def _owned_server(
 
 
 async def _render_servers(
-    request, user, db, *, command=None, created_name=None, status_code=200, status="all", share_q=""
+    request, user, db, *, command=None, created_name=None, status_code=200, status="all",
+    enabled="all", share_q="",
 ):
     servers = await _list_servers(user, db)
     models = await _server_models_map(db, servers)
@@ -679,7 +690,8 @@ async def _render_servers(
         owner_names=owner_names, share_selected=share_selected,
         share_candidates=share_candidates, share_remaining=share_remaining, share_q=share_q,
         model_selections=selections, model_availabilities=availabilities, model_counts=model_counts,
-        command=command, created_name=created_name, status_code=status_code, status=status,
+        command=command, created_name=created_name, status_code=status_code,
+        status=status, enabled=enabled,
     )
 
 
@@ -687,6 +699,7 @@ async def _render_servers(
 async def servers_page(
     request: Request,
     status: str = Query("all"),
+    enabled: str = Query("all"),
     share_q: str = Query(""),
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
@@ -694,7 +707,8 @@ async def servers_page(
     if user is None:
         return RedirectResponse("/login", status_code=303)
     return await _render_servers(
-        request, user, db, status=_norm_status(status), share_q=share_q.strip()
+        request, user, db, status=_norm_status(status), enabled=_norm_enabled(enabled),
+        share_q=share_q.strip(),
     )
 
 

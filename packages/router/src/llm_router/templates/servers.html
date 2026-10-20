@@ -41,8 +41,9 @@
   </details>
 
   {# #78: live and tombstoned servers are shown in separate sections, never interspersed.
-     #95: the live-server filter is All/Online/Offline; tombstones always live in their own
-     collapsed section below, so no filter chip controls them. #}
+     #95: the health filter is All/Online/Offline; #114 adds an orthogonal All/Enabled/Disabled
+     filter for the operator gate (a disabled server fails no probe — it was turned off).
+     Tombstones always live in their own collapsed section below, so no chip controls them. #}
   {% set live_servers = servers | rejectattr('deleted_at') | list %}
   {% set deleted_servers = servers | selectattr('deleted_at') | list %}
   {% if status == 'online' %}
@@ -50,13 +51,24 @@
   {% elif status == 'offline' %}
     {% set live_servers = live_servers | rejectattr('status', 'equalto', 'online') | list %}
   {% endif %}
+  {% if enabled == 'enabled' %}
+    {% set live_servers = live_servers | selectattr('enabled') | list %}
+  {% elif enabled == 'disabled' %}
+    {% set live_servers = live_servers | rejectattr('enabled') | list %}
+  {% endif %}
 
   <h2>Live servers</h2>
+  {% set enq = ('&enabled=' ~ enabled) if enabled != 'all' else '' %}
   <p class="filterbar">
     Show:
-    <a class="chip {% if status == 'all' %}chip-active{% endif %}" href="/servers?status=all">All</a>
-    <a class="chip {% if status == 'online' %}chip-active{% endif %}" href="/servers?status=online">Online</a>
-    <a class="chip {% if status == 'offline' %}chip-active{% endif %}" href="/servers?status=offline">Offline</a>
+    <a class="chip {% if status == 'all' %}chip-active{% endif %}" href="/servers?status=all{{ enq }}">All</a>
+    <a class="chip {% if status == 'online' %}chip-active{% endif %}" href="/servers?status=online{{ enq }}">Online</a>
+    <a class="chip {% if status == 'offline' %}chip-active{% endif %}" href="/servers?status=offline{{ enq }}">Offline</a>
+    · State:
+    <a class="chip {% if enabled == 'all' %}chip-active{% endif %}" href="/servers?status={{ status }}&enabled=all">All</a>
+    <a class="chip {% if enabled == 'enabled' %}chip-active{% endif %}" href="/servers?status={{ status }}&enabled=enabled">Enabled</a>
+    <a class="chip {% if enabled == 'disabled' %}chip-active{% endif %}" href="/servers?status={{ status }}&enabled=disabled">Disabled</a>
+    <span class="muted">({{ live_servers | length }} shown)</span>
   </p>
   {# #102: no-JS user search. Page-level (never nested in a card's POST form — nested forms are
      invalid and browsers ignore the inner one), it re-renders every card's ≤5 candidate shortlist
@@ -64,12 +76,13 @@
   <noscript>
     <form method="get" action="/servers" class="picker-noscript">
       <input type="hidden" name="status" value="{{ status }}">
+      <input type="hidden" name="enabled" value="{{ enabled }}">
       <label>Search users to share with
         <input type="search" name="share_q" value="{{ share_q }}" placeholder="Search users…">
       </label>
       <button type="submit">Search</button>
       {% if share_q %}
-        <a href="/servers?status={{ status }}">clear user search</a>
+        <a href="/servers?status={{ status }}{{ enq }}">clear user search</a>
       {% endif %}
     </form>
   </noscript>
@@ -86,7 +99,7 @@
           {# #115: a degraded engine is an engine the health monitor cannot reach — the badge
              says "unreachable" (the title keeps the technical term + when the retry happens). #}
           <span class="status status-{{ s.status.value }}" title="{% if s.status.value == 'degraded' %}degraded: the health monitor cannot reach this engine, so it is excluded from routing and retried automatically{% if s.backoff_until %} (next probe after {{ s.backoff_until | iso_utc }}){% endif %}{% endif %}">{{ s.status.value | status_label }}</span>
-          {% if not s.enabled %}<span class="status status-offline">disabled</span>{% endif %}
+          {% if not s.enabled %}<span class="status status-offline" title="disabled by its owner: excluded from routing regardless of health (#114)">disabled</span>{% endif %}
           {# #98: mode badge — visible without expanding the settings form. #}
           {% if s.single_model_mode %}<span class="tag" title="Single-model mode (#98): this server only runs concurrent requests for one model; requests for other models queue until the served model drains.">single-model</span>{% endif %}
           {# #engine: the family + version fingerprinted from the endpoint's native API. #91: the generic floor renders as "OpenAI-compatible", not "openai". #}
@@ -312,7 +325,7 @@
       </div>
     {% endfor %}
   {% else %}
-    <p class="muted">{{ 'No servers match this filter.' if status != 'all' else 'No live servers.' }}</p>
+    <p class="muted">{{ 'No servers match these filters.' if status != 'all' or enabled != 'all' else 'No live servers.' }}</p>
   {% endif %}
 
   {% if deleted_servers %}
