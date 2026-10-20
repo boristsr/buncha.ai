@@ -143,9 +143,12 @@ async def cmd_probe(
     _header(
         f"Sequential probe — exercising {len(models)} model(s)",
         ["model enumeration (GET /v1/models)", "chat completions route (POST /v1/chat/completions)",
-         "embeddings route (POST /v1/embeddings)", "routing to each model's home server"],
+         "embeddings route (POST /v1/embeddings) — vector payload validated (count x dimension), "
+         "not just a 200", "routing to each model's home server"],
         [f"sent exactly 1 request to each of {len(models)} models, choosing chat vs embeddings per model",
-         "a failing classified route is retried on the other route before it is marked failed"],
+         "a failing classified route is retried on the other route before it is marked failed",
+         "embeddings responses are checked structurally: empty data, ragged or non-numeric vectors, "
+         "or a count that doesn't match the input all land as failures, not passes"],
     )
     stats = Stats()
     failures = 0
@@ -154,11 +157,16 @@ async def cmd_probe(
         stats.record(outcome)
         if not outcome.ok:
             failures += 1
-        tokens = f"{outcome.prompt_tokens}/{outcome.completion_tokens}" if outcome.completion_tokens else "—"
+        if outcome.embeddings:  # #113: embeddings runs report their validated vector shape
+            result = f"vec={outcome.embeddings}x{outcome.embed_dim}"
+        elif outcome.completion_tokens:
+            result = f"tok={outcome.prompt_tokens}/{outcome.completion_tokens}"
+        else:
+            result = "—"
         print(
             f"  {_col(outcome.model_id, 46)} {_col(outcome.endpoint, 24)} "
             f"{_col(str(outcome.status_code), 4, right=True)} {outcome.latency_ms:>6}ms  "
-            f"tok={_col(tokens, 9)}  {outcome.error or ''}"
+            f"{_col(result, 15)}  {outcome.error or ''}"
         )
     print("\n--- probe summary ---")
     for line in stats.summary_lines():
@@ -172,7 +180,10 @@ async def _probe_one(client: RouterClient, spec: ModelSpec, prompt: str, stream:
         return primary
     # Retried on the opposite route before giving up (the /v1/models list carries no capability flags).
     flipped = ModelSpec(id=spec.id, owned_by=spec.owned_by, embedding=not spec.embedding)
-    return await client.send(flipped, prompt=prompt, stream=stream)
+    second = await client.send(flipped, prompt=prompt, stream=stream)
+    if not second.ok and primary.error:  # both routes failed: name the primary one too (#113) —
+        second.error = f"{second.error or 'unknown'}|first_route={primary.error}"  # e.g. a structurally
+    return second  # bad embeddings payload must not hide behind the flip's 4xx
 
 
 async def cmd_random(

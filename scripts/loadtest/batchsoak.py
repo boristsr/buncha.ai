@@ -25,10 +25,13 @@ such engines want to be driven, and measures the gate paths deliberately:
 - outage hardening shared with `soak` (#94): per-model cool-off streaks (a worker is forced off
   a cooling model immediately) and the fail-fast attempt cap. A dead engine stays reported data.
 
-The pool is every chat-route model the key advertises (embeddings excluded; virtual profiles
-stay in — cool-off retires any whose servers die mid-run). Picks are weighted by the size hint
-in the model id (`--no-weight` for uniform): small models x3, mid x2, >=20B x1 — heavier models
-serve and drain slower and would otherwise soak over-serve them.
+The pool is every model the key advertises — **chat and embeddings both** (#113): an
+embedding-flagged model rides the same sticky-phase machinery on its own route
+(`POST /v1/embeddings` with a two-item list `input`, i.e. batch semantics), so an embedding model
+shares its server's batch sequence instead of being excluded from the soak. Virtual profiles stay
+in — cool-off retires any whose servers die mid-run. Picks are weighted by the size hint in the
+model id (`--no-weight` for uniform): small models x3, mid x2, >=20B x1 — heavier models serve and
+drain slower and would otherwise soak over-serve them.
 """
 from __future__ import annotations
 
@@ -121,18 +124,22 @@ async def cmd_batchsoak(
     except Exception as exc:  # router unreachable / bad key: a clean error beats a traceback
         print(f"model enumeration failed (router unreachable or client key rejected?): {exc}")
         return 1
-    chat = [m for m in models if not m.embedding]
-    if not chat:
-        print("no chat-route models advertised for this key")
+    pool_models = list(models)  # #113: chat AND embeddings — each pick runs on its own route
+    if not pool_models:
+        print("no models advertised for this key")
         return 1
+    embed_n = sum(1 for m in pool_models if m.embedding)
 
     _header(
-        f"Batch-affinity soak — {len(chat)} chat model(s), {concurrency} sticky worker(s), {duration:.0f}s",
+        f"Batch-affinity soak — {len(pool_models)} model(s) "
+        f"({len(pool_models) - embed_n} chat, {embed_n} embedding), {concurrency} sticky worker(s), {duration:.0f}s",
         ["batch affinity on single-model-mode servers (sticky model phases, #98)",
          "model-gate deferral + drain (every phase switch is a collision)",
          "queue caps under periodic bursts (503 queue_full / 504 queue_timeout = intended signal)",
          "connection stability over a long run (keep-alive, latency/error drift)",
          "outage hardening: cool-off + fail-fast, the run always reaches --duration (#94)",
+         "embeddings in the soak mix: embedding picks drive POST /v1/embeddings with a list input "
+         "and validated vector payloads (#113)",
          "per-server attribution via opt-in admin analytics sampling (queue_episodes)"],
         ["warm-up: one sequential request per model before the timed phase (skipped with --no-warmup)",
          f"each worker stays on one model for {sticky_min}..{sticky_max} requests, then switches",
@@ -149,9 +156,9 @@ async def cmd_batchsoak(
     if warm_up:
         warm_start = time.monotonic()
         warmed, failed = 0, 0
-        print(f"  warm-up sweep over {len(chat)} model(s)…")
+        print(f"  warm-up sweep over {len(pool_models)} model(s)…")
         sys.stdout.flush()
-        for spec in chat:
+        for spec in pool_models:
             ok = False
             for attempt in (1, 2):
                 start = time.perf_counter()
@@ -170,10 +177,10 @@ async def cmd_batchsoak(
                 failed += 1
                 print(f"    [warm-fail] {spec.id} — keeping it in the pool; cool-off will retire it if it stays dead")
             sys.stdout.flush()
-        print(f"  warm-up done: {warmed}/{len(chat)} ok ({failed} failed) in {time.monotonic() - warm_start:.1f}s")
+        print(f"  warm-up done: {warmed}/{len(pool_models)} ok ({failed} failed) in {time.monotonic() - warm_start:.1f}s")
         sys.stdout.flush()
 
-    pool = [spec for spec in chat for _ in range(size_weight(spec.id) if weighted else 1)] or list(chat)
+    pool = [spec for spec in pool_models for _ in range(size_weight(spec.id) if weighted else 1)] or list(pool_models)
     stats = Stats()
     rng = random.Random()
     by_model: dict[str, int] = {}
@@ -226,6 +233,10 @@ async def cmd_batchsoak(
         return rng.choice(live)
 
     def request_body(spec: ModelSpec) -> dict:
+        if spec.embedding:
+            # #113: a two-item list input — embeddings batch their inputs in one request, which is
+            # exactly the batch-affinity behavior this mode exists to soak.
+            return {"model": spec.id, "input": [prompt, prompt]}
         return {"model": spec.id, "messages": [{"role": "user", "content": prompt}], "max_tokens": max_tokens}
 
     async def run_request(spec: ModelSpec, feature: str) -> Outcome:
@@ -287,7 +298,7 @@ async def cmd_batchsoak(
             if quiet_event.is_set() or time.monotonic() >= issue_deadline:
                 return
             next_at += burst_every  # advance the schedule before firing, or bursts stack back-to-back
-            specs = rng.sample(chat, min(burst_k, len(chat)))
+            specs = rng.sample(pool_models, min(burst_k, len(pool_models)))
             await asyncio.gather(*(run_request(spec, "burst") for spec in specs))
 
     def json_line() -> None:

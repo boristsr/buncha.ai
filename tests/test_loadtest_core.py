@@ -9,6 +9,15 @@ The contract under test is the functional-probe core itself:
 - the commands: `list` / `probe` / `random` print the semi-structured report and set the exit code
   (probe exits 2 on a real failure); `--filter` narrows the surface by id or owning server.
 
+#113 extends the contract to embeddings being *tested*, not just attempted:
+
+- the embeddings response envelope is validated structurally (non-empty data, numeric uniform
+  vectors, one vector per input) — a 200 with a broken payload is a named failure;
+- `send_feature` runs embedding-flagged specs on `/v1/embeddings` with the caller's batch body,
+  and streaming an embedding spec is a clean request-shape rejection without an HTTP attempt;
+- the probe reports validated vectors (`vec=countxdim`) and keeps a home-route structural failure
+  attributable even when the flipped route also fails.
+
 Everything runs against a `httpx.MockTransport` — the real RouterClient HTTP paths, no network.
 """
 from __future__ import annotations
@@ -247,3 +256,109 @@ async def test_cmd_random_runs_exact_iterations_with_checkpoints(capsys):
     assert calls == 7
     assert "[3/7] success_rate=100.0%" in out and "[6/7] success_rate=100.0%" in out
     assert "requests=7  success=7  failed=0" in out
+
+
+# --------------------------------------------------------------------------- #113: embeddings payload validation
+
+async def test_embeddings_success_reports_vector_count_and_dimension():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={
+            "object": "list",
+            "data": [{"object": "embedding", "index": 0, "embedding": [0.1, 0.2, 0.3]}],
+            "usage": {"prompt_tokens": 4, "total_tokens": 4},
+        })
+
+    outcome = await _mock_client(handler).send(EMBED, prompt="hello")
+    assert outcome.ok and outcome.endpoint == "/v1/embeddings"
+    assert (outcome.embeddings, outcome.embed_dim) == (1, 3)
+    assert outcome.prompt_tokens == 4
+
+
+async def test_malformed_embeddings_payloads_fail_despite_status_200():
+    """A 200 is not a passing embeddings test: every structural defect lands as a named failure."""
+    cases = [
+        ({"data": []}, "no_embedding_data"),
+        ({"data": [{"embedding": []}]}, "missing_vector"),
+        ({"data": [{"embedding": [0.1]}, {"embedding": [0.1, 0.2]}]}, "ragged_dimensions"),
+        ({"data": [{"embedding": ["zero", "point-one"]}]}, "non_numeric_vector"),
+        ({"data": [{"index": 0}]}, "missing_vector"),
+        ({"usage": {"prompt_tokens": 1}}, "no_embedding_data"),
+        # one input string, two vectors: the count must match the request (#113)
+        ({"data": [{"embedding": [0.1, 0.2]}, {"embedding": [0.3, 0.4]}]}, "count_mismatch(2!=1)"),
+    ]
+    for payload, expected_error in cases:
+        def handler(request: httpx.Request, _payload: dict = payload) -> httpx.Response:
+            return httpx.Response(200, json=_payload)
+
+        outcome = await _mock_client(handler).send(EMBED, prompt="hello")
+        assert not outcome.ok, payload
+        assert outcome.status_code == 200  # the status passed; the payload did not
+        assert expected_error in (outcome.error or ""), payload
+
+
+async def test_send_feature_routes_embedding_spec_to_embeddings_with_validated_batch_body():
+    seen: list[tuple[str, dict]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.url.path, json.loads(request.content)))
+        return httpx.Response(200, json={"data": [
+            {"object": "embedding", "index": 0, "embedding": [0.1, 0.2]},
+            {"object": "embedding", "index": 1, "embedding": [0.3, 0.4]},
+        ]})
+
+    body = {"model": EMBED.id, "input": ["alpha", "beta"]}
+    outcome = await _mock_client(handler).send_feature(EMBED, feature="steady", body=body, stream=False)
+    assert outcome.ok
+    assert seen == [("/v1/embeddings", body)]  # batch list input reaches the embeddings route verbatim
+    assert (outcome.embeddings, outcome.embed_dim) == (2, 2)  # one vector per input, uniform dimension
+
+
+async def test_send_feature_rejects_stream_for_embedding_specs_without_http():
+    attempts: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        attempts.append(request.url.path)
+        return _embed_ok(request)
+
+    outcome = await _mock_client(handler).send_feature(
+        EMBED, feature="steady", body={"model": EMBED.id, "input": "x"}, stream=True,
+    )
+    assert not outcome.ok
+    assert outcome.error == "stream_not_supported_for_embeddings"
+    assert attempts == []  # rejected as a request-shape decision, no bogus HTTP streaming attempt
+
+
+async def test_cmd_probe_reports_validated_vectors_and_fails_bad_payloads(capsys):
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/models":
+            return httpx.Response(200, json={"data": [
+                {"id": EMBED.id, "owned_by": EMBED.owned_by},
+                {"id": CHAT.id, "owned_by": CHAT.owned_by},
+            ]})
+        if request.url.path == "/v1/embeddings":
+            return httpx.Response(200, json={"data": [{"embedding": [0.5, 0.25, 0.75]}]})
+        return _chat_ok(request)
+
+    rc = await cmd_probe(_mock_client(handler), prompt="x", stream=False, model_filter=None)
+    out = _out(capsys)
+    assert rc == 0
+    assert "requests=2  success=2  failed=0" in out
+    assert "vec=1x3" in out  # the validated embeddings shape is reported, not just the status
+    assert "tok=9/1" in out  # chat keeps its token column
+
+
+async def test_cmd_probe_surfaces_structural_embeddings_failure_through_the_flip(capsys):
+    """Home-route payload defects stay attributable even when the fallback route also fails."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/models":
+            return httpx.Response(200, json={"data": [{"id": EMBED.id, "owned_by": EMBED.owned_by}]})
+        if request.url.path == "/v1/embeddings":
+            return httpx.Response(200, json={"data": [{"embedding": [0.1]}, {"embedding": [0.1, 0.2]}]})
+        return httpx.Response(404, json={"error": {"code": "model_not_found"}})
+
+    rc = await cmd_probe(_mock_client(handler), prompt="x", stream=False, model_filter=None)
+    out = _out(capsys)
+    assert rc == 2
+    assert "requests=1  success=0  failed=1" in out
+    assert "bad_embeddings_payload:ragged_dimensions" in out  # first route named in the error

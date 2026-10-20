@@ -58,6 +58,10 @@ class Outcome:
     content_chars: int = 0
     reasoning_chars: int = 0
     reasoning_tokens: int | None = None
+    # #113: embeddings extras — vectors returned and their shared dimension, filled only after the
+    # payload is validated (_post_json rejects structurally bad embeddings envelopes outright).
+    embeddings: int = 0
+    embed_dim: int = 0
 
     @property
     def status_class(self) -> str:
@@ -94,6 +98,37 @@ def _payload_has_tool_calls(payload: dict | None) -> bool:
             if isinstance(message, dict) and message.get("tool_calls"):
                 return True
     return False
+
+
+def _extract_embeddings(payload: Any, expected: int | None) -> tuple[int, int, str]:
+    """Validate an OpenAI embeddings envelope (#113) — a 200 alone is not a passing embeddings test.
+
+    The data list must carry at least one non-empty numeric vector, every vector the same length,
+    and — when the request's `input` made the count knowable — exactly one vector per input.
+    Returns (count, dim, error); error is "" when the payload is well-formed.
+    """
+    if not isinstance(payload, dict):
+        return 0, 0, "bad_embeddings_payload:not_object"
+    data = payload.get("data")
+    if not isinstance(data, list) or not data:
+        return 0, 0, "bad_embeddings_payload:no_embedding_data"
+    dim: int | None = None
+    for entry in data:
+        if not isinstance(entry, dict):
+            return 0, 0, "bad_embeddings_payload:bad_entry"
+        vec = entry.get("embedding")
+        if not isinstance(vec, list) or not vec:
+            return 0, 0, "bad_embeddings_payload:missing_vector"
+        if not all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in vec):
+            return 0, 0, "bad_embeddings_payload:non_numeric_vector"
+        if dim is None:
+            dim = len(vec)
+        elif len(vec) != dim:
+            return 0, 0, "bad_embeddings_payload:ragged_dimensions"
+    count = len(data)
+    if expected is not None and count != expected:
+        return count, dim or 0, f"bad_embeddings_payload:count_mismatch({count}!={expected})"
+    return count, dim or 0, ""
 
 
 def _extract_chat_answer(payload: Any) -> tuple[int, int, int | None]:
@@ -240,13 +275,22 @@ class RouterClient:
     async def send_feature(
         self, spec: ModelSpec, *, feature: str, body: dict[str, Any], stream: bool, capture: bool = False,
     ) -> Outcome:
-        """Send one pre-shaped **feature body** (#96/#97) on the chat route, flagged with its feature.
+        """Send one pre-shaped **feature body** (#96/#97) on the model's own route, flagged with its feature.
 
-        The caller (features.py / reasoning.py) owns the body so every request tests exactly one
-        feature; the client just executes it on the chosen transport and annotates the outcome
-        (tool_calls detection works for both JSON and SSE responses). ``capture`` additionally
-        parses the SSE deltas for the reasoning mode's char/token columns (#97).
+        The caller (features.py / reasoning.py / batchsoak.py) owns the body — and with #113 the body
+        must match the route the spec selects: an embedding-flagged spec posts to `/v1/embeddings`
+        (an `input` body, validated like `send` does), everything else to `/v1/chat/completions`.
+        Embeddings have no streaming form, so `stream=True` on an embedding spec is a clean
+        request-shape rejection rather than a bogus HTTP attempt. The client just executes the body
+        on the chosen transport and annotates the outcome (tool_calls detection works for both JSON
+        and SSE responses). ``capture`` additionally parses the SSE deltas for the reasoning mode's
+        char/token columns (#97).
         """
+        if spec.embedding and stream:
+            return Outcome(spec.id, "/v1/embeddings", False,
+                           error="stream_not_supported_for_embeddings", feature=feature)
+        if spec.embedding:
+            return await self._post_json(spec, "/v1/embeddings", body, feature=feature)
         if stream:
             return await self._stream_chat(spec, {**body, "stream": True}, feature=feature, capture=capture)
         return await self._post_json(spec, "/v1/chat/completions", body, feature=feature)
@@ -268,6 +312,16 @@ class RouterClient:
         if resp.status_code == 200:
             usage = (payload or {}).get("usage") if isinstance(payload, dict) else None
             usage = usage if isinstance(usage, dict) else {}
+            embeddings = embed_dim = 0
+            if endpoint == "/v1/embeddings":
+                # #113: validate the vector envelope, not just the status — the request's `input`
+                # fixes how many vectors the response must carry.
+                raw_input = body.get("input")
+                expected = 1 if isinstance(raw_input, str) else (len(raw_input) if isinstance(raw_input, list) else None)
+                embeddings, embed_dim, payload_error = _extract_embeddings(payload, expected)
+                if payload_error:
+                    return Outcome(spec.id, endpoint, False, resp.status_code, latency_ms,
+                                   error=payload_error, feature=feature)
             answer_chars, reasoning_chars, reasoning_tokens = _extract_chat_answer(payload)
             return Outcome(
                 spec.id, endpoint, True, resp.status_code, latency_ms,
@@ -276,6 +330,7 @@ class RouterClient:
                 feature=feature, tool_calls=_payload_has_tool_calls(payload),
                 content_chars=answer_chars, reasoning_chars=reasoning_chars,
                 reasoning_tokens=reasoning_tokens,
+                embeddings=embeddings, embed_dim=embed_dim,
             )
         return Outcome(
             spec.id, endpoint, False, resp.status_code, latency_ms,

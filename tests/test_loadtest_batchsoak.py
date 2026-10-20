@@ -4,6 +4,9 @@ per-server attribution.
 Same stub-client technique as test_loadtest_soak_hardening — no live router, no sockets. batchsoak
 semantics are inherently about *time* (sticky windows, burst scheduling, drain), so these tests run
 the real clock with short windows rather than mocking it away.
+
+#113 adds the pool contract: embedding-flagged models are pool-eligible (warm-up covers them, the
+sticky/burst phases drive them with a two-item batch `input`), and only an empty surface exits 1.
 """
 from __future__ import annotations
 
@@ -296,10 +299,10 @@ async def test_batchsoak_json_out_writes_parseable_checkpoint_lines():
     assert _calls_of(client, "burst")  # json mirrors a run that had both steady and burst phases
 
 
-async def test_batchsoak_without_chat_models_exits_1(capsys):
-    client = _StubClient([ModelSpec(id="srvC/text-embedding-3-small", embedding=True)])
+async def test_batchsoak_without_any_models_exits_1(capsys):
+    client = _StubClient([])  # #113: embeddings models are now pool-eligible — only an empty surface fails
     assert await cmd_batchsoak(client, **_kwargs()) == 1
-    assert "no chat-route models" in capsys.readouterr().out
+    assert "no models advertised" in capsys.readouterr().out
 
 
 async def test_batchsoak_unreachable_router_reports_cleanly(capsys):
@@ -309,3 +312,49 @@ async def test_batchsoak_unreachable_router_reports_cleanly(capsys):
 
     assert await cmd_batchsoak(_Boom(), **_kwargs()) == 1
     assert "model enumeration failed" in capsys.readouterr().out
+
+
+# --------------------------------------------------------------------------- #113: embeddings in the soak pool
+EMBED = ModelSpec(id="srvA/bge-m3", owned_by="srvA", embedding=True)
+
+
+class _BodyRecordingClient(_StubClient):
+    """Records the request bodies send_feature dispatches, so route shapes can be asserted."""
+
+    def __init__(self, models: list[ModelSpec]) -> None:
+        super().__init__(models)
+        self.bodies: list[tuple[str, dict]] = []
+
+    async def send_feature(self, spec: ModelSpec, *, feature: str, body: dict, stream: bool,
+                           capture: bool = False) -> Outcome:
+        self.bodies.append((spec.id, dict(body)))
+        return await super().send_feature(spec, feature=feature, body=body, stream=stream)
+
+
+async def test_batchsoak_warms_and_soaks_embedding_models(capsys):
+    """Embedding-flagged models enter the pool like any other: warmed, picked, reported."""
+    client = _BodyRecordingClient([A, EMBED])
+    rc = await cmd_batchsoak(client, **_kwargs(
+        duration=0.5, quiet=0.1, sticky_min=1, sticky_max=1, warm_up=True, weighted=False, delay=0.01,
+    ))
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "1 chat, 1 embedding" in out  # the header splits the pool by route
+    assert EMBED.id in [mid for mid, f in client.calls if f == "warm"]  # warm-up sweep covers them too
+    assert EMBED.id in _calls_of(client, "steady")  # sticky 1..1 forces alternation across the 2-model pool
+    assert f"{EMBED.id}=" in out  # final by_model attribution counts the embedding model's requests
+
+
+async def test_batchsoak_embedding_requests_carry_batch_list_input(capsys):
+    """On the embeddings route the batch semantics live in the body: a two-item list `input`."""
+    client = _BodyRecordingClient([A, EMBED])
+    rc = await cmd_batchsoak(client, **_kwargs(
+        duration=0.4, quiet=0.1, sticky_min=1, sticky_max=1, weighted=False, delay=0.01,
+    ))
+    assert rc == 0
+    embed_bodies = [b for sid, b in client.bodies if sid == EMBED.id]
+    assert embed_bodies  # embeddings rode the sticky phases
+    for body in embed_bodies:
+        assert body == {"model": EMBED.id, "input": ["p", "p"]}  # no chat fields on the embeddings route
+    chat_bodies = [b for sid, b in client.bodies if sid == A.id]
+    assert chat_bodies and all("messages" in b and b["max_tokens"] == 24 for b in chat_bodies)
