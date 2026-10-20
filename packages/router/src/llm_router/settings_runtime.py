@@ -58,6 +58,12 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     "notify_spike_factor": (float, 1.0, 100.0),
     "notify_spike_min_rpm": (int, 0, 1_000_000),
     "notify_spike_cooldown_s": (int, 0, 86_400),
+    # Event gating + Gotify knobs (#111). The Gotify URL/token are deliberately absent:
+    # provider secrets are env-only (config.py), so they are never Settings rows.
+    "notify_status_enabled": (bool, None, None),
+    "notify_signup_enabled": (bool, None, None),
+    "notify_servers": (list, None, None),
+    "notify_gotify_priority": (int, 0, 10),
     "upstream_connect_timeout": (float, 0.5, 120.0),
     "upstream_read_timeout": (float, 1.0, 3600.0),
     # Request body cap (§7): rejected with 413 before the body is buffered.

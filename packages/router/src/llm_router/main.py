@@ -28,7 +28,8 @@ from .db import dispose_engine, get_engine
 from .logging_config import configure_logging, get_logger
 from .monitor.health import health_check_loop
 from .monitor.retention import retention_loop
-from .notify.manager import notification_loop
+from .notify.manager import get_manager, notification_loop
+from .notify.providers import maybe_register_gotify
 from .proxy import realtime as proxy_realtime
 from .proxy import router as proxy_router
 from .proxy.errors import OpenAIAPIError
@@ -70,6 +71,11 @@ async def lifespan(app: FastAPI):
     # Runtime settings overrides (§6.2): apply persisted values to the cached Settings
     # instance before any loop reads an interval/weight, so edits survive restarts.
     await load_runtime_settings()
+
+    # Gotify provider (#111): registers itself on the notification bus when the env-only
+    # creds (LLM_ROUTER_NOTIFY_GOTIFY_URL/_TOKEN) are present; no-op otherwise. Creds are
+    # env-only on purpose — provider secrets never become Setting rows (#110 design rule).
+    maybe_register_gotify(get_manager())
 
     # Hot-path state: reload pins, start the log queue, and launch background loops.
     await pin_table.load()

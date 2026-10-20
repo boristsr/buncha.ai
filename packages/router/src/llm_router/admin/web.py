@@ -1752,6 +1752,10 @@ _NOTIFICATION_HELP: dict[str, str] = {
     "notify_spike_factor": "How many times higher than the recent baseline the current window must be before it counts as a spike.",
     "notify_spike_min_rpm": "Absolute floor: the current window must also reach at least this many requests, so quiet instances never alert on '3× nothing'.",
     "notify_spike_cooldown_s": "After a spike fires, how long the detector waits before it can raise the same alert again — a sustained surge notifies once, not every check.",
+    "notify_status_enabled": "Whether server status changes (online/degraded/offline transitions) fan out to notification providers. Turn off to notify only about spikes and signups.",
+    "notify_signup_enabled": "Whether user registrations awaiting admin approval fan out to notification providers.",
+    "notify_servers": "Server-name allowlist for server-scoped notifications, comma-separated; empty means every server. Events not tied to one server (traffic spikes, signups) always pass.",
+    "notify_gotify_priority": "Priority (0 quiet .. 10 loud) attached to messages the Gotify provider sends. Gotify itself activates only when its env-only credentials LLM_ROUTER_NOTIFY_GOTIFY_URL and _TOKEN are set; each message carries event metadata so Gotify clients can filter per recipient.",
 }
 
 # Help text is looked up across every grouped card (and the routing/system table) so each field

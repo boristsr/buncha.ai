@@ -170,10 +170,10 @@ class Settings(BaseSettings):
     retention_interval_s: float = 3600.0
 
     # Notification framework (#110): router events (server status flips, traffic spikes,
-    # pending signups) fan out to pluggable providers — built-in: the structured log;
-    # Gotify arrives in #111. notify_enabled is the master switch; providers are disabled
-    # by name in notify_disabled_providers. A provider's secrets (e.g. the Gotify app
-    # token) are env-only by design: never Setting rows, never exposed via the admin API.
+    # pending signups) fan out to pluggable providers — built-in: the structured log, plus
+    # Gotify (#111). notify_enabled is the master switch; providers are disabled by name in
+    # notify_disabled_providers. A provider's secrets (e.g. the Gotify app token) are
+    # env-only by design: never Setting rows, never exposed via the admin API.
     notify_enabled: bool = True
     notify_disabled_providers: list[str] = []
     notify_check_interval_s: float = 30.0  # bus wake-up: dispatch tick + spike-detector cadence
@@ -185,6 +185,20 @@ class Settings(BaseSettings):
     notify_spike_factor: float = 3.0
     notify_spike_min_rpm: int = 20
     notify_spike_cooldown_s: int = 300
+    # Event-type gating (#111): which catalog events reach providers. Unknown (future)
+    # catalog entries pass — enabled by default, like new providers. notify_servers scopes
+    # further: a server-name allowlist for server-scoped events, empty = every server.
+    notify_status_enabled: bool = True
+    notify_signup_enabled: bool = True
+    notify_servers: list[str] = []
+    # Gotify provider (#111): creds are env-only — LLM_ROUTER_NOTIFY_GOTIFY_URL / _TOKEN are
+    # deliberately NOT runtime settings, so the app token never lands in a Setting row or the
+    # web UI. Priority is runtime-editable; every message carries event-name + payload metadata
+    # (Gotify `extras`), which is the per-recipient targeting hook (#111) — clients filter
+    # recipient-side on it, and Gotify itself scopes apps per user.
+    notify_gotify_url: str = ""
+    notify_gotify_token: str = ""
+    notify_gotify_priority: int = 5  # Gotify message priority: 0 quiet .. 10 loud
 
     # Candidate scoring weights (§6.3). Warm-model preference (§6.9) is applied as a
     # primary sort tier (ready before loading before unloaded), not an additive term.

@@ -12,6 +12,10 @@ Enable/disable semantics
 - ``notify_disabled_providers`` — per-provider disable **by name**. A provider not in
   the list is enabled by default, so a newly registered provider works with no
   setting, and turning one off never touches the others.
+- Event-side gating (#111): ``notify_status_enabled`` / ``notify_signup_enabled`` /
+  ``notify_spike_enabled`` switch each catalog event type; ``notify_servers`` scopes
+  server-scoped events to a name allowlist (empty = all servers). Catalog entries the
+  router does not gate yet pass — enabled by default, like new providers.
 
 Storm guards
 ------------
@@ -36,6 +40,14 @@ from .events import NotifyEvent
 from .providers import LogProvider, NotificationProvider
 
 _POLL_S = 1.0  # idle wake-up of the bus loop: a queued event dispatches within ~1 s
+
+# Event-type gating (#111): catalog event name -> its enable-setting. Gated in emit(),
+# like the master switch, so disabled events never queue or dispatch anywhere.
+_EVENT_FLAGS: dict[str, str] = {
+    "server_status_changed": "notify_status_enabled",
+    "traffic_spike": "notify_spike_enabled",
+    "user_registration_pending": "notify_signup_enabled",
+}
 
 
 class NotificationManager:
@@ -71,11 +83,29 @@ class NotificationManager:
         settings = get_settings()
         return settings.notify_enabled and provider.name not in settings.notify_disabled_providers
 
+    def _event_allowed(self, event: NotifyEvent) -> bool:
+        """Event-side gate (#111): the per-type enable flag, then the notify_servers
+        allowlist scoping server-scoped events (events without a server_name — spikes,
+        signups — are not server-scoped and always pass the allowlist)."""
+        settings = get_settings()
+        flag = _EVENT_FLAGS.get(event.event_name)
+        if flag is not None and not getattr(settings, flag):
+            return False
+        allowed = settings.notify_servers
+        if allowed:
+            target = event.payload().get("server_name")
+            if isinstance(target, str) and target not in allowed:
+                return False
+        return True
+
     # ------------------------------------------------------------------ emit + dispatch
     def emit(self, event: NotifyEvent) -> None:
         """Queue an event. Never blocks, never raises — emitters are hot-adjacent code.
-        The master switch drops here; a saturated bus evicts its oldest queued event."""
+        The master switch and the event-side gates (#111) drop here; a saturated bus
+        evicts its oldest queued event."""
         if not get_settings().notify_enabled:
+            return
+        if not self._event_allowed(event):
             return
         maxlen = self._pending.maxlen
         if maxlen is not None and len(self._pending) >= maxlen:
