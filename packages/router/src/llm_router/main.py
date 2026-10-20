@@ -7,6 +7,7 @@ from pathlib import Path
 
 import uvicorn
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -56,6 +57,11 @@ async def lifespan(app: FastAPI):
             "ephemeral_secret",
             note="LLM_ROUTER_SECRET_KEY not set; sessions will not survive a restart",
         )
+
+    if settings.cors_allow_origins:
+        # Loud on purpose: CORS grants were enabled (#118), so an operator who flips the
+        # env var sees the grant confirmed in the startup record.
+        log.warning("cors_origins_enabled", origins=settings.cors_allow_origins)
 
     engine = get_engine()
     # Dev convenience: ensure tables exist. Alembic (`alembic upgrade head`) is the
@@ -115,6 +121,22 @@ async def lifespan(app: FastAPI):
 def create_app() -> FastAPI:
     settings = get_settings()
     app = FastAPI(title=settings.app_name, version="0.1.0", lifespan=lifespan)
+
+    # CORS (#118): deny-all is the default posture — with an empty origin list no CORS
+    # middleware is mounted at all and every surface keeps the browser-blocking behavior
+    # docs/api.md §9 describes. A configured LLM_ROUTER_CORS_ALLOW_ORIGINS grants exactly the
+    # listed origins: preflight short-circuits for them, and their requests get
+    # Access-Control-Allow-Origin on every response. Credentials stay off (cookie auth is
+    # same-origin; /v1 auth is the bearer key), and Starlette answers disallowed preflights
+    # itself (400) while non-preflight requests keep reaching the routers.
+    if settings.cors_allow_origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=settings.cors_allow_origins,
+            allow_credentials=False,
+            allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+            allow_headers=["Authorization", "Content-Type", "X-Priority"],
+        )
 
     @app.get("/healthz")
     async def healthz():

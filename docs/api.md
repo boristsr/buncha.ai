@@ -308,6 +308,15 @@ SSR, and its defenses are independent of CORS — `HttpOnly` + `SameSite=Lax` se
 know: the §8 realtime WebSocket is reachable from a browser directly (WS handshakes skip
 preflight), so the same rule applies there — the key belongs server-side.
 
-If a deployment ever genuinely needs a browser client, open this up on purpose: a config-gated
-`CORSMiddleware` with an explicit origin allowlist, never a wildcard. Until then the default is
-deny-all.
+If a deployment ever genuinely needs a browser client, open this up on purpose:
+`LLM_ROUTER_CORS_ALLOW_ORIGINS` (#118; env or `.env`, a JSON list of explicit origins in the
+same shape as `LLM_ROUTER_IP_ALLOWLIST`, e.g. `'["https://app.example.com"]'`). A non-empty
+list mounts a `CORSMiddleware` when the app is built, granting exactly those origins — never a
+wildcard — for `GET`/`POST`/`PUT`/`PATCH`/`DELETE` with the `Authorization`, `Content-Type`,
+and `X-Priority` request headers, and never with credentials (cookies stay same-origin; `/v1`
+auth is the bearer key). Preflights from granted origins succeed outright — even for paths the
+deployment would answer 404 on the real request, which stays an honest 404, now readable —
+while preflights from any other origin are rejected `400` by the middleware itself. An empty
+or unset list mounts no middleware at all: an unconfigured deployment behaves exactly as
+above, and that remains the default. The setting is boot-only (middleware is assembled with
+the app): change it in the environment and restart, not on the Settings page.

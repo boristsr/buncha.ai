@@ -85,6 +85,18 @@ class Settings(BaseSettings):
     # router is reachable directly, because a client can forge that header.
     trust_forwarded_for: bool = False
 
+    # CORS allowed origins (#118): the knob the #117 review left open. Empty (the default)
+    # mounts no CORS middleware at all — the deny-all posture docs/api.md §9 documents: no
+    # Access-Control-* header on any surface, cross-origin browser reads impossible. A JSON
+    # list (env or .env file, same shape as ip_allowlist) mounts CORSMiddleware at app build
+    # and grants exactly those origins: the proxy method set (GET/POST/PUT/PATCH/DELETE) with
+    # the API's real request headers (Authorization / Content-Type / X-Priority). Grants never
+    # include credentials: admin cookie auth is same-origin by design and a cross-origin
+    # cookie grant would let an allowlisted page read the operator's session; /v1 auth is the
+    # bearer key. Boot-only by nature (middleware is assembled with the app), so it is
+    # deliberately absent from the runtime-settings whitelist.
+    cors_allow_origins: list[str] = []
+
     # Account signup (§10.4). When True, visitors may submit a signup request with no
     # invite code; it lands as a pending request an admin approves on the Users page.
     # When False, signup requires a valid invite code, which pre-approves the account
