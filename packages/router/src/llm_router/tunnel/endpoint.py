@@ -16,6 +16,7 @@ from ..db import get_session_factory
 from ..logging_config import get_logger
 from ..models import Server, ServerStatus, utcnow
 from ..monitor.health import reset_server
+from ..notify import ServerStatusChanged, emit
 from ..proxy.discovery import discover_server
 from ..routing.pins import pin_table
 from ..routing.scheduler import scheduler_registry
@@ -41,13 +42,22 @@ async def _lookup_server(raw_token: str) -> Server | None:
 
 async def _set_status(server_id: int, new_status: ServerStatus) -> None:
     factory = get_session_factory()
+    change: ServerStatusChanged | None = None
     async with factory() as session:
         server = await session.get(Server, server_id)
         if server is not None:
+            old_status = server.status
             server.status = new_status
             server.last_seen_at = utcnow()
             session.add(server)
             await session.commit()
+            if old_status != new_status:
+                change = ServerStatusChanged(
+                    server_id=server_id, server_name=server.name,
+                    old_status=old_status.value, new_status=new_status.value,
+                )
+    if change is not None:  # #110: tunnel link up/down is a server status event
+        emit(change)
 
 
 async def _heartbeat(conn: TunnelConnection) -> None:

@@ -13,6 +13,7 @@ from sqlmodel import select
 from ..db import get_session_factory
 from ..logging_config import get_logger
 from ..models import ConnectMode, EngineType, ModelStatus, Server, ServerModel, ServerStatus, utcnow
+from ..notify import ServerStatusChanged, emit
 from ..tunnel.registry import registry
 from .engine_enrich import enrich_models, normalize_capabilities
 from .engine_fingerprint import fingerprint_engine
@@ -87,14 +88,23 @@ def _context_length(entry: dict) -> int | None:
 
 async def set_server_status(server_id: int, status: ServerStatus) -> None:
     factory = get_session_factory()
+    change: ServerStatusChanged | None = None
     async with factory() as session:
         server = await session.get(Server, server_id)
         if server is not None:
+            old_status = server.status
             server.status = status
             if status == ServerStatus.online:
                 server.last_seen_at = utcnow()
             session.add(server)
             await session.commit()
+            if old_status != status:
+                change = ServerStatusChanged(
+                    server_id=server_id, server_name=server.name,
+                    old_status=old_status.value, new_status=status.value,
+                )
+    if change is not None:  # #110: a real status flip is a notification event (emit outside the session)
+        emit(change)
 
 
 async def discover_server(server_id: int, *, force_reprobe: bool = False) -> bool:
@@ -211,7 +221,13 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
                 session.add(row)
 
         server = await session.get(Server, server_id)
+        recovery: ServerStatusChanged | None = None
         if server is not None:
+            if server.status != ServerStatus.online:  # #110: a recovery to online is a status event
+                recovery = ServerStatusChanged(
+                    server_id=server_id, server_name=server.name,
+                    old_status=server.status.value, new_status=ServerStatus.online.value,
+                )
             server.status = ServerStatus.online
             server.last_seen_at = utcnow()
             if engine_type is not None:
@@ -220,6 +236,9 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
                 server.engine_detected_at = utcnow()
             session.add(server)
         await session.commit()
+
+    if recovery is not None:
+        emit(recovery)
 
     log.info(
         "discovery_ok", server_id=server_id, models=len(seen),

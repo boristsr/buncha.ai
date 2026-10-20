@@ -12,6 +12,7 @@ override live and reset back to their env/default value.
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from sqlmodel import select
@@ -45,6 +46,18 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     "failover_backoff_s": (float, 0.0, 30.0),
     "request_log_retention_days": (int, 1, 3650),
     "retention_interval_s": (float, 60.0, 86_400.0),
+    # Notification framework (#110): master switch + per-provider disable list; the spike
+    # knobs are read fresh on every bus tick, so edits take effect within one cadence.
+    # (notify_queue_max is boot-only: the bus queue is sized once at construction.)
+    "notify_enabled": (bool, None, None),
+    "notify_disabled_providers": (list, None, None),
+    "notify_check_interval_s": (float, 5.0, 3600.0),
+    "notify_rate_limit_per_min": (int, 0, 100_000),
+    "notify_spike_enabled": (bool, None, None),
+    "notify_spike_window_s": (int, 10, 3600),
+    "notify_spike_factor": (float, 1.0, 100.0),
+    "notify_spike_min_rpm": (int, 0, 1_000_000),
+    "notify_spike_cooldown_s": (int, 0, 86_400),
     "upstream_connect_timeout": (float, 0.5, 120.0),
     "upstream_read_timeout": (float, 1.0, 3600.0),
     # Request body cap (§7): rejected with 413 before the body is buffered.
@@ -84,8 +97,13 @@ def _coerce(key: str, value: Any) -> Any:
         if isinstance(value, str):
             return value.strip().lower() in ("1", "true", "yes", "on")
         return bool(value)
-    if typ is list:  # IP allow list: normalize/validate entries to CIDR strings (§11)
-        return parse_allowlist(value)
+    if typ is list:
+        if key == "ip_allowlist":  # IP allow list: normalize/validate entries to CIDR strings (§11)
+            return parse_allowlist(value)
+        # Generic name list (#110 notify_disabled_providers): accepts a JSON list or a
+        # comma/space-separated string from the Settings form; blank entries drop out.
+        parts = re.split(r"[,\s]+", value) if isinstance(value, str) else list(value)
+        return [str(p).strip() for p in parts if str(p).strip()]
     if typ is int:
         val: int | float = int(value)
     elif typ is float:

@@ -1,0 +1,161 @@
+"""Notification bus + provider registry (#110).
+
+Emitters (status setters, the signup flow, the spike detector) call ``emit(event)``;
+events land on a bounded bus, and a background bus loop (``notification_loop``,
+modelled on monitor/retention_loop) delivers each event to every enabled provider.
+Emitters never block and never raise: notifications must not affect the request path.
+
+Enable/disable semantics
+-----------------------
+- ``notify_enabled`` — master switch. Off, events are dropped at ``emit()`` and no
+  provider is ever called.
+- ``notify_disabled_providers`` — per-provider disable **by name**. A provider not in
+  the list is enabled by default, so a newly registered provider works with no
+  setting, and turning one off never touches the others.
+
+Storm guards
+------------
+- ``notify_queue_max`` bounds the bus: when saturated the *oldest* queued event is
+  dropped to admit the newest (a flapping server cannot grow memory unboundedly).
+- ``notify_rate_limit_per_min`` caps how many events are dispatched per minute across
+  all providers (0 disables the cap), so a routing storm cannot spam every channel.
+Both drop paths count (`dropped_overflow`, `dropped_rate_limited`), so silent loss is
+diagnosable.
+
+Plugging in: ``get_manager().register(provider)`` at startup (Gotify arrives via #111).
+"""
+from __future__ import annotations
+
+import asyncio
+import time
+from collections import deque
+
+from ..config import get_settings
+from ..logging_config import get_logger
+from .events import NotifyEvent
+from .providers import LogProvider, NotificationProvider
+
+_POLL_S = 1.0  # idle wake-up of the bus loop: a queued event dispatches within ~1 s
+
+
+class NotificationManager:
+    """The bus: a bounded deque of events + fan-out to enabled providers under the guard."""
+
+    def __init__(self) -> None:
+        self.log = get_logger("notify")
+        # A plain bounded deque, deliberately NOT an asyncio.Queue: emitters and the
+        # consuming loop can live on different event loops, and an asyncio.Queue binds
+        # to the loop that first touches it (raising cross-loop errors once that loop
+        # closes). The polling bus loop makes delivery prompt without that coupling.
+        self._pending: deque[NotifyEvent] = deque(maxlen=get_settings().notify_queue_max)
+        self._providers: list[NotificationProvider] = [LogProvider()]
+        # Monotonic timestamps of dispatched events, for the per-minute rate guard.
+        self._sent: deque[float] = deque()
+        self.dropped_overflow = 0
+        self.dropped_rate_limited = 0
+        self.provider_errors = 0
+
+    # ------------------------------------------------------------------ registration
+    def register(self, provider: NotificationProvider) -> None:
+        """Add a delivery target (idempotent by name). Built-in: LogProvider; the Gotify
+        provider from #111 registers here at startup."""
+        if any(p.name == provider.name for p in self._providers):
+            return
+        self._providers.append(provider)
+        self.log.info("notify_provider_registered", provider=provider.name)
+
+    def providers(self) -> list[NotificationProvider]:
+        return list(self._providers)
+
+    def _enabled(self, provider: NotificationProvider) -> bool:
+        settings = get_settings()
+        return settings.notify_enabled and provider.name not in settings.notify_disabled_providers
+
+    # ------------------------------------------------------------------ emit + dispatch
+    def emit(self, event: NotifyEvent) -> None:
+        """Queue an event. Never blocks, never raises — emitters are hot-adjacent code.
+        The master switch drops here; a saturated bus evicts its oldest queued event."""
+        if not get_settings().notify_enabled:
+            return
+        maxlen = self._pending.maxlen
+        if maxlen is not None and len(self._pending) >= maxlen:
+            self.dropped_overflow += 1  # the append below evicts the oldest (deque maxlen semantics)
+        self._pending.append(event)
+
+    async def dispatch(self, event: NotifyEvent) -> None:
+        """Deliver one event to every enabled provider, under the per-minute storm guard.
+        A provider that raises is logged and skipped; the rest still receive it."""
+        limit = get_settings().notify_rate_limit_per_min
+        if limit:
+            now = time.monotonic()
+            while self._sent and now - self._sent[0] > 60.0:
+                self._sent.popleft()
+            if len(self._sent) >= limit:
+                self.dropped_rate_limited += 1
+                self.log.warning("notify_rate_limited", notify_event=event.event_name, limit=limit)
+                return
+        delivered = 0
+        for provider in self.providers():
+            if not self._enabled(provider):
+                continue
+            try:
+                await provider.send(event)
+                delivered += 1
+            except Exception as exc:  # provider isolation is the contract: log and skip
+                self.provider_errors += 1
+                self.log.warning(
+                    "notify_provider_error", provider=provider.name,
+                    notify_event=event.event_name, error=str(exc),
+                )
+        if delivered:
+            self._sent.append(time.monotonic())
+
+    async def drain(self) -> int:
+        """Dispatch everything currently queued; returns how many events were processed.
+        The loop's steady-state pass, exposed for tests and one-shot flushes."""
+        processed = 0
+        while self._pending:
+            event = self._pending.popleft()
+            await self.dispatch(event)
+            processed += 1
+        return processed
+
+
+_MANAGER: NotificationManager | None = None
+
+
+def get_manager() -> NotificationManager:
+    """The process-wide bus, created on first use (so emitters need no init ordering)."""
+    global _MANAGER
+    if _MANAGER is None:
+        _MANAGER = NotificationManager()
+    return _MANAGER
+
+
+def emit(event: NotifyEvent) -> None:
+    """Module-level publish used by every router emitter; never raises into the emitter."""
+    try:
+        get_manager().emit(event)
+    except Exception as exc:  # a broken bus must never break the emit site
+        get_logger("notify").warning("notify_emit_failed", notify_event=event.event_name, error=str(exc))
+
+
+async def notification_loop() -> None:
+    """Background bus loop (mirrors monitor/retention_loop): drain queued events to
+    providers, and run the traffic-spike check every ``notify_check_interval_s``."""
+    from .detector import TrafficSpikeDetector
+
+    manager = get_manager()
+    detector = TrafficSpikeDetector(manager)
+    log = get_logger("notify")
+    last_tick = 0.0
+    while True:
+        await asyncio.sleep(min(_POLL_S, get_settings().notify_check_interval_s))
+        try:
+            await manager.drain()
+            if time.monotonic() - last_tick >= get_settings().notify_check_interval_s:
+                last_tick = time.monotonic()
+                await detector.tick()
+                await manager.drain()  # dispatch a spike the detector just queued, same pass
+        except Exception as exc:  # a DB blip in the detector must not kill the loop
+            log.warning("notify_loop_error", error=str(exc))

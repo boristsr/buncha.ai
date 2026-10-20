@@ -45,6 +45,7 @@ from ..models import (
 )
 from ..monitor import analytics
 from ..names import SLUG_HINT, is_slug, public_id
+from ..notify import UserRegistrationPending, emit
 from ..proxy.discovery import discover_server
 from ..proxy.eligibility import (
     accessible_profiles,
@@ -343,6 +344,8 @@ async def signup_submit(
     if not code and not auto_approve:
         db.add(PendingSignup(username=username, email=email, password_hash=hash_password(password)))
         await db.commit()
+        # Notification bus (#110): a signup parked for admin approval is a bus event.
+        emit(UserRegistrationPending(username=username))
         return await _redirect(
             request, "/login", category="success",
             message="Signup request submitted — an admin must approve it before you can sign in.",
@@ -1738,10 +1741,24 @@ _ROUTING_HELP: dict[str, str] = {
     "trust_forwarded_for": "Read the client address from the leftmost X-Forwarded-For header instead of the direct TCP peer. Enable only behind a trusted reverse proxy, or clients can forge it.",
 }
 
+# Notification framework (#110): bus semantics and the traffic-spike heuristic.
+_NOTIFICATION_HELP: dict[str, str] = {
+    "notify_enabled": "Master switch for the notification bus: server status flips, traffic spikes, and pending signups fan out to enabled providers. Off means no provider is called at all.",
+    "notify_disabled_providers": "Providers to silence, comma-separated by name (built-in: 'log'). Any provider not listed is enabled; disabling one never affects the others.",
+    "notify_check_interval_s": "How often the notification loop wakes between events: it also runs the traffic-spike check at this cadence.",
+    "notify_rate_limit_per_min": "Storm guard: maximum notification events delivered per minute across all providers combined. 0 disables the cap.",
+    "notify_spike_enabled": "Whether the router watches proxied request volume for surges and raises a traffic_spike notification event.",
+    "notify_spike_window_s": "The recent window (seconds) of request-log counts the spike detector compares against its baseline.",
+    "notify_spike_factor": "How many times higher than the recent baseline the current window must be before it counts as a spike.",
+    "notify_spike_min_rpm": "Absolute floor: the current window must also reach at least this many requests, so quiet instances never alert on '3× nothing'.",
+    "notify_spike_cooldown_s": "After a spike fires, how long the detector waits before it can raise the same alert again — a sustained surge notifies once, not every check.",
+}
+
 # Help text is looked up across every grouped card (and the routing/system table) so each field
 # renders its description.
 _SETTING_HELP: dict[str, str] = {
-    **_ROUTING_HELP, **_BRANDING_SETTINGS, **_DEPLOYMENT_SETTINGS, **_ACCOUNT_SETTINGS
+    **_ROUTING_HELP, **_BRANDING_SETTINGS, **_DEPLOYMENT_SETTINGS, **_ACCOUNT_SETTINGS,
+    **_NOTIFICATION_HELP,
 }
 
 
@@ -1773,8 +1790,10 @@ async def settings_page(
     account = [_field(k) for k in _ACCOUNT_SETTINGS]
     other = [
         _field(key)
-        for key, (typ, _, _) in RUNTIME_SETTINGS.items()
-        if typ is not list
+        for key in RUNTIME_SETTINGS
+        # ip_allowlist renders in its own textarea section; list-typed keys otherwise
+        # fall through to the generic table (e.g. notify_disabled_providers, #110).
+        if key != "ip_allowlist"
         and key not in _DEPLOYMENT_SETTINGS
         and key not in _ACCOUNT_SETTINGS
         and key not in _BRANDING_SETTINGS

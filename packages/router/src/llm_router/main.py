@@ -28,6 +28,7 @@ from .db import dispose_engine, get_engine
 from .logging_config import configure_logging, get_logger
 from .monitor.health import health_check_loop
 from .monitor.retention import retention_loop
+from .notify.manager import notification_loop
 from .proxy import realtime as proxy_realtime
 from .proxy import router as proxy_router
 from .proxy.errors import OpenAIAPIError
@@ -82,6 +83,8 @@ async def lifespan(app: FastAPI):
     log_task = asyncio.create_task(log_writer_loop())
     # Retention pruning (§9): bounded RequestLog / ServerMetrics / ResponseState.
     retention_task = asyncio.create_task(retention_loop())
+    # Notification bus (#110): delivers queued events to providers and ticks the spike detector.
+    notify_task = asyncio.create_task(notification_loop())
 
     _state["ready"] = True
     log.info("startup_complete", data_dir=str(settings.data_dir))
@@ -92,7 +95,8 @@ async def lifespan(app: FastAPI):
     metrics_task.cancel()
     log_task.cancel()
     retention_task.cancel()
-    for task in (health_task, metrics_task, log_task, retention_task):
+    notify_task.cancel()
+    for task in (health_task, metrics_task, log_task, retention_task, notify_task):
         try:
             await task
         except asyncio.CancelledError:

@@ -169,6 +169,23 @@ class Settings(BaseSettings):
     request_log_retention_days: int = 30
     retention_interval_s: float = 3600.0
 
+    # Notification framework (#110): router events (server status flips, traffic spikes,
+    # pending signups) fan out to pluggable providers — built-in: the structured log;
+    # Gotify arrives in #111. notify_enabled is the master switch; providers are disabled
+    # by name in notify_disabled_providers. A provider's secrets (e.g. the Gotify app
+    # token) are env-only by design: never Setting rows, never exposed via the admin API.
+    notify_enabled: bool = True
+    notify_disabled_providers: list[str] = []
+    notify_check_interval_s: float = 30.0  # bus wake-up: dispatch tick + spike-detector cadence
+    notify_rate_limit_per_min: int = 30  # storm guard across all providers; 0 disables the cap
+    notify_queue_max: int = 1000  # bounded bus; oldest event dropped when saturated
+    # traffic_spike detection: current-window request count vs trailing per-window baseline.
+    notify_spike_enabled: bool = True
+    notify_spike_window_s: int = 60
+    notify_spike_factor: float = 3.0
+    notify_spike_min_rpm: int = 20
+    notify_spike_cooldown_s: int = 300
+
     # Candidate scoring weights (§6.3). Warm-model preference (§6.9) is applied as a
     # primary sort tier (ready before loading before unloaded), not an additive term.
     score_w_tps: float = 0.35

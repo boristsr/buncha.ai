@@ -138,6 +138,8 @@
                     </select>
                   {% elif f.type == 'str' %}
                     <input name="{{ f.key }}" value="{{ f.value if f.value is not none else '' }}">
+                  {% elif f.type == 'list' %}
+                    <input name="{{ f.key }}" value="{{ f.value | join(', ') }}" placeholder="comma-separated names">
                   {% else %}
                     <input type="number" step="any" name="{{ f.key }}" value="{{ f.value }}">
                   {% endif %}

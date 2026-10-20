@@ -1,0 +1,430 @@
+"""#110: the modular notification framework — event catalog, bus semantics, providers.
+
+The framework-wide contract under test: status changes land on the bus exactly once per
+real change from every status-mutating site (health setter, discovery recovery, tunnel
+link); the enable/disable semantics (master switch + per-provider disable by name);
+provider isolation; the storm guard and the bounded queue; the traffic-spike detector's
+surge/floor/cooldown rules; a pending signup queuing a user_registration_pending event;
+and the notification settings being runtime-editable and visible on the Settings page.
+"""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import os
+import time
+import uuid
+from datetime import timedelta
+
+import httpx
+from fastapi.testclient import TestClient
+from sqlalchemy import delete
+from sqlmodel import select
+
+from llm_router import models, notify
+from llm_router.config import get_settings
+from llm_router.db import get_engine, get_session_factory
+from llm_router.main import app
+from llm_router.models import ConnectMode, RequestLog, Server, ServerStatus, User, utcnow
+from llm_router.notify import ServerStatusChanged, TrafficSpike, UserRegistrationPending, notification_loop
+from llm_router.notify.detector import TrafficSpikeDetector
+from llm_router.notify.manager import NotificationManager
+from llm_router.notify.providers import LogProvider
+from llm_router.proxy import discovery
+from llm_router.proxy.discovery import discover_server, set_server_status
+from llm_router.security import hash_password
+from llm_router.settings_runtime import reset_runtime_settings
+from llm_router.tunnel.endpoint import _set_status
+
+ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+
+
+# --------------------------------------------------------------------------- test scaffolding
+class Capture:
+    """A provider that records everything it receives."""
+
+    def __init__(self, name: str = "capture") -> None:
+        self.name = name
+        self.events: list = []
+
+    async def send(self, event) -> None:
+        self.events.append(event)
+
+
+class Boom:
+    """A provider that dies on every send — the isolation case."""
+
+    name = "boom"
+
+    async def send(self, event) -> None:
+        raise RuntimeError("this provider is dead")
+
+
+def _fresh_bus(monkeypatch) -> NotificationManager:
+    """A fresh bus, wired as the process bus so module-level emit() feeds it."""
+    manager = NotificationManager()
+    monkeypatch.setattr("llm_router.notify.manager._MANAGER", manager)
+    return manager
+
+
+@contextlib.contextmanager
+def _settings(**values):
+    """Temporarily set Settings fields, restoring them after the block."""
+    settings = get_settings()
+    old = {key: getattr(settings, key) for key in values}
+    for key, value in values.items():
+        setattr(settings, key, value)
+    try:
+        yield
+    finally:
+        for key, value in old.items():
+            setattr(settings, key, value)
+
+
+def _ensure_tables() -> None:
+    async def _go() -> None:
+        engine = get_engine()
+        async with engine.begin() as conn:
+            await conn.run_sync(models.SQLModel.metadata.create_all)
+
+    asyncio.run(_go())
+
+
+def _seed_server(status: ServerStatus, *, engine_type: str | None = None) -> Server:
+    name = f"notify-{uuid.uuid4().hex[:8]}"
+
+    async def _go() -> Server:
+        factory = get_session_factory()
+        async with factory() as session:
+            owner = User(username=f"own{uuid.uuid4().hex[:8]}", password_hash=hash_password("owner-pass-123"))
+            session.add(owner)
+            await session.commit()
+            await session.refresh(owner)
+            server = Server(
+                owner_id=owner.id, name=name, connect_mode=ConnectMode.direct,
+                engine_url="http://127.0.0.1:1", status=status, engine_type=engine_type,
+            )
+            session.add(server)
+            await session.commit()
+            await session.refresh(server)
+            return server
+
+    return asyncio.run(_go())
+
+
+def _status_event(name: str) -> ServerStatusChanged:
+    return ServerStatusChanged(server_id=1, server_name=name, old_status="online", new_status="degraded")
+
+
+def _ensure_admin() -> None:
+    async def _go() -> None:
+        engine = get_engine()
+        async with engine.begin() as conn:
+            await conn.run_sync(models.SQLModel.metadata.create_all)
+        factory = get_session_factory()
+        async with factory() as session:
+            admin = (await session.exec(select(User).where(User.username == ADMIN_USER))).first()
+            if admin is None:
+                session.add(User(username=ADMIN_USER, password_hash=hash_password(ADMIN_PASS), is_admin=True))
+                await session.commit()
+
+    asyncio.run(_go())
+
+
+def _login(client: TestClient) -> None:
+    client.get("/login")
+    token = client.cookies.get("lr_csrf")
+    assert client.post(
+        "/login", data={"username": ADMIN_USER, "password": ADMIN_PASS, "csrf_token": token},
+        follow_redirects=False,
+    ).status_code == 303
+
+
+# --------------------------------------------------------------------------- status events
+def test_status_flip_lands_on_the_bus_once_per_real_change(monkeypatch):
+    _ensure_tables()
+    bus = _fresh_bus(monkeypatch)
+    cap = Capture()
+    bus.register(cap)
+    server = _seed_server(ServerStatus.online)
+
+    async def _go() -> int:
+        await set_server_status(server.id, ServerStatus.degraded)
+        await set_server_status(server.id, ServerStatus.degraded)  # same status: no event
+        await set_server_status(server.id, ServerStatus.offline)
+        return await bus.drain()
+
+    assert asyncio.run(_go()) == 2  # only the two real transitions reached the bus
+    assert cap.events == [
+        ServerStatusChanged(server_id=server.id, server_name=server.name, old_status="online", new_status="degraded"),
+        ServerStatusChanged(server_id=server.id, server_name=server.name, old_status="degraded", new_status="offline"),
+    ]
+
+
+def test_discovery_recovery_and_tunnel_link_changes_are_events(monkeypatch):
+    _ensure_tables()
+    bus = _fresh_bus(monkeypatch)
+    cap = Capture()
+    bus.register(cap)
+
+    def fake_client(server) -> httpx.AsyncClient:
+        return httpx.AsyncClient(
+            base_url="http://engine.invalid",
+            transport=httpx.MockTransport(lambda request: httpx.Response(200, json={"data": [{"id": "stub/recovery"}]})),
+        )
+
+    monkeypatch.setattr(discovery, "build_client", fake_client)
+    server = _seed_server(ServerStatus.degraded, engine_type="openai")
+
+    async def _go() -> None:
+        assert await discover_server(server.id) is True  # engine answers: back to online…
+        assert await discover_server(server.id) is True  # …already online: no second event
+
+    asyncio.run(_go())
+    asyncio.run(bus.drain())
+    assert cap.events == [
+        ServerStatusChanged(server_id=server.id, server_name=server.name, old_status="degraded", new_status="online")
+    ]
+
+    async def _link() -> None:
+        await _set_status(server.id, ServerStatus.offline)  # tunnel link down…
+        await _set_status(server.id, ServerStatus.offline)  # …no repeat event
+
+    asyncio.run(_link())
+    asyncio.run(bus.drain())
+    assert len(cap.events) == 2
+    assert cap.events[1] == ServerStatusChanged(
+        server_id=server.id, server_name=server.name, old_status="online", new_status="offline"
+    )
+
+
+# --------------------------------------------------------------------------- enable/disable semantics
+def test_master_switch_stops_every_provider(monkeypatch):
+    _ensure_tables()
+    bus = _fresh_bus(monkeypatch)
+    cap = Capture()
+    bus.register(cap)
+    server = _seed_server(ServerStatus.online)
+
+    async def _go() -> int:
+        await set_server_status(server.id, ServerStatus.degraded)
+        await set_server_status(server.id, ServerStatus.offline)
+        return await bus.drain()
+
+    with _settings(notify_enabled=False):
+        assert asyncio.run(_go()) == 0  # dropped at emit(): the bus never even queued
+    assert cap.events == []
+
+
+def test_providers_disable_independently_by_name(monkeypatch):
+    bus = _fresh_bus(monkeypatch)
+    quiet, loud = Capture("quiet"), Capture("loud")
+    bus.register(quiet)
+    bus.register(loud)
+
+    with _settings(notify_disabled_providers=["quiet"]):
+        bus.emit(_status_event("a"))
+        asyncio.run(bus.drain())
+    assert quiet.events == []  # the named provider is silenced…
+    assert [e.server_name for e in loud.events] == ["a"]  # …the others keep receiving
+
+
+def test_dead_provider_is_isolated_and_counted(monkeypatch):
+    bus = _fresh_bus(monkeypatch)
+    bus.register(Boom())
+    cap = Capture()
+    bus.register(cap)
+
+    bus.emit(_status_event("flap"))
+    asyncio.run(bus.drain())
+    assert len(cap.events) == 1  # the healthy provider still received the event
+    assert bus.provider_errors == 1  # the failure is counted, not swallowed
+
+
+# --------------------------------------------------------------------------- storm guards
+def test_storm_guard_caps_dispatch_per_minute(monkeypatch):
+    bus = _fresh_bus(monkeypatch)
+    cap = Capture()
+    bus.register(cap)
+
+    with _settings(notify_rate_limit_per_min=2):
+        for i in range(5):
+            bus.emit(_status_event(f"srv{i}"))
+        assert asyncio.run(bus.drain()) == 5  # the loop processed every event…
+    assert len(cap.events) == 2  # …but only two deliveries' worth of quota
+    assert bus.dropped_rate_limited == 3
+
+
+def test_saturated_bus_drops_the_oldest_event(monkeypatch):
+    with _settings(notify_queue_max=2):
+        bus = _fresh_bus(monkeypatch)  # built under the new max so the queue is bounded to 2
+        cap = Capture()
+        bus.register(cap)
+        events = [_status_event(f"srv{i}") for i in range(3)]
+        for event in events:
+            bus.emit(event)
+        asyncio.run(bus.drain())
+    assert cap.events == events[1:]  # the oldest queued event was evicted to admit the newest
+    assert bus.dropped_overflow == 1
+
+
+# --------------------------------------------------------------------------- catalog + log provider
+def test_log_provider_accepts_every_catalog_event():
+    events = [
+        ServerStatusChanged(1, "srv", "online", "degraded"),
+        TrafficSpike(window_s=60, requests=42, baseline_rpm=7.0, factor=3.0),
+        UserRegistrationPending(username="pending-user"),
+    ]
+    assert [e.event_name for e in events] == [
+        "server_status_changed", "traffic_spike", "user_registration_pending",
+    ]
+    assert all(isinstance(e.payload(), dict) and e.headline() for e in events)
+
+    provider = LogProvider()
+
+    async def _go() -> None:
+        for event in events:  # the built-in provider renders all of them, none raise
+            await provider.send(event)
+
+    asyncio.run(_go())
+
+
+# --------------------------------------------------------------------------- traffic-spike detector
+def _clear_request_logs() -> None:
+    """The spike window counts all RequestLog rows, so the detector tests start from a
+    known slate (the test DB is session scratch; every other test seeds its own rows)."""
+
+    async def _go() -> None:
+        factory = get_session_factory()
+        async with factory() as session:
+            await session.exec(delete(RequestLog))
+            await session.commit()
+
+    asyncio.run(_go())
+
+
+def _seed_logs(count: int, age_s: int) -> None:
+    async def _go() -> None:
+        factory = get_session_factory()
+        async with factory() as session:
+            for _ in range(count):
+                session.add(RequestLog(
+                    ts=utcnow() - timedelta(seconds=age_s), model_requested="notify/spike", status=200
+                ))
+            await session.commit()
+
+    asyncio.run(_go())
+
+
+def test_traffic_spike_detector_fires_once_on_a_surge(monkeypatch):
+    _ensure_tables()
+    _clear_request_logs()
+    bus = _fresh_bus(monkeypatch)
+    cap = Capture()
+    bus.register(cap)
+    detector = TrafficSpikeDetector(bus)
+
+    async def _tick() -> None:
+        await detector.tick()
+        await bus.drain()
+
+    asyncio.run(_tick())  # quiet window → recorded as the baseline (0 requests)
+    _seed_logs(30, 5)  # sudden 30 requests inside the current 60 s window
+    asyncio.run(_tick())  # 30 vs baseline 0, above the absolute floor → spike
+    asyncio.run(_tick())  # still elevated → the cooldown suppresses a second alert
+    assert len(cap.events) == 1
+    spike = cap.events[0]
+    assert isinstance(spike, TrafficSpike)
+    assert (spike.requests, spike.window_s) == (30, 60)
+
+
+def test_spike_needs_both_the_absolute_floor_and_the_relative_factor(monkeypatch):
+    _ensure_tables()
+    _clear_request_logs()
+    bus = _fresh_bus(monkeypatch)
+    cap = Capture()
+    bus.register(cap)
+    detector = TrafficSpikeDetector(bus)
+
+    async def _tick() -> None:
+        await detector.tick()
+        await bus.drain()
+
+    asyncio.run(_tick())  # baseline 0
+    _seed_logs(15, 5)  # a 15-request window: over factor, but under the 20-rpm floor…
+    asyncio.run(_tick())
+    assert cap.events == []  # …so quiet instances never alert
+
+    with _settings(notify_spike_enabled=False):
+        _seed_logs(60, 4)  # now over the floor, but the detector itself is switched off
+        asyncio.run(_tick())
+    assert cap.events == []
+
+
+# --------------------------------------------------------------------------- signup event
+def test_pending_signup_queues_a_registration_event(monkeypatch):
+    bus = _fresh_bus(monkeypatch)
+    cap = Capture()
+    bus.register(cap)
+    username = f"pend{uuid.uuid4().hex[:8]}"
+
+    with TestClient(app) as c:
+        c.get("/signup")
+        token = c.cookies.get("lr_csrf")
+        r = c.post(
+            "/signup",
+            data={"username": username, "password": "passw0rd123", "code": "",
+                  "email": f"{username}@example.com", "csrf_token": token},
+            follow_redirects=False,
+        )
+        assert r.status_code == 303  # §10.4: parked for approval
+        deadline = time.monotonic() + 3
+        while not cap.events and time.monotonic() < deadline:
+            time.sleep(0.05)  # the app's bus loop dispatches on its own thread
+    assert cap.events == [UserRegistrationPending(username=username)]
+
+
+# --------------------------------------------------------------------------- bus loop
+def test_bus_loop_delivers_queued_events(monkeypatch):
+    bus = _fresh_bus(monkeypatch)
+    cap = Capture()
+    bus.register(cap)
+
+    async def _go() -> list:
+        task = asyncio.create_task(notification_loop())
+        notify.emit(_status_event("looped"))  # the module-level emitter path, via get_manager()
+        for _ in range(60):
+            if cap.events:
+                break
+            await asyncio.sleep(0.05)
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        return cap.events
+
+    assert [e.server_name for e in asyncio.run(_go())] == ["looped"]
+
+
+# --------------------------------------------------------------------------- settings surface
+def test_notification_settings_are_runtime_editable_and_on_the_page():
+    _ensure_admin()
+    with TestClient(app) as c:
+        _login(c)
+        r = c.put("/admin/api/v1/settings", json={
+            "notify_enabled": False,
+            "notify_disabled_providers": "log, gotify",  # comma string coerces to a name list
+            "notify_spike_factor": 8,
+        })
+        assert r.status_code == 200
+        effective = r.json()["effective"]
+        assert effective["notify_enabled"] is False
+        assert effective["notify_disabled_providers"] == ["log", "gotify"]
+        assert effective["notify_spike_factor"] == 8.0
+
+        page = c.get("/settings").text
+        for key in ("notify_enabled", "notify_disabled_providers", "notify_rate_limit_per_min", "notify_spike_min_rpm"):
+            assert key in page  # the generic table renders every notify knob
+    asyncio.run(reset_runtime_settings())  # overrides must not leak into later tests
