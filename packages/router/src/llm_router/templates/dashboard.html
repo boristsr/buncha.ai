@@ -13,6 +13,10 @@
       <span class="stat-label">Requests (24h)</span>
     </div>
     <div class="stat">
+      <span class="stat-value">{{ stats.errors | nsep }}</span>
+      <span class="stat-label">Errors (24h)</span>
+    </div>
+    <div class="stat">
       <span class="stat-value">{{ '%.1f%%' % (stats.error_rate * 100) }}</span>
       <span class="stat-label">Error rate</span>
     </div>
@@ -71,7 +75,7 @@
   {% if recent %}
     <table class="data">
       <thead>
-        <tr><th>Time</th><th>Model</th><th>Server</th><th>Status</th><th>Latency</th><th>Streamed</th></tr>
+        <tr><th>Time</th><th>Model</th><th>Server</th><th>Status</th><th>Error class</th><th>Latency</th><th>Streamed</th></tr>
       </thead>
       <tbody>
         {% for r in recent %}
@@ -80,6 +84,8 @@
             <td>{{ r.model_requested }}</td>
             <td>{% if r.server_id in server_names %}{{ server_names[r.server_id] }} {% endif %}<span class="muted">#{{ r.server_id if r.server_id is not none else '—' }}</span></td>
             <td><span class="status status-{{ 'ok' if r.status < 400 else 'err' }}">{{ r.status }}</span></td>
+            {# #125: why a failed row failed — upstream_5xx / transport_error / … #}
+            <td>{{ r.error_class or '—' }}</td>
             <td>{{ r.latency_ms | nsep }}</td>
             <td>{{ 'yes' if r.streamed else 'no' }}</td>
           </tr>

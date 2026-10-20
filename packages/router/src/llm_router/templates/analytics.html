@@ -123,6 +123,33 @@
     <p class="muted">No data.</p>
   {% endif %}
 
+  <h2>Errors by class</h2>
+  <p class="muted">
+    Failed attempts grouped by <em>why</em> they failed, not just how often —
+    <code>upstream_5xx</code> (engine answered 5xx), <code>upstream_4xx</code> (engine rejected
+    the request), <code>transport_error</code> (engine never answered), <code>warm_probe_failed</code>
+    (warm-up probe aborted, #103). Client-side refusals made at admission (queue full, queue
+    timeout, model warming) never reach an engine and leave no request row, so they do not
+    appear here — see each server's card on the servers page for its recent failures.
+  </p>
+  {% if error_classes %}
+    <table class="data">
+      <thead><tr><th>Error class</th><th>Failed attempts</th><th>Status codes</th><th>Last seen</th></tr></thead>
+      <tbody>
+        {% for row in error_classes %}
+          <tr>
+            <td><code>{{ row.error_class }}</code></td>
+            <td>{{ row.count | nsep }}</td>
+            <td>{{ row.statuses }}</td>
+            <td><time class="ts" datetime="{{ row.last_ts | iso_utc }}">{{ row.last_ts.strftime('%m-%d %H:%M:%S') }}</time></td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% else %}
+    <p class="muted">No failed requests in this window.</p>
+  {% endif %}
+
   <h2>Routing effectiveness</h2>
   <p class="muted">
     Pinning effectiveness — how often a returning key + model lands on its already-warm

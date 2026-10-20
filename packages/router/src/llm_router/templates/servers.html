@@ -321,6 +321,29 @@
           {% else %}
             <p class="muted">No models discovered yet.</p>
           {% endif %}
+          {# #125: the failures recently attributed to this server — the evidence behind an
+             unreachable badge. Class meanings: upstream_5xx = engine answered 5xx,
+             upstream_4xx = engine rejected the request, transport_error = engine never answered,
+             warm_probe_failed = the warm-up probe was aborted (model load failing). #}
+          {% set errs = server_errors.get(s.id) or [] %}
+          {% if errs %}
+            <h3>Recent errors (24h)</h3>
+            <table class="data server-errors">
+              <thead>
+                <tr><th>Time</th><th>Model</th><th>Status</th><th>Error class</th></tr>
+              </thead>
+              <tbody>
+                {% for e in errs %}
+                  <tr>
+                    <td><time class="ts" datetime="{{ e.ts | iso_utc }}">{{ e.ts.strftime('%m-%d %H:%M:%S') }}</time></td>
+                    <td>{{ e.model }}</td>
+                    <td>{{ e.status }}</td>
+                    <td><code>{{ e.error_class or 'other' }}</code></td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          {% endif %}
         </details>
       </div>
     {% endfor %}

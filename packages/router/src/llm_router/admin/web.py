@@ -455,11 +455,14 @@ async def analytics_page(
     routing = await analytics.routing_report(db, since=since, user_id=scope)
     routing_servers = await analytics.routing_by_server(db, since=since, user_id=scope)
     routing_models = await analytics.routing_by_model(db, since=since, user_id=scope)
+    # #125: failure breakdown by error class over the same window as every other table here.
+    error_classes = await analytics.errors_by_class(db, since=since, user_id=scope)
     return render(
         request, "analytics.html", user=user, window=window,
         stats=stats, series=series, by_server=by_server, by_model=by_model,
         by_user=by_user, by_key=by_key,
         routing=routing, routing_servers=routing_servers, routing_models=routing_models,
+        error_classes=error_classes,
     )
 
 
@@ -468,6 +471,7 @@ async def analytics_page(
 async def requests_page(
     request: Request,
     window: int = 24,
+    errors_only: bool = False,
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
 ):
@@ -476,8 +480,13 @@ async def requests_page(
     window = max(1, min(window, 24 * 30))
     since = utcnow() - timedelta(hours=window)
     scope = None if user.is_admin else user.id
-    requests = await analytics.recent_requests(db, since=since, user_id=scope, limit=100)
-    return render(request, "requests.html", user=user, window=window, requests=requests)
+    requests = await analytics.recent_requests(
+        db, since=since, user_id=scope, limit=100, errors_only=errors_only
+    )
+    return render(
+        request, "requests.html", user=user, window=window, requests=requests,
+        errors_only=errors_only,
+    )
 
 
 # --------------------------------------------------------------------------- servers (§10.1, §10.3)
@@ -657,6 +666,11 @@ async def _render_servers(
         for s in servers
     }
     shared = await _shared_users_map(db, servers)
+    # #125: recent failed attempts per server, for the card mini-tables. The 24 h window is
+    # fixed — a card answers "what did this server fail on recently?", independent of filters.
+    server_errors = await analytics.recent_errors(
+        db, since=utcnow() - timedelta(hours=24), user_id=None if user.is_admin else user.id
+    )
     owner_ids = {s.owner_id for s in servers}
     owner_rows = (
         list((await db.exec(select(User).where(User.id.in_(owner_ids)))).all()) if owner_ids else []
@@ -691,7 +705,7 @@ async def _render_servers(
         share_candidates=share_candidates, share_remaining=share_remaining, share_q=share_q,
         model_selections=selections, model_availabilities=availabilities, model_counts=model_counts,
         command=command, created_name=created_name, status_code=status_code,
-        status=status, enabled=enabled,
+        status=status, enabled=enabled, server_errors=server_errors,
     )
 
 

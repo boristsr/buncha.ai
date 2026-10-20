@@ -44,12 +44,26 @@ def _window(conds: list, since: datetime, user_id: int | None) -> list:
     return conds
 
 
+def _failed(conds: list) -> list:
+    """Add the failed-attempt predicate (#125): any logged dispatch that did not succeed.
+
+    `error_class` is only set on engine-attempt failures, which is how a status-0 transport
+    failure (the engine never answered) is captured alongside upstream 4xx/5xx. Admission
+    rejections (queue_full / timeout / model_warming) answer the client before a dispatch and
+    leave no RequestLog row at all, so no predicate over this table can count them.
+    """
+    conds.append(or_(RequestLog.status >= 400, RequestLog.error_class.is_not(None)))
+    return conds
+
+
 async def summary(db: AsyncSession, *, since: datetime, user_id: int | None = None) -> dict:
     """Totals, error rate, and average latency/TTFT over the window."""
     conds = _window([], since, user_id)
     total = await db.scalar(select(func.count()).select_from(RequestLog).where(*conds)) or 0
+    # #125: the error count follows `_failed` so a status-0 transport failure (engine never
+    # answered) counts like an upstream 5xx instead of hiding in the percentage.
     errors = await db.scalar(
-        select(func.count()).select_from(RequestLog).where(*conds, RequestLog.status >= 400)
+        select(func.count()).select_from(RequestLog).where(*_failed(list(conds)))
     ) or 0
     avg_lat = await db.scalar(select(func.avg(RequestLog.latency_ms)).where(*conds))
     avg_ttft = await db.scalar(select(func.avg(RequestLog.ttft_ms)).where(*conds))
@@ -76,14 +90,14 @@ async def usage_over_time(
 ) -> list[dict]:
     """Request and error counts bucketed by hour over the window (for a bar chart)."""
     conds = _window([], since, user_id)
-    rows = (await db.exec(select(RequestLog.ts, RequestLog.status).where(*conds))).all()
+    rows = (await db.exec(select(RequestLog.ts, RequestLog.status, RequestLog.error_class).where(*conds))).all()
     buckets: dict[datetime, dict[str, int]] = defaultdict(lambda: {"count": 0, "errors": 0})
-    for ts, status in rows:
+    for ts, status, cls in rows:
         key = ts.replace(minute=0, second=0, microsecond=0)
         if bucket_hours > 1:
             key = key.replace(hour=(key.hour // bucket_hours) * bucket_hours)
         buckets[key]["count"] += 1
-        if status >= 400:
+        if status >= 400 or cls is not None:  # #125: transport failures count as errors too
             buckets[key]["errors"] += 1
     return [{"bucket": k, "count": v["count"], "errors": v["errors"]} for k, v in sorted(buckets.items())]
 
@@ -92,7 +106,7 @@ async def usage_by_server(
     db: AsyncSession, *, since: datetime, user_id: int | None = None, limit: int = 20
 ) -> list[dict]:
     conds = _window([], since, user_id)
-    err = case((RequestLog.status >= 400, 1), else_=0)
+    err = case((or_(RequestLog.status >= 400, RequestLog.error_class.is_not(None)), 1), else_=0)
     rows = (
         await db.exec(
             select(
@@ -148,7 +162,7 @@ async def usage_by_user(
     an anonymous row, and only for admins.
     """
     conds = _window([], since, user_id)
-    err = case((RequestLog.status >= 400, 1), else_=0)
+    err = case((or_(RequestLog.status >= 400, RequestLog.error_class.is_not(None)), 1), else_=0)
     rows = (
         await db.exec(
             select(
@@ -195,7 +209,7 @@ async def usage_by_key(
     request with no key attribution) surfaces as an anonymous row, and only for admins.
     """
     conds = _window([], since, user_id)
-    err = case((RequestLog.status >= 400, 1), else_=0)
+    err = case((or_(RequestLog.status >= 400, RequestLog.error_class.is_not(None)), 1), else_=0)
     rows = (
         await db.exec(
             select(
@@ -237,6 +251,74 @@ async def recent_activity(db: AsyncSession, *, user_id: int | None = None, limit
     if user_id is not None:
         stmt = stmt.where(RequestLog.user_id == user_id)
     return list((await db.exec(stmt)).all())
+
+
+async def errors_by_class(
+    db: AsyncSession, *, since: datetime, user_id: int | None = None, limit: int = 12,
+    server_ids: list[int] | None = None,
+) -> list[dict]:
+    """Failed attempts grouped by `error_class` (#125): count, the status codes it produced,
+    and when it last happened — the "what is actually failing, and how often" view the
+    aggregate error-rate percentage cannot give.
+
+    Classes on logged rows are `upstream_5xx` / `upstream_4xx` / `transport_error` /
+    `warm_probe_failed`; a failed row without a class (pre-dispatch aborts) groups under
+    "other". Admission rejections never reach this table — see `_failed`.
+    """
+    conds = _failed(_window([], since, user_id))
+    if server_ids is not None:
+        conds.append(RequestLog.server_id.in_(server_ids))
+    stmt = (
+        select(
+            RequestLog.error_class, func.count(), func.min(RequestLog.status),
+            func.max(RequestLog.status), func.max(RequestLog.ts),
+        )
+        .where(*conds)
+        .group_by(RequestLog.error_class)
+        .order_by(func.count().desc())
+        .limit(limit)
+    )
+    out: list[dict] = []
+    for cls, n, lo, hi, last in (await db.exec(stmt)).all():
+        out.append({
+            "error_class": cls or "other",
+            "count": int(n),
+            "statuses": f"{lo}" if lo == hi else f"{lo}–{hi}",
+            "last_ts": last,
+        })
+    return out
+
+
+async def recent_errors(
+    db: AsyncSession, *, since: datetime, user_id: int | None = None,
+    limit_per_server: int = 3, scan_limit: int = 400, server_ids: list[int] | None = None,
+) -> dict[int, list[dict]]:
+    """Most recent failed attempts per server (#125): `server_id` -> at most
+    `limit_per_server` rows `[{ts, model, status, error_class}]`, newest first.
+
+    One bounded scan of the window's failures grouped in Python — sized for the server-card
+    mini-tables, which answer "this server is degraded: what did it fail on, and when?".
+    """
+    conds = _failed(_window([], since, user_id))
+    if server_ids is not None:
+        conds.append(RequestLog.server_id.in_(server_ids))
+    stmt = (
+        select(
+            RequestLog.server_id, RequestLog.ts, RequestLog.model_requested,
+            RequestLog.status, RequestLog.error_class,
+        )
+        .where(*conds)
+        .order_by(RequestLog.id.desc())
+        .limit(scan_limit)
+    )
+    out: dict[int, list[dict]] = {}
+    for server_id, ts, model, status, cls in (await db.exec(stmt)).all():
+        if server_id is None:
+            continue  # no server to attribute a pre-dispatch failure to
+        bucket = out.setdefault(server_id, [])
+        if len(bucket) < limit_per_server:
+            bucket.append({"ts": ts, "model": model, "status": status, "error_class": cls})
+    return out
 
 
 async def server_status(db: AsyncSession, *, user_id: int | None, is_admin: bool) -> list[dict]:
@@ -550,11 +632,19 @@ async def speed_report(
 
 
 async def recent_requests(
-    db: AsyncSession, *, since: datetime, user_id: int | None = None, limit: int = 50
+    db: AsyncSession, *, since: datetime, user_id: int | None = None, limit: int = 50,
+    errors_only: bool = False, server_ids: list[int] | None = None,
 ) -> list[dict]:
     """Per-request detail: client IP, key name, user, model, server, queue wait, total
-    time, tokens, and derived prefill/decode rates — joined so tombstoned names survive."""
+    time, tokens, and derived prefill/decode rates — joined so tombstoned names survive.
+
+    `errors_only=True` (#125) restricts the listing to failed attempts (see `_failed`).
+    `server_ids` restricts it further to those servers' dispatches."""
     conds = _window([], since, user_id)
+    if errors_only:
+        conds = _failed(conds)
+    if server_ids is not None:
+        conds.append(RequestLog.server_id.in_(server_ids))
     stmt = (
         select(RequestLog, ClientKey.name, User.username, Server.name)
         .outerjoin(ClientKey, RequestLog.key_id == ClientKey.id)
