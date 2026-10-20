@@ -83,7 +83,9 @@
         {% set live_models = server_models | rejectattr('deleted_at') | list %}
         <div class="server-head">
           <strong>{{ s.name }}</strong> <span class="muted">#{{ s.id }}</span>
-          <span class="status status-{{ s.status.value }}">{{ s.status.value }}</span>
+          {# #115: a degraded engine is an engine the health monitor cannot reach — the badge
+             says "unreachable" (the title keeps the technical term + when the retry happens). #}
+          <span class="status status-{{ s.status.value }}" title="{% if s.status.value == 'degraded' %}degraded: the health monitor cannot reach this engine, so it is excluded from routing and retried automatically{% if s.backoff_until %} (next probe after {{ s.backoff_until | iso_utc }}){% endif %}{% endif %}">{{ s.status.value | status_label }}</span>
           {% if not s.enabled %}<span class="status status-offline">disabled</span>{% endif %}
           {# #98: mode badge — visible without expanding the settings form. #}
           {% if s.single_model_mode %}<span class="tag" title="Single-model mode (#98): this server only runs concurrent requests for one model; requests for other models queue until the served model drains.">single-model</span>{% endif %}

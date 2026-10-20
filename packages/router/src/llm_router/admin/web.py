@@ -35,6 +35,7 @@ from ..models import (
     ProfileUser,
     Server,
     ServerModel,
+    ServerStatus,
     ServerUser,
     ShareScope,
     User,
@@ -132,6 +133,26 @@ def _engine_label(raw: str | None) -> str:
 
 
 templates.env.filters["engine_label"] = _engine_label
+
+
+def _status_label(raw) -> str:
+    """Human label for a ``ServerStatus`` (#115).
+
+    ``degraded`` means the health monitor cannot reach the engine at all — it is excluded from
+    routing and auto-recovers once a probe succeeds. To an operator, **unreachable** states that
+    plainly, where "degraded" reads like a reachable-but-sick server that might still serve.
+    Display-only like ``engine_label``: stored values, badge CSS classes, filter chips, and the
+    admin API keep the internal ``degraded``, so diagnostics stay precise (the badge title
+    repeats the technical term). ``online``/``offline`` pass through. This axis is separate from
+    ``enabled`` — an unreachable server may still be deliberately enabled and simply fail over.
+    """
+    if raw is None:
+        return ""
+    value = raw.value if isinstance(raw, ServerStatus) else str(raw)
+    return "unreachable" if value == ServerStatus.degraded.value else value
+
+
+templates.env.filters["status_label"] = _status_label
 
 
 def _nsep(v) -> str:

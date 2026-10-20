@@ -52,7 +52,8 @@
               {% if s.owner_id != user.id %}<span class="tag">shared · {{ s.owner }}</span>{% endif %}
             </td>
             <td>{{ s.connect_mode }}</td>
-            <td><span class="status status-{{ s.status }}">{{ s.status }}</span></td>
+            {# #115: same "unreachable" wording as the servers page. #}
+            <td><span class="status status-{{ s.status }}"{% if s.status == 'degraded' %} title="degraded: the health monitor cannot reach this engine, so it is excluded from routing"{% endif %}>{{ s.status | status_label }}</span></td>
             <td>{{ s.active }} / {{ s.queued }} <span class="muted">of {{ s.max_concurrent }}</span></td>
             <td>{{ s.ewma_ttfb_ms | nsep }}</td>
             <td>{{ s.ewma_latency_ms | nsep }}</td>

@@ -13,6 +13,7 @@ import uuid
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
+from llm_router.admin.web import _status_label
 from llm_router.db import get_session_factory
 from llm_router.main import app
 from llm_router.models import ConnectMode, Server, ServerStatus, User
@@ -123,3 +124,32 @@ def test_status_filter_splits_live_servers():
         clamped = c.get("/servers?status=bogus").text
         assert 'class="chip chip-active" href="/servers?status=all"' in clamped
         assert all(f"<strong>{n}</strong>" in clamped for n in (online, offline, degraded))
+
+
+# --------------------------------------------------------------------------- #115 status wording
+def test_status_label_filter_maps_degraded_to_unreachable():
+    assert _status_label(ServerStatus.degraded) == "unreachable"
+    assert _status_label("degraded") == "unreachable"
+    assert _status_label(ServerStatus.online) == "online"
+    assert _status_label(ServerStatus.offline) == "offline"
+    assert _status_label(None) == ""
+
+
+def test_degraded_badge_reads_unreachable_everywhere():
+    online, unreachable = _seed_servers([ServerStatus.online, ServerStatus.degraded])
+    with TestClient(app) as c:
+        _login(c)
+        page = c.get("/servers").text
+        zone = page[page.index(f"<strong>{unreachable}</strong>") :][:400]
+        assert ">unreachable</span>" in zone      # the operator-facing word
+        assert ">degraded<" not in zone            # internal term never shows as badge text
+        assert "status-degraded" in zone           # CSS class (and stored value) unchanged
+        assert 'title="degraded' in zone           # ...kept where diagnostics can see it
+        assert "retried automatically" in zone     # tooltip explains the recovery mechanism
+        assert f"<strong>{online}</strong>" in page
+
+        # The dashboard table uses the same wording.
+        dash = c.get("/").text
+        dzone = dash[dash.index(unreachable) :][:300]
+        assert ">unreachable</span>" in dzone
+        assert ">degraded<" not in dzone
