@@ -284,3 +284,30 @@ async def main():
 
 asyncio.run(main())
 ```
+
+---
+
+## 9. CORS and browser clients
+
+The router emits **no CORS headers** (`Access-Control-Allow-*`) on any surface, for any
+origin: cross-origin browser JS cannot read responses from `/v1`, the admin API, or the SSR
+pages. Preflights get the nearest honest answer the routing already provides — `OPTIONS` to a
+`/v1` path, supported or not (e.g. `/v1/chat/completions`), falls into the §2 catch-all and is
+answered `404 endpoint_not_supported`; `OPTIONS` to an admin path is a plain
+`405 Method Not Allowed`. Because browsers preflight every cross-origin request that carries an
+`Authorization` header, browser-based API clients are blocked by construction, and the message
+for a *supported* path should be read as "this method/path combination is not offered", not as
+"the endpoint does not exist".
+
+This is the deliberate default and it mirrors OpenAI's own posture (their API likewise refuses
+browser calls and points developers at server-side clients): client keys are bearer secrets, and
+embedding one in page JavaScript makes it public. Server-to-server traffic — SDKs, apps, curl —
+never touches CORS and is unaffected. The admin UI does not need CORS either: it is same-origin
+SSR, and its defenses are independent of CORS — `HttpOnly` + `SameSite=Lax` session cookies
+(`Secure` behind TLS) plus a double-submit CSRF cookie block cross-site writes. One boundary to
+know: the §8 realtime WebSocket is reachable from a browser directly (WS handshakes skip
+preflight), so the same rule applies there — the key belongs server-side.
+
+If a deployment ever genuinely needs a browser client, open this up on purpose: a config-gated
+`CORSMiddleware` with an explicit origin allowlist, never a wildcard. Until then the default is
+deny-all.
