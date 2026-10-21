@@ -94,10 +94,13 @@ _CAPABILITY_MODEL = "*"
 # routing (§6.8).
 _RESPONSES_FAMILY = frozenset({"/v1/responses", "/v1/responses/compact"})
 
-# Paths the warm-handoff guard (#103) gates on single-model servers: chat-style requests,
-# where the engine must have the named model resident before it can answer. Capability
-# endpoints select servers by capability instead and are handled by their own failover.
-_WARM_GATE_PATHS = frozenset({"/v1/chat/completions", "/v1/completions"})
+# Paths the warm-handoff guard (#103) gates on single-model servers: chat-style requests
+# and embeddings (#154) — on both the engine must have the named model resident before it
+# can answer, and embeddings previously hit the engine with no warmth check at all, so an
+# embedding request could land exactly in a swap window (the soak's instant 500/502s).
+# Capability endpoints select servers by capability instead and are handled by their own
+# failover.
+_WARM_GATE_PATHS = frozenset({"/v1/chat/completions", "/v1/completions", "/v1/embeddings"})
 
 
 def _warm_probe_body(path: str, model: str) -> dict:
@@ -106,6 +109,8 @@ def _warm_probe_body(path: str, model: str) -> dict:
     exposed to the swap window — never client traffic."""
     if path == "/v1/completions":
         return {"model": model, "prompt": "warmup", "max_tokens": 1}
+    if path == "/v1/embeddings":
+        return {"model": model, "input": "warmup"}  # #154: smallest valid embedding call
     return {"model": model, "messages": [{"role": "user", "content": "warmup"}], "max_tokens": 1}
 
 

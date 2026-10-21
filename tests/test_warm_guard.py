@@ -12,7 +12,7 @@ Tier 2 probing on opaque engines, verdict policy for probe answers (2xx / slow 4
 fast 4xx / 5xx), warmth invalidation on model swap, Tier 3 demotion after an instant
 upstream 5xx, the `model_warming` 503 + Retry-After when every candidate is gated, and
 the scheduler-level probing gate + pin-headroom rule (#122) that keeps queue grants from
-re-entering the swap window.
+re-entering the swap window. Embeddings ride the same gate (#154).
 """
 from __future__ import annotations
 
@@ -182,6 +182,16 @@ async def _chat(client: httpx.AsyncClient, key: str, model: str) -> httpx.Respon
     )
 
 
+async def _embed(client: httpx.AsyncClient, key: str, model: str) -> httpx.Response:
+    # Real client traffic must not look like the router's internal warm-up payload
+    # (`input: "warmup"`) — same discipline as the chat helper's content.
+    return await client.post(
+        "/v1/embeddings",
+        headers={"Authorization": f"Bearer {key}"},
+        json={"model": model, "input": "hello"},
+    )
+
+
 async def _log_rows(model: str) -> list[RequestLog]:
     await flush_logs()
     factory = get_session_factory()
@@ -246,6 +256,13 @@ def _make_jit_engine(
             "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"},
                          "finish_reason": "stop"}],
             "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        }
+
+    def _embed_payload(model: str) -> dict:
+        return {
+            "object": "list", "model": model, "served_by": "jit",
+            "data": [{"object": "embedding", "embedding": [0.1, 0.2, 0.3], "index": 0}],
+            "usage": {"prompt_tokens": 1, "total_tokens": 1},
         }
 
     def _external_tick() -> None:
@@ -344,6 +361,45 @@ def _make_jit_engine(
         await asyncio.sleep(0.02)  # resident model: fast answer
         events.append((model, "probe" if is_probe else "real", 200))
         return _completion(model)
+
+    @app.post("/v1/embeddings")  # #154: embeddings ride the same warm gate as chat
+    async def _embeddings(request: Request):
+        nonlocal resident
+        body = await request.json()
+        model = str(body.get("model") or "")
+        is_probe = body.get("input") == "warmup"  # _warm_probe_body's minimal payload
+        if model not in states:
+            return JSONResponse(
+                {"error": {"message": f"model {model} not found", "type": "invalid_request_error"}},
+                status_code=404,
+            )
+        if states[model] == LOADING:
+            until = external_until.get(model)
+            if not is_probe:
+                events.append((model, "real", 500))
+                return _refuse(model)
+            if until is None:  # wedged load: a probe cannot complete it either
+                events.append((model, "probe", 500))
+                return _refuse(model)
+            await asyncio.sleep(max(0.0, until - time.monotonic()))
+            _load(model)
+            events.append((model, "probe", 200))
+            return _embed_payload(model)
+        if states[model] == NOT_LOADED:
+            if not is_probe and not serve_cold_real:
+                events.append((model, "real", 500))
+                return _refuse(model)
+            async with load_lock:
+                if states[model] == NOT_LOADED:
+                    states[model] = LOADING
+                    await asyncio.sleep(loads[model])
+                    _load(model)
+            status = 200 if states[model] == LOADED else 500
+            events.append((model, "probe" if is_probe else "real", status))
+            return _embed_payload(model) if status == 200 else _refuse(model)
+        await asyncio.sleep(0.02)  # resident model: fast answer
+        events.append((model, "probe" if is_probe else "real", 200))
+        return _embed_payload(model)
 
     return app
 
@@ -479,6 +535,35 @@ async def test_opaque_engine_probes_then_reprobes_after_a_model_swap():
             (m_a, "probe"), (m_a, "real"),  # A demoted by the swap → re-verified
         ], events
         assert all(status == 200 for _, _, status in events), events
+    finally:
+        await _teardown(client, engine, router)
+
+
+async def test_embedding_requests_also_pass_the_warm_gate():
+    """#154: /v1/embeddings joined _WARM_GATE_PATHS. On a single-model server a cold
+    embedding model is carried through its load by an internal 1-token embedding probe
+    before the client's embedding is served, and swap demotion applies across families:
+    after a chat model is served, the returning embedding re-probes. The batchsoak's
+    instant 500/502 embedding rows were landing unprotected in exactly this window."""
+    uid = uuid.uuid4().hex[:8]
+    m_e, m_c = f"embed-wg-{uid}", f"llm-wg-{uid}"
+    events: list[tuple[str, str, int]] = []
+    engine_app = _make_jit_engine({m_e: 0.3, m_c: 0.3}, events, kind="opaque")
+    engine, router, key, _sid, client = await _boot(engine_app)
+    try:
+        r = await _embed(client, key, m_e)
+        assert r.status_code == 200, r.text
+        assert r.json()["data"][0]["embedding"] == [0.1, 0.2, 0.3]
+        r = await _chat(client, key, m_c)   # engine swaps to the chat model…
+        assert r.status_code == 200, r.text
+        r = await _embed(client, key, m_e)  # …the embedding model is now swapped out
+        assert r.status_code == 200, r.text
+        assert _kinds(events) == [
+            (m_e, "probe"), (m_e, "real"),   # cold embedding: probe carries the load
+            (m_c, "probe"), (m_c, "real"),   # chat swap: same protection
+            (m_e, "probe"), (m_e, "real"),   # demoted by the swap → re-verified first
+        ], events
+        assert all(status < 500 for _, _, status in events), events
     finally:
         await _teardown(client, engine, router)
 
@@ -623,12 +708,17 @@ async def test_guard_kill_switch_restores_pre_guard_behavior():
         await _teardown(client, engine, router)
 
 
-def test_warm_gate_scope_is_chat_style_paths_only():
-    """Capability paths (embeddings/images/audios) select servers by capability and are
-    covered by their own failover; the gate must stay scoped to completion paths."""
+def test_warm_gate_scope_is_completion_and_embedding_paths():
+    """Gate scope (#103, extended by #154): the model-selected completion paths plus
+    /v1/embeddings — every path where a single-model JIT engine must first have the
+    named model resident, and which the soak showed can land raw in a swap window.
+    Capability fan-out paths (images/audio/moderations) select servers by capability
+    and are covered by their own failover, so they stay out of scope."""
     from llm_router.proxy import router as proxy_router
 
-    assert frozenset({"/v1/chat/completions", "/v1/completions"}) == proxy_router._WARM_GATE_PATHS
+    assert proxy_router._WARM_GATE_PATHS == frozenset(
+        {"/v1/chat/completions", "/v1/completions", "/v1/embeddings"}
+    )
 
 
 # --------------------------------------------------------------------------- scheduler & pins
