@@ -64,7 +64,8 @@ check that also discovers models. Tunnel mode needs the agent container to conne
 
 - **Secrets are shown once** (`tunnel_token`, `key`, `docker_command`, admin `token`).
   Capture them from the create response; they cannot be re-read.
-- **Ownership is enforced** (owner-or-admin) on every object; a normal-user token is
+- **Ownership is enforced** (owner-or-admin) on every object; an admin acting on someone else's
+  server may **narrow** sharing but never widen it (#141). A normal-user token is
   already blocked from users/settings/invites — use a dedicated operator account for
   least privilege. An admin mints that operator's token with `user_id` + `expires_in_days`
   so it is scoped and time-boxed (expired tokens are rejected at auth).

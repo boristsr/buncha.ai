@@ -191,7 +191,9 @@ class ServerUpdate(BaseModel):
     share_scope: ShareScope | None = None
     # Manual enable/disable toggle (#33): None leaves it unchanged, True/False sets it.
     enabled: bool | None = None
-    # share_scope == specific: replace the grant list (§10.3).
+    # share_scope == specific: replace the grant list (§10.3). On a server the actor does
+    # not own these fields may only narrow sharing (#141): tightening share_scope or
+    # dropping grantees is accepted, any widening is rejected with 403.
     share_user_ids: list[int] | None = None
     # Model availability control (#99): None leaves each unchanged. Setting model_access_mode
     # switches the mode (blocklist / allowlist / disabled); setting model_selection REPLACES

@@ -37,6 +37,7 @@ from ..security import encrypt_secret
 from ..tunnel.registry import registry
 from .cascade import tombstone_server
 from .name_checks import active_server_name_taken
+from .sharing import sharing_widen_check
 
 router = APIRouter(prefix="/admin/api/v1/servers", tags=["admin-servers"])
 
@@ -310,6 +311,14 @@ async def update_server(
     db: AsyncSession = Depends(session_scope),
 ) -> ServerOut:
     server = await _get_owned(server_id, user, db)
+    # #141: an admin editing someone else's server may narrow sharing (tighten the scope,
+    # drop grantees) but never widen it; owners are unconstrained.
+    if payload.share_scope is not None or payload.share_user_ids is not None:
+        error = await sharing_widen_check(
+            db, server, user.id, payload.share_scope, payload.share_user_ids
+        )
+        if error is not None:
+            raise HTTPException(status_code=403, detail=error)
     url_changed = False
     if payload.name is not None:
         new_name = payload.name.strip()

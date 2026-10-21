@@ -38,6 +38,7 @@ from ..models import (
 from ..names import is_slug
 from ..proxy.ssrf import validate_engine_url
 from ..settings_runtime import set_runtime_setting
+from .sharing import sharing_widen_check
 
 CONFIG_VERSION = 1
 
@@ -211,7 +212,15 @@ async def _apply_servers(db: AsyncSession, section: Any, admin_id: int, result: 
             if entry.get("node_type"):
                 existing.node_type = NodeType(entry["node_type"])
             if entry.get("share_scope"):
-                existing.share_scope = ShareScope(entry["share_scope"])
+                # #141: sharing on a server the importer does not own is the owner's
+                # prerogative — an import entry may only narrow it; a widening share_scope
+                # is skipped (logged) while the entry's other fields still apply.
+                new_scope = ShareScope(entry["share_scope"])
+                error = await sharing_widen_check(db, existing, admin_id, new_scope, None)
+                if error is not None:
+                    log.warning("config_server_share_skipped", name=name, reason=error)
+                else:
+                    existing.share_scope = new_scope
             # #98: declarative like max_concurrent — a present key is applied, absent leaves
             # the server's flag untouched.
             if entry.get("single_model_mode") is not None:

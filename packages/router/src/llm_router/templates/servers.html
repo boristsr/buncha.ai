@@ -202,6 +202,13 @@
                 </summary>
                 <fieldset class="settings-group">
                   <legend>Sharing</legend>
+                  {% if s.owner_id != user.id %}
+                    {# #141: an admin editing another user's server may narrow sharing, never widen it. #}
+                    <small class="muted picker-more">
+                      You are editing a server owned by another user: you may narrow sharing
+                      here (tighten the scope, drop grantees), never widen it.
+                    </small>
+                  {% endif %}
                   <label>Share scope
                     <select name="share_scope">
                       {% for sc in ['owner', 'all', 'specific'] %}

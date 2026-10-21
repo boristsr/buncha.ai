@@ -234,6 +234,17 @@ curl -s -X PATCH "$BASE/admin/api/v1/servers/7" \
   -d '{"share_scope":"specific","share_user_ids":[3,5],"upstream_api_key":"sk-…"}'
 ```
 
+**Sharing policy (#141).** `PATCH` (and the settings form, and MCP `update_server`) accept the
+sharing fields on a server the actor does not own, but only to **narrow** sharing:
+`share_scope` may move `all` → `specific` → `owner`, and grantees may be dropped. A **widening**
+change on someone else's server — setting `all` (or `specific` where it was `owner`, when grants
+would switch on), or naming a grantee who could not previously see the server — is rejected with
+`403` `"Admins may not widen sharing on a server they do not own (they may narrow it)."` Only
+the owner may open their server up; safety actions (`enable`/`disable`/`revoke`/delete) and
+operational edits are unchanged. A bulk `POST /admin/api/v1/config` entry that tries to widen a
+foreign server skips just the `share_scope` field (logged `config_server_share_skipped`) and
+still applies the entry's other fields.
+
 ### 4.4a Model availability control (#99)
 
 Per server, which of its discovered models are advertised to clients and routable — **without**

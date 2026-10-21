@@ -82,6 +82,7 @@ from ..tunnel.registry import registry
 from .cascade import deactivate_user, tombstone_server
 from .keys import last_used_by_key
 from .name_checks import active_server_name_taken, email_taken, username_taken
+from .sharing import sharing_widen_check
 from .snippets import client_base_url, pinned_params, render_snippets, validated_base_override
 
 TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates"
@@ -925,6 +926,18 @@ async def servers_update(
     if server is None:
         return await _redirect(request, "/servers", category="error", message="Server not found.")
 
+    # #141: the settings form posts the full sharing state; validate it before anything is
+    # mutated — an admin editing someone else's server may narrow sharing, never widen it.
+    try:
+        scope_form = ShareScope(share_scope)
+    except ValueError:
+        return await _redirect(
+            request, "/servers", category="error", message=f"Unknown share scope {share_scope!r}."
+        )
+    error = await sharing_widen_check(db, server, user.id, scope_form, set(share_user_ids))
+    if error is not None:
+        return await _redirect(request, "/servers", category="error", message=error)
+
     url_changed = engine_url.strip() != server.engine_url
     if url_changed and server.connect_mode == ConnectMode.direct:
         try:
@@ -947,7 +960,7 @@ async def servers_update(
     server.engine_url = engine_url.strip() or server.engine_url
     server.max_concurrent = max(1, min(int(max_concurrent), 64))
     server.node_type = NodeType(node_type)
-    server.share_scope = ShareScope(share_scope)
+    server.share_scope = scope_form
     # #99: availability control. An invalid mode falls back to a redirect (same pattern as
     # the other selects). The selection is stored as bare engine ids; it is kept even under
     # `disabled` so switching back to blocklist/allowlist restores the previous choice.
