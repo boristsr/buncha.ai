@@ -53,6 +53,43 @@ LLM_ROUTER_ADMIN_TOKEN=lr-admin-… uv run llm-router-mcp --transport streamable
 # MCP endpoint: http://127.0.0.1:8081/mcp
 ```
 
+### OpenCode
+
+OpenCode reads MCP servers from `opencode.json` under the `"mcp"` key (note the different
+shape from Claude Desktop: `command` is an array, and env vars go in `"environment"`).
+
+Local (stdio) — OpenCode spawns the MCP server itself:
+
+```json
+{
+  "mcp": {
+    "llm-router": {
+      "type": "local",
+      "command": ["uv", "run", "--directory", "/path/to/llm_router_next", "llm-router-mcp"],
+      "environment": {
+        "LLM_ROUTER_BASE_URL": "http://localhost:8000",
+        "LLM_ROUTER_ADMIN_TOKEN": "lr-admin-…"
+      }
+    }
+  }
+}
+```
+
+Remote (streamable HTTP) — start the server once (e.g. next to the router) and connect:
+
+```json
+{
+  "mcp": {
+    "llm-router": { "type": "remote", "url": "http://127.0.0.1:8081/mcp" }
+  }
+}
+```
+
+For the remote variant the environment variables are set on the `llm-router-mcp` process
+itself, not in `opencode.json`. Either way the agent then has the tools below — a bundled
+runbook for the full flow lives at
+`.opencode/skills/llm-router-configure` (`@llm-router-configure` in this repo).
+
 ## Tools
 
 | Tool | What it does |
