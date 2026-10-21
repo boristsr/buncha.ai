@@ -80,6 +80,25 @@ def demote(server_id: int, model: str) -> None:
     _warm.pop((server_id, model), None)
 
 
+def invalidate_server(server_id: int) -> None:
+    """#132: forget every learned verdict about one server — warmth, cooldowns, cached
+    native state. A server that was degraded/offline and is rediscovered online may sit
+    on a restarted engine (nothing resident) while a pre-outage `_warm` entry still
+    claims it is loaded; that stale flag would let the guard admit the first dispatch
+    straight into the cold swap window the guard exists to shield. After this call the
+    next arrival re-derives from native state or pays a probe."""
+    warm = [key for key in _warm if key[0] == server_id]
+    cooldown = [key for key in _cooldown if key[0] == server_id]
+    for key in warm:
+        _warm.pop(key, None)
+    for key in cooldown:
+        _cooldown.pop(key, None)
+    native = _native.pop(server_id, None)
+    if warm or cooldown or native is not None:
+        log.info("warmth_invalidated", server_id=server_id, dropped_warm=len(warm),
+                 dropped_cooldown=len(cooldown), dropped_native=native is not None)
+
+
 def retry_after(server_id: int, model: str, reason: str) -> int:
     """Retry-After hint for the 503 `model_warming` refusal."""
     if reason == "cooldown":

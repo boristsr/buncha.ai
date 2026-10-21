@@ -14,6 +14,7 @@ from ..db import get_session_factory
 from ..logging_config import get_logger
 from ..models import ConnectMode, EngineType, ModelStatus, Server, ServerModel, ServerStatus, utcnow
 from ..notify import ServerStatusChanged, emit
+from ..routing.warmth import invalidate_server
 from ..tunnel.registry import registry
 from .engine_enrich import enrich_models, normalize_capabilities
 from .engine_fingerprint import fingerprint_engine
@@ -132,6 +133,11 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
                 await session.exec(select(ServerModel).where(ServerModel.server_id == server_id))
             ).all()
         }
+        # #132: a server that was not online has a possibly restarted engine behind it.
+        # Whatever it now advertises is unproven until the engine's native load state (or
+        # a warm probe) says otherwise — recovery must not manufacture `ready` from the
+        # mere fact that the model list answered.
+        recovering = server.status != ServerStatus.online
 
     client = build_client(server)
     engine_type: str | None = None
@@ -147,10 +153,15 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
             engine_type, engine_version = await fingerprint_engine(client, entries)
         # Enrich context length + capabilities (#84, #85) from the engine's native endpoint, but
         # only for models we have not already cached (or all of them on a forced reprobe), so a
-        # steady server is not re-probed every health cycle.
+        # steady server is not re-probed every health cycle. On a recovery (#132) every model
+        # is re-read: the native state is the only proof a rediscovered model is actually
+        # loaded, and a rebooted engine advertises everything as available while hosting nothing.
         effective_engine = engine_type if engine_type is not None else cached_engine
         advertised_ids = [str(e["id"]) for e in entries if isinstance(e, dict) and e.get("id")]
-        to_enrich = advertised_ids if force_reprobe else [m for m in advertised_ids if m not in known_ids]
+        if force_reprobe or recovering:
+            to_enrich = advertised_ids
+        else:
+            to_enrich = [m for m in advertised_ids if m not in known_ids]
         if to_enrich and effective_engine in _ENRICH_ENGINES:
             # Ollama fans out one /api/show per model, so bound it to the new models; the other
             # families answer everything in a single call and use the full advertised set.
@@ -238,6 +249,10 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
         await session.commit()
 
     if recovery is not None:
+        # #132: a server back online may have a restarted engine behind it. Drop every
+        # learned warmth verdict for it before the next arrival can trust a pre-outage
+        # "proven warm" flag and dispatch into a cold engine past the guard (#103).
+        invalidate_server(server_id)
         emit(recovery)
 
     log.info(

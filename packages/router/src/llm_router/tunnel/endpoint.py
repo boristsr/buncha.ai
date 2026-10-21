@@ -18,6 +18,7 @@ from ..models import Server, ServerStatus, utcnow
 from ..monitor.health import reset_server
 from ..notify import ServerStatusChanged, emit
 from ..proxy.discovery import discover_server
+from ..routing import warmth
 from ..routing.pins import pin_table
 from ..routing.scheduler import scheduler_registry
 from ..security import sha256_hex
@@ -40,7 +41,7 @@ async def _lookup_server(raw_token: str) -> Server | None:
         ).first()
 
 
-async def _set_status(server_id: int, new_status: ServerStatus) -> None:
+async def _set_status(server_id: int, new_status: ServerStatus) -> ServerStatusChanged | None:
     factory = get_session_factory()
     change: ServerStatusChanged | None = None
     async with factory() as session:
@@ -58,6 +59,7 @@ async def _set_status(server_id: int, new_status: ServerStatus) -> None:
                 )
     if change is not None:  # #110: tunnel link up/down is a server status event
         emit(change)
+    return change
 
 
 async def _heartbeat(conn: TunnelConnection) -> None:
@@ -130,8 +132,12 @@ async def tunnel_ws(websocket: WebSocket) -> None:
         return
 
     await registry.register(conn)
-    await _set_status(server.id, ServerStatus.online)
+    status_change = await _set_status(server.id, ServerStatus.online)
     reset_server(server.id)  # a fresh connection clears any stale health-failure count (§11)
+    if status_change is not None:
+        # #132: link down→up means the agent reconnected — typically after its engine or
+        # host restarted. Warmth learned before the drop is not trustworthy anymore.
+        warmth.invalidate_server(server.id)
     log.info("tunnel_connected", server_id=server.id, engine_url=hello.get("engine_url"))
 
     await conn.send({
@@ -141,8 +147,12 @@ async def tunnel_ws(websocket: WebSocket) -> None:
     })
 
     # Discover models over the live tunnel; runs alongside the receive loop that
-    # carries its res/res_data frames (§6.6).
-    discover_task = asyncio.create_task(discover_server(server.id))
+    # carries its res/res_data frames (§6.6). A reconnect is a recovery (#132): re-read
+    # native load state for every advertised model, not just newly listed ones, so a
+    # rebooted engine cannot be republished as `ready` from its model list alone.
+    discover_task = asyncio.create_task(
+        discover_server(server.id, force_reprobe=status_change is not None)
+    )
 
     ping_task = asyncio.create_task(_heartbeat(conn))
     try:
