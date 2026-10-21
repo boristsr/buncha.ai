@@ -196,12 +196,43 @@ button.link.danger { color: var(--error); }
   border: 1px solid var(--error); font-weight: 600;
 }
 .btn-danger:hover { background: rgba(255,107,107,0.3); color: var(--error); }
-/* #150: an anchor styled as a secondary card action (the Model params link), and the raw-JSON
-   editors on the Model params page — mono, like every other JSON surface in the admin UI. */
+/* #150: an anchor styled as a secondary card action (the Model params link). */
 a.btn-secondary {
   display: inline-block; padding: 0.5rem 0.9rem; border-radius: 6px; text-decoration: none;
 }
+/* #152: the Model params page per model — an expandable card (same shape as a server-card
+   subsection) holding a grid of labelled knobs. Blank inputs show a grey "Default" placeholder:
+   blank means "inject nothing", so the placeholder is the state, not a hint. Engine extras
+   (custom fields) stay mono JSON like every other JSON surface in the admin UI. */
+.params-model {
+  margin: 0 0 0.75rem; border: 1px solid var(--border); border-radius: 10px;
+  background: rgba(255,255,255,0.02);
+}
+.params-model > summary {
+  cursor: pointer; padding: 0.55rem 0.8rem; list-style: none; font-weight: 600;
+}
+.params-model > summary::-webkit-details-marker { display: none; }
+.params-model > summary::before { content: "▸ "; color: var(--accent); }
+.params-model[open] > summary::before { content: "▾ "; }
+.params-model[open] > summary { border-bottom: 1px solid var(--border); }
+.params-model > summary .substate { font-weight: 400; }
+.params-model form { padding: 0.7rem 0.8rem 0.8rem; }
+.params-model .params-actions { padding: 0 0.8rem 0.8rem; margin-top: -0.35rem; }
+.params-fields {
+  border: none; padding: 0; margin: 0 0 0.75rem;
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0.65rem;
+}
+.params-fields label { display: flex; flex-direction: column; align-items: flex-start; gap: 0.25rem; }
+.params-label {
+  font-size: 0.75rem; font-weight: 600; letter-spacing: 0.05em;
+  text-transform: uppercase; color: var(--muted);
+}
+.params-fields input::placeholder { color: var(--muted); }
+.params-model .tip { align-self: flex-end; }
+.params-advanced { margin: 0 0 0.75rem; }
 .params-json { min-width: 14rem; width: 100%; max-width: 28rem; }
+.params-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+.params-actions select { max-width: 14rem; }
 .form-actions { display: flex; align-items: center; gap: 0.6rem; margin-top: 0.15rem; }
 .row-actions { display: flex; flex-direction: column; gap: 0.25rem; }
 /* #79: live servers collapse to a single scannable row; settings/models hide behind a details. */

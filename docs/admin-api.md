@@ -395,19 +395,25 @@ schema (`ServerCreate`, `KeyCreate`, `VirtualProfileCreate`, `UserCreate`, …).
 - `GET /models` → `ModelCostOut` rows. `PATCH /models/{row_id}` `{cost_in_per_mtok, cost_out_per_mtok}`
   (routing tie-breaker only).
 
-### Model generation params (`/model-params`) (#150)
+### Model generation params (`/model-params`) (#150, #152)
 - `GET /model-params` → `ModelParamsOut` rows `{id, server_id, model, params}`: every live model on
-  servers you own (all servers for an admin). `params` is the free-form JSON object the proxy injects
+  servers you own (all servers for an admin). `params` is the JSON object the proxy injects
   into chat completions / completions / responses bodies **only where the request left that field
-  unset** — request values always win.
+  unset** — request values always win. An absent key is a no-op: nothing is injected for it.
+- `GET /model-params/fields` → `ModelParamFieldOut` list (#152): the known sampling knobs the web
+  form renders — `key`, `label`, `kind` (`int` / `float` / `text`) and its guard `min` / `max`,
+  plus the form's `hint`. Build the same structured form from the API if you want.
 - `PATCH /model-params/{row_id}` `{params: {...}}` sets it (validated: a JSON object, ≤ 8 KiB, no
-  request-defining keys such as `model`/`messages`/`stream`); `{params: null}` clears it.
+  request-defining keys such as `model`/`messages`/`stream`; known knobs must carry a typed,
+  in-range value — the guards are typo-sized, not engine-strict); `{params: null}` clears it.
+  Unknown keys stay free-form for engine extras.
 - `POST /model-params/{row_id}/copy` `{copy_from: row_id}` copies another visible row's params;
   `POST /model-params/{row_id}/apply-to-server` writes this row's stored params into every other
   live model on the same server.
 - Discovery never rewrites the column, so defaults survive re-discovery (the cost-column precedent).
   The browser surface is the **Params** page, reached from the sidebar or each server card's
-  "Model params" link.
+  "Model params" link: each model expands into a labelled knob array (blank = grey *Default* =
+  inject nothing), with engine extras behind a collapsed *Custom fields* JSON section.
 
 ### Model catalog & capacity (`/model-catalog`, `/model-capacity`) — agent-facing model intelligence
 - `GET /model-catalog` → `ModelCatalogOut` rows: the concrete models you can route to, with the exact

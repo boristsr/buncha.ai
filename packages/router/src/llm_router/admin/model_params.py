@@ -1,9 +1,11 @@
 """Per-model generation defaults (#150) — admin REST mirror of the Model params page.
 
-Params live on each ``ServerModel`` row as a free-form JSON object; the proxy injects each
-field into chat completions / completions / responses bodies only where the request left it
-unset (request values always win). Discovery never touches the column, so a stored default
-survives health-check refreshes (the cost-column precedent).
+Params live on each ``ServerModel`` row as a JSON object; the proxy injects each field into
+chat completions / completions / responses bodies only where the request left it unset (request
+values always win). Discovery never touches the column, so a stored default survives
+health-check refreshes (the cost-column precedent). The body stays free-form (engine extras
+welcome), but the known sampling knobs carry the same typed validation the structured page form
+applies (#152); ``GET /fields`` advertises those knobs and their guard ranges.
 
 Owner-or-admin, like the server surface: a user edits the params of models on servers they
 own; an admin edits every server's. A row the viewer may not touch answers 404, mirroring
@@ -19,9 +21,9 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..auth.deps import require_user
 from ..db import session_scope
-from ..genparams import ParamsError, parse_params_json, stored_params
+from ..genparams import KNOWN_PARAM_FIELDS, ParamsError, parse_params_json, stored_params
 from ..models import Server, ServerModel, User
-from ..schemas.admin import ModelParamsCopy, ModelParamsOut, ModelParamsUpdate
+from ..schemas.admin import ModelParamFieldOut, ModelParamsCopy, ModelParamsOut, ModelParamsUpdate
 
 router = APIRouter(prefix="/admin/api/v1/model-params", tags=["admin-model-params"])
 
@@ -64,6 +66,18 @@ async def list_model_params(
     return [_to_out(row) for row in rows]
 
 
+@router.get("/fields", response_model=list[ModelParamFieldOut])
+async def model_param_fields(user: User = Depends(require_user)):
+    """The known sampling knobs the params form renders (#152): key, label, value kind, guard
+    range, hint — the structured-field contract so an API or MCP consumer can build the same
+    form the web page shows. Everything else a body may carry is free-form engine territory."""
+    return [
+        ModelParamFieldOut(key=f.key, label=f.label, kind=f.kind, min=f.min, max=f.max,
+                           hint=f.hint)
+        for f in KNOWN_PARAM_FIELDS.values()
+    ]
+
+
 @router.patch("/{row_id}", response_model=ModelParamsOut)
 async def update_model_params(
     row_id: int,
@@ -72,7 +86,8 @@ async def update_model_params(
     db: AsyncSession = Depends(session_scope),
 ):
     """Set the params object (validated as on the page: JSON object, no reserved request
-    fields, size-capped); ``params: null`` clears the defaults."""
+    fields, size-capped, known knobs typed and range-guarded #152); ``params: null`` clears
+    the defaults."""
     row = await _visible_row(db, user, row_id)
     try:
         row.params_json = parse_params_json(

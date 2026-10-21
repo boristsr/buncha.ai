@@ -1,6 +1,7 @@
 """Server-side-rendered auth pages: login, signup (gated), profile, dashboard stub (§10.1, §10.4)."""
 from __future__ import annotations
 
+import json
 import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -22,7 +23,12 @@ from ..auth.tokens import generate_client_key, generate_tunnel_token, hash_token
 from ..command import generate_docker_command
 from ..config import REPO_URL, get_settings
 from ..db import session_scope
-from ..genparams import ParamsError, parse_params_json
+from ..genparams import (
+    KNOWN_PARAM_FIELDS,
+    ParamsError,
+    build_params,
+    stored_params,
+)
 from ..models import (
     ClientKey,
     ConnectMode,
@@ -1781,10 +1787,12 @@ async def model_params_page(
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
 ):
-    """Per-model generation defaults, grouped by server. Each model carries a free-form JSON
-    object; the proxy injects those fields into chat completions / completions / responses
-    bodies only where the request left them unset (#150). ``?server=`` narrows the page to one
-    server — the link from that server's card."""
+    """Per-model generation defaults, grouped by server, edited as a structured field array
+    (#152): every known sampling knob is a labelled input — blank shows the grey *Default*
+    placeholder and injects nothing, a typed value becomes that model's default where the
+    request left the field unset (#150). Engine-specific extras stay JSON in the collapsed
+    custom-fields section. ``?server=`` narrows the page to one server — the link from that
+    server's card."""
     if user is None:
         return RedirectResponse("/login", status_code=303)
     pairs = await _visible_model_rows(db, user)
@@ -1798,29 +1806,62 @@ async def model_params_page(
             group = {"server": srv, "models": []}
             by_id[srv.id] = group
             groups.append(group)
-        group["models"].append(model_row)
-    return render(request, "model_params.html", user=user, groups=groups, server_filter=server)
+        group["models"].append(_param_model_view(model_row))
+    return render(request, "model_params.html", user=user, groups=groups,
+                  fields=list(KNOWN_PARAM_FIELDS.values()), server_filter=server)
+
+
+def _is_param_scalar(value: object) -> bool:
+    """True for values a single-line input can represent (bool is a typo here, not a scalar)."""
+    return isinstance(value, (str, int, float)) and not isinstance(value, bool)
+
+
+def _param_input_text(value: object) -> str:
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))  # 20.0 → "20": inputs show numbers as operators type them
+    return str(value)
+
+
+def _param_model_view(row: ServerModel) -> dict:
+    """Split a row's stored blob into the structured-field inputs' values and the advanced-JSON
+    remainder, plus the collapsed-summary chip. A known knob holding something an input cannot
+    represent (an old hand-edited blob) rides in the advanced section and its input stays
+    Default — the next save forces it to resolve, so the structured view never silently drops
+    a stored value."""
+    stored = stored_params(row)
+    values = {k: _param_input_text(v) for k, v in stored.items()
+              if k in KNOWN_PARAM_FIELDS and _is_param_scalar(v)}
+    extras = {k: v for k, v in stored.items() if k not in values}
+    chips = [f"{k} {_param_input_text(v)}" if _is_param_scalar(v)
+             else f"{k} {json.dumps(v, separators=(',', ':'))}" for k, v in stored.items()]
+    return {
+        "row": row,
+        "values": values,
+        "extra_json": json.dumps(extras) if extras else "",
+        "summary": " · ".join(chips) if chips else "no defaults — injects nothing",
+        "has_defaults": bool(stored),
+    }
 
 
 @router.post("/model-params/{row_id}")
 async def model_params_update(
     request: Request,
     row_id: int,
-    params_json: str = Form(default=""),
-    csrf_token: str = Form(...),
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
 ):
     if user is None:
         return RedirectResponse("/login", status_code=303)
-    validate_csrf(request, csrf_token)
+    form = await request.form()
+    validate_csrf(request, str(form.get("csrf_token") or ""))
     found = await _visible_model_row(db, user, row_id)
     if found is None:
         return await _redirect(request, "/model-params", category="error",
                                message="Model row not found.")
     row, srv = found
+    known_raw = {key: str(form.get(f"f_{key}") or "") for key in KNOWN_PARAM_FIELDS}
     try:
-        row.params_json = parse_params_json(params_json)
+        row.params_json = build_params(known_raw, str(form.get("params_extra") or ""))
     except ParamsError as exc:
         return await _redirect(request, "/model-params", category="error", message=str(exc))
     db.add(row)

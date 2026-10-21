@@ -3,15 +3,18 @@
 {% block content %}
   <h1>Model Params</h1>
   <p class="muted">
-    Optional per-model generation defaults, each a JSON object of request fields. The router
-    injects a field into chat completions, completions, and responses requests <em>only when
-    the request body does not already set it</em> — the values your clients send always win
-    (#150). The box edits the raw JSON; leave it blank to clear a model's defaults.
+    Optional per-model generation defaults, edited knob by knob (#152). Each field is an
+    independent default for that model: type a value and it becomes the model's default for
+    requests that don't set the field themselves — the values your clients send always win
+    (#150). Leave a field blank and it shows the grey <em>Default</em> placeholder: the router
+    injects <em>nothing</em> for it.
   </p>
   <p class="muted">
-    Stored defaults survive model re-discovery. Request-defining fields
-    (<code>model</code>, <code>messages</code>, <code>input</code>, <code>prompt</code>,
-    <code>stream</code>, <code>previous_response_id</code>) cannot carry a default.
+    Stored defaults survive model re-discovery. Engine-specific extras that don't have their
+    own field (like <code>chat_template_kwargs</code>) go in <em>Custom fields</em>.
+    Request-defining fields (<code>model</code>, <code>messages</code>, <code>input</code>,
+    <code>prompt</code>, <code>stream</code>, <code>previous_response_id</code>) cannot carry
+    a default.
   </p>
 
   {% if server_filter %}
@@ -21,48 +24,60 @@
   {% if groups %}
     {% for group in groups %}
       <h3>{{ group.server.name }} <span class="muted">#{{ group.server.id }}</span></h3>
-      <table class="data">
-        <thead>
-          <tr><th>Model</th><th>Defaults (JSON)</th><th>Actions</th></tr>
-        </thead>
-        <tbody>
-          {% for m in group.models %}
-            <tr>
-              <td>{{ m.model_id }} <span class="muted">#{{ m.id }}</span></td>
-              <td>
-                <form method="post" action="/model-params/{{ m.id }}" class="inline-form">
-                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                  <textarea name="params_json" rows="3" class="params-json"
-                            placeholder='fields the request leaves unset'>{% if m.params_json and m.params_json != '{}' %}{{ m.params_json }}{% endif %}</textarea>
-                  <button type="submit">Save</button>
-                </form>
-              </td>
-              <td>
-                <div class="inline-form">
-                  {% if group.models | length > 1 %}
-                    <form method="post" action="/model-params/{{ m.id }}/copy">
-                      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                      <select name="copy_from" aria-label="Copy params from another model on {{ group.server.name }}">
-                        {% for o in group.models if o.id != m.id %}
-                          <option value="{{ o.id }}">{{ o.model_id }}</option>
-                        {% endfor %}
-                      </select>
-                      <button type="submit" class="btn-secondary">Copy from</button>
-                    </form>
-                    <form method="post" action="/model-params/{{ m.id }}/apply">
-                      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                      <button type="submit" class="btn-secondary"
-                              title="Write these saved params into every other model on {{ group.server.name }}.">Apply to all on server</button>
-                    </form>
-                  {% else %}
-                    <span class="muted">Only model on this server</span>
-                  {% endif %}
-                </div>
-              </td>
-            </tr>
-          {% endfor %}
-        </tbody>
-      </table>
+      {% for m in group.models %}
+        {# One expandable card per model: the summary states what the model currently injects,
+           so a collapsed list is still a scannable defaults table. Models with defaults start
+           open; open/closed state is remembered per browser by /static/ui.js (data-section),
+           and fields inside a closed card still submit. #}
+        <details class="params-model"{% if m.has_defaults %} open{% endif %}
+                 data-section="params-{{ m.row.id }}">
+          <summary>{{ m.row.model_id }} <span class="muted">#{{ m.row.id }}</span>
+            <span class="muted substate">({{ m.summary }})</span>
+          </summary>
+          <form method="post" action="/model-params/{{ m.row.id }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <fieldset class="params-fields">
+              {% for f in fields %}
+                <label>
+                  <span class="params-label">{{ f.label }}</span>
+                  <input type="text" name="f_{{ f.key }}" inputmode="{{ f.inputmode() }}"
+                         maxlength="32" autocomplete="off" placeholder="Default"
+                         value="{{ m['values'].get(f.key, '') }}">
+                  <button type="button" class="tip" data-tip="{{ f.hint }}"
+                          title="{{ f.hint }}">?</button>
+                </label>
+              {% endfor %}
+            </fieldset>
+            <details class="settings-subsection params-advanced">
+              <summary>Custom fields <span class="muted substate">(engine extras, JSON)</span></summary>
+              <textarea name="params_extra" rows="3" class="params-json"
+                        placeholder='{"chat_template_kwargs": {"enable_thinking": false}}'>{{ m.extra_json }}</textarea>
+            </details>
+            <div class="form-actions">
+              <button type="submit">Save</button>
+            </div>
+          </form>
+          {% if group.models | length > 1 %}
+            <div class="form-actions params-actions">
+              <form method="post" action="/model-params/{{ m.row.id }}/copy" class="inline-form">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <select name="copy_from" aria-label="Copy params into {{ m.row.model_id }} from another model on {{ group.server.name }}">
+                  {% for o in group.models if o.row.id != m.row.id %}
+                    <option value="{{ o.row.id }}">{{ o.row.model_id }}</option>
+                  {% endfor %}
+                </select>
+                <button type="submit" class="btn-secondary"
+                        title="Replace these fields with another model's stored params.">Copy from</button>
+              </form>
+              <form method="post" action="/model-params/{{ m.row.id }}/apply">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <button type="submit" class="btn-secondary"
+                        title="Write these saved params into every other model on {{ group.server.name }}.">Apply to all on server</button>
+              </form>
+            </div>
+          {% endif %}
+        </details>
+      {% endfor %}
     {% endfor %}
   {% else %}
     <p class="muted">

@@ -1,17 +1,19 @@
 """Per-model generation defaults (#150): stored per (server, model), injected fill-missing-only.
 
-The stored blob is a free-form JSON object of top-level request fields — the maintainer's own
-OpenCode config shape (temperature / top_p / top_k / min_p / presence_penalty /
-repetition_penalty) plus engine extras (reasoning_effort, chat_template_kwargs). Three
-surfaces are covered here:
+The stored blob is a JSON object of top-level request fields — the maintainer's own OpenCode
+config shape (temperature / top_p / top_k / min_p / presence_penalty / repetition_penalty) plus
+engine extras (reasoning_effort, chat_template_kwargs). The Model params page edits the known
+knobs as a structured field array (#152) — blank fields store nothing — with engine extras
+behind a collapsed custom-fields JSON section. Three surfaces are covered here:
 
 - proxy dispatch: chat completions / completions / responses bodies get the stored fields the
   request omitted; a field the request sent is never overwritten; embeddings bodies and warm
   probes are never injected; the defaults follow a model onto its sticky responses chain;
 - storage: re-discovery never rewrites the column (the cost-column precedent), and a
   hand-broken blob behaves as "no defaults" instead of breaking routing;
-- admin surfaces: the Model params page (save / clear / reject / copy / apply / owner-or-admin
-  visibility) and its REST mirror /admin/api/v1/model-params.
+- admin surfaces: the Model params page (structured save / guard errors / clear / advanced
+  extras / copy / apply / owner-or-admin visibility) and its REST mirror
+  /admin/api/v1/model-params, including known-field typing (#152) and the /fields contract.
 
 The mock engine records every body it receives in _SEEN, so "what the engine actually got" is
 asserted directly — the only witness that matters for an injection feature.
@@ -33,6 +35,7 @@ from sqlmodel import select
 
 from llm_router.auth.tokens import generate_admin_token, generate_client_key, hash_token
 from llm_router.db import get_session_factory
+from llm_router.genparams import KNOWN_PARAM_FIELDS
 from llm_router.main import app
 from llm_router.models import (
     AdminApiToken,
@@ -540,44 +543,99 @@ def _csrf(client: TestClient) -> str:
     return client.cookies.get("lr_csrf")
 
 
-def test_params_page_saves_validates_prefills_and_clears():
+def _post_form(client: TestClient, url: str, **fields) -> str:
+    """Submit one model card's structured form (blank knobs are still sent — a blank field is
+    the editor's way of clearing a stored default)."""
+    data = {f"f_{k}": "" for k in KNOWN_PARAM_FIELDS}
+    data["params_extra"] = ""
+    data.update({k: v for k, v in fields.items() if v is not None})
+    data["csrf_token"] = _csrf(client)
+    return client.post(url, follow_redirects=True, data=data).text
+
+
+def test_params_page_edits_structured_fields_and_guards_typos():
     _uid, username, password = asyncio.run(_seed_owner())
     _sid, sname, rows = asyncio.run(_seed_params_server(_uid))
     alpha, beta = rows["p150-alpha"], rows["p150-beta"]
     with TestClient(app) as c:
         _login_as(c, username, password)
         page = c.get("/model-params").text
-        assert sname in page and "p150-alpha" in page and 'name="params_json"' in page
+        assert sname in page and "p150-alpha" in page
+        # The structured knob array replaced the raw-JSON textarea (#152): labelled inputs,
+        # the grey Default placeholder, and a collapsed custom-fields section for extras.
+        assert 'name="f_temperature"' in page and 'placeholder="Default"' in page
+        assert 'name="params_extra"' in page and 'name="params_json"' not in page
+        # The collapsed summary states what a model injects; an unset model says it injects
+        # nothing at all.
+        assert "no defaults — injects nothing" in page
 
-        r = c.post(f"/model-params/{alpha}", follow_redirects=True, data={
-            "params_json": json.dumps({"temperature": 1.0, "top_k": 20}),
-            "csrf_token": _csrf(c),
-        })
-        assert "Params updated" in r.text
-        assert json.loads(asyncio.run(_read_params(alpha))) == {"temperature": 1.0, "top_k": 20}
-        # The textarea comes back prefilled with the stored blob (quotes arrive escaped).
-        assert "&#34;top_k&#34;" in c.get("/model-params").text
+        html = _post_form(c, f"/model-params/{alpha}",
+                          f_temperature="0.6", f_top_k="20", f_reasoning_effort="high")
+        assert "Params updated" in html
+        assert json.loads(asyncio.run(_read_params(alpha))) == {
+            "temperature": 0.6, "top_k": 20, "reasoning_effort": "high"}
+        # Stored knobs come back prefilled in their own inputs (values your clients send still
+        # win — #150 injection semantics are unchanged), and they never leak into the advanced
+        # textarea: known knobs render only as structured fields.
+        page = c.get("/model-params").text
+        assert 'value="0.6"' in page and 'value="20"' in page and 'value="high"' in page
+        assert "temperature 0.6 · top_k 20 · reasoning_effort high" in page
+        assert "&#34;top_k&#34;" not in page
+        assert "no defaults — injects nothing" in page  # beta untouched
 
-        r = c.post(f"/model-params/{beta}", follow_redirects=True, data={
-            "params_json": "not json{[", "csrf_token": _csrf(c),
-        })
-        assert "valid JSON object" in r.text
+        # Guards catch nonsense, not engine-strict limits: each names its field.
+        html = _post_form(c, f"/model-params/{beta}", f_temperature="hot")
+        assert "Temperature must be a number" in html
+        assert asyncio.run(_read_params(beta)) == "{}"
+        html = _post_form(c, f"/model-params/{beta}", f_top_p="1.5")
+        assert "Top p must be between 0 and 1" in html
+        assert asyncio.run(_read_params(beta)) == "{}"
+        html = _post_form(c, f"/model-params/{beta}", f_max_tokens="0")
+        assert "Max tokens must be at least 1" in html
         assert asyncio.run(_read_params(beta)) == "{}"
 
-        r = c.post(f"/model-params/{beta}", follow_redirects=True, data={
-            "params_json": '{"stream": true}', "csrf_token": _csrf(c),
-        })
-        assert "cannot carry a default" in r.text
-        assert asyncio.run(_read_params(beta)) == "{}"
-
-        c.post(f"/model-params/{beta}", follow_redirects=True, data={
-            "params_json": '{"top_p": 0.5}', "csrf_token": _csrf(c),
-        })
+        # A valid save through one field… then blanking every field clears the defaults.
+        _post_form(c, f"/model-params/{beta}", f_top_p="0.5")
         assert json.loads(asyncio.run(_read_params(beta))) == {"top_p": 0.5}
-        c.post(f"/model-params/{beta}", follow_redirects=True, data={
-            "params_json": "", "csrf_token": _csrf(c),
-        })
-        assert asyncio.run(_read_params(beta)) == "{}"  # blank clears
+        _post_form(c, f"/model-params/{beta}", f_top_p="")
+        assert asyncio.run(_read_params(beta)) == "{}"
+
+
+def test_advanced_extras_carry_engine_specific_fields():
+    """Engine extras stay free-form JSON, but run through the same blob rules as before."""
+    _uid, username, password = asyncio.run(_seed_owner())
+    _sid, _sname, rows = asyncio.run(_seed_params_server(_uid))
+    alpha = rows["p150-alpha"]
+    with TestClient(app) as c:
+        _login_as(c, username, password)
+
+        html = _post_form(c, f"/model-params/{alpha}",
+                          f_temperature="0.6",
+                          params_extra='{"chat_template_kwargs": {"enable_thinking": false},'
+                                       ' "min_p": 0.1}')
+        assert "Params updated" in html
+        assert json.loads(asyncio.run(_read_params(alpha))) == {
+            "temperature": 0.6, "min_p": 0.1, "chat_template_kwargs": {"enable_thinking": False}}
+        # A known knob stored via extras migrates into its structured input on reload, and the
+        # extras textarea then holds only the engine extras.
+        page = c.get("/model-params").text
+        assert 'value="0.1"' in page
+        assert "&#34;chat_template_kwargs&#34;" in page and "&#34;min_p&#34;" not in page
+
+        # A known knob present in both sections is refused — edit it in one place.
+        html = _post_form(c, f"/model-params/{alpha}",
+                          f_min_p="0.2", params_extra='{"min_p": 0.1}')
+        assert "appears in both the fields above and the custom fields" in html
+        assert json.loads(asyncio.run(_read_params(alpha))) == {
+            "temperature": 0.6, "min_p": 0.1, "chat_template_kwargs": {"enable_thinking": False}}
+
+        # The reserved-field and JSON rules still guard the extras path.
+        html = _post_form(c, f"/model-params/{alpha}", params_extra='{"stream": true}')
+        assert "cannot carry a default" in html
+        html = _post_form(c, f"/model-params/{alpha}", params_extra="not json{[")
+        assert "valid JSON object" in html
+        assert json.loads(asyncio.run(_read_params(alpha))) == {
+            "temperature": 0.6, "min_p": 0.1, "chat_template_kwargs": {"enable_thinking": False}}
 
 
 def test_copy_from_and_apply_to_server_actions():
@@ -586,18 +644,14 @@ def test_copy_from_and_apply_to_server_actions():
     alpha, beta, gamma = rows["p150-alpha"], rows["p150-beta"], rows["p150-gamma"]
     with TestClient(app) as c:
         _login_as(c, username, password)
-        c.post(f"/model-params/{alpha}", follow_redirects=True, data={
-            "params_json": '{"temperature": 0.6}', "csrf_token": _csrf(c),
-        })
+        _post_form(c, f"/model-params/{alpha}", f_temperature="0.6")
         r = c.post(f"/model-params/{beta}/copy", follow_redirects=True, data={
             "copy_from": alpha, "csrf_token": _csrf(c),
         })
         assert "Copied params from" in r.text
         assert json.loads(asyncio.run(_read_params(beta))) == {"temperature": 0.6}
 
-        c.post(f"/model-params/{gamma}", follow_redirects=True, data={
-            "params_json": '{"top_p": 0.5}', "csrf_token": _csrf(c),
-        })
+        _post_form(c, f"/model-params/{gamma}", f_top_p="0.5")
         r = c.post(f"/model-params/{gamma}/apply", follow_redirects=True, data={
             "csrf_token": _csrf(c),
         })
@@ -621,10 +675,8 @@ def test_params_page_and_rest_are_owner_or_admin_scoped():
         assert all(item["id"] not in rows.values() for item in listed)
         assert c.patch(f"/admin/api/v1/model-params/{alpha}",
                        json={"params": {"temperature": 1.0}}).status_code == 404
-        r = c.post(f"/model-params/{alpha}", follow_redirects=True, data={
-            "params_json": '{"temperature": 1.0}', "csrf_token": _csrf(c),
-        })
-        assert "Model row not found." in r.text
+        html = _post_form(c, f"/model-params/{alpha}", f_temperature="1.0")
+        assert "Model row not found." in html
         assert asyncio.run(_read_params(alpha)) == "{}"
 
         # The owner (a normal user) edits their own models through REST: list, PATCH, copy,
@@ -655,6 +707,30 @@ def test_params_page_and_rest_are_owner_or_admin_scoped():
         assert applied.status_code == 200 and applied.json()["updated"] == 2
         for row_id in (beta, gamma):
             assert json.loads(asyncio.run(_read_params(row_id))) == {"temperature": 2.5}
+
+        # #152: REST runs the known-field guards the page applies; unknown engine extras
+        # still pass through untouched.
+        for body, detail in (
+            ({"temperature": "hot"}, "must be a number"),
+            ({"top_p": 1.5}, "between 0 and 1"),
+            ({"max_tokens": 12.5}, "whole number"),
+        ):
+            guarded = c.patch(f"/admin/api/v1/model-params/{alpha}", json={"params": body})
+            assert guarded.status_code == 400, guarded.text
+            assert detail in guarded.json()["detail"], guarded.text
+        assert asyncio.run(_read_params(alpha)) == '{"temperature": 2.5}'
+        extras = c.patch(f"/admin/api/v1/model-params/{alpha}",
+                         json={"params": {"seed": 7, "chat_template_kwargs": {"e": 1}}})
+        assert extras.status_code == 200, extras.text
+        assert extras.json()["params"] == {"seed": 7, "chat_template_kwargs": {"e": 1}}
+
+        # /fields exposes the structured-form contract: the knobs the UI renders, typed.
+        by_key = {f["key"]: f for f in c.get("/admin/api/v1/model-params/fields").json()}
+        assert set(by_key) == set(KNOWN_PARAM_FIELDS)
+        assert by_key["top_p"]["kind"] == "float" and by_key["top_p"]["max"] == 1.0
+        assert by_key["max_tokens"]["kind"] == "int" and by_key["max_tokens"]["min"] == 1.0
+        assert by_key["reasoning_effort"]["kind"] == "text"
+        assert "messages" not in by_key and "model" not in by_key
 
         # An admin may edit every server's rows — and null clears them.
         _login_as(c, ADMIN_USER, ADMIN_PASS)

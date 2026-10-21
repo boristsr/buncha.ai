@@ -424,10 +424,23 @@ class ModelParamsOut(BaseModel):
 
 
 class ModelParamsUpdate(BaseModel):
-    """The params object to store; ``null`` clears the defaults."""
+    """The params object to store; ``null`` clears the defaults. Free-form keys pass through;
+    the known sampling knobs are typed and range-guarded by the shared rules (#152)."""
 
     params: dict[str, Any] | None = None
 
 
 class ModelParamsCopy(BaseModel):
     copy_from: int
+
+
+class ModelParamFieldOut(BaseModel):
+    """One known sampling knob the params form renders (#152): the structured-field contract
+    for API/MCP consumers — key, label, value kind, guard range, and the form's hint."""
+
+    key: str
+    label: str
+    kind: str
+    min: float | None = None
+    max: float | None = None
+    hint: str = ""
