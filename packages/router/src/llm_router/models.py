@@ -172,7 +172,10 @@ class Server(SQLModel, table=True):
     backoff_attempt: int = 0
     backoff_until: datetime | None = None
     node_type: NodeType = NodeType.auto
-    max_concurrent: int = 8  # router-side admission cap (§6.2); admins tune per engine
+    max_concurrent: int = 1  # router-side admission cap (§6.2). Default 1 (#145): self-hosted
+    # single-model engines (llama.cpp / LM Studio / oMLX) thrash with >1 request in flight, so
+    # the safe value is the accidental one on every create path (SSR form, ServerCreate, MCP).
+    # Fully editable per server.
     # Single-model mode (#98): some engines keep only ONE model resident (llama.cpp /
     # LM Studio / oMLX); interleaving different models across this server's slots makes
     # the engine unload a model mid-request. When True, concurrent requests on this

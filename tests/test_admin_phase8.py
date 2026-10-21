@@ -445,6 +445,45 @@ def test_key_last_used_derived_from_request_log():
             c.post(f"/keys/{kid}/revoke", data={"csrf_token": _csrf(c)})
 
 
+def test_new_servers_default_to_one_concurrent():
+    """#145: every create path defaults a new server to max_concurrent=1.
+
+    Self-hosted single-model engines misbehave with >1 request in flight, so 1 must be
+    the accidental safe choice on the SSR form and REST ServerCreate alike — and the
+    value must stay editable per server afterwards.
+    """
+    _ensure_admin()
+    with TestClient(app) as c:
+        _login(c)
+        # SSR registration form: no max_concurrent field is submitted at all, so this
+        # catches the DB-model default that the form relies on. A successful registration
+        # re-renders /servers with the create confirmation + connect command (200, not a redirect).
+        ssr_name = f"ssrdef-{uuid.uuid4().hex[:8]}"
+        r = c.post("/servers", data={"name": ssr_name, "connect_mode": "tunnel",
+                                     "csrf_token": _csrf(c)}, follow_redirects=False)
+        assert r.status_code == 200
+        assert ssr_name in r.text
+        ssr = next(s for s in c.get("/admin/api/v1/servers").json() if s["name"] == ssr_name)
+        assert ssr["max_concurrent"] == 1
+
+        # REST ServerCreate default.
+        rest_name = f"restdef-{uuid.uuid4().hex[:8]}"
+        created = c.post("/admin/api/v1/servers", json={"name": rest_name})
+        assert created.status_code == 201
+        assert created.json()["max_concurrent"] == 1
+
+        # Still editable: the SSR settings form sets it explicitly.
+        u = c.post(
+            f"/servers/{ssr['id']}",
+            data={"name": ssr_name, "engine_url": "http://127.0.0.1:9/", "max_concurrent": 4,
+                  "node_type": "auto", "share_scope": "owner", "csrf_token": _csrf(c)},
+            follow_redirects=False,
+        )
+        assert u.status_code == 303
+        again = next(s for s in c.get("/admin/api/v1/servers").json() if s["id"] == ssr["id"])
+        assert again["max_concurrent"] == 4
+
+
 def test_ssr_server_update_and_tombstone_delete():
     _ensure_admin()
     name = f"ssrsrv-{uuid.uuid4().hex[:8]}"
