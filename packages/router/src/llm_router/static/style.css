@@ -261,6 +261,8 @@ button.switch:hover .switch-track { filter: brightness(1.2); }
 .settings-subsection .substate { text-transform: none; letter-spacing: 0; font-weight: 400; }
 .settings-subsection .settings-group { border: none; margin: 0; border-radius: 0 0 10px 10px; }
 .subcheck-row { display: flex; align-items: center; gap: 0.3rem; }
+/* #149: engine key fields ride inside the Connection section, stacked under its grid. */
+.engine-key-fields { display: flex; flex-direction: column; gap: 0.6rem; }
 
 /* #95: register form and deleted-servers list start collapsed; details works without JS. */
 .register-server > summary, .deleted-servers > summary {

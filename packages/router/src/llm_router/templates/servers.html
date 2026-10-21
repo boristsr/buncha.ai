@@ -153,7 +153,7 @@
                  submit, so collapsing never drops a setting from the form. #}
               <details class="settings-subsection" data-section="connection">
                 <summary>Connection settings
-                  <span class="muted substate">(max {{ s.max_concurrent }} concurrent · {{ s.node_type.value }}{% if s.single_model_mode %} · single-model{% endif %})</span>
+                  <span class="muted substate">(max {{ s.max_concurrent }} concurrent · {{ s.node_type.value }}{% if s.single_model_mode %} · single-model{% endif %}{% if s.engine_api_key_enc %} · key stored{% endif %})</span>
                 </summary>
                 <fieldset class="settings-group">
                   <legend>Connection</legend>
@@ -180,6 +180,17 @@
                     <button type="button" class="tip"
                             data-tip="Run concurrent requests only for one model at a time (llama.cpp / LM Studio / oMLX); other models queue until the served model fully drains, then admission follows the router's request-order priority (#98)."
                             title="Run concurrent requests only for one model at a time; other models queue until the served model fully drains (#98).">?</button>
+                  </div>
+                  {# #149: the engine key is part of *how the router reaches the engine* (sent
+                     to the engine URL, direct or relayed by the tunnel agent), so it lives in
+                     this section as plain fields — the standalone Engine API key group is gone. #}
+                  <div class="engine-key-fields span-all">
+                    <label>Engine API key
+                      <input type="password" name="upstream_api_key" autocomplete="new-password"
+                             placeholder="{{ 'unchanged' if s.engine_api_key_enc else 'none set' }}">
+                      <small class="hint">{% if s.engine_api_key_enc %}Stored — leave blank to keep, type to replace.{% else %}Optional — set if the engine requires a key.{% endif %}</small>
+                    </label>
+                    <label class="checkbox"><input type="checkbox" name="clear_engine_key" value="1"> Clear stored key</label>
                   </div>
                 </fieldset>
               </details>
@@ -284,16 +295,6 @@
                   </div>
                 </fieldset>
               </details>
-
-              <fieldset class="settings-group">
-                <legend>Engine API key</legend>
-                <label>Key
-                  <input type="password" name="upstream_api_key" autocomplete="new-password"
-                         placeholder="{{ 'unchanged' if s.engine_api_key_enc else 'none set' }}">
-                  <small class="hint">{% if s.engine_api_key_enc %}Stored — leave blank to keep, type to replace.{% else %}Optional — set if the engine requires a key.{% endif %}</small>
-                </label>
-                <label class="checkbox"><input type="checkbox" name="clear_engine_key" value="1"> Clear stored key</label>
-              </fieldset>
 
               <div class="form-actions">
                 <button type="submit">Save settings</button>

@@ -26,7 +26,9 @@ affordance); Connection / Sharing / Model availability are collapsible subsectio
 ui.js remembers; the model picker's boxy "checkbox buttons" are plain checkbox rows; and the
 scattered Save / Delete / Refresh links are one deliberate action row (primary Save, secondary
 Refresh models / Regenerate token, destructive Delete server separated right). The submitted
-contract (field names, POST handlers) is again unchanged.
+contract (field names, POST handlers) is again unchanged. #149 then folded the standalone
+Engine API key group *into* the Connection subsection — the key is part of how the router
+reaches the engine — as plain fields, with the key state shown in the collapsed summary.
 """
 from __future__ import annotations
 
@@ -103,9 +105,11 @@ def test_settings_grouped_into_labelled_sections():
         html = c.get("/servers").text
 
     assert 'class="server-form"' in html
-    assert html.count('class="settings-group"') >= 5
-    for legend in ("Identity", "Connection", "Sharing", "Model availability", "Engine API key"):
+    # #149: the Engine API key group was folded into Connection → four labelled groups per card.
+    assert html.count('class="settings-group"') >= 4
+    for legend in ("Identity", "Connection", "Sharing", "Model availability"):
         assert f"<legend>{legend}</legend>" in html, f"missing settings group {legend!r}"
+    assert "<legend>Engine API key</legend>" not in html  # #149: plain fields, not a group
 
     # #140: Connection / Sharing / Model availability are collapsible subsections whose summaries
     # carry the current value; ui.js wires the "?" tooltips and remembers open/closed state.
@@ -117,6 +121,29 @@ def test_settings_grouped_into_labelled_sections():
         assert f'data-section="{section}"' in window, f"section {section!r} is not collapsible"
         assert summary_text in window
     assert "/static/ui.js" in html
+
+
+def test_engine_key_fields_live_inside_the_connection_section():
+    """#149: the engine key is part of *how the router reaches the engine*, so the key input and
+    the Clear-stored-key checkbox sit inside the Connection subsection (not in their own group),
+    and the collapsed Connection summary discloses a stored key."""
+    with TestClient(app) as c:
+        _login(c)
+        r = c.post("/servers", data={"name": "connkey-srv", "engine_url": DEAD_ENGINE,
+                                     "connect_mode": "tunnel", "upstream_api_key": "sk-149",
+                                     "csrf_token": _csrf(c)}, follow_redirects=False)
+        assert r.status_code in (200, 303)
+        html = c.get("/servers").text
+
+    window = _card_window(html, "connkey-srv")
+    assert "<legend>Engine API key</legend>" not in window
+    key_at = window.find('name="upstream_api_key"')
+    assert key_at != -1, "key input vanished"
+    conn_at = window.find('data-section="connection"')
+    share_at = window.find('data-section="sharing"')
+    assert conn_at < key_at < share_at, "key fields are not inside the Connection subsection"
+    assert "Clear stored key" in window
+    assert "· key stored" in window  # collapsed summary keeps the key state visible
 
 
 def test_settings_form_contract_unchanged():
