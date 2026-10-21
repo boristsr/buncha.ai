@@ -196,6 +196,12 @@ button.link.danger { color: var(--error); }
   border: 1px solid var(--error); font-weight: 600;
 }
 .btn-danger:hover { background: rgba(255,107,107,0.3); color: var(--error); }
+/* #150: an anchor styled as a secondary card action (the Model params link), and the raw-JSON
+   editors on the Model params page — mono, like every other JSON surface in the admin UI. */
+a.btn-secondary {
+  display: inline-block; padding: 0.5rem 0.9rem; border-radius: 6px; text-decoration: none;
+}
+.params-json { min-width: 14rem; width: 100%; max-width: 28rem; }
 .form-actions { display: flex; align-items: center; gap: 0.6rem; margin-top: 0.15rem; }
 .row-actions { display: flex; flex-direction: column; gap: 0.25rem; }
 /* #79: live servers collapse to a single scannable row; settings/models hide behind a details. */

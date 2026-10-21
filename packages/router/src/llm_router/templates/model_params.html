@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% block title %}Model Params — LLM Router{% endblock %}
+{% block content %}
+  <h1>Model Params</h1>
+  <p class="muted">
+    Optional per-model generation defaults, each a JSON object of request fields. The router
+    injects a field into chat completions, completions, and responses requests <em>only when
+    the request body does not already set it</em> — the values your clients send always win
+    (#150). The box edits the raw JSON; leave it blank to clear a model's defaults.
+  </p>
+  <p class="muted">
+    Stored defaults survive model re-discovery. Request-defining fields
+    (<code>model</code>, <code>messages</code>, <code>input</code>, <code>prompt</code>,
+    <code>stream</code>, <code>previous_response_id</code>) cannot carry a default.
+  </p>
+
+  {% if server_filter %}
+    <p class="muted">Filtered to one server — <a href="/model-params">show all servers</a>.</p>
+  {% endif %}
+
+  {% if groups %}
+    {% for group in groups %}
+      <h3>{{ group.server.name }} <span class="muted">#{{ group.server.id }}</span></h3>
+      <table class="data">
+        <thead>
+          <tr><th>Model</th><th>Defaults (JSON)</th><th>Actions</th></tr>
+        </thead>
+        <tbody>
+          {% for m in group.models %}
+            <tr>
+              <td>{{ m.model_id }} <span class="muted">#{{ m.id }}</span></td>
+              <td>
+                <form method="post" action="/model-params/{{ m.id }}" class="inline-form">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                  <textarea name="params_json" rows="3" class="params-json"
+                            placeholder='fields the request leaves unset'>{% if m.params_json and m.params_json != '{}' %}{{ m.params_json }}{% endif %}</textarea>
+                  <button type="submit">Save</button>
+                </form>
+              </td>
+              <td>
+                <div class="inline-form">
+                  {% if group.models | length > 1 %}
+                    <form method="post" action="/model-params/{{ m.id }}/copy">
+                      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                      <select name="copy_from" aria-label="Copy params from another model on {{ group.server.name }}">
+                        {% for o in group.models if o.id != m.id %}
+                          <option value="{{ o.id }}">{{ o.model_id }}</option>
+                        {% endfor %}
+                      </select>
+                      <button type="submit" class="btn-secondary">Copy from</button>
+                    </form>
+                    <form method="post" action="/model-params/{{ m.id }}/apply">
+                      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                      <button type="submit" class="btn-secondary"
+                              title="Write these saved params into every other model on {{ group.server.name }}.">Apply to all on server</button>
+                    </form>
+                  {% else %}
+                    <span class="muted">Only model on this server</span>
+                  {% endif %}
+                </div>
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    {% endfor %}
+  {% else %}
+    <p class="muted">
+      No models yet. Models appear here after each server's first health-check discovery,
+      and stay editable while the server is offline.
+    </p>
+  {% endif %}
+{% endblock %}

@@ -28,6 +28,7 @@ from datetime import UTC, datetime, timedelta
 import httpx
 import uvicorn
 from fastapi import FastAPI, Request
+from fastapi.testclient import TestClient
 from sqlmodel import select
 
 from llm_router.auth.tokens import generate_admin_token, generate_client_key, hash_token
@@ -38,6 +39,7 @@ from llm_router.models import (
     ClientKey,
     ConnectMode,
     KeyPriority,
+    ModelStatus,
     Server,
     ServerModel,
     User,
@@ -500,3 +502,163 @@ async def test_rest_mirror_scopes_lists_and_drives_patch_copy_apply():
         await _shutdown(engine, router)
 
 
+# --------------------------------------------------------------------------- admin surfaces (SSR + REST)
+async def _seed_params_server(owner_id: int) -> tuple[int, str, dict[str, int]]:
+    """A dead-engine server (rows survive: tombstones only happen on re-online) with three
+    models. Returns (server_id, server_name, {model_name: row_id})."""
+    name = f"p150srv-{uuid.uuid4().hex[:8]}"
+    async with get_session_factory()() as session:
+        server = Server(
+            owner_id=owner_id, name=name, connect_mode=ConnectMode.direct,
+            engine_url=DEAD_ENGINE,
+        )
+        session.add(server)
+        await session.commit()
+        await session.refresh(server)
+        rows: dict[str, int] = {}
+        for model in ("p150-alpha", "p150-beta", "p150-gamma"):
+            row = ServerModel(server_id=server.id, model_id=model, status=ModelStatus.ready)
+            session.add(row)
+            await session.commit()
+            await session.refresh(row)
+            rows[model] = row.id
+        return server.id, name, rows
+
+
+def _login_as(client: TestClient, username: str, password: str) -> None:
+    client.get("/login")
+    csrf = client.cookies.get("lr_csrf")
+    r = client.post(
+        "/login", data={"username": username, "password": password, "csrf_token": csrf},
+        follow_redirects=False,
+    )
+    assert r.status_code == 303
+
+
+def _csrf(client: TestClient) -> str:
+    client.get("/model-params")
+    return client.cookies.get("lr_csrf")
+
+
+def test_params_page_saves_validates_prefills_and_clears():
+    _uid, username, password = asyncio.run(_seed_owner())
+    _sid, sname, rows = asyncio.run(_seed_params_server(_uid))
+    alpha, beta = rows["p150-alpha"], rows["p150-beta"]
+    with TestClient(app) as c:
+        _login_as(c, username, password)
+        page = c.get("/model-params").text
+        assert sname in page and "p150-alpha" in page and 'name="params_json"' in page
+
+        r = c.post(f"/model-params/{alpha}", follow_redirects=True, data={
+            "params_json": json.dumps({"temperature": 1.0, "top_k": 20}),
+            "csrf_token": _csrf(c),
+        })
+        assert "Params updated" in r.text
+        assert json.loads(asyncio.run(_read_params(alpha))) == {"temperature": 1.0, "top_k": 20}
+        # The textarea comes back prefilled with the stored blob (quotes arrive escaped).
+        assert "&#34;top_k&#34;" in c.get("/model-params").text
+
+        r = c.post(f"/model-params/{beta}", follow_redirects=True, data={
+            "params_json": "not json{[", "csrf_token": _csrf(c),
+        })
+        assert "valid JSON object" in r.text
+        assert asyncio.run(_read_params(beta)) == "{}"
+
+        r = c.post(f"/model-params/{beta}", follow_redirects=True, data={
+            "params_json": '{"stream": true}', "csrf_token": _csrf(c),
+        })
+        assert "cannot carry a default" in r.text
+        assert asyncio.run(_read_params(beta)) == "{}"
+
+        c.post(f"/model-params/{beta}", follow_redirects=True, data={
+            "params_json": '{"top_p": 0.5}', "csrf_token": _csrf(c),
+        })
+        assert json.loads(asyncio.run(_read_params(beta))) == {"top_p": 0.5}
+        c.post(f"/model-params/{beta}", follow_redirects=True, data={
+            "params_json": "", "csrf_token": _csrf(c),
+        })
+        assert asyncio.run(_read_params(beta)) == "{}"  # blank clears
+
+
+def test_copy_from_and_apply_to_server_actions():
+    _uid, username, password = asyncio.run(_seed_owner())
+    _sid, _sname, rows = asyncio.run(_seed_params_server(_uid))
+    alpha, beta, gamma = rows["p150-alpha"], rows["p150-beta"], rows["p150-gamma"]
+    with TestClient(app) as c:
+        _login_as(c, username, password)
+        c.post(f"/model-params/{alpha}", follow_redirects=True, data={
+            "params_json": '{"temperature": 0.6}', "csrf_token": _csrf(c),
+        })
+        r = c.post(f"/model-params/{beta}/copy", follow_redirects=True, data={
+            "copy_from": alpha, "csrf_token": _csrf(c),
+        })
+        assert "Copied params from" in r.text
+        assert json.loads(asyncio.run(_read_params(beta))) == {"temperature": 0.6}
+
+        c.post(f"/model-params/{gamma}", follow_redirects=True, data={
+            "params_json": '{"top_p": 0.5}', "csrf_token": _csrf(c),
+        })
+        r = c.post(f"/model-params/{gamma}/apply", follow_redirects=True, data={
+            "csrf_token": _csrf(c),
+        })
+        assert "2 other model(s)" in r.text
+        for row_id in (alpha, beta):
+            assert json.loads(asyncio.run(_read_params(row_id))) == {"top_p": 0.5}
+
+
+def test_params_page_and_rest_are_owner_or_admin_scoped():
+    _uid, username, password = asyncio.run(_seed_owner())
+    _sid, sname, rows = asyncio.run(_seed_params_server(_uid))
+    alpha, beta, gamma = rows["p150-alpha"], rows["p150-beta"], rows["p150-gamma"]
+    _buid, bob, bob_pass = asyncio.run(_seed_owner())
+
+    with TestClient(app) as c:
+        # A stranger sees none of it — page or REST — and cannot even confirm a row exists.
+        _login_as(c, bob, bob_pass)
+        page = c.get("/model-params").text
+        assert sname not in page and "p150-alpha" not in page
+        listed = c.get("/admin/api/v1/model-params").json()
+        assert all(item["id"] not in rows.values() for item in listed)
+        assert c.patch(f"/admin/api/v1/model-params/{alpha}",
+                       json={"params": {"temperature": 1.0}}).status_code == 404
+        r = c.post(f"/model-params/{alpha}", follow_redirects=True, data={
+            "params_json": '{"temperature": 1.0}', "csrf_token": _csrf(c),
+        })
+        assert "Model row not found." in r.text
+        assert asyncio.run(_read_params(alpha)) == "{}"
+
+        # The owner (a normal user) edits their own models through REST: list, PATCH, copy,
+        # apply-to-server, and the same validations the page enforces.
+        _login_as(c, username, password)
+        listed = c.get("/admin/api/v1/model-params").json()
+        own = {item["id"]: item for item in listed if item["id"] in rows.values()}
+        assert set(own) == set(rows.values())
+
+        patched = c.patch(f"/admin/api/v1/model-params/{alpha}",
+                          json={"params": {"temperature": 2.5}})
+        assert patched.status_code == 200, patched.text
+        assert patched.json()["params"] == {"temperature": 2.5}
+        assert json.loads(asyncio.run(_read_params(alpha))) == {"temperature": 2.5}
+
+        bad = c.patch(f"/admin/api/v1/model-params/{alpha}", json={"params": {"stream": True}})
+        assert bad.status_code == 400 and "cannot carry a default" in bad.json()["detail"]
+
+        selfcopy = c.post(f"/admin/api/v1/model-params/{alpha}/copy",
+                          json={"copy_from": alpha})
+        assert selfcopy.status_code == 400
+
+        copied = c.post(f"/admin/api/v1/model-params/{beta}/copy", json={"copy_from": alpha})
+        assert copied.status_code == 200
+        assert json.loads(asyncio.run(_read_params(beta))) == {"temperature": 2.5}
+
+        applied = c.post(f"/admin/api/v1/model-params/{alpha}/apply-to-server")
+        assert applied.status_code == 200 and applied.json()["updated"] == 2
+        for row_id in (beta, gamma):
+            assert json.loads(asyncio.run(_read_params(row_id))) == {"temperature": 2.5}
+
+        # An admin may edit every server's rows — and null clears them.
+        _login_as(c, ADMIN_USER, ADMIN_PASS)
+        cleared = c.patch(f"/admin/api/v1/model-params/{gamma}", json={"params": None})
+        assert cleared.status_code == 200
+        assert cleared.json()["params"] == {}
+        assert asyncio.run(_read_params(gamma)) == "{}"

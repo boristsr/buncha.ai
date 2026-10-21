@@ -22,6 +22,7 @@ from ..auth.tokens import generate_client_key, generate_tunnel_token, hash_token
 from ..command import generate_docker_command
 from ..config import REPO_URL, get_settings
 from ..db import session_scope
+from ..genparams import ParamsError, parse_params_json
 from ..models import (
     ClientKey,
     ConnectMode,
@@ -1737,6 +1738,156 @@ def _parse_cost(value: str) -> float | None:
         return max(0.0, float(value))
     except ValueError:
         return None
+
+
+# --------------------------------------------------------------------------- model params (#150)
+async def _visible_model_rows(db: AsyncSession, user: User) -> list[tuple[ServerModel, Server]]:
+    """Live model rows the viewer may edit: their own servers' for a normal user, every
+    server's for an admin — the same scope the REST mirror applies. Tombstoned models and
+    soft-deleted servers are excluded."""
+    stmt = (
+        select(ServerModel, Server)
+        .join(Server, Server.id == ServerModel.server_id)
+        .where(ServerModel.deleted_at.is_(None), Server.deleted_at.is_(None))
+    )
+    if not user.is_admin:
+        stmt = stmt.where(Server.owner_id == user.id)
+    return list((await db.exec(stmt.order_by(Server.name, ServerModel.model_id))).all())
+
+
+async def _visible_model_row(
+    db: AsyncSession, user: User, row_id: int
+) -> tuple[ServerModel, Server] | None:
+    row = await db.get(ServerModel, row_id)
+    if row is None or row.deleted_at is not None:
+        return None
+    server = await db.get(Server, row.server_id)
+    if server is None or server.deleted_at is not None:
+        return None
+    if not user.is_admin and server.owner_id != user.id:
+        return None
+    return row, server
+
+
+@router.get("/model-params")
+async def model_params_page(
+    request: Request,
+    server: int | None = Query(default=None),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    """Per-model generation defaults, grouped by server. Each model carries a free-form JSON
+    object; the proxy injects those fields into chat completions / completions / responses
+    bodies only where the request left them unset (#150). ``?server=`` narrows the page to one
+    server — the link from that server's card."""
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    pairs = await _visible_model_rows(db, user)
+    if server is not None:
+        pairs = [p for p in pairs if p[1].id == server]
+    groups: list[dict] = []
+    by_id: dict[int, dict] = {}
+    for model_row, srv in pairs:
+        group = by_id.get(srv.id)
+        if group is None:
+            group = {"server": srv, "models": []}
+            by_id[srv.id] = group
+            groups.append(group)
+        group["models"].append(model_row)
+    return render(request, "model_params.html", user=user, groups=groups, server_filter=server)
+
+
+@router.post("/model-params/{row_id}")
+async def model_params_update(
+    request: Request,
+    row_id: int,
+    params_json: str = Form(default=""),
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    validate_csrf(request, csrf_token)
+    found = await _visible_model_row(db, user, row_id)
+    if found is None:
+        return await _redirect(request, "/model-params", category="error",
+                               message="Model row not found.")
+    row, srv = found
+    try:
+        row.params_json = parse_params_json(params_json)
+    except ParamsError as exc:
+        return await _redirect(request, "/model-params", category="error", message=str(exc))
+    db.add(row)
+    await db.commit()
+    return await _redirect(request, "/model-params", category="success",
+                           message=f"Params updated for {srv.name} · {row.model_id}.")
+
+
+@router.post("/model-params/{row_id}/copy")
+async def model_params_copy(
+    request: Request,
+    row_id: int,
+    copy_from: int = Form(...),
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    """Copy another visible model's stored params into this row — the easy-copy affordance
+    the picker list on each server's group feeds."""
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    validate_csrf(request, csrf_token)
+    found = await _visible_model_row(db, user, row_id)
+    if found is None:
+        return await _redirect(request, "/model-params", category="error",
+                               message="Model row not found.")
+    row, _srv = found
+    source = await _visible_model_row(db, user, copy_from)
+    if source is None:
+        return await _redirect(request, "/model-params", category="error",
+                               message="Copy source not found.")
+    if source[0].id == row.id:
+        return await _redirect(request, "/model-params", category="error",
+                               message="Pick a different model to copy from.")
+    row.params_json = source[0].params_json
+    db.add(row)
+    await db.commit()
+    return await _redirect(request, "/model-params", category="success",
+                           message=f"Copied params from {source[1].name} · {source[0].model_id}.")
+
+
+@router.post("/model-params/{row_id}/apply")
+async def model_params_apply(
+    request: Request,
+    row_id: int,
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    """Write this row's stored params into every other live model on the same server."""
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    validate_csrf(request, csrf_token)
+    found = await _visible_model_row(db, user, row_id)
+    if found is None:
+        return await _redirect(request, "/model-params", category="error",
+                               message="Model row not found.")
+    row, srv = found
+    others = (await db.exec(
+        select(ServerModel).where(
+            ServerModel.server_id == srv.id,
+            ServerModel.id != row.id,
+            ServerModel.deleted_at.is_(None),
+        )
+    )).all()
+    for other in others:
+        other.params_json = row.params_json
+        db.add(other)
+    await db.commit()
+    return await _redirect(request, "/model-params", category="success",
+                           message=f"Applied these params to {len(others)} other model(s) "
+                                   f"on {srv.name}.")
 
 
 # --------------------------------------------------------------------------- model browser (§6.5)

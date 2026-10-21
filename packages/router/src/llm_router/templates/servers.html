@@ -316,6 +316,9 @@
                   <button type="submit" class="btn-secondary">Regenerate token</button>
                 </form>
               {% endif %}
+              {# #150: params are edited on their own page, but the way there is this card's action row. #}
+              <a class="btn-secondary" href="/model-params?server={{ s.id }}"
+                 title="Per-model generation defaults for this server's models: the router fills them into a request only where the request left the field unset.">Model params</a>
               <form method="post" action="/servers/{{ s.id }}/delete" class="inline server-delete"
                     onsubmit="return confirm('Delete server {{ s.name }}? Its metrics and history are kept.');">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
