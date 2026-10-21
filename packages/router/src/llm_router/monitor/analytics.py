@@ -45,12 +45,15 @@ def _window(conds: list, since: datetime, user_id: int | None) -> list:
 
 
 def _failed(conds: list) -> list:
-    """Add the failed-attempt predicate (#125): any logged dispatch that did not succeed.
+    """Add the failed-attempt predicate (#125): any logged row that did not answer with success.
 
-    `error_class` is only set on engine-attempt failures, which is how a status-0 transport
-    failure (the engine never answered) is captured alongside upstream 4xx/5xx. Admission
-    rejections (queue_full / timeout / model_warming) answer the client before a dispatch and
-    leave no RequestLog row at all, so no predicate over this table can count them.
+    Engine-attempt failures set `error_class` on a server-attributed row, which is how a
+    status-0 transport failure (the engine never answered) is captured alongside upstream
+    4xx/5xx. Out-of-queue refusals (`queue_full` / `queue_timeout` / `server_offline` /
+    `model_unavailable` / `model_warming`) are logged as null-server rows carrying their
+    refusal class (#133), so this predicate counts them too — outage windows and refusal
+    load enter every window aggregate here. Per-server views deliberately exclude the
+    null-server rows: a refusal was the router's admission decision, not the server's fault.
     """
     conds.append(or_(RequestLog.status >= 400, RequestLog.error_class.is_not(None)))
     return conds
@@ -65,6 +68,14 @@ async def summary(db: AsyncSession, *, since: datetime, user_id: int | None = No
     errors = await db.scalar(
         select(func.count()).select_from(RequestLog).where(*_failed(list(conds)))
     ) or 0
+    # #133: the capacity-loss headline — refusals the router answered before selecting a
+    # server (null-server rows; see `_failed`). They are already inside `errors`; this
+    # count separates them, so an outage window reads as refusals rather than engine faults.
+    refusals = await db.scalar(
+        select(func.count()).select_from(RequestLog).where(
+            *_failed(list(conds)), RequestLog.server_id.is_(None),
+        )
+    ) or 0
     avg_lat = await db.scalar(select(func.avg(RequestLog.latency_ms)).where(*conds))
     avg_ttft = await db.scalar(select(func.avg(RequestLog.ttft_ms)).where(*conds))
     in_tok = await db.scalar(select(func.coalesce(func.sum(RequestLog.prompt_tokens), 0)).where(*conds)) or 0
@@ -75,6 +86,7 @@ async def summary(db: AsyncSession, *, since: datetime, user_id: int | None = No
     return {
         "total": int(total),
         "errors": int(errors),
+        "refusals": int(refusals),
         "error_rate": (errors / total) if total else 0.0,
         "avg_latency_ms": round(avg_lat, 1) if avg_lat is not None else None,
         "avg_ttft_ms": round(avg_ttft, 1) if avg_ttft is not None else None,
@@ -150,6 +162,9 @@ async def usage_by_server(
     db: AsyncSession, *, since: datetime, user_id: int | None = None, limit: int = 20
 ) -> list[dict]:
     conds = _window([], since, user_id)
+    # #133: null-server rows are out-of-queue refusals, not a server's load. They enter
+    # the fleet views (summary, timeline, errors_by_class) and never a per-server table.
+    conds.append(RequestLog.server_id.is_not(None))
     err = case((or_(RequestLog.status >= 400, RequestLog.error_class.is_not(None)), 1), else_=0)
     rows = (
         await db.exec(
@@ -305,9 +320,12 @@ async def errors_by_class(
     and when it last happened — the "what is actually failing, and how often" view the
     aggregate error-rate percentage cannot give.
 
-    Classes on logged rows are `upstream_5xx` / `upstream_4xx` / `transport_error` /
+    Engine-attempt classes are `upstream_5xx` / `upstream_4xx` / `transport_error` /
     `warm_probe_failed`; a failed row without a class (pre-dispatch aborts) groups under
-    "other". Admission rejections never reach this table — see `_failed`.
+    "other". Out-of-queue refusals (#133) surface with their refusal class
+    (`model_unavailable` / `model_warming` / `server_offline` / `queue_full` /
+    `queue_timeout`) on null-server rows; with `server_ids` set they drop out — a refusal
+    is the fleet's admission decision, not one server's failure (see `_failed`).
     """
     conds = _failed(_window([], since, user_id))
     if server_ids is not None:
@@ -328,6 +346,36 @@ async def errors_by_class(
             "error_class": cls or "other",
             "count": int(n),
             "statuses": f"{lo}" if lo == hi else f"{lo}–{hi}",
+            "last_ts": last,
+        })
+    return out
+
+
+async def refusals_by_model(
+    db: AsyncSession, *, since: datetime, user_id: int | None = None, limit: int = 12,
+) -> list[dict]:
+    """Out-of-queue refusals (#133) grouped by the model/profile name the client asked for:
+    refusal count per class and the last occurrence — the per-model refusal rate the hourly
+    error timeline motivates but cannot attribute by itself. A refused virtual-profile pick
+    is keyed by the profile name (the refusal happened before the profile's members were
+    consulted), which is exactly what "which profile is capacity-starved?" needs.
+    """
+    conds = _failed(_window([], since, user_id))
+    conds.append(RequestLog.server_id.is_(None))  # #133 rows carry no server (see `_failed`)
+    stmt = (
+        select(
+            RequestLog.model_requested, RequestLog.error_class, func.count(),
+            func.max(RequestLog.ts),
+        )
+        .where(*conds)
+        .group_by(RequestLog.model_requested, RequestLog.error_class)
+        .order_by(func.count().desc())
+        .limit(limit)
+    )
+    out: list[dict] = []
+    for model, cls, n, last in (await db.exec(stmt)).all():
+        out.append({
+            "model": model or "—", "error_class": cls or "other", "count": int(n),
             "last_ts": last,
         })
     return out
@@ -526,6 +574,7 @@ async def routing_by_server(
 ) -> list[dict]:
     """Per-server routing report: pin hit rate, warm-model rate, throughput."""
     conds = _window([], since, user_id)
+    conds.append(RequestLog.server_id.is_not(None))  # #133: refusals are not a server's routing story
     rows = (
         await db.exec(
             select(RequestLog.server_id, Server.name, *_ROUTING_COLS)

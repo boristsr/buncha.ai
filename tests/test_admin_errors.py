@@ -7,8 +7,9 @@ A deterministic seeded failure mix makes counts and ordering exact:
 The seeded rows carry timestamps from the seeding instant forward, and unit queries scope to
 the fixture's two fresh server ids — structurally isolated, so nothing any other test logged
 can enter them.
-Admission refusals (queue_full / timeout / model_warming) answer before dispatch and leave no
-RequestLog row, so they are absent from these views by design — the page copy says so.
+Out-of-queue refusals now log null-server rows (#133), but every unit query here passes
+`server_ids` for the fixture's two fresh servers and the page fixtures key on fixture-only model
+names — refusal rows enter neither view structurally, which is the exclusion #133 prescribes.
 """
 from __future__ import annotations
 

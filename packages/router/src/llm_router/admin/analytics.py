@@ -72,6 +72,18 @@ async def get_models(
     return await analytics.usage_by_model(db, since=_since(window), user_id=_scope(user))
 
 
+@router.get("/refusals")
+async def get_refusals(
+    window: str = Query(default="24h"),
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(session_scope),
+) -> list[dict]:
+    """Out-of-queue refusals per model/profile (#133): refusal count per class and when a
+    model was last refused. These rows carry no server — the router refused before
+    selecting one — so this is the queryable record of capacity loss (#133)."""
+    return await analytics.refusals_by_model(db, since=_since(window), user_id=_scope(user))
+
+
 @router.get("/users")
 async def get_users(
     window: str = Query(default="24h"),

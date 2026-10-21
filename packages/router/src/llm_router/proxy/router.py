@@ -40,7 +40,7 @@ from ..auth.keys import KeyPrincipal, require_client_key
 from ..config import get_settings
 from ..db import session_scope
 from ..genparams import stored_params
-from ..models import KeyPriority, ModelStatus, ResponseState, Server, ServerModel, User
+from ..models import KeyPriority, ModelStatus, ResponseState, Server, ServerModel, User, utcnow
 from ..names import public_id, split_prefixed
 from ..routing import sticky, warmth
 from ..routing.last_used import last_used_registry
@@ -259,6 +259,36 @@ def _log_row(ctx: _Ctx, ch: Choice, resolved: str | None, *, status: int, error_
         "client_ip": ctx.principal.client_ip, "queue_wait_ms": ctx.queue_wait_ms,
         "pin_state": _pin_state(ctx, ch),
         "model_status": ch.sm.status.value if ch.sm is not None else None,
+    })
+
+
+def _record_refusal(
+    principal: KeyPrincipal, requested: str, virtual_profile: str | None,
+    *, status: int, error_class: str, model_resolved: str | None = None,
+    request_priority: KeyPriority | None = None, queue_wait_ms: int | None = None,
+) -> None:
+    """One RequestLog row for an out-of-queue refusal (#133).
+
+    The router answered 503/504 before any engine attempt: `model_unavailable`,
+    `model_warming`, `server_offline`, `queue_full`, `queue_timeout`, and the sticky-chain
+    `sticky_target_unavailable`. The row carries the refusal, not an attempt: `server_id`
+    stays NULL because a refusal is the router's admission decision, not any server's
+    failure (per-server views exclude these rows on purpose — the fleet views and the
+    `server_id IS NULL` query own them); no engine latency, no pin or warmth semantics.
+    `ts` is stamped here, at the refusal itself, so outage windows are honest even between
+    log flushes. Attribution follows the request: key, user, IP, priority, and the model or
+    profile name the client asked for — which is what makes capacity loss queryable after
+    the fact instead of only through live queue snapshots.
+    """
+    enqueue_log({
+        "ts": utcnow(),
+        "key_id": principal.key_id, "user_id": principal.user_id, "server_id": None,
+        "model_requested": requested, "model_resolved": model_resolved,
+        "virtual_profile": virtual_profile,
+        "status": status, "error_class": error_class,
+        "key_priority": principal.priority, "request_priority": request_priority,
+        "streamed": False, "client_ip": principal.client_ip,
+        "queue_wait_ms": queue_wait_ms,
     })
 
 
@@ -700,7 +730,19 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 code="previous_response_id_not_found", param="previous_response_id",
             )
         if await _chain_matches(db, principal, requested, state):
-            choices = await _sticky_choices(db, state, principal)
+            try:
+                choices = await _sticky_choices(db, state, principal)
+            except OpenAIAPIError as exc:
+                if exc.status >= 500:
+                    # The chain's own server went offline: `sticky_target_unavailable`
+                    # (503) is an out-of-queue refusal like any other — one null-server
+                    # row, with the chain's model as `model_resolved` (#133).
+                    _record_refusal(
+                        principal, logged_model, None, status=exc.status,
+                        error_class=exc.code or "server_error", model_resolved=state.model,
+                        request_priority=request_priority,
+                    )
+                raise
             sticky_route = True
         else:
             ignore_prev = True
@@ -710,8 +752,20 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
         if requested is not None:
             try:
                 cands, profile = await resolve_candidates_full(db, principal, requested)
-            except OpenAIAPIError:
+            except OpenAIAPIError as exc:
                 if not endpoint.fanout:
+                    if exc.status >= 500:
+                        # `model_unavailable` (503): the model is cached on a server the
+                        # principal may use, but none is live. The profile a successful
+                        # pick would have produced is unobtainable here, so the profile
+                        # name (when the client named one) rides in `model_requested` and
+                        # `virtual_profile` stays NULL (#133). Fanout endpoints swallow
+                        # this error and keep routing on capability candidates — no row.
+                        _record_refusal(
+                            principal, logged_model, None, status=exc.status,
+                            error_class=exc.code or "server_error",
+                            request_priority=request_priority,
+                        )
                     raise
         if cands is None:
             # No model to route on (moderations, or a moderation model this router does not
@@ -790,8 +844,21 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             )
             # Time waiting for a slot (0 on a non-blocking grab, >0 when queued) (§11).
             ctx.queue_wait_ms = int((time.monotonic() - enqueue_at) * 1000)
-        except OpenAIAPIError:
-            raise  # queue-full (503) / queue-timeout (504) is terminal for this request
+        except OpenAIAPIError as exc:
+            # queue_full (503) / queue_timeout (504) / server_offline (503) is terminal for
+            # this request. The refusal *is* the answer, so it gets its own null-server row
+            # (#133) — including the queue wait the refusal ended, which no success row
+            # would have shown. `server_offline` means a server died while this request
+            # waited on it; the refusal class says so, the null `server_id` keeps it out of
+            # that server's failure statistics, which count engine attempts, not admissions.
+            _record_refusal(
+                ctx.principal, ctx.requested, ctx.virtual_profile, status=exc.status,
+                error_class=exc.code or "server_error",
+                model_resolved=ch.model if requested is not None else None,
+                request_priority=ctx.request_priority,
+                queue_wait_ms=int((time.monotonic() - enqueue_at) * 1000),
+            )
+            raise
 
         start = time.monotonic()
 
@@ -816,8 +883,9 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 )
                 if warm_reason == "probe_failed":
                     # The probe touched the engine and failed: record the attempt as it
-                    # happened. Cooldown/timeout skips left no engine attempt at all —
-                    # like an admission refusal, they leave no row.
+                    # happened. Cooldown/timeout skips left no engine attempt at all — no
+                    # attempt row either; the refusal the client gets instead gets the
+                    # null-server row at the `model_warming` raise below (#133).
                     _record_failure(ctx, ch, resolved, 502, "warm_probe_failed", start)
                 slot.release()
                 continue
@@ -924,7 +992,15 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
         # Every reachable candidate was held out by the warm gate (#103) and nothing ever
         # reached an engine: the model is loading (or its probe just failed). Say so, with
         # a Retry-After, instead of claiming no server implements the route — one does,
-        # shortly. No requestlog row: a gate skip is an admission refusal, not an attempt.
+        # shortly. A gate skip is an admission refusal, not an attempt: it leaves no
+        # engine-attempt row, but the refusal itself gets one null-server row (#133), with
+        # the warming model as `model_resolved` even when the client named a profile.
+        _record_refusal(
+            ctx.principal, ctx.requested, ctx.virtual_profile, status=503,
+            error_class="model_warming",
+            model_resolved=resolved if requested is not None else None,
+            request_priority=ctx.request_priority,
+        )
         raise OpenAIAPIError(
             503, "The model is warming up on its only server; retry shortly",
             "server_error", code="model_warming",

@@ -468,7 +468,11 @@ Both are scoped like the server CRUD surface: an admin sees every server, a norm
 ### Analytics (`/analytics`)
 - `GET /analytics/summary`, `/timeseries`, `/servers`, `/models`, `/users`, `/keys`, `/live`,
   `/routing`, `/routing/servers`, `/routing/models`, `/requests`. Non-admins see only their own
-  scope; admins see everything.
+  scope; admins see everything. `summary` reports `refusals` separately from `errors` (#133).
+- `GET /analytics/refusals?window=24h` — out-of-queue refusals per model/profile (#133): count
+  per refusal class and last occurrence. These RequestLog rows carry `server_id = NULL` — the
+  router refused before selecting a server — so per-server views never show them; this query
+  and the analytics page's *Refusals by model* table own them.
 - `GET /analytics/speed?window=24h&min_samples=3` — tokens-per-second at three granularities
   (#86): `models` (per model), `servers` (per server), and `server_models` (per model-on-server,
   grouped by the concrete model actually served). Each entry carries `prefill_tps`, `decode_tps`,

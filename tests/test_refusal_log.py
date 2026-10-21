@@ -1,0 +1,718 @@
+"""#133: out-of-queue refusals land in RequestLog as null-server rows.
+
+Every 5xx the router answers *before* an engine attempt — `model_unavailable`,
+`model_warming`, `queue_full`, `queue_timeout`, `server_offline`, `sticky_target_unavailable`
+— writes exactly one row with `server_id = NULL`, the refusal class, the model/profile name the
+client asked for, and (for the queue family) the queue wait the refusal ended. A 404
+(`model_not_found`) is a routing miss, not a capacity refusal, and still logs nothing.
+
+Each test asserts the client-visible answer and its row together, so a loadtest report's
+`by_status` histogram reconciles row-for-row with the requestlog; the last two tests pin the
+analytics split: refusals count in window aggregates, in `errors_by_class` (unscoped), and in
+the new per-model refusal views — and never in a per-server breakdown.
+"""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import os
+import socket
+import uuid
+from datetime import timedelta
+
+import httpx
+import uvicorn
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+from fastapi.testclient import TestClient
+from sqlmodel import select
+from websockets.asyncio.client import connect
+from websockets.exceptions import InvalidStatus
+
+from llm_router import models
+from llm_router.auth.tokens import generate_client_key, hash_token
+from llm_router.config import get_settings
+from llm_router.db import get_engine, get_session_factory
+from llm_router.main import app as router_app
+from llm_router.models import (
+    ClientKey,
+    ConnectMode,
+    KeyPriority,
+    RequestLog,
+    Server,
+    ServerModel,
+    ServerStatus,
+    ShareScope,
+    User,
+    utcnow,
+)
+from llm_router.monitor import analytics
+from llm_router.proxy.discovery import discover_server
+from llm_router.routing.log_writer import flush_logs
+from llm_router.routing.scheduler import scheduler_registry
+from llm_router.security import hash_password
+
+ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+# Port 9 (discard): direct discovery probes it and fails fast.
+DEAD_ENGINE = "http://127.0.0.1:9/"
+
+
+# --------------------------------------------------------------------------- settings / harness
+@contextlib.contextmanager
+def _settings(**overrides):
+    """Override live settings on the cached instance (restored afterwards)."""
+    s = get_settings()
+    prev = {k: getattr(s, k) for k in overrides}
+    for k, v in overrides.items():
+        setattr(s, k, v)
+    try:
+        yield
+    finally:
+        for k, v in prev.items():
+            setattr(s, k, v)
+
+
+def _free_port() -> int:
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+async def _start(app: FastAPI, port: int):
+    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="on")
+    server = uvicorn.Server(config)
+    task = asyncio.create_task(server.serve())
+    for _ in range(200):
+        if server.started:
+            return server, task
+        await asyncio.sleep(0.05)
+    raise RuntimeError(f"server on port {port} failed to start")
+
+
+async def _shutdown(*pairs) -> None:
+    for server, task in pairs:
+        if server is not None:
+            server.should_exit = True
+        if task is not None:
+            try:
+                await asyncio.wait_for(task, timeout=5)
+            except (TimeoutError, asyncio.CancelledError, Exception):
+                pass
+
+
+async def _admin_id() -> int:
+    factory = get_session_factory()
+    async with factory() as session:
+        admin = (await session.exec(select(User).where(User.username == ADMIN_USER))).first()
+        assert admin is not None and admin.id is not None
+        return admin.id
+
+
+async def _create_key(user_id: int) -> str:
+    raw = generate_client_key()
+    factory = get_session_factory()
+    async with factory() as session:
+        session.add(ClientKey(
+            user_id=user_id, name="refusal-key", key_hash=hash_token(raw),
+            key_prefix="sk-lr-test", priority=KeyPriority.medium, privacy_mode=False,
+        ))
+        await session.commit()
+    return raw
+
+
+async def _create_server(owner_id: int, engine_port: int, *, name: str,
+                         max_concurrent: int | None = None,
+                         single_model_mode: bool = False) -> int:
+    factory = get_session_factory()
+    async with factory() as session:
+        server = Server(
+            owner_id=owner_id, name=name, connect_mode=ConnectMode.direct,
+            engine_url=f"http://127.0.0.1:{engine_port}", share_scope=ShareScope.all,
+            single_model_mode=single_model_mode,
+            **({"max_concurrent": max_concurrent} if max_concurrent else {}),
+        )
+        session.add(server)
+        await session.commit()
+        await session.refresh(server)
+        server_id = server.id
+    await discover_server(server_id)
+    return server_id
+
+
+async def _create_unavailable_server(owner_id: int, name: str, model: str) -> int:
+    """A degraded server advertising `model` over a dead engine (§8/#32 shape): requests
+    naming it resolve to zero live candidates → 503 `model_unavailable` + Retry-After."""
+    factory = get_session_factory()
+    async with factory() as session:
+        server = Server(
+            owner_id=owner_id, name=name, connect_mode=ConnectMode.direct,
+            engine_url=DEAD_ENGINE, share_scope=ShareScope.all, status=ServerStatus.degraded,
+        )
+        session.add(server)
+        await session.commit()
+        await session.refresh(server)
+        session.add(ServerModel(server_id=server.id, model_id=model))
+        await session.commit()
+        return server.id
+
+
+async def _set_status(server_id: int, status: ServerStatus) -> None:
+    factory = get_session_factory()
+    async with factory() as session:
+        server = await session.get(Server, server_id)
+        server.status = status
+        session.add(server)
+        await session.commit()
+
+
+def _make_engine(model: str, *, slow_s: float = 0.0, always_500: bool = False,
+                 responses: bool = False) -> FastAPI:
+    """Mock engine advertising one model: JSON chat completions, optionally slow,
+    permanently 500 (a wedged warm probe), or with a /v1/responses route (chain tests)."""
+    app = FastAPI(openapi_version=None)
+
+    @app.get("/v1/models")
+    async def _models():
+        return {"object": "list", "data": [{"id": model, "object": "model", "owned_by": "mock"}]}
+
+    @app.post("/v1/chat/completions")
+    async def _chat(request: Request):
+        body = await request.json()
+        if always_500:
+            return JSONResponse(
+                {"error": {"message": "engine wedged", "type": "server_error",
+                           "code": "internal_error", "param": None}}, status_code=500)
+        if slow_s:
+            await asyncio.sleep(slow_s)
+        return {
+            "id": "chatcmpl-1", "object": "chat.completion", "model": body.get("model"),
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"},
+                         "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        }
+
+    if responses:
+        @app.post("/v1/responses")
+        async def _responses(request: Request):
+            body = await request.json()
+            return {
+                # model is uid-suffixed, so the chain's response id is unique per test
+                "id": f"resp-{model}", "object": "response", "model": body.get("model"),
+                "output": [{"type": "message", "content": "ok"}],
+            }
+
+    return app
+
+
+async def _log_rows(model_requested: str) -> list[RequestLog]:
+    await flush_logs()
+    factory = get_session_factory()
+    async with factory() as session:
+        return list((await session.exec(
+            select(RequestLog).where(RequestLog.model_requested == model_requested)
+        )).all())
+
+
+def _shape(rows: list[RequestLog]) -> list[tuple]:
+    """(status, error_class, server-attributed?) — the reconciliation tuple #133 promises."""
+    return [(r.status, r.error_class, r.server_id is not None) for r in rows]
+
+
+async def _chat(client: httpx.AsyncClient, key: str, model: str) -> httpx.Response:
+    return await client.post(
+        "/v1/chat/completions",
+        headers={"Authorization": f"Bearer {key}"},
+        json={"model": model, "messages": [{"role": "user", "content": "hello"}]},
+    )
+
+
+# --------------------------------------------------------------------------- HTTP refusals
+async def test_model_unavailable_logs_one_null_server_row():
+    """A model cached only on a degraded server: the 503 `model_unavailable` gets exactly
+    one null-server row attributed to the requesting key and user; the 404 `model_not_found`
+    case (a model the router never heard of) still logs nothing."""
+    uid = uuid.uuid4().hex[:8]
+    model, ghost = f"unavail-{uid}", f"noexist-{uid}"
+    router_port = _free_port()
+    router = await _start(router_app, router_port)
+    try:
+        admin_id = await _admin_id()
+        key = await _create_key(admin_id)
+        await _create_unavailable_server(admin_id, f"unavail-srv-{uid}", model)
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}") as client:
+            r = await _chat(client, key, model)
+            assert r.status_code == 503, r.text
+            assert r.json()["error"]["code"] == "model_unavailable"
+            assert "retry-after" in r.headers
+
+            r404 = await _chat(client, key, ghost)
+            assert r404.status_code == 404
+            assert r404.json()["error"]["code"] == "model_not_found"
+    finally:
+        await _shutdown(router)
+
+    rows = await _log_rows(model)
+    assert _shape(rows) == [(503, "model_unavailable", False)], _shape(rows)
+    row = rows[0]
+    assert row.server_id is None and row.model_resolved is None  # nothing was selected or resolved
+    assert row.user_id == await _admin_id() and row.key_id is not None
+    assert row.queue_wait_ms is None and row.latency_ms is None  # refused before any queue or attempt
+    assert await _log_rows(ghost) == []  # 404: a routing miss, not a capacity refusal
+
+
+async def test_model_warming_refusal_row_beside_the_probe_attempt_row():
+    """A single-model server whose engine wedges (always 500): the warm-up probe fails
+    (502 `warm_probe_failed`, a server-attributed attempt row) and every candidate is gate-
+    skipped, so the client's 503 `model_warming` refusal lands as its own null-server row —
+    the row-for-row answer with no engine attempt behind it (#103 + #133)."""
+    uid = uuid.uuid4().hex[:8]
+    model = f"wedge133-{uid}"
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(_make_engine(model, always_500=True), engine_port)
+    router = await _start(router_app, router_port)
+    try:
+        admin_id = await _admin_id()
+        key = await _create_key(admin_id)
+        await _create_server(admin_id, engine_port, name=f"wedge133-srv-{uid}",
+                             single_model_mode=True)
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}") as client:
+            r = await _chat(client, key, model)
+            assert r.status_code == 503, r.text
+            assert r.json()["error"]["code"] == "model_warming"
+            assert int(r.headers["retry-after"]) >= 1
+    finally:
+        await _shutdown(engine, router)
+
+    rows = await _log_rows(model)
+    assert _shape(rows) == [
+        (502, "warm_probe_failed", True),   # the probe touched the engine: an attempt row
+        (503, "model_warming", False),      # the refusal the client saw: null server (#133)
+    ], _shape(rows)
+    assert rows[1].model_resolved == model  # the warming model is known even if unattempted
+
+
+async def test_queue_full_refusal_row_with_queue_wait():
+    """With no queue headroom (`queue_per_server_factor=0`), the request that finds the busy
+    server is answered 503 `queue_full` — one null-server row carrying the refusal class and
+    the (near-zero) wait that refusal ended; the served request keeps its normal row."""
+    uid = uuid.uuid4().hex[:8]
+    model = f"qfull133-{uid}"
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(_make_engine(model, slow_s=0.8), engine_port)
+    router = await _start(router_app, router_port)
+    try:
+        admin_id = await _admin_id()
+        key = await _create_key(admin_id)
+        server_id = await _create_server(admin_id, engine_port, name=f"qfull133-srv-{uid}",
+                                         max_concurrent=1)
+        with _settings(queue_per_server_factor=0):
+            async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}") as client:
+                async def _second():
+                    await asyncio.sleep(0.15)  # arrive while the first request holds the slot
+                    return await _chat(client, key, model)
+                r1, r2 = await asyncio.gather(_chat(client, key, model), _second())
+        assert (r1.status_code, r2.status_code) == (200, 503), (r1.text, r2.text)
+        assert r2.json()["error"]["code"] == "queue_full"
+        sched = scheduler_registry.peek(server_id)
+        assert sched is not None and sched.queued == 0  # refused before enqueueing
+    finally:
+        await _shutdown(engine, router)
+
+    rows = await _log_rows(model)
+    # The refusal lands first: it is logged the moment it is answered, while the served
+    # request is still in flight on the slow engine.
+    assert _shape(rows) == [(503, "queue_full", False), (200, None, True)], _shape(rows)
+    refusal = next(r for r in rows if r.server_id is None)
+    assert refusal.model_resolved == model and refusal.user_id == await _admin_id()
+    assert refusal.queue_wait_ms is not None and refusal.queue_wait_ms >= 0
+
+
+async def test_queue_timeout_refusal_row_and_queue_drains():
+    """A short `queue_wait_timeout_s` turns the waiter into a 504 `queue_timeout`: the
+    refusal row carries the wait it ended (so a report can show *how long* the router made
+    a client wait before saying no) and the queue drains to zero after the cancellation."""
+    uid = uuid.uuid4().hex[:8]
+    model = f"qto133-{uid}"
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(_make_engine(model, slow_s=1.2), engine_port)
+    router = await _start(router_app, router_port)
+    try:
+        admin_id = await _admin_id()
+        key = await _create_key(admin_id)
+        server_id = await _create_server(admin_id, engine_port, name=f"qto133-srv-{uid}",
+                                         max_concurrent=1)
+        with _settings(queue_wait_timeout_s=0.4):
+            async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}") as client:
+                async def _second():
+                    await asyncio.sleep(0.15)
+                    return await _chat(client, key, model)
+                r1_task = asyncio.create_task(_chat(client, key, model))
+                r2 = await _second()
+                assert r2.status_code == 504, r2.text
+                assert r2.json()["error"]["code"] == "queue_timeout"
+                sched = scheduler_registry.peek(server_id)
+                assert sched is not None and sched.queued == 0  # the timed-out waiter left the queue
+                r1 = await r1_task  # the served request finishes on the still-live engine
+                assert r1.status_code == 200, r1.text
+    finally:
+        await _shutdown(engine, router)
+
+    rows = await _log_rows(model)
+    assert _shape(rows) == [(504, "queue_timeout", False), (200, None, True)], _shape(rows)  # refusal logged first, mid-flight (see queue_full test)
+    refusal = next(r for r in rows if r.server_id is None)
+    assert refusal.queue_wait_ms is not None and refusal.queue_wait_ms >= 350  # the whole 0.4 s wait
+    assert refusal.server_id is None  # the wait was *on* a server; the refusal belongs to no one
+
+
+async def test_server_offline_refusal_row_for_a_failed_waiter():
+    """A server that dies while a request waits in its queue: the waiter is failed with 503
+    `server_offline`. That refusal gets its own null-server row — the queue events bucket the
+    loadtest tools count — while the request already dispatched to the engine finishes."""
+    uid = uuid.uuid4().hex[:8]
+    model = f"deadq133-{uid}"
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(_make_engine(model, slow_s=0.8), engine_port)
+    router = await _start(router_app, router_port)
+    try:
+        admin_id = await _admin_id()
+        key = await _create_key(admin_id)
+        server_id = await _create_server(admin_id, engine_port, name=f"deadq133-srv-{uid}",
+                                         max_concurrent=1)
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}") as client:
+            r1 = asyncio.create_task(_chat(client, key, model))
+            await asyncio.sleep(0.15)
+            r2 = asyncio.create_task(_chat(client, key, model))  # queued behind r1
+            await asyncio.sleep(0.2)
+            scheduler_registry.fail_server(server_id, ConnectionError())  # the server dies
+            r1, r2 = await r1, await r2
+        assert (r1.status_code, r2.status_code) == (200, 503), (r1.text, r2.text)
+        assert r2.json()["error"]["code"] == "server_offline"
+        sched = scheduler_registry.peek(server_id)
+        assert sched is not None and sched.queued == 0  # fail_server drained the waiters
+    finally:
+        await _shutdown(engine, router)
+
+    rows = await _log_rows(model)
+    assert _shape(rows) == [(503, "server_offline", False), (200, None, True)], _shape(rows)  # refusal logged first, mid-flight (see queue_full test)
+    refusal = next(r for r in rows if r.server_id is None)
+    assert refusal.model_resolved == model and refusal.queue_wait_ms is not None
+
+
+async def test_sticky_target_unavailable_refusal_row():
+    """A `/v1/responses` chain whose own server went degraded: `sticky_target_unavailable`
+    (503) is an out-of-queue refusal too — null-server row, with the *chain's* model as
+    `model_resolved` even though no candidate was ever selected."""
+    uid = uuid.uuid4().hex[:8]
+    model = f"sticky133-{uid}"
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(_make_engine(model, responses=True), engine_port)
+    router = await _start(router_app, router_port)
+    try:
+        admin_id = await _admin_id()
+        key = await _create_key(admin_id)
+        server_id = await _create_server(admin_id, engine_port, name=f"sticky133-srv-{uid}")
+        headers = {"Authorization": f"Bearer {key}"}
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}",
+                                     headers=headers) as client:
+            first = await client.post("/v1/responses", json={"model": model, "input": "hi"})
+            assert first.status_code == 200, first.text
+            response_id = first.json()["id"]
+
+            await _set_status(server_id, ServerStatus.degraded)  # the chain's server goes down
+            second = await client.post(
+                "/v1/responses",
+                json={"model": model, "input": "again", "previous_response_id": response_id},
+            )
+            assert second.status_code == 503, second.text
+            assert second.json()["error"]["code"] == "sticky_target_unavailable"
+    finally:
+        await _shutdown(engine, router)
+
+    rows = await _log_rows(model)
+    assert _shape(rows) == [
+        (200, None, True),
+        (503, "sticky_target_unavailable", False),
+    ], _shape(rows)
+    assert rows[1].model_resolved == model  # the chain state knew the model even unattempted
+
+
+# --------------------------------------------------------------------------- realtime refusals
+def _ws_uri(port: int, model: str) -> str:
+    return f"ws://127.0.0.1:{port}/v1/realtime?model={model}"
+
+
+async def _connect(router_port: int, model: str, key: str):
+    return await connect(_ws_uri(router_port, model),
+                         additional_headers={"Authorization": f"Bearer {key}"}, close_timeout=3)
+
+
+async def _denial(router_port: int, model: str, key: str):
+    """Attempt a handshake that must be denied; returns (status, error-object, headers)."""
+    try:
+        ws = await _connect(router_port, model, key)
+    except InvalidStatus as exc:
+        return exc.response.status_code, json.loads(exc.response.body)["error"], exc.response.headers
+    await ws.close()
+    raise AssertionError("expected the handshake to be denied")
+
+
+async def _turn(ws, *, terminal: tuple[str, ...] = ("response.completed",
+                                                    "response.failed", "error"), **fields) -> list[dict]:
+    """Send a response.create and collect events until the turn's terminal event."""
+    await ws.send(json.dumps({"type": "response.create", **fields}))
+    events: list[dict] = []
+    async with asyncio.timeout(25):
+        while True:
+            ev = json.loads(await ws.recv())
+            events.append(ev)
+            if ev.get("type") in terminal:
+                return events
+
+
+async def test_realtime_handshake_denials_log_only_capacity_refusals():
+    """A denied handshake never upgrades, but the 503 `model_unavailable` denial is an HTTP
+    denial the client sees in its status histogram: it gets the same null-server row an HTTP
+    request would. 404 denials (unknown model) log nothing, exactly like the HTTP surface."""
+    uid = uuid.uuid4().hex[:8]
+    ghost, noexist = f"rt133-ghost-{uid}", f"rt133-noexist-{uid}"
+    router_port = _free_port()
+    router = await _start(router_app, router_port)
+    try:
+        admin_id = await _admin_id()
+        key = await _create_key(admin_id)
+        await _create_unavailable_server(admin_id, f"rt133-dead-{uid}", ghost)
+
+        status, err, headers = await _denial(router_port, ghost, key)
+        assert (status, err["code"]) == (503, "model_unavailable")
+        assert "retry-after" in headers  # denial carries it as a real HTTP header, like /v1
+
+        status, err, _ = await _denial(router_port, noexist, key)
+        assert (status, err["code"]) == (404, "model_not_found")
+    finally:
+        await _shutdown(router)
+
+    rows = await _log_rows(ghost)
+    assert _shape(rows) == [(503, "model_unavailable", False)], _shape(rows)
+    assert rows[0].user_id == await _admin_id()
+    assert await _log_rows(noexist) == []
+
+
+async def test_realtime_turn_refusal_logs_null_server_row():
+    """A busy server (max_concurrent=1, slow engine) refuses the second session's turn with
+    503 `queue_full` — an `error` event, and the same null-server refusal row the HTTP path
+    writes. The session survives the refusal and the first turn keeps its served row."""
+    uid = uuid.uuid4().hex[:8]
+    model = f"rt133-slow-{uid}"
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(_make_engine(model, slow_s=1.0), engine_port)
+    router = await _start(router_app, router_port)
+    try:
+        admin_id = await _admin_id()
+        key = await _create_key(admin_id)
+        await _create_server(admin_id, engine_port, name=f"rt133-srv-{uid}", max_concurrent=1)
+        wsA = await _connect(router_port, model, key)
+        try:
+            a_done = asyncio.create_task(_turn(wsA, input="hi"))  # holds the slot ~1 s
+            await asyncio.sleep(0.15)
+            wsB = await _connect(router_port, model, key)
+            try:
+                with _settings(queue_per_server_factor=0):
+                    b_events = await _turn(wsB, input="hi")
+                assert b_events[-1]["type"] == "error", b_events
+                assert b_events[-1]["error"]["code"] == "queue_full"
+                a_events = await a_done
+                assert a_events[-1]["type"] == "response.completed", a_events
+            finally:
+                await wsB.close()
+        finally:
+            await wsA.close()
+    finally:
+        await _shutdown(engine, router)
+
+    rows = await _log_rows(model)
+    assert sorted(_shape(rows), key=lambda t: t[0]) == sorted(
+        [(200, None, True), (503, "queue_full", False)], key=lambda t: t[0]
+    ), _shape(rows)  # A's turn: served, server-attributed as always; B's refusal: null server
+    refusal = next(r for r in rows if r.server_id is None)
+    assert refusal.model_resolved == model and refusal.queue_wait_ms is not None
+
+
+# --------------------------------------------------------------------------- analytics split
+def _seed_unit() -> dict:
+    """One fresh server + four log rows in one window: two refusals (different classes),
+    one served attempt, one engine-attempt failure. Structural isolation: only these rows
+    land after `since`, and only one server id is attributed."""
+    tag = uuid.uuid4().hex[:10]
+    model = f"unit133-{tag}"
+    info: dict = {}
+
+    async def _go() -> None:
+        await flush_logs()          # drain anything older so the window is exactly this fixture
+        await asyncio.sleep(0.01)   # keep `since` strictly after every pending stamp
+        since = utcnow()
+        engine = get_engine()
+        async with engine.begin() as conn:
+            await conn.run_sync(models.SQLModel.metadata.create_all)
+        factory = get_session_factory()
+        async with factory() as session:
+            admin = (await session.exec(
+                select(User).where(User.username == ADMIN_USER)
+            )).first()
+            if admin is None:  # same bootstrap idiom as test_admin_errors
+                admin = User(username=ADMIN_USER, password_hash=hash_password(ADMIN_PASS),
+                             is_admin=True)
+                session.add(admin)
+                await session.commit()
+                await session.refresh(admin)
+            server = Server(owner_id=admin.id, name=f"unit133-srv-{tag}",
+                            connect_mode=ConnectMode.direct, engine_url=DEAD_ENGINE)
+            session.add(server)
+            await session.commit()
+            await session.refresh(server)
+            rows = [
+                (None, 503, "queue_full", None),
+                (None, 504, "queue_timeout", None),
+                (server.id, 200, None, 120),
+                (server.id, 502, "warm_probe_failed", 80),
+            ]
+            for i, (sid, status, cls, latency) in enumerate(rows):
+                session.add(RequestLog(
+                    ts=since + timedelta(seconds=i + 1),
+                    server_id=sid, model_requested=model,
+                    model_resolved=model if sid is not None else None,
+                    user_id=admin.id, status=status, error_class=cls, latency_ms=latency,
+                ))
+            await session.commit()
+            info.update(since=since, model=model, user_id=admin.id, server_id=server.id)
+
+    asyncio.run(_go())
+    return info
+
+
+def test_analytics_splits_refusals_from_server_attempts():
+    """Window aggregates count refusals (`summary.refusals`, unscoped `errors_by_class`),
+    `refusals_by_model` groups them by the model name the client asked for, and per-server
+    views never show the null-server rows."""
+    seed = _seed_unit()
+    kw = {"since": seed["since"], "user_id": seed["user_id"]}
+
+    async def _go() -> None:
+        async with get_session_factory()() as session:
+            summary = await analytics.summary(session, **kw)
+            assert summary["total"] == 4          # refusals count in the window total
+            assert summary["errors"] == 3         # both refusals + the failed attempt
+            assert summary["refusals"] == 2       # ... and are reported separately
+
+            by_server = await analytics.usage_by_server(session, **kw)
+            mine = [g for g in by_server if g["server_id"] == seed["server_id"]]
+            assert mine and mine[0]["count"] == 2          # served + failed attempt
+            assert all(g["server_id"] is not None for g in by_server)  # no null group, ever
+
+            by_routing = await analytics.routing_by_server(session, **kw)
+            assert all(g["server_id"] is not None for g in by_routing)
+
+            classes = await analytics.errors_by_class(session, **kw)  # unscoped = fleet view
+            by_cls = {c["error_class"]: c["count"] for c in classes}
+            assert by_cls == {
+                "queue_full": 1, "queue_timeout": 1, "warm_probe_failed": 1,
+            }
+            scoped = await analytics.errors_by_class(
+                session, since=seed["since"], user_id=seed["user_id"],
+                server_ids=[seed["server_id"]],
+            )  # scoped to a server: the refusals drop out — they are not its failures
+            assert [c["error_class"] for c in scoped] == ["warm_probe_failed"]
+
+            refusals = await analytics.refusals_by_model(session, **kw)
+            mine = {r["error_class"]: r for r in refusals if r["model"] == seed["model"]}
+            assert mine["queue_full"]["count"] == 1 and mine["queue_timeout"]["count"] == 1
+            assert all(r["last_ts"] is not None for r in mine.values())
+
+    asyncio.run(_go())
+
+
+def _seed_page() -> dict:
+    """Heavy refusal mix on a dedicated model name (page/REST lists rank by count, and the
+    suite's other refusals are all count-1 groups) plus one served row beside it."""
+    tag = uuid.uuid4().hex[:10]
+    model = f"page133-{tag}"
+    info: dict = {}
+
+    async def _go() -> None:
+        await flush_logs()
+        engine = get_engine()
+        async with engine.begin() as conn:
+            await conn.run_sync(models.SQLModel.metadata.create_all)
+        factory = get_session_factory()
+        async with factory() as session:
+            admin = (await session.exec(
+                select(User).where(User.username == ADMIN_USER)
+            )).first()
+            if admin is None:
+                admin = User(username=ADMIN_USER, password_hash=hash_password(ADMIN_PASS),
+                             is_admin=True)
+                session.add(admin)
+                await session.commit()
+                await session.refresh(admin)
+            server = Server(owner_id=admin.id, name=f"page133-srv-{tag}",
+                            connect_mode=ConnectMode.direct, engine_url=DEAD_ENGINE)
+            session.add(server)
+            await session.commit()
+            await session.refresh(server)
+            now = utcnow()
+            for i in range(30):
+                session.add(RequestLog(
+                    ts=now + timedelta(seconds=i), server_id=None, model_requested=model,
+                    user_id=admin.id, status=503, error_class="queue_full",
+                ))
+            session.add(RequestLog(
+                ts=now + timedelta(seconds=40), server_id=server.id,
+                model_requested=model, model_resolved=model, user_id=admin.id,
+                status=200, latency_ms=100,
+            ))
+            await session.commit()
+            info.update(model=model, server_id=server.id)
+
+    asyncio.run(_go())
+    return info
+
+
+def _login(client: TestClient) -> None:
+    client.get("/login")
+    token = client.cookies.get("lr_csrf")
+    r = client.post(
+        "/login",
+        data={"username": ADMIN_USER, "password": ADMIN_PASS, "csrf_token": token},
+        follow_redirects=False,
+    )
+    assert r.status_code == 303
+
+
+def test_analytics_page_and_rest_surface_refusals():
+    """The SSR analytics page carries the *Refusals by model* table + the stats chip, and
+    `GET /admin/api/v1/analytics/refusals` answers with the same grouping — the record of
+    capacity loss an outage used to erase."""
+    seed = _seed_page()
+    model = seed["model"]
+    with TestClient(app=router_app) as c:
+        _login(c)
+
+        page = c.get("/analytics?window=1")
+        assert page.status_code == 200
+        assert "Refusals by model" in page.text
+        assert "Refused pre-dispatch" in page.text   # the summary chip is present
+        assert model in page.text                    # the heavy refusal group is shown
+
+        r = c.get("/admin/api/v1/analytics/refusals?window=1h")
+        assert r.status_code == 200
+        entries = r.json()
+        mine = [e for e in entries if e["model"] == model]
+        assert mine and mine[0]["error_class"] == "queue_full" and mine[0]["count"] == 30
+
+        s = c.get("/admin/api/v1/analytics/summary?window=1h")
+        assert s.status_code == 200 and s.json()["refusals"] >= 30
+
+        assert c.get("/admin/api/v1/analytics/refusals?window=1h").status_code == 200

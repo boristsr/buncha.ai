@@ -336,17 +336,25 @@ The client report and `RequestLog` are two views of one ledger. The rules that m
   the router runs its internal warm-up probe (#103); a failed probe logs a `warm_probe_failed` row
   (502) under the requesting key even though the client never sees that probe's status. Expect the
   row histogram to contain classes the client report cannot show.
-- **Admission refusals leave no row.** Requests the router never dispatched — `503 queue_full`,
-  `504 queue_timeout`, `model_unavailable` / `server_offline` (#32/#124), warm-guard
-  `model_warming` (#103) — are answered before any attempt: they exist in the *client* histograms
-  only, and no RequestLog predicate can count them. Their server-side footprint is the live queue
-  snapshot (`GET /admin/api/v1/analytics/live`; `batchsoak --admin-token` prints it per checkpoint).
+- **Out-of-queue refusals log one null-server row each (#133).** Requests the router never
+  dispatched — `503 queue_full`, `504 queue_timeout`, `model_unavailable` / `server_offline`
+  (#32/#124), warm-guard `model_warming` (#103), sticky `sticky_target_unavailable` — are answered
+  before any engine attempt, and each writes exactly one RequestLog row with `server_id = NULL`:
+  its refusal class, the model/profile name the client asked for, and for the queue family the
+  wait the refusal ended. Client `by_status` counts reconcile row-for-row with these rows; per-
+  server views exclude them on purpose — a refusal is the router's admission decision, not a
+  server's failure. Query them with `GET /admin/api/v1/analytics/refusals` (per model/profile) or
+  `select ts, model_requested, error_class, status from requestlog where server_id is null`.
+  `summary` reports them as `refusals` beside `errors`; the live queue snapshot
+  (`GET /admin/api/v1/analytics/live`) shows the same pressure *while it happens*.
 - **Filter to the run's key.** `/admin/api/v1/analytics/requests?window=…&limit=…` (or the Requests
   page) lists per-request detail — key name, server, `error_class`, queue wait, pin state — so
   every client-visible failure of *this* run is explicable. Error-class semantics are api.md §7.
-- **The ratio names the broken half.** Client 5xx-heavy counts *far above* same-window rows mean the
-  excess was admission refusals (rowless), not engine errors. Rows *far above* client failures mean
-  failover rescued requests that never looked like failures client-side.
+- **The ratio names the broken half.** With #133 in place, refusals land in the log too: once
+  attempt multiplicity (failover pairs, probe rows) is folded out, client and server 5xx counts
+  should match. A client 5xx-heavy count still *far above* same-window rows means refusals from
+  a router older than #133, or rows the retention sweep already pruned. Rows *far above* client
+  failures mean failover rescued requests that never looked like failures client-side.
 
 ## Surviving an engine outage and writing the report to disk (#94)
 
@@ -482,8 +490,9 @@ What the original run's numbers teach (from the #104 audit):
 
 - **1083 client failures split cleanly into two buckets:** 953 × `no_json_body` — 2080ti's engine
   500s passed through verbatim, 1:1 — plus 130 × `model_unavailable` from a dead `admin/fast`
-  virtual profile: *admission refusals*, which leave no server-side row at all. The attribution
-  line is what kept the two signatures apart, and they demand different responses.
+  virtual profile: *admission refusals*, which left no server-side row at all (audit-era behavior;
+  on a #133 build each would carry one null-server refusal row). The attribution line is what kept
+  the two signatures apart, and they demand different responses.
 - **The 1:1 ratio itself was the finding:** client failures matched server-side 5xx counts exactly —
   proof the non-stream path fired *zero* rescues while box-anon, on the same key, served
   2179/2181 attempts in the same window. Today the same shape shows *row pairs* (failed-attempt

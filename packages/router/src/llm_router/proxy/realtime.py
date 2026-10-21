@@ -70,6 +70,7 @@ from .router import (
     _make_completion,
     _order_choices,
     _record_failure,
+    _record_refusal,
     _record_rejection,
 )
 from .transport import build_client
@@ -202,6 +203,17 @@ async def realtime_ws(websocket: WebSocket) -> None:
             # unavailable-server → 503 + Retry-After (§8, #32).
             await resolve_candidates_full(db, principal, requested)
         except OpenAIAPIError as exc:
+            if exc.status >= 500:
+                # A denied handshake never upgrades: the 503 `model_unavailable` is an
+                # HTTP-denial the client sees in its status histogram, so it gets the
+                # same out-of-queue refusal row an HTTP request would (#133). Sub-500
+                # denials (unknown / blocked model 404, auth 401/403) are not capacity
+                # refusals and log nothing, exactly like the HTTP surface.
+                _record_refusal(
+                    replace(principal, client_ip=peer_ip), requested, None,
+                    status=exc.status, error_class=exc.code or "server_error",
+                    request_priority=parse_request_priority(websocket.headers.get("x-priority")),
+                )
             await deny(exc)
             return
 
@@ -349,6 +361,9 @@ async def _run_turn(session: _Session, msg: dict[str, Any]) -> bool:
             ))
             return True
 
+    # Stamp the session's peer address before the first refusal decision so #133 refusal
+    # rows carry the same client_ip every realtime dispatch row has.
+    principal = replace(principal, client_ip=session.peer_ip)
     factory = get_session_factory()
     async with factory() as db:
         try:
@@ -356,11 +371,16 @@ async def _run_turn(session: _Session, msg: dict[str, Any]) -> bool:
         except OpenAIAPIError as exc:
             # Unknown model 404, offline-only 503 + retry_after, blocked model 404 (#99):
             # the turn fails, the session lives — the client can switch models and retry.
+            if exc.status >= 500:  # the 503 is a refused turn: one null-server row (#133)
+                _record_refusal(
+                    principal, named, None, status=exc.status,
+                    error_class=exc.code or "server_error",
+                    request_priority=session.request_priority,
+                )
             await _send_error(session, exc)
             return True
         choices, pinned_id = await _order_choices(cands, profile, session.request_priority, principal, named)
 
-    principal = replace(principal, client_ip=session.peer_ip)
     ctx = _Ctx(principal=principal, requested=named, request_priority=session.request_priority,
                virtual_profile=named if profile is not None else None, path="/v1/realtime",
                pinned_id=pinned_id)
@@ -384,7 +404,15 @@ async def _run_turn(session: _Session, msg: dict[str, Any]) -> bool:
             slot = await acquire_slot(ch.server, principal.user_id, rank, ch.model)
             ctx.queue_wait_ms = int((time.monotonic() - enqueue_at) * 1000)
         except OpenAIAPIError as exc:
-            # queue_full (503) / queue_timeout (504) / server_offline: terminal for the turn (§11).
+            # queue_full (503) / queue_timeout (504) / server_offline: terminal for the turn
+            # (§11), and the turn's answer gets its own null-server refusal row with the
+            # queue wait it ended, like the HTTP path (#133).
+            _record_refusal(
+                principal, ctx.requested, ctx.virtual_profile, status=exc.status,
+                error_class=exc.code or "server_error", model_resolved=resolved,
+                request_priority=ctx.request_priority,
+                queue_wait_ms=int((time.monotonic() - enqueue_at) * 1000),
+            )
             await _send_error(session, exc)
             return True
 

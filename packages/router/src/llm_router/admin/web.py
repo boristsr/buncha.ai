@@ -539,12 +539,15 @@ async def analytics_page(
     routing_models = await analytics.routing_by_model(db, since=since, user_id=scope)
     # #125: failure breakdown by error class over the same window as every other table here.
     error_classes = await analytics.errors_by_class(db, since=since, user_id=scope)
+    # #133: out-of-queue refusals per model/profile — the refusal rate the error timeline
+    # motivates but cannot attribute by itself.
+    refusals = await analytics.refusals_by_model(db, since=since, user_id=scope)
     return render(
         request, "analytics.html", user=user, window=window,
         stats=stats, series=series, by_server=by_server, by_model=by_model,
         by_user=by_user, by_key=by_key,
         routing=routing, routing_servers=routing_servers, routing_models=routing_models,
-        error_classes=error_classes,
+        error_classes=error_classes, refusals=refusals,
     )
 
 

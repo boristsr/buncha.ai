@@ -446,7 +446,8 @@ async def test_native_loading_state_is_polled_not_probed():
 async def test_stuck_load_times_out_to_503_model_warming_without_touching_engine():
     """A wedged load (2080ti aborts) must not stall the request forever: after
     `warm_wait_timeout_s` of polling the client gets 503 `model_warming` + Retry-After,
-    and — no engine attempt — no requestlog row."""
+    and — no engine attempt, so no attempt row — but the refusal itself is logged as one
+    null-server row (#133)."""
     uid = uuid.uuid4().hex[:8]
     m_b = f"lmsstuck-{uid}"
     events: list[tuple[str, str, int]] = []
@@ -459,7 +460,10 @@ async def test_stuck_load_times_out_to_503_model_warming_without_touching_engine
         assert r.json()["error"]["code"] == "model_warming"
         assert int(r.headers["retry-after"]) >= 1
         assert events == []                 # the engine was never handed a completion request
-        assert await _log_rows(m_b) == []   # a gate skip is an admission refusal: no row
+        rows = await _log_rows(m_b)         # #133: the gate skip leaves no attempt row; the
+        assert [(r.status, r.error_class, r.server_id) for r in rows] == [
+            (503, "model_warming", None),   # refusal does leave exactly one null-server row
+        ], [(r.status, r.error_class, r.server_id) for r in rows]
     finally:
         await _teardown(client, engine, router)
 
@@ -487,7 +491,10 @@ async def test_stream_request_to_a_wedged_warm_model_is_refused_before_any_delta
         assert "event-stream" not in ctype      # admission refused: the SSE stream was never opened
         assert int(r.headers.get("retry-after", "0")) >= 1
         assert events == []                     # the engine was never handed a completion request
-        assert await _log_rows(m_b) == []       # same admission-refusal rule on the stream transport
+        rows = await _log_rows(m_b)             # #133: same admission-refusal rule on the stream
+        assert [(r.status, r.error_class, r.server_id) for r in rows] == [
+            (503, "model_warming", None),       # transport: refusal is a row, the skip is not
+        ], [(r.status, r.error_class, r.server_id) for r in rows]
     finally:
         await _teardown(client, engine, router)
 
@@ -571,7 +578,8 @@ async def test_embedding_requests_also_pass_the_warm_gate():
 async def test_probe_5xx_cools_down_and_yields_503_model_warming():
     """Probe fails → cooldown: the client gets 503 `model_warming` + Retry-After, the
     failed probe is logged (502 / warm_probe_failed), and the next arrival is refused
-    without re-probing (cooldown, no row)."""
+    without re-probing (cooldown — same refusal class, still no engine-attempt row). Each
+    refusal logs one null-server row now (#133), so row counts track client answers."""
     uid = uuid.uuid4().hex[:8]
     model = f"wedged-{uid}"
     events: list[tuple[str, str, int]] = []
@@ -588,9 +596,11 @@ async def test_probe_5xx_cools_down_and_yields_503_model_warming():
         assert 1 <= ra2 <= get_settings().warm_cooldown_s + 1
         assert _kinds(events) == [(model, "probe")], events  # exactly one probe: cooldown held
         rows = await _log_rows(model)
-        assert [(row.status, row.error_class) for row in rows] == [(502, "warm_probe_failed")], [
-            (row.status, row.error_class) for row in rows
-        ]
+        assert [(row.status, row.error_class, row.server_id is not None) for row in rows] == [
+            (502, "warm_probe_failed", True),   # r1's probe: an engine attempt, server-attributed
+            (503, "model_warming", False),      # r1's refusal: out-of-queue, null server (#133)
+            (503, "model_warming", False),      # r2's cooldown refusal: same class, still no attempt
+        ], [(row.status, row.error_class, row.server_id) for row in rows]
     finally:
         await _teardown(client, engine, router)
 

@@ -15,6 +15,7 @@
   <section class="stats">
     <div class="stat"><span class="stat-value">{{ stats.total | nsep }}</span><span class="stat-label">Requests</span></div>
     <div class="stat"><span class="stat-value">{{ stats.errors | nsep }}</span><span class="stat-label">Errors</span></div>
+    <div class="stat"><span class="stat-value">{{ stats.refusals | nsep }}</span><span class="stat-label">Refused pre-dispatch</span></div>
     <div class="stat"><span class="stat-value">{{ '%.1f%%' % (stats.error_rate * 100) }}</span><span class="stat-label">Error rate</span></div>
     <div class="stat"><span class="stat-value">{{ stats.avg_latency_ms | nsep }}</span><span class="stat-label">Avg latency (ms)</span></div>
     <div class="stat"><span class="stat-value">{{ stats.avg_ttft_ms | nsep }}</span><span class="stat-label">Avg TTFT (ms)</span></div>
@@ -128,9 +129,12 @@
     Failed attempts grouped by <em>why</em> they failed, not just how often —
     <code>upstream_5xx</code> (engine answered 5xx), <code>upstream_4xx</code> (engine rejected
     the request), <code>transport_error</code> (engine never answered), <code>warm_probe_failed</code>
-    (warm-up probe aborted, #103). Client-side refusals made at admission (queue full, queue
-    timeout, model warming) never reach an engine and leave no request row, so they do not
-    appear here — see each server's card on the servers page for its recent failures.
+    (warm-up probe aborted, #103). Admission refusals (#133) appear here too —
+    <code>queue_full</code>, <code>queue_timeout</code>, <code>server_offline</code>,
+    <code>model_unavailable</code>, <code>model_warming</code>: rows with no server, because
+    the router refused them before selecting one. They count in the window totals, this
+    table, and the hour chart above — but never in a per-server breakdown: a refusal is the
+    router's admission decision, not the server's failure.
   </p>
   {% if error_classes %}
     <table class="data">
@@ -148,6 +152,31 @@
     </table>
   {% else %}
     <p class="muted">No failed requests in this window.</p>
+  {% endif %}
+
+  <h2>Refusals by model</h2>
+  <p class="muted">
+    Requests refused outside the queue (#133), keyed by the model or virtual-profile name
+    the client asked for — the per-model refusal rate the hour chart motivates. A refusal
+    was answered before any server was selected, so it belongs to no server; the fleet owns
+    it. During an outage this is where demand that never reached an engine stays visible.
+  </p>
+  {% if refusals %}
+    <table class="data">
+      <thead><tr><th>Model / profile</th><th>Refusal class</th><th>Refused requests</th><th>Last seen</th></tr></thead>
+      <tbody>
+        {% for row in refusals %}
+          <tr>
+            <td>{{ row.model }}</td>
+            <td><code>{{ row.error_class }}</code></td>
+            <td>{{ row.count | nsep }}</td>
+            <td><time class="ts" datetime="{{ row.last_ts | iso_utc }}">{{ row.last_ts.strftime('%m-%d %H:%M:%S') }}</time></td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% else %}
+    <p class="muted">No out-of-queue refusals in this window.</p>
   {% endif %}
 
   <h2>Routing effectiveness</h2>
