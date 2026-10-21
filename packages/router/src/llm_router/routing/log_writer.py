@@ -3,6 +3,12 @@
 The hot path never blocks on a log write: completion enqueues a plain dict and a
 background task bulk-inserts `RequestLog` rows every couple of seconds (and on
 shutdown). Keeps the request path free of synchronous DB work (§2.3).
+
+`ts` semantics (#155): the request path stamps `ts` into the row dict when the request
+finishes (and refusals stamp at the refusal, #133), so a row's `ts` is its real
+completion/refusal time — a bulk flush up to ~2 s later must not shift the timeline or
+share one stamp across a batch. `RequestLog.ts`'s column default only backstops rows
+that arrive without a stamp.
 """
 from __future__ import annotations
 

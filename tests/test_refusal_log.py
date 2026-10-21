@@ -48,6 +48,7 @@ from llm_router.models import (
     utcnow,
 )
 from llm_router.monitor import analytics
+from llm_router.proxy import router as proxy_routes
 from llm_router.proxy.discovery import discover_server
 from llm_router.routing.log_writer import flush_logs
 from llm_router.routing.scheduler import scheduler_registry
@@ -716,3 +717,72 @@ def test_analytics_page_and_rest_surface_refusals():
         assert s.status_code == 200 and s.json()["refusals"] >= 30
 
         assert c.get("/admin/api/v1/analytics/refusals?window=1h").status_code == 200
+
+
+# --------------------------------------------------------------------------- ts stamping (#155)
+async def _rows_resolved(model: str) -> list[RequestLog]:
+    await flush_logs()
+    factory = get_session_factory()
+    async with factory() as session:
+        return list((await session.exec(
+            select(RequestLog).where(RequestLog.model_resolved == model)
+        )).all())
+
+
+async def test_completion_row_ts_is_stamped_at_completion_not_flush(monkeypatch):
+    """#155: a completion row's `ts` is the request's finish time, not the bulk flush's.
+    If `ts` fell to the column default, `RequestLog(**row)` would evaluate `utcnow` at the
+    next flush (~2 s later) and a whole batch would share one stamp — sub-2 s timeline
+    forensics impossible. A fixed request-path clock makes the two cases exact: the row
+    must carry the fixed stamp, never the real flush time."""
+    uid = uuid.uuid4().hex[:8]
+    model = f"stamp155-{uid}"
+    engine_port, router_port = _free_port(), _free_port()
+    stamp = utcnow() - timedelta(hours=1)  # reachable only through the request path
+    monkeypatch.setattr(proxy_routes, "utcnow", lambda: stamp)
+    engine = await _start(_make_engine(model), engine_port)
+    router = await _start(router_app, router_port)
+    try:
+        admin_id = await _admin_id()
+        key = await _create_key(admin_id)
+        await _create_server(admin_id, engine_port, name=f"stamp155-srv-{uid}")
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}") as client:
+            r = await _chat(client, key, model)
+            assert r.status_code == 200, r.text
+    finally:
+        await _shutdown(engine, router)
+
+    rows = await _log_rows(model)
+    assert _shape(rows) == [(200, None, True)], _shape(rows)
+    assert rows[0].ts.replace(tzinfo=None) == stamp.replace(tzinfo=None)
+
+
+async def test_relayed_responses_rows_are_ts_stamped(monkeypatch):
+    """`_relay` (Responses-API passthrough) enqueues its row directly and gets the same
+    #155 stamp. Both the routed POST row and the relayed GET row (engine 404 forwarded
+    verbatim) must carry the fixed request-path clock, never the flush clock."""
+    uid = uuid.uuid4().hex[:8]
+    model = f"relay155-{uid}"
+    engine_port, router_port = _free_port(), _free_port()
+    stamp = utcnow() - timedelta(hours=1)
+    monkeypatch.setattr(proxy_routes, "utcnow", lambda: stamp)
+    engine = await _start(_make_engine(model, responses=True), engine_port)
+    router = await _start(router_app, router_port)
+    try:
+        admin_id = await _admin_id()
+        key = await _create_key(admin_id)
+        await _create_server(admin_id, engine_port, name=f"relay155-srv-{uid}")
+        headers = {"Authorization": f"Bearer {key}"}
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}", headers=headers) as client:
+            first = await client.post("/v1/responses", json={"model": model, "input": "hi"})
+            assert first.status_code == 200, first.text
+            got = await client.get(f"/v1/responses/{first.json()['id']}")
+            assert got.status_code == 404, got.text  # the stub has no GET route; forwarded verbatim
+    finally:
+        await _shutdown(engine, router)
+
+    rows = await _rows_resolved(model)
+    assert [(r.status, r.model_requested) for r in rows] == sorted([
+        (200, model), (404, "/v1/responses/{response_id}"),
+    ]), [(r.status, r.model_requested) for r in rows]
+    assert all(r.ts.replace(tzinfo=None) == stamp.replace(tzinfo=None) for r in rows)

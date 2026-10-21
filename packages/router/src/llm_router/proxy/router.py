@@ -248,6 +248,10 @@ def _log_row(ctx: _Ctx, ch: Choice, resolved: str | None, *, status: int, error_
              prompt_tokens: int | None = None, completion_tokens: int | None = None,
              cached_tokens: int | None = None) -> None:
     enqueue_log({
+        # #155: `ts` stamps here, at completion — the row means "request finished at ts",
+        # not "row inserted at the next bulk flush" (up to ~2 s later). Same semantics as
+        # the refusal rows below; the column default is only a backstop for un-stamped rows.
+        "ts": utcnow(),
         "key_id": ctx.principal.key_id, "user_id": ctx.principal.user_id, "server_id": ch.server.id,
         "model_requested": ctx.requested, "model_resolved": resolved, "virtual_profile": ctx.virtual_profile,
         "status": status, "error_class": error_class, "latency_ms": latency_ms, "ttft_ms": ttft_ms,
@@ -1260,6 +1264,7 @@ async def _relay(request: Request, principal: KeyPrincipal, server: Server, meth
     finally:
         await client.aclose()
         enqueue_log({
+            "ts": utcnow(),  # #155: stamped at completion, not at the later bulk flush
             "key_id": principal.key_id, "user_id": principal.user_id, "server_id": server.id,
             "model_requested": label, "model_resolved": resolved_model, "virtual_profile": None,
             "status": status, "error_class": None if status < 400 else "upstream_4xx",
