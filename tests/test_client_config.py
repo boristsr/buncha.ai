@@ -1,4 +1,4 @@
-"""#123: client-config snippet generator.
+"""#123: client-config snippet generator (+ #151: opt-in injection of pinned generation params).
 
 Template units (OpenCode/Codex/Claude Code/Open WebUI/generic OpenAI), base-URL derivation and
 ``?base_url=`` validation, the REST endpoint (``GET /admin/api/v1/keys/{id}/snippets``) with its
@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import uuid
 
 from fastapi.testclient import TestClient
@@ -69,11 +70,12 @@ def _login_as(client: TestClient, username: str, password: str) -> None:
     assert r.status_code == 303
 
 
-def _seed_fixture(tag: str) -> dict[str, object]:
+def _seed_fixture(tag: str, pinned: str | None = None) -> dict[str, object]:
     """One normal user, a direct server with a discovered model (so the config page can bake in
     a real ``<server>/<model>`` id), and three keys: admin-owned, user-owned, and user-owned
     revoked. Server rows are tombstoned by the conftest teardown, so later tests see a clean
-    catalog; usernames/ids are uuid-tagged to stay unique within the session."""
+    catalog; usernames/ids are uuid-tagged to stay unique within the session.
+    ``pinned`` (#151) stores generation params on the model row."""
 
     async def _go() -> dict[str, object]:
         factory = get_session_factory()
@@ -94,7 +96,8 @@ def _seed_fixture(tag: str) -> dict[str, object]:
             session.add(server)
             await session.commit()
             await session.refresh(server)
-            model = ServerModel(server_id=server.id, model_id=f"cfgmodel-{tag}")
+            model = ServerModel(server_id=server.id, model_id=f"cfgmodel-{tag}",
+                                params_json=pinned or "{}")
             session.add(model)
 
             def mk_key(user_id: int, name: str) -> ClientKey:
@@ -163,10 +166,62 @@ def test_snippets_render_named_tools_with_router_surface():
 def test_snippets_use_placeholder_when_no_model_named():
     joined = "\n".join(t["snippet"] for t in render_snippets("http://router.test", None))
     assert MODEL_PLACEHOLDER in joined
-    # Token replacement leaves no unsubstituted template tokens behind.
-    assert "{base}" not in joined
-    assert "{model}" not in joined
-    assert "{key_export}" not in joined
+    # Token replacement leaves no unsubstituted template tokens behind (#151's included).
+    for token in ("{base}", "{model}", "{key_export}", "{params_block}", "{codex_params}",
+                  "{example_body}"):
+        assert token not in joined
+
+
+# #151: the pinned-params injection templates
+PINNED = {
+    "temperature": 1.0,
+    "top_p": 0.95,
+    "reasoning_effort": "high",
+    "max_tokens": 128,
+    "chat_template_kwargs": {"enable_thinking": True},
+}
+
+
+def test_pinned_params_land_where_tools_support_per_model_options():
+    with_pins = {t["id"]: t["snippet"] for t in
+                 render_snippets("http://router.test", "cfgsrv-7/llama-3", PINNED)}
+    without = {t["id"]: t["snippet"] for t in render_snippets("http://router.test", "cfgsrv-7/llama-3")}
+
+    # OpenCode: a models.<id>.options block under the provider — json.loads proves the extra
+    # nesting kept the emitted config valid.
+    opencode = json.loads(with_pins["opencode"])
+    assert opencode["provider"]["llm-router"]["models"]["cfgsrv-7/llama-3"]["options"] == PINNED
+
+    # Codex: only config keys Codex understands become entries; the rest stays a comment
+    # because unknown config.toml keys make Codex reject the whole file.
+    codex = with_pins["codex"]
+    assert 'model_reasoning_effort = "high"' in codex
+    assert "model_max_output_tokens = 128" in codex
+    assert "# Pinned on the router" in codex
+    assert "temperature=1.0" in codex and "chat_template_kwargs=" in codex
+    assert codex.index("model_reasoning_effort") < codex.index("[model_providers")  # top-level, not in the table
+
+    # Generic block: the example request body carries the pins too (still valid JSON).
+    body = json.loads(with_pins["openai-compatible"].split("-d '", 1)[1].rsplit("}'", 1)[0] + "}")
+    assert body["model"] == "cfgsrv-7/llama-3" and body["temperature"] == 1.0
+    assert body["chat_template_kwargs"] == {"enable_thinking": True}
+
+    # Tools with no per-model generation option render byte-identical, pins or not.
+    for tool in ("claude-code", "openwebui"):
+        assert with_pins[tool] == without[tool]
+    # Without params the new tokens render empty — output is the #123 baseline.
+    assert "temperature" not in without["opencode"] and "# Pinned" not in without["codex"]
+
+
+def test_pinned_params_survive_single_quotes_in_the_shell_quoted_example_body():
+    tools = {t["id"]: t["snippet"] for t in
+             render_snippets("http://r.test", "s/m", {"stop": "it's done"})}
+    snippet = tools["openai-compatible"]
+    body = snippet.split("-d '", 1)[1].rsplit("}'", 1)[0] + "}"
+    # Shell-safe: the single quote is escaped outside the quotes…
+    assert "'\\''" in snippet
+    # …and the JSON decodes once unescaping back.
+    assert json.loads(body.replace("'\\''", "'"))["stop"] == "it's done"
 
 
 def test_base_url_derivation_and_override_validation():
@@ -232,6 +287,51 @@ def test_snippets_rest_endpoint():
         assert c.get(snippet_url.format(id=fx["revoked_key_id"])).json()["revoked"] is True
 
 
+# --------------------------------------------------------------------------- REST include_params (#151)
+def test_snippets_rest_include_params_injects_pinned_store():
+    _ensure_admin()
+    tag = uuid.uuid4().hex[:8]
+    pinned = {"temperature": 0.6, "reasoning_effort": "high", "max_tokens": 64}
+    fx = _seed_fixture(tag, pinned=json.dumps(pinned))
+    model = str(fx["public_model"])
+    snippet_url = "/admin/api/v1/keys/{id}/snippets"
+
+    with TestClient(app) as c:
+        _login(c)
+        plain = {t["id"]: t["snippet"] for t in
+                 c.get(snippet_url.format(id=fx["admin_key_id"]), params={"model": model}).json()["tools"]}
+        injected = {t["id"]: t["snippet"] for t in c.get(
+            snippet_url.format(id=fx["admin_key_id"]),
+            params={"model": model, "include_params": True}).json()["tools"]}
+
+        # Option off by default: a pinned model still renders the plain #123 snippets.
+        assert "temperature" not in plain["opencode"] and "Pinned" not in plain["codex"]
+        # On: OpenCode options + Codex native keys + the example body.
+        options = json.loads(injected["opencode"])["provider"]["llm-router"]["models"][model]["options"]
+        assert options == pinned
+        assert 'model_reasoning_effort = "high"' in injected["codex"]
+        assert "model_max_output_tokens = 64" in injected["codex"]
+        assert "temperature=0.6" in injected["codex"]
+        body = json.loads(injected["openai-compatible"].split("-d '", 1)[1].rsplit("}'", 1)[0] + "}")
+        assert body["temperature"] == 0.6
+
+        # Opt-in on a model with nothing pinned → byte-identical to the plain call.
+        fx_bare = _seed_fixture(f"bare-{tag}")
+        bare_plain = c.get(snippet_url.format(id=fx["admin_key_id"]),
+                           params={"model": str(fx_bare["public_model"])}).json()["tools"]
+        bare_on = c.get(snippet_url.format(id=fx["admin_key_id"]),
+                        params={"model": str(fx_bare["public_model"]), "include_params": True}).json()["tools"]
+        assert [t["snippet"] for t in bare_plain] == [t["snippet"] for t in bare_on]
+
+        # Scoping mirrors the model pages: a normal user cannot lift pins off an admin-owned
+        # server — the request degrades to "nothing pinned", not to a leak or a 404.
+        user = TestClient(app)
+        _login_as(user, str(fx["username"]), "passw0rd123")
+        stranger = user.get(snippet_url.format(id=fx["user_key_id"]),
+                            params={"model": model, "include_params": True}).json()["tools"]
+        assert [t["snippet"] for t in stranger] == list(plain.values())
+
+
 # --------------------------------------------------------------------------- SSR config page
 def test_key_config_page():
     _ensure_admin()
@@ -275,3 +375,30 @@ def test_key_config_page():
         redirect = anon.get(f"/keys/{fx['user_key_id']}/config", follow_redirects=False)
         assert redirect.status_code == 303
         assert redirect.headers["location"] == "/login"
+
+
+def test_key_config_page_params_toggle():
+    _ensure_admin()
+    tag = uuid.uuid4().hex[:8]
+    pinned = {"temperature": 0.6, "max_tokens": 64}
+    fx = _seed_fixture(tag, pinned=json.dumps(pinned))
+
+    with TestClient(app) as c:
+        _login(c)
+        plain = c.get(f"/keys/{fx['admin_key_id']}/config").text
+        injected = c.get(f"/keys/{fx['admin_key_id']}/config", params={"include_params": "1"}).text
+
+        # The baked catalog model's pins land only when the box is on.
+        assert "model_max_output_tokens = 64" not in plain
+        assert "model_max_output_tokens = 64" in injected
+        assert "temperature=0.6" in injected  # comment line for keys Codex has no config key for
+        assert "&#34;models&#34;" in injected  # OpenCode options block (autoescaped in the page)
+        assert "and its pinned generation params" in injected  # intro states what happened
+
+        # The checkbox reflects the applied state, and the base_url override survives alongside it.
+        checkbox = re.compile(r'name="include_params" value="1"\s+checked')
+        assert not checkbox.search(plain)
+        assert checkbox.search(injected)
+        both = c.get(f"/keys/{fx['admin_key_id']}/config",
+                     params={"include_params": "1", "base_url": "https://alt.example"}).text
+        assert "https://alt.example/v1" in both and "model_max_output_tokens = 64" in both

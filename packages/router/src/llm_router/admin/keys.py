@@ -19,7 +19,7 @@ from ..config import get_settings
 from ..db import session_scope
 from ..models import ClientKey, RequestLog, User, utcnow
 from ..schemas.admin import KeyCreate, KeyCreated, KeyOut, KeySnippetsOut
-from .snippets import client_base_url, render_snippets, validated_base_override
+from .snippets import client_base_url, pinned_params, render_snippets, validated_base_override
 
 router = APIRouter(prefix="/admin/api/v1/keys", tags=["admin-keys"])
 
@@ -98,10 +98,17 @@ async def key_snippets(
         None, description="Override the public base URL the snippets call /v1 on (http/https)."
     ),
     model: str | None = Query(None, description="Concrete model id to bake in; default is a placeholder."),
+    include_params: bool = Query(
+        False,
+        description="Inject the model's pinned generation params (#150) into snippets that support "
+                    "per-model options (OpenCode/Codex/generic example); off by default.",
+    ),
 ) -> KeySnippetsOut:
     """Ready-to-paste client configs for this key (#123): OpenCode, Codex, Claude Code,
     Open WebUI and a generic OpenAI-compatible block. Snippets reference the key only through
-    ``LLM_ROUTER_API_KEY`` — the secret was shown once at creation and is never re-read here."""
+    ``LLM_ROUTER_API_KEY`` — the secret was shown once at creation and is never re-read here.
+    ``include_params`` additionally embeds the baked model's pinned generation params (#150)
+    where the tool carries per-model options; models without pinned params render unchanged."""
     record = await db.get(ClientKey, key_id)
     if record is None or (record.user_id != user.id and not user.is_admin):
         raise HTTPException(status_code=404, detail="Key not found")
@@ -110,13 +117,14 @@ async def key_snippets(
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     base = override or client_base_url(get_settings(), request)
+    params = await pinned_params(db, user, model) if include_params else None
     return KeySnippetsOut(
         key_id=record.id,
         key_name=record.name,
         key_prefix=record.key_prefix,
         revoked=record.revoked_at is not None,
         base_url=base,
-        tools=render_snippets(base, model),
+        tools=render_snippets(base, model, params),
     )
 
 

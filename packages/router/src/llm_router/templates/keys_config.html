@@ -4,7 +4,8 @@
   <h1>Client config — {{ key.name }}</h1>
   <p class="muted">
     Ready-to-paste configs for common tools, pointed at <code>{{ base_url }}/v1</code>
-    {% if model %}with model <code>{{ model }}</code>{% else %}with a model placeholder{% endif %}.
+    {% if model %}with model <code>{{ model }}</code>{% if params_injected %}
+    and its pinned generation params{% endif %}{% else %}with a model placeholder{% endif %}.
     Every snippet authenticates through <code>LLM_ROUTER_API_KEY</code>: paste the
     <code>export</code> line once with this key's secret — it was shown when the key was created
     and cannot be retrieved later (prefix <code>{{ key.key_prefix }}…</code>).
@@ -24,19 +25,27 @@
     <button type="button" class="link copy-btn" data-copy-target="sn-{{ tool.id }}">Copy</button>
   {% endfor %}
 
-  <h2>Base URL</h2>
+  <h2>Options</h2>
+  <form method="get" class="card">
+    <label>Base URL override for this page
+      <input name="base_url" placeholder="{{ base_url }}"
+             value="{{ request.query_params.get('base_url') or '' }}">
+    </label>
+    <label><input type="checkbox" name="include_params" value="1"
+                  {% if include_params %}checked{% endif %}>
+      Include this model's pinned generation params in snippets that support them</label>
+    <button type="submit">Apply</button>
+  </form>
   <p class="muted">
     Snippets use <code>{{ base_url }}</code>
     (the <code>public_url</code> setting when set, otherwise the host you are browsing as —
     same derivation as the tunnel agent's <code>ROUTER_URL</code>).
+    Pinned generation params are the per-model defaults stored on the
+    <a href="/model-params">Params</a> page (#150); injecting them shows clients what the router
+    will fill in, so they can be adjusted locally too. Off by default — and a model without
+    pinned params renders the same snippets either way, since the router applies defaults at
+    request time regardless.
   </p>
-  <form method="get" class="card">
-    <label>Override for this page
-      <input name="base_url" placeholder="{{ base_url }}"
-             value="{{ request.query_params.get('base_url') or '' }}">
-    </label>
-    <button type="submit">Apply</button>
-  </form>
 
   <p><a href="/keys">&larr; Client Keys</a></p>
 

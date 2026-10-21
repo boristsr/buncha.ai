@@ -76,7 +76,7 @@ from ..tunnel.registry import registry
 from .cascade import deactivate_user, tombstone_server
 from .keys import last_used_by_key
 from .name_checks import active_server_name_taken, email_taken, username_taken
-from .snippets import client_base_url, render_snippets, validated_base_override
+from .snippets import client_base_url, pinned_params, render_snippets, validated_base_override
 
 TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates"
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
@@ -1189,11 +1189,13 @@ async def keys_config(
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
     base_url: str | None = Query(None),
+    include_params: bool = Query(False),
 ):
     """Per-key ready-to-paste client configs for common tools (#123): OpenCode, Codex, Claude
     Code, Open WebUI and a generic OpenAI-compatible block. Snippets reference the key only as
     ``$LLM_ROUTER_API_KEY`` — the secret was shown once at creation and is never re-read here.
-    ``?base_url=`` overrides the public base the snippets print; invalid values are ignored."""
+    ``?base_url=`` overrides the public base the snippets print; invalid values are ignored.
+    ``?include_params=1`` embeds the baked model's pinned generation params (#150/#151)."""
     if user is None:
         return RedirectResponse("/login", status_code=303)
     record = await db.get(ClientKey, key_id)
@@ -1205,6 +1207,7 @@ async def keys_config(
         override = None
     base = override or client_base_url(get_settings(), request)
     default_model = await _default_catalog_model_id(db, user)
+    params = await pinned_params(db, user, default_model) if include_params else None
     return render(
         request,
         "keys_config.html",
@@ -1212,7 +1215,9 @@ async def keys_config(
         key=record,
         base_url=base,
         model=default_model,
-        tools=render_snippets(base, default_model),
+        include_params=include_params,
+        params_injected=bool(params),
+        tools=render_snippets(base, default_model, params),
     )
 
 

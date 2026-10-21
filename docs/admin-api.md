@@ -379,8 +379,12 @@ schema (`ServerCreate`, `KeyCreate`, `VirtualProfileCreate`, `UserCreate`, …).
 - `GET /keys` → list (with derived `last_used_at`). `DELETE /keys/{id}` (204).
 - `GET /keys/{id}/snippets` → ready-to-paste client configs for OpenCode, Codex, Claude Code,
   Open WebUI and a generic OpenAI-compatible block (`?base_url=`, `?model=` optional); the
-  snippets reference the key only as `$LLM_ROUTER_API_KEY`, never the secret. Page equivalent:
-  the **Config** link on each active key row (#123).
+  snippets reference the key only as `$LLM_ROUTER_API_KEY`, never the secret. `?include_params=1`
+  (#151) also embeds the baked model's pinned generation params (#150 store) where the tool
+  carries per-model options — OpenCode `models.<id>.options`, Codex `model_max_output_tokens` /
+  `model_reasoning_effort` (other params as a comment, since unknown config.toml keys break
+  Codex), and the example request body; off by default, and models without pinned params render
+  identically. Page equivalent: the **Config** link on each active key row (#123).
 
 ### Virtual profiles (`/virtual`)
 - `POST /virtual` `{name, strategy(any|best|fastest|custom), entries:[model ids], share_scope, share_user_ids}`.
