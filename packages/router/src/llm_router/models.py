@@ -216,6 +216,12 @@ class ServerModel(SQLModel, table=True):
     status: ModelStatus = ModelStatus.ready
     cost_in_per_mtok: float | None = None
     cost_out_per_mtok: float | None = None
+    # Admin-set generation defaults for this model on this server (#150): a JSON object of
+    # top-level request fields the proxy injects into chat completions / completions /
+    # responses bodies — but only where the request left the field unset; request values
+    # always win. Like the cost columns, discovery never rewrites it, so a stored default
+    # survives health-check refreshes.
+    params_json: str = Field(default="{}", sa_column=Column(Text))
     # Soft-delete tombstone (#88): a model that vanished from a re-online server is kept (for
     # analytics and its stored context/cost/capabilities) but stops being routed or presented.
     # Set when it disappears; cleared when the engine advertises it again ("may be available later").

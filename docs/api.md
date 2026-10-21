@@ -68,6 +68,14 @@ own — turn-based, text-first, mapped onto the streaming chat surface — as §
 namespaced id (`apoc/qwen3.8-next`) to the engine's own bare id (`qwen3.8-next`). An engine
 never sees the router's namespace.
 
+**Per-model generation defaults (#150)** are then filled in: when the routed model has defaults
+stored (the **Params** page, or `PATCH /admin/api/v1/model-params/{row_id}`), every field of that
+JSON object is added to the body — but only for fields the request did **not** set. A value your
+request sent is never overwritten. This applies to chat completions, completions, and responses
+requests; embeddings, image, audio, and moderation bodies are forwarded with no injection, and
+warm-up probes never carry them. Request-defining fields (`model`, `messages`, `input`, `prompt`,
+`stream`, `previous_response_id`) cannot carry a default at all.
+
 **Multipart** bodies (file uploads) are also forwarded byte-for-byte, and only the `model`
 part is edited — the replacement is spliced into the existing part in place rather than
 re-encoding the form, so binary file parts, boundaries, and every other field survive

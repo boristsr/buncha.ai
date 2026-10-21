@@ -1,0 +1,502 @@
+"""Per-model generation defaults (#150): stored per (server, model), injected fill-missing-only.
+
+The stored blob is a free-form JSON object of top-level request fields — the maintainer's own
+OpenCode config shape (temperature / top_p / top_k / min_p / presence_penalty /
+repetition_penalty) plus engine extras (reasoning_effort, chat_template_kwargs). Three
+surfaces are covered here:
+
+- proxy dispatch: chat completions / completions / responses bodies get the stored fields the
+  request omitted; a field the request sent is never overwritten; embeddings bodies and warm
+  probes are never injected; the defaults follow a model onto its sticky responses chain;
+- storage: re-discovery never rewrites the column (the cost-column precedent), and a
+  hand-broken blob behaves as "no defaults" instead of breaking routing;
+- admin surfaces: the Model params page (save / clear / reject / copy / apply / owner-or-admin
+  visibility) and its REST mirror /admin/api/v1/model-params.
+
+The mock engine records every body it receives in _SEEN, so "what the engine actually got" is
+asserted directly — the only witness that matters for an injection feature.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import socket
+import uuid
+from datetime import UTC, datetime, timedelta
+
+import httpx
+import uvicorn
+from fastapi import FastAPI, Request
+from sqlmodel import select
+
+from llm_router.auth.tokens import generate_admin_token, generate_client_key, hash_token
+from llm_router.db import get_session_factory
+from llm_router.main import app
+from llm_router.models import (
+    AdminApiToken,
+    ClientKey,
+    ConnectMode,
+    KeyPriority,
+    Server,
+    ServerModel,
+    User,
+)
+from llm_router.proxy.discovery import discover_server
+from llm_router.security import hash_password
+
+ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+DEAD_ENGINE = "http://127.0.0.1:59997"
+
+# The maintainer's OpenCode sampling settings (dotfiles/opencode/opencode.json) — the initial
+# param shape this feature was designed around.
+DEFAULTS = {
+    "temperature": 1.0,
+    "top_p": 0.95,
+    "top_k": 20,
+    "min_p": 0.0,
+    "presence_penalty": 0.0,
+    "repetition_penalty": 1.0,
+    "reasoning_effort": "high",
+    "chat_template_kwargs": {"enable_thinking": False},
+}
+
+
+# --------------------------------------------------------------------------- echo engine
+# Records every JSON body each endpoint receives, keyed by serving port, in arrival order.
+# Model ids are port-unique so one test's servers never collide with another's routing.
+engine_app = FastAPI()
+_SEEN: dict[int, list[dict]] = {}
+
+
+def _record(request: Request, body: dict) -> None:
+    _SEEN.setdefault(request.url.port, []).append(body)
+
+
+@engine_app.get("/v1/models")
+async def _models(request: Request):
+    port = request.url.port
+    return {"object": "list", "data": [
+        {"id": f"chat-{port}", "object": "model", "owned_by": "mock", "context_length": 4096},
+        {"id": f"embed-{port}", "object": "model", "owned_by": "mock"},
+    ]}
+
+
+@engine_app.post("/v1/chat/completions")
+async def _chat(request: Request):
+    body = await request.json()
+    _record(request, body)
+    return {
+        "id": "chatcmpl-p150", "object": "chat.completion", "model": body.get("model"),
+        "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"},
+                     "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+    }
+
+
+@engine_app.post("/v1/completions")
+async def _completions(request: Request):
+    body = await request.json()
+    _record(request, body)
+    return {
+        "id": "cmpl-p150", "object": "text_completion", "model": body.get("model"),
+        "choices": [{"index": 0, "text": "ok", "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+    }
+
+
+@engine_app.post("/v1/embeddings")
+async def _embed(request: Request):
+    body = await request.json()
+    _record(request, body)
+    return {"object": "list", "model": body.get("model"),
+            "data": [{"object": "embedding", "embedding": [0.1, 0.2, 0.3], "index": 0}]}
+
+
+@engine_app.post("/v1/responses")
+async def _responses(request: Request):
+    body = await request.json()
+    _record(request, body)
+    return {
+        "id": f"resp-p150-{uuid.uuid4().hex[:8]}", "object": "response",
+        "model": body.get("model"), "status": "completed",
+        "output": [{"type": "message", "content": [{"type": "output_text", "text": "hi"}]}],
+    }
+
+
+# --------------------------------------------------------------------------- harness (test_proxy pattern)
+def _free_port() -> int:
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+async def _start(server_app: FastAPI, port: int):
+    config = uvicorn.Config(server_app, host="127.0.0.1", port=port, log_level="warning", lifespan="on")
+    server = uvicorn.Server(config)
+    task = asyncio.create_task(server.serve())
+    for _ in range(200):
+        if server.started:
+            return server, task
+        await asyncio.sleep(0.05)
+    raise RuntimeError(f"server on port {port} failed to start")
+
+
+async def _shutdown(*pairs) -> None:
+    for server, task in pairs:
+        if server is not None:
+            server.should_exit = True
+        if task is not None:
+            try:
+                await asyncio.wait_for(task, timeout=5)
+            except (TimeoutError, asyncio.CancelledError, Exception):
+                pass
+
+
+async def _admin_id() -> int:
+    factory = get_session_factory()
+    async with factory() as session:
+        admin = (await session.exec(select(User).where(User.username == ADMIN_USER))).first()
+        assert admin is not None and admin.id is not None
+        return admin.id
+
+
+async def _create_key(user_id: int) -> str:
+    raw = generate_client_key()
+    async with get_session_factory()() as session:
+        session.add(ClientKey(
+            user_id=user_id, name="p150-key", key_hash=hash_token(raw),
+            key_prefix="sk-lr-test", priority=KeyPriority.medium, privacy_mode=False,
+        ))
+        await session.commit()
+    return raw
+
+
+async def _create_server(owner_id: int, engine_port: int, *, single_model: bool = False) -> tuple[int, str]:
+    name = f"p150-{uuid.uuid4().hex[:8]}"
+    async with get_session_factory()() as session:
+        server = Server(
+            owner_id=owner_id, name=name, connect_mode=ConnectMode.direct,
+            engine_url=f"http://127.0.0.1:{engine_port}", single_model_mode=single_model,
+        )
+        session.add(server)
+        await session.commit()
+        await session.refresh(server)
+        sid = server.id
+    await discover_server(sid)  # first health check doubles as discovery (§6.6)
+    return sid, name
+
+
+async def _model_row(server_id: int, model_id: str) -> ServerModel:
+    async with get_session_factory()() as session:
+        row = (await session.exec(select(ServerModel).where(
+            ServerModel.server_id == server_id, ServerModel.model_id == model_id
+        ))).first()
+        assert row is not None and row.id is not None
+        return row
+
+
+async def _set_params(row_id: int, blob: str) -> None:
+    async with get_session_factory()() as session:
+        row = await session.get(ServerModel, row_id)
+        assert row is not None
+        row.params_json = blob
+        session.add(row)
+        await session.commit()
+
+
+async def _read_params(row_id: int) -> str:
+    async with get_session_factory()() as session:
+        row = await session.get(ServerModel, row_id)
+        assert row is not None
+        return row.params_json
+
+
+# --------------------------------------------------------------------------- proxy injection
+async def test_defaults_fill_only_the_fields_the_request_omitted():
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(engine_app, engine_port)
+    router = await _start(app, router_port)
+    try:
+        admin_id = await _admin_id()
+        key = await _create_key(admin_id)
+        sid, name = await _create_server(admin_id, engine_port)
+        row = await _model_row(sid, f"chat-{engine_port}")
+        await _set_params(row.id, json.dumps(DEFAULTS))
+
+        async with httpx.AsyncClient(
+            base_url=f"http://127.0.0.1:{router_port}",
+            headers={"Authorization": f"Bearer {key}"},
+        ) as client:
+            plain = await client.post(
+                "/v1/chat/completions",
+                json={"model": f"{name}/chat-{engine_port}",
+                      "messages": [{"role": "user", "content": "hi"}]},
+            )
+            assert plain.status_code == 200, plain.text
+            picked = await client.post(
+                "/v1/chat/completions",
+                json={"model": f"{name}/chat-{engine_port}",
+                      "messages": [{"role": "user", "content": "hi again"}],
+                      "temperature": 0.3, "top_k": 5, "reasoning_effort": "low"},
+            )
+            assert picked.status_code == 200, picked.text
+
+        first, second = _SEEN[engine_port]
+        # The unmodified request gets every stored field, and the model is still rewritten bare.
+        assert first["model"] == f"chat-{engine_port}"
+        for key_name, value in DEFAULTS.items():
+            assert first.get(key_name) == value, f"{key_name} should have been injected"
+        # Fields the requester sent win verbatim; the rest of the blob still fills in.
+        assert second["temperature"] == 0.3 and second["top_k"] == 5 and second["reasoning_effort"] == "low"
+        assert second["top_p"] == DEFAULTS["top_p"] and second["min_p"] == DEFAULTS["min_p"]
+        # Nested engine extras ride through untouched (top-level fill-missing only).
+        assert second["chat_template_kwargs"] == {"enable_thinking": False}
+    finally:
+        await _shutdown(engine, router)
+
+
+async def test_completions_get_defaults_embeddings_do_not():
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(engine_app, engine_port)
+    router = await _start(app, router_port)
+    try:
+        admin_id = await _admin_id()
+        key = await _create_key(admin_id)
+        sid, name = await _create_server(admin_id, engine_port)
+        blob = json.dumps({"temperature": 1.0, "max_tokens": 128})
+        await _set_params((await _model_row(sid, f"chat-{engine_port}")).id, blob)
+        await _set_params((await _model_row(sid, f"embed-{engine_port}")).id, blob)
+
+        async with httpx.AsyncClient(
+            base_url=f"http://127.0.0.1:{router_port}",
+            headers={"Authorization": f"Bearer {key}"},
+        ) as client:
+            comp = await client.post(
+                "/v1/completions",
+                json={"model": f"{name}/chat-{engine_port}", "prompt": "hi"},
+            )
+            assert comp.status_code == 200, comp.text
+            emb = await client.post(
+                "/v1/embeddings", json={"model": f"{name}/embed-{engine_port}", "input": "hi"}
+            )
+            assert emb.status_code == 200, emb.text
+
+        comp_body, emb_body = _SEEN[engine_port]
+        assert comp_body.get("temperature") == 1.0 and comp_body.get("max_tokens") == 128
+        # The embeddings row carries the very same blob — the endpoint gate, not the blob,
+        # is what keeps sampling fields out of an embeddings body.
+        assert "temperature" not in emb_body and "max_tokens" not in emb_body
+        assert set(emb_body) == {"model", "input"}
+    finally:
+        await _shutdown(engine, router)
+
+
+async def test_defaults_reapply_on_a_sticky_responses_chain():
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(engine_app, engine_port)
+    router = await _start(app, router_port)
+    try:
+        admin_id = await _admin_id()
+        key = await _create_key(admin_id)
+        sid, name = await _create_server(admin_id, engine_port)
+        await _set_params((await _model_row(sid, f"chat-{engine_port}")).id,
+                          json.dumps({"temperature": 1.0, "top_p": 0.95}))
+
+        async with httpx.AsyncClient(
+            base_url=f"http://127.0.0.1:{router_port}",
+            headers={"Authorization": f"Bearer {key}"},
+        ) as client:
+            created = await client.post(
+                "/v1/responses", json={"model": f"{name}/chat-{engine_port}", "input": "hi"}
+            )
+            assert created.status_code == 200, created.text
+            rid = created.json()["id"]
+            follow = await client.post(
+                "/v1/responses",
+                json={"model": f"{name}/chat-{engine_port}", "input": "again",
+                      "previous_response_id": rid},
+            )
+            assert follow.status_code == 200, follow.text
+
+        first, second = _SEEN[engine_port]
+        assert first.get("temperature") == 1.0 and first["input"] == "hi"
+        # The chain really stuck (the id reached the engine), and the sticky turn re-sees the
+        # same defaults — sticky routing resolves the persisted model row, not a synthetic one.
+        assert second["previous_response_id"] == rid
+        assert second.get("temperature") == 1.0 and second.get("top_p") == 0.95
+    finally:
+        await _shutdown(engine, router)
+
+
+async def test_warm_probe_never_carries_the_defaults():
+    """#103 × #150: the internal 1-token warm-up probe is the router's own body — stored
+    defaults must not ride on it (max_tokens 128 on a probe could turn a warm-up into a load
+    storm), and the client request it precedes still gets them."""
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(engine_app, engine_port)
+    router = await _start(app, router_port)
+    try:
+        admin_id = await _admin_id()
+        key = await _create_key(admin_id)
+        sid, name = await _create_server(admin_id, engine_port, single_model=True)
+        await _set_params((await _model_row(sid, f"chat-{engine_port}")).id,
+                          json.dumps({"max_tokens": 128, "temperature": 1.0}))
+
+        async with httpx.AsyncClient(
+            base_url=f"http://127.0.0.1:{router_port}",
+            headers={"Authorization": f"Bearer {key}"},
+        ) as client:
+            resp = await client.post(
+                "/v1/chat/completions",
+                json={"model": f"{name}/chat-{engine_port}",
+                      "messages": [{"role": "user", "content": "real"}]},
+            )
+            assert resp.status_code == 200, resp.text
+
+        bodies = _SEEN[engine_port]
+        probes = [b for b in bodies if b.get("messages", [{}])[0].get("content") == "warmup"]
+        reals = [b for b in bodies if b not in probes]
+        assert probes, "the warm gate must have probed this opaque single-model engine"
+        for probe in probes:
+            assert probe["max_tokens"] == 1
+            assert "temperature" not in probe
+        assert any(b.get("max_tokens") == 128 and b.get("temperature") == 1.0 for b in reals), \
+            "the real request must still receive the defaults"
+        assert any(b["messages"][0]["content"] == "real" for b in reals)
+    finally:
+        await _shutdown(engine, router)
+
+
+async def test_stored_params_survive_rediscovery():
+    """The write path validates, the storage path endures: a second discovery pass rewrites
+    context/capabilities/status but must never touch params_json (the cost-column precedent)."""
+    engine_port = _free_port()
+    engine = await _start(engine_app, engine_port)
+    try:
+        admin_id = await _admin_id()
+        sid, _name = await _create_server(admin_id, engine_port)
+        row = await _model_row(sid, f"chat-{engine_port}")
+        blob = json.dumps({"temperature": 1.0, "top_k": 20})
+        await _set_params(row.id, blob)
+        await discover_server(sid)  # a second health-check pass must not rewrite the column
+        assert await _read_params(row.id) == blob
+    finally:
+        await _shutdown(engine)
+
+
+async def test_a_malformed_blob_behaves_as_no_defaults():
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(engine_app, engine_port)
+    router = await _start(app, router_port)
+    try:
+        admin_id = await _admin_id()
+        key = await _create_key(admin_id)
+        sid, name = await _create_server(admin_id, engine_port)
+        row = await _model_row(sid, f"chat-{engine_port}")
+        await _set_params(row.id, "{ not valid json")  # hand-broken row: validation lives on the write path
+
+        async with httpx.AsyncClient(
+            base_url=f"http://127.0.0.1:{router_port}",
+            headers={"Authorization": f"Bearer {key}"},
+        ) as client:
+            resp = await client.post(
+                "/v1/chat/completions",
+                json={"model": f"{name}/chat-{engine_port}",
+                      "messages": [{"role": "user", "content": "hi"}]},
+            )
+            assert resp.status_code == 200, resp.text
+
+        body = _SEEN[engine_port][-1]
+        assert set(body) == {"model", "messages"}  # routed exactly as if no params existed
+    finally:
+        await _shutdown(engine, router)
+
+
+# --------------------------------------------------------------------------- admin REST mirror
+async def _seed_owner() -> tuple[int, str, str]:
+    """A login-able *normal* user (owners manage their own models' params, no admin needed)."""
+    username, password = f"p150-{uuid.uuid4().hex[:8]}", "p150pass123"
+    async with get_session_factory()() as session:
+        user = User(username=username, password_hash=hash_password(password),
+                    is_admin=False, is_active=True)
+        session.add(user)
+        await session.commit()
+        await session.refresh(user)
+        return user.id, username, password
+
+
+async def _mint_admin_token(user_id: int) -> str:
+    """A bearer token for the REST mirror (the OpenAPI-advertised auth path, §10.2)."""
+    raw = generate_admin_token()
+    async with get_session_factory()() as session:
+        session.add(AdminApiToken(
+            user_id=user_id, name="p150-rest", token_hash=hash_token(raw),
+            expires_at=datetime.now(UTC) + timedelta(days=1),
+        ))
+        await session.commit()
+    return raw
+
+
+async def test_rest_mirror_scopes_lists_and_drives_patch_copy_apply():
+    """GET list scoping (stranger 404s a hidden row, owner sees their own), PATCH validation,
+    copy, apply-to-server — the whole REST surface, bearer-token authenticated, no SSR page."""
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(engine_app, engine_port)
+    router = await _start(app, router_port)
+    try:
+        admin_id = await _admin_id()
+        sid, _name = await _create_server(admin_id, engine_port)
+        chat_row = await _model_row(sid, f"chat-{engine_port}")
+        embed_row = await _model_row(sid, f"embed-{engine_port}")
+        token = await _mint_admin_token(admin_id)
+        bob_id, _u, _p = await _seed_owner()
+        bob_token = await _mint_admin_token(bob_id)
+        base = f"http://127.0.0.1:{router_port}"
+        api = "/admin/api/v1/model-params"
+        async with httpx.AsyncClient(base_url=base) as client:
+            admin_h = {"Authorization": f"Bearer {token}"}
+            bob_h = {"Authorization": f"Bearer {bob_token}"}
+
+            # A stranger's list never holds the row, and touching it 404s like the servers API.
+            listed = (await client.get(api, headers=bob_h)).json()
+            assert all(item["id"] not in (chat_row.id, embed_row.id) for item in listed)
+            patched = await client.patch(f"{api}/{chat_row.id}", headers=bob_h,
+                                         json={"params": {"temperature": 1.0}})
+            assert patched.status_code == 404
+
+            # The admin sees the rows and stores params; validation mirrors the page's.
+            listed = (await client.get(api, headers=admin_h)).json()
+            own = {item["id"]: item for item in listed if item["server_id"] == sid}
+            assert set(own) == {chat_row.id, embed_row.id}
+            patched = await client.patch(f"{api}/{chat_row.id}", headers=admin_h,
+                                         json={"params": {"temperature": 2.5,
+                                                          "chat_template_kwargs": {"e": 1}}})
+            assert patched.status_code == 200, patched.text
+            assert patched.json()["params"] == {"temperature": 2.5,
+                                                "chat_template_kwargs": {"e": 1}}
+            assert json.loads(await _read_params(chat_row.id)) == {"temperature": 2.5,
+                                                                   "chat_template_kwargs": {"e": 1}}
+            bad = await client.patch(f"{api}/{chat_row.id}", headers=admin_h,
+                                     json={"params": {"previous_response_id": "x"}})
+            assert bad.status_code == 400 and "cannot carry a default" in bad.json()["detail"]
+
+            copied = await client.post(f"{api}/{embed_row.id}/copy", headers=admin_h,
+                                       json={"copy_from": chat_row.id})
+            assert copied.status_code == 200
+            assert json.loads(await _read_params(embed_row.id)) == {"temperature": 2.5,
+                                                                    "chat_template_kwargs": {"e": 1}}
+            applied = await client.post(f"{api}/{chat_row.id}/apply-to-server", headers=admin_h)
+            assert applied.status_code == 200 and applied.json()["updated"] == 1
+
+            cleared = await client.patch(f"{api}/{chat_row.id}", headers=admin_h,
+                                         json={"params": None})
+            assert cleared.status_code == 200 and cleared.json()["params"] == {}
+            assert await _read_params(chat_row.id) == "{}"
+    finally:
+        await _shutdown(engine, router)
+
+

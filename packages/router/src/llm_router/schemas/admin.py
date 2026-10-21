@@ -413,3 +413,21 @@ class ModelCostOut(BaseModel):
 class ModelCostUpdate(BaseModel):
     cost_in_per_mtok: float | None = Field(default=None, ge=0.0)
     cost_out_per_mtok: float | None = Field(default=None, ge=0.0)
+
+
+# --------------------------------------------------------------------------- model params (#150)
+class ModelParamsOut(BaseModel):
+    id: int
+    server_id: int
+    model: str
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
+class ModelParamsUpdate(BaseModel):
+    """The params object to store; ``null`` clears the defaults."""
+
+    params: dict[str, Any] | None = None
+
+
+class ModelParamsCopy(BaseModel):
+    copy_from: int

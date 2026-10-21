@@ -39,6 +39,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from ..auth.keys import KeyPrincipal, require_client_key
 from ..config import get_settings
 from ..db import session_scope
+from ..genparams import stored_params
 from ..models import KeyPriority, ModelStatus, ResponseState, Server, ServerModel, User
 from ..names import public_id, split_prefixed
 from ..routing import sticky, warmth
@@ -117,16 +118,17 @@ class _Endpoint:
     requires_model: bool = True  # a `model` field is needed to pick candidates
     fanout: bool = False  # model optional: fall back to every authorized server
     retry_on_missing: bool = True  # upstream 404/405/501 means the engine lacks the route
+    gen_params: bool = False  # generation endpoint: per-model generation defaults apply here (#150)
 
 
 # The router's API surface (§5). Anything not listed here is answered by the catch-all.
 _ENDPOINTS: dict[str, _Endpoint] = {
     ep.path: ep for ep in (
-        _Endpoint("/v1/chat/completions"),
-        _Endpoint("/v1/completions"),
+        _Endpoint("/v1/chat/completions", gen_params=True),
+        _Endpoint("/v1/completions", gen_params=True),
         _Endpoint("/v1/embeddings"),
-        _Endpoint("/v1/responses"),
-        _Endpoint("/v1/responses/compact"),
+        _Endpoint("/v1/responses", gen_params=True),
+        _Endpoint("/v1/responses/compact", gen_params=True),
         _Endpoint("/v1/images/generations"),
         _Endpoint("/v1/images/variations"),
         _Endpoint("/v1/images/edits", multipart=True),
@@ -142,7 +144,7 @@ _ENDPOINTS: dict[str, _Endpoint] = {
 class Choice:
     server: Server
     model: str
-    sm: ServerModel | None  # None for sticky hard-routes
+    sm: ServerModel | None  # the candidate's model row (carries #150 generation defaults)
 
 
 @dataclass
@@ -564,7 +566,17 @@ async def _sticky_choices(db: AsyncSession, state: ResponseState, principal: Key
             404, "The model of this response chain is no longer available on its server",
             "invalid_request_error", code="model_not_found", param="model",
         )
-    sm = ServerModel(server_id=server.id, model_id=state.model, status=ModelStatus.ready)
+    # #150: prefer the persisted row — a synthetic one carries no stored generation defaults,
+    # and a sticky turn must see the same defaults as the turn that opened the chain.
+    sm = (await db.exec(
+        select(ServerModel).where(
+            ServerModel.server_id == server.id,
+            ServerModel.model_id == state.model,
+            ServerModel.deleted_at.is_(None),
+        )
+    )).first()
+    if sm is None:
+        sm = ServerModel(server_id=server.id, model_id=state.model, status=ModelStatus.ready)
     return [Choice(server, state.model, sm)]
 
 
@@ -703,7 +715,11 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
         resolved = ch.model if requested is not None else None
         forward_body = raw_body
         rewrite_model = requested is not None and resolved != requested
-        if rewrite_model or ignore_prev:
+        # #150: generation defaults stored on this candidate's model row. Fill-missing only:
+        # a field the requester sent is never overwritten. Applied only on generation
+        # endpoints; warm probes and multipart bodies never see them.
+        defaults = stored_params(ch.sm) if endpoint.gen_params and payload is not None else {}
+        if rewrite_model or ignore_prev or defaults:
             if payload is None:  # multipart: splice the model part, keep the file bytes intact
                 if rewrite_model:
                     rewritten = multipart.rewrite_model(raw_body, resolved)
@@ -721,6 +737,10 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                     # The chain is dropped: forwarding a foreign previous_response_id would only
                     # make the target engine reject a response it never produced.
                     new_payload.pop("previous_response_id", None)
+                for key, value in defaults.items():
+                    # setdefault is the whole #150 contract: stored defaults fill gaps the
+                    # requester left, and never touch a field the requester chose to send.
+                    new_payload.setdefault(key, value)
                 forward_body = json.dumps(new_payload).encode("utf-8")
 
         try:
