@@ -81,3 +81,21 @@ check that also discovers models. Tunnel mode needs the agent container to conne
   — `lsof -ti:8000 -sTCP:LISTEN | xargs -r kill` — or target the process by name
   (`pkill -f 'llm-router'`) / PID instead. Same discipline applies to any port OpenCode is
   testing in this machine.
+
+## Tickets and commits
+
+- **At most 1 ticket per commit.** A commit implements or advances exactly one ticket and names
+  it in the message (e.g. `fix(routing): ... (#132)`). Never carry changes for a second ticket
+  in the same commit.
+- **A ticket may have multiple commits.** Big fixes are a series of self-contained commits that
+  all reference the same ticket — each one reviewable on its own.
+- **Do not cluster tickets into large bundled commits.** Even when several fixes come out of one
+  run or touch the same files, split them: one commit per ticket.
+
+## Fixing a bug
+
+When fixing a bug: reproduce once, apply the fix, run the relevant test **exactly once** to
+confirm, then stop and report what you changed and the test result. Do not run repeated tests,
+re-run passing tests, or verify further unless the test fails. If everything passes, you can
+continue. If you think more testing is needed, mark the ticket with the labels **`done`** and
+**`needs-more-testing`**, and leave the ticket open.
