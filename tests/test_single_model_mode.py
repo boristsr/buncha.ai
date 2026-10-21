@@ -5,7 +5,11 @@ that keep one model resident — llama.cpp / LM Studio / oMLX — churn when mod
 interleave). While model X is served: X requests pile up concurrently and *skip* queued
 other-model requests; a different-model request defers — even when slots are free —
 until X's in-flight requests fully drain; the next admission is then the best-ranked
-waiter across every model (the router's request-order priority, unchanged).
+waiter across every model (the router's request-order priority, unchanged). #154 adds a
+bounded exception at the drain point: a single-model server that just served a model
+FAMILY (chat vs embedding …) prefers same-family waiters — a JIT engine reloads per
+family switch — reverting to plain global order once the best-ranked cross-family
+waiter has waited `family_affinity_max_wait_s`.
 
 Coverage: scheduler unit semantics, the acquire_slot deferral flow end-to-end, the
 registry flag refresh, admin REST create/PATCH, the web settings checkbox, and the
@@ -16,10 +20,13 @@ from __future__ import annotations
 
 import asyncio
 import os
+import time
 import uuid
 
 from fastapi.testclient import TestClient
 from sqlmodel import select
+
+from llm_router.config import get_settings
 
 from llm_router.db import get_session_factory
 from llm_router.main import app
@@ -46,10 +53,14 @@ def _sched(max_concurrent: int = 1, *, single: bool = True, owner_id: int = 100)
     )
 
 
-def _entry(rank: int, model: str, user_id: int = 200) -> QueueEntry:
+def _entry(
+    rank: int, model: str, user_id: int = 200, *, family: str = "",
+    enqueue_time: float | None = None,
+) -> QueueEntry:
     return QueueEntry(
-        rank=rank, enqueue_time=float(rank), seq=rank,
-        future=asyncio.get_running_loop().create_future(), user_id=user_id, model=model,
+        rank=rank, enqueue_time=float(rank) if enqueue_time is None else enqueue_time,
+        seq=rank, future=asyncio.get_running_loop().create_future(),
+        user_id=user_id, model=model, family=family,
     )
 
 
@@ -115,6 +126,59 @@ async def test_drain_admits_best_rank_across_models():
     sched.enqueue(late_b)
     sched.release("X")  # full drain → global best-rank waiter (B) wins
     assert late_b.future.done() and not late_a.future.done()
+
+
+async def test_drain_prefers_same_family_waiter_over_better_rank():
+    """#154: a drained single-model server prefers a waiter of the family it just served
+    — family switches are engine reloads, so the queued chat waiter is admitted before
+    the better-ranked embedding waiter; the embedding still runs once chat demand dries."""
+    sched = _sched(max_concurrent=1)
+    assert sched.try_acquire("X", "chat")  # server serves chat → last_family = chat
+    e = _entry(1, "E", family="embed", enqueue_time=time.monotonic())  # best rank…
+    c = _entry(9, "C", family="chat", enqueue_time=time.monotonic())   # …but C is same-family
+    sched.enqueue(e)
+    sched.enqueue(c)
+    assert not e.future.done() and not c.future.done()
+
+    sched.release("X")  # full drain: chat affinity → C wins despite E's better rank
+    assert c.future.done() and not e.future.done()
+
+    sched.release("C")  # no chat waiters left → affinity finds none → global order admits E
+    assert e.future.done() and e.future.result() is True
+    assert sched.current_model == "E"
+
+
+async def test_family_affinity_bound_releases_starved_waiter():
+    """Starvation bound: once the best-ranked cross-family waiter has waited past
+    `family_affinity_max_wait_s`, plain global order wins again — a family may be
+    preferred, never monopolised. (Cap set to 0 here: preference is instantly off.)"""
+    settings = get_settings()
+    old = settings.family_affinity_max_wait_s
+    settings.family_affinity_max_wait_s = 0.0
+    try:
+        sched = _sched(max_concurrent=1)
+        assert sched.try_acquire("X", "chat")
+        e = _entry(1, "E", family="embed", enqueue_time=time.monotonic())
+        c = _entry(9, "C", family="chat", enqueue_time=time.monotonic())
+        sched.enqueue(e)
+        sched.enqueue(c)
+        sched.release("X")  # bounded → global best-rank: E admitted first
+        assert e.future.done() and not c.future.done()
+    finally:
+        settings.family_affinity_max_wait_s = old
+
+
+async def test_multi_model_servers_never_apply_family_affinity():
+    """Affinity is a single-model-engine concern only: a multi-model server keeps plain
+    global drain order even when every waiter declares a family."""
+    sched = _sched(max_concurrent=1, single=False)
+    assert sched.try_acquire("X", "chat")
+    e = _entry(1, "E", family="embed", enqueue_time=time.monotonic())
+    c = _entry(9, "C", family="chat", enqueue_time=time.monotonic())
+    sched.enqueue(e)
+    sched.enqueue(c)
+    sched.release("X")
+    assert e.future.done() and not c.future.done()
 
 
 async def test_drain_admits_same_model_backlog_concurrently():

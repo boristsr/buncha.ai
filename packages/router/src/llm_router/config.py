@@ -130,6 +130,11 @@ class Settings(BaseSettings):
     queue_global_depth: int = 256
     queue_per_server_factor: int = 10
     queue_wait_timeout_s: float = 60.0
+    # Family affinity on single-model servers (#154): how long a drained single-model
+    # server may keep preferring the model family (chat vs embedding, …) it just served
+    # before plain global queue order wins again. 0 disables the preference. Must stay
+    # below queue_wait_timeout_s so preferred-over waiters never starve past their 504.
+    family_affinity_max_wait_s: float = 30.0
     pin_ttl_s: int = 600
     # Virtual-model stickiness (#82): how long a server's "last used model" signal stays fresh. A
     # virtual profile prefers that model (known to be resident there) over a pool model that may have

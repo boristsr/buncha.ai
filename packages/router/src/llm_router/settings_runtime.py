@@ -29,6 +29,7 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     "queue_global_depth": (int, 1, 100_000),
     "queue_per_server_factor": (int, 1, 1000),
     "queue_wait_timeout_s": (float, 0.0, 3600.0),
+    "family_affinity_max_wait_s": (float, 0.0, 3600.0),  # #154, read per drain
     "pin_ttl_s": (int, 1, 86_400),
     "keepalive_interval_s": (float, 0.5, 300.0),
     "rate_limit_per_key_per_min": (int, 0, 1_000_000),

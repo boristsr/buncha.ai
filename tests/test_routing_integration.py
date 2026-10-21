@@ -97,6 +97,19 @@ def _make_recording_engine(
             "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
         }
 
+    @app.post("/v1/embeddings")
+    async def _embeddings(request: Request):
+        body = await request.json()
+        model = body.get("model")
+        start = time.monotonic()
+        await asyncio.sleep(delays[model])
+        runs.append((model, start, time.monotonic()))
+        return {
+            "object": "list", "model": model,
+            "data": [{"object": "embedding", "embedding": [0.1, 0.2, 0.3], "index": 0}],
+            "usage": {"prompt_tokens": 1, "total_tokens": 1},
+        }
+
     return app
 
 
@@ -360,6 +373,149 @@ async def test_single_model_mode_never_interleaves_models_on_a_server():
         assert ys[0][1] >= max(x[2] for x in xs), "Y must wait for X's complete drain"
         # (d) X1 and X2 ran concurrently (same-model batch keeps engine throughput)
         assert xs[1][1] < xs[0][2], "same-model requests must run concurrently, not serialize"
+    finally:
+        settings.warm_guard_enabled = True
+        await _shutdown(engine, router)
+
+
+async def test_single_model_mode_defers_embeddings_across_model_types():
+    """#154 repro step: the #98 gate must span model *families*, not just chat models. On a
+    single-model server with a chat batch in flight, an embedding request for a different
+    model must defer until the batch fully drains — and symmetrically, a fresh chat request
+    must defer while an embedding batch is in flight. The recording engine proves what the
+    engine itself saw: cross-family runs never overlap."""
+    uid = uuid.uuid4().hex[:8]
+    model_x, model_e, model_c = f"smmx-{uid}", f"embed-{uid}", f"smmc-{uid}"
+    delays = {model_x: 0.6, model_e: 1.0, model_c: 0.6}
+    runs: list[tuple[str, float, float]] = []
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(_make_recording_engine(delays, runs), engine_port)
+    router = await _start(router_app, router_port)
+    settings = get_settings()
+    settings.warm_guard_enabled = False  # same harness choice as the #98 acceptance test
+    try:
+        admin_id = await _admin_id()
+        key = await _create_key(admin_id)
+        server_id = await _create_server(
+            admin_id, engine_port, max_concurrent=2, single_model_mode=True
+        )
+        assert await _wait_models(server_id)
+
+        headers = {"Authorization": f"Bearer {key}"}
+
+        async def ask_chat(model: str) -> int:
+            async with httpx.AsyncClient(
+                base_url=f"http://127.0.0.1:{router_port}", headers=headers, timeout=30
+            ) as cl:
+                r = await cl.post(
+                    "/v1/chat/completions",
+                    json={"model": model, "messages": [{"role": "user", "content": "hi"}]},
+                )
+                return r.status_code
+
+        async def ask_embed(model: str) -> int:
+            async with httpx.AsyncClient(
+                base_url=f"http://127.0.0.1:{router_port}", headers=headers, timeout=30
+            ) as cl:
+                r = await cl.post("/v1/embeddings", json={"model": model, "input": "hi"})
+                return r.status_code
+
+        t_x1 = asyncio.create_task(ask_chat(model_x))
+        await asyncio.sleep(0.2)  # X1 in flight on the engine…
+        t_e1 = asyncio.create_task(ask_embed(model_e))
+        await asyncio.sleep(0.1)  # …E1 sits deferred in the admission queue…
+        t_x2 = asyncio.create_task(ask_chat(model_x))  # …same-model arrival joins the batch
+        await asyncio.sleep(0.8)  # ≈1.1s mark: E1's embedding batch is mid-run
+        t_c1 = asyncio.create_task(ask_chat(model_c))  # …a fresh chat arrives mid-embed-batch
+
+        statuses = await asyncio.gather(t_x1, t_e1, t_x2, t_c1)
+        assert statuses == [200, 200, 200, 200], "deferral must queue, not reject (no 503/504 here)"
+
+        runs.sort(key=lambda r: r[1])
+        xs = [r for r in runs if r[0] == model_x]
+        es = [r for r in runs if r[0] == model_e]
+        cs = [r for r in runs if r[0] == model_c]
+        assert len(xs) == 2 and len(es) == 1 and len(cs) == 1
+
+        # (a) no cross-family overlap on the engine, ever — chat runs vs embedding run
+        for x in xs + cs:
+            for e in es:
+                assert x[2] <= e[1] + 1e-6 or e[2] <= x[1] + 1e-6, f"cross-family overlap: {x} vs {e}"
+        # (b) batch affinity: the later X joined the batch before the queued embedding got its turn
+        assert xs[1][1] < es[0][1], "same-model arrival must skip the deferred embedding waiter"
+        # (c) full drain before the family switch
+        assert es[0][1] >= max(x[2] for x in xs) - 0.05, "embedding must wait for the chat drain"
+        # (d) symmetrically: the late chat defers until the embedding batch drains
+        assert cs[0][1] >= es[0][2] - 0.05, "chat must wait for the embedding batch to drain"
+        # (e) same-model batch still runs concurrently (admission, not serialization)
+        assert xs[1][1] < xs[0][2], "same-model requests must run concurrently, not serialize"
+    finally:
+        settings.warm_guard_enabled = True
+        await _shutdown(engine, router)
+
+
+async def test_single_model_mode_drain_prefers_same_family_end_to_end():
+    """#154 at engine level: the embedding request was queued BEFORE the chat request,
+    yet the chat batch drains to the chat waiter first — one engine reload for the whole
+    chat sequence instead of a chat→embed→chat alternation — and the embedding runs right
+    after chat demand dries. The recording engine shows the actual served order."""
+    uid = uuid.uuid4().hex[:8]
+    model_x, model_c, model_e = f"affx-{uid}", f"affc-{uid}", f"embed-{uid}"
+    delays = {model_x: 0.6, model_c: 0.6, model_e: 0.5}
+    runs: list[tuple[str, float, float]] = []
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(_make_recording_engine(delays, runs), engine_port)
+    router = await _start(router_app, router_port)
+    settings = get_settings()
+    settings.warm_guard_enabled = False  # admission-order semantics only
+    try:
+        admin_id = await _admin_id()
+        key = await _create_key(admin_id)
+        server_id = await _create_server(
+            admin_id, engine_port, max_concurrent=1, single_model_mode=True
+        )
+        assert await _wait_models(server_id)
+
+        headers = {"Authorization": f"Bearer {key}"}
+
+        async def ask_chat(model: str) -> int:
+            async with httpx.AsyncClient(
+                base_url=f"http://127.0.0.1:{router_port}", headers=headers, timeout=30
+            ) as cl:
+                r = await cl.post(
+                    "/v1/chat/completions",
+                    json={"model": model, "messages": [{"role": "user", "content": "hi"}]},
+                )
+                return r.status_code
+
+        async def ask_embed(model: str) -> int:
+            async with httpx.AsyncClient(
+                base_url=f"http://127.0.0.1:{router_port}", headers=headers, timeout=30
+            ) as cl:
+                r = await cl.post("/v1/embeddings", json={"model": model, "input": "hi"})
+                return r.status_code
+
+        t_x = asyncio.create_task(ask_chat(model_x))
+        await asyncio.sleep(0.2)  # X in flight on the engine…
+        t_e = asyncio.create_task(ask_embed(model_e))  # …embedding queued FIRST…
+        await asyncio.sleep(0.1)
+        t_c = asyncio.create_task(ask_chat(model_c))   # …chat waiter queued after it
+
+        statuses = await asyncio.gather(t_x, t_e, t_c)
+        assert statuses == [200, 200, 200], statuses
+
+        order = [m for m, _, _ in sorted(runs, key=lambda r: r[1])]
+        assert order == [model_x, model_c, model_e], (
+            f"drain affinity expected X→C→E, the engine actually saw {order}"
+        )
+        order = [m for m, _, _ in sorted(runs, key=lambda r: r[1])]
+        assert order == [model_x, model_c, model_e], (
+            f"drain affinity expected X→C→E, the engine actually saw {order}"
+        )
+        chat = [r for r in runs if r[0] in (model_x, model_c)]
+        embed = next(r for r in runs if r[0] == model_e)
+        # One family switch for the whole run, and only after the chat sequence fully drained.
+        assert embed[1] >= max(c[2] for c in chat) - 0.05
     finally:
         settings.warm_guard_enabled = True
         await _shutdown(engine, router)

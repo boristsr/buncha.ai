@@ -12,9 +12,14 @@ and can kill in-flight requests — when models interleave). While model X is be
 served, requests for X are admitted ahead of queued other-model requests (batch
 affinity: same-model arrivals "skip" the deferred ones); a request for a different
 model is deferred — even when slots are free — until X's in-flight requests have all
-drained. When the server goes fully idle the next admission is the best-ranked waiter
-across every model (the router's request-order priority: owner pass, then
-`(rank, enqueue_time, seq)`), so deferral never reorders the priority queue.
+drained. When the server goes fully idle the next admission is normally the best-ranked
+waiter across every model (the router's request-order priority: owner pass, then
+`(rank, enqueue_time, seq)`). #154 adds one exception at the drain point: the server
+prefers a waiter of the model FAMILY it just served (chat vs embedding etc.), because on
+a JIT engine every family switch is a model reload and alternating families every drain
+turns each switch into churn. The `family_affinity_max_wait_s` bound reverts to plain
+global order once the best-ranked cross-family waiter has waited past it, so the
+preference can never starve a family.
 
 All state is in-memory (single-process v1 target — §2.3); the small interfaces here
 are the swap point for a shared backend later.
@@ -46,6 +51,9 @@ class QueueEntry:
     # Engine model id this waiter targets ("" = model-agnostic: capability endpoints,
     # pre-#98 callers). Only consulted by single-model servers' affinity logic.
     model: str = field(compare=False, default="")
+    # Model family of the target ("chat"/"embed"/"image"/...; "" = unclassified). #154:
+    # a drained single-model server prefers waiters of the family it just served.
+    family: str = field(compare=False, default="")
 
 
 class ServerScheduler:
@@ -68,6 +76,11 @@ class ServerScheduler:
         self.single_model_mode = single_model_mode
         self.active_by_model: dict[str, int] = {}
         self.current_model: str | None = None
+        # Family affinity (#154): model → family memo learned at each admission, and the
+        # family the dispatcher last served (None until a classified request arrives —
+        # legacy/uncallibrated callers pass family "" and keep plain #98 semantics).
+        self.family_of: dict[str, str] = {}
+        self.last_family: str | None = None
         # Warm-handoff guard (#103): models with an internal warm-up probe in flight. While a
         # model is probing, no slot — even a free one — may be granted to a request for it:
         # the engine is mid-load, and a real request landing in that window is refused.
@@ -90,18 +103,24 @@ class ServerScheduler:
         """#98: a single-model server busy on some model admits only that model's requests."""
         return bool(self.active_by_model) and model not in self.active_by_model
 
-    def _occupy(self, model: str) -> None:
+    def _occupy(self, model: str, family: str | None = None) -> None:
         self.active += 1
         self.active_by_model[model] = self.active_by_model.get(model, 0) + 1
         self.current_model = model
+        if family:
+            self.family_of[model] = family
+        served_family = family or self.family_of.get(model) or ""
+        if served_family:
+            self.last_family = served_family
 
-    def try_acquire(self, model: str = "") -> bool:
+    def try_acquire(self, model: str = "", family: str = "") -> bool:
         """Non-blocking slot grab (§5 step 7). Returns True if a slot was taken.
 
         A single-model server rejects a different-model grab even when slots are free:
         that request must wait for the current model's batch to drain (#98). A model
         with a warm-up probe in flight is also rejected (#103): the probe itself is
-        the request that triggers the engine-side load.
+        the request that triggers the engine-side load. `family` records the target's
+        model family for #154 drain-point affinity ("" = unclassified).
         """
         if self.closed or self.active >= self.max_concurrent:
             return False
@@ -109,7 +128,7 @@ class ServerScheduler:
             return False
         if self.single_model_mode and self._model_gate_closed(model):
             return False
-        self._occupy(model)
+        self._occupy(model, family)
         return True
 
     def begin_probe(self, model: str) -> None:
@@ -190,6 +209,66 @@ class ServerScheduler:
             heapq.heappush(heap, entry)
         return found
 
+    def _peek_head(self) -> QueueEntry | None:
+        """Best-ranked live waiter across both heaps, without popping (affinity peek)."""
+        best: QueueEntry | None = None
+        for heap in (self.owner_heap, self.shared_heap):
+            for entry in heap:
+                if entry.cancelled:
+                    continue
+                if best is None or (entry.rank, entry.enqueue_time, entry.seq) < (
+                    best.rank, best.enqueue_time, best.seq
+                ):
+                    best = entry
+        return best
+
+    def _pop_for_family(self, family: str) -> QueueEntry | None:
+        """Owner→shared passes restricted to waiters of `family` (#154 drain affinity).
+
+        Same stash-rescan shape as _pop_for_model: order and the two passes preserved."""
+        stashed: list[tuple[list[QueueEntry], QueueEntry]] = []
+        found: QueueEntry | None = None
+        for heap in (self.owner_heap, self.shared_heap):
+            while heap:
+                entry = heapq.heappop(heap)
+                if entry.cancelled:
+                    continue
+                if entry.family == family:
+                    found = entry
+                    break
+                stashed.append((heap, entry))
+            if found is not None:
+                break
+        for heap, entry in stashed:
+            heapq.heappush(heap, entry)
+        return found
+
+    def _pop_affine(self) -> QueueEntry | None:
+        """Idle/drain-point admission, #98 base + #154 family affinity.
+
+        Base: best-ranked waiter across all models (_pop_next, unchanged). Exception:
+        when the server just served family F and the best-ranked waiter targets another
+        family, prefer the best waiter of F — a JIT engine reloads per family switch,
+        and alternating families every drain turns every switch into churn (the 5700xt
+        batchsoak: chat batch → embedding batch → chat batch… each alternation a swap
+        window, 503 model_warming + instant 500/502s). Starvation bound: once the
+        best-ranked cross-family waiter has waited `family_affinity_max_wait_s`, plain
+        global order wins again, so a family can be preferred, never monopolised.
+        """
+        head = self._peek_head()
+        if head is None:
+            return None
+        if (
+            self.single_model_mode and self.last_family
+            and head.family != self.last_family
+            and (time.monotonic() - head.enqueue_time)
+            < get_settings().family_affinity_max_wait_s
+        ):
+            entry = self._pop_for_family(self.last_family)
+            if entry is not None:
+                return entry
+        return self._pop_next(exclude=self.probing or None)
+
     def _active_model_order(self) -> list[str]:
         # Batch the model just served first, then any other in-flight models (only
         # reachable when the flag was enabled mid-batch).
@@ -215,12 +294,12 @@ class ServerScheduler:
                     if entry is not None:
                         break
             else:
-                # Idle (or multi-model mode): the best-ranked waiter across all models —
-                # the router's request-order priority, exactly as before (§6.2).
-                entry = self._pop_next(exclude=self.probing or None)
+                # Idle/drain point (or multi-model mode): #98 global order, with the #154
+                # same-family preference on single-model servers.
+                entry = self._pop_affine()
             if entry is None:
                 break
-            self._occupy(entry.model)
+            self._occupy(entry.model, entry.family)
             self.queued -= 1
             if not entry.future.done():
                 entry.future.set_result(True)
@@ -246,6 +325,7 @@ class ServerScheduler:
         self.queued = 0
         self.active_by_model.clear()
         self.current_model = None
+        self.last_family = None  # family bias is only meaningful for a live batch sequence
         self.probing.clear()
 
 
@@ -307,18 +387,21 @@ class Slot:
 
 
 async def acquire_slot(
-    server: Server, user_id: int, rank: int, model: str = ""
+    server: Server, user_id: int, rank: int, model: str = "", family: str = ""
 ) -> Slot:
     """Acquire a slot on `server`, queueing (priority-ordered) if it is saturated.
 
     `model` is the engine model id the request targets; on a `single_model_mode` server
     a different-model request queues until the model being served drains (#98).
+    `family` is that model's family ("chat"/"embed"/...; "" = unclassified): drained
+    single-model servers prefer same-family waiters, bounded by
+    `family_affinity_max_wait_s` (#154).
 
     Raises OpenAI-format 503 (queue full) or 504 (queue timeout) per §6.2.
     """
     settings = get_settings()
     sched = scheduler_registry.get(server)
-    if sched.try_acquire(model):
+    if sched.try_acquire(model, family):
         return Slot(sched, model)
 
     # Busy → enqueue, subject to per-server and global caps.
@@ -331,7 +414,7 @@ async def acquire_slot(
     loop = asyncio.get_running_loop()
     entry = QueueEntry(
         rank=rank, enqueue_time=time.monotonic(), seq=next(_seq),
-        future=loop.create_future(), user_id=user_id, model=model,
+        future=loop.create_future(), user_id=user_id, model=model, family=family,
     )
     sched.enqueue(entry)
     try:

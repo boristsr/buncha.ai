@@ -139,6 +139,40 @@ _ENDPOINTS: dict[str, _Endpoint] = {
     )
 }
 
+# Model families for #154 drain affinity on single-model servers: a JIT engine reloads
+# whenever a *family* (chat vs embedding, …) alternates, so a drained single-model
+# server prefers same-family waiters. The family follows the engine-reported capability
+# when there is one (an embedding-capable model is "embed" even on a chat path);
+# otherwise the request's endpoint family. "" (model-agnostic waiters) joins no family.
+_PATH_FAMILIES: dict[str, str] = {
+    "/v1/chat/completions": "chat",
+    "/v1/completions": "chat",
+    "/v1/responses": "chat",
+    "/v1/responses/compact": "chat",
+    "/v1/embeddings": "embed",
+    "/v1/images/generations": "image",
+    "/v1/images/variations": "image",
+    "/v1/images/edits": "image",
+    "/v1/audio/speech": "audio",
+    "/v1/audio/transcriptions": "audio",
+    "/v1/audio/translations": "audio",
+    "/v1/moderations": "moderation",
+}
+
+
+def _model_family(sm: ServerModel | None, path: str, model: str) -> str:
+    """Family label handed to the scheduler for drain-point affinity (#154)."""
+    if not model:
+        return ""
+    if sm is not None:
+        try:
+            caps = json.loads(sm.capabilities_json or "{}")
+        except ValueError:
+            caps = {}
+        if isinstance(caps, dict) and caps.get("embedding"):
+            return "embed"
+    return _PATH_FAMILIES.get(path, "chat")
+
 
 @dataclass
 class Choice:
@@ -745,7 +779,10 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
 
         try:
             enqueue_at = time.monotonic()
-            slot = await acquire_slot(ch.server, principal.user_id, rank, ch.model)
+            slot = await acquire_slot(
+                ch.server, principal.user_id, rank, ch.model,
+                family=_model_family(ch.sm, path, ch.model),  # #154 drain affinity
+            )
             # Time waiting for a slot (0 on a non-blocking grab, >0 when queued) (§11).
             ctx.queue_wait_ms = int((time.monotonic() - enqueue_at) * 1000)
         except OpenAIAPIError:
