@@ -638,9 +638,10 @@ async def _shareable_users(db: AsyncSession) -> list[User]:
     return list(rows.all())
 
 
-# #102 scale fix: a sharing card never preloads the whole user table. The page renders the
-# granted users plus a CANDIDATE_LIMIT shortlist, and further matches come from
-# GET /users/search on demand, so the page DOM stays proportional to grants + 5 candidates.
+# #102 scale fix, sharpened by #140: a sharing card never preloads the whole user table. With
+# no search query the card renders only its grantees (plus the count of users a search could
+# find); with a query it renders a CANDIDATE_LIMIT match shortlist. Further matches come from
+# GET /users/search on demand, so the page DOM stays proportional to grants + 5 *searched*.
 CANDIDATE_LIMIT = 5
 _RANK_FETCH = 200  # bound on rows pulled for ranking when a query is given
 
@@ -678,19 +679,24 @@ def _rank_share_users(users: list[User], q: str, limit: int) -> list[User]:
 async def _share_candidates(
     db: AsyncSession, *, q: str, exclude_rows: list[User]
 ) -> tuple[list[User], int]:
-    """One sharing card's candidate shortlist: up to CANDIDATE_LIMIT ranked active users, plus a
-    count of further matching users. exclude_rows (the card's owner and its current grantees) are
-    dropped from both the list and the count; grantee rows may be inactive (kept as chips)."""
+    """One sharing card's candidate list. With a query: up to CANDIDATE_LIMIT ranked matching
+    active users, plus a count of further matches. #140: with an *empty* query nothing is
+    listed at all — candidates are search-driven, so a card's DOM never scales with the user
+    table; the remaining count still tells the operator how many users a search could find.
+    exclude_rows (the card's owner and its current grantees) are dropped from both the list and
+    the count; grantee rows may be inactive (kept as chips)."""
     exclude_ids = {u.id for u in exclude_rows}
     conds = [User.is_active.is_(True)]
     if q:
         conds.append(User.username.like(f"%{_escape_like(q)}%", escape="\\"))
     total = (await db.exec(select(func.count()).select_from(User).where(*conds))).one()
+    excluded_matching = sum(1 for u in exclude_rows if u.is_active and _user_matches(u, q))
+    if not q:
+        return [], max(total - excluded_matching, 0)
     rows = list(
         (await db.exec(select(User).where(*conds).order_by(User.username).limit(_RANK_FETCH))).all()
     )
     shown = _rank_share_users([u for u in rows if u.id not in exclude_ids], q, CANDIDATE_LIMIT)
-    excluded_matching = sum(1 for u in exclude_rows if u.is_active and _user_matches(u, q))
     return shown, max(total - excluded_matching - len(shown), 0)
 
 
@@ -751,8 +757,9 @@ async def _render_servers(
     )
     owner_names = {u.id: u.username for u in owner_rows}
     owner_by_id = {u.id: u for u in owner_rows}
-    # #102: candidates are narrowed per owned card (a CANDIDATE_LIMIT shortlist matching share_q
-    # plus a further-match count); grantees always render so the no-JS submit preserves them.
+    # #102/#140: candidates are search-driven per owned card (no share_q → grantees only plus a
+    # further-match count; share_q → a CANDIDATE_LIMIT shortlist); grantees always render so the
+    # no-JS submit preserves them.
     grantee_ids = {uid for ids in shared.values() for uid in ids}
     grantee_rows = (
         list((await db.exec(select(User).where(User.id.in_(grantee_ids)))).all()) if grantee_ids else []

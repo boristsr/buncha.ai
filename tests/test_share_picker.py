@@ -10,6 +10,11 @@ page-level GET search form that re-ranks every card's ≤5 shortlist server-side
 assert the server-rendered side: the picker scaffolding and its data attributes, the shortlist
 cap with its remaining count, the search endpoint's cap/rank/exclude behaviour, and that
 existing grantees come back checked so the picker seeds them as chips.
+
+#140 sharpened the scale fix into search-driven candidates: with no `share_q` a card renders no
+candidate checkboxes at all (grantees + a remainder hint only), so the empty picker box lists
+nobody; a search renders the closest matches, capped the same way, and the picker's search box
+starts pre-filled from `share_q`.
 """
 from __future__ import annotations
 
@@ -105,17 +110,23 @@ def test_servers_page_renders_searchable_picker():
     assert 'data-users-endpoint="/users/search"' in html
     assert "data-owner-id=" in html
     assert "data-remaining=" in html
-    # The no-JS fallback is still present and still submits share_user_ids.
+    # The no-JS fallback is still present. #140 changed what it carries with no share_q: with no
+    # grantees and no query there are no candidate checkboxes at all — only the remainder hint —
+    # so a card's DOM never scales with the user table. share_user_ids returns with a search.
     assert "user-picker-fallback" in html
-    assert 'name="share_user_ids"' in html
+    assert 'name="share_user_ids"' not in _card_window(html, "picker-srv")
+    assert "available — search to list them" in html
 
-    # Candidates are a shortlist now (#102): a peer far down the alphabet is not guaranteed in
-    # the plain shortlist, but the server-side search renders it.
+    # The server-side search renders the matching peer into the shortlist as submitted
+    # share_user_ids checkboxes, and the picker's box is pre-filled from share_q so JS users keep
+    # seeing those matches after the chips are built.
     with TestClient(app) as c:
         _login(c)
         q_html = c.get("/servers", params={"share_q": "pickerpeer"}).text
     window = _card_window(q_html, "picker-srv")
     assert 'data-name="pickerpeer"' in window
+    assert 'name="share_user_ids"' in window
+    assert 'class="user-search" autocomplete="off" value="pickerpeer"' in window
 
 
 def test_servers_page_marks_existing_grantee_checked():
@@ -158,6 +169,30 @@ def test_fallback_shortlists_candidates_and_counts_the_rest():
     assert 'data-name="cap102f"' not in window
     assert 'data-remaining="1"' in window
     assert "+1 more user — search to list them" in window
+
+
+def test_empty_query_lists_no_candidates_and_search_narrows():
+    """#140: with no share_q a card renders zero candidate checkboxes — the DOM is grantees +
+    a hint, whatever the user table's size — and a search narrows to the closest matches."""
+    _seed_server_and_user("lazy140-srv", "lazy140a")
+    for name in ("lazy140b", "lazy140c"):
+        _create_user(name)
+
+    with TestClient(app) as c:
+        _login(c)
+        plain = c.get("/servers").text
+    window = _card_window(plain, "lazy140-srv")
+    assert 'data-name="lazy140a"' not in window
+    assert 'data-name="lazy140b"' not in window
+    assert 'name="share_user_ids"' not in window       # no grantees, no candidates
+    assert "available — search to list them" in window  # the remainder hint stands in for the list
+
+    with TestClient(app) as c:
+        _login(c)
+        q_html = c.get("/servers", params={"share_q": "lazy140a"}).text
+    window = _card_window(q_html, "lazy140-srv")
+    assert 'data-name="lazy140a"' in window
+    assert 'data-name="lazy140b"' not in window
 
 
 def test_users_search_endpoint_caps_ranks_and_excludes():

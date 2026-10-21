@@ -1,13 +1,15 @@
 // Selective-sharing picker (#65): a searchable user picker that replaces the flat checkbox list.
-// #102 scale fix: candidates are never preloaded wholesale. The page renders the grantees plus a
-// CANDIDATE_LIMIT shortlist (server-ranked for ?share_q=); the picker shows at most
-// MAX_CANDIDATES candidates at a time — the seeded shortlist while the search box is empty, and
-// typing fetches the closest matches from GET /users/search — so a router with hundreds of users
-// costs the same DOM as one with ten.
+// #102 scale fix, sharpened by #140: candidates are search-driven and never preloaded. With the
+// search box empty the picker lists no candidates at all (only a "type to search" hint and the
+// server-counted remainder); typing fetches the closest matches from GET /users/search, capped
+// at MAX_CANDIDATES. Server-side, ?share_q= narrows the no-JS fallback to a ≤CANDIDATE_LIMIT
+// match shortlist, and the picker's search box starts pre-filled from share_q so a JS user who
+// searched via the URL keeps seeing those matches after the chips are built. A router with
+// hundreds of users costs the same DOM as one with ten.
 //
 // Progressive enhancement. The server renders a plain checkbox list (`.user-picker-fallback`) so
 // the form works with no JavaScript at all: grantees (always checked — a submit must never drop
-// them), the shortlisted candidates, and a noscript GET search form (?share_q= re-renders a ≤5
+// them), the share_q match shortlist, and a noscript GET search form (?share_q= re-renders a ≤5
 // match shortlist server-side). When JS runs we read those checkboxes, remove them, and rebuild
 // the selection as a search box + candidate list + removable chips. Each chip carries a hidden
 // `share_user_ids` input, so the submitted form contract (a repeated `share_user_ids` key) is
@@ -139,18 +141,26 @@
     }
 
     // Local rendering: the seeded pool (grantees removed from candidate view), ranked the same way
-    // the server ranks. Used for an empty search box, before the endpoint exists, or when a fetch
-    // fails (then it only covers the users the page already loaded).
+    // the server ranks. Used while a remote search is in flight, before the endpoint exists, or
+    // when a fetch fails (then it only covers the users the page already loaded).
+    // #140: candidates are search-driven — an empty box lists NONE, even users the page already
+    // seeded (an empty box listing everyone is exactly what a hundreds-of-users instance must
+    // not do); the server-counted remainder tells the operator what a search could find.
     function renderLocal(note) {
       var q = (search.value || "").trim().toLowerCase();
-      var pool = users.filter(function (u) { return !u.selected && u.id !== ownerId; });
-      if (q) {
-        pool = pool
-          .filter(function (u) { return rankOf(u, q) >= 0; })
-          .sort(function (a, b) {
-            return rankOf(a, q) - rankOf(b, q) || a.name.localeCompare(b.name);
-          });
+      if (!q) {
+        renderCandidateList([], 0, note || (remainingSeed
+          ? remainingSeed + " other " + (remainingSeed === 1 ? "user" : "users") +
+            " available — type a username to search"
+          : "Type a username to search for users to share with."));
+        return;
       }
+      var pool = users.filter(function (u) { return !u.selected && u.id !== ownerId; });
+      pool = pool
+        .filter(function (u) { return rankOf(u, q) >= 0; })
+        .sort(function (a, b) {
+          return rankOf(a, q) - rankOf(b, q) || a.name.localeCompare(b.name);
+        });
       var extra = remainingSeed + Math.max(pool.length - MAX_CANDIDATES, 0);
       renderCandidateList(pool, extra, note);
     }

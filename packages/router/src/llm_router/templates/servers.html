@@ -111,13 +111,20 @@
             <span class="muted">{{ s.connect_mode.value }} · shared by {{ owner_names.get(s.owner_id, 'another user') }}</span>
           {% endif %}
           {% if owned %}
+            {# #140: the operator gate is now a slider switch — state at a glance (knob right +
+               green = enabled), click submits the flip. role=switch keeps it announced as a
+               toggle; the title still states what the flip does. #}
             <form method="post" action="/servers/{{ s.id }}/enabled" class="inline server-quick">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
               <input type="hidden" name="enabled" value="{{ 'false' if s.enabled else 'true' }}">
               {# #124: the switch gates admission; it never aborts admitted work. Say it where
                  an operator is about to click it. #}
-              <button type="submit" class="link"
-                      title="{{ 'Disable: no new requests are admitted; requests already running finish, and queued ones keep their place and drain. Disconnecting or deleting the server is what cuts them.' if s.enabled else 'Enable: routable again; its pins and discovered models are unchanged.' }}">{{ 'Disable' if s.enabled else 'Enable' }}</button>
+              <button type="submit" role="switch" aria-checked="{{ 'true' if s.enabled else 'false' }}"
+                      class="switch {{ 'switch-on' if s.enabled }}"
+                      title="{{ 'Disable: no new requests are admitted; requests already running finish, and queued ones keep their place and drain. Disconnecting or deleting the server is what cuts them.' if s.enabled else 'Enable: routable again; its pins and discovered models are unchanged.' }}">
+                <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+                <span class="switch-state">{{ 'Enabled' if s.enabled else 'Disabled' }}</span>
+              </button>
             </form>
           {% endif %}
         </div>
@@ -139,112 +146,144 @@
                 <label>Name <input name="name" value="{{ s.name }}" title="{{ SLUG_HINT }}"></label>
               </fieldset>
 
-              <fieldset class="settings-group">
-                <legend>Connection</legend>
-                <label>Engine URL <input name="engine_url" value="{{ s.engine_url }}"></label>
-                <label>Max concurrent
-                  <input type="number" name="max_concurrent" min="1" max="64" value="{{ s.max_concurrent }}">
-                </label>
-                <label>Node type
-                  <select name="node_type">
-                    {% for nt in ['auto', 'fast', 'slow'] %}
-                      <option value="{{ nt }}" {% if s.node_type.value == nt %}selected{% endif %}>{{ nt }}</option>
-                    {% endfor %}
-                  </select>
-                </label>
-                {# #98: single-model mode — for engines that keep one model resident. #}
-                <label class="chip-check">
-                  <input type="checkbox" name="single_model_mode" value="true"
-                         {% if s.single_model_mode %}checked{% endif %}
-                         title="Run concurrent requests only for one model at a time. Requests for other models queue until the served model fully drains, then admission follows the router's request-order priority (#98).">
-                  Single-model mode
-                  <span class="muted">— one model resident at a time (llama.cpp / LM Studio / oMLX); other models queue until it drains</span>
-                </label>
-              </fieldset>
+              {# #140: Connection / Sharing / Model availability are collapsible subsections so
+                 the expanded card is a scannable stack, not a long dump. Their summary states the
+                 current value so the setting is readable while collapsed; open/closed state is
+                 remembered per browser by /static/ui.js. Fields inside a closed <details> still
+                 submit, so collapsing never drops a setting from the form. #}
+              <details class="settings-subsection" data-section="connection">
+                <summary>Connection settings
+                  <span class="muted substate">(max {{ s.max_concurrent }} concurrent · {{ s.node_type.value }}{% if s.single_model_mode %} · single-model{% endif %})</span>
+                </summary>
+                <fieldset class="settings-group">
+                  <legend>Connection</legend>
+                  <label>Engine URL <input name="engine_url" value="{{ s.engine_url }}"></label>
+                  <label>Max concurrent
+                    <input type="number" name="max_concurrent" min="1" max="64" value="{{ s.max_concurrent }}">
+                  </label>
+                  <label>Node type
+                    <select name="node_type">
+                      {% for nt in ['auto', 'fast', 'slow'] %}
+                        <option value="{{ nt }}" {% if s.node_type.value == nt %}selected{% endif %}>{{ nt }}</option>
+                      {% endfor %}
+                    </select>
+                  </label>
+                  {# #98: single-model mode — for engines that keep one model resident. #140: the
+                     greyed explanation paragraph is gone; it lives behind the "?" badge, the same
+                     affordance the settings page uses (#76). #}
+                  <div class="subcheck-row">
+                    <label class="checkbox">
+                      <input type="checkbox" name="single_model_mode" value="true"
+                             {% if s.single_model_mode %}checked{% endif %}>
+                      Single-model mode
+                    </label>
+                    <button type="button" class="tip"
+                            data-tip="Run concurrent requests only for one model at a time (llama.cpp / LM Studio / oMLX); other models queue until the served model fully drains, then admission follows the router's request-order priority (#98)."
+                            title="Run concurrent requests only for one model at a time; other models queue until the served model fully drains (#98).">?</button>
+                  </div>
+                </fieldset>
+              </details>
 
-              <fieldset class="settings-group">
-                <legend>Sharing</legend>
-                <label>Share scope
-                  <select name="share_scope">
-                    {% for sc in ['owner', 'all', 'specific'] %}
-                      <option value="{{ sc }}" {% if s.share_scope.value == sc %}selected{% endif %}>{{ sc }}</option>
-                    {% endfor %}
-                  </select>
-                </label>
-                <div class="share-users span-all" data-share-picker data-users-endpoint="/users/search"
-                     data-owner-id="{{ s.owner_id }}" data-remaining="{{ share_remaining.get(s.id, 0) }}">
-                  <span class="share-users-label">Share with
-                    <span class="muted">(used when scope = <code>specific</code>)</span>
-                  </span>
-                  {# #102 scale fix: the fallback carries the grantees (always, checked — a submit
-                     must never silently drop them) plus a CANDIDATE_LIMIT shortlist matching
-                     share_q. Further users come from /users/search via the JS picker; without JS
-                     the page-level search form re-renders a ≤5 match shortlist here. #}
-                  {% set grant_users = share_selected.get(s.id) or [] %}
-                  {% set cand_users = share_candidates.get(s.id) or [] %}
-                  {% set cand_more = share_remaining.get(s.id, 0) %}
-                  {% if grant_users or cand_users or cand_more %}
-                    <div class="user-picker">
-                      <input type="search" class="user-search" autocomplete="off"
-                             placeholder="Search users to share with…" aria-label="Search users to share with">
-                      <ul class="user-selected" aria-label="Currently shared with"></ul>
-                      <ul class="user-candidates" aria-label="Users you can add"></ul>
-                    </div>
-                    <div class="chip-select user-picker-fallback">
-                      {% for u in grant_users %}
-                        <label class="chip-check">
-                          <input type="checkbox" name="share_user_ids" value="{{ u.id }}"
-                                 data-name="{{ u.username }}" data-admin="{{ '1' if u.is_admin else '0' }}"
-                                 checked>
-                          {{ u.username }}{% if u.is_admin %} <span class="muted">· admin</span>{% endif %}
-                        </label>
+              {% set grant_users = share_selected.get(s.id) or [] %}
+              <details class="settings-subsection" data-section="sharing">
+                <summary>Sharing settings
+                  <span class="muted substate">({{ s.share_scope.value }}{% if grant_users %} · {{ grant_users | length }} granted{% endif %})</span>
+                </summary>
+                <fieldset class="settings-group">
+                  <legend>Sharing</legend>
+                  <label>Share scope
+                    <select name="share_scope">
+                      {% for sc in ['owner', 'all', 'specific'] %}
+                        <option value="{{ sc }}" {% if s.share_scope.value == sc %}selected{% endif %}>{{ sc }}</option>
                       {% endfor %}
-                      {% for u in cand_users %}
-                        <label class="chip-check">
-                          <input type="checkbox" name="share_user_ids" value="{{ u.id }}"
-                                 data-name="{{ u.username }}" data-admin="{{ '1' if u.is_admin else '0' }}">
-                          {{ u.username }}{% if u.is_admin %} <span class="muted">· admin</span>{% endif %}
-                        </label>
-                      {% endfor %}
-                      {% if cand_more %}
-                        <small class="muted picker-more">+{{ cand_more }} more {{ 'user' if cand_more == 1 else 'users' }} — search to list them</small>
-                      {% endif %}
-                    </div>
-                  {% else %}
-                    <small class="muted">No other users to share with.</small>
-                  {% endif %}
-                </div>
-              </fieldset>
+                    </select>
+                  </label>
+                  <div class="share-users span-all" data-share-picker data-users-endpoint="/users/search"
+                       data-owner-id="{{ s.owner_id }}" data-remaining="{{ share_remaining.get(s.id, 0) }}">
+                    <span class="share-users-label">Share with
+                      <span class="muted">(used when scope = <code>specific</code>)</span>
+                    </span>
+                    {# #140 scale fix: candidates are search-driven — with no share_q the fallback
+                       renders only the grantees (always, checked — a submit must never silently
+                       drop them) plus a count of users a search could find; with share_q it also
+                       renders the ≤CANDIDATE_LIMIT match shortlist, and the picker's search box
+                       starts pre-filled so the shortlist stays visible after JS builds the chips.
+                       Further users come from /users/search via the JS picker; without JS the
+                       page-level search form re-renders a ≤5 match shortlist here. #}
+                    {% set cand_users = share_candidates.get(s.id) or [] %}
+                    {% set cand_more = share_remaining.get(s.id, 0) %}
+                    {% if grant_users or cand_users or cand_more %}
+                      <div class="user-picker">
+                        <input type="search" class="user-search" autocomplete="off" value="{{ share_q }}"
+                               placeholder="Search users to share with…" aria-label="Search users to share with">
+                        <ul class="user-selected" aria-label="Currently shared with"></ul>
+                        <ul class="user-candidates" aria-label="Users you can add"></ul>
+                      </div>
+                      <div class="chip-select user-picker-fallback">
+                        {% for u in grant_users %}
+                          <label class="chip-check">
+                            <input type="checkbox" name="share_user_ids" value="{{ u.id }}"
+                                   data-name="{{ u.username }}" data-admin="{{ '1' if u.is_admin else '0' }}"
+                                   checked>
+                            {{ u.username }}{% if u.is_admin %} <span class="muted">· admin</span>{% endif %}
+                          </label>
+                        {% endfor %}
+                        {% for u in cand_users %}
+                          <label class="chip-check">
+                            <input type="checkbox" name="share_user_ids" value="{{ u.id }}"
+                                   data-name="{{ u.username }}" data-admin="{{ '1' if u.is_admin else '0' }}">
+                            {{ u.username }}{% if u.is_admin %} <span class="muted">· admin</span>{% endif %}
+                          </label>
+                        {% endfor %}
+                        {% if cand_more %}
+                          <small class="muted picker-more">{% if share_q %}+{{ cand_more }} more {{ 'user' if cand_more == 1 else 'users' }} — search to list them{% else %}{{ cand_more }} other {{ 'user' if cand_more == 1 else 'users' }} available — search to list them{% endif %}</small>
+                        {% endif %}
+                      </div>
+                    {% else %}
+                      <small class="muted">No other users to share with.</small>
+                    {% endif %}
+                  </div>
+                </fieldset>
+              </details>
 
-              <fieldset class="settings-group">
-                <legend>Model availability</legend>
-                <label>Mode
-                  <select name="model_access_mode" title="Which of this server's models the router advertises and routes (#99). The server and its models stay on the engine either way.">
-                    <option value="blocklist" {% if s.model_access_mode.value == 'blocklist' %}selected{% endif %}>all except selected (blocklist)</option>
-                    <option value="allowlist" {% if s.model_access_mode.value == 'allowlist' %}selected{% endif %}>only selected (allowlist)</option>
-                    <option value="disabled" {% if s.model_access_mode.value == 'disabled' %}selected{% endif %}>all disabled</option>
-                  </select>
-                </label>
-                <div class="model-access-picker span-all">
-                  <span class="model-access-label">Selected models
-                    <span class="muted">({{ 'hidden from clients' if s.model_access_mode.value == 'blocklist' else ('the only routable ones' if s.model_access_mode.value == 'allowlist' else 'selection unused while disabled') }})</span>
-                  </span>
-                  {% if live_models %}
-                    <div class="chip-select">
-                      {% set selected_ids = model_selections.get(s.id) or [] %}
-                      {% for m in live_models %}
-                        <label class="chip-check">
-                          <input type="checkbox" name="model_selected" value="{{ m.model_id }}"
-                                 {% if m.model_id in selected_ids %}checked{% endif %}>
-                          {{ m.model_id }}
-                        </label>
-                      {% endfor %}
-                    </div>
-                  {% else %}
-                    <small class="muted">No live models to select yet — selections bind to bare engine ids and take effect as models are discovered.</small>
-                  {% endif %}
-                </div>
-              </fieldset>
+              {% set selected_ids = model_selections.get(s.id) or [] %}
+              <details class="settings-subsection" data-section="models">
+                <summary>Model availability
+                  <span class="muted substate">({{ s.model_access_mode.value }}{% if selected_ids %} · {{ selected_ids | length }} selected{% endif %})</span>
+                </summary>
+                <fieldset class="settings-group">
+                  <legend>Model availability</legend>
+                  <label>Mode
+                    <select name="model_access_mode" title="Which of this server's models the router advertises and routes (#99). The server and its models stay on the engine either way.">
+                      <option value="blocklist" {% if s.model_access_mode.value == 'blocklist' %}selected{% endif %}>all except selected (blocklist)</option>
+                      <option value="allowlist" {% if s.model_access_mode.value == 'allowlist' %}selected{% endif %}>only selected (allowlist)</option>
+                      <option value="disabled" {% if s.model_access_mode.value == 'disabled' %}selected{% endif %}>all disabled</option>
+                    </select>
+                  </label>
+                  <div class="model-access-picker span-all">
+                    <span class="model-access-label">Selected models
+                      <span class="muted">({{ 'hidden from clients' if s.model_access_mode.value == 'blocklist' else ('the only routable ones' if s.model_access_mode.value == 'allowlist' else 'selection unused while disabled') }})</span>
+                    </span>
+                    {% if live_models %}
+                      {# #140: plain checkbox rows replace the pill "checkbox buttons" (#102's
+                         compact tiles still read as buttons); long engine ids wrap in the row. #}
+                      <ul class="model-select">
+                        {% for m in live_models %}
+                          <li>
+                            <label>
+                              <input type="checkbox" name="model_selected" value="{{ m.model_id }}"
+                                     {% if m.model_id in selected_ids %}checked{% endif %}>
+                              <span>{{ m.model_id }}</span>
+                            </label>
+                          </li>
+                        {% endfor %}
+                      </ul>
+                    {% else %}
+                      <small class="muted">No live models to select yet — selections bind to bare engine ids and take effect as models are discovered.</small>
+                    {% endif %}
+                  </div>
+                </fieldset>
+              </details>
 
               <fieldset class="settings-group">
                 <legend>Engine API key</legend>
@@ -256,20 +295,30 @@
                 <label class="checkbox"><input type="checkbox" name="clear_engine_key" value="1"> Clear stored key</label>
               </fieldset>
 
-              <button type="submit">Save settings</button>
+              <div class="form-actions">
+                <button type="submit">Save settings</button>
+              </div>
             </form>
 
+            {# #140: one deliberate action row instead of scattered text-link look-alikes:
+               secondary buttons (Refresh models, Regenerate token) on the left, the destructive
+               Delete server separated to the right and confirmation-gated. Every action is a
+               real, consistently styled button. #}
             <div class="server-actions">
+              <form method="post" action="/servers/{{ s.id }}/refresh" class="inline">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <button type="submit" class="btn-secondary" title="Re-probe the engine now: re-detect its engine family and re-read context and capabilities for every advertised model.">Refresh models</button>
+              </form>
               {% if s.connect_mode.value == 'tunnel' %}
                 <form method="post" action="/servers/{{ s.id }}/regenerate" class="inline">
                   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                  <button type="submit" class="link">Regenerate token</button>
+                  <button type="submit" class="btn-secondary">Regenerate token</button>
                 </form>
               {% endif %}
-              <form method="post" action="/servers/{{ s.id }}/delete" class="inline"
+              <form method="post" action="/servers/{{ s.id }}/delete" class="inline server-delete"
                     onsubmit="return confirm('Delete server {{ s.name }}? Its metrics and history are kept.');">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                <button type="submit" class="link danger">Delete</button>
+                <button type="submit" class="btn-danger">Delete server</button>
               </form>
             </div>
           {% else %}
@@ -278,12 +327,6 @@
 
           <div class="models-head">
             <h3>Models</h3>
-            {% if owned %}
-              <form method="post" action="/servers/{{ s.id }}/refresh" class="inline models-refresh">
-                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                <button type="submit" class="link" title="Re-probe the engine now: re-detect its engine family and re-read context and capabilities for every advertised model.">Refresh models</button>
-              </form>
-            {% endif %}
           </div>
           <p class="muted models-cadence">Auto-refreshed each health cycle; new models are enriched on first sight. Refresh forces a full re-probe.</p>
           {% if server_models %}
@@ -370,5 +413,9 @@
       {% endfor %}
     </details>
   {% endif %}
+  {# #140: shared fixed-position tooltip for the card's "?" badges (same affordance as #76),
+     and ui.js: tooltip wiring + remembering which settings subsections are open. #}
+  <div id="tooltip" class="tooltip" role="tooltip" hidden></div>
   <script src="/static/share-picker.js"></script>
+  <script src="/static/ui.js"></script>
 {% endblock %}
