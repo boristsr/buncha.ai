@@ -227,6 +227,14 @@ class ServerModel(SQLModel, table=True):
     capabilities_json: str = Field(default="{}", sa_column=Column(Text))
     status: ModelStatus = ModelStatus.ready
     cost_in_per_mtok: float | None = None
+    # Price for CACHED prompt tokens (#162), USD/Mtok. cost_in_per_mtok stays the base input
+    # price billed against the whole prompt; cached prompt tokens are billed at this lower
+    # price instead, so the derived uncached premium is cost_in_per_mtok -
+    # cost_cached_in_per_mtok (the OpenAI/vLLM cache-discount shape; Anthropic-style engines
+    # report cache reads separately). None means "no cached price known". Like the other cost
+    # columns, discovery never rewrites it and it only feeds cost metadata — the tie-breaker
+    # score keeps using the base in/out prices, since a cached price is a discount, not a summand.
+    cost_cached_in_per_mtok: float | None = None
     cost_out_per_mtok: float | None = None
     # Admin-set generation defaults for this model on this server (#150): a JSON object of
     # top-level request fields the proxy injects into chat completions / completions /

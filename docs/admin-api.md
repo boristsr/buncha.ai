@@ -446,8 +446,9 @@ schema (`ServerCreate`, `KeyCreate`, `VirtualProfileCreate`, `UserCreate`, …).
   model ids (bare or `server/model`).
 
 ### Model prices (`/models`)
-- `GET /models` → `ModelCostOut` rows. `PATCH /models/{row_id}` `{cost_in_per_mtok, cost_out_per_mtok}`
-  (routing tie-breaker only).
+- `GET /models` → `ModelCostOut` rows. `PATCH /models/{row_id}` `{cost_in_per_mtok,
+  cost_cached_in_per_mtok, cost_out_per_mtok}` (routing tie-breaker only; the cached price
+  #162 discounts the cached prompt tokens — the uncached premium is `in − cached`).
 
 ### Model generation params (`/model-params`) (#150, #152)
 - `GET /model-params` → `ModelParamsOut` rows `{id, server_id, model, params}`: every live model on
@@ -565,7 +566,7 @@ Document shape (`version: 1`):
     {"name": "fast-pool", "owner": "admin", "strategy": "fastest",
      "share_scope": "all", "entries": ["gpu1/llama-3.1-8b"]}
   ],
-  "model_costs": [ {"model": "gpu1/llama-3.1-8b", "cost_in_per_mtok": 0.1, "cost_out_per_mtok": 0.3} ]
+  "model_costs": [ {"model": "gpu1/llama-3.1-8b", "cost_in_per_mtok": 0.1, "cost_cached_in_per_mtok": 0.02, "cost_out_per_mtok": 0.3} ]
 }
 ```
 

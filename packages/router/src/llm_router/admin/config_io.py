@@ -124,11 +124,14 @@ async def build_config(db: AsyncSession) -> dict[str, Any]:
     # Per-model price (§10.1): aggregate across servers hosting the same model id.
     costs: dict[str, dict[str, float]] = {}
     for row in (await db.exec(select(ServerModel))).all():
-        if row.cost_in_per_mtok is None and row.cost_out_per_mtok is None:
+        if (row.cost_in_per_mtok is None and row.cost_cached_in_per_mtok is None
+                and row.cost_out_per_mtok is None):
             continue
         entry = costs.setdefault(row.model_id, {})
         if row.cost_in_per_mtok is not None:
             entry["cost_in_per_mtok"] = row.cost_in_per_mtok
+        if row.cost_cached_in_per_mtok is not None:
+            entry["cost_cached_in_per_mtok"] = row.cost_cached_in_per_mtok
         if row.cost_out_per_mtok is not None:
             entry["cost_out_per_mtok"] = row.cost_out_per_mtok
     costs_out = [{"model": m, **v} for m, v in sorted(costs.items())]
@@ -278,11 +281,14 @@ async def _apply_costs(db: AsyncSession, section: Any, result: dict[str, int]) -
         if not model:
             continue
         cin = entry.get("cost_in_per_mtok")
+        ccached = entry.get("cost_cached_in_per_mtok")
         cout = entry.get("cost_out_per_mtok")
         rows = (await db.exec(select(ServerModel).where(ServerModel.model_id == model))).all()
         for row in rows:
             if cin is not None:
                 row.cost_in_per_mtok = float(cin)
+            if ccached is not None:
+                row.cost_cached_in_per_mtok = float(ccached)
             if cout is not None:
                 row.cost_out_per_mtok = float(cout)
             db.add(row)

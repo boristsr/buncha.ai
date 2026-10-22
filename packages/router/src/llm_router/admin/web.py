@@ -1760,6 +1760,7 @@ async def model_costs_update(
     request: Request,
     row_id: int,
     cost_in: str = Form(default=""),
+    cost_cached: str = Form(default=""),
     cost_out: str = Form(default=""),
     csrf_token: str = Form(...),
     user: User | None = Depends(get_current_user),
@@ -1772,6 +1773,7 @@ async def model_costs_update(
     if row is None:
         return await _redirect(request, "/model-costs", category="error", message="Model row not found.")
     row.cost_in_per_mtok = _parse_cost(cost_in)
+    row.cost_cached_in_per_mtok = _parse_cost(cost_cached)
     row.cost_out_per_mtok = _parse_cost(cost_out)
     db.add(row)
     await db.commit()

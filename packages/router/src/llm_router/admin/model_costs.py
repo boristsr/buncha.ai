@@ -2,7 +2,9 @@
 
 Costs live on each ``ServerModel`` row (per server + model) and act as a tie-breaker for
 the ``any``/``fastest`` virtual strategies. Model discovery preserves these fields, so an
-admin-set price survives health-check refreshes. Admin-only.
+admin-set price survives health-check refreshes. ``cost_cached_in_per_mtok`` (#162) prices
+the cached portion of the prompt: ``cost_in_per_mtok`` bills the whole prompt, cached tokens
+bill at the cached price instead, so the uncached premium is ``in − cached``. Admin-only.
 """
 from __future__ import annotations
 
@@ -21,7 +23,9 @@ router = APIRouter(prefix="/admin/api/v1/models", tags=["admin-models"])
 def _to_out(row: ServerModel) -> ModelCostOut:
     return ModelCostOut(
         id=row.id, server_id=row.server_id, model=row.model_id,
-        cost_in_per_mtok=row.cost_in_per_mtok, cost_out_per_mtok=row.cost_out_per_mtok,
+        cost_in_per_mtok=row.cost_in_per_mtok,
+        cost_cached_in_per_mtok=row.cost_cached_in_per_mtok,
+        cost_out_per_mtok=row.cost_out_per_mtok,
     )
 
 
@@ -46,6 +50,8 @@ async def set_cost(
         raise HTTPException(status_code=404, detail="Model row not found")
     if payload.cost_in_per_mtok is not None:
         row.cost_in_per_mtok = payload.cost_in_per_mtok
+    if payload.cost_cached_in_per_mtok is not None:
+        row.cost_cached_in_per_mtok = payload.cost_cached_in_per_mtok
     if payload.cost_out_per_mtok is not None:
         row.cost_out_per_mtok = payload.cost_out_per_mtok
     db.add(row)

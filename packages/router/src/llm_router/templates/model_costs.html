@@ -4,31 +4,38 @@
   <h1>Model Costs</h1>
   <p class="muted">
     Optional per-model prices (USD per million tokens) used as a tie-breaker by the
-    <code>any</code> and <code>fastest</code> virtual strategies. Leave blank to clear a price.
+    <code>any</code> and <code>fastest</code> virtual strategies. <em>Cost in</em> bills the
+    whole prompt; <em>cost cached in</em> is the discounted price the cached prompt tokens are
+    billed at, so the uncached premium is <code>in − cached in</code> (#162). Leave blank to
+    clear a price.
   </p>
 
   {% if rows %}
     <table class="data">
       <thead>
-        <tr><th>Model</th><th>Server</th><th>Cost in / Mtok</th><th>Cost out / Mtok</th><th></th></tr>
+        <tr><th>Model</th><th>Server</th><th>Cost in / Mtok</th><th>Cost cached in / Mtok</th><th>Cost out / Mtok</th><th></th></tr>
       </thead>
       <tbody>
         {% for r in rows %}
           <tr>
             <td>{{ r.model_id }}</td>
             <td>{% if r.server_id in server_names %}{{ server_names[r.server_id] }} {% endif %}<span class="muted">#{{ r.server_id if r.server_id is not none else '—' }}</span></td>
-            <td>
+            {# One form spans the three price columns: the save button must submit all of them #}
+            <td colspan="4">
               <form method="post" action="/model-costs/{{ r.id }}" class="inline-form">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <span class="muted">in</span>
                 <input type="number" step="0.01" min="0" name="cost_in"
                        value="{{ r.cost_in_per_mtok if r.cost_in_per_mtok is not none else '' }}">
+                <span class="muted">cached in</span>
+                <input type="number" step="0.01" min="0" name="cost_cached"
+                       value="{{ r.cost_cached_in_per_mtok if r.cost_cached_in_per_mtok is not none else '' }}">
+                <span class="muted">out</span>
                 <input type="number" step="0.01" min="0" name="cost_out"
                        value="{{ r.cost_out_per_mtok if r.cost_out_per_mtok is not none else '' }}">
                 <button type="submit" class="link">save</button>
               </form>
             </td>
-            <td></td>
-            <td></td>
           </tr>
         {% endfor %}
       </tbody>

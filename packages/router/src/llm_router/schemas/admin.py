@@ -424,11 +424,15 @@ class ModelCostOut(BaseModel):
     server_id: int
     model: str
     cost_in_per_mtok: float | None = None
+    # Cached-input price (#162): the base cost_in applies to the whole prompt; cached prompt
+    # tokens bill at this lower price, so the uncached premium is cost_in - cost_cached.
+    cost_cached_in_per_mtok: float | None = None
     cost_out_per_mtok: float | None = None
 
 
 class ModelCostUpdate(BaseModel):
     cost_in_per_mtok: float | None = Field(default=None, ge=0.0)
+    cost_cached_in_per_mtok: float | None = Field(default=None, ge=0.0)
     cost_out_per_mtok: float | None = Field(default=None, ge=0.0)
 
 

@@ -275,9 +275,16 @@ def test_model_costs_api():
         assert any(r["id"] == row_id for r in listed)
 
         updated = c.patch(f"/admin/api/v1/models/{row_id}",
-                          json={"cost_in_per_mtok": 1.5, "cost_out_per_mtok": 3.0})
+                          json={"cost_in_per_mtok": 1.5, "cost_cached_in_per_mtok": 0.15,
+                                "cost_out_per_mtok": 3.0})
         assert updated.status_code == 200
         assert updated.json()["cost_in_per_mtok"] == 1.5
+        assert updated.json()["cost_cached_in_per_mtok"] == 0.15  # #162
+
+        # Omitting a key leaves it untouched — the new field follows the same
+        # "None means no change" rule the existing two already honour.
+        partial = c.patch(f"/admin/api/v1/models/{row_id}", json={"cost_in_per_mtok": 2.0})
+        assert partial.json()["cost_cached_in_per_mtok"] == 0.15
 
         # Deleting the server cascades the model row away.
         assert c.delete(f"/admin/api/v1/servers/{server_id}").status_code == 204
