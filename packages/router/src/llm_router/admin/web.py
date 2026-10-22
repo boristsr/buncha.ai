@@ -1861,7 +1861,8 @@ def _param_input_text(value: object) -> str:
 
 def _param_model_view(row: ServerModel) -> dict:
     """Split a row's stored blob into the structured-field inputs' values and the advanced-JSON
-    remainder, plus the collapsed-summary chip. A known knob holding something an input cannot
+    remainder, plus the collapsed-summary chip — empty for a model that stores nothing, in which
+    case the card renders no chip at all (#170). A known knob holding something an input cannot
     represent (an old hand-edited blob) rides in the advanced section and its input stays
     Default — the next save forces it to resolve, so the structured view never silently drops
     a stored value."""
@@ -1875,7 +1876,7 @@ def _param_model_view(row: ServerModel) -> dict:
         "row": row,
         "values": values,
         "extra_json": json.dumps(extras) if extras else "",
-        "summary": " · ".join(chips) if chips else "no defaults — injects nothing",
+        "summary": " · ".join(chips),  # no stored defaults -> empty summary -> no chip (#170)
         "has_defaults": bool(stored),
     }
 

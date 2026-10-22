@@ -25,14 +25,15 @@
     {% for group in groups %}
       <h3>{{ group.server.name }} <span class="muted">#{{ group.server.id }}</span></h3>
       {% for m in group.models %}
-        {# One expandable card per model: the summary states what the model currently injects,
-           so a collapsed list is still a scannable defaults table. Models with defaults start
-           open; open/closed state is remembered per browser by /static/ui.js (data-section),
-           and fields inside a closed card still submit. #}
+        {# One expandable card per model: models with stored defaults carry a chip summary of
+           what they inject, so a collapsed list is still a scannable defaults table; models
+           without render no chip at all (#170). Models with defaults start open; open/closed
+           state is remembered per browser by /static/ui.js (data-section, loaded at the bottom
+           of this page), and fields inside a closed card still submit. #}
         <details class="params-model"{% if m.has_defaults %} open{% endif %}
                  data-section="params-{{ m.row.id }}">
           <summary>{{ m.row.model_id }} <span class="muted">#{{ m.row.id }}</span>
-            <span class="muted substate">({{ m.summary }})</span>
+            {% if m.summary %}<span class="muted substate">({{ m.summary }})</span>{% endif %}
           </summary>
           <form method="post" action="/model-params/{{ m.row.id }}">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -85,4 +86,10 @@
       and stay editable while the server is offline.
     </p>
   {% endif %}
+
+  {# #170: same wiring as servers.html (#140): the shared fixed-position tooltip lets the
+     "?" badges reveal their hint on hover, focus and TAP (without JS the native title
+     stays), and ui.js restores each card's open/closed state (data-section). #}
+  <div id="tooltip" class="tooltip" role="tooltip" hidden></div>
+  <script src="/static/ui.js"></script>
 {% endblock %}

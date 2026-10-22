@@ -565,9 +565,12 @@ def test_params_page_edits_structured_fields_and_guards_typos():
         # the grey Default placeholder, and a collapsed custom-fields section for extras.
         assert 'name="f_temperature"' in page and 'placeholder="Default"' in page
         assert 'name="params_extra"' in page and 'name="params_json"' not in page
-        # The collapsed summary states what a model injects; an unset model says it injects
-        # nothing at all.
-        assert "no defaults — injects nothing" in page
+        # A model with no stored defaults renders NO summary chip (#170): the old
+        # "no defaults — injects nothing" placeholder was noise on every untouched model.
+        assert "no defaults" not in page and "(temperature" not in page
+        # Tap-safe tooltips (#170): the page mounts the shared #tooltip element and loads
+        # ui.js, so the "?" badges reveal on hover/focus/tap like on the server page.
+        assert 'id="tooltip"' in page and 'src="/static/ui.js"' in page
 
         html = _post_form(c, f"/model-params/{alpha}",
                           f_temperature="0.6", f_top_k="20", f_reasoning_effort="high")
@@ -581,7 +584,7 @@ def test_params_page_edits_structured_fields_and_guards_typos():
         assert 'value="0.6"' in page and 'value="20"' in page and 'value="high"' in page
         assert "temperature 0.6 · top_k 20 · reasoning_effort high" in page
         assert "&#34;top_k&#34;" not in page
-        assert "no defaults — injects nothing" in page  # beta untouched
+        assert "no defaults — injects nothing" not in page  # beta untouched: no chip at all (#170)
 
         # Guards catch nonsense, not engine-strict limits: each names its field.
         html = _post_form(c, f"/model-params/{beta}", f_temperature="hot")
