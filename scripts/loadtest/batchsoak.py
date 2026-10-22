@@ -288,20 +288,29 @@ async def cmd_batchsoak(
                 idle_event.set()  # last in-flight request landed — the drain can stop waiting
 
     async def worker() -> None:
+        # A counted switch is one the worker actually issued on (#148): the re-selection used
+        # to bump `model_switches` immediately, so a final phase switch arriving right at the
+        # quiet/deadline edge was counted for a phantom phase no request ever hit. The report
+        # then desynced from the request trace that attribution reconciliations count against
+        # (#94/#134) and made `switches == runs - 1` timing-dependent.
         nonlocal switches
         spec = pick()
         if spec is None:
             return
         since, sticky = 0, rng.randint(sticky_min, sticky_max)
+        switched = False
         while not quiet_event.is_set() and time.monotonic() < issue_deadline:
+            if switched:
+                switches += 1  # the new phase's first request really lands on the new model
+                switched = False
             await run_request(spec, "steady")
             since += 1
             cooling = cool_until.get(spec.id, 0.0) > time.monotonic()
             if since >= sticky or cooling:
                 nxt = pick(avoid=spec.id)
                 if nxt is not None:
-                    switches += 1
                     spec, since, sticky = nxt, 0, rng.randint(sticky_min, sticky_max)
+                    switched = True
             if delay > 0 or jitter > 0:
                 await asyncio.sleep(rng.uniform(delay, delay + max(0.0, jitter)))
 
