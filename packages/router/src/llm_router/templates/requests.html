@@ -48,7 +48,8 @@
             <td>{{ r.queue_wait_ms | nsep }}</td>
             <td>{{ r.ttft_ms | nsep }}</td>
             <td>{{ r.latency_ms | nsep }}</td>
-            <td>{{ (r.prompt_tokens or 0) | nsep }} / {{ (r.completion_tokens or 0) | nsep }}</td>
+            {# #159: NULL token counts stay em-dashes — "the engine did not report" is never a fabricated 0 (same contract as the cached column below) #}
+            <td>{{ r.prompt_tokens | nsep }} / {{ r.completion_tokens | nsep }}</td>
             <td>{{ r.cached_tokens | nsep }} / {{ r.uncached_tokens | nsep }}</td>
             <td>{{ r.prefill_tps | nsep }}</td>
             <td>{{ r.decode_tps | nsep }}</td>
