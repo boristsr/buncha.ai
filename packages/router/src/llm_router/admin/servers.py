@@ -368,9 +368,11 @@ async def update_server(
                 db.add(ServerUser(server_id=server_id, user_id=uid))
         await db.commit()
 
-    # A direct-mode engine URL change re-triggers discovery (§6.6).
+    # A direct-mode engine URL change re-triggers discovery (§6.6) and re-fingerprints from
+    # scratch (#139): a cached verdict — e.g. a nested-router refusal — must not follow the
+    # server onto its corrected URL.
     if url_changed and server.connect_mode == ConnectMode.direct:
-        await discover_server(server_id)
+        await discover_server(server_id, force_reprobe=True)
         await db.refresh(server)
     return _to_out(server, await _model_count(db, server))
 

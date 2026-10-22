@@ -108,6 +108,42 @@ async def set_server_status(server_id: int, status: ServerStatus) -> None:
         emit(change)
 
 
+async def _refuse_nested_router(
+    server_id: int, engine_type: str | None, engine_version: str | None
+) -> None:
+    """#139: persist a nested-router verdict. Cache the ``llm_router`` fingerprint (the engine
+    badge then explains why the server routes nothing, and later cycles skip the detection
+    probes), tombstone every live model of this server (#88 semantics — analytics keep their
+    attribution) so the nesting can neither route nor be advertised, and hold the server
+    degraded. ``discover_server`` returns False around this so the health loop counts each
+    refusal as a failed probe and grows the backoff until the operator fixes the engine URL or
+    sets Server.allow_nested_router. ``engine_type`` is None on cached cycles (the verdict came
+    from the stored fingerprint, already on the row).
+    """
+    factory = get_session_factory()
+    async with factory() as session:
+        server = await session.get(Server, server_id)
+        if server is None:
+            return
+        if engine_type is not None:
+            server.engine_type = engine_type
+            server.engine_version = engine_version
+            server.engine_detected_at = utcnow()
+        for row in (
+            await session.exec(
+                select(ServerModel).where(
+                    ServerModel.server_id == server_id, ServerModel.deleted_at.is_(None)
+                )
+            )
+        ).all():
+            row.deleted_at = utcnow()
+            session.add(row)
+        session.add(server)
+        await session.commit()
+    invalidate_server(server_id)  # learned warmth for a refused nesting is meaningless
+    await set_server_status(server_id, ServerStatus.degraded)  # #110: emits the status-change event
+
+
 async def discover_server(server_id: int, *, force_reprobe: bool = False) -> bool:
     """Fetch and cache a server's models. Returns True on a successful probe (even if
     the engine advertises zero models), False on transport failure or a non-200.
@@ -118,6 +154,11 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
 
     On the first successful probe (or when ``force_reprobe`` is set) the engine is also
     fingerprinted (#87) and cached on the server, so later cycles skip the extra probes.
+
+    A server whose engine endpoint fingerprints as another LLM Router is *refused* (#139):
+    the fingerprint is cached, cached models are tombstoned and the server held degraded —
+    unless ``Server.allow_nested_router`` explicitly allows the nesting. A refusal counts as
+    a failed probe, so the health loop's backoff applies to it too.
     """
     log = get_logger("discovery")
     factory = get_session_factory()
@@ -138,25 +179,45 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
         # a warm probe) says otherwise — recovery must not manufacture `ready` from the
         # mere fact that the model list answered.
         recovering = server.status != ServerStatus.online
+        # #139: the explicit nested-router override, read together with the other gates.
+        allow_nested = server.allow_nested_router
 
     client = build_client(server)
     engine_type: str | None = None
     engine_version: str | None = None
+    router_signals: list[str] = []
+    entries: list = []
     enrichment: dict[str, dict] = {}
     try:
         resp = await client.get("/v1/models")
-        if resp.status_code != 200:
+        body_ok = resp.status_code == 200
+        if body_ok:
+            entries = resp.json().get("data", [])
+        if need_fingerprint:
+            # #139: fingerprint even when /v1/models refused — a router upstream answers 401
+            # here unless engine_api_key is one of its client keys, and the llm_router
+            # fingerprint is what names the misconfiguration instead of leaving the server
+            # looking merely offline.
+            engine_type, engine_version, router_signals = await fingerprint_engine(client, entries)
+        effective_engine = engine_type if engine_type is not None else cached_engine
+        # #139: fresh detection or stored fingerprint — this server's engine endpoint is
+        # another LLM Router; the override is the operator's explicit word that it is intended.
+        nested_router = effective_engine == EngineType.llm_router.value
+        refused_nested = nested_router and not allow_nested
+        if not body_ok and not refused_nested:
+            if nested_router:  # allowed nesting that cannot list models is almost always a key problem
+                log.warning(
+                    "discovery_nested_router_unreachable", server_id=server_id, status=resp.status_code,
+                    hint="nested router explicitly allowed, but /v1/models did not answer: engine_api_key "
+                         "must be a client key (sk-lr-...) of the upstream router",
+                )
             log.warning("discovery_bad_status", server_id=server_id, status=resp.status_code)
             return False
-        entries = resp.json().get("data", [])
-        if need_fingerprint:
-            engine_type, engine_version = await fingerprint_engine(client, entries)
         # Enrich context length + capabilities (#84, #85) from the engine's native endpoint, but
         # only for models we have not already cached (or all of them on a forced reprobe), so a
         # steady server is not re-probed every health cycle. On a recovery (#132) every model
         # is re-read: the native state is the only proof a rediscovered model is actually
         # loaded, and a rebooted engine advertises everything as available while hosting nothing.
-        effective_engine = engine_type if engine_type is not None else cached_engine
         advertised_ids = [str(e["id"]) for e in entries if isinstance(e, dict) and e.get("id")]
         if force_reprobe or recovering:
             to_enrich = advertised_ids
@@ -172,6 +233,28 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
         return False
     finally:
         await client.aclose()
+
+    # #139: a router behind engine_url is unsupported nesting — queues and timeouts stack,
+    # health checks double, and `server/model` ids arrive inside model ids. Without the
+    # override the server is refused: the fingerprint is cached (the engine badge then
+    # explains why nothing routes, and later cycles refuse from the cache without probing),
+    # models learned earlier are tombstoned, and the status is held degraded. Returning
+    # False makes the health loop count the refusal as a failed probe, so its backoff grows
+    # instead of hammering the nested instance at full cadence.
+    if refused_nested:
+        log.warning(
+            "discovery_nested_router", server_id=server_id, engine_url=server.engine_url,
+            signals=router_signals or ["cached"], models=len(entries),
+        )
+        await _refuse_nested_router(server_id, engine_type, engine_version)
+        return False
+    if router_signals:  # allowed override: warn once per fingerprint cycle, not per health cycle
+        log.warning(
+            "discovery_nested_router_allowed", server_id=server_id, signals=router_signals,
+            models=len(entries),
+            hint="nesting an LLM Router as an engine is unsupported (allow_nested_router is set): "
+                 "queues, timeouts and model ids stack across the two routers",
+        )
 
     async with factory() as session:
         existing = {

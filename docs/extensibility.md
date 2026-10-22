@@ -57,8 +57,11 @@ the proxy half can only *talk to* OpenAI-shaped ones.
    (`"llama.cpp"`, `"strata"`, …). Adding a family is one `EngineType` member; there is **no Alembic
    migration** and no schema change. (`models.py`)
 2. **Detection is isolated to one function.** `fingerprint_engine(client, model_entries) -> (value,
-   version)` is self-contained, best-effort, and cached: `discovery` re-probes only while the cached
-   value is `None`/`unknown` or on a forced refresh. A new family adds probes without touching routing.
+   version, router_signals)` is self-contained, best-effort, and cached: `discovery` re-probes only while
+   the cached value is `None`/`unknown` or on a forced refresh. A new family adds probes without touching
+   routing. The chain begins with the #139 router gate: when the endpoint is another LLM Router the value
+   is `llm_router` and `router_signals` names the signals that decided it — and discovery acts on that
+   verdict (the server is refused unless `Server.allow_nested_router` explicitly allows the nesting).
 3. **Enrichment is isolated and optional.** `enrich_models(client, engine_value, ids)` returns
    `{id: {context_length, capabilities}}`; a family that exposes nothing returns `{}` and discovery
    keeps whatever `/v1/models` already carried. Absent capability ≠ reported `False`.
@@ -80,10 +83,12 @@ detection/enrichment changes.
 ## 4. Where it is *not* modular (the friction points)
 
 1. **Detection is a chain, not a registry.** `fingerprint_engine` is one ordered sequence of `if`
-   blocks (Ollama → LM Studio → combined `/health` (Strata/oMLX) → llama.cpp → vLLM `owned_by` fallback
-   → `openai` floor). The **order is load-bearing** (Strata's `/metrics` must be tested before vLLM's,
-   the `/health` probe serves two families at once), so a contributor must insert into the middle of
-   the chain and reason about ordering — not add an independent unit.
+   blocks (the #139 LLM-Router gate → Ollama → LM Studio → combined `/health` (Strata/oMLX) → llama.cpp
+   → vLLM `owned_by` fallback → `openai` floor). The **order is load-bearing** (the router gate must
+   answer first — a router upstream's namespaced ids and `owned_by` server names would otherwise be
+   misread as engine hints; Strata's `/metrics` must be tested before vLLM's, the `/health` probe serves
+   two families at once), so a contributor must insert into the middle of the chain and reason about
+   ordering — not add an independent unit.
 2. **Enrichment dispatch is a second chain.** `enrich_models` is `if engine == lmstudio / llama_cpp /
    ollama / strata`, and `discovery` keeps a **separate, hand-maintained** `_ENRICH_ENGINES` set that
    must stay in sync with `enrich_models`. Adding a family means editing **both**.

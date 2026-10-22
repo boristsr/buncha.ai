@@ -86,6 +86,10 @@ class EngineType(str, enum.Enum):
     strata = "strata"
     omlx = "omlx"
     openai = "openai"
+    # #139: the endpoint is not an engine at all but another LLM Router instance (a
+    # misconfigured engine_url, or an intentional nesting). Unsupported to route through;
+    # discovery refuses such a server unless Server.allow_nested_router explicitly allows it.
+    llm_router = "llm_router"
     unknown = "unknown"
 
 
@@ -183,6 +187,11 @@ class Server(SQLModel, table=True):
     # the current model's requests have all drained, then admission follows the router's
     # request-order priority (routing/scheduler.py).
     single_model_mode: bool = False
+    # Nested-router override (#139): discovery refuses a server whose engine endpoint
+    # fingerprints as another LLM Router (nested queues/timeouts, doubled health checks,
+    # `server/model` ids inside model ids). False = refused (models tombstoned, server held
+    # degraded); True = an explicit operator opt-in to route through the nesting anyway.
+    allow_nested_router: bool = False
     share_scope: ShareScope = ShareScope.owner
     # Per-server model availability control (#99): which models on this server are advertised
     # and routable — blocklist (all except selected — default), allowlist (only selected),

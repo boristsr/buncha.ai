@@ -1003,7 +1003,9 @@ async def servers_update(
     await db.commit()
 
     if url_changed and server.connect_mode == ConnectMode.direct:
-        await discover_server(server.id)
+        # #139: re-fingerprint the new endpoint — a cached verdict (a nested-router refusal
+        # included) must not shadow the server's corrected URL.
+        await discover_server(server.id, force_reprobe=True)
     return await _redirect(request, "/servers", category="success", message="Server updated.")
 
 
