@@ -144,6 +144,17 @@ _ENDPOINTS: dict[str, _Endpoint] = {
     )
 }
 
+# #159: streaming usage capture. These engine families were live-verified (2026-10-22 probes on
+# the maintainer fleet) to accept ``stream_options.include_usage`` on the OpenAI chat routes and
+# report usage when asked — so the router injects it for their streams when the requester did
+# not configure stream_options (injection in _dispatch, relay stripping in _sse_stream). strata
+# is deliberately absent: it already emits usage chunks unasked, so it needs no injection, and
+# it must not get the stripping — clients see usage events on strata streams today. Other
+# OpenAI-compatible families (vllm/ollama/llama.cpp/openai) are candidates but unproven on this
+# fleet; add them only once live-verified. Values match Server.engine_type (EngineType values).
+_USAGE_INJECT_ENGINES = {"lmstudio", "omlx"}
+_USAGE_INJECT_PATHS = {"/v1/chat/completions", "/v1/completions"}
+
 # Model families for #154 drain affinity on single-model servers: a JIT engine reloads
 # whenever a *family* (chat vs embedding, …) alternates, so a drained single-model
 # server prefers same-family waiters. The family follows the engine-reported capability
@@ -336,15 +347,17 @@ def _extract_cached_tokens(usage: dict) -> int | None:
     """Cached input tokens from an engine usage object, or None when not reported.
 
     Handles the shapes engines actually emit: OpenAI / vLLM nest them under
-    ``prompt_tokens_details.cached_tokens``; some engines put ``cached_tokens`` at the top level;
-    Anthropic-style usage reports them as ``cache_read_input_tokens``. A reported 0 is kept
-    (it means "nothing was cached"), so it stays distinct from None ("unknown").
+    ``prompt_tokens_details.cached_tokens`` and the Responses API under
+    ``input_tokens_details.cached_tokens`` (#159); some engines put ``cached_tokens`` at the
+    top level; Anthropic-style usage reports them as ``cache_read_input_tokens``. A reported 0
+    is kept (it means "nothing was cached"), so it stays distinct from None ("unknown").
     """
-    details = usage.get("prompt_tokens_details")
-    if isinstance(details, dict):
-        cached = details.get("cached_tokens")
-        if isinstance(cached, int):
-            return cached
+    for key in ("prompt_tokens_details", "input_tokens_details"):
+        details = usage.get(key)
+        if isinstance(details, dict):
+            cached = details.get("cached_tokens")
+            if isinstance(cached, int):
+                return cached
     top = usage.get("cached_tokens")
     if isinstance(top, int):
         return top
@@ -352,6 +365,25 @@ def _extract_cached_tokens(usage: dict) -> int | None:
     if isinstance(read, int):
         return read
     return None
+
+
+def _usage_pair(usage: dict) -> tuple[int | None, int | None]:
+    """(prompt, completion) from an engine usage object, covering both OpenAI spellings.
+
+    Chat-completion usage reports ``prompt_tokens`` / ``completion_tokens``; the Responses API
+    reports ``input_tokens`` / ``output_tokens`` (#159), and some engines report both spellings
+    in one object (omlx does) — the chat spellings win so recorded rows stay consistent across
+    engines. Absent, null, or non-int values stay None: "the engine did not report" must never
+    become a fabricated 0, the same contract #66 set for cached input.
+    """
+    out: list[int | None] = []
+    for chat_key, responses_key in (("prompt_tokens", "input_tokens"),
+                                    ("completion_tokens", "output_tokens")):
+        v = usage.get(chat_key)
+        if not isinstance(v, int):
+            v = usage.get(responses_key)
+        out.append(v if isinstance(v, int) else None)
+    return out[0], out[1]
 
 
 async def _complete_success(ctx: _Ctx, ch: Choice, resolved: str | None, start: float,
@@ -367,8 +399,7 @@ async def _complete_success(ctx: _Ctx, ch: Choice, resolved: str | None, start: 
     if isinstance(data, dict):
         usage = data.get("usage")
         if isinstance(usage, dict):
-            prompt_tokens = usage.get("prompt_tokens")
-            completion_tokens = usage.get("completion_tokens")
+            prompt_tokens, completion_tokens = _usage_pair(usage)
             cached_tokens = _extract_cached_tokens(usage)
     tps = None
     if completion_tokens and latency_ms > 0:
@@ -457,8 +488,9 @@ def _sse_error_event(exc: BaseException) -> bytes:
 def _scan_sse_usage(chunk: bytes) -> tuple[int | None, int | None, int | None]:
     """Best-effort (prompt, completion, cached) token capture from an SSE chunk.
 
-    Only OpenAI streams that emit a usage object (``stream_options.include_usage``)
-    carry it; everything else is skipped defensively so passthrough stays byte-for-byte.
+    Only OpenAI streams that emit a usage object (``stream_options.include_usage``, or
+    whatever verified engines emit after the router injects it — #159) carry it; everything
+    else is skipped defensively so passthrough stays byte-for-byte.
     """
     prompt = completion = cached = None
     for line in chunk.split(b"\n"):
@@ -476,10 +508,10 @@ def _scan_sse_usage(chunk: bytes) -> tuple[int | None, int | None, int | None]:
             continue
         usage = obj.get("usage")
         if isinstance(usage, dict):
-            p, c = usage.get("prompt_tokens"), usage.get("completion_tokens")
-            if isinstance(p, int):
+            p, c = _usage_pair(usage)
+            if p is not None:
                 prompt = p
-            if isinstance(c, int):
+            if c is not None:
                 completion = c
             cached_tokens = _extract_cached_tokens(usage)
             if cached_tokens is not None:
@@ -487,10 +519,53 @@ def _scan_sse_usage(chunk: bytes) -> tuple[int | None, int | None, int | None]:
     return prompt, completion, cached
 
 
+def _is_usage_only_event(part: bytes) -> bool:
+    """True for a complete SSE data event carrying a usage object with no choices — exactly
+    the metadata-only event ``stream_options.include_usage`` adds to a stream."""
+    s = part.strip()
+    if not s.startswith(b"data:"):
+        return False
+    payload = s[len(b"data:"):].strip()
+    if not payload or payload == b"[DONE]":
+        return False
+    try:
+        obj = json.loads(payload)
+    except (ValueError, json.JSONDecodeError):
+        return False
+    return isinstance(obj, dict) and isinstance(obj.get("usage"), dict) and not obj.get("choices")
+
+
+def _strip_usage_event(chunk: bytes) -> bytes | None:
+    """Drop usage-only SSE events from one relayed chunk (#159).
+
+    The router injected ``stream_options.include_usage`` because the requester did not ask for
+    usage; the engine's usage-only event must not leak into the client's stream — the client
+    sees what an engine without usage reporting would have sent it. Only fully framed chunks
+    (ending at an SSE blank line) are rewritten: every surviving event keeps its exact bytes,
+    content-bearing events are never touched, and a chunk left empty is dropped outright.
+    Unframed (partial) chunks pass through untouched — never re-framed.
+    """
+    if not chunk.endswith(b"\n\n"):
+        return chunk
+    head = chunk[:-2].split(b"\n\n")
+    kept = [p for p in head if not _is_usage_only_event(p)]
+    if len(kept) == len(head):
+        return chunk  # nothing to drop: the byte-identical common case
+    if not kept:
+        return None
+    return b"\n\n".join(kept) + b"\n\n"
+
+
 async def _sse_stream(resp: httpx.Response, client: httpx.AsyncClient,
-                      on_complete, on_first_chunk, on_usage) -> AsyncIterator[bytes]:
+                      on_complete, on_first_chunk, on_usage,
+                      suppress_usage: bool = False) -> AsyncIterator[bytes]:
     """SSE passthrough: inject a keep-alive comment on upstream silence; emit a terminal
-    error event on mid-stream failure; release the slot when the stream ends."""
+    error event on mid-stream failure; release the slot when the stream ends.
+
+    ``suppress_usage`` (#159): when the router injected ``stream_options.include_usage`` for a
+    requester who did not ask for usage, the engine's usage-only events are stripped from the
+    relayed stream. The usage scan and ``on_usage`` run first, so the log capture is unaffected.
+    """
     keepalive = get_settings().keepalive_interval_s
     it = resp.aiter_bytes()
     read_task = asyncio.ensure_future(it.__anext__())
@@ -513,6 +588,11 @@ async def _sse_stream(resp: httpx.Response, client: httpx.AsyncClient,
             prompt, completion, cached = _scan_sse_usage(chunk)
             if prompt is not None or completion is not None or cached is not None:
                 on_usage(prompt, completion, cached)
+            if suppress_usage:
+                chunk = _strip_usage_event(chunk)
+                if chunk is None:
+                    read_task = asyncio.ensure_future(it.__anext__())
+                    continue
             yield chunk
             read_task = asyncio.ensure_future(it.__anext__())
     finally:
@@ -816,7 +896,18 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
         # a field the requester sent is never overwritten. Applied only on generation
         # endpoints; warm probes and multipart bodies never see them.
         defaults = stored_params(ch.sm) if endpoint.gen_params and payload is not None else {}
-        if rewrite_model or ignore_prev or defaults:
+        # #159: when a verified engine's stream is requested and the requester did not configure
+        # stream_options, ask the engine for its usage so the log records real token counts. The
+        # requester's own stream_options is never touched; an engine outside the live-verified
+        # set never receives a field we have not seen it accept.
+        inject_usage = (
+            stream
+            and payload is not None
+            and path in _USAGE_INJECT_PATHS
+            and ch.server.engine_type in _USAGE_INJECT_ENGINES
+            and "stream_options" not in payload
+        )
+        if rewrite_model or ignore_prev or defaults or inject_usage:
             if payload is None:  # multipart: splice the model part, keep the file bytes intact
                 if rewrite_model:
                     rewritten = multipart.rewrite_model(raw_body, resolved)
@@ -838,6 +929,10 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                     # setdefault is the whole #150 contract: stored defaults fill gaps the
                     # requester left, and never touch a field the requester chose to send.
                     new_payload.setdefault(key, value)
+                if inject_usage:
+                    # OpenAI's own spelling of "finish the stream with a usage chunk";
+                    # _sse_stream strips the resulting event again for this client (#159).
+                    new_payload["stream_options"] = {"include_usage": True}
                 forward_body = json.dumps(new_payload).encode("utf-8")
 
         try:
@@ -944,7 +1039,12 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 media = resp.headers.get("content-type", "application/json")
                 is_sse = "text/event-stream" in media
                 on_complete, on_first_chunk, on_usage = _make_completion(ctx, ch, resolved, start, slot)
-                gen = _sse_stream(resp, client, on_complete, on_first_chunk, on_usage) if is_sse else _raw_stream(resp, client, on_complete)
+                # Suppression follows injection: only when we added stream_options ourselves.
+                # A gated engine answering a chat stream with a non-SSE body is a live-verified
+                # non-case (lmstudio/omlx stream SSE); _raw_stream stays byte-identical anyway.
+                gen = (_sse_stream(resp, client, on_complete, on_first_chunk, on_usage,
+                                   suppress_usage=inject_usage)
+                       if is_sse else _raw_stream(resp, client, on_complete))
                 resp_headers = _response_headers(resp)
                 resp_headers["x-accel-buffering"] = "no"  # never buffer SSE (§7)
                 return StreamingResponse(gen, status_code=resp.status_code, headers=resp_headers, media_type=media)
