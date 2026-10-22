@@ -135,10 +135,14 @@ def _engine_label(raw: str | None) -> str:
     format", not "is OpenAI". So the UI renders it as **OpenAI-compatible** rather than over-claiming
     OpenAI. Every genuinely-detected family (strata, lmstudio, ollama, llama.cpp, vllm, omlx) passes
     through unchanged. This is display-only: the stored ``Server.engine_type`` value stays ``openai``
-    for the admin API / MCP / routing, which match on that value.
+    for the admin API / MCP / routing, which match on that value. #139: the ``llm_router`` verdict
+    (the endpoint *is* another router) renders as **LLM Router**; the server card pairs that family
+    badge with a nested-router allowed/refused tag.
     """
     if not raw:
         return ""
+    if raw == EngineType.llm_router.value:
+        return "LLM Router"  # #139: the family badge; the card tag adds allowed/refused
     return "OpenAI-compatible" if raw == EngineType.openai.value else raw
 
 
@@ -849,6 +853,8 @@ async def servers_register(
     engine_url: str = Form(default="http://127.0.0.1:8000"),
     connect_mode: str = Form(default="tunnel"),
     upstream_api_key: str | None = Form(default=None),
+    # #139: "Allow nested router" register checkbox (checked submits "true"; absent = False).
+    allow_nested_router: str | None = Form(default=None),
     csrf_token: str = Form(...),
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
@@ -881,6 +887,9 @@ async def servers_register(
         name=name,
         connect_mode=mode,
         engine_url=engine_url,
+        # #139: engine_url may deliberately be another router when the box is checked; unchecked
+        # (the default) means a detected nesting gets refused the moment discovery probes it.
+        allow_nested_router=(allow_nested_router or "").strip().lower() in {"on", "true", "1", "yes"},
     )
     if engine_key:
         server.engine_api_key_enc = encrypt_secret(get_settings().secret_key, engine_key)
@@ -916,6 +925,9 @@ async def servers_update(
     # #98: single-model mode checkbox. The settings form always renders it, so this is
     # replace semantics like the other fields: checked → True, absent (unchecked) → False.
     single_model_mode: str | None = Form(default=None),
+    # #139: nested-router override checkbox — replace semantics like the #98 box: checked →
+    # True, absent (unchecked) → False.
+    allow_nested_router: str | None = Form(default=None),
     upstream_api_key: str | None = Form(default=None),
     clear_engine_key: str | None = Form(default=None),
     csrf_token: str = Form(...),
@@ -980,6 +992,11 @@ async def servers_update(
     )
     # #98: single-model admission flag (checked box submits "on"/"true"; unchecked is absent).
     server.single_model_mode = (single_model_mode or "").strip().lower() in {"on", "true", "1", "yes"}
+    # #139: same replace semantics; remember the flip because a nested-router override is a
+    # discovery decision — it drives the same forced re-probe the URL change below triggers.
+    nested_wanted = (allow_nested_router or "").strip().lower() in {"on", "true", "1", "yes"}
+    override_changed = nested_wanted != server.allow_nested_router
+    server.allow_nested_router = nested_wanted
     # Engine key: the "clear" checkbox wipes it; a non-empty field replaces it; a blank
     # field (with no clear) leaves the stored key unchanged.
     if clear_engine_key is not None:
@@ -1002,9 +1019,11 @@ async def servers_update(
                 db.add(ServerUser(server_id=server.id, user_id=uid))
     await db.commit()
 
-    if url_changed and server.connect_mode == ConnectMode.direct:
+    if (url_changed or override_changed) and server.connect_mode == ConnectMode.direct:
         # #139: re-fingerprint the new endpoint — a cached verdict (a nested-router refusal
-        # included) must not shadow the server's corrected URL.
+        # included) must not shadow the server's corrected URL. Flipping the override re-runs
+        # the same forced probe: checked routes the detected nesting, unchecked reinstates
+        # the refusal.
         await discover_server(server.id, force_reprobe=True)
     return await _redirect(request, "/servers", category="success", message="Server updated.")
 

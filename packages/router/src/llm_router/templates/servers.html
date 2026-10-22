@@ -36,6 +36,9 @@
         <input type="password" name="upstream_api_key" autocomplete="off" placeholder="sk-…">
         <small class="hint">Stored encrypted in the router and sent to the engine as <code>Authorization: Bearer …</code>. Direct mode: the router sends it directly. Tunnel mode: the router attaches it to each request and the agent relays it — so you can rotate it here without redeploying the agent.</small>
       </label>
+      <label class="checkbox"><input type="checkbox" name="allow_nested_router" value="true"> Allow nested router
+        <small class="hint">Accept an engine URL that is another LLM Router (#139). Left unchecked — the default — discovery detects the nesting and refuses it: the server is registered modelless and held unreachable until the URL points at a real engine.</small>
+      </label>
       <button type="submit">Register</button>
     </form>
   </details>
@@ -104,6 +107,11 @@
           {% if s.single_model_mode %}<span class="tag" title="Single-model mode (#98): this server only runs concurrent requests for one model; requests for other models queue until the served model drains.">single-model</span>{% endif %}
           {# #engine: the family + version fingerprinted from the endpoint's native API. #91: the generic floor renders as "OpenAI-compatible", not "openai". #}
           {% if s.engine_type %}<span class="tag" title="Engine family detected {{ s.engine_detected_at | iso_utc }}{% if s.engine_version %} · version {{ s.engine_version }}{% endif %}">engine: {{ s.engine_type | engine_label }}{% if s.engine_version %} {{ s.engine_version }}{% endif %}</span>{% endif %}
+          {# #139: a nesting verdict is a state, not just a family — the tag names which way the
+             gate went, so a refused server's zero models is self-explaining. #}
+          {% if s.engine_type == 'llm_router' %}
+            <span class="tag" title="{% if s.allow_nested_router %}nested router: allowed (#139) — the operator explicitly lets this server's engine be another LLM Router, and its advertised ids route as given{% else %}nested router: refused (#139) — engine_url points at another LLM Router, so its models are tombstoned and the server is held unreachable; point the URL at a real engine, or tick 'Allow nested router' in the Connection settings to route it anyway{% endif %}">nested router: {{ 'allowed' if s.allow_nested_router else 'refused' }}</span>
+          {% endif %}
           {% if owned %}
             <span class="muted">{{ s.connect_mode.value }} · {{ model_counts.get(s.id, 0) }}{% if model_counts.get(s.id, 0) != live_models | length %}/{{ live_models | length }}{% endif %} model(s)</span>
             {% if s.engine_api_key_enc %}<span class="tag">key set</span>{% endif %}
@@ -180,6 +188,18 @@
                     <button type="button" class="tip"
                             data-tip="Run concurrent requests only for one model at a time (llama.cpp / LM Studio / oMLX); other models queue until the served model fully drains, then admission follows the router's request-order priority (#98)."
                             title="Run concurrent requests only for one model at a time; other models queue until the served model fully drains (#98).">?</button>
+                  </div>
+                  {# #139: the nesting opt-in lives where the engine URL lives — the engine badge
+                     on the card says when the detection fired, and this box decides its verdict. #}
+                  <div class="subcheck-row">
+                    <label class="checkbox">
+                      <input type="checkbox" name="allow_nested_router" value="true"
+                             {% if s.allow_nested_router %}checked{% endif %}>
+                      Allow nested router
+                    </label>
+                    <button type="button" class="tip"
+                            data-tip="Let this server route even when discovery detects its engine URL is another LLM Router (#139). Unchecked — the default — that detection refuses the server: models tombstoned, held unreachable, retries backing off until the URL points at a real engine."
+                            title="Route this server even if its engine is another LLM Router (#139); by default that nesting is refused.">?</button>
                   </div>
                   {# #149: the engine key is part of *how the router reaches the engine* (sent
                      to the engine URL, direct or relayed by the tunnel agent), so it lives in

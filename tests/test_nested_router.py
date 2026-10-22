@@ -16,15 +16,20 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import socket
+import threading
+import time
 import uuid
 
 import uvicorn
 from fastapi import APIRouter, FastAPI
 from fastapi.responses import JSONResponse
+from fastapi.testclient import TestClient
 from sqlmodel import SQLModel, select
 
 from llm_router.db import get_engine, get_session_factory
+from llm_router.main import app as router_app
 from llm_router.models import (
     ConnectMode, EngineType, ModelStatus, Server, ServerModel, ServerStatus, ShareScope, User,
 )
@@ -414,3 +419,238 @@ def test_url_fix_recovers_on_forced_reprobe():
     assert out["engine"] == EngineType.openai.value  # the stale fingerprint is overwritten
     assert out["status"] == ServerStatus.online
     assert out["live"] == ["phi"]
+
+
+# --------------------------------------------------------------------------- admin surfaces
+# The operator half of #139: the override is a normal admin field everywhere — REST
+# create/PATCH/GET, the servers page (engine badge + nesting verdict + the Connection
+# settings checkbox), the register form, and the declarative config document. A flip on a
+# *direct* server re-probes inside the same request (models back, status back), so the
+# refused → allowed → refused round trip is visible in the very next response — and an
+# edit that does not mention the flag never touches the verdict.
+
+def _free_upstream(upstream_app: FastAPI) -> tuple[int, uvicorn.Server]:
+    """Serve a mock upstream on a daemon thread: the admin tests drive the router with a
+    synchronous TestClient, which owns its own event loop, so the upstream cannot reuse the
+    task-based `_start` above."""
+    port = _free_port()
+    config = uvicorn.Config(upstream_app, host="127.0.0.1", port=port, log_level="warning",
+                            lifespan="on")
+    server = uvicorn.Server(config)
+    threading.Thread(target=server.run, daemon=True).start()
+    for _ in range(200):
+        if server.started:
+            return port, server
+        time.sleep(0.05)
+    raise RuntimeError(f"upstream on port {port} failed to start")
+
+
+def _login(client: TestClient) -> None:
+    """Cookie-session admin, same shape as the other page tests (the CSRF cookie arrives with
+    the login page; the bootstrap admin itself is created on app startup / `_owner_id`)."""
+    client.get("/login")
+    r = client.post(
+        "/login",
+        data={"username": ADMIN_USER, "password": ADMIN_PASS,
+              "csrf_token": client.cookies.get("lr_csrf")},
+        follow_redirects=False,
+    )
+    assert r.status_code == 303, r.text
+
+
+def _card_window(html: str, server_name: str) -> str:
+    """Slice one live card out of the shared servers page (name → next card), like the page
+    tests do, so assertions see *this* server's badges."""
+    start = html.find(f"<strong>{server_name}</strong>")
+    assert start != -1, f"{server_name} card missing"
+    nxt = html.find('class="card server-card server-row"', start + 1)
+    tomb = html.find('class="card server-card server-deleted"', start + 1)
+    ends = [e for e in (nxt, tomb) if e != -1]
+    return html[start:min(ends)] if ends else html[start:]
+
+
+def _settings_form(name: str, engine_url: str, client: TestClient, **extra) -> dict:
+    """The settings form's full contract (replace semantics), plus the #139 checkbox."""
+    data = {
+        "name": name, "engine_url": engine_url, "max_concurrent": "2",
+        "node_type": "auto", "share_scope": "owner", "csrf_token": client.cookies.get("lr_csrf"),
+    }
+    data.update(extra)
+    return data
+
+
+def test_rest_override_round_trip_refused_allowed_refused():
+    """The whole #139 REST contract in one pass: the create's eager probe refuses the nesting
+    (badge + version + held degraded + zero models, `allow_nested_router: false`), opening
+    the gate re-probes *in the PATCH* (models back exactly as advertised, online, routable),
+    an unrelated PATCH leaves the flag standing, and closing it re-refuses in the PATCH."""
+    port, upstream = _free_upstream(_router_upstream_app())
+    name = f"nest-rest-{uuid.uuid4().hex[:8]}"
+    try:
+        with TestClient(router_app) as client:
+            _login(client)
+            created = client.post(
+                "/admin/api/v1/servers",
+                json={"name": name, "connect_mode": "direct",
+                      "engine_url": f"http://127.0.0.1:{port}", "max_concurrent": 2},
+            )
+            assert created.status_code == 201, created.text
+            body = created.json()
+            sid = body["id"]
+            assert body["allow_nested_router"] is False
+            assert body["engine_type"] == EngineType.llm_router.value
+            assert body["engine_version"] == "0.1.0"
+            assert body["status"] == ServerStatus.degraded.value
+            assert body["model_count"] == 0
+            assert body["routable"] is False
+
+            opened = client.patch(
+                f"/admin/api/v1/servers/{sid}", json={"allow_nested_router": True}
+            )
+            assert opened.status_code == 200, opened.text
+            body = opened.json()
+            assert body["allow_nested_router"] is True
+            assert body["engine_type"] == EngineType.llm_router.value  # the verdict stands — honored now
+            assert body["status"] == ServerStatus.online.value
+            assert body["model_count"] == 2  # gpu1/qwen3.5 + gpu2/tinyllama, exactly as advertised
+            assert body["routable"] is True
+
+            untouched = client.patch(f"/admin/api/v1/servers/{sid}", json={"max_concurrent": 3})
+            assert untouched.status_code == 200, untouched.text
+            assert untouched.json()["allow_nested_router"] is True
+            assert untouched.json()["status"] == ServerStatus.online.value
+
+            closed = client.patch(
+                f"/admin/api/v1/servers/{sid}", json={"allow_nested_router": False}
+            )
+            assert closed.status_code == 200, closed.text
+            body = closed.json()
+            assert body["allow_nested_router"] is False
+            assert body["status"] == ServerStatus.degraded.value
+            assert body["model_count"] == 0  # the nested ids are tombstoned again
+            assert body["routable"] is False
+    finally:
+        upstream.should_exit = True
+
+
+def test_servers_page_badges_the_refusal_and_the_settings_checkbox_lifts_it():
+    """The card says *why* a server routes nothing (`engine: LLM Router` + verdict tag +
+    unreachable status), and the Connection settings checkbox decides the verdict: checked
+    saves re-probe the direct server to online (and the box renders checked); a save without
+    the box re-closes the gate — replace semantics like the #98 box."""
+    port, upstream = _free_upstream(_router_upstream_app())
+    name = f"nest-page-{uuid.uuid4().hex[:8]}"
+    try:
+        with TestClient(router_app) as client:
+            _login(client)
+            created = client.post(
+                "/admin/api/v1/servers",
+                json={"name": name, "connect_mode": "direct",
+                      "engine_url": f"http://127.0.0.1:{port}", "max_concurrent": 2},
+            )
+            assert created.status_code == 201, created.text
+            sid = created.json()["id"]
+            engine_url = created.json()["engine_url"]
+
+            card = _card_window(client.get("/servers").text, name)
+            assert "engine: LLM Router" in card
+            assert "nested router: refused" in card
+            assert 'class="status status-degraded"' in card
+            assert "0 model(s)" in card  # the refusal is self-explaining at a glance
+            assert 'name="allow_nested_router"' in card  # the opt-in lives in Connection
+            assert not re.search(r'name="allow_nested_router"[^>]*checked', card)
+
+            client.get("/servers")  # land the CSRF cookie
+            saved = client.post(
+                f"/servers/{sid}",
+                data=_settings_form(name, engine_url, client, allow_nested_router="true"),
+                follow_redirects=False,
+            )
+            assert saved.status_code == 303, saved.text
+
+            card = _card_window(client.get("/servers").text, name)
+            assert "nested router: allowed" in card
+            assert 'class="status status-online"' in card  # the flip re-probed on the spot
+            assert "2 model(s)" in card
+            checked = re.search(r'name="allow_nested_router"[^>]*checked', card)
+            assert checked, "the settings checkbox did not render checked"
+
+            client.get("/servers")
+            saved = client.post(
+                f"/servers/{sid}", data=_settings_form(name, engine_url, client),
+                follow_redirects=False,
+            )
+            assert saved.status_code == 303, saved.text
+            card = _card_window(client.get("/servers").text, name)
+            assert "nested router: refused" in card
+            assert 'class="status status-degraded"' in card
+            assert "0 model(s)" in card
+    finally:
+        upstream.should_exit = True
+
+
+def test_register_form_checkbox_creates_an_allowed_nested_server():
+    """The opt-in also exists at registration: with the box ticked, the create-time eager
+    probe records the nested ids exactly as advertised and the server comes up online and
+    routable instead of refused."""
+    port, upstream = _free_upstream(_router_upstream_app())
+    name = f"nest-reg-{uuid.uuid4().hex[:8]}"
+    try:
+        with TestClient(router_app) as client:
+            _login(client)
+            client.get("/servers")  # CSRF cookie
+            registered = client.post(
+                "/servers",
+                data={"name": name, "connect_mode": "direct",
+                      "engine_url": f"http://127.0.0.1:{port}",
+                      "allow_nested_router": "true",
+                      "csrf_token": client.cookies.get("lr_csrf")},
+                follow_redirects=False,
+            )
+            assert registered.status_code in (200, 303), registered.text
+
+            html = client.get("/servers").text
+            card = _card_window(html, name)
+            assert "engine: LLM Router" in card
+            assert "nested router: allowed" in card
+            assert 'class="status status-online"' in card
+            assert "2 model(s)" in card  # the eager probe recorded both advertised ids
+            assert "gpu1/qwen3.5" in card
+    finally:
+        upstream.should_exit = True
+
+
+def test_config_document_round_trips_the_nested_override():
+    """`allow_nested_router` is part of what a declared fleet means: the export always carries
+    it, an import applies a present key declaratively (the flag then honors on the next
+    discovery cycle), and a pre-#139 entry without the key leaves the server's flag untouched."""
+    name = f"nest-cfg-{uuid.uuid4().hex[:8]}"
+    with TestClient(router_app) as client:
+        _login(client)
+        created = client.post(
+            "/admin/api/v1/servers",
+            json={"name": name, "connect_mode": "tunnel",
+                  "engine_url": "http://127.0.0.1:8000", "max_concurrent": 2},
+        )
+        assert created.status_code == 201, created.text
+        sid = created.json()["id"]
+        assert created.json()["allow_nested_router"] is False
+
+        exported = client.get("/admin/api/v1/config").json()
+        entry = next(e for e in exported["servers"] if e["name"] == name)
+        assert entry["allow_nested_router"] is False  # export always includes the flag
+
+        opened_entry = dict(entry, allow_nested_router=True)
+        imported = client.post("/admin/api/v1/config", json={"servers": [opened_entry]})
+        assert imported.status_code == 200, imported.text
+        got = client.get(f"/admin/api/v1/servers/{sid}").json()
+        assert got["allow_nested_router"] is True
+
+        legacy = {k: v for k, v in entry.items() if k != "allow_nested_router"}
+        imported = client.post("/admin/api/v1/config", json={"servers": [legacy]})
+        assert imported.status_code == 200, imported.text
+        assert client.get(f"/admin/api/v1/servers/{sid}").json()["allow_nested_router"] is True
+
+        exported = client.get("/admin/api/v1/config").json()
+        entry = next(e for e in exported["servers"] if e["name"] == name)
+        assert entry["allow_nested_router"] is True  # and the export round-trips the opened gate

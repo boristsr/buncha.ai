@@ -80,6 +80,9 @@ def _to_out(server: Server, model_count: int) -> ServerOut:
         deleted=server.deleted_at is not None,
         engine_type=server.engine_type,
         engine_version=server.engine_version,
+        # #139: makes a refusal self-explaining on the API: engine_type "llm_router" + this flag
+        # False is the refused shape (model_count 0, held degraded); True is the override in effect.
+        allow_nested_router=server.allow_nested_router,
         model_count=model_count,
         routable=routable,
         model_access_mode=server.model_access_mode,
@@ -168,6 +171,8 @@ async def create_server(
         model_selection_json=json.dumps(payload.model_selection),
         # #98: single-model admission flag (default False = the historical interleaving).
         single_model_mode=payload.single_model_mode,
+        # #139: nested-router opt-in (default False = a detected router upstream is refused).
+        allow_nested_router=payload.allow_nested_router,
         status=ServerStatus.offline,
     )
     token: str | None = None
@@ -320,6 +325,7 @@ async def update_server(
         if error is not None:
             raise HTTPException(status_code=403, detail=error)
     url_changed = False
+    override_changed = False  # #139: a flip of the nested-router override drives the re-probe too
     if payload.name is not None:
         new_name = payload.name.strip()
         # Grandfathered names (e.g. ones with spaces) may stay; a new/changed name must be
@@ -349,6 +355,11 @@ async def update_server(
         server.model_selection_json = json.dumps(payload.model_selection)
     if payload.single_model_mode is not None:
         server.single_model_mode = payload.single_model_mode  # #98 admission flag
+    # #139: flipping the nested-router override is a discovery decision, not just a row flag:
+    # remember the flip so the trigger below re-runs the probe in either direction.
+    if payload.allow_nested_router is not None and payload.allow_nested_router != server.allow_nested_router:
+        server.allow_nested_router = payload.allow_nested_router
+        override_changed = True
     if payload.enabled is not None:
         server.enabled = payload.enabled  # manual on/off toggle (#33)
     if payload.upstream_api_key is not None:
@@ -370,8 +381,11 @@ async def update_server(
 
     # A direct-mode engine URL change re-triggers discovery (§6.6) and re-fingerprints from
     # scratch (#139): a cached verdict — e.g. a nested-router refusal — must not follow the
-    # server onto its corrected URL.
-    if url_changed and server.connect_mode == ConnectMode.direct:
+    # server onto its corrected URL. Flipping the #139 override drives the same forced re-probe
+    # in either direction: True routes an explicitly-nested server immediately, False reinstates
+    # the refusal (models tombstoned, failed-probe backoff resumes). Tunnel servers have no
+    # eager probe; their next discovery cycle (§4.5) honors the changed flag.
+    if (url_changed or override_changed) and server.connect_mode == ConnectMode.direct:
         await discover_server(server_id, force_reprobe=True)
         await db.refresh(server)
     return _to_out(server, await _model_count(db, server))

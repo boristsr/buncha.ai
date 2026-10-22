@@ -157,6 +157,7 @@ unique among **active** entries; a violation is a `422`/`409`.
 | `model_access_mode` | `blocklist` \| `allowlist` \| `disabled` | `blocklist` | which models of this server are advertised/routable (#99, see 4.4a) |
 | `model_selection` | list of bare engine ids | `[]` | the ids the mode acts on (#99); `blocklist` + `[]` = everything available |
 | `single_model_mode` | bool | `false` | this engine runs concurrent requests for only one model at a time (#98, see 4.4b) |
+| `allow_nested_router` | bool | `false` | accept an engine URL that is another LLM Router instead of refusing it (#139, see 4.4c) |
 | `upstream_api_key` | string \| null | `null` | engine API key, encrypted at rest |
 
 ```bash
@@ -177,6 +178,7 @@ The response is a `ServerCreated` — the server plus two **shown-once** secrets
   "model_count": 0, "routable": false,
   "model_access_mode": "blocklist", "model_selection": [],
   "single_model_mode": false,
+  "allow_nested_router": false,
   "created_at": "2026-10-16T18:40:00Z", "last_seen_at": null,
   "tunnel_token": "tun-…",
   "docker_command": "docker run -d --name llm-router-agent-gpu1-7 --restart unless-stopped \\\n  --network host \\\n  -e ROUTER_URL=\"wss://router.example.com/tunnel\" \\\n  -e TUNNEL_TOKEN=\"tun-…\" \\\n  -e ENGINE_URL=\"http://127.0.0.1:8000\" \\\n  <registry>/llm-router-agent:latest"
@@ -218,7 +220,7 @@ an agent should poll.
 
 | Action | Endpoint | Body / effect |
 |---|---|---|
-| Edit fields | `PATCH /servers/{id}` | `ServerUpdate`: `name`, `engine_url`, `max_concurrent`, `node_type`, `share_scope`, `enabled`, `share_user_ids`, `model_access_mode`, `model_selection`, `single_model_mode`, `upstream_api_key` (partial; `null` leaves unchanged) |
+| Edit fields | `PATCH /servers/{id}` | `ServerUpdate`: `name`, `engine_url`, `max_concurrent`, `node_type`, `share_scope`, `enabled`, `share_user_ids`, `model_access_mode`, `model_selection`, `single_model_mode`, `allow_nested_router` (#139, see 4.4c), `upstream_api_key` (partial; `null` leaves unchanged) |
 | List models with availability | `GET /servers/{id}/models` | each discovered model as `{model_id, public_id, status, available}` (#99) |
 | Gate routing off/on | `POST /servers/{id}/disable` · `/enable` | operator switch (#33), independent of health. Disable gates admission, it does not cut (#124): in-flight requests finish and already-queued requests keep their place and drain as slots free. Only `regenerate-token` / `revoke` / `DELETE` (and a tunnel dropping) fail queued waiters, with 503 |
 | Rotate tunnel token | `POST /servers/{id}/regenerate-token` | returns a new `ServerCreated` with a fresh `tunnel_token` + `docker_command` |
@@ -309,6 +311,47 @@ curl -s -X PATCH "$BASE/admin/api/v1/servers/7" \
   -H "Authorization: Bearer $ADMIN_TOKEN" -H "Content-Type: application/json" \
   -d '{"single_model_mode":true}'
 ```
+
+### 4.4c Nested routers are refused by default (#139)
+
+Pointing a server's `engine_url` at **another LLM Router** — instead of an inference engine — is
+almost always a mistake: the request crosses two admission queues, model ids get namespaced
+(`outer/inner/server/model`), and the outer router's load view no longer reflects what any engine
+is actually doing. Discovery therefore fingerprints every reachable engine URL
+(`engine_fingerprint.detect_llm_router`) and **refuses** servers whose engine is another router:
+
+| Signal | What it keys on |
+|---|---|
+| `openapi_admin_paths` | the engine's `/openapi.json` advertises `/admin/api/v1/…` paths — **conclusive alone**, and the source of the detected version |
+| `admin_api_gate` | `/admin/api/v1/servers` answers 401/403 with a FastAPI `{"detail": …}` JSON body |
+| `router_health_pair` | `/healthz` answers `{"status":"ok"}` **and** `/readyz` answers 200 `{"status":"ready",…}` / 503 `{"status":"draining",…}` |
+| `namespaced_model_ids` | `/v1/models` advertises ids as `<server>/<model>` across more than one prefix |
+
+Verdict: the openapi signal alone, or **two or more** of the signals. Fingerprinting runs even
+when `/v1/models` fails — a router that is up but erroring is still a router.
+
+A refused server is kept, not discarded: it registers, its models are tombstoned, it is held
+**degraded** (unreachable, never routable), re-probes back off like any failing engine, and the
+card shows `engine: LLM Router` + `nested router: refused`. This applies to **both** connect
+modes: a tunnel agent pointed at another router is refused just the same.
+
+`allow_nested_router` is the deliberate opt-out (create or `PATCH`) for operator-built chains
+where routing *through* a router is the point — e.g. an edge router federating into a lab
+router. Flipping the flag **force-re-probes a direct server immediately** (models come back in
+that pass); on a tunnel server it takes effect on the next natural discovery cycle; closing the
+flag re-refuses on the next pass. The `GET /servers/{id}` response carries
+`allow_nested_router` plus the detected `engine_type` / `engine_version`, so an agent can see
+the verdict without scraping the UI.
+
+```bash
+curl -s -X PATCH "$BASE/admin/api/v1/servers/7" \
+  -H "Authorization: Bearer $ADMIN_TOKEN" -H "Content-Type: application/json" \
+  -d '{"allow_nested_router":true}'
+```
+
+If an allowed-then-registered nested router still shows `discovery_nested_router_unreachable`,
+check `engine_api_key` first: a nested router is an API surface, so its engine API key must be a
+**client key** (`sk-lr-…`) of the inner router, not an admin token.
 
 ### 4.5 Model discovery cadence + manual refresh (#81)
 
@@ -503,7 +546,7 @@ Document shape (`version: 1`):
     {"name": "gpu1", "connect_mode": "tunnel", "engine_url": "http://127.0.0.1:8000",
      "max_concurrent": 4, "node_type": "auto", "share_scope": "owner",
      "model_access_mode": "blocklist", "model_selection": ["llama-3.1-8b"],
-     "single_model_mode": true}
+     "single_model_mode": true, "allow_nested_router": false}
   ],
   "virtual_profiles": [
     {"name": "fast-pool", "owner": "admin", "strategy": "fastest",
@@ -518,7 +561,10 @@ Server entries carry the #99 availability control: `model_access_mode` (`blockli
 declaratively — `model_selection` **replaces** the stored list, `[]` clears it; omitting either
 key leaves that half unchanged. Export always includes both. `single_model_mode` (#98) follows
 the same rule: a present key is applied, an absent key leaves the server's flag untouched;
-export always includes it.
+export always includes it. The nested-router override (`allow_nested_router`, #139) round-trips
+the same way — an exported fleet that deliberately routes through another router restores with
+the gate open, and one that was refused restores refused (it is re-fingerprinted, and re-refused,
+on its next discovery pass).
 
 The same builder seeds the system on first boot from `data/config.yaml`.
 

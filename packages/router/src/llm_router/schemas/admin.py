@@ -133,6 +133,11 @@ class ServerCreate(BaseModel):
     # Single-model mode (#98) at creation: default False. True restricts this server's
     # concurrent slots to one model at a time (see ServerUpdate for the queue semantics).
     single_model_mode: bool = False
+    # Nested-router override (#139) at creation: default False. When discovery fingerprints this
+    # server's engine_url as *another LLM router*, the server is refused (models tombstoned,
+    # status held degraded, health backoff growing); True is the explicit opt-in that makes the
+    # nesting a deliberate, routed configuration instead (see ServerUpdate for the flip trigger).
+    allow_nested_router: bool = False
     # Direct mode only: the upstream engine's API key, encrypted at rest (§11).
     upstream_api_key: str | None = None
 
@@ -176,6 +181,10 @@ class ServerOut(BaseModel):
     # Single-model mode (#98): True = this server only runs concurrent requests for one
     # model at a time; other-model requests queue until the served model drains.
     single_model_mode: bool = False
+    # Nested-router override (#139): engine_type == "llm_router" with this flag False means
+    # discovery is *refusing* the server (model_count 0, status held degraded); True is the
+    # explicit opt-in, and the nested ids are recorded and routed exactly as advertised.
+    allow_nested_router: bool = False
 
 
 class ServerCreated(ServerOut):
@@ -207,6 +216,12 @@ class ServerUpdate(BaseModel):
     # another model queue until X's in-flight requests have all drained, then the next
     # admission follows the router's request-order priority (no priority reordering).
     single_model_mode: bool | None = None
+    # Nested-router override (#139): None leaves it unchanged, True/False sets it. Flipping it
+    # re-runs a direct-mode discovery cycle with a forced re-probe in either direction: True
+    # makes an explicitly-nested server routable immediately, False reinstates the refusal
+    # (models tombstoned, failed-probe backoff resumes). Tunnel servers re-evaluate on their
+    # next discovery cycle (§4.5).
+    allow_nested_router: bool | None = None
     # Upstream engine API key: None leaves it unchanged, "" clears it, a non-empty
     # value replaces it (encrypted at rest). Applies to direct and tunnel servers.
     upstream_api_key: str | None = None

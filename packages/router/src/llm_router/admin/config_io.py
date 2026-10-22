@@ -94,6 +94,9 @@ async def build_config(db: AsyncSession) -> dict[str, Any]:
             "share_scope": s.share_scope.value,
             # #98: single-model admission flag round-trips through the config document.
             "single_model_mode": s.single_model_mode,
+            # #139: the nested-router opt-in round-trips too — an exported fleet that
+            # deliberately routes through another router must restore with the gate open.
+            "allow_nested_router": s.allow_nested_router,
             # #99: model availability control round-trips through the config document.
             "model_access_mode": s.model_access_mode.value,
             "model_selection": _selection_of(s),
@@ -183,6 +186,8 @@ async def _apply_servers(db: AsyncSession, section: Any, admin_id: int, result: 
                 share_scope=ShareScope(entry.get("share_scope", ShareScope.owner.value)),
                 # #98: single-model mode at creation (default False = historical interleaving).
                 single_model_mode=bool(entry.get("single_model_mode") or False),
+                # #139 (additive): absent in exports predating #139 → default gate.
+                allow_nested_router=bool(entry.get("allow_nested_router") or False),
                 # #99: availability control on create (mode defaults to blocklist, selection empty).
                 model_access_mode=ModelAccessMode(
                     entry.get("model_access_mode") or ModelAccessMode.blocklist.value
@@ -225,6 +230,10 @@ async def _apply_servers(db: AsyncSession, section: Any, admin_id: int, result: 
             # the server's flag untouched.
             if entry.get("single_model_mode") is not None:
                 existing.single_model_mode = bool(entry["single_model_mode"])
+            # #139: declarative config can open (or close) the nesting gate; the change
+            # takes effect on the next discovery cycle, same as the REST/SSR paths.
+            if entry.get("allow_nested_router") is not None:
+                existing.allow_nested_router = bool(entry["allow_nested_router"])
             # #99: mode and selection are declarative — present keys are applied, absent
             # ones leave the server's control untouched (an explicit empty selection clears).
             if entry.get("model_access_mode"):
