@@ -1,9 +1,11 @@
-"""Test fixtures: isolated temp data dir + deterministic bootstrap admin.
+"""Test fixtures: isolated temp data dir + deterministic bootstrap admin + #148 per-module isolation.
 
 Runs before test modules import the app, so settings are built from these env vars.
 """
 from __future__ import annotations
 
+import asyncio
+import fcntl
 import glob
 import os
 import sqlite3
@@ -21,6 +23,17 @@ os.environ["LLM_ROUTER_EMAIL_CHECK_DELIVERABILITY"] = "false"
 os.environ["LLM_ROUTER_KEEPALIVE_INTERVAL_S"] = "1"
 
 os.makedirs(DATA_DIR, exist_ok=True)
+# One pytest session at a time (#148): the wipe below and the per-module re-creation target a
+# fixed DB path, so a second concurrent session silently deletes tables out from under the first
+# (two sessions sharing this dir corrupt *both* runs). The flock is held for the process lifetime.
+_session_lock = open(os.path.join(DATA_DIR, ".pytest.lock"), "w")
+try:
+    fcntl.flock(_session_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    raise SystemExit(
+        f"another pytest session is using {DATA_DIR}; run test batches sequentially"
+    )
+
 for _f in glob.glob(os.path.join(DATA_DIR, "*.db*")):
     os.remove(_f)
 
@@ -59,3 +72,54 @@ def _release_server_names():
         pass
     finally:
         con.close()
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _isolate_module():
+    """#148 per-file isolation: every test module starts with a fresh schema and fresh
+    process state, exactly as it would running standalone.
+
+    The session DB is shared across files and was only tombstoned per-test for servers, so
+    leaks were order-dependent (the #148 repros): users/keys/models/requestlogs carried over
+    (missing or extra bootstrap admins, analytics counting another file's rows), and every
+    in-memory structure keyed by server id — scheduler, metrics, last-used, pins, warmth,
+    health failure state — outlived the server it described. Recreating the schema resets the
+    AUTOINCREMENT ids, so without clearing those registries the next module's server 1 would
+    read the previous module's cached state; warmth's asyncio.Locks are bound to a dead event
+    loop outright.
+
+    The bootstrap admin is seeded with the app's own ``bootstrap_admin()`` — the same call
+    startup makes — so ``_admin_id``-style helpers work whatever ran first, and app startup
+    then skips creation because a user already exists: the standalone behavior. The log
+    writer's buffer is reset before the wipe so rows a previous module enqueued but never
+    flushed cannot land in the next module's counts.
+    """
+    asyncio.run(_fresh_world())
+
+
+async def _fresh_world() -> None:
+    # Deferred imports: conftest must set the test env before any app module is imported.
+    from llm_router import models  # noqa: F401  (registers every table on SQLModel.metadata)
+    from llm_router.bootstrap import bootstrap_admin
+    from llm_router.db import get_engine
+    from llm_router.monitor.health import clear_health_state
+    from llm_router.routing import warmth
+    from llm_router.routing.last_used import last_used_registry
+    from llm_router.routing.log_writer import init_log_queue
+    from llm_router.routing.metrics import metrics_registry
+    from llm_router.routing.pins import pin_table
+    from llm_router.routing.scheduler import scheduler_registry
+    from sqlmodel import SQLModel
+
+    init_log_queue()  # drop the previous module's buffered, unflushed rows
+    engine = get_engine()
+    async with engine.begin() as conn:
+        await conn.run_sync(SQLModel.metadata.drop_all)
+        await conn.run_sync(SQLModel.metadata.create_all)
+    scheduler_registry.clear()
+    metrics_registry.clear()
+    last_used_registry.clear()
+    warmth.reset()  # also drops asyncio.Locks bound to a previous module's event loop
+    clear_health_state()
+    await pin_table.load()  # reload from the just-wiped DB → empties the in-memory pin cache
+    await bootstrap_admin()  # deterministic admin, same shape as the startup call
