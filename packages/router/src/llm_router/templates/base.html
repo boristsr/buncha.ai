@@ -4,6 +4,19 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}LLM Router{% endblock %}</title>
+  {# Theme bootstrap (#153): resolve the theme before the stylesheet is applied, so the page
+     never flashes. Explicit stored choice (localStorage lr-theme) beats the browser's
+     prefers-color-scheme (handled in CSS), which beats the dark default (:root). Marking the
+     document html.js lets CSS reveal the theme control; without JS the auto-detect stands
+     alone and no dead control is shown. #}
+  <script>
+    (function () {
+      var t = null;
+      try { t = localStorage.getItem("lr-theme"); } catch (e) {}
+      if (t === "light" || t === "dark") document.documentElement.setAttribute("data-theme", t);
+      document.documentElement.classList.add("js");
+    })();
+  </script>
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
@@ -16,6 +29,7 @@
       <span class="nav-burger-bar"></span>
     </label>
     <a class="brand" href="/">{% if server_name %}{{ server_name }}<span class="brand-sep"> · </span>LLM Router{% else %}LLM Router{% endif %}</a>
+    <button id="theme-toggle" class="theme-toggle" type="button">◐ Auto</button>
   </header>
 
   <label for="nav-toggle" class="nav-overlay" aria-hidden="true"></label>
@@ -116,6 +130,36 @@
       }
       if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", run);
       else run();
+    })();
+  </script>
+  <script>
+    // Theme control (#153): cycles Auto -> Light -> Dark -> Auto. Light/Dark override the
+    // browser's prefers-color-scheme by setting <html data-theme>; Auto clears the attribute
+    // so the media query applies again. The choice is remembered per browser in localStorage
+    // (lr-theme); the head bootstrap re-applies it before paint on the next load.
+    (function () {
+      var btn = document.getElementById("theme-toggle");
+      if (!btn) return;
+      function next(mode) { return mode === "" ? "light" : mode === "light" ? "dark" : ""; }
+      function paint() {
+        var mode = document.documentElement.getAttribute("data-theme") || "";
+        btn.textContent = "◐ " + (mode === "" ? "Auto" : mode === "light" ? "Light" : "Dark");
+        btn.title = mode === ""
+          ? "Theme: auto — following the browser's prefers-color-scheme. Click to force light."
+          : "Theme: " + mode + " — overriding the browser. Click for "
+            + (next(mode) === "" ? "auto" : next(mode)) + ".";
+      }
+      btn.addEventListener("click", function () {
+        var mode = next(document.documentElement.getAttribute("data-theme") || "");
+        try {
+          if (mode) localStorage.setItem("lr-theme", mode);
+          else localStorage.removeItem("lr-theme");
+        } catch (e) {}
+        if (mode) document.documentElement.setAttribute("data-theme", mode);
+        else document.documentElement.removeAttribute("data-theme");
+        paint();
+      });
+      paint();
     })();
   </script>
 </body>
