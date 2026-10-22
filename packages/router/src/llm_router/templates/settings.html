@@ -113,6 +113,81 @@
     </section>
 
     <section class="settings-section">
+      <h2>Notifications</h2>
+      <p class="muted">
+        The notification bus fans events out to configured providers (built-in <code>log</code>,
+        Gotify when its env-only credentials are set). Choose what you hear about with the
+        checkboxes; cadence, the storm guard, spike tuning and provider wiring sit in the
+        collapsed Advanced block below.
+      </p>
+      <div class="settings-group">
+        {% for f in notify_toggles %}
+          <div class="subcheck-row">
+            <label class="checkbox">
+              <input type="hidden" name="{{ f.key }}" value="false">
+              <input type="checkbox" name="{{ f.key }}" value="true"
+                     {% if f.value %}checked{% endif %}>
+              <strong>{{ f.label }}</strong>
+            </label>
+            {% if f.help %}
+              <button type="button" class="tip" data-tip="{{ f.help }}" title="{{ f.help }}"
+                      aria-label="More about {{ f.key }}">?</button>
+            {% endif %}
+            {% if f.overridden %}<span class="tag">overridden</span>{% endif %}
+            <small class="muted">env default: <code>{{ 'true' if f.default else 'false' }}</code></small>
+            {% if f.overridden %}
+              <button type="button" class="link" onclick="resetSetting('{{ f.key }}')">Reset to env</button>
+            {% endif %}
+          </div>
+        {% endfor %}
+      </div>
+
+      <details class="settings-subsection" data-section="notifications-advanced">
+        <summary>Advanced notification controls
+          <span class="muted substate">(cadence · storm guard · spike tuning · providers)</span>
+        </summary>
+        <div class="table-scroll">
+          <table class="data settings-table">
+            <thead>
+              <tr><th>Setting</th><th>Value</th><th>Type</th><th>Range</th><th>Env default</th><th></th></tr>
+            </thead>
+            <tbody>
+              {% for f in notify_advanced %}
+                <tr>
+                  <td>
+                    <code>{{ f.key }}</code>
+                    {% if f.overridden %}<span class="tag">overridden</span>{% endif %}
+                    {% if f.help %}
+                      <button type="button" class="tip" data-tip="{{ f.help }}" title="{{ f.help }}"
+                              aria-label="More about {{ f.key }}">?</button>
+                    {% endif %}
+                  </td>
+                  <td>
+                    {% if f.type == 'str' %}
+                      <input name="{{ f.key }}" value="{{ f.value if f.value is not none else '' }}">
+                    {% elif f.type == 'list' %}
+                      <input name="{{ f.key }}" value="{{ f.value | join(', ') }}" placeholder="comma-separated names">
+                    {% else %}
+                      <input type="number" step="any" name="{{ f.key }}" value="{{ f.value }}">
+                    {% endif %}
+                  </td>
+                  <td>{{ f.type }}</td>
+                  <td class="muted">{{ f.lo if f.lo is not none else '—' }} .. {{ f.hi if f.hi is not none else '—' }}</td>
+                  <td class="muted"><code>{{ f.default if f.default is not none else '—' }}</code></td>
+                  <td>
+                    {% if f.overridden %}
+                      <button type="button" class="link" onclick="resetSetting('{{ f.key }}')">Reset</button>
+                    {% endif %}
+                  </td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </details>
+    </section>
+
+    <section class="settings-section">
       <h2>Routing &amp; system</h2>
       <div class="table-scroll">
         <table class="data settings-table">
@@ -259,5 +334,19 @@
       document.addEventListener('keydown', function (e) { if (e.key === 'Escape') hide(); });
       window.addEventListener('scroll', hide, true);
     })();
+
+    // #144: the collapsed "Advanced notification controls" block remembers its open/closed
+    // state per browser — the same localStorage contract the server-card subsections use via
+    // ui.js (fields inside a closed <details> still submit, so collapsing never drops a setting).
+    document.querySelectorAll('details[data-section]').forEach(function (d) {
+      var key = 'lr-section:' + d.getAttribute('data-section');
+      var saved = null;
+      try { saved = window.localStorage.getItem(key); } catch (e) { return; }
+      if (saved === 'open') d.open = true;
+      else if (saved === 'closed') d.open = false;
+      d.addEventListener('toggle', function () {
+        try { window.localStorage.setItem(key, d.open ? 'open' : 'closed'); } catch (e) {}
+      });
+    });
   </script>
 {% endblock %}

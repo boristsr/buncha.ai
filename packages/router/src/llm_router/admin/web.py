@@ -2125,6 +2125,30 @@ _NOTIFICATION_HELP: dict[str, str] = {
     "notify_gotify_priority": "Priority (0 quiet .. 10 loud) attached to messages the Gotify provider sends. Gotify itself activates only when its env-only credentials LLM_ROUTER_NOTIFY_GOTIFY_URL and _TOKEN are set; each message carries event metadata so Gotify clients can filter per recipient.",
 }
 
+# Notifications card (#144): the notify_* knobs get their own section — plain-words checkboxes
+# (a master switch plus one per event type) for the basics, a collapsed Advanced block for the
+# tuning knobs. The four toggles post as checkbox inputs, sentinel-paired in settings.html: a
+# hidden "false" precedes the box and starlette's form[key] yields the later value, so partial
+# SSR posts keep skipping absent keys exactly as before and settings_update needs no change.
+_NOTIFY_TOGGLES: dict[str, str] = {
+    "notify_enabled": "All notifications (master switch)",
+    "notify_status_enabled": "Server status changes (offline / back online)",
+    "notify_spike_enabled": "Traffic spikes",
+    "notify_signup_enabled": "New signups awaiting approval",
+}
+_NOTIFY_ADVANCED: tuple[str, ...] = (
+    "notify_check_interval_s",
+    "notify_rate_limit_per_min",
+    "notify_spike_window_s",
+    "notify_spike_factor",
+    "notify_spike_min_rpm",
+    "notify_spike_cooldown_s",
+    "notify_gotify_priority",
+    "notify_disabled_providers",
+    "notify_servers",
+)
+_NOTIFY_KEYS = frozenset(_NOTIFY_TOGGLES) | frozenset(_NOTIFY_ADVANCED)
+
 # Help text is looked up across every grouped card (and the routing/system table) so each field
 # renders its description.
 _SETTING_HELP: dict[str, str] = {
@@ -2162,16 +2186,20 @@ async def settings_page(
     other = [
         _field(key)
         for key in RUNTIME_SETTINGS
-        # ip_allowlist renders in its own textarea section; list-typed keys otherwise
-        # fall through to the generic table (e.g. notify_disabled_providers, #110).
+        # ip_allowlist renders in its own textarea section; the notify_* knobs render in the
+        # Notifications card (#144); list-typed keys otherwise fall through to the generic table.
         if key != "ip_allowlist"
         and key not in _DEPLOYMENT_SETTINGS
         and key not in _ACCOUNT_SETTINGS
         and key not in _BRANDING_SETTINGS
+        and key not in _NOTIFY_KEYS
     ]
+    notify_toggles = [{**_field(key), "label": label} for key, label in _NOTIFY_TOGGLES.items()]
+    notify_advanced = [_field(key) for key in _NOTIFY_ADVANCED]
     return render(
         request, "settings.html", user=user,
         branding=branding, deployment=deployment, account=account, fields=other,
+        notify_toggles=notify_toggles, notify_advanced=notify_advanced,
         allowlist=list(getattr(settings, "ip_allowlist", [])),
     )
 
