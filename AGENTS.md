@@ -62,6 +62,8 @@ check that also discovers models. Tunnel mode needs the agent container to conne
 
 ## Rules an agent must respect
 
+- **All thinking and comments are in English** — agent reasoning, code and template comments,
+  commit messages, ticket titles/comments, and reports.
 - **Secrets are shown once** (`tunnel_token`, `key`, `docker_command`, admin `token`).
   Capture them from the create response; they cannot be re-read.
 - **Ownership is enforced** (owner-or-admin) on every object; an admin acting on someone else's
