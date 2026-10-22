@@ -279,3 +279,22 @@ uv run llm-router             # serves http://0.0.0.0:8000
 
 Run it behind your own nginx/caddy/Traefik for TLS, and set `LLM_ROUTER_PUBLIC_URL` /
 `LLM_ROUTER_COOKIE_SECURE` accordingly.
+
+### Manual (non-container) restarts
+
+The container entrypoint runs `alembic upgrade head` before the app starts (§6), so container
+redeploys can never boot schema-skewed. A **bare `llm-router` launch does not run migrations**: its
+`create_all` only creates missing *tables* and never adds a *column* to an existing one. Restarting a
+manual deploy onto a build whose schema is ahead of the live DB boots healthy-looking, then errors
+every health cycle (`OperationalError: no such column: server.allow_nested_router` — seen live
+2026-10-22 with the #139 column) while servers sit degraded. The safe restart order:
+
+```bash
+lsof -ti:8000 -sTCP:LISTEN | xargs -r kill     # kill only the listener: bare -ti:8000 also matches
+                                               # client sockets and can kill unrelated processes
+uv run alembic -c packages/router/alembic.ini upgrade head   # BEFORE launching the new build
+uv run llm-router
+```
+
+Then confirm the first health cycle (it probes one `health_check_interval_s` after boot) logs clean —
+`health_recovered` / `discovery_ok` per online server, no schema errors.

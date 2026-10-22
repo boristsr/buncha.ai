@@ -10,7 +10,14 @@ Everything here reflects the actual code, not an idealised layout.
 ## Tooling & quickstart
 
 Python **3.14** (`requires-python = ">=3.14,<3.15"`) managed with [uv](https://docs.astral.sh/uv/)
-as a workspace. Install once:
+as a workspace. The ceiling on the pin is a deliberate hold, not an oversight (#42): 3.15.0 has no
+patch release and the wheels aren't there yet — `pyyaml` ships none for cp315 (it would build from
+sdist, needing libyaml headers the slim images lack; PyYAML is pulled in directly *and* via
+`uvicorn[standard]`), and FastAPI / SQLModel / uvicorn classifiers still stop at 3.14. None of 3.15's
+removals touch this codebase (`importlib.resources.files(package=)`, `sre_*`, `PurePath.is_reserved`
+— all absent; `models.py` already uses `datetime.now(timezone.utc)`). Revisit when pyyaml ships
+cp315 wheels **and** FastAPI/SQLModel/uvicorn classify 3.15 **and** a 3.15.1 exists — realistically
+December 2026 / January 2027. Until then the 3.14 line established in #41 is the target. Install once:
 
 ```bash
 uv sync                      # creates .venv and installs the workspace + dev group

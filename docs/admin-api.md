@@ -488,6 +488,19 @@ Both are scoped like the server CRUD surface: an admin sees every server, a norm
 ### Users (`/users`) — admin only
 - `GET /users`, `POST /users` `{username, password, email, is_admin}`, `GET/PATCH /users/{id}`.
 - Pending signups: `GET /users/pending`, `POST /users/pending/{id}/approve`, `DELETE /users/pending/{id}`.
+- **Account disable / delete semantics — answer of record (#142).** *Disable* is a credential
+  kill-switch, **not** a fleet kill-switch: sessions die immediately (cookies re-check `is_active`
+  every request), admin tokens go inert, and client keys stop authenticating once the ≤60 s
+  process-local key cache ages out — but the disabled owner's servers stay online, health-probed, and
+  routable to everyone they are shared with (grants survive, though invisible in the share picker),
+  consistent with the server-level "disable = drain, not cut" precedent (#124, row above). *Delete*
+  anonymizes the user into a tombstone, revokes their keys (cache cleared), tombstones their servers
+  (`status=offline`, tunnel token/engine key wiped, analytics preserved, tunnel **reconnects** refused)
+  and deletes grants *to* them — but it does **not** close a live tunnel socket (the agent keeps its
+  WS until its next handshake; re-`DELETE /servers/{id}` on the tombstone closes it) and does not
+  touch virtual profiles. "Disable drains the fleet" and "admin claims orphaned servers" are
+  explicitly *not* adopted semantics. The actionable gaps this audit found (socket close on tombstone,
+  profile cascade, grant-target validation, cache clear on disable) are tracked as hardening ticket #168.
 
 ### Invite codes (`/invite-codes`) — admin only
 - `POST /invite-codes` `{name, max_uses, expires_in_days}`, `GET /invite-codes`, `DELETE /invite-codes/{code}`.

@@ -217,6 +217,12 @@ being served has fully drained, then freed slots follow the usual request-order 
 Waiting is normal queue admission — `503 queue_full` at queue capacity, `504 queue_timeout`
 after `queue_wait_timeout_s` — and scoring prefers other eligible servers while one is busy.
 
+What sustained saturation actually looks like on **owner-only shared servers** (live read for #135,
+soak B4 on the maintainer's 5700xt + box-anon): waiter queues pin near capacity and queued
+requests **wait rather than error** — across the overload phase queues held at ~20/~10 slots with
+**zero 504s** while family-affinity waits ran 21–30.5 s under `family_affinity_max_wait_s = 30` — and
+an owner-only server under load stays listed and routable to its owner throughout. Run logs on #156.
+
 ---
 
 ## 8. Realtime sessions — `GET /v1/realtime` (WebSocket) (#100)
