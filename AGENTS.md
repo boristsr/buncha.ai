@@ -64,6 +64,9 @@ check that also discovers models. Tunnel mode needs the agent container to conne
 
 - **All thinking and comments are in English** — agent reasoning, code and template comments,
   commit messages, ticket titles/comments, and reports.
+- **Log first, investigate after.** When the user asks to *log* an investigation ticket,
+  create it in Gitea and **stop** — no reproduction, analysis, or code changes yet.
+  Investigate and work the ticket only when the user explicitly asks to **work on** it (#158).
 - **Secrets are shown once** (`tunnel_token`, `key`, `docker_command`, admin `token`).
   Capture them from the create response; they cannot be re-read.
 - **Ownership is enforced** (owner-or-admin) on every object; an admin acting on someone else's
