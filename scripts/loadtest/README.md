@@ -329,6 +329,16 @@ want), or pin `soak --filter` to a resident family; if you soak uniformly *on pu
 measure churn), expect the availability bucket to carry the run and set worker count to what the
 fleet can actually serve concurrently.
 
+**Medium churn is the maintainer's default real-engine soak shape (B5 direction, 2026-10-22).**
+The two extremes have both been measured: switch every request (uniform soak — B4a's thrash) and
+never switch (B5's single-model pin — clean queue/priority signal, but the engines never swap).
+For realistic engine load go between them: `--sticky-min 1 --sticky-max 100` — each worker stays
+on one model for a random 1–100 requests, then switches to a *different* model (the re-pick
+excludes the current one, so every phase end is a real swap). Start chat-only (`--filter <chat
+family>`) before adding embeddings to the churn pool, and calibrate prompt/`--max-tokens` so the
+engines actually generate — B5's hello prompt made oMLX answer in ~1.4 completion tokens, which
+measures dispatch, not the engine.
+
 ## Recommended load profiles
 
 | Goal | Recipe | What it measures |
@@ -447,6 +457,13 @@ setsid nohup uv run python -m scripts.loadtest soak \
   --out /tmp/opencode/soak_2h.txt >/dev/null 2>&1 &
 tail -f /tmp/opencode/soak_2h.txt      # checkpoints land live, even mid-run
 ```
+
+The same rule governs an **agent's own harness shell**: a B5 run launched through OpenCode's
+background-shell tool was reclaimed mid-session when the session idled (~70 min in), taking all
+four load clients down with it. The kill left kill-records in the ledger (`499 client_cancelled`
+rows with `server_id NULL`, already the #169 disconnect fingerprint) that read like fleet trouble
+unless you reconcile against the known kill window — launch detached, keep the PIDs in a file,
+and record the launch/kill times when reporting.
 
 **Stopping a detached run (or a router) safely.** Kill a run by pattern, `pkill -f 'scripts.loadtest'`,
 never by port. `lsof -ti:8000 | xargs kill` matches every process *holding a socket* on that port —
