@@ -292,7 +292,7 @@ async def test_batchsoak_json_out_writes_parseable_checkpoint_lines():
     assert len(lines) >= 2  # at least one checkpoint + the final line
     final = lines[-1]
     for key in ("t", "sent", "ok", "by_status", "by_model", "lat_ms_p50", "model_switches",
-                "queue_episodes", "cool_off_events", "stall_guard_trips", "servers"):
+                "queue_episodes", "cool_off_events", "stall_guard_trips", "by_fault", "servers"):
         assert key in final, key
     assert sum(final["by_model"].values()) == final["sent"]  # per-model attribution covers every request
     assert final["servers"] == {}  # no --admin-token → purely client-side run

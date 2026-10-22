@@ -130,16 +130,27 @@ def _build_parser() -> argparse.ArgumentParser:
         help="consecutive failures that arm the fail-fast attempt cap (default 8)",
     )
     p_soak.add_argument(
-        "--failfast-timeout", type=float, default=15.0,
-        help="per-attempt cap while failed-fast is armed, seconds (default 15s)",
+        "--failfast-timeout", type=float, default=70.0,
+        help="per-attempt cap while failed-fast is armed, seconds (default 70s — above the router's "
+             "60s queue timeout so a legitimate queue drain is not tallied as a stall, #134)",
     )
     p_soak.add_argument(
         "--cool-off", type=float, default=60.0,
-        help="seconds a repeatedly-failing model is skipped from picks (0 disables)",
+        help="base seconds a repeatedly-failing model is skipped from picks (0 disables)",
     )
     p_soak.add_argument(
         "--cool-off-after", type=int, default=3,
         help="consecutive failures on one model before it cools off (default 3)",
+    )
+    p_soak.add_argument(
+        "--cool-off-max", type=float, default=900.0,
+        help="cap for the escalating cool-off window: each successive cool-off of the same model "
+             "doubles the window, capped here, reset by the model's next success (#134, default 900s)",
+    )
+    p_soak.add_argument(
+        "--stream-stall-timeout", type=float, default=30.0,
+        help="SSE inter-chunk stall guard after the first byte, seconds (0 disables). Arms only "
+             "after time-to-first-byte, so queue-parked streams are never cut (#134, default 30s)",
     )
 
     p_batch = sub.add_parser(
@@ -178,10 +189,18 @@ def _build_parser() -> argparse.ArgumentParser:
         help="uniform model picks instead of the default size-hint weighting (<=3B x3, mid x2, >=20B x1)",
     )
     p_batch.set_defaults(weighted=True)
-    p_batch.add_argument("--cool-off", type=float, default=60.0)
+    p_batch.add_argument("--cool-off", type=float, default=60.0, help="base cool-off window, seconds (0 disables)")
     p_batch.add_argument("--cool-off-after", type=int, default=3)
+    p_batch.add_argument(
+        "--cool-off-max", type=float, default=900.0,
+        help="cap for the escalating cool-off window (#134, default 900s)",
+    )
     p_batch.add_argument("--failfast-after", type=int, default=8)
-    p_batch.add_argument("--failfast-timeout", type=float, default=15.0)
+    p_batch.add_argument(
+        "--failfast-timeout", type=float, default=70.0,
+        help="per-attempt cap while failed-fast is armed (default 70s — above the router's 60s queue "
+             "timeout so a legitimate queue drain is not tallied as a stall, #134)",
+    )
     p_batch.add_argument(
         "--admin-token", default=os.environ.get("LLM_ROUTER_ADMIN_TOKEN"),
         help="optional admin bearer token (or LLM_ROUTER_ADMIN_TOKEN): samples the read-only "
@@ -194,6 +213,10 @@ def _build_parser() -> argparse.ArgumentParser:
         "--stream-pct", type=_pct_arg, default=None, metavar="PCT",
         help="mixed transport batchsoak (#126): ~PCT%% of chat requests ride SSE, the rest JSON (embeddings "
              "are never eligible); replaces --stream, splits checkpoints and --json-out stats per transport",
+    )
+    p_batch.add_argument(
+        "--stream-stall-timeout", type=float, default=30.0,
+        help="SSE inter-chunk stall guard after the first byte, seconds (0 disables) (#134, default 30s)",
     )
 
     return parser
@@ -244,7 +267,8 @@ async def _dispatch(client: RouterClient, args: argparse.Namespace, json_file: A
             stream=args.stream, report_interval=args.report_interval, delay=args.delay,
             model_filter=args.filter, failfast_after=args.failfast_after,
             failfast_timeout=args.failfast_timeout, cool_off=args.cool_off,
-            cool_off_after=args.cool_off_after, stream_pct=args.stream_pct,
+            cool_off_after=args.cool_off_after, cool_off_max=args.cool_off_max,
+            stream_pct=args.stream_pct,
         )
     if args.command == "batchsoak":
         sampler = (
@@ -258,7 +282,8 @@ async def _dispatch(client: RouterClient, args: argparse.Namespace, json_file: A
             max_tokens=args.max_tokens, warm_up=args.warm_up, burst_every=args.burst_every,
             burst_k=args.burst_k, quiet=args.quiet, drain_grace=args.drain_grace,
             weighted=args.weighted, model_filter=args.filter, cool_off=args.cool_off,
-            cool_off_after=args.cool_off_after, failfast_after=args.failfast_after,
+            cool_off_after=args.cool_off_after, cool_off_max=args.cool_off_max,
+            failfast_after=args.failfast_after,
             failfast_timeout=args.failfast_timeout, sampler=sampler, json_file=json_file,
             stream_pct=args.stream_pct,
         )
@@ -271,6 +296,8 @@ async def _run(args: argparse.Namespace, api_key: str, json_file: Any = None) ->
     async with RouterClient(
         base_url=args.base_url, api_key=api_key, timeout=args.timeout,
         max_connections=max_connections, verify=not args.insecure,
+        # #134: soak-style commands arm the SSE stall guard; others leave it disabled (attr absent).
+        stream_stall_s=getattr(args, "stream_stall_timeout", 0.0),
     ) as client:
         if args.command == "realtime":
             # The realtime mode owns its websocket connections (a websocket IS a session — no

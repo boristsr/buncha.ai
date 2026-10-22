@@ -17,6 +17,7 @@ import pathlib
 import random
 import socket
 import sys
+import time
 
 import pytest
 import uvicorn
@@ -28,7 +29,7 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 from scripts.loadtest.batchsoak import cmd_batchsoak  # noqa: E402
-from scripts.loadtest.client import ModelSpec, Outcome, RouterClient  # noqa: E402
+from scripts.loadtest.client import ModelSpec, Outcome, RouterClient, fault_bucket  # noqa: E402
 from scripts.loadtest.commands import TransportMix, cmd_soak, cmd_stress  # noqa: E402
 from scripts.loadtest.run import _build_parser, main  # noqa: E402
 
@@ -281,3 +282,79 @@ def test_stream_pct_flag_parses_validates_and_conflicts():
         parser.parse_args(["probe", "--api-key", "k", "--stream-pct", "40"])
     with pytest.raises(SystemExit):  # --stream and --stream-pct are mutually exclusive
         main(["soak", "--api-key", "k", "--stream", "--stream-pct", "50"])
+
+
+# --------------------------------------------------------------------------- #134 SSE stall guard
+def _stalling_sse_engine() -> FastAPI:
+    """Mock engine whose stream can hang on command: it yields the first delta, then may go silent.
+
+    The prompt selects the failure shape: `slow-first` parks the stream BEFORE the first byte
+    (what queue-parking looks like on the real router — the guard must never cut it); `mid-stall`
+    delivers one delta and then falls silent (a wedged engine after dispatch — the guard must cut
+    it far inside the request timeout and free the worker slot).
+    """
+    app = FastAPI(openapi_version=None)
+
+    @app.post("/v1/chat/completions")
+    async def _chat(request: Request):
+        body = await request.json()
+        prompt = (body.get("messages") or [{}])[0].get("content", "")
+
+        async def _gen():
+            if "slow-first" in prompt:
+                await asyncio.sleep(1.2)  # parked pre-first-byte: legitimately waits the full request timeout
+            yield b'data: {"choices":[{"delta":{"content":"Hello"}}]}\n\n'
+            if "mid-stall" in prompt:
+                await asyncio.sleep(1.5)  # wedged mid-stream: no further deltas, no [DONE] yet
+            yield b"data: [DONE]\n\n"
+
+        return StreamingResponse(_gen(), media_type="text/event-stream")
+
+    return app
+
+
+async def test_stream_stall_guard_cuts_mid_stream_wedges_but_not_queue_waits():
+    """#134: the guard is an inter-chunk deadline that arms only after the first byte.
+
+    A wedged-after-start stream becomes a transport-bucket `stream_stall_timeout` outcome that
+    keeps its TTFB (proving the stall began post-dispatch) and returns well inside the request
+    timeout; a queue-parked stream (late first chunk, healthy after) completes normally; and the
+    default client shows the guard is opt-in — the same 1.5 s mid-stream gap is not a failure
+    unless `--stream-stall-timeout` arms it.
+    """
+    port = _free_port()
+    config = uvicorn.Config(_stalling_sse_engine(), host="127.0.0.1", port=port, log_level="warning")
+    server = uvicorn.Server(config)
+    task = asyncio.create_task(server.serve())
+    for _ in range(200):
+        if server.started:
+            break
+        await asyncio.sleep(0.05)
+    chat = ModelSpec(id="mix-chat")
+    try:
+        guarded = RouterClient(f"http://127.0.0.1:{port}", "k", timeout=15.0, stream_stall_s=0.5)
+        try:
+            start = time.perf_counter()
+            out = await guarded.send(chat, prompt="mid-stall", stream=True)
+            spent = time.perf_counter() - start
+            assert not out.ok and out.streamed, out.error
+            assert (out.error or "").startswith("stream_stall_timeout(0.5s)"), out.error
+            assert out.ttfb_ms is not None  # the stall began after dispatch — the guard armed after TTFB
+            assert out.status_code == 0 and fault_bucket(out) == "transport", out.error
+            assert spent < 3.0, f"guard did not cut the wedge inside the 15s timeout: {spent:.1f}s"
+
+            parked = await guarded.send(chat, prompt="slow-first", stream=True)
+            assert parked.ok and parked.ttfb_ms is not None and parked.ttfb_ms >= 500, \
+                f"guard cut a legitimately slow-starting stream: {parked.error} ttfb={parked.ttfb_ms}"
+        finally:
+            await guarded.aclose()
+
+        plain = RouterClient(f"http://127.0.0.1:{port}", "k", timeout=15.0)  # default: guard off
+        try:
+            out = await plain.send(chat, prompt="mid-stall", stream=True)
+            assert out.ok, f"guard must be opt-in at the client: default run aborted a 1.5s gap ({out.error})"
+        finally:
+            await plain.aclose()
+    finally:
+        server.should_exit = True
+        await asyncio.wait_for(task, timeout=10)

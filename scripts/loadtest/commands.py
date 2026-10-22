@@ -14,7 +14,7 @@ from collections import Counter, deque
 from dataclasses import dataclass, field
 from typing import Any
 
-from .client import ModelSpec, Outcome, RouterClient, percentile
+from .client import ModelSpec, Outcome, RouterClient, fault_bucket, percentile
 
 CHAT_PROMPT = "Reply with exactly one word."
 
@@ -31,6 +31,17 @@ def _select(models: list[ModelSpec], model_filter: str | None) -> list[ModelSpec
     return [m for m in models if needle in m.id.lower() or needle in m.owned_by.lower()]
 
 
+def cool_window(base: float, step: int, cap: float) -> float:
+    """#134: the escalating cool-off window — the base doubles with each escalation step, capped.
+
+    A flat cool-off re-offers a dead model on a fixed cadence (run B2: a dead 2080ti host was
+    re-probed 5,503 times in 4 h on flat 60 s windows while it degraded the fleet for every other
+    model). Escalating windows back the probe rate off geometrically while the model stays dead,
+    and the ladder resets on that model's next success, so recovery is still noticed quickly.
+    """
+    return min(base * (2 ** (step - 1)), cap)
+
+
 @dataclass
 class TransportStats:
     """Per-transport counters (#126): the same view Stats keeps globally, split by the transport each
@@ -41,6 +52,8 @@ class TransportStats:
     ok: int = 0
     status_hist: Counter[int] = field(default_factory=Counter)
     error_hist: Counter[str] = field(default_factory=Counter)
+    # #134: failures per fault bucket (availability / engine / transport / request / other), per transport.
+    fault_hist: Counter[str] = field(default_factory=Counter)
     lat_window: deque[int] = field(default_factory=lambda: deque(maxlen=2000))
     ttfb_window: deque[int] = field(default_factory=lambda: deque(maxlen=2000))
 
@@ -55,12 +68,14 @@ class TransportStats:
                 self.ttfb_window.append(outcome.ttfb_ms)
         else:
             self.error_hist[outcome.error or "unknown"] += 1
+            self.fault_hist[fault_bucket(outcome)] += 1
 
     def summary(self) -> dict[str, Any]:
         """The same numbers in JSON form (batchsoak `--json-out` transport split)."""
         out: dict[str, Any] = {
             "sent": self.total, "ok": self.ok,
             "by_status": dict(self.status_hist), "by_error": dict(self.error_hist),
+            "by_fault": dict(self.fault_hist),  # #134: availability/engine/transport split
             "lat_ms_p50": percentile(list(self.lat_window), 50), "lat_ms_p95": percentile(list(self.lat_window), 95),
         }
         if self.ttfb_window:
@@ -74,9 +89,13 @@ class TransportStats:
             f"[{name}] requests={self.total} ok={self.ok} rate={rate:.1f}%",
             "status: " + _hist(self.status_hist),
             "errors: " + (_hist(self.error_hist) if self.error_hist else "none"),
+        ]
+        if self.fault_hist:  # #134: per-transport fault buckets ride the split lines too
+            parts.append("faults: " + _hist(self.fault_hist))
+        parts.append(
             f"latency_ms p50={percentile(list(self.lat_window), 50):.0f} "
             f"p95={percentile(list(self.lat_window), 95):.0f}",
-        ]
+        )
         if self.ttfb_window:
             parts.append(
                 f"ttfb_ms p50={percentile(list(self.ttfb_window), 50):.0f} "
@@ -127,6 +146,9 @@ class Stats:
     ok: int = 0
     status_hist: Counter[int] = field(default_factory=Counter)
     error_hist: Counter[str] = field(default_factory=Counter)
+    # #134: every failure lands in exactly one fault bucket (availability / engine / transport /
+    # request / other) — the client-side ledger that reconciles against #133 requestlog refusal rows.
+    fault_hist: Counter[str] = field(default_factory=Counter)
     lat_window: deque[int] = field(default_factory=lambda: deque(maxlen=2000))
     lat_sum: int = 0
     lat_count: int = 0
@@ -160,6 +182,7 @@ class Stats:
             self.consecutive_failures += 1
             self.max_consecutive_failures = max(self.max_consecutive_failures, self.consecutive_failures)
             self.error_hist[outcome.error or "unknown"] += 1
+            self.fault_hist[fault_bucket(outcome)] += 1
 
     def summary_lines(self) -> list[str]:
         rate = (100.0 * self.ok / self.total) if self.total else 0.0
@@ -175,6 +198,7 @@ class Stats:
             ),
             f"reconnects(transport): {self.transport_errors}  max_consecutive_failures: {self.max_consecutive_failures}",
             self.status_breakdown_line(),
+            self.fault_breakdown_line(),
         ]
 
     def queue_events(self) -> int:
@@ -192,6 +216,22 @@ class Stats:
         server_5xx = sum(v for k, v in self.status_hist.items() if 500 <= k < 600)
         transport = self.status_hist.get(0, 0)
         return f"attribution: 4xx_probe_or_request={client_4xx}  5xx_upstream={server_5xx}  transport={transport}"
+
+    def fault_breakdown_line(self) -> str:
+        """#134: failures classified by *what actually failed*, in ledger-comparable buckets.
+
+        status_breakdown_line counts HTTP status families; this counts causes, because run B2 showed
+        a capacity outage (503 queue_full/model_warming/server_offline, 504 queue_timeout — the router
+        refusing for load reasons) tallied as one blob with engine faults (500/502) and client-side
+        aborts (stall guards, dropped transports), blurring "fleet full" with "router broken".
+        The availability bucket is the client-side twin of the #133 requestlog refusal rows.
+        """
+        parts = "  ".join(f"{name}={self.fault_hist.get(name, 0)}"
+                          for name in ("availability", "engine", "transport"))
+        for extra in ("request", "other"):
+            if self.fault_hist.get(extra):
+                parts += f"  {extra}={self.fault_hist[extra]}"
+        return "fault buckets: " + parts
 
     def transport_lines(self) -> list[str]:
         """#126: the per-transport split — only printed when a run genuinely mixed transports."""
@@ -375,8 +415,9 @@ async def cmd_stress(
 async def cmd_soak(
     client: RouterClient, *, duration: float, concurrency: int, prompt: str, stream: bool,
     report_interval: float, delay: float, model_filter: str | None = None,
-    failfast_after: int = 8, failfast_timeout: float = 15.0,
-    cool_off: float = 60.0, cool_off_after: int = 3, stream_pct: float | None = None,
+    failfast_after: int = 8, failfast_timeout: float = 70.0,
+    cool_off: float = 60.0, cool_off_after: int = 3, cool_off_max: float = 900.0,
+    stream_pct: float | None = None,
 ) -> int:
     try:
         models = _select(await client.list_models(), model_filter)
@@ -399,10 +440,13 @@ async def cmd_soak(
          "each pick uses the chat/embeddings route-flip fallback, so a misclassified model is retried and "
          "4xx probe mismatches are separated from 5xx router faults in the final attribution",
          f"print a stability summary every {report_interval:.0f}s, then a final cumulative summary",
-         f"outage hardening: after {failfast_after} consecutive failures every attempt is capped at "
-         f"{failfast_timeout:.0f}s (recorded as transport stalls) instead of tying a worker up until the "
-         f"request timeout; a model failing {cool_off_after}x in a row is cooled off for "
-         f"{cool_off:.0f}s (kept in the pick pool once the window passes so the outage keeps being measured). "
+         f"outage hardening (#94, #134): after {failfast_after} consecutive failures every attempt is "
+         f"capped at {failfast_timeout:.0f}s — above the router's 60s queue timeout, so a legitimate queue "
+         f"drain lands as data instead of being tallied as a transport stall; a model failing "
+         f"{cool_off_after}x in a row is cooled off with an escalating window {cool_off:.0f}s -> x2 -> ... "
+         f"capped at {cool_off_max:.0f}s (kept in the pick pool once the window passes so the outage keeps "
+         f"being measured; the ladder resets on the model's next success). The final summary splits faults "
+         f"into availability / engine / transport buckets. "
          "A dead engine is a REPORTED result — the soak always reaches --duration and prints the summary.",
          mix.note()],  # #126: --stream-pct runs attribute faults per transport
     )
@@ -412,7 +456,10 @@ async def cmd_soak(
 
     # Per-outage bookkeeping (#94): per-model failure streaks drive a cool-off window so a dead
     # model stops absorbing worker slots, while the guard bounds every attempt under a streak.
+    # #134 adds the escalation ladder: each successive cool-off for the same model doubles the
+    # window (capped), instead of re-offering a persistently dead model on a flat cadence.
     model_fails: Counter[str] = Counter()
+    cool_steps: Counter[str] = Counter()
     cool_until: dict[str, float] = {}
     cool_off_events = 0
     stall_guard_trips = 0
@@ -429,13 +476,17 @@ async def cmd_soak(
             return
         if outcome.ok:
             model_fails[spec.id] = 0
+            cool_steps[spec.id] = 0  # #134: a success ends the outage — restart the escalation ladder
             return
         model_fails[spec.id] += 1
         if model_fails[spec.id] >= cool_off_after:
-            cool_until[spec.id] = time.monotonic() + cool_off
+            cool_steps[spec.id] += 1
+            window = cool_window(cool_off, cool_steps[spec.id], cool_off_max)
+            cool_until[spec.id] = time.monotonic() + window
             model_fails[spec.id] = 0  # re-arm: a still-dead model re-enters cooldown next time
             cool_off_events += 1
-            print(f"  [cool-off] {spec.id} for {cool_off:.0f}s after {cool_off_after} consecutive failures")
+            print(f"  [cool-off] {spec.id} for {window:.1f}s after {cool_off_after} consecutive failures "
+                  f"(escalation {cool_steps[spec.id]}, cap {cool_off_max:.0f}s)")
             sys.stdout.flush()
 
     async def one_attempt(spec: ModelSpec, use_stream: bool) -> Outcome:
@@ -484,7 +535,10 @@ async def cmd_soak(
                 f"  [soak t={stats.total:>6} reqs] success_rate={rate:.1f}% "
                 f"recent_reqs={done:>4} p50={percentile(window, 50):.0f}ms p95={percentile(window, 95):.0f}ms "
                 f"streak_fail={stats.consecutive_failures:>3} reconnects={stats.transport_errors:>3} "
-                f"cooling_off={cooling:>2} stall_guard={stall_guard_trips:>3}{transport}"
+                f"cooling_off={cooling:>2} stall_guard={stall_guard_trips:>3} "
+                f"fault_avail={stats.fault_hist.get('availability', 0):>4} "
+                f"fault_engine={stats.fault_hist.get('engine', 0):>3} "
+                f"fault_abort={stats.fault_hist.get('transport', 0):>3}{transport}"
             )
             # Flush so redirected progress lands on disk live: a soak is meant to report periodically,
             # and block-buffering (file redirection) would lose every checkpoint if the run is cut short.

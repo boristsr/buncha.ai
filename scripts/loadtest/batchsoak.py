@@ -51,7 +51,7 @@ from typing import Any
 import httpx
 
 from .client import ModelSpec, Outcome, RouterClient, percentile
-from .commands import Stats, TransportMix, _header, _select
+from .commands import Stats, TransportMix, cool_window, _header, _select
 
 WARM_PROMPT = "warm"
 
@@ -119,8 +119,8 @@ async def cmd_batchsoak(
     report_interval: float, delay: float, jitter: float, sticky_min: int, sticky_max: int,
     max_tokens: int, warm_up: bool, burst_every: float, burst_k: int, quiet: float,
     drain_grace: float, weighted: bool, model_filter: str | None,
-    cool_off: float = 60.0, cool_off_after: int = 3,
-    failfast_after: int = 8, failfast_timeout: float = 15.0,
+    cool_off: float = 60.0, cool_off_after: int = 3, cool_off_max: float = 900.0,
+    failfast_after: int = 8, failfast_timeout: float = 70.0,
     sampler: object | None = None, json_file: Any | None = None,
     stream_pct: float | None = None,
 ) -> int:
@@ -145,7 +145,9 @@ async def cmd_batchsoak(
          "model-gate deferral + drain (every phase switch is a collision)",
          "queue caps under periodic bursts (503 queue_full / 504 queue_timeout = intended signal)",
          "connection stability over a long run (keep-alive, latency/error drift)",
-         "outage hardening: cool-off + fail-fast, the run always reaches --duration (#94)",
+         "outage hardening (#94, #134): escalating cool-off + fail-fast (failfast cap above the router's "
+         "60s queue timeout), the run always reaches --duration, faults land in availability/engine/"
+         "transport buckets",
          "embeddings in the soak mix: embedding picks drive POST /v1/embeddings with a list input "
          "and validated vector payloads (#113)",
          "per-server attribution via opt-in admin analytics sampling (queue_episodes)"],
@@ -210,9 +212,12 @@ async def cmd_batchsoak(
     def elapsed() -> float:
         return time.monotonic() - timed_start
 
-    # Cool-off bookkeeping shared with cmd_soak (#94): a model failing cool_off_after in a row is
-    # skipped from picks for cool_off seconds; when everything cools, picks continue anyway.
+    # Cool-off bookkeeping shared with cmd_soak (#94, #134): a model failing cool_off_after in a row
+    # is skipped from picks — for an *escalating* window (cool_off doubling per step, capped at
+    # cool_off_max) so a persistently dead model stops being re-offered on a flat cadence; when
+    # everything cools, picks continue anyway.
     model_fails: dict[str, int] = {}
+    cool_steps: dict[str, int] = {}
     cool_until: dict[str, float] = {}
 
     def book_model(spec: ModelSpec, outcome: Outcome) -> None:
@@ -221,13 +226,17 @@ async def cmd_batchsoak(
             return
         if outcome.ok:
             model_fails[spec.id] = 0
+            cool_steps[spec.id] = 0  # #134: a success ends the outage — restart the escalation ladder
             return
         model_fails[spec.id] = model_fails.get(spec.id, 0) + 1
         if model_fails[spec.id] >= cool_off_after:
-            cool_until[spec.id] = time.monotonic() + cool_off
+            cool_steps[spec.id] = cool_steps.get(spec.id, 0) + 1
+            window = cool_window(cool_off, cool_steps[spec.id], cool_off_max)
+            cool_until[spec.id] = time.monotonic() + window
             model_fails[spec.id] = 0
             cool_off_events += 1
-            print(f"  [cool-off] {spec.id} for {cool_off:.0f}s after {cool_off_after} consecutive failures")
+            print(f"  [cool-off] {spec.id} for {window:.1f}s after {cool_off_after} consecutive failures "
+                  f"(escalation {cool_steps[spec.id]}, cap {cool_off_max:.0f}s)")
             sys.stdout.flush()
 
     def pick(avoid: str | None = None) -> ModelSpec | None:
@@ -325,6 +334,8 @@ async def cmd_batchsoak(
             "lat_ms_p99": percentile(list(stats.lat_window), 99),
             "model_switches": switches, "queue_episodes": queue_episodes,
             "cool_off_events": cool_off_events, "stall_guard_trips": stall_guard_trips,
+            # #134: fault-bucket ledger per checkpoint (availability / engine / transport / …)
+            "by_fault": dict(stats.fault_hist),
             "servers": {
                 str(row.get("name", "?")): {
                     "active": row.get("active"), "queued": row.get("queued"),
@@ -360,7 +371,10 @@ async def cmd_batchsoak(
                 f"  [batchsoak t={elapsed():>6.0f}s reqs={stats.total:>6}] success_rate={rate:.1f}% "
                 f"recent_reqs={done:>4} p50={percentile(window, 50):.0f}ms p95={percentile(window, 95):.0f}ms "
                 f"switches={switches:>3} queue_episodes={queue_episodes:>3} cooling={cooling:>2} "
-                f"stall_guard={stall_guard_trips:>3}"
+                f"stall_guard={stall_guard_trips:>3} "
+                f"fault_avail={stats.fault_hist.get('availability', 0):>4} "
+                f"fault_engine={stats.fault_hist.get('engine', 0):>3} "
+                f"fault_abort={stats.fault_hist.get('transport', 0):>3}"
             )
             if mix.mixed:  # #126: per-transport counts ride every checkpoint
                 j, s = stats.buckets["json"], stats.buckets["stream"]

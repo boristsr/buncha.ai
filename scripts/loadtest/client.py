@@ -7,6 +7,7 @@ pool so keep-alive / connection reuse is real rather than a new socket per reque
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import time
@@ -72,6 +73,47 @@ class Outcome:
         if not self.status_code:
             return "transport"
         return f"{self.status_code // 100}xx"
+
+
+# #134 (run B2 evidence): the router's out-of-queue refusal classes — answers that are the router's
+# own capacity decisions, not engine faults. The requestlog mirror of these is the #133 null-server
+# refusal rows, so a run's availability bucket is countable on both sides of the ledger.
+AVAILABILITY_CLASSES = {
+    "model_unavailable", "model_warming", "server_offline", "queue_full", "queue_timeout",
+    "sticky_target_unavailable",
+}
+# Faults the router reports *about an engine*: it attempted dispatch and the engine/upstream failed.
+_ENGINE_CLASSES = {"engine_error", "upstream_error"}
+
+
+def fault_bucket(outcome: Outcome) -> str:
+    """Classify one failed outcome: "availability" | "engine" | "transport" | "request" | "other".
+
+    Run B2 showed fleet *capacity loss* (503 queue_full / model_warming / server_offline, 504
+    queue_timeout) being tallied together with engine failures (500/502) and client-side aborts —
+    a healthy-but-full router then looked like a broken one. Class first (the router's own error
+    code, stripping any `|first_route=…` decomposition suffix from #133-style reporting), then the
+    status code: 503/504 the router itself emits are only ever admission refusals, 500/502 are only
+    ever engine faults, and a 0 status means the client never saw a complete HTTP answer.
+    """
+    if outcome.ok:
+        return "ok"
+    base = (outcome.error or "").split("|", 1)[0]
+    if base in AVAILABILITY_CLASSES:
+        return "availability"
+    if base in _ENGINE_CLASSES:
+        return "engine"
+    if base.startswith(("transport_error", "stream_error", "stall_guard", "worker_error")):
+        return "transport"
+    if outcome.status_code == 0:
+        return "transport"
+    if outcome.status_code in (503, 504) or base in ("http_503", "http_504"):
+        return "availability"
+    if 500 <= outcome.status_code < 600 or base.startswith("http_5"):
+        return "engine"
+    if 400 <= outcome.status_code < 500:
+        return "request"
+    return "other"
 
 
 def percentile(values: list[float], pct: float) -> float:
@@ -227,7 +269,12 @@ class RouterClient:
         timeout: float = 60.0,
         max_connections: int = 20,
         verify: bool = True,
+        stream_stall_s: float = 0.0,
     ) -> None:
+        # #134: post-first-token SSE stall guard. It only bounds the gap *between* stream lines —
+        # a queue-parked stream legitimately waits up to the full request timeout for its FIRST
+        # chunk, so the guard arms after time-to-first-byte. 0 disables it.
+        self._stream_stall_s = max(0.0, stream_stall_s)
         limits = httpx.Limits(max_connections=max_connections, max_keepalive_connections=max_connections)
         self._http = httpx.AsyncClient(
             base_url=base_url.rstrip("/"),
@@ -367,7 +414,23 @@ class RouterClient:
                     return Outcome(spec.id, endpoint, False, resp.status_code,
                                    int((time.perf_counter() - start) * 1000), error=f"http_{resp.status_code}",
                                    feature=feature, detail=_truncate(payload_text), streamed=True)
-                async for line in resp.aiter_lines():
+                line_iter = resp.aiter_lines().__aiter__()
+                while True:
+                    try:
+                        # #134: once the first delta arrived, an idle gap is a wedged engine, not a
+                        # slow queue — bound it far tighter than the request timeout so a stalled
+                        # stream frees its worker slot instead of burning the full `--timeout`.
+                        if self._stream_stall_s > 0 and ttfb_ms is not None:
+                            line = await asyncio.wait_for(line_iter.__anext__(), timeout=self._stream_stall_s)
+                        else:
+                            line = await line_iter.__anext__()
+                    except StopAsyncIteration:
+                        break
+                    except TimeoutError:
+                        return Outcome(spec.id, endpoint, False, 0,
+                                       int((time.perf_counter() - start) * 1000), ttfb_ms=ttfb_ms,
+                                       error=f"stream_stall_timeout({self._stream_stall_s:.1f}s)",
+                                       feature=feature, detail=f"chunks={chunks}", streamed=True)
                     if not line:
                         continue
                     if ttfb_ms is None:
