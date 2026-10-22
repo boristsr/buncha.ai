@@ -568,6 +568,51 @@ absorbs 16-vs-6 at defaults (`queue_wait_ms` rises, latency p95 stretches), `5xx
 That is the router *deciding*, measured. ~90 s of deliberate pressure on a fleet: run it against
 fleets you own.
 
+## Fake engine fleet (`fake_engine`, #166)
+
+A fake **OpenAI-compatible echo engine** so throughput and priority behavior can be measured
+without real LLM backends — CI-friendly, no GPU, no upstream keys, fixed latency. It is a server
+*fixture*, not a load client: it is the one thing in this directory that serves (FastAPI + uvicorn,
+the same stack real engines run on).
+
+What it implements: `POST /v1/chat/completions` and `POST /v1/completions` (completion = the prompt
+text, prefixed with the model name, so responses are checkable), `GET /v1/models` (the router's
+health + discovery shape), streaming **and** non-streaming with OpenAI-format `usage`, and simulated
+latency via `asyncio.sleep` — independent of token counts, so queue pressure is exactly what you set.
+Token counts are word counts (whitespace-split), deliberately: the fixture tests the router's
+accounting and routing, not tokenizer fidelity. With `max_tokens`/`max_completion_tokens` the
+completion is cut/padded to land on *exactly* `min(requested, --max-echo-tokens)` words — predictable
+output sizes for benchmark runs (the #103 warmth probe's `max_tokens: 1` also answers in 1 token, so
+the warm-guard interacts with the fake fleet exactly as with an opaque real engine).
+
+```bash
+python -m scripts.loadtest.fake_engine --port 8101 --models fake-fast  --latency-ms 50
+python -m scripts.loadtest.fake_engine --port 8102 --models fake-fast  --latency-ms 50
+python -m scripts.loadtest.fake_engine --port 8103 --models fake-slow  --latency-ms 500 --jitter-ms 100
+python -m scripts.loadtest.fake_engine --port 8104 --models fake-a,fake-b --latency-ms 200 --stream-chunk-ms 25
+```
+
+Flags: `--models` (comma-separated ids to advertise), `--latency-ms`, `--jitter-ms` (extra uniform
+0..N ms), `--max-echo-tokens` (output cap, default 2048), `--stream-chunk-ms` (pace SSE deltas so
+streams hold slots realistically), `--no-stream` (refuse `stream: true` with a 400 — exercises the
+router's engine-error path). Register each instance in direct mode (the create runs health + discovery):
+
+```bash
+curl -s -X POST -H "Authorization: Bearer $ADMIN_TOKEN" -H "Content-Type: application/json" \
+  -d '{"name":"fake1","connect_mode":"direct","engine_url":"http://127.0.0.1:8101","max_concurrent":8}' \
+  http://127.0.0.1:8000/admin/api/v1/servers
+```
+
+Then drive it with the normal suite — priority interleaving via keys of different priority
+(`mint_key create --name hi --priority high` / `--name lo --priority low`), throughput via
+`stress`/`soak` concurrency above the summed `max_concurrent`, failover by killing an instance
+mid-run (that is a dead GPU node with 50 ms of honesty). Tear down by deleting the fake servers
+and revoking the keys; the fixture holds no state.
+
+The fixture itself is covered by `tests/test_fake_engine.py` (shape + one router integration run:
+discovery, echoed usage in the requestlog, streamed reassembly). The 4–6-instance throughput /
+priority measurement plan from #166 runs against a router instance as part of a load session.
+
 ## What each run is for
 
 - **`probe`** — breadth: does every advertised model answer on its correct route? Failures point at a
