@@ -37,15 +37,20 @@
           </summary>
           <form method="post" action="/model-params/{{ m.row.id }}">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            {# #171: the "?" hint sits inline with the field name (like the settings page,
+               #76) and tabindex="-1" keeps it out of the tab sequence — tabbing runs
+               input-to-input; hover/tap still reveals the hint, and ui.js preventDefaults
+               the click so the badge never activates the label or submits the form. #}
             <fieldset class="params-fields">
               {% for f in fields %}
                 <label>
-                  <span class="params-label">{{ f.label }}</span>
+                  <span class="params-label">{{ f.label }}
+                    <button type="button" class="tip" tabindex="-1" data-tip="{{ f.hint }}"
+                            title="{{ f.hint }}" aria-label="More about {{ f.key }}">?</button>
+                  </span>
                   <input type="text" name="f_{{ f.key }}" inputmode="{{ f.inputmode() }}"
                          maxlength="32" autocomplete="off" placeholder="Default"
                          value="{{ m['values'].get(f.key, '') }}">
-                  <button type="button" class="tip" data-tip="{{ f.hint }}"
-                          title="{{ f.hint }}">?</button>
                 </label>
               {% endfor %}
             </fieldset>

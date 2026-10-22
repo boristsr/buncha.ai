@@ -218,17 +218,25 @@ a.btn-secondary {
 .params-model > summary .substate { font-weight: 400; }
 .params-model form { padding: 0.7rem 0.8rem 0.8rem; }
 .params-model .params-actions { padding: 0 0.8rem 0.8rem; margin-top: -0.35rem; }
+/* #171: inputs fill their grid cell (the intrinsic ~170px width varied by input type,
+   so neighbouring boxes touched), the column gap gives them room, and the focus ring is
+   pulled inside the box so it can never spill over a neighbour. */
 .params-fields {
   border: none; padding: 0; margin: 0 0 0.75rem;
-  display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0.65rem;
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 0.65rem 1.1rem;
 }
-.params-fields label { display: flex; flex-direction: column; align-items: flex-start; gap: 0.25rem; }
+.params-fields label { display: flex; flex-direction: column; gap: 0.3rem; min-width: 0; }
+.params-fields input { width: 100%; }
+.params-fields input:focus-visible { outline-offset: -2px; }
 .params-label {
   font-size: 0.75rem; font-weight: 600; letter-spacing: 0.05em;
   text-transform: uppercase; color: var(--muted);
 }
 .params-fields input::placeholder { color: var(--muted); }
-.params-model .tip { align-self: flex-end; }
+/* #171: the "?" sits inline beside the field name (settings-page pattern, #76) and is
+   sized to the small-caps line. */
+.params-label .tip { width: 1rem; height: 1rem; font-size: 0.62rem; margin-left: 0.35rem; }
 .params-advanced { margin: 0 0 0.75rem; }
 .params-json { min-width: 14rem; width: 100%; max-width: 28rem; }
 .params-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }

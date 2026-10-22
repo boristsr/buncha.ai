@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import socket
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -571,6 +572,15 @@ def test_params_page_edits_structured_fields_and_guards_typos():
         # Tap-safe tooltips (#170): the page mounts the shared #tooltip element and loads
         # ui.js, so the "?" badges reveal on hover/focus/tap like on the server page.
         assert 'id="tooltip"' in page and 'src="/static/ui.js"' in page
+        # Field layout (#171): every hint sits inline right after its field name (never a
+        # disconnected item below the input) and is tab-skipped, so tabbing runs
+        # input-to-input; hover/tap still reveals the hint. The count check means no hint
+        # renders outside the label header.
+        inline = re.findall(
+            r'<span class="params-label">[^<]*<button type="button" class="tip" tabindex="-1"',
+            page)
+        cards = page.count('<details class="params-model"')
+        assert len(inline) == cards * len(KNOWN_PARAM_FIELDS) == page.count('class="tip"')
 
         html = _post_form(c, f"/model-params/{alpha}",
                           f_temperature="0.6", f_top_k="20", f_reasoning_effort="high")
