@@ -125,6 +125,11 @@ def test_invite_code_web_ui_creates_a_working_code():
         page = admin.get("/users")
         assert page.status_code == 200
         assert "Invite codes" in page.text
+        # #160: the create-user form is collapsed by default — the details/summary reveal
+        # pattern from the server page (#140), fields untouched.
+        assert re.search(
+            r'<details class="admin-create">\s*<summary>Create a user</summary>', page.text
+        ), "create-user form must sit in a collapsed details (#160)"
 
         created = admin.post(
             "/users/invites",

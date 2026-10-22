@@ -3,24 +3,28 @@
 {% block content %}
   <h1>Users</h1>
 
-  <h2>Create a user</h2>
-  <form method="post" action="/users" class="card">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <label>Username
-      <input name="username" required minlength="3" pattern="[A-Za-z0-9_.\-]+" title="At least 3 characters; {{ SLUG_HINT }}">
-      <small class="hint">At least 3 characters. {{ SLUG_HINT }}</small>
-    </label>
-    <label>Password
-      <input type="password" name="password" required minlength="8" title="At least 8 characters">
-      <small class="hint">At least 8 characters.</small>
-    </label>
-    <label>Email (optional)
-      <input type="email" name="email" placeholder="you@example.com" title="A valid email address">
-      <small class="hint">Optional here. New sign-ups require an email.</small>
-    </label>
-    <label class="checkbox"><input type="checkbox" name="is_admin"> Admin</label>
-    <button type="submit">Create user</button>
-  </form>
+  {# #160: the create-user form is collapsed by default — the same click-to-reveal details
+     pattern as the server page (#140). Fields and validation are unchanged. #}
+  <details class="admin-create">
+    <summary>Create a user</summary>
+    <form method="post" action="/users" class="card">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label>Username
+        <input name="username" required minlength="3" pattern="[A-Za-z0-9_.\-]+" title="At least 3 characters; {{ SLUG_HINT }}">
+        <small class="hint">At least 3 characters. {{ SLUG_HINT }}</small>
+      </label>
+      <label>Password
+        <input type="password" name="password" required minlength="8" title="At least 8 characters">
+        <small class="hint">At least 8 characters.</small>
+      </label>
+      <label>Email (optional)
+        <input type="email" name="email" placeholder="you@example.com" title="A valid email address">
+        <small class="hint">Optional here. New sign-ups require an email.</small>
+      </label>
+      <label class="checkbox"><input type="checkbox" name="is_admin"> Admin</label>
+      <button type="submit">Create user</button>
+    </form>
+  </details>
 
   <h2>Accounts</h2>
   <p class="filterbar">
