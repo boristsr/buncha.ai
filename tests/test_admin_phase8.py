@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import uuid
 from datetime import UTC, datetime, timedelta
 
@@ -443,6 +444,14 @@ def test_key_last_used_derived_from_request_log():
 
         for kid in (key_id, unused["id"]):
             c.post(f"/keys/{kid}/revoke", data={"csrf_token": _csrf(c)})
+
+        # #161: the create-key form is collapsed by default (details pattern from #140),
+        # and an SSR create still flashes the new key (the flash lives outside the
+        # details) while leaving the details open so the shown-once value is copyable.
+        created = c.post("/keys", data={"csrf_token": _csrf(c), "name": "p8-collapse"},
+                         follow_redirects=True)
+        assert "New key created" in created.text
+        assert '<details class="admin-create" open>' in created.text
 
 
 def test_new_servers_default_to_one_concurrent():

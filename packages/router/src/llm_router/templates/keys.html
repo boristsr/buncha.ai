@@ -14,21 +14,26 @@
     <pre class="cmd">{{ new_key }}</pre>
   {% endif %}
 
-  <h2>Create a key</h2>
-  <form method="post" action="/keys" class="card">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <label>Name <input name="name" placeholder="my-app" required></label>
-    <label>Priority
-      <select name="priority">
-        <option value="high">high</option>
-        <option value="medium" selected>medium</option>
-        <option value="low">low</option>
-      </select>
-    </label>
-    <label class="checkbox"><input type="checkbox" name="privacy_mode"> Private — own servers only</label>
-    <small class="hint">A private key only routes to servers you own — it never uses servers shared with you. Request logs never contain prompt or completion text, for any key.</small>
-    <button type="submit">Create key</button>
-  </form>
+  {# #161: the create-key form is collapsed by default (#140 details pattern). The new-key
+     flash renders OUTSIDE the details so it is always seen, and after a create the form
+     stays open. #}
+  <details class="admin-create"{% if new_key %} open{% endif %}>
+    <summary>Create a key</summary>
+    <form method="post" action="/keys" class="card">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label>Name <input name="name" placeholder="my-app" required></label>
+      <label>Priority
+        <select name="priority">
+          <option value="high">high</option>
+          <option value="medium" selected>medium</option>
+          <option value="low">low</option>
+        </select>
+      </label>
+      <label class="checkbox"><input type="checkbox" name="privacy_mode"> Private — own servers only</label>
+      <small class="hint">A private key only routes to servers you own — it never uses servers shared with you. Request logs never contain prompt or completion text, for any key.</small>
+      <button type="submit">Create key</button>
+    </form>
+  </details>
 
   <h2>Your keys</h2>
   <p class="filterbar">
