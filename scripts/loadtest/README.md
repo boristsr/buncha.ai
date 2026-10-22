@@ -94,8 +94,10 @@ Stress:   `--requests N` (default 200)  `--concurrency N` (default 16)
           `--stream-pct PCT` (#126): ~PCT% of chat requests ride SSE, the rest JSON
 Soak:     `--duration SECONDS` (default 3600 = 1h)  `--concurrency N` (default 8)
           `--report-interval SECONDS` (default 30)  `--delay SECONDS` (per-request rate limiter)
-          `--failfast-after N` (default 8)  `--failfast-timeout SECONDS` (default 15)
-          `--cool-off SECONDS` (default 60)  `--cool-off-after N` (default 3)  — see
+          `--failfast-after N` (default 8)  `--failfast-timeout SECONDS` (default 70 — above the
+          router's 60s queue timeout, #134)  `--stream-stall-timeout SECONDS` (default 30; 0 disables)
+          `--cool-off SECONDS` (default 60, the *base* window)  `--cool-off-after N` (default 3)
+          `--cool-off-max SECONDS` (default 900, escalation cap)  — see
           "Surviving an engine outage" below
           `--stream-pct PCT` (#126): ~PCT% of chat requests ride SSE, the rest JSON
 Batchsoak: `--duration SECONDS` (default 3600 = 1h)  `--concurrency N` (default 2 sticky workers)
@@ -103,7 +105,8 @@ Batchsoak: `--duration SECONDS` (default 3600 = 1h)  `--concurrency N` (default 
           `--sticky-min/--sticky-max N` (default 15..28 requests per model phase)  `--max-tokens N` (default 24)
           `--no-warmup`  `--burst-every SECONDS` (default 300; 0 disables)  `--burst-k N` (default 4)
           `--quiet SECONDS` (default 30)  `--drain-grace SECONDS` (default 120)  `--no-weight`
-          `--cool-off`/`--cool-off-after`/`--failfast-after`/`--failfast-timeout` as for Soak
+          `--cool-off`/`--cool-off-after`/`--cool-off-max`/`--failfast-after`/`--failfast-timeout`/
+          `--stream-stall-timeout` as for Soak
           `--admin-token TOKEN` (opt-in read-only per-server attribution)  `--json-out PATH`
           `--stream-pct PCT` (#126): mix transports per request — see "Batch-affinity soak" below
 Random:   `--iterations N` (default 50)  `--report-every N` (default 10)
@@ -130,6 +133,7 @@ errors: upstream_error=…, engine_error=…    # error-class histogram
 latency_ms: mean=… min=… p50=… p95=… p99=… max=…
 reconnects(transport): N  max_consecutive_failures: N
 attribution: 4xx_probe_or_request=N  5xx_upstream=N  transport=N
+fault buckets: availability=N  engine=N  transport=N      # #134 — every failure, exactly one bucket
 queue_events(503+504)=N                     # stress / soak only
 transport mix: N/M requests rode the SSE path (P%)      # only when a run genuinely mixed transports
 [json] requests=… ok=… rate=…%  status: …  errors: …  latency_ms p50=… p95=…
@@ -147,14 +151,31 @@ The **`attribution`** line is the one to trust when something looks alarming:
 - **transport** (`status 0`) counts connection-level failures (reconnects); `max_consecutive_failures`
   shows the worst sustained-failure streak.
 
+The **`fault buckets`** line (#134, run B2 evidence) classifies every failure by *cause*, not status
+family — because a healthy-but-full router and a broken router used to look identical in one 5xx blob:
+
+- **availability** — the router's own admission/capacity refusals: `503 queue_full` / `model_warming`
+  / `server_offline` / `model_unavailable`, `504 queue_timeout`, sticky `sticky_target_unavailable`,
+  plus their stream-path twins (`http_503`/`http_504`, which carry no JSON error envelope). These are
+  *fleet pressure*, not faults — and they are the client-side mirror of the #133 null-server refusal
+  rows, so this bucket is countable on both sides of the ledger (see "Reconciling" below).
+- **engine** — `engine_error`/`upstream_error` classes and the 500/502 answers: the router *did*
+  dispatch and the engine behind it failed.
+- **transport** — client-side aborts: fail-fast stall-guard trips, `--stream-stall-timeout` cuts
+  (`stream_stall_timeout(…)`), dropped connections (`transport_error`/`stream_error`), worker crashes.
+- **request** (shown only when nonzero) — probe-shape 4xx; **other** — anything unclassified.
+
+A soak over an oversubscribed small fleet should be availability-heavy with `engine=0` (run B4a:
+99% availability refusals, zero engine faults); engine-heavy means the engines themselves are dying.
+
 The **`transport mix`** block (#126) prints only when a run genuinely mixed transports (a
 `--stream-pct` run, or a `--stream` run whose pool holds embeddings): per-transport success rate,
 status/error histograms and latency — plus **TTFB** on the SSE side — so a stream-only fault cannot
 hide inside a blended average. Embeddings always count as `json` (they have no SSE form, #113).
 
-For a soak, a healthy run is **5xx_upstream=0, transport=0, queue_events=0** with a stable
-`max_consecutive_failures`. A drift of 502s late in a run (100% early, degrading later) is the
-signature of **engine model churn**, not a router queue problem — see below.
+For a soak, a healthy run is **5xx_upstream=0, transport=0, queue_events=0, fault buckets all zero**
+with a stable `max_consecutive_failures`. A drift of 502s late in a run (100% early, degrading later)
+is the signature of **engine model churn**, not a router queue problem — see below.
 
 ## Single-feature modes (`features`, #96)
 
@@ -297,6 +318,17 @@ uv run python -m scripts.loadtest soak --key-file /tmp/lr_key.txt --filter 0.8b 
 The soak's `--delay` is a rate limiter — small delays keep a soak sustainable on capacity-limited
 engines and isolate genuine connection instability from load-induced churn.
 
+**Uniform selection + cool-off rotation on a single-model server is a thrash amplifier (#134, run
+B4a).** A uniform-random soak spread 16 workers across all 9 LM Studio models of a server that
+serves one model at a time: nearly every request wanted a *different* model than the one loaded, so
+the queue pinned at its cap for 76% of the run, and each flat 60 s cool-off rotated models *between*
+workers and servers — every rotation forcing another cold load. Result: 0.3% success at concurrency
+16, with the failure ledger (correctly read) showing ~99% availability refusals and zero engine
+faults. On such servers prefer `batchsoak` (sticky same-model phases — the shape these servers
+want), or pin `soak --filter` to a resident family; if you soak uniformly *on purpose* (e.g. to
+measure churn), expect the availability bucket to carry the run and set worker count to what the
+fleet can actually serve concurrently.
+
 ## Recommended load profiles
 
 | Goal | Recipe | What it measures |
@@ -315,7 +347,9 @@ router's wait timeout: then an oversubscribed fleet produces the router's own
 client hanging up mid-queue, which records a client-side `status 0` transport failure while the
 server-side half keeps burning engine time and lands as an orphan (the drain lesson of #98).
 Only set `--timeout` *below* the queue timeout when measuring client abandonment on purpose —
-and then read the transport line accordingly.
+and then read the transport line accordingly. The same rule governs `--failfast-timeout` (#134):
+its default 70 s sits **above** the 60 s queue timeout, so an armed fail-fast cuts genuinely wedged
+attempts without miscounting a legitimate queue drain as a stall.
 
 **One fresh key per run.** Mint a throwaway key per run (`mint_key create --name <ticket>-<date>`,
 see "Authentication") so the run's `RequestLog` rows are tagged with that key: post-run
@@ -347,6 +381,16 @@ The client report and `RequestLog` are two views of one ledger. The rules that m
   `select ts, model_requested, error_class, status from requestlog where server_id is null`.
   `summary` reports them as `refusals` beside `errors`; the live queue snapshot
   (`GET /admin/api/v1/analytics/live`) shows the same pressure *while it happens*.
+- **Fault buckets are the client half of that refusal ledger (#134 × #133).** The run's
+  `availability` bucket should line up with the window's null-server refusal rows for the run's key:
+  every refusal is exactly one client answer *and* exactly one row. Count *class histograms*
+  (`analytics/refusals`) against the bucket rather than demanding one-total-equals-one: multi-stage
+  refusals log more than one row per client attempt when the refusal chains (run B4a measured
+  ≈2.0 refusal rows per attempt — 87,320 client attempts ↔ 177,379 refusal rows, dominated by
+  `queue_full` + `model_warming` pairs). `engine` should match dispatched 5xx rows (one per failed
+  attempt, more with failover); `transport` deliberately has *no* row when the client aborted before
+  the router answered — a stalled client is not a server fault, and the server often still logs the
+  request it finished serving after the client left.
 - **Filter to the run's key.** `/admin/api/v1/analytics/requests?window=…&limit=…` (or the Requests
   page) lists per-request detail — key name, server, `error_class`, queue wait, pin state — so
   every client-visible failure of *this* run is explicable. Error-class semantics are api.md §7.
@@ -356,24 +400,40 @@ The client report and `RequestLog` are two views of one ledger. The rules that m
   a router older than #133, or rows the retention sweep already pruned. Rows *far above* client
   failures mean failover rescued requests that never looked like failures client-side.
 
-## Surviving an engine outage and writing the report to disk (#94)
+## Surviving an engine outage and writing the report to disk (#94, #134)
 
-A soak exists to *measure* a fleet, including one that dies mid-run. Two hardening layers make an
-outage a **reported result** instead of a hang:
+A soak exists to *measure* a fleet, including one that dies mid-run. Three hardening layers make an
+outage a **reported result** instead of a hang — and (#134) keep the measurement honest about *what
+kind* of outage it was:
 
 - **Fail-fast guard:** once `--failfast-after` (default 8) consecutive failures pile up, every
-  further attempt is capped at `--failfast-timeout` seconds (default 15) instead of tying a worker
-  slot up until `--timeout`. Each capped attempt is recorded as `stall_guard_timeout(...)` (a
-  transport-class failure), and the final summary counts `stall_guard_trips`.
-- **Per-model cool-off:** a model failing `--cool-off-after` (default 3) requests in a row is skipped
-  from the pick pool for `--cool-off` seconds (default 60; `0` disables), printed as a
-  `[cool-off] <model>` checkpoint. When *every* model cools off, picks continue anyway — the outage
-  keeps being measured, and `cool_off_events` counts how often cooling fired.
+  further attempt is capped at `--failfast-timeout` seconds instead of tying a worker slot up until
+  `--timeout`. Each capped attempt is recorded as `stall_guard_timeout(...)` (a transport-bucket
+  failure), and the final summary counts `stall_guard_trips`. The cap defaults to **70 s, above the
+  router's 60 s `queue_wait_timeout_s`** (#134): the old 15 s cap aborted attempts that were
+  legitimately draining a queue and tallied them as transport stalls — inflating the fault ledger and
+  abandoning slots the drain had already paid for.
+- **Per-model cool-off, escalating:** a model failing `--cool-off-after` (default 3) requests in a row
+  is skipped from the pick pool, printed as a `[cool-off] <model>` checkpoint. The window *escalates*:
+  each successive cool-off of the same model doubles it (`--cool-off` base, default 60 s, growing
+  60 → 120 → 240 … up to `--cool-off-max`, default 900 s), and the model's own next success resets
+  the ladder to zero. Run B2's flat 60 s windows re-probed a dead 2080ti host **5,503 times in 4 h**
+  while its reload churn degraded the healthy half of the fleet; escalation backs the probe rate off
+  geometrically instead, without ever stopping the measurement — when *every* model cools off, picks
+  continue anyway, and `cool_off_events` counts how often cooling fired.
+- **SSE stall guard (`--stream-stall-timeout`, default 30 s; 0 disables):** a stream that falls
+  silent *after* its first delta is a wedged engine, not a slow queue, so inter-chunk gaps are bounded
+  far tighter than the request timeout; the cut lands as `stream_stall_timeout(…)` (transport bucket,
+  TTFB preserved). The guard arms only after time-to-first-byte — a queue-parked stream legitimately
+  waits up to the full `--timeout` for its first chunk and is never cut. soak/batchsoak arm it by
+  default; other commands leave it off.
 
 Together these guarantee the soak always reaches its `--duration` and prints the final cumulative
 summary; a wedged worker (even an unexpected exception, recorded as `worker_error:<Type>`) can never
 end the run early. `--filter` remains the way to *target* the healthy fleet while the outage is
-recorded in the histograms.
+recorded in the histograms. Every soak checkpoint carries the live ledger —
+`fault_avail=… fault_engine=… fault_abort=…` — so an availability outage, an engine outage and a
+client-abort outage are distinguishable *during* the run, not just at the end.
 
 **Direct file output.** Redirecting stdout to a file makes Python block-buffer it — the first real
 2-hour soak produced 13k requests but an empty report because the buffered checkpoints died with the
@@ -440,8 +500,9 @@ the gate path instead of randomizing it away:
   counters, per-server live snapshot when sampled) for post-run analysis; `--out` stays the
   human-readable report tee. Checkpoint-line schema: `t`, `sent`, `ok`, `by_status`, `by_model`,
   `lat_ms_p50/p95/p99`, `model_switches`, `queue_episodes`, `cool_off_events`,
-  `stall_guard_trips`, `transport` (#126: the `json`/`stream` buckets, each `sent`/`ok`/
-  `by_status`/`by_error`/`lat_ms_p50/p95`, plus `ttfb_ms_p50/p95` on `stream`), and `servers`
+  `stall_guard_trips`, `by_fault` (#134: the fault-bucket ledger at that checkpoint — `availability`/
+  `engine`/`transport`/…), `transport` (#126: the `json`/`stream` buckets, each `sent`/`ok`/
+  `by_status`/`by_error`/`by_fault`/`lat_ms_p50/p95`, plus `ttfb_ms_p50/p95` on `stream`), and `servers`
   (name → `active`/`queued`/`serving`/`single_model`; empty without `--admin-token`).
 - **Mixed transports per request** (`--stream-pct N`, #126) — ~N% of chat requests ride SSE and the
   rest JSON inside the same sticky phases and queue dynamics, so stream and non-stream
@@ -450,9 +511,10 @@ the gate path instead of randomizing it away:
   line a `transport` split (sent/ok, status+error histograms, latency, stream TTFB), and the final
   summary its `transport mix` + `[json]`/`[stream]` split lines.
 
-Cool-off and fail-fast hardening behave exactly as in `soak` (#94), with one batchsoak-specific
-twist: a sticky worker on a dying model is **forced off it immediately** once the model cools off,
-so a phase can never spend its whole request budget hammering a dead engine.
+Cool-off and fail-fast hardening behave exactly as in `soak` (#94, #134 — including the escalating
+cool-off windows and the 70 s fail-fast cap), with one batchsoak-specific twist: a sticky worker on a
+dying model is **forced off it immediately** once the model cools off, so a phase can never spend its
+whole request budget hammering a dead engine.
 
 ```bash
 # one-hour batch-affinity soak over a live single-model-mode fleet, with server attribution
