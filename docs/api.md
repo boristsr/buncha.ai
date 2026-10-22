@@ -216,6 +216,11 @@ time: a request for a different model waits in that server's admission queue unt
 being served has fully drained, then freed slots follow the usual request-order priority.
 Waiting is normal queue admission — `503 queue_full` at queue capacity, `504 queue_timeout`
 after `queue_wait_timeout_s` — and scoring prefers other eligible servers while one is busy.
+A request whose **client disconnects while it is still queued** is cancelled at once (#169):
+the queue slot frees for connected waiters and the requestlog records `499 client_cancelled`
+(null-server refusal row, no engine attempt). Cancellation applies only while queued — a
+request that already holds a slot dispatches normally. `cancel_queued_on_disconnect` (default
+on) is the kill switch; `client_disconnect_poll_s` sets how often queued waiters check their client.
 
 What sustained saturation actually looks like on **owner-only shared servers** (live read for #135,
 soak B4 on the maintainer's 5700xt + box-anon): waiter queues pin near capacity and queued

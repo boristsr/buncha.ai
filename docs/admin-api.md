@@ -300,6 +300,10 @@ unload one model to load another, which can terminate in-flight requests to the 
   cut ahead of a higher-rank one when the server frees up.
 - Waiting uses the normal queue machinery: the waiter counts against the queue caps
   (`503 queue_full`), and giving up after `queue_wait_timeout_s` is a `504 queue_timeout`.
+  A client that disconnects while still queued is cancelled immediately (#169): the waiter
+  drops out of the queue, freed depth is available to connected waiters, and the requestlog
+  records `499 client_cancelled` (null-server refusal row, no engine attempt).
+  `cancel_queued_on_disconnect` turns the behavior off; `client_disconnect_poll_s` sets the check cadence.
 - Load scoring knows the gate: a single-model server busy on another model scores with zero
   headroom for this model, so routing prefers a server that can actually take the request; a
   pinned server in that state does not jump the queue.

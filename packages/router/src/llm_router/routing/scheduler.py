@@ -4,7 +4,10 @@ Per-server admission: a request tries a non-blocking slot grab; if the server is
 `max_concurrent` it enqueues into a `heapq` keyed by `(rank, enqueue_time, seq)` and
 awaits a slot future. When a slot frees, the dispatcher hands it out in two passes —
 the server owner's queued requests first, then everyone else's. No preemption: an
-active request is never terminated for a higher-priority arrival.
+active request is never terminated for a higher-priority arrival. Queued waiters whose
+client disconnects are cancelled out of the queue immediately (#169): a vanished client
+must not hold queue capacity on a saturated server or draw warm-up effort for a response
+nobody awaits.
 
 Single-model mode (#98): a server flagged `single_model_mode` may only run concurrent
 requests that all target the SAME model (engines that keep one model resident churn —
@@ -30,6 +33,7 @@ import asyncio
 import heapq
 import itertools
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
 from ..config import get_settings
@@ -386,8 +390,28 @@ class Slot:
             self._sched.release(self._model)
 
 
+async def _watch_disconnect(
+    check: Callable[[], Awaitable[bool]], slot_future: asyncio.Future[bool]
+) -> bool:
+    """Poll a transport's disconnect signal until the client vanishes or the wait ends.
+
+    ASGI delivers `http.disconnect` only to whoever reads the receive channel, so detection
+    is a poll at `client_disconnect_poll_s` (re-read each cycle: runtime edits apply live).
+    A check that itself raises counts as disconnected — transports raise once they are gone.
+    """
+    while not slot_future.done():
+        try:
+            if await check():
+                return True
+        except Exception:
+            return True
+        await asyncio.sleep(get_settings().client_disconnect_poll_s)
+    return False
+
+
 async def acquire_slot(
-    server: Server, user_id: int, rank: int, model: str = "", family: str = ""
+    server: Server, user_id: int, rank: int, model: str = "", family: str = "",
+    disconnect_check: Callable[[], Awaitable[bool]] | None = None,
 ) -> Slot:
     """Acquire a slot on `server`, queueing (priority-ordered) if it is saturated.
 
@@ -396,8 +420,15 @@ async def acquire_slot(
     `family` is that model's family ("chat"/"embed"/...; "" = unclassified): drained
     single-model servers prefer same-family waiters, bounded by
     `family_affinity_max_wait_s` (#154).
+    `disconnect_check` (#169), when given, is awaited on a poll while the request is
+    *queued*: a vanished client cancels its queue entry at once (499 `client_cancelled`)
+    instead of occupying queue capacity and warm-up effort for a response nobody awaits.
+    Cancellation applies only while queued — if a slot is granted first, the request
+    dispatches normally even if the poller also fired; cancelling an in-flight upstream
+    call is a separate review step. The check is transport code, so the caller injects it.
 
-    Raises OpenAI-format 503 (queue full) or 504 (queue timeout) per §6.2.
+    Raises OpenAI-format 503 (queue full), 504 (queue timeout), or 499 (client
+    disconnected while queued) per §6.2.
     """
     settings = get_settings()
     sched = scheduler_registry.get(server)
@@ -417,18 +448,55 @@ async def acquire_slot(
         future=loop.create_future(), user_id=user_id, model=model, family=family,
     )
     sched.enqueue(entry)
+    poller: asyncio.Task[bool] | None = None
     try:
-        await asyncio.wait_for(entry.future, timeout=settings.queue_wait_timeout_s)
-    except TimeoutError as exc:
-        sched.cancel_waiter(entry)
-        raise OpenAIAPIError(
-            504, "Timed out waiting for a free slot", "server_error", code="queue_timeout"
-        ) from exc
-    except asyncio.CancelledError:
-        sched.cancel_waiter(entry)
-        raise
-    except ConnectionError as exc:
-        raise OpenAIAPIError(
-            503, "Server became unavailable while queued", "server_error", code="server_offline"
-        ) from exc
-    return Slot(sched, model)
+        try:
+            if disconnect_check is None:
+                await asyncio.wait_for(entry.future, timeout=settings.queue_wait_timeout_s)
+            else:
+                poller = asyncio.ensure_future(
+                    _watch_disconnect(disconnect_check, entry.future)
+                )
+                done, _ = await asyncio.wait(
+                    (entry.future, poller), timeout=settings.queue_wait_timeout_s,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                if poller in done and poller.result() and not entry.future.done():
+                    # The client vanished while still queued: drop the waiter now — its queue
+                    # depth frees for connected clients, and no slot/warm-up effort is spent
+                    # on a response nobody awaits (#169). No engine attempt, no pin or
+                    # last-used side effect: those follow a dispatch, never a cancellation.
+                    sched.cancel_waiter(entry)
+                    entry.future.cancel()
+                    raise OpenAIAPIError(
+                        499, "Client disconnected while queued", "server_error",
+                        code="client_cancelled",
+                    )
+                if entry.future not in done:
+                    sched.cancel_waiter(entry)
+                    entry.future.cancel()
+                    raise OpenAIAPIError(
+                        504, "Timed out waiting for a free slot", "server_error",
+                        code="queue_timeout",
+                    )
+                # Slot granted first — it outranks a simultaneous disconnect by the rule in
+                # the docstring. .result() propagates fail_all's ConnectionError (or an
+                # external cancellation) exactly as the plain wait_for path below does.
+                entry.future.result()
+        except TimeoutError as exc:
+            sched.cancel_waiter(entry)
+            entry.future.cancel()
+            raise OpenAIAPIError(
+                504, "Timed out waiting for a free slot", "server_error", code="queue_timeout"
+            ) from exc
+        except asyncio.CancelledError:
+            sched.cancel_waiter(entry)
+            raise
+        except ConnectionError as exc:
+            raise OpenAIAPIError(
+                503, "Server became unavailable while queued", "server_error", code="server_offline"
+            ) from exc
+        return Slot(sched, model)
+    finally:
+        if poller is not None:
+            poller.cancel()

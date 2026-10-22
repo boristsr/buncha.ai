@@ -135,6 +135,13 @@ class Settings(BaseSettings):
     # before plain global queue order wins again. 0 disables the preference. Must stay
     # below queue_wait_timeout_s so preferred-over waiters never starve past their 504.
     family_affinity_max_wait_s: float = 30.0
+    # Cancel-on-disconnect while queued (#169): a queued request races its ASGI disconnect —
+    # when the client vanishes before a slot is granted, the queue entry is dropped at once
+    # (499 `client_cancelled`, no engine attempt) so queue capacity and warm-up effort go to
+    # connected clients. The poll runs only while queued: a request that already holds a slot
+    # dispatches normally (cancelling an in-flight upstream call is a separate review step).
+    cancel_queued_on_disconnect: bool = True
+    client_disconnect_poll_s: float = 0.25
     pin_ttl_s: int = 600
     # Virtual-model stickiness (#82): how long a server's "last used model" signal stays fresh. A
     # virtual profile prefers that model (known to be resident there) over a pool model that may have

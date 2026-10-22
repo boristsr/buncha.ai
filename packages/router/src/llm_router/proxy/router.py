@@ -284,9 +284,10 @@ def _record_refusal(
 ) -> None:
     """One RequestLog row for an out-of-queue refusal (#133).
 
-    The router answered 503/504 before any engine attempt: `model_unavailable`,
-    `model_warming`, `server_offline`, `queue_full`, `queue_timeout`, and the sticky-chain
-    `sticky_target_unavailable`. The row carries the refusal, not an attempt: `server_id`
+    The router answered 5xx — or 499 `client_cancelled` (#169) — before any engine attempt:
+    `model_unavailable`, `model_warming`, `server_offline`, `queue_full`, `queue_timeout`,
+    `client_cancelled`, and the sticky-chain `sticky_target_unavailable`. The row carries
+    the refusal, not an attempt: `server_id`
     stays NULL because a refusal is the router's admission decision, not any server's
     failure (per-server views exclude these rows on purpose — the fleet views and the
     `server_id IS NULL` query own them); no engine latency, no pin or warmth semantics.
@@ -940,11 +941,16 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             slot = await acquire_slot(
                 ch.server, principal.user_id, rank, ch.model,
                 family=_model_family(ch.sm, path, ch.model),  # #154 drain affinity
+                # #169: queued waiters race their client's ASGI disconnect. The check is
+                # transport code, so it is injected here rather than known to the scheduler.
+                disconnect_check=(request.is_disconnected
+                                  if get_settings().cancel_queued_on_disconnect else None),
             )
             # Time waiting for a slot (0 on a non-blocking grab, >0 when queued) (§11).
             ctx.queue_wait_ms = int((time.monotonic() - enqueue_at) * 1000)
         except OpenAIAPIError as exc:
-            # queue_full (503) / queue_timeout (504) / server_offline (503) is terminal for
+            # queue_full (503) / queue_timeout (504) / server_offline (503) / client_cancelled
+            # (499, #169) is terminal for
             # this request. The refusal *is* the answer, so it gets its own null-server row
             # (#133) — including the queue wait the refusal ended, which no success row
             # would have shown. `server_offline` means a server died while this request

@@ -2082,6 +2082,8 @@ _ROUTING_HELP: dict[str, str] = {
     "queue_per_server_factor": "Per-server queue depth = a server's max concurrent requests × this factor. Bounds how many requests may wait on one server before it counts as saturated.",
     "queue_wait_timeout_s": "How long a queued request waits for a free slot on its chosen server before the router gives up and returns an error.",
     "family_affinity_max_wait_s": "On single-model servers, how long the router may keep serving the model family it just served (chat vs embedding) before an equal-or-better-ranked request of another family goes first. Keeps one engine load per family switch instead of one per batch alternation; 0 disables.",
+    "cancel_queued_on_disconnect": "Cancel a request that is still waiting in a server's queue once its client has disconnected: the queue slot frees for connected clients and no warm-up or dispatch effort is spent on a response nobody awaits. Logged as 499 client_cancelled with no engine attempt. A request that already got its slot is not cancelled — turn off to route exactly as before #169.",
+    "client_disconnect_poll_s": "How often a queued request checks whether its client is still connected (seconds). Detection is a poll because ASGI only delivers the disconnect message to whoever reads it.",
     "pin_ttl_s": "How long a conversation stays pinned to the same server so multi-turn context stays warm. After this idle window the next request may route elsewhere.",
     "keepalive_interval_s": "How often the router pings each tunnel WebSocket to detect dead connections quickly.",
     "rate_limit_per_key_per_min": "Optional per-client-key request cap (token-bucket capacity per minute). 0 disables rate limiting; excess requests get 429 + Retry-After.",
