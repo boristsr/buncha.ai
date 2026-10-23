@@ -107,6 +107,7 @@ Batchsoak: `--duration SECONDS` (default 3600 = 1h)  `--concurrency N` (default 
           `--quiet SECONDS` (default 30)  `--drain-grace SECONDS` (default 120)  `--no-weight`
           `--cool-off`/`--cool-off-after`/`--cool-off-max`/`--failfast-after`/`--failfast-timeout`/
           `--stream-stall-timeout` as for Soak
+          `--retry-after-max SECONDS` (default 30; 0 disables — #182, see "Batch-affinity soak")
           `--admin-token TOKEN` (opt-in read-only per-server attribution)  `--json-out PATH`
           `--stream-pct PCT` (#126): mix transports per request — see "Batch-affinity soak" below
 Random:   `--iterations N` (default 50)  `--report-every N` (default 10)
@@ -431,6 +432,17 @@ kind* of outage it was:
   while its reload churn degraded the healthy half of the fleet; escalation backs the probe rate off
   geometrically instead, without ever stopping the measurement — when *every* model cools off, picks
   continue anyway, and `cool_off_events` counts how often cooling fired.
+- **Retry-After deferral (`--retry-after-max`, default 30 s; 0 disables, #182):** the router's warm-gate
+  refusals (503 `model_warming` and friends) carry a `Retry-After` telling the client when the candidate
+  becomes re-checkable. A refusal hinting within the cap is treated as a *scheduled deferral*, not a
+  verdict: batchsoak sleeps the hint (plus ≤1 s jitter), then re-issues the same request **once**. The
+  re-issued request never starts past the issue deadline (deferrals are never issued into the quiet
+  drain), only the final outcome books cool-off/stats — a deferral the client honored does not advance
+  the outage ladder and `requests` counts the logical request once. Hints above the cap, transport
+  errors, and `--retry-after-max 0` keep the pre-#182 book-immediately behavior. The final summary and
+  each JSONL checkpoint report `retry_after_waits` (deferrals taken) and `retry_after_recovered`
+  (deferrals that turned into successes), so a run's success rate reads as a floor a compliant client
+  would actually experience instead of a worst case that ignores the header.
 - **SSE stall guard (`--stream-stall-timeout`, default 30 s; 0 disables):** a stream that falls
   silent *after* its first delta is a wedged engine, not a slow queue, so inter-chunk gaps are bounded
   far tighter than the request timeout; the cut lands as `stream_stall_timeout(…)` (transport bucket,
@@ -517,7 +529,7 @@ the gate path instead of randomizing it away:
   counters, per-server live snapshot when sampled) for post-run analysis; `--out` stays the
   human-readable report tee. Checkpoint-line schema: `t`, `sent`, `ok`, `by_status`, `by_model`,
   `lat_ms_p50/p95/p99`, `model_switches`, `queue_episodes`, `cool_off_events`,
-  `stall_guard_trips`, `by_fault` (#134: the fault-bucket ledger at that checkpoint — `availability`/
+  `stall_guard_trips`, `retry_after_waits`/`retry_after_recovered` (#182), `by_fault` (#134: the fault-bucket ledger at that checkpoint — `availability`/
   `engine`/`transport`/…), `transport` (#126: the `json`/`stream` buckets, each `sent`/`ok`/
   `by_status`/`by_error`/`by_fault`/`lat_ms_p50/p95`, plus `ttfb_ms_p50/p95` on `stream`), and `servers`
   (name → `active`/`queued`/`serving`/`single_model`; empty without `--admin-token`).

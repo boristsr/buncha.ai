@@ -122,7 +122,7 @@ async def cmd_batchsoak(
     cool_off: float = 60.0, cool_off_after: int = 3, cool_off_max: float = 900.0,
     failfast_after: int = 8, failfast_timeout: float = 70.0,
     sampler: object | None = None, json_file: Any | None = None,
-    stream_pct: float | None = None,
+    stream_pct: float | None = None, retry_after_max: float = 30.0,
 ) -> int:
     try:
         models = _select(await client.list_models(), model_filter)
@@ -148,6 +148,10 @@ async def cmd_batchsoak(
          "outage hardening (#94, #134): escalating cool-off + fail-fast (failfast cap above the router's "
          "60s queue timeout), the run always reaches --duration, faults land in availability/engine/"
          "transport buckets",
+         (f"Retry-After deferral (#182): a refusal hinting <= {retry_after_max:.0f}s is waited out and "
+          "re-issued once; only the final outcome books cool-off/stats (--retry-after-max 0 restores "
+          "the book-every-refusal client)" if retry_after_max > 0 else
+          "Retry-After deferral disabled (--retry-after-max 0): every refusal books immediately"),
          "embeddings in the soak mix: embedding picks drive POST /v1/embeddings with a list input "
          "and validated vector payloads (#113)",
          "per-server attribution via opt-in admin analytics sampling (queue_episodes)"],
@@ -198,6 +202,9 @@ async def cmd_batchsoak(
     queue_episodes = 0
     stall_guard_trips = 0
     cool_off_events = 0
+    # #182: Retry-After deferrals taken, and how many of them turned into successes.
+    retry_after_waits = 0
+    retry_after_recovered = 0
     inflight = 0
     drain_abandoned = 0
     snap_rows: list[dict] = []
@@ -256,28 +263,51 @@ async def cmd_batchsoak(
             return {"model": spec.id, "input": [prompt, prompt]}
         return {"model": spec.id, "messages": [{"role": "user", "content": prompt}], "max_tokens": max_tokens}
 
+    async def _attempt(spec: ModelSpec, feature: str, use_stream: bool, fail_fast: bool) -> Outcome:
+        """One wire attempt; the stall guard bounds it when fail-fast mode is engaged."""
+        nonlocal stall_guard_trips
+        probe = client.send_feature(spec, feature=feature, body=request_body(spec), stream=use_stream)
+        try:
+            if fail_fast:
+                return await asyncio.wait_for(probe, timeout=failfast_timeout)
+            return await probe
+        except asyncio.CancelledError:
+            raise
+        except TimeoutError:
+            stall_guard_trips += 1
+            return Outcome(spec.id, f"batch ({feature})", False,
+                           error=f"stall_guard_timeout({failfast_timeout:.0f}s)", streamed=use_stream)
+        except Exception as exc:  # a broken request path must never end the soak
+            return Outcome(spec.id, f"batch ({feature})", False,
+                           error=f"worker_error:{exc.__class__.__name__}", streamed=use_stream)
+
     async def run_request(spec: ModelSpec, feature: str) -> Outcome:
-        nonlocal inflight, stall_guard_trips
+        nonlocal inflight, retry_after_waits, retry_after_recovered
         inflight += 1
         idle_event.clear()
         try:
             fail_fast = stats.consecutive_failures >= failfast_after
             use_stream = mix.pick(spec)  # #126: this request's transport (embeddings never eligible)
-            probe = client.send_feature(spec, feature=feature, body=request_body(spec), stream=use_stream)
-            try:
-                if fail_fast:
-                    outcome = await asyncio.wait_for(probe, timeout=failfast_timeout)
-                else:
-                    outcome = await probe
-            except asyncio.CancelledError:
-                raise
-            except TimeoutError:
-                stall_guard_trips += 1
-                outcome = Outcome(spec.id, f"batch ({feature})", False,
-                                  error=f"stall_guard_timeout({failfast_timeout:.0f}s)", streamed=use_stream)
-            except Exception as exc:  # a broken request path must never end the soak
-                outcome = Outcome(spec.id, f"batch ({feature})", False, error=f"worker_error:{exc.__class__.__name__}",
-                                  streamed=use_stream)
+            outcome = await _attempt(spec, feature, use_stream, fail_fast)
+            # #182: the router's admission refusals carry a Retry-After telling the client when the
+            # candidate becomes re-checkable. A refusal hinting within the cap is a scheduled
+            # deferral, not a verdict: sleep the hint (plus jitter, so a refused cohort does not
+            # retry in lockstep) and re-issue the SAME request once. Only the FINAL outcome books
+            # cool-off/stats — a deferral the client honored must not advance the outage ladder nor
+            # double-count `requests`. The wait never ends past the issue deadline, so a retry is
+            # never issued into the quiet drain.
+            if (retry_after_max > 0 and not outcome.ok and outcome.retry_after_s is not None
+                    and 0 < outcome.retry_after_s <= retry_after_max):
+                sleep_s = outcome.retry_after_s + rng.uniform(0.0, min(1.0, outcome.retry_after_s))
+                if not quiet_event.is_set() and time.monotonic() + sleep_s <= issue_deadline:
+                    retry_after_waits += 1
+                    print(f"    [retry-after] {spec.id} status={outcome.status_code} {outcome.error or ''} "
+                          f"hint={outcome.retry_after_s:.1f}s -> waiting {sleep_s:.1f}s, retrying once")
+                    sys.stdout.flush()
+                    await asyncio.sleep(sleep_s)
+                    outcome = await _attempt(spec, feature, use_stream, fail_fast)
+                    if outcome.ok:
+                        retry_after_recovered += 1
             book_model(spec, outcome)
             stats.record(outcome)
             by_model[spec.id] = by_model.get(spec.id, 0) + 1
@@ -343,6 +373,8 @@ async def cmd_batchsoak(
             "lat_ms_p99": percentile(list(stats.lat_window), 99),
             "model_switches": switches, "queue_episodes": queue_episodes,
             "cool_off_events": cool_off_events, "stall_guard_trips": stall_guard_trips,
+            # #182: deferrals taken per Retry-After hints, and how many re-issues succeeded.
+            "retry_after_waits": retry_after_waits, "retry_after_recovered": retry_after_recovered,
             # #134: fault-bucket ledger per checkpoint (availability / engine / transport / …)
             "by_fault": dict(stats.fault_hist),
             "servers": {
@@ -433,6 +465,10 @@ async def cmd_batchsoak(
     print(
         f"cool_off_events={cool_off_events}  stall_guard_trips={stall_guard_trips}  "
         f"drain_abandoned={drain_abandoned}"
+    )
+    print(
+        f"retry_after_waits={retry_after_waits}  retry_after_recovered={retry_after_recovered}  "
+        f"(deferrals honored per Retry-After hints <= {retry_after_max:.0f}s; recovered = retried-then-served)"
     )
     if sampler is not None:
         print(

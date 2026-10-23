@@ -195,6 +195,11 @@ def _build_parser() -> argparse.ArgumentParser:
         "--cool-off-max", type=float, default=900.0,
         help="cap for the escalating cool-off window (#134, default 900s)",
     )
+    p_batch.add_argument(
+        "--retry-after-max", type=float, default=30.0,
+        help="wait-and-retry-once when a refusal carries a Retry-After hint within this many seconds "
+             "(#182, default 30s; 0 disables and books every refusal)",
+    )
     p_batch.add_argument("--failfast-after", type=int, default=8)
     p_batch.add_argument(
         "--failfast-timeout", type=float, default=70.0,
@@ -285,7 +290,7 @@ async def _dispatch(client: RouterClient, args: argparse.Namespace, json_file: A
             cool_off_after=args.cool_off_after, cool_off_max=args.cool_off_max,
             failfast_after=args.failfast_after,
             failfast_timeout=args.failfast_timeout, sampler=sampler, json_file=json_file,
-            stream_pct=args.stream_pct,
+            stream_pct=args.stream_pct, retry_after_max=args.retry_after_max,
         )
     return 2
 

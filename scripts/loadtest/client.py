@@ -67,6 +67,10 @@ class Outcome:
     # Set only by _stream_chat (and the embeddings stream guard), so the load commands can split
     # latency/TTFB and error attribution per transport in a mixed `--stream-pct` run.
     streamed: bool = False
+    # #182: the router's `Retry-After` hint in seconds when the answer carried one (captured on
+    # every non-200). batchsoak uses it to defer a refusal once before booking it as a phase
+    # failure — measuring a protocol-compliant client instead of a worst-case one.
+    retry_after_s: float | None = None
 
     @property
     def status_class(self) -> str:
@@ -78,6 +82,21 @@ class Outcome:
 # #134 (run B2 evidence): the router's out-of-queue refusal classes — answers that are the router's
 # own capacity decisions, not engine faults. The requestlog mirror of these is the #133 null-server
 # refusal rows, so a run's availability bucket is countable on both sides of the ledger.
+
+
+def _retry_after_s(resp: httpx.Response) -> float | None:
+    """Parse a `Retry-After` seconds hint from an answer (#182). The router always emits the
+    numeric-seconds form; an HTTP-date or malformed value is treated as no hint."""
+    raw = resp.headers.get("retry-after")
+    if not raw:
+        return None
+    try:
+        value = float(raw)
+    except ValueError:
+        return None
+    return value if value >= 0 else None
+
+
 AVAILABILITY_CLASSES = {
     "model_unavailable", "model_warming", "server_offline", "queue_full", "queue_timeout",
     "sticky_target_unavailable",
@@ -386,7 +405,7 @@ class RouterClient:
         return Outcome(
             spec.id, endpoint, False, resp.status_code, latency_ms,
             error=_error_message(payload), detail=_truncate((payload or {}).get("error") if payload else resp.text),
-            feature=feature,
+            feature=feature, retry_after_s=_retry_after_s(resp),
         )
 
     async def _stream_chat(
@@ -413,7 +432,8 @@ class RouterClient:
                     payload_text = (await resp.aread()).decode("utf-8", "replace")
                     return Outcome(spec.id, endpoint, False, resp.status_code,
                                    int((time.perf_counter() - start) * 1000), error=f"http_{resp.status_code}",
-                                   feature=feature, detail=_truncate(payload_text), streamed=True)
+                                   feature=feature, detail=_truncate(payload_text), streamed=True,
+                                   retry_after_s=_retry_after_s(resp))
                 line_iter = resp.aiter_lines().__aiter__()
                 while True:
                     try:

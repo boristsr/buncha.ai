@@ -7,6 +7,11 @@ the real clock with short windows rather than mocking it away.
 
 #113 adds the pool contract: embedding-flagged models are pool-eligible (warm-up covers them, the
 sticky/burst phases drive them with a two-item batch `input`), and only an empty surface exits 1.
+
+#182 adds the Retry-After deferral contract: a refusal hinting `Retry-After` within
+`retry_after_max` is waited out and re-issued ONCE; only the final outcome books cool-off/stats, so
+a deferral a compliant client honored never counts as a phase failure (hint above the cap, or
+`retry_after_max=0`, keeps the pre-#182 book-immediately behavior).
 """
 from __future__ import annotations
 
@@ -99,6 +104,26 @@ class _BlipSampler(_StubSampler):
         raise RuntimeError("admin api unreachable")
 
 
+class _HintedClient(_StubClient):
+    """Refusal-with-Retry-After stub (#182): models in `always` 503 with the hint on every call;
+    on the other models only the FIRST call refuses — the re-issue answers 200."""
+
+    def __init__(self, models: list[ModelSpec], hint_s: float, always: frozenset[str] = frozenset()) -> None:
+        super().__init__(models)
+        self.hint_s = hint_s
+        self.always = always
+        self.tries: dict[str, int] = {}
+
+    async def send_feature(self, spec: ModelSpec, *, feature: str, body: dict, stream: bool,
+                           capture: bool = False) -> Outcome:
+        self.calls.append((spec.id, feature))
+        self.tries[spec.id] = self.tries.get(spec.id, 0) + 1
+        if spec.id in self.always or self.tries[spec.id] == 1:
+            return Outcome(spec.id, "/v1/chat/completions", False, 503, 5,
+                           error="model_warming", retry_after_s=self.hint_s)
+        return Outcome(spec.id, "/v1/chat/completions", True, 200, 5)
+
+
 def _kwargs(**over) -> dict:
     base = {
         "duration": 0.6, "concurrency": 1, "prompt": "p", "stream": False, "report_interval": 10.0,
@@ -151,12 +176,14 @@ def test_batchsoak_parser_flags():
     assert args.concurrency == 2 and args.sticky_min == 15 and args.sticky_max == 28
     assert args.burst_every == 300.0 and args.burst_k == 4
     assert args.quiet == 30.0 and args.drain_grace == 120.0 and args.max_tokens == 24
+    assert args.retry_after_max == 30.0  # #182: default cap for wait-and-retry-once on refusal hints
 
     args = _build_parser().parse_args(
         ["batchsoak", "--api-key", "k", "--no-warmup", "--no-weight", "--burst-every", "0",
-         "--json-out", "/tmp/opencode/bs.jsonl"]
+         "--retry-after-max", "0", "--json-out", "/tmp/opencode/bs.jsonl"]
     )
     assert args.warm_up is False and args.weighted is False and args.burst_every == 0.0
+    assert args.retry_after_max == 0.0  # #182: 0 restores the pre-#182 book-every-refusal client
     assert args.json_out == "/tmp/opencode/bs.jsonl"
 
 
@@ -358,3 +385,62 @@ async def test_batchsoak_embedding_requests_carry_batch_list_input(capsys):
         assert body == {"model": EMBED.id, "input": ["p", "p"]}  # no chat fields on the embeddings route
     chat_bodies = [b for sid, b in client.bodies if sid == A.id]
     assert chat_bodies and all("messages" in b and b["max_tokens"] == 24 for b in chat_bodies)
+
+
+# --------------------------------------------------------------------------- #182 Retry-After deferral
+def _jsonl_final(sink: io.StringIO) -> dict:
+    return [json.loads(line) for line in sink.getvalue().splitlines()][-1]
+
+
+async def test_batchsoak_waits_a_retry_after_hint_and_reissues_once_as_a_success():
+    """A 503 refusal carrying a Retry-After within the cap is a scheduled deferral: batchsoak
+    waits the hint and re-issues the SAME logical request once. The recovered request counts once
+    as a success, and — because only the final outcome books cool-off/stats — the escalating ladder
+    (armed here at cool_off_after=1) never advances."""
+    sink = io.StringIO()  # in-memory stand-in for the --json-out handle run.py main opens (ASYNC230)
+    client = _HintedClient([A], hint_s=0.05)
+    rc = await cmd_batchsoak(client, json_file=sink, **_kwargs(
+        duration=1.5, quiet=0.2, delay=0.05, warm_up=False,
+        sticky_min=1, sticky_max=1, cool_off=10.0, cool_off_after=1,
+    ))
+    assert rc == 0
+    final = _jsonl_final(sink)
+    assert final["sent"] >= 2  # several logical requests ran; only the first met the refusal
+    assert final["ok"] == final["sent"]  # the deferral recovered: nothing booked as a failure
+    assert final["retry_after_waits"] == 1 and final["retry_after_recovered"] == 1
+    assert final["cool_off_events"] == 0  # a honored deferral must not advance the outage ladder
+    assert client.tries[A.id] == final["sent"] + 1  # exactly one extra wire attempt, nothing more
+
+
+async def test_batchsoak_does_not_retry_a_hint_above_the_cap():
+    """999 s is outside the 30 s cap: batchsoak keeps the pre-#182 accounting for it — the refusal
+    books immediately (cool-off ladder advances) and no doubled attempt is issued."""
+    sink = io.StringIO()
+    client = _HintedClient([A], hint_s=999.0)
+    rc = await cmd_batchsoak(client, json_file=sink, **_kwargs(
+        duration=1.0, quiet=0.2, delay=0.05, warm_up=False,
+        sticky_min=1, sticky_max=1, cool_off=10.0, cool_off_after=1,
+    ))
+    assert rc == 0
+    final = _jsonl_final(sink)
+    assert final["retry_after_waits"] == 0 and final["retry_after_recovered"] == 0
+    assert client.tries[A.id] == final["sent"]  # every logical request issued exactly once
+    assert final["ok"] == final["sent"] - 1  # the out-of-cap refusal booked, as before
+    assert final["cool_off_events"] >= 1  # the outage ladder advanced on the booked failure
+
+
+async def test_batchsoak_retry_after_max_zero_disables_the_deferral_path():
+    """--retry-after-max 0 restores the worst-case client: an in-cap hint is ignored, the refusal
+    books, and the ladder advances."""
+    sink = io.StringIO()
+    client = _HintedClient([A], hint_s=0.05)
+    rc = await cmd_batchsoak(client, json_file=sink, **_kwargs(
+        duration=1.0, quiet=0.2, delay=0.05, warm_up=False,
+        sticky_min=1, sticky_max=1, cool_off=10.0, cool_off_after=1, retry_after_max=0.0,
+    ))
+    assert rc == 0
+    final = _jsonl_final(sink)
+    assert final["retry_after_waits"] == 0 and final["retry_after_recovered"] == 0
+    assert client.tries[A.id] == final["sent"]  # no re-issues
+    assert final["ok"] == final["sent"] - 1  # the refusal booked as a phase failure
+    assert final["cool_off_events"] >= 1
