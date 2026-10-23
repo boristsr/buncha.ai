@@ -18,6 +18,10 @@ The contract under test is the functional-probe core itself:
 - the probe reports validated vectors (`vec=countxdim`) and keeps a home-route structural failure
   attributable even when the flipped route also fails.
 
+#182 adds the refusal-hint capture: every non-200 answer's numeric-seconds `Retry-After` header
+  lands on `Outcome.retry_after_s` (JSON and SSE paths), the value batchsoak's deferral path keys
+  on; an HTTP-date or negative value reads as no hint.
+
 Everything runs against a `httpx.MockTransport` — the real RouterClient HTTP paths, no network.
 """
 from __future__ import annotations
@@ -362,3 +366,49 @@ async def test_cmd_probe_surfaces_structural_embeddings_failure_through_the_flip
     assert rc == 2
     assert "requests=1  success=0  failed=1" in out
     assert "bad_embeddings_payload:ragged_dimensions" in out  # first route named in the error
+
+
+# --------------------------------------------------------------------------- #182 Retry-After capture
+async def test_json_refusal_captures_the_retry_after_hint():
+    """A warm-gate refusal (503 model_warming + numeric `retry-after`) reaches the outcome field
+    batchsoak's deferral path keys on — parsed from the real header, not assumed."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            503, headers={"retry-after": "7"},
+            json={"error": {"code": "model_warming", "type": "server_error",
+                            "message": "model is warming on the pinned engine"}},
+        )
+
+    outcome = await _mock_client(handler).send(CHAT, prompt="hi")
+    assert not outcome.ok and outcome.status_code == 503
+    assert outcome.error == "model_warming"
+    assert outcome.retry_after_s == 7.0
+
+
+async def test_sse_refusal_captures_the_retry_after_hint():
+    """The SSE path's non-200 branch captures the hint too — batchsoak mixes transports under
+    --stream-pct, so a refusal on either path must be deferrable."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/chat/completions"
+        assert json.loads(request.content)["stream"] is True
+        return httpx.Response(503, headers={"retry-after": "12.5"},
+                              json={"error": {"code": "model_warming"}})
+
+    outcome = await _mock_client(handler).send(CHAT, prompt="hi", stream=True)
+    assert outcome.streamed and not outcome.ok and outcome.status_code == 503
+    assert outcome.retry_after_s == 12.5  # fractional seconds survive the parse
+
+
+async def test_retry_after_http_date_or_negative_reads_as_no_hint():
+    """Only the numeric-seconds form parses. The router always emits it; anything else (an
+    HTTP-date, a negative) must NOT hand batchsoak an unusable sleep target — the refusal books
+    immediately, exactly like a headerless one."""
+    client = _mock_client(lambda request: httpx.Response(
+        503, headers={"retry-after": "Fri, 23 Oct 2026 09:00:00 GMT"},
+        json={"error": {"code": "model_warming"}}))
+    assert (await client.send(CHAT, prompt="hi")).retry_after_s is None
+    client = _mock_client(lambda request: httpx.Response(
+        503, headers={"retry-after": "-3"}, json={"error": {"code": "queue_full"}}))
+    assert (await client.send(CHAT, prompt="hi")).retry_after_s is None
