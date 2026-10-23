@@ -51,6 +51,7 @@ from llm_router.proxy.router import _pin_has_capacity
 from llm_router.routing import warmth
 from llm_router.routing.log_writer import flush_logs
 from llm_router.routing.scheduler import QueueEntry, ServerScheduler, scheduler_registry
+from llm_router.settings_runtime import RUNTIME_SETTINGS
 
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
 DEAD_ENGINE = "http://127.0.0.1:59999"
@@ -708,6 +709,13 @@ async def test_warm_dispatches_are_not_gated_by_a_probe_holding_the_engine():
         assert r_warm.elapsed.total_seconds() < 0.4 < r_cold.elapsed.total_seconds()
     finally:
         await _teardown(client, engine, router)
+
+
+def test_probe_gate_knob_is_runtime_tunable():
+    """#180: `warm_probe_wait_s` joins the runtime-settings allow-list like every other
+    warm-guard knob — the settings-page help renders only for registered keys, and re-validating
+    a live fleet (B7+) needs the gate bound adjustable without a router restart."""
+    assert "warm_probe_wait_s" in RUNTIME_SETTINGS
 
 
 async def test_instant_probe_failure_takes_the_short_busy_cooldown_and_reprobes_soon():

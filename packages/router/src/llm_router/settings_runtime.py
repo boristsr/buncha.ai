@@ -43,6 +43,7 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     "warm_state_cache_s": (float, 0.25, 60.0),
     "warm_valid_s": (float, 1.0, 3600.0),
     "warm_probe_timeout_s": (float, 1.0, 900.0),
+    "warm_probe_wait_s": (float, 0.1, 3600.0),  # #180 engine-wide probe gate bound, read per admission
     "warm_wait_timeout_s": (float, 0.0, 3600.0),
     "warm_cooldown_s": (float, 0.0, 3600.0),
     "warm_instant_failure_ms": (int, 0, 60_000),
