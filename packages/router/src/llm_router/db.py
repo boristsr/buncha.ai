@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 
+import anyio
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import (
     async_sessionmaker,
@@ -58,16 +59,39 @@ def get_session_factory() -> async_sessionmaker[AsyncSession]:
     return _session_factory
 
 
+# Hard cap on one teardown step (commit / rollback / close), #175. Must exceed SQLite's
+# 5 s busy_timeout (see _configure_sqlite) so a wedged-but-finishing op is not cut off;
+# a teardown outlasting this is cancelled in a bounded way instead of wedging the task.
+_TEARDOWN_GUARD_S = 10.0
+
+
 async def session_scope() -> AsyncIterator[AsyncSession]:
-    """FastAPI dependency / context manager yielding a committed session."""
+    """FastAPI dependency / context manager yielding a committed session.
+
+    Teardown (#175): commit/rollback/close run in a shielded anyio scope with a hard
+    timeout. When a request task is cancelled mid-DB-await it unwinds here while its
+    session still has a wedged op queued. The plain ``async with session`` teardown —
+    SQLAlchemy's ``_run_to_completion`` — swallows the cancel scope's re-delivered
+    cancellations behind fresh ``asyncio.shield`` retries on a close that never
+    completes, so the task never exits the scope and anyio re-delivers cancellation
+    forever: the 100 % main-thread CPU livelock (SQLAlchemy/anyio cancellation
+    interaction, see the ticket). Entering a shielded scope moves the task out of the
+    delivery loop's reach (anyio skips shielded child scopes), and the deadline bounds
+    a stuck teardown, so the task always leaves the cancel scope promptly.
+    """
     factory = get_session_factory()
-    async with factory() as session:
-        try:
-            yield session
+    session = factory()
+    try:
+        yield session
+        with anyio.CancelScope(shield=True), anyio.fail_after(_TEARDOWN_GUARD_S):
             await session.commit()
-        except Exception:
+    except Exception:
+        with anyio.CancelScope(shield=True), anyio.fail_after(_TEARDOWN_GUARD_S):
             await session.rollback()
-            raise
+        raise
+    finally:
+        with anyio.CancelScope(shield=True), anyio.fail_after(_TEARDOWN_GUARD_S):
+            await session.close()
 
 
 async def dispose_engine() -> None:
