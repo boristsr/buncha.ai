@@ -752,6 +752,12 @@ async def test_instant_probe_failure_takes_the_short_busy_cooldown_and_reprobes_
         await _teardown(client, engine, router)
 
 
+def test_busy_cooldown_knob_is_runtime_tunable():
+    """#181: `warm_busy_cooldown_s` joins the runtime-settings allow-list beside the long
+    `warm_cooldown_s` it splits — same registration contract as the #180 knob."""
+    assert "warm_busy_cooldown_s" in RUNTIME_SETTINGS
+
+
 async def test_slow_probe_failure_keeps_the_long_cooldown():
     """#181's other class: a probe that spent real time before failing — here 300 ms, above
     warm_instant_failure_ms — is a failed load, not a busy engine. The full warm_cooldown_s
