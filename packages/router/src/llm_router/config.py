@@ -187,6 +187,11 @@ class Settings(BaseSettings):
     warm_wait_timeout_s: float = 60.0
     # After a failed warm probe, skip that candidate for this long.
     warm_cooldown_s: float = 30.0
+    # #181: a probe failure carrying the swap-window signature (a 5xx that answers within
+    # warm_instant_failure_ms) means the engine is mid-swap, not that the load is broken:
+    # re-check the candidate after this shorter backoff. Failures that spent real time
+    # (slow 5xx, probe read timeout, transport errors) still take the full warm_cooldown_s.
+    warm_busy_cooldown_s: float = 3.0
     # An upstream 5xx that arrives faster than this is the swap-window signature: it
     # demotes the model's warm verdict so the next arrival re-checks before real traffic.
     warm_instant_failure_ms: int = 150

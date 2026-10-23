@@ -12,9 +12,10 @@ Tier 2 probing on opaque engines, verdict policy for probe answers (2xx / slow 4
 fast 4xx / 5xx), warmth invalidation on model swap, Tier 3 demotion after an instant
 upstream 5xx, the `model_warming` 503 + Retry-After when every candidate is gated, and
 the scheduler-level probing gate + pin-headroom rule (#122) that keeps queue grants from
-re-entering the swap window, and the engine-wide single-flight probe gate (#180) that
-stops two cold models' probes from colliding in one swap window. Embeddings ride the same
-gate (#154).
+re-entering the swap window, the engine-wide single-flight probe gate (#180) that
+stops two cold models' probes from colliding in one swap window, and the busy-vs-broken
+probe-cooldown split (#181). Embeddings ride the same gate
+(#154).
 """
 from __future__ import annotations
 
@@ -705,6 +706,64 @@ async def test_warm_dispatches_are_not_gated_by_a_probe_holding_the_engine():
         i_probe = next(i for i, ev in enumerate(events) if ev == (cold, "probe", 200))
         assert i_warm < i_probe, events
         assert r_warm.elapsed.total_seconds() < 0.4 < r_cold.elapsed.total_seconds()
+    finally:
+        await _teardown(client, engine, router)
+
+
+async def test_instant_probe_failure_takes_the_short_busy_cooldown_and_reprobes_soon():
+    """#181 — the B6 class: every B6 probe failure answered 5xx in 16-32 ms (the swap
+    signature codified as warm_instant_failure_ms) yet took the full 30 s cooldown,
+    turning 194 collisions into ~5,820 cooldown-seconds and 749 fast refusals. An instant
+    refusal means "engine mid-swap": here an engine wedged mid-swap forever refuses every
+    probe in milliseconds, and the candidate must reach the engine AGAIN within about a
+    second — not 30 s later. Both classes keep logging 502 attempt rows (#133 shape)."""
+    uid = uuid.uuid4().hex[:8]
+    wedged, cold = f"c2w-{uid}", f"c2c-{uid}"
+    events: list[tuple[str, str, int]] = []
+    engine_app = _make_jit_engine(
+        {wedged: 0.3, cold: 0.3}, events, kind="opaque",
+        external={wedged: None},     # the engine is stuck mid-swap from the start...
+        busy_probe_refusal=True,     # ...so any probe arriving now is refused in ms
+    )
+    engine, router, key, _sid, client = await _boot(engine_app, max_concurrent=1)
+    try:
+        with _settings(warm_busy_cooldown_s=0.4):
+            r1 = await _chat(client, key, cold)
+            r2 = await _chat(client, key, cold)  # immediate retry: still inside the short cooldown
+            await asyncio.sleep(0.55)
+            r3 = await _chat(client, key, cold)  # cooldown expired: a second probe must reach the engine
+        for r in (r1, r2, r3):
+            assert r.status_code == 503 and r.json()["error"]["code"] == "model_warming", r.text
+        assert [ev for ev in events if ev[1] == "probe"] == [(cold, "probe", 500)] * 2, events
+        assert not [ev for ev in events if ev[1] == "real"], events  # nothing was ever dispatched
+        rows = await _log_rows(cold)
+        assert sorted(row.status for row in rows) == [502, 502, 503, 503, 503], [
+            (row.status, row.error_class) for row in rows
+        ]  # two probe attempts (r1, r3) + three client refusals
+    finally:
+        await _teardown(client, engine, router)
+
+
+async def test_slow_probe_failure_keeps_the_long_cooldown():
+    """#181's other class: a probe that spent real time before failing — here 300 ms, above
+    warm_instant_failure_ms — is a failed load, not a busy engine. The full warm_cooldown_s
+    applies: an immediate re-arrival is refused (Retry-After close to the full cooldown)
+    without a second probe."""
+    uid = uuid.uuid4().hex[:8]
+    model = f"c2s-{uid}"
+    events: list[tuple[str, str, int]] = []
+    engine_app = _make_jit_engine(
+        {model: 0.3}, events, kind="opaque", probe_override=(500, 0.3, False)
+    )
+    engine, router, key, _sid, client = await _boot(engine_app, max_concurrent=1)
+    try:
+        r1 = await _chat(client, key, model)
+        r2 = await _chat(client, key, model)  # immediate retry: must hit the long cooldown
+        for r in (r1, r2):
+            assert r.status_code == 503 and r.json()["error"]["code"] == "model_warming", r.text
+        ra2 = int(r2.headers["retry-after"])
+        assert 4 <= ra2 <= get_settings().warm_cooldown_s + 1, ra2  # ~30 s left, not ~3
+        assert _kinds(events) == [(model, "probe")], events  # exactly one probe: cooldown held
     finally:
         await _teardown(client, engine, router)
 

@@ -23,7 +23,9 @@ waits behind the in-flight probe (bounded by `warm_probe_wait_s`) and re-evaluat
 touching a busy engine; waiting out the bound yields a refusal with no engine attempt.
 A probe failure sets a cooldown: further requests skip the candidate
 without hammering the engine, and the client gets a 503 `model_warming` with
-Retry-After instead of a storm of upstream 500s.
+Retry-After instead of a storm of upstream 500s. An instant swap-signature probe failure
+re-checks after the shorter `warm_busy_cooldown_s` (#181): "engine mid-swap" is not
+"load broken".
 
 All state is in-memory: a restart re-derives it from the engines (native state) or the
 first probe (opaque). `warm_guard_enabled: False` is the kill switch.
@@ -219,9 +221,16 @@ async def _probe_under_gate(server: Server, model: str, path: str, probe_body: d
     finally:
         sched.end_probe(model)
     _warm.pop((server.id, model), None)
-    _cooldown[(server.id, model)] = time.monotonic() + settings.warm_cooldown_s
+    # #181: classify the failure. An instant 5xx is the swap-window signature — the same
+    # `warm_instant_failure_ms` rule Tier 3 applies to dispatch answers: the engine said
+    # "I am mid-swap", not "this load failed". Re-check after the short busy cooldown.
+    # A failure that spent real time (slow 5xx, read timeout, transport error) is a real
+    # failure signal and keeps the long one.
+    busy = status is not None and status >= 500 and latency_ms <= settings.warm_instant_failure_ms
+    cooldown_s = settings.warm_busy_cooldown_s if busy else settings.warm_cooldown_s
+    _cooldown[(server.id, model)] = time.monotonic() + cooldown_s
     log.warning("warm_probe_failed", server_id=server.id, model=model, probe=status,
-                latency_ms=latency_ms, cooldown_s=settings.warm_cooldown_s)
+                latency_ms=latency_ms, cooldown_s=cooldown_s, busy=busy)
     return False, "probe_failed"
 
 
