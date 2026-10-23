@@ -12,7 +12,9 @@ Tier 2 probing on opaque engines, verdict policy for probe answers (2xx / slow 4
 fast 4xx / 5xx), warmth invalidation on model swap, Tier 3 demotion after an instant
 upstream 5xx, the `model_warming` 503 + Retry-After when every candidate is gated, and
 the scheduler-level probing gate + pin-headroom rule (#122) that keeps queue grants from
-re-entering the swap window. Embeddings ride the same gate (#154).
+re-entering the swap window, and the engine-wide single-flight probe gate (#180) that
+stops two cold models' probes from colliding in one swap window. Embeddings ride the same
+gate (#154).
 """
 from __future__ import annotations
 
@@ -219,6 +221,8 @@ def _make_jit_engine(
     abort_first: set[str] | None = None,     # first probe load is aborted right after it
     # "succeeds" (2080ti behavior: warm verdict, cold engine)
     serve_cold_real: bool = False,           # real traffic JIT-loads instead of refusing
+    busy_probe_refusal: bool = False,        # a mid-swap engine refuses every new request,
+    # probes included, in milliseconds — the B6 probe-vs-probe collision signature (#180)
 ) -> FastAPI:
     """Mock single-resident-model engine. `is_probe` is decided by the router's internal
     1-token warmup payload (`_warm_probe_body` in proxy/router.py): content "warmup"
@@ -328,6 +332,11 @@ def _make_jit_engine(
                 {"error": {"message": "probe rejected", "type": "invalid_request_error"}},
                 status_code=status,
             )
+        if is_probe and busy_probe_refusal and any(s == LOADING for s in states.values()):
+            # The engine is already swapping for another request: a probe arriving now is
+            # the B6 collision — refused in milliseconds instead of carried through.
+            events.append((model, "probe", 500))
+            return _refuse(model)
         if states[model] == LOADING:
             until = external_until.get(model)
             if not is_probe:
@@ -601,6 +610,101 @@ async def test_probe_5xx_cools_down_and_yields_503_model_warming():
             (503, "model_warming", False),      # r1's refusal: out-of-queue, null server (#133)
             (503, "model_warming", False),      # r2's cooldown refusal: same class, still no attempt
         ], [(row.status, row.error_class, row.server_id) for row in rows]
+    finally:
+        await _teardown(client, engine, router)
+
+
+async def test_probes_are_single_flight_per_engine_under_multi_model_contention():
+    """#180 — the B6 signature: a single-model engine has ONE swap window shared by all
+    its models, and with only the per-model probing gate two cold models probe at once
+    and refuse each other in milliseconds (B6: 194 instant-500 warm_probe_failed rows
+    cascading into 749 refusals). The engine-wide gate serializes the probes: no probe
+    ever reaches a mid-swap engine (zero 500s), and all three requests are served."""
+    uid = uuid.uuid4().hex[:8]
+    names = [f"c1a-{uid}", f"c1b-{uid}", f"c1c-{uid}"]
+    events: list[tuple[str, str, int]] = []
+    engine_app = _make_jit_engine(
+        dict.fromkeys(names, 0.30), events, kind="opaque", busy_probe_refusal=True
+    )
+    engine, router, key, _sid, client = await _boot(engine_app, max_concurrent=3)
+    try:
+        rs = await asyncio.gather(*(_chat(client, key, n) for n in names))
+        assert [r.status_code for r in rs] == [200, 200, 200], [(r.status_code, r.text) for r in rs]
+        probes = sorted((m, st) for m, kind, st in events if kind == "probe")
+        assert probes == sorted((n, 200) for n in names), events  # one clean probe per model
+        assert all(st != 500 for _, _, st in events), events  # no collision ever reached the engine
+    finally:
+        await _teardown(client, engine, router)
+
+
+async def test_second_probe_queued_behind_the_gate_gives_up_as_probe_busy():
+    """#180's bound: while a probe holds the engine gate, an arrival wanting to probe
+    *another* model queues behind it, and past `warm_probe_wait_s` it returns
+    `probe_busy` — the proxy's warm gate turns that into 503 model_warming + Retry-After,
+    and because the reason is not `probe_failed` no engine attempt / 502
+    warm_probe_failed row is recorded (#133 keeps deferrals distinct from attempts).
+    The probe that held the gate completes collision-free.
+
+    This drives `warmth._probe` directly (the pattern the ServerScheduler tests at the end
+    of this file use for scheduler internals): at the HTTP layer the pin-headroom rule
+    (#122) queues a cold request behind a busy single-model server before its probe can
+    reach the gate, so the bounded-wait fallback is not producible deterministically
+    through the full stack."""
+    uid = uuid.uuid4().hex[:8]
+    ma, mb = f"c1w-a-{uid}", f"c1w-b-{uid}"
+    events: list[tuple[str, str, int]] = []
+    engine_app = _make_jit_engine(
+        {ma: 0.8, mb: 0.8}, events, kind="opaque", busy_probe_refusal=True
+    )
+    engine, router, _key, sid, client = await _boot(engine_app, max_concurrent=2)
+    try:
+        factory = get_session_factory()
+        async with factory() as session:
+            server = await session.get(Server, sid)
+        loop = asyncio.get_running_loop()
+
+        async def _probe_timed(model: str) -> tuple[tuple[bool, str], float]:
+            body = {"model": model, "messages": [{"role": "user", "content": "warmup"}],
+                    "max_tokens": 1}  # the router's internal 1-token warmup payload
+            t0 = loop.time()
+            verdict = await warmth._probe(server, model, "/v1/chat/completions", body)
+            return verdict, loop.time() - t0
+
+        with _settings(warm_probe_wait_s=0.3):
+            (va, ta), (vb, tb) = await asyncio.gather(_probe_timed(ma), _probe_timed(mb))
+        # Exactly one probe ran; the other gave up behind the gate without touching the engine.
+        assert {va[1], vb[1]} == {"probed", "probe_busy"}, (va, vb)
+        t_busy, t_probed = (ta, tb) if va[1] == "probe_busy" else (tb, ta)
+        assert 0.25 <= t_busy < 0.6 < t_probed, (ta, tb)  # the bound fired, not the 45 s default
+        # Only the winner reached the engine: one collision-free probe, no refusals.
+        assert len(events) == 1 and events[0][1:] == ("probe", 200), events
+        assert events[0][0] == (mb if va[1] == "probe_busy" else ma), events
+    finally:
+        await _teardown(client, engine, router)
+
+
+async def test_warm_dispatches_are_not_gated_by_a_probe_holding_the_engine():
+    """#180 gates probes only, never dispatch: B6 served warm-model traffic alongside
+    in-flight loads with zero engine faults, and gating the resident model would starve
+    good traffic through every single load."""
+    uid = uuid.uuid4().hex[:8]
+    warm, cold = f"c1h-{uid}", f"c1g-{uid}"
+    events: list[tuple[str, str, int]] = []
+    engine_app = _make_jit_engine(
+        {warm: 0.02, cold: 0.8}, events, kind="lmstudio", initial_loaded={warm}
+    )
+    engine, router, key, _sid, client = await _boot(engine_app, max_concurrent=2)
+    try:
+        task_warm = asyncio.create_task(_chat(client, key, warm))
+        await asyncio.sleep(0.05)  # the cold model's probe starts while the warm request is served
+        task_cold = asyncio.create_task(_chat(client, key, cold))
+        r_warm, r_cold = await asyncio.gather(task_warm, task_cold)
+        assert r_warm.status_code == 200 and r_cold.status_code == 200, (r_warm.text, r_cold.text)
+        # The resident model finished while the cold model's probe was still carrying its load.
+        i_warm = next(i for i, ev in enumerate(events) if ev == (warm, "real", 200))
+        i_probe = next(i for i, ev in enumerate(events) if ev == (cold, "probe", 200))
+        assert i_warm < i_probe, events
+        assert r_warm.elapsed.total_seconds() < 0.4 < r_cold.elapsed.total_seconds()
     finally:
         await _teardown(client, engine, router)
 

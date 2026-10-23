@@ -2093,6 +2093,7 @@ _ROUTING_HELP: dict[str, str] = {
     "warm_state_cache_s": "How fresh a native engine load-state read (LM Studio, Ollama) may be when the warm guard consults it — and how often a waiting request re-polls a model reported as loading.",
     "warm_valid_s": "How long a model proven warm (native state, warm-up probe, or a served request) is trusted before the warm guard re-checks. On a single-model server, serving a different model ends this immediately.",
     "warm_probe_timeout_s": "Maximum seconds an internal 1-token warm-up probe waits for an engine to load the model and answer.",
+    "warm_probe_wait_s": "A single-model engine has one model-swap window shared by all its models, so only one warm-up probe may run per engine at a time. A request whose model wants a probe while another model is mid-warmup waits behind it up to this long and then reconsiders; a request that waits the window out gets 503 model_warming + Retry-After with no engine attempt #180.",
     "warm_wait_timeout_s": "How long the router waits out a model the engine itself reports as loading before skipping that server and answering 503 model_warming.",
     "warm_cooldown_s": "After a failed warm-up probe, how long requests skip that server instead of probing again — bounding how often a struggling engine is touched.",
     "warm_instant_failure_ms": "An upstream 5xx faster than this on a single-model server is read as the model-swap signature: the model's warm verdict is dropped so the next request re-checks first.",

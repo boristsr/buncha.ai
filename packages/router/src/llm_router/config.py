@@ -177,6 +177,12 @@ class Settings(BaseSettings):
     # An internal 1-token warm-up probe waits this long for a JIT engine to load the model
     # and answer.
     warm_probe_timeout_s: float = 180.0
+    # A single-model engine has one swap window shared by all its models, so warm-up probes
+    # are single-flight per engine (#180): an arrival that wants to probe while another model
+    # is mid-probe waits behind it this long (kept under the 60 s queue-wait so probe-waiting
+    # never manufactures extra 504s), then re-evaluates. Waiting out the bound answers 503
+    # model_warming + Retry-After with no engine attempt.
+    warm_probe_wait_s: float = 45.0
     # When the engine reports the model as "loading", wait this long for it to finish.
     warm_wait_timeout_s: float = 60.0
     # After a failed warm probe, skip that candidate for this long.

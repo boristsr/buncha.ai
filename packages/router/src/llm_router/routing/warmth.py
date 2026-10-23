@@ -17,7 +17,11 @@ that first request:
 
 While a probe is in flight the scheduler's probing gate (#98's per-server queue) blocks
 slot grants for that model, so same-model waiters queue through the load instead of
-landing in it. A probe failure sets a cooldown: further requests skip the candidate
+landing in it. The gate is per model, but the swap window is per engine: warm probes are
+also single-flight per server (#180) — an arrival that wants to probe a *different* model
+waits behind the in-flight probe (bounded by `warm_probe_wait_s`) and re-evaluates before
+touching a busy engine; waiting out the bound yields a refusal with no engine attempt.
+A probe failure sets a cooldown: further requests skip the candidate
 without hammering the engine, and the client gets a 503 `model_warming` with
 Retry-After instead of a storm of upstream 500s.
 
@@ -48,6 +52,9 @@ _cooldown: dict[tuple[int, str], float] = {}
 # server_id → (monotonic fetch time, native map or None when the engine is opaque).
 _native: dict[int, tuple[float, dict[str, str] | None]] = {}
 _locks: dict[int, asyncio.Lock] = {}
+# server_id → asyncio.Lock: the engine-wide probe gate (#180). One warm-up probe per engine
+# may be in flight; arrivals probing other models wait behind it (warm_probe_wait_s).
+_probe_gates: dict[int, asyncio.Lock] = {}
 
 
 def reset() -> None:
@@ -56,6 +63,7 @@ def reset() -> None:
     _cooldown.clear()
     _native.clear()
     _locks.clear()  # locks bind to the loop they were created on; never reuse across tests
+    _probe_gates.clear()
 
 
 def _confirm(server_id: int, model: str, single_model: bool) -> None:
@@ -124,8 +132,48 @@ async def _native_map(server: Server) -> dict[str, str] | None:
 async def _probe(server: Server, model: str, path: str, probe_body: dict) -> tuple[bool, str]:
     """Tier 2 (and Tier 1 not-loaded): an internal 1-token request that carries the
     engine through the load. The caller holds this request's scheduler slot across the
-    probe; the scheduler's probing gate keeps same-model waiters queued until it ends."""
+    probe; the scheduler's probing gate keeps same-model waiters queued until it ends.
+
+    #180: B6 showed the per-model gate cannot see probe-vs-probe collisions — two cold
+    models probing at once land in the same swap window (194 instant 500s, 749 cascade
+    refusals). The engine-wide `_probe_gates` lock makes the probe single-flight per
+    server: an arrival for another model waits behind the in-flight probe up to
+    `warm_probe_wait_s`, then re-evaluates (`_probe_under_gate`); waiting the bound out
+    yields `probe_busy` — 503 model_warming + Retry-After with no engine attempt (no 502
+    warm_probe_failed row)."""
     settings = get_settings()
+    gate = _probe_gates.setdefault(server.id, asyncio.Lock())
+    try:
+        async with asyncio.timeout(max(0.1, settings.warm_probe_wait_s)):
+            await gate.acquire()
+    except TimeoutError:
+        log.info("warm_probe_waited_out", server_id=server.id, model=model,
+                 waited_s=settings.warm_probe_wait_s)
+        return False, "probe_busy"
+    try:
+        return await _probe_under_gate(server, model, path, probe_body)
+    finally:
+        gate.release()
+
+
+async def _probe_under_gate(server: Server, model: str, path: str, probe_body: dict) -> tuple[bool, str]:
+    """The probe proper, run engine-exclusively. The world may have moved while this
+    arrival queued behind the gate, so re-derive the verdict before touching the engine:
+    warm → admit, cooling → refuse, native LOADED (warmed meanwhile) → admit."""
+    settings = get_settings()
+    key = (server.id, model)
+    now = time.monotonic()
+    cd_until = _cooldown.get(key)
+    if cd_until is not None:
+        if cd_until > now:
+            return False, "cooldown"
+        _cooldown.pop(key, None)
+    if _warm.get(key, 0.0) > now:
+        return True, "warm"
+    states = await _native_map(server)
+    if states is not None and states.get(model) == LOADED:
+        _confirm(server.id, model, single_model=server.single_model_mode)
+        return True, "native_loaded"
     sched = scheduler_registry.get(server)
     sched.begin_probe(model)
     start = time.monotonic()
