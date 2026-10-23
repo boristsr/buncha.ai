@@ -155,7 +155,12 @@ def _resolve_error(requested: str, user_id: int) -> tuple[int, dict | None, str 
     return asyncio.run(_go())
 
 
-def _cleanup(server_ids: list[int], key_ids: list[int]) -> None:
+def _cleanup(server_ids: list[int]) -> None:
+    """Drop seeded servers/models. Keys are deliberately NOT deleted (#177): an end-to-end 503
+    writes a RequestLog refusal row referencing the key (#133 shape) and requestlog.key_id ->
+    clientkey.id is RESTRICT; per-module isolation (#148) wipes the schema at module end anyway,
+    and keys never interfere between tests (raw keys are unique, resolution uses KeyPrincipal).
+    """
     async def _go() -> None:
         async with get_session_factory()() as s:
             for sid in server_ids:
@@ -164,10 +169,6 @@ def _cleanup(server_ids: list[int], key_ids: list[int]) -> None:
                 srv = await s.get(Server, sid)
                 if srv:
                     await s.delete(srv)
-            for kid in key_ids:
-                k = await s.get(ClientKey, kid)
-                if k:
-                    await s.delete(k)
             await s.commit()
 
     asyncio.run(_go())
@@ -215,7 +216,7 @@ def test_degraded_server_model_resolves_to_503_with_retry_after():
             assert int(headers["Retry-After"]) == 4
             assert code == "model_unavailable"
     finally:
-        _cleanup([sid], [])
+        _cleanup([sid])
 
 
 def test_disabled_server_model_resolves_to_503_with_retry_after():
@@ -230,7 +231,7 @@ def test_disabled_server_model_resolves_to_503_with_retry_after():
         assert status == 503 and code == "model_unavailable"
         assert headers and int(headers["Retry-After"]) >= 1
     finally:
-        _cleanup([sid], [])
+        _cleanup([sid])
 
 
 def test_unknown_model_still_404_not_503():
@@ -244,7 +245,7 @@ def test_unknown_model_still_404_not_503():
         status, _, code = _resolve_error(f"nope-{tag}", admin)
         assert status == 404 and code == "model_not_found"
     finally:
-        _cleanup([sid], [])
+        _cleanup([sid])
 
 
 def test_live_server_model_resolves_normally():
@@ -257,7 +258,7 @@ def test_live_server_model_resolves_normally():
         status, _headers, _code = _resolve_error(f"m-{tag}", admin)
         assert status == 200
     finally:
-        _cleanup([sid], [])
+        _cleanup([sid])
 
 
 def test_retry_after_grows_across_probe_failures_and_caps():
@@ -281,7 +282,7 @@ def test_retry_after_grows_across_probe_failures_and_caps():
         _, headers, _ = _resolve_error(f"m-{tag}", admin)
         assert int(headers["Retry-After"]) == int(get_settings().backoff_max_s)
     finally:
-        _cleanup([sid], [])
+        _cleanup([sid])
 
 
 def test_chat_completion_to_offline_model_returns_503_retry_after_header():
@@ -292,7 +293,7 @@ def test_chat_completion_to_offline_model_returns_503_retry_after_header():
     _seed_model(sid, f"m-{tag}")
     _set_server_status(sid, ServerStatus.degraded)
     _set_backoff(sid, attempt=2)                                # base*2 = 2
-    key_id, key = _make_key(admin)
+    _, key = _make_key(admin)
     try:
         with TestClient(app) as c:
             r = c.post("/v1/chat/completions", headers=_auth(key),
@@ -302,7 +303,7 @@ def test_chat_completion_to_offline_model_returns_503_retry_after_header():
             assert int(r.headers["retry-after"]) == 2
             assert r.json()["error"]["code"] == "model_unavailable"
     finally:
-        _cleanup([sid], [key_id])
+        _cleanup([sid])
 
 
 def test_offline_model_is_cached_but_not_advertised_and_backs_off():
@@ -311,7 +312,7 @@ def test_offline_model_is_cached_but_not_advertised_and_backs_off():
     tag = uuid.uuid4().hex[:8]
     sid = _seed_server(f"cache-{tag}", admin)
     _seed_model(sid, f"m-{tag}")
-    key_id, key = _make_key(admin)
+    _, key = _make_key(admin)
     try:
         with TestClient(app) as c:
             ids = {m["id"] for m in c.get("/v1/models", headers=_auth(key)).json()["data"]}
@@ -326,4 +327,4 @@ def test_offline_model_is_cached_but_not_advertised_and_backs_off():
         status, _headers, code = _resolve_error(f"m-{tag}", admin)
         assert status == 503 and code == "model_unavailable"
     finally:
-        _cleanup([sid], [key_id])
+        _cleanup([sid])
