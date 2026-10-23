@@ -42,6 +42,15 @@ async def get_current_user(
                 return None
             token.last_used_at = utcnow()
             db.add(token)
+            # #183: commit this #60 bookkeeping write immediately. FastAPI holds this
+            # dependency's session open until after the handler returns, and a file-backed
+            # SQLite deployment has exactly one writer slot (NullPool + WAL): autoflush has
+            # already run this UPDATE on this connection, so any handler that opens its own
+            # session — settings_runtime's set/clear_runtime_setting via PUT /settings or
+            # POST /config — deadlocks against it until busy_timeout fires (500 "database
+            # is locked"). Committing here releases the writer slot before the handler
+            # runs; the factory's expire_on_commit=False keeps `token` usable.
+            await db.commit()
             user = await db.get(User, token.user_id)
             if user is not None and user.is_active:
                 return user

@@ -128,6 +128,31 @@ def test_settings_api_update_and_reset():
         reset = c.post("/settings/reset", data={"csrf_token": _csrf(c)}, follow_redirects=False)
         assert reset.status_code == 303
         assert get_settings().queue_global_depth == default_depth
+
+
+def test_bearer_settings_update_survives_the_single_writer_db():
+    """#183 regression: the bearer branch dirties `last_used_at` on its *dependency*
+    session and the autoflush from the next query executes that UPDATE immediately.
+    FastAPI keeps the dependency open until after the handler returns, and a file-backed
+    SQLite deployment has exactly one writer slot (NullPool + WAL), so a handler that
+    opens its own session (set/clear_runtime_setting) was a second writer blocked until
+    busy_timeout fired -> 500 "database is locked". This suite's file DB is exactly that
+    shape, so a Bearer PUT /settings — both the set and the #121 clear path — pins it.
+    """
+    _ensure_admin()
+    with TestClient(app) as c:
+        _login(c)
+        created = c.post("/admin/api/v1/tokens", json={"name": "settings-writer"}).json()
+        api = {"Authorization": f"Bearer {created['token']}"}
+
+        put = c.put("/admin/api/v1/settings", json={"queue_global_depth": 9}, headers=api)
+        assert put.status_code == 200  # pre-fix: 500 (database is locked)
+        assert put.json()["overrides"]["queue_global_depth"] == 9
+        assert put.json()["effective"]["queue_global_depth"] == 9
+
+        cleared = c.put("/admin/api/v1/settings", json={"queue_global_depth": None}, headers=api)
+        assert cleared.status_code == 200
+        assert "queue_global_depth" not in cleared.json()["overrides"]
         assert c.get("/admin/api/v1/settings").json()["overrides"] == {}
 
 
