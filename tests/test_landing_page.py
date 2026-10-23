@@ -181,8 +181,11 @@ def test_landing_page_has_animated_background():
     assert "background: #000" not in css
     assert ".landing-geo .node-cores circle { fill: var(--accent)" in css
     assert ".landing-geo .geo-edges line { stroke: var(--accent)" in css
-    assert "rgba(79,140,255,0.20)" in css                   # blue glow-a
-    assert "rgba(126,86,255,0.15)" in css                   # purple glow-b
+    # glow-a takes its blue from the theme token (#153); the dark palette defines that token as
+    # the app's blue, so the #77 palette intent (blue accent, no separate green theme) still holds.
+    assert "rgba(var(--accent-rgb), 0.20)" in css          # blue glow-a, themed via --accent-rgb
+    assert "--accent-rgb: 79,140,255" in css               # dark default = the app's blue
+    assert "rgba(126,86,255,0.15)" in css                  # purple glow-b
     # Perf: the expensive blur filters are gone (gradients replace them).
     assert "blur(7px)" not in css
     assert "blur(34px)" not in css
