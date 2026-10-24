@@ -62,8 +62,11 @@ check that also discovers models. Tunnel mode needs the agent container to conne
 
 ## Rules an agent must respect
 
-- **All thinking and comments are in English** — agent reasoning, code and template comments,
-  commit messages, ticket titles/comments, and reports.
+- **English is the repo and project's primary working language.** All agent reasoning, code and
+  template comments, commit messages, ticket titles/comments, reports, and all **initial/primary
+  documentation** are written in English. Other-language documentation and localisation (e.g.
+  zh-Hans) are always **translated off the English source** — English text is the source of truth;
+  translations are secondary, additive, and never replace or diverge from the English original.
 - **Log first, investigate after.** When the user asks to *log* an investigation ticket,
   create it in Gitea and **stop** — no reproduction, analysis, or code changes yet.
   Investigate and work the ticket only when the user explicitly asks to **work on** it (#158).
