@@ -51,7 +51,7 @@ from typing import Any
 import httpx
 
 from .client import ModelSpec, Outcome, RouterClient, percentile
-from .commands import Stats, TransportMix, cool_window, _header, _select
+from .commands import Stats, TransportMix, _header, _select, cool_window
 
 WARM_PROMPT = "warm"
 

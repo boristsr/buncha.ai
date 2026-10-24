@@ -219,10 +219,7 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
         # is re-read: the native state is the only proof a rediscovered model is actually
         # loaded, and a rebooted engine advertises everything as available while hosting nothing.
         advertised_ids = [str(e["id"]) for e in entries if isinstance(e, dict) and e.get("id")]
-        if force_reprobe or recovering:
-            to_enrich = advertised_ids
-        else:
-            to_enrich = [m for m in advertised_ids if m not in known_ids]
+        to_enrich = advertised_ids if force_reprobe or recovering else [m for m in advertised_ids if m not in known_ids]
         if to_enrich and effective_engine in _ENRICH_ENGINES:
             # Ollama fans out one /api/show per model, so bound it to the new models; the other
             # families answer everything in a single call and use the full advertised set.

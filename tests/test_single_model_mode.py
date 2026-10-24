@@ -27,7 +27,6 @@ from fastapi.testclient import TestClient
 from sqlmodel import select
 
 from llm_router.config import get_settings
-
 from llm_router.db import get_session_factory
 from llm_router.main import app
 from llm_router.models import ConnectMode, Server

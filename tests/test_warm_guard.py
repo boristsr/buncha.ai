@@ -903,9 +903,9 @@ def test_warm_gate_scope_is_completion_and_embedding_paths():
     and are covered by their own failover, so they stay out of scope."""
     from llm_router.proxy import router as proxy_router
 
-    assert proxy_router._WARM_GATE_PATHS == frozenset(
+    assert frozenset(
         {"/v1/chat/completions", "/v1/completions", "/v1/embeddings"}
-    )
+    ) == proxy_router._WARM_GATE_PATHS
 
 
 # --------------------------------------------------------------------------- scheduler & pins

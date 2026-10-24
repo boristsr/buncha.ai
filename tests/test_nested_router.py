@@ -31,7 +31,14 @@ from sqlmodel import SQLModel, select
 from llm_router.db import get_engine, get_session_factory
 from llm_router.main import app as router_app
 from llm_router.models import (
-    ConnectMode, EngineType, ModelStatus, Server, ServerModel, ServerStatus, ShareScope, User,
+    ConnectMode,
+    EngineType,
+    ModelStatus,
+    Server,
+    ServerModel,
+    ServerStatus,
+    ShareScope,
+    User,
 )
 from llm_router.proxy.discovery import discover_server
 from llm_router.security import hash_password

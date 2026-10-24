@@ -26,13 +26,13 @@ os.makedirs(DATA_DIR, exist_ok=True)
 # One pytest session at a time (#148): the wipe below and the per-module re-creation target a
 # fixed DB path, so a second concurrent session silently deletes tables out from under the first
 # (two sessions sharing this dir corrupt *both* runs). The flock is held for the process lifetime.
-_session_lock = open(os.path.join(DATA_DIR, ".pytest.lock"), "w")
+_session_lock = open(os.path.join(DATA_DIR, ".pytest.lock"), "w")  # noqa: SIM115 -- flock handle held for the process lifetime (#148)
 try:
     fcntl.flock(_session_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 except BlockingIOError:
     raise SystemExit(
         f"another pytest session is using {DATA_DIR}; run test batches sequentially"
-    )
+    ) from None
 
 for _f in glob.glob(os.path.join(DATA_DIR, "*.db*")):
     os.remove(_f)
@@ -99,6 +99,8 @@ def _isolate_module():
 
 async def _fresh_world() -> None:
     # Deferred imports: conftest must set the test env before any app module is imported.
+    from sqlmodel import SQLModel
+
     from llm_router import models  # noqa: F401  (registers every table on SQLModel.metadata)
     from llm_router.bootstrap import bootstrap_admin
     from llm_router.db import get_engine
@@ -109,7 +111,6 @@ async def _fresh_world() -> None:
     from llm_router.routing.metrics import metrics_registry
     from llm_router.routing.pins import pin_table
     from llm_router.routing.scheduler import scheduler_registry
-    from sqlmodel import SQLModel
 
     init_log_queue()  # drop the previous module's buffered, unflushed rows
     engine = get_engine()

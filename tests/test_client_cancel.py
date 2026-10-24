@@ -228,9 +228,9 @@ def _raw_queued_request(port: int, key: str, model: str) -> socket.socket:
     return s
 
 
-async def _wait_sched(server_id: int, cond, timeout: float = 10.0):
+async def _wait_sched(server_id: int, cond, max_wait_s: float = 10.0):
     """Poll the live scheduler for a saturated server until `cond` holds."""
-    deadline = time.monotonic() + timeout
+    deadline = time.monotonic() + max_wait_s
     while time.monotonic() < deadline:
         sched = scheduler_registry.peek(server_id)
         if sched is not None and cond(sched):
@@ -271,7 +271,7 @@ async def test_client_socket_close_cancels_queued_waiter():
             sock.close()  # the client disconnects while still queued
 
             # Cancellation lands within a few poll cycles (poll interval is 0.25 s).
-            await _wait_sched(server_id, lambda s: s.queued == 1, timeout=4.0)
+            await _wait_sched(server_id, lambda s: s.queued == 1, max_wait_s=4.0)
 
             r_hold = await holder
             r_wait = await waiter

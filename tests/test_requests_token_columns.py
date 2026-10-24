@@ -74,8 +74,8 @@ def _seed_token_rows() -> dict:
             )
             session.add(key)
             await session.commit()
-            common = dict(user_id=user.id, key_id=key.id, status=200,
-                          latency_ms=222, ttft_ms=11, queue_wait_ms=5)
+            common = {"user_id": user.id, "key_id": key.id, "status": 200,
+                      "latency_ms": 222, "ttft_ms": 11, "queue_wait_ms": 5}
             # Usage unreported: prompt/completion/cached all NULL. Cached is seeded to 7 so the
             # cached/uncached column renders "7 / …" — the only dash-pair left in the row is
             # then the In/Out token column.

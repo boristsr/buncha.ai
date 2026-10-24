@@ -33,13 +33,13 @@ from sqlmodel import select
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # repo root: `scripts` import
 
-from scripts.loadtest import fake_engine  # noqa: E402
+from scripts.loadtest import fake_engine
 
-from llm_router import models  # noqa: E402
-from llm_router.auth.tokens import generate_client_key, hash_token  # noqa: E402
-from llm_router.db import get_engine, get_session_factory  # noqa: E402
-from llm_router.main import app as router_app  # noqa: E402
-from llm_router.models import (  # noqa: E402
+from llm_router import models
+from llm_router.auth.tokens import generate_client_key, hash_token
+from llm_router.db import get_engine, get_session_factory
+from llm_router.main import app as router_app
+from llm_router.models import (
     ClientKey,
     ConnectMode,
     KeyPriority,
@@ -49,9 +49,9 @@ from llm_router.models import (  # noqa: E402
     ShareScope,
     User,
 )
-from llm_router.proxy.discovery import discover_server  # noqa: E402
-from llm_router.routing.log_writer import flush_logs  # noqa: E402
-from llm_router.security import hash_password  # noqa: E402
+from llm_router.proxy.discovery import discover_server
+from llm_router.routing.log_writer import flush_logs
+from llm_router.security import hash_password
 
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]

@@ -25,7 +25,7 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 from scripts.loadtest.client import ModelSpec, Outcome, fault_bucket  # noqa: E402
-from scripts.loadtest.commands import cool_window, cmd_soak  # noqa: E402
+from scripts.loadtest.commands import cmd_soak, cool_window  # noqa: E402
 from scripts.loadtest.run import _build_parser, _Tee  # noqa: E402
 
 DEAD = ModelSpec(id="stub.dead-model")

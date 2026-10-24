@@ -58,8 +58,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 # Filler used to pad a completion to the requested token target.
-_FILLER = """lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor
-incididunt ut labore et dolore magna aliqua enim ad minim veniam quis nostrud""".split()
+_FILLER = ["lorem", "ipsum", "dolor", "sit", "amet", "consectetur", "adipiscing", "elit", "sed", "do", "eiusmod", "tempor", "incididunt", "ut", "labore", "et", "dolore", "magna", "aliqua", "enim", "ad", "minim", "veniam", "quis", "nostrud"]
 
 # Process-wide configuration for the app instance (set via configure() / CLI).
 CONFIG: dict[str, Any] = {

@@ -590,10 +590,11 @@ async def _sse_stream(resp: httpx.Response, client: httpx.AsyncClient,
             if prompt is not None or completion is not None or cached is not None:
                 on_usage(prompt, completion, cached)
             if suppress_usage:
-                chunk = _strip_usage_event(chunk)
-                if chunk is None:
+                stripped = _strip_usage_event(chunk)
+                if stripped is None:
                     read_task = asyncio.ensure_future(it.__anext__())
                     continue
+                chunk = stripped
             yield chunk
             read_task = asyncio.ensure_future(it.__anext__())
     finally:
