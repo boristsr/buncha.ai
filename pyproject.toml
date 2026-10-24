@@ -24,6 +24,7 @@ dev = [
     "httpx>=0.27",
     "ruff>=0.17.1",
     "mypy>=2.4.0",
+    "ty>=0.0.91",
 ]
 
 [tool.pytest.ini_options]
@@ -86,3 +87,25 @@ ignore_missing_imports = true
 [[tool.mypy.overrides]]
 module = ["llm_router.*"]
 disable_error_code = ["arg-type", "union-attr", "attr-defined", "call-overload", "operator", "index", "misc"]
+
+# --- ty (Astral's Rust-based type checker) ---
+# Same check surface as mypy's `files` list, so `uv run ty check` (no args) runs the parity gate.
+[tool.ty.src]
+include = ["packages/router/src", "packages/agent/src", "packages/mcp/src"]
+
+# Baseline parity with the mypy override above: the same SQLModel noise surfaces in ty under
+# different rule names (arg-type→invalid-argument-type, union-attr/attr-defined→unresolved-attribute,
+# call-overload→no-matching-overload, operator→unsupported-operator, index/misc→invalid-assignment,
+# incl. using not-yet-flushed `Model.id` (int | None) as a dict key). Disabled for the router package
+# only: agent/mcp stay fully strict, and every other ty rule (invalid-return-type,
+# possibly-missing-self, unresolved-import, ...) stays enabled across all three packages.
+# First-run baseline 2026-10-24: 267 diagnostics, 260 in these five families (#187).
+[[tool.ty.overrides]]
+include = ["packages/router/src/llm_router/**"]
+
+[tool.ty.overrides.rules]
+invalid-argument-type = "ignore"
+unresolved-attribute = "ignore"
+no-matching-overload = "ignore"
+unsupported-operator = "ignore"
+invalid-assignment = "ignore"

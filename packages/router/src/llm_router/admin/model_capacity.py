@@ -35,7 +35,7 @@ async def _contributing_servers(user: User, db: AsyncSession) -> dict[int, Serve
     if not user.is_admin:
         stmt = stmt.where(Server.owner_id == user.id)
     servers = (await db.exec(stmt)).all()
-    return {s.id: s for s in servers if s.enabled and is_live(s)}
+    return {s.id: s for s in servers if s.enabled and is_live(s)}  # ty: ignore[invalid-return-type]  # SQLModel Model.id: int | None until flushed
 
 
 async def _offerings(db: AsyncSession, server_ids: list[int]) -> list[tuple[int, str]]:

@@ -34,6 +34,7 @@ uv run pytest tests/test_proxy.py -q                          # one file
 uv run ruff check .                                           # lint (Ruff)
 uv run ruff check . --fix                                     # lint + safe autofixes
 uv run mypy                                                   # type-check (mypy)
+uv run ty check                                               # type-check (ty)
 ```
 
 The router entry point is `llm_router.main:run` (`[project.scripts] llm-router`); the app object
@@ -41,9 +42,10 @@ is `llm_router.main:app` (what `TestClient` imports).
 
 ### Lint & type-check
 
-[Ruff](https://docs.astral.sh/ruff/) and [mypy](https://mypy-lang.org/) are configured in the root
-`pyproject.toml` (`[tool.ruff]`, `[tool.mypy]`) and live in the `dev` group. Both are green across
-all three packages; keep them green before committing.
+[Ruff](https://docs.astral.sh/ruff/), [mypy](https://mypy-lang.org/), and
+[ty](https://docs.astral.sh/ty/) (Astral's Rust-based type checker) are configured in the root
+`pyproject.toml` (`[tool.ruff]`, `[tool.mypy]`, `[tool.ty]`) and live in the `dev` group. All three
+are green across all three packages; keep them green before committing.
 
 - **Ruff** runs a curated rule set (`E`,`F`,`I`,`UP`,`B`,`C4`,`SIM`,`ASYNC`,`RET`,`RUF`) aimed at
   real bugs and import hygiene, not formatting churn — `ruff format` is deliberately *not* wired in
@@ -56,6 +58,13 @@ all three packages; keep them green before committing.
   `attr-defined`, `call-overload`, `operator`, `index`, `misc` on `llm_router.*`) — SQLModel exposes
   model columns as plain Python types, so query idioms like `Model.col.is_(...)` / `.where(...)` are
   not checkable without a per-line ignore. Genuine issues still surface under the codes kept enabled.
+- **ty** runs the same file surface as mypy (`[tool.ty.src] include`) as a second, much faster signal.
+  Its baseline mirrors the mypy override: the equivalent SQLModel-noise rule families
+  (`invalid-argument-type`, `unresolved-attribute`, `no-matching-overload`, `unsupported-operator`,
+  `invalid-assignment`) are ignored *only* under `packages/router/src/llm_router/**`; the agent/mcp
+  packages and every other ty rule stay enabled. A single inline `# ty: ignore[invalid-return-type]`
+  (the SQLModel `Model.id: int | None` dict-key idiom in `admin/model_capacity.py`) keeps that rule
+  live everywhere else instead of weakening it package-wide.
 
 ### The migration gotcha (read this before any schema change)
 
