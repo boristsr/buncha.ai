@@ -43,6 +43,7 @@ from ..genparams import stored_params
 from ..models import KeyPriority, ModelStatus, ResponseState, Server, ServerModel, User, utcnow
 from ..names import public_id, split_prefixed
 from ..routing import sticky, warmth
+from ..routing.conversation import ConvIdentity, conversation_registry
 from ..routing.last_used import last_used_registry
 from ..routing.log_writer import enqueue_log
 from ..routing.metrics import metrics_registry
@@ -207,6 +208,12 @@ class _Ctx:
     pinned_id: int | None = None  # pin present at dispatch (None = none / sticky)
     sticky: bool = False  # served via previous_response_id, not the pin table
     queue_wait_ms: int | None = None  # time spent waiting for a slot on this attempt
+    # #165 Phase 1: conversation identity for the log (None when the instrument is off or the
+    # body carries no canonicalizable chat messages). Instrument only — routing never reads these.
+    conversation_id: str | None = None
+    conv_turn_no: int | None = None
+    conv_prefix_blocks: int | None = None
+    conv_chain_chars: int | None = None
 
 
 # --------------------------------------------------------------------------- headers
@@ -274,6 +281,12 @@ def _log_row(ctx: _Ctx, ch: Choice, resolved: str | None, *, status: int, error_
         "client_ip": ctx.principal.client_ip, "queue_wait_ms": ctx.queue_wait_ms,
         "pin_state": _pin_state(ctx, ch),
         "model_status": ch.sm.status.value if ch.sm is not None else None,
+        # #165 Phase 1 instrument: the conversation this request continues, its turn number,
+        # the matched known-prefix depth, and the chain's canonicalized size — the raw material
+        # for thrash analysis and the residency-eligibility signal. NULL when the instrument is
+        # off or the body is not a chat request (#66: never a fabricated 0).
+        "conversation_id": ctx.conversation_id, "conv_turn_no": ctx.conv_turn_no,
+        "conv_prefix_blocks": ctx.conv_prefix_blocks, "conv_chain_chars": ctx.conv_chain_chars,
     })
 
 
@@ -281,6 +294,7 @@ def _record_refusal(
     principal: KeyPrincipal, requested: str, virtual_profile: str | None,
     *, status: int, error_class: str, model_resolved: str | None = None,
     request_priority: KeyPriority | None = None, queue_wait_ms: int | None = None,
+    conv: ConvIdentity | None = None,
 ) -> None:
     """One RequestLog row for an out-of-queue refusal (#133).
 
@@ -305,6 +319,13 @@ def _record_refusal(
         "key_priority": principal.priority, "request_priority": request_priority,
         "streamed": False, "client_ip": principal.client_ip,
         "queue_wait_ms": queue_wait_ms,
+        # #165 Phase 1: refusals carry the conversation identity too — a conversation that
+        # *waited* (queue_full/queue_timeout/client_cancelled) is exactly what Phase 2's thrash
+        # analysis must see alongside the served rows. (#133's null-server semantics unchanged.)
+        "conversation_id": conv.conversation_id if conv else None,
+        "conv_turn_no": conv.turn_no if conv else None,
+        "conv_prefix_blocks": conv.prefix_blocks if conv else None,
+        "conv_chain_chars": conv.chain_chars if conv else None,
     })
 
 
@@ -773,6 +794,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
         is_multipart = endpoint.multipart
 
     payload: dict | None = None
+    conv: ConvIdentity | None = None
     if is_multipart:
         requested = multipart.form_model(raw_body)
         stream = False  # upload endpoints do not stream
@@ -787,6 +809,18 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
         model = payload.get("model")
         requested = model if isinstance(model, str) and model else None
         stream = bool(payload.get("stream"))
+        # #165 Phase 1: conversation identity telemetry, computed from the client's own
+        # `messages` right here — before any later body rewrite (#150 stored defaults, the
+        # resolved-model swap, #159 stream_options injection) would pollute the fingerprint.
+        # Bucketed on `requested`, the model/profile name the client itself sent. Instrument
+        # only: dispatch never consults it, and a failure here can never fail the request.
+        if get_settings().conv_telemetry_enabled:
+            messages = payload.get("messages")
+            if isinstance(messages, list) and messages and all(isinstance(m, dict) for m in messages):
+                try:
+                    conv = conversation_registry.lookup(principal.key_id, requested, messages)
+                except Exception:  # telemetry must never break a request
+                    conv = None
 
     if requested is None and endpoint.requires_model:
         raise OpenAIAPIError(
@@ -826,7 +860,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                     _record_refusal(
                         principal, logged_model, None, status=exc.status,
                         error_class=exc.code or "server_error", model_resolved=state.model,
-                        request_priority=request_priority,
+                        request_priority=request_priority, conv=conv,
                     )
                 raise
             sticky_route = True
@@ -850,7 +884,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                         _record_refusal(
                             principal, logged_model, None, status=exc.status,
                             error_class=exc.code or "server_error",
-                            request_priority=request_priority,
+                            request_priority=request_priority, conv=conv,
                         )
                     raise
         if cands is None:
@@ -862,7 +896,11 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
 
     ctx = _Ctx(principal=principal, requested=logged_model, request_priority=request_priority,
                virtual_profile=logged_model if profile is not None else None, path=path,
-               pinned_id=pinned_id, sticky=sticky_route)
+               pinned_id=pinned_id, sticky=sticky_route,
+               conversation_id=conv.conversation_id if conv else None,
+               conv_turn_no=conv.turn_no if conv else None,
+               conv_prefix_blocks=conv.prefix_blocks if conv else None,
+               conv_chain_chars=conv.chain_chars if conv else None)
     headers = _forward_headers(request)
 
     # Capability endpoints search for a server that implements the route, so they may walk
@@ -963,6 +1001,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 model_resolved=ch.model if requested is not None else None,
                 request_priority=ctx.request_priority,
                 queue_wait_ms=int((time.monotonic() - enqueue_at) * 1000),
+                conv=conv,
             )
             raise
 

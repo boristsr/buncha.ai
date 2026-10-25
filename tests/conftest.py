@@ -106,6 +106,7 @@ async def _fresh_world() -> None:
     from llm_router.db import get_engine
     from llm_router.monitor.health import clear_health_state
     from llm_router.routing import warmth
+    from llm_router.routing.conversation import conversation_registry
     from llm_router.routing.last_used import last_used_registry
     from llm_router.routing.log_writer import init_log_queue
     from llm_router.routing.metrics import metrics_registry
@@ -120,6 +121,7 @@ async def _fresh_world() -> None:
     scheduler_registry.clear()
     metrics_registry.clear()
     last_used_registry.clear()
+    conversation_registry.clear()  # #165: per-file isolation of the conversation identity tree
     warmth.reset()  # also drops asyncio.Locks bound to a previous module's event loop
     clear_health_state()
     await pin_table.load()  # reload from the just-wiped DB → empties the in-memory pin cache
