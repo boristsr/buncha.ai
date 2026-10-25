@@ -11,6 +11,13 @@ the resolved concrete model — including ``multipart/form-data`` bodies, where 
 passthrough with keep-alive injection, a terminal error event on mid-stream failure, and
 client-disconnect cancellation.
 
+Every route declares its client wire protocol (#192 Seam B): dispatch consults a
+per-protocol ``WireAdapter`` (``proxy.wire``) for the engine-side path and the SSE usage
+scan, and candidate resolution keeps only servers that speak the protocol
+(``proxy.protocols``). OpenAI routes — everything mounted today — keep the verbatim
+behavior above; the Anthropic ``/v1/messages`` entry already dispatches through this
+machinery but is opened to clients by #163.
+
 Upstream responses are classified before they reach the client (§7):
 - 503 + Retry-After (cold model) → forwarded, not counted against the server.
 - 5xx, or 404/405/406/501 on an endpoint whose engine advertises the model but does not
@@ -27,7 +34,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 
 import httpx
@@ -61,7 +68,9 @@ from .eligibility import (
     resolve_candidates_full,
 )
 from .errors import OpenAIAPIError
+from .protocols import ANTHROPIC, OPENAI, parse_protocols
 from .transport import build_client
+from .wire import _extract_cached_tokens, _scan_sse_usage, _usage_pair, wire_for
 
 router = APIRouter(prefix="/v1", tags=["openai"])
 
@@ -101,7 +110,8 @@ _RESPONSES_FAMILY = frozenset({"/v1/responses", "/v1/responses/compact"})
 # embedding request could land exactly in a swap window (the soak's instant 500/502s).
 # Capability endpoints select servers by capability instead and are handled by their own
 # failover.
-_WARM_GATE_PATHS = frozenset({"/v1/chat/completions", "/v1/completions", "/v1/embeddings"})
+_WARM_GATE_PATHS = frozenset({"/v1/chat/completions", "/v1/completions", "/v1/embeddings",
+                              "/v1/messages"})  # #192: the gate is warmth, not protocol
 
 
 def _warm_probe_body(path: str, model: str) -> dict:
@@ -120,6 +130,7 @@ class _Endpoint:
     """How one POST path is dispatched (§5, §7)."""
 
     path: str
+    protocol: str = OPENAI  # client wire protocol this route serves (#192 Seam B, proxy.wire)
     multipart: bool = False  # normally multipart/form-data (carries a file part)
     requires_model: bool = True  # a `model` field is needed to pick candidates
     fanout: bool = False  # model optional: fall back to every authorized server
@@ -142,6 +153,14 @@ _ENDPOINTS: dict[str, _Endpoint] = {
         _Endpoint("/v1/audio/transcriptions", multipart=True),
         _Endpoint("/v1/audio/translations", multipart=True),
         _Endpoint("/v1/moderations", requires_model=False, fanout=True),
+        # #192 (Seam B): the Anthropic Messages route. Dark for now — the client-facing
+        # route registration is #163's front door — but the full machinery already applies:
+        # protocol-filtered eligibility, warm gate, queue/slots, failover, and
+        # Anthropic-shaped usage accounting. gen_params stays off: #150 stored defaults are
+        # OpenAI-shaped and must not leak into a Messages body (#163 decides their mapping);
+        # #159 usage injection is OpenAI-chat-only anyway — an Anthropic stream carries
+        # usage in its own events.
+        _Endpoint("/v1/messages", protocol=ANTHROPIC),
     )
 }
 
@@ -174,6 +193,7 @@ _PATH_FAMILIES: dict[str, str] = {
     "/v1/audio/transcriptions": "audio",
     "/v1/audio/translations": "audio",
     "/v1/moderations": "moderation",
+    "/v1/messages": "chat",  # #192 Seam B: the Messages route is a chat-family stream
 }
 
 
@@ -365,49 +385,6 @@ def _record_rejection(ctx: _Ctx, ch: Choice, resolved: str | None, start: float,
              latency_ms=latency_ms, ttft_ms=None, streamed=False)
 
 
-def _extract_cached_tokens(usage: dict) -> int | None:
-    """Cached input tokens from an engine usage object, or None when not reported.
-
-    Handles the shapes engines actually emit: OpenAI / vLLM nest them under
-    ``prompt_tokens_details.cached_tokens`` and the Responses API under
-    ``input_tokens_details.cached_tokens`` (#159); some engines put ``cached_tokens`` at the
-    top level; Anthropic-style usage reports them as ``cache_read_input_tokens``. A reported 0
-    is kept (it means "nothing was cached"), so it stays distinct from None ("unknown").
-    """
-    for key in ("prompt_tokens_details", "input_tokens_details"):
-        details = usage.get(key)
-        if isinstance(details, dict):
-            cached = details.get("cached_tokens")
-            if isinstance(cached, int):
-                return cached
-    top = usage.get("cached_tokens")
-    if isinstance(top, int):
-        return top
-    read = usage.get("cache_read_input_tokens")
-    if isinstance(read, int):
-        return read
-    return None
-
-
-def _usage_pair(usage: dict) -> tuple[int | None, int | None]:
-    """(prompt, completion) from an engine usage object, covering both OpenAI spellings.
-
-    Chat-completion usage reports ``prompt_tokens`` / ``completion_tokens``; the Responses API
-    reports ``input_tokens`` / ``output_tokens`` (#159), and some engines report both spellings
-    in one object (omlx does) — the chat spellings win so recorded rows stay consistent across
-    engines. Absent, null, or non-int values stay None: "the engine did not report" must never
-    become a fabricated 0, the same contract #66 set for cached input.
-    """
-    out: list[int | None] = []
-    for chat_key, responses_key in (("prompt_tokens", "input_tokens"),
-                                    ("completion_tokens", "output_tokens")):
-        v = usage.get(chat_key)
-        if not isinstance(v, int):
-            v = usage.get(responses_key)
-        out.append(v if isinstance(v, int) else None)
-    return out[0], out[1]
-
-
 async def _complete_success(ctx: _Ctx, ch: Choice, resolved: str | None, start: float,
                             resp: httpx.Response) -> None:
     """Non-streaming completion: metrics + log + pin refresh + Responses response_id."""
@@ -459,8 +436,9 @@ def _make_completion(ctx: _Ctx, ch: Choice, resolved: str | None, start: float, 
 
     def on_usage(prompt_tokens: int | None, completion_tokens: int | None,
                  cached_tokens: int | None = None) -> None:
-        # Best-effort usage from an OpenAI stream that carries a usage chunk
-        # (stream_options.include_usage); engines that omit it leave these None.
+        # Best-effort usage from a stream that carries it — an OpenAI usage chunk
+        # (stream_options.include_usage) or an Anthropic message_start / message_delta pair;
+        # engines that omit usage leave these None. The scanner is the endpoint's wire adapter.
         if prompt_tokens is not None:
             state["prompt_tokens"] = prompt_tokens
         if completion_tokens is not None:
@@ -507,40 +485,6 @@ def _sse_error_event(exc: BaseException) -> bytes:
     return ("data: " + json.dumps(payload) + "\n\n").encode("utf-8")
 
 
-def _scan_sse_usage(chunk: bytes) -> tuple[int | None, int | None, int | None]:
-    """Best-effort (prompt, completion, cached) token capture from an SSE chunk.
-
-    Only OpenAI streams that emit a usage object (``stream_options.include_usage``, or
-    whatever verified engines emit after the router injects it — #159) carry it; everything
-    else is skipped defensively so passthrough stays byte-for-byte.
-    """
-    prompt = completion = cached = None
-    for line in chunk.split(b"\n"):
-        line = line.strip()
-        if not line.startswith(b"data:"):
-            continue
-        payload = line[len(b"data:"):].strip()
-        if not payload or payload == b"[DONE]":
-            continue
-        try:
-            obj = json.loads(payload)
-        except (ValueError, json.JSONDecodeError):
-            continue
-        if not isinstance(obj, dict):
-            continue
-        usage = obj.get("usage")
-        if isinstance(usage, dict):
-            p, c = _usage_pair(usage)
-            if p is not None:
-                prompt = p
-            if c is not None:
-                completion = c
-            cached_tokens = _extract_cached_tokens(usage)
-            if cached_tokens is not None:
-                cached = cached_tokens
-    return prompt, completion, cached
-
-
 def _is_usage_only_event(part: bytes) -> bool:
     """True for a complete SSE data event carrying a usage object with no choices — exactly
     the metadata-only event ``stream_options.include_usage`` adds to a stream."""
@@ -580,13 +524,18 @@ def _strip_usage_event(chunk: bytes) -> bytes | None:
 
 async def _sse_stream(resp: httpx.Response, client: httpx.AsyncClient,
                       on_complete, on_first_chunk, on_usage,
-                      suppress_usage: bool = False) -> AsyncIterator[bytes]:
+                      suppress_usage: bool = False,
+                      scan: Callable[[bytes], tuple[int | None, int | None, int | None]] = _scan_sse_usage,
+                      ) -> AsyncIterator[bytes]:
     """SSE passthrough: inject a keep-alive comment on upstream silence; emit a terminal
     error event on mid-stream failure; release the slot when the stream ends.
 
     ``suppress_usage`` (#159): when the router injected ``stream_options.include_usage`` for a
     requester who did not ask for usage, the engine's usage-only events are stripped from the
     relayed stream. The usage scan and ``on_usage`` run first, so the log capture is unaffected.
+
+    ``scan`` (#192 Seam B): the endpoint wire adapter's SSE usage scanner — which protocol
+    events carry usage is wire knowledge, so it comes from ``proxy.wire``, not from here.
     """
     keepalive = get_settings().keepalive_interval_s
     it = resp.aiter_bytes()
@@ -607,7 +556,7 @@ async def _sse_stream(resp: httpx.Response, client: httpx.AsyncClient,
                 yield _sse_error_event(exc)
                 break
             on_first_chunk()
-            prompt, completion, cached = _scan_sse_usage(chunk)
+            prompt, completion, cached = scan(chunk)
             if prompt is not None or completion is not None or cached is not None:
                 on_usage(prompt, completion, cached)
             if suppress_usage:
@@ -685,7 +634,11 @@ async def _capability_candidates(db: AsyncSession, principal: KeyPrincipal) -> l
     scoring placeholder — it is never forwarded, and `retry_on_missing` routes around any
     server whose engine does not actually implement the endpoint (§7).
     """
-    servers = await authorized_servers(db, principal)
+    servers = [
+        s for s in await authorized_servers(db, principal)
+        if OPENAI in parse_protocols(s.protocols_json)  # #192: an OpenAI-only route never
+        # reaches an anthropic-only server — same eligibility rule as model candidates.
+    ]
     if not servers:
         raise OpenAIAPIError(
             404, "No server is available to this key", "invalid_request_error",
@@ -781,6 +734,8 @@ async def _read_body(request: Request) -> bytes:
 
 async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, path: str) -> Response:
     endpoint = _ENDPOINTS[path]
+    wire = wire_for(endpoint.protocol)  # #192 Seam B: per-protocol wire knowledge (proxy.wire)
+    engine_path = wire.upstream_path(path)  # a pass-through pair: identical to the client path
     raw_body = await _read_body(request)
     # The client's content-type decides the body kind, so a JSON body posted to a
     # multipart-capable endpoint (some engines accept base64 images that way) still works;
@@ -871,7 +826,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
         cands: list[tuple[Server, ServerModel]] | None = None
         if requested is not None:
             try:
-                cands, profile = await resolve_candidates_full(db, principal, requested)
+                cands, profile = await resolve_candidates_full(db, principal, requested, protocol=endpoint.protocol)
             except OpenAIAPIError as exc:
                 if not endpoint.fanout:
                     if exc.status >= 500:
@@ -1019,7 +974,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             and path in _WARM_GATE_PATHS
         ):
             warm_ok, warm_reason = await warmth.ensure_warm(
-                ch.server, resolved, path, _warm_probe_body(path, resolved)
+                ch.server, resolved, engine_path, _warm_probe_body(engine_path, resolved)
             )
             if not warm_ok:
                 warm_skipped = True
@@ -1044,7 +999,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
         client = build_client(ch.server)
         try:
             if stream:
-                req = client.build_request("POST", path, headers=headers, content=forward_body)
+                req = client.build_request("POST", engine_path, headers=headers, content=forward_body)
                 resp = await client.send(req, stream=True)
                 if resp.status_code == 503 and "retry-after" in resp.headers:  # cold model (§6.9)
                     body = await resp.aread()
@@ -1089,13 +1044,13 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 # A gated engine answering a chat stream with a non-SSE body is a live-verified
                 # non-case (lmstudio/omlx stream SSE); _raw_stream stays byte-identical anyway.
                 gen = (_sse_stream(resp, client, on_complete, on_first_chunk, on_usage,
-                                   suppress_usage=inject_usage)
+                                   suppress_usage=inject_usage, scan=wire.scan_stream_usage)
                        if is_sse else _raw_stream(resp, client, on_complete))
                 resp_headers = _response_headers(resp)
                 resp_headers["x-accel-buffering"] = "no"  # never buffer SSE (§7)
                 return StreamingResponse(gen, status_code=resp.status_code, headers=resp_headers, media_type=media)
 
-            resp = await client.post(path, headers=headers, content=forward_body)
+            resp = await client.post(engine_path, headers=headers, content=forward_body)
             if resp.status_code == 503 and "retry-after" in resp.headers:  # forward, don't penalize (§7)
                 await client.aclose()
                 _record_failure(ctx, ch, resolved, 503, "cold_model", start, count_error=False)

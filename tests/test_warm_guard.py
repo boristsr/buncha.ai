@@ -899,12 +899,14 @@ def test_warm_gate_scope_is_completion_and_embedding_paths():
     """Gate scope (#103, extended by #154): the model-selected completion paths plus
     /v1/embeddings — every path where a single-model JIT engine must first have the
     named model resident, and which the soak showed can land raw in a swap window.
-    Capability fan-out paths (images/audio/moderations) select servers by capability
-    and are covered by their own failover, so they stay out of scope."""
+    #192 adds /v1/messages: the Messages route is the same completion path on a
+    different wire, with the same swap-window exposure. Capability fan-out paths
+    (images/audio/moderations) select servers by capability and are covered by their
+    own failover, so they stay out of scope."""
     from llm_router.proxy import router as proxy_router
 
     assert frozenset(
-        {"/v1/chat/completions", "/v1/completions", "/v1/embeddings"}
+        {"/v1/chat/completions", "/v1/completions", "/v1/embeddings", "/v1/messages"}
     ) == proxy_router._WARM_GATE_PATHS
 
 

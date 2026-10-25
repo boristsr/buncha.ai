@@ -1,0 +1,209 @@
+"""Wire adapters — the per-protocol seam of the proxy hot path (docs/extensibility.md §6
+Seam B, #192).
+
+The request lifecycle in ``proxy.router`` is protocol-pluggable at exactly the points this
+module answers: which engine-side path to POST to (``upstream_path``), how to pull
+(prompt, completion, cached) tokens out of a relayed SSE stream (``scan_stream_usage``), and —
+through ``proxy.protocols`` + eligibility — which servers speak the client's protocol at all.
+
+v1 implements **same-protocol pass-through** only:
+
+- ``openai`` is today's verbatim passthrough — the shipped helpers moved here unchanged,
+  OpenAI request bodies are forwarded byte-for-byte, and non-stream usage was always parsed
+  by ``_usage_pair`` / ``_extract_cached_tokens``.
+- ``anthropic`` forwards ``/v1/messages`` bodies and responses unchanged; its scanner reads
+  Anthropic's own usage events (``message_start`` / ``message_delta``), which the engine
+  emits natively — the router injects nothing and strips nothing on a Messages stream
+  (the #159 injection machinery is gated to the OpenAI chat/completions paths).
+  Non-streaming Anthropic usage already landed here: ``_usage_pair`` accepts the
+  ``input_tokens`` / ``output_tokens`` spellings and ``_extract_cached_tokens`` the
+  ``cache_read_input_tokens`` one.
+
+Cross-protocol pairs (OpenAI client → Anthropic-speaking engine or vice versa) never reach
+an adapter: candidate eligibility resolves them as *no route* (404 like a genuinely unknown
+model). Selection is therefore keyed by the endpoint's protocol, and every endpoint protocol
+must have an adapter here — a ``WireAdapter`` is added alongside the engine adapters
+(``proxy/engines/``, Seam A) whenever ``proxy/protocols.py`` gains a protocol.
+
+Body *translation* (mapping another protocol's request/response fields onto OpenAI's) is
+deliberately absent: translation was deferred as a separate decision in the #163 review, so
+the first translating adapter will grow the request/response hooks when — and if — it exists.
+"""
+from __future__ import annotations
+
+import json
+
+from .protocols import ANTHROPIC, OPENAI
+
+
+def _extract_cached_tokens(usage: dict) -> int | None:
+    """Cached input tokens from an engine usage object, or None when not reported.
+
+    Handles the shapes engines actually emit: OpenAI / vLLM nest them under
+    ``prompt_tokens_details.cached_tokens`` and the Responses API under
+    ``input_tokens_details.cached_tokens`` (#159); some engines put ``cached_tokens`` at the
+    top level; Anthropic-style usage reports them as ``cache_read_input_tokens``. A reported 0
+    is kept (it means "nothing was cached"), so it stays distinct from None ("unknown").
+    """
+    for key in ("prompt_tokens_details", "input_tokens_details"):
+        details = usage.get(key)
+        if isinstance(details, dict):
+            cached = details.get("cached_tokens")
+            if isinstance(cached, int):
+                return cached
+    top = usage.get("cached_tokens")
+    if isinstance(top, int):
+        return top
+    read = usage.get("cache_read_input_tokens")
+    if isinstance(read, int):
+        return read
+    return None
+
+
+def _usage_pair(usage: dict) -> tuple[int | None, int | None]:
+    """(prompt, completion) from an engine usage object, covering both OpenAI spellings.
+
+    Chat-completion usage reports ``prompt_tokens`` / ``completion_tokens``; the Responses API
+    reports ``input_tokens`` / ``output_tokens`` (#159), and some engines report both spellings
+    in one object (omlx does) — the chat spellings win so recorded rows stay consistent across
+    engines. Absent, null, or non-int values stay None: "the engine did not report" must never
+    become a fabricated 0, the same contract #66 set for cached input.
+    """
+    out: list[int | None] = []
+    for chat_key, responses_key in (("prompt_tokens", "input_tokens"),
+                                    ("completion_tokens", "output_tokens")):
+        v = usage.get(chat_key)
+        if not isinstance(v, int):
+            v = usage.get(responses_key)
+        out.append(v if isinstance(v, int) else None)
+    return out[0], out[1]
+
+
+def _scan_sse_usage(chunk: bytes) -> tuple[int | None, int | None, int | None]:
+    """Best-effort (prompt, completion, cached) token capture from an SSE chunk.
+
+    Only OpenAI streams that emit a usage object (``stream_options.include_usage``, or
+    whatever verified engines emit after the router injects it — #159) carry it; everything
+    else is skipped defensively so passthrough stays byte-for-byte.
+    """
+    prompt = completion = cached = None
+    for line in chunk.split(b"\n"):
+        line = line.strip()
+        if not line.startswith(b"data:"):
+            continue
+        payload = line[len(b"data:"):].strip()
+        if not payload or payload == b"[DONE]":
+            continue
+        try:
+            obj = json.loads(payload)
+        except (ValueError, json.JSONDecodeError):
+            continue
+        if not isinstance(obj, dict):
+            continue
+        usage = obj.get("usage")
+        if isinstance(usage, dict):
+            p, c = _usage_pair(usage)
+            if p is not None:
+                prompt = p
+            if c is not None:
+                completion = c
+            cached_tokens = _extract_cached_tokens(usage)
+            if cached_tokens is not None:
+                cached = cached_tokens
+    return prompt, completion, cached
+
+
+def _scan_anthropic_sse_usage(chunk: bytes) -> tuple[int | None, int | None, int | None]:
+    """Best-effort (prompt, completion, cached) token capture from an Anthropic SSE chunk.
+
+    The Messages API reports usage in its own protocol events, which a passthrough relay
+    must not touch: ``message_start`` nests the input counts inside ``message.usage``
+    (``input_tokens``, ``cache_read_input_tokens``, and an initial ``output_tokens``), and
+    ``message_delta`` carries a top-level ``usage`` with the final ``output_tokens`` total.
+    Whatever the engine sent wins — the router never injects or strips on this wire.
+    """
+    prompt = completion = cached = None
+    for line in chunk.split(b"\n"):
+        line = line.strip()
+        if not line.startswith(b"data:"):
+            continue
+        payload = line[len(b"data:"):].strip()
+        if not payload:
+            continue
+        try:
+            obj = json.loads(payload)
+        except (ValueError, json.JSONDecodeError):
+            continue
+        if not isinstance(obj, dict):
+            continue
+        usage: dict | None = None
+        if obj.get("type") == "message_start":
+            message = obj.get("message")
+            if isinstance(message, dict) and isinstance(message.get("usage"), dict):
+                usage = message["usage"]
+        elif isinstance(obj.get("usage"), dict):
+            usage = obj["usage"]  # message_delta (and any future top-level usage event)
+        if usage is None:
+            continue
+        p, c = _usage_pair(usage)
+        if p is not None:
+            prompt = p
+        if c is not None:
+            completion = c
+        cached_tokens = _extract_cached_tokens(usage)
+        if cached_tokens is not None:
+            cached = cached_tokens
+    return prompt, completion, cached
+
+
+class WireAdapter:
+    """What the hot path asks the wire: engine-side path + SSE usage scanning.
+
+    One stateless instance per protocol. Body transforms are absent by design in the
+    pass-through era (see module docstring).
+    """
+
+    protocol: str
+
+    def upstream_path(self, path: str) -> str:
+        """Engine-side path to POST to for the client's request path.
+
+        Same-protocol pass-through pairs forward on the client's own path; only a
+        translating pair would remap it (e.g. OpenAI chat onto an engine's messages route).
+        """
+        return path
+
+    def scan_stream_usage(self, chunk: bytes) -> tuple[int | None, int | None, int | None]:
+        """(prompt, completion, cached) from one relayed SSE chunk; all None when absent."""
+        return _scan_sse_usage(chunk)
+
+
+class OpenAIWireAdapter(WireAdapter):
+    """Today's OpenAI passthrough, unchanged: every hook is the shipped behavior."""
+
+    protocol = OPENAI
+
+
+class AnthropicWireAdapter(WireAdapter):
+    """Anthropic Messages passthrough: same path both directions, usage read from the
+    engine's own ``message_start`` / ``message_delta`` events, no injection, no stripping."""
+
+    protocol = ANTHROPIC
+
+    def scan_stream_usage(self, chunk: bytes) -> tuple[int | None, int | None, int | None]:
+        return _scan_anthropic_sse_usage(chunk)
+
+
+WIRES: dict[str, WireAdapter] = {
+    adapter.protocol: adapter for adapter in (OpenAIWireAdapter(), AnthropicWireAdapter())
+}
+
+
+def wire_for(protocol: str) -> WireAdapter:
+    """The adapter for an endpoint protocol.
+
+    Keyed strictly: an endpoint whose protocol has no adapter here is a wiring bug, and the
+    KeyError is the honest failure. Every protocol in ``protocols.KNOWN_PROTOCOLS`` must gain
+    an adapter in the same change that adds it.
+    """
+    return WIRES[protocol]

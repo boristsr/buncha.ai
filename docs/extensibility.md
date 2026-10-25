@@ -1,13 +1,19 @@
 # Extensibility audit — engines, detection, capability discovery, and Anthropic
 
-> **Status: assessment + proposal only.** This document records a clear picture of how modular the
-> router's engine handling is today and how hard specific extensions would be. It proposes a refactor
-> (a pluggable engine-adapter registry, and a future wire-adapter seam). **No engine code is changed by
-> this document.** The proposed refactor awaits separate maintainer approval (tracked in issue **#90**).
+> **Status: both proposed seams have landed (#192).** This document began as an assessment and a
+> proposal (approved and closed as completed in issue **#90**). Seam A — the pluggable engine-adapter
+> registry, `proxy/engines/` — and Seam B — the protocol vocabulary `proxy/protocols.py`, the wire
+> adapter seam `proxy/wire.py`, and protocol-filtered eligibility — landed on `devnext` as the three
+> #192 commits. What landed is **same-protocol pass-through**: OpenAI traffic is unchanged
+> byte-for-byte, Anthropic-speaking engines are discovered, pin-able, and routable for Anthropic
+> requests, and a cross-protocol request resolves as "no route" (404). Cross-protocol *body
+> translation* remains a deliberately deferred, separate decision (the #163 review), and the
+> client-facing `/v1/messages` front door is **#163** itself.
 
 Written against the code on `devnext` after #84 / #85 / #87 / #89 (engine fingerprinting, capability
-enrichment, engine surfacing, Strata / LM Studio / oMLX discovery). Related: **#57** (hosted cloud
-providers — OpenAI/Anthropic/Vertex/Bedrock — as upstream servers), which this analysis informs.
+enrichment, engine surfacing, Strata / LM Studio / oMLX discovery); §6 records what has since landed
+from its proposals. Related: **#57** (hosted cloud providers — OpenAI/Anthropic/Vertex/Bedrock — as
+upstream servers), which this analysis informs.
 
 ---
 
@@ -15,11 +21,11 @@ providers — OpenAI/Anthropic/Vertex/Bedrock — as upstream servers), which th
 
 | Question | Answer |
 |---|---|
-| Are engines modular today? | **Yes for engines that speak the OpenAI wire format** — a clean, if implicit, seam exists. **No for engines that speak a different protocol** — the proxy is OpenAI end-to-end with no translation layer. |
-| How hard to add a new **OpenAI-compatible** engine family? | **Small.** Add an `EngineType` member, a detection branch, an optional enrich branch, and one entry in `_ENRICH_ENGINES`. No proxy change, no DB migration. The friction is that these four edits live as `if/elif` chains in two modules rather than a single registration point. |
-| How well would someone add **Anthropic as a server** (the router calls an Anthropic Messages-API endpoint as an upstream)? | **A lot of work.** The router forwards the client's OpenAI body *verbatim* to the engine's OpenAI path (`proxy/router.py:_handle` → `client.post(path, content=openai_body)`) and passes the response through unchanged. An Anthropic upstream needs a request+response **translation layer** (OpenAI ⇄ Messages API, including SSE event-schema translation) that does not exist today. |
-| How well would someone add **Anthropic as a client API** (clients call the router using Anthropic `/v1/messages`)? | **Moderate.** Routing, eligibility, priority queueing, failover, and key auth are reusable, but the router exposes an OpenAI-only surface (`_ENDPOINTS`). A new front-door (routes + Anthropic request parse + Anthropic response serialization) is needed. |
-| Is the architecture *ready* for this, or a *lot* of work? | Engines that speak OpenAI: ready, small. Any non-OpenAI protocol (Anthropic, Gemini, future hosted providers): currently a lot of work, because protocol coupling is baked into the hot path. §6 proposes the two seams that would make it a small change. |
+| Are engines modular today? | **Yes.** Seam A landed: `proxy/engines/` is a one-file-per-family adapter registry, and the proxy has a protocol dimension (Seam B) — OpenAI stays verbatim, and a different protocol reaches the hot path only through its adapter. |
+| How hard to add a new **OpenAI-compatible** engine family? | **Small, as designed.** One new `proxy/engines/<family>.py` registering an `EngineAdapter`; no core-loop edits, no proxy change, no DB migration. Its protocol support (does the engine also speak Anthropic natively?) comes from the protocol probe battery (`proxy/protocols.py`) or an admin pin. |
+| How well would someone add **Anthropic as a server** (the router calls an Anthropic Messages-API endpoint as an upstream)? | **Landed as same-protocol pass-through (#192).** Clients speaking Anthropic `/v1/messages` are forwarded unchanged to Anthropic-speaking engines (LM Studio ≥0.4.1, llama.cpp, vLLM, Ollama 0.14+ expose it natively; oMLX on a per-build check). An OpenAI client → Anthropic-speaking engine pair is a 404 "no route" until the separate translation decision (#163 review). |
+| How well would someone add **Anthropic as a client API** (clients call the router using Anthropic `/v1/messages`)? | **The machinery already landed (#192):** protocol-filtered eligibility, warm gate, queue/slots, failover, Anthropic-shaped usage accounting, and a dark `/v1/messages` entry in `_ENDPOINTS`. The client-facing route registration is #163's front door. |
+| Is the architecture *ready* for this, or a *lot* of work? | **Ready.** Both seams from §6 landed. Adding another API standard = a protocol name in `proxy/protocols.py` + probe-battery signals + a `WireAdapter` in `proxy/wire.py` + engine-adapter knowledge; cross-protocol *translation* is the one open design question. |
 
 ---
 
@@ -150,13 +156,14 @@ upstream is also Anthropic, you reuse the §5b translation.
 
 ---
 
-## 6. Proposed refactor (awaiting approval — not implemented)
+## 6. The refactor — implemented (#192)
 
-Two independent seams, in priority order. Both are backward-compatible; public entry points
-(`fingerprint_engine`, `enrich_models`, `discover_server`, the `_ENDPOINTS` routes) keep their exact
-signatures, so the existing suite is the safety net.
+Two independent seams, in priority order. Both landed backward-compatibly: the public entry points
+(`fingerprint_engine`, `enrich_models`, `discover_server`, the `_ENDPOINTS` routes) kept their exact
+signatures, and the pre-existing suite is what proved the equivalence; `tests/test_anthropic_passthrough.py`
+adds the pass-through acceptance on top.
 
-### Seam A — pluggable **engine-adapter registry** (addresses §4.1–4.4)
+### Seam A — pluggable **engine-adapter registry** (addresses §4.1–4.4) — *landed, #192 commit 1*
 
 One file per engine exposing detection + optional enrichment, self-registered with a priority:
 
@@ -181,13 +188,21 @@ class OllamaAdapter(EngineAdapter):
 - Adding a family = **one new module** that registers itself; the core loops are never edited. This is
   the "open to outside contributions" payoff.
 
+**Landed as** `proxy/engines/`: `base.py` (`EngineAdapter`, `Match`, per-cycle `ProbeCache`, the
+priority-ordered registry) plus the `ollama`, `lmstudio`, `strata`, `omlx`, `llamacpp`, and `vllm`
+adapters, whose priorities reproduce the old chain's exact probe order (including the combined-`/health`
+Strata/oMLX discrimination and the `metrics`-only Strata claim). `engine_fingerprint.py`,
+`engine_enrich.py`, and `discovery.py` now drive the registry; `_ENRICH_ENGINES` and
+`_ENGINES_WITH_STATE` are derived from adapter capabilities — fan-out enrichment is an `enrich_fanout`
+class var that only Ollama declares. Covered by `tests/test_engine_adapters.py`.
+
 **Blast radius:** `engine_fingerprint.py`, `engine_enrich.py`, `discovery.py` internals; a new
 `proxy/engines/` package. **No** DB migration, **no** proxy/hot-path change, **no** API/template change.
 **Risk:** medium (detection ordering + the shared probe cache); mitigated by the existing fingerprint and
 enrichment tests, which already cover every family plus the tricky metrics-only-Strata and owned_by-omlx
 fallbacks.
 
-### Seam B — a **wire-adapter** seam for non-OpenAI protocols (addresses §4.3, §5b, §5c)
+### Seam B — a **wire-adapter** seam for non-OpenAI protocols (addresses §4.3, §5b, §5c) — *landed as same-protocol pass-through, #192 commits 2–3*
 
 Introduce a per-protocol adapter that maps (client request ⇄ upstream request) and (upstream response ⇄
 client response), including SSE. `_handle` keeps its routing but delegates body/path/response
@@ -202,22 +217,55 @@ construction to a `WireAdapter` selected per server (default `openai` = today's 
 This is a **separate, later ticket** from Seam A, and it should land only behind strong end-to-end proxy
 tests (the repo already has `test_proxy.py`, `test_streaming.py`, `test_api_surface.py`).
 
+**Landed as three coordinated pieces:**
+
+- **Protocol vocabulary + discovery** (`proxy/protocols.py`, commit 2): `openai` / `anthropic` names, a
+  probe battery that answers which protocols an engine's base URL natively serves (a conclusive
+  Anthropic error envelope, or the `405`-on-`OPTIONS` + validation-error signal pair — the routing
+  signals never cost generation), stored as `Server.protocols_json` (empty = the OpenAI floor, so every
+  pre-existing server and behavior is untouched). Admins pin or override via REST/web/config-export;
+  discovery re-derives only inside the fingerprint-persist block, so a pin survives the health cadence.
+- **The wire adapters** (`proxy/wire.py`, commit 3): one `WireAdapter` per protocol answering
+  `upstream_path()` (pass-through: identity) and `scan_stream_usage()` — the shipped OpenAI scanners
+  moved verbatim, and an Anthropic scanner reads `message_start`-nested usage plus `message_delta`
+  totals. `_handle` selects `wire_for(endpoint.protocol)` from the endpoint table and threads the engine
+  path and scan hook through forwarding, the warm gate, and `_sse_stream` (which now takes `scan`).
+- **Protocol-filtered eligibility** (`proxy/eligibility.py`, commit 3): one chokepoint —
+  `candidates_for_model` keeps only servers speaking the request's protocol — threaded through
+  profile, pinned-prefix, and unavailable-classification paths. A protocol mismatch is invisible
+  candidacy, so it 404s like a genuinely unknown model; pair selection collapses to the endpoint's
+  protocol because eligibility guarantees the pair matches.
+
+Deliberately **not** landed: request/response *body translation* (the #163 deferral — the first
+translating adapter will grow those hooks), and mounting `/v1/messages` for clients — the
+`_ENDPOINTS` entry stays dark behind the catch-all until #163's front door. Acceptance:
+`tests/test_anthropic_passthrough.py` drives `_handle` against mock Anthropic engines (byte-identical
+relay, usage rows in the canonical columns, bidirectional protocol filtering, failover, queue/slot
+admission).
+
 ### Sequencing recommendation
 
 1. **Seam A first** (engine-adapter registry): self-contained, test-covered, unlocks easy OpenAI-shaped
-   engine contributions. **Proposed next actionable step.**
+   engine contributions. → **Landed** (#192 commit 1).
 2. **Seam B later** (wire adapters), scoped separately, only after A, and gated on proxy/streaming test
-   coverage. This is the path to Anthropic/Gemini/hosted-provider upstreams (#57).
+   coverage. → **Landed** (#192 commits 2–3) scoped to same-protocol pass-through, gated by the untouched
+   proxy/streaming suite plus `tests/test_anthropic_passthrough.py`.
+3. **Remaining:** #163's front door (mounting the client `/v1/messages` route, `count_tokens`,
+   tools/thinking acceptance, alias mapping) — and, only if OpenAI ⇄ Anthropic pairing is ever wanted,
+   the separately deferred translation decision. #57's hosted providers build on the same vocabulary.
 
 ---
 
 ## 7. Verdict
 
-- The **discovery half is genuinely extensible** for OpenAI-compatible engines, and a small refactor
-  (Seam A) would make it a one-file-per-engine contribution with no core edits — I recommend it as the
-  first, low-risk step, but it is **not started** pending approval.
-- The **proxy half is the real constraint**: it is OpenAI-coupled by design and cannot speak a foreign
-  protocol today. Anthropic (client or server) is therefore **moderate-to-large** work, and its enabler
-  is the Seam B wire-adapter abstraction — a larger, separate change.
-- Concretely: *adding engines* is a lot easier than *adding protocols*. The router is a strong OpenAI
-  multiplexer; extending it beyond OpenAI is feasible but requires new seams, not just new branches.
+- The **discovery half is genuinely extensible**: Seam A landed it — a one-file-per-engine
+  contribution with no core edits, now joined by protocol discovery for engines that speak more than
+  one client wire.
+- The **proxy half is no longer the constraint**: the Seam B wire-adapter seam landed and the hot path
+  is protocol-pluggable. Anthropic *pass-through* is implemented machinery awaiting only its #163
+  front door; Anthropic *translation* (OpenAI clients ⇄ Anthropic engines) remains a deliberately
+  deferred, separate decision.
+- Concretely: *adding engines* stayed easy, and *adding protocols* now has a home — a protocol name in
+  `proxy/protocols.py`, probe-battery signals, a `WireAdapter` in `proxy/wire.py`, and engine-adapter
+  knowledge, fronted per protocol by a #163-shaped door. Cross-protocol translation semantics are the
+  open question that stays behind an explicit decision.

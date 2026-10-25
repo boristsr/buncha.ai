@@ -29,6 +29,7 @@ from ..routing.last_used import last_used_registry
 from ..tunnel.registry import registry
 from .backoff import retry_after_seconds
 from .errors import OpenAIAPIError
+from .protocols import OPENAI, parse_protocols
 
 
 def _is_live(server: Server) -> bool:
@@ -109,8 +110,17 @@ async def authorized_servers(
 
 
 async def candidates_for_model(
-    db: AsyncSession, servers: list[Server], model: str
+    db: AsyncSession, servers: list[Server], model: str, protocol: str = OPENAI
 ) -> list[tuple[Server, ServerModel]]:
+    """Candidate (server, model-row) pairs for a bare model id among ``servers``.
+
+    #192 (Seam B): eligibility has a protocol dimension — a server is a candidate only if
+    it speaks ``protocol``, read from the wire set stored on the server (empty = the OpenAI
+    floor; see ``proxy.protocols``). A protocol-mismatched server is invisible here, so a
+    cross-protocol request 404s exactly like a genuinely unknown model ("no route"), and
+    every candidate path below funnels through this single filter.
+    """
+    servers = [s for s in servers if protocol in parse_protocols(s.protocols_json)]
     if not servers:
         return []
     server_ids = [s.id for s in servers]
@@ -174,7 +184,7 @@ async def accessible_profiles(db: AsyncSession, user_id: int) -> list[VirtualPro
 
 
 async def _match_model(
-    db: AsyncSession, servers: list[Server], requested: str
+    db: AsyncSession, servers: list[Server], requested: str, protocol: str = OPENAI
 ) -> list[tuple[Server, ServerModel]]:
     """Resolve a possibly-prefixed concrete model id to candidates among ``servers``.
 
@@ -188,12 +198,12 @@ async def _match_model(
         prefix, rest = parts
         named = [s for s in servers if s.name == prefix]
         if named:
-            return await candidates_for_model(db, named, rest)
-    return await candidates_for_model(db, servers, requested)
+            return await candidates_for_model(db, named, rest, protocol)
+    return await candidates_for_model(db, servers, requested, protocol)
 
 
 async def _profile_candidates(
-    db: AsyncSession, servers: list[Server], profile: VirtualProfile
+    db: AsyncSession, servers: list[Server], profile: VirtualProfile, protocol: str = OPENAI
 ) -> list[tuple[Server, ServerModel]]:
     """Gather candidates across a profile's pool, one model per server.
 
@@ -215,7 +225,7 @@ async def _profile_candidates(
         model = entry.get("model") if isinstance(entry, dict) else entry
         if not model:
             continue
-        for s, sm in await _match_model(db, servers, str(model)):
+        for s, sm in await _match_model(db, servers, str(model), protocol):
             bucket = matches.setdefault(s.id, [])
             if all(existing.model_id != sm.model_id for existing in bucket):
                 bucket.append(sm)
@@ -255,7 +265,7 @@ def _profile_models(profile: VirtualProfile) -> list[str]:
 
 
 async def _unavailable_error(
-    db: AsyncSession, principal: KeyPrincipal, model_strings: list[str]
+    db: AsyncSession, principal: KeyPrincipal, model_strings: list[str], protocol: str = OPENAI
 ) -> OpenAIAPIError | None:
     """503 + exponential Retry-After when a requested model is cached on a server the principal may
     use but that is currently unavailable (offline / degraded / disabled) (#32).
@@ -269,7 +279,7 @@ async def _unavailable_error(
         return None
     unavail: list[Server] = []
     for ms in model_strings:
-        for server, _sm in await _match_model(db, all_auth, ms):
+        for server, _sm in await _match_model(db, all_auth, ms, protocol):
             if not _is_live(server):
                 unavail.append(server)
     if not unavail:
@@ -283,7 +293,7 @@ async def _unavailable_error(
 
 
 async def resolve_candidates_full(
-    db: AsyncSession, principal: KeyPrincipal, requested: str
+    db: AsyncSession, principal: KeyPrincipal, requested: str, protocol: str = OPENAI
 ) -> tuple[list[tuple[Server, ServerModel]], VirtualProfile | None]:
     """Concrete candidates (with their `ServerModel`) + the virtual profile, if any.
 
@@ -292,14 +302,16 @@ async def resolve_candidates_full(
     shared profile; a bare id matches concrete models first, then a uniquely-named profile.
     The returned order is the eligibility/warm baseline; the routing engine layers scoring
     (§6.3) or the profile strategy (§6.5) on top. Raises 404 when the model is unknown, or 503 +
-    Retry-After when it is cached only on a currently unavailable server (#32).
+    Retry-After when it is cached only on a currently unavailable server (#32). ``protocol``
+    (#192 Seam B) narrows candidacy to servers speaking that wire protocol — servers that do
+    not are not even seen by the 503 classification, so a cross-protocol request 404s.
     """
     servers = await authorized_servers(db, principal)
 
     async def _fail(model_strings: list[str]) -> OpenAIAPIError:
         """404 for a genuinely unknown model; 503 + Retry-After when it lives only on an
         unavailable server (#32)."""
-        err = await _unavailable_error(db, principal, model_strings)
+        err = await _unavailable_error(db, principal, model_strings, protocol)
         return err if err is not None else _not_found(requested)
 
     parts = split_prefixed(requested)
@@ -308,7 +320,7 @@ async def resolve_candidates_full(
         # 1) A prefix naming an authorized server pins to that server's copy of the model.
         named = [s for s in servers if s.name == prefix]
         if named:
-            cands = await candidates_for_model(db, named, rest)
+            cands = await candidates_for_model(db, named, rest, protocol)
             if cands:
                 return cands, None
             raise await _fail([requested])
@@ -320,19 +332,19 @@ async def resolve_candidates_full(
                 owner_profile = p
                 break
         if owner_profile is not None:
-            out = await _profile_candidates(db, servers, owner_profile)
+            out = await _profile_candidates(db, servers, owner_profile, protocol)
             if not out:
                 raise await _fail(_profile_models(owner_profile))
             return out, owner_profile
         # 3) Prefix is neither a server name nor a profile owner: the whole string is a bare
         #    engine id that legitimately contains a slash (e.g. an HF-style `org/model`).
-        cands = await candidates_for_model(db, servers, requested)
+        cands = await candidates_for_model(db, servers, requested, protocol)
         if cands:
             return cands, None
         raise await _fail([requested])
 
     # Bare id: concrete models first, then a virtual profile requested by its bare name.
-    cands = await candidates_for_model(db, servers, requested)
+    cands = await candidates_for_model(db, servers, requested, protocol)
     if cands:
         return cands, None
 
@@ -345,24 +357,24 @@ async def resolve_candidates_full(
     chosen = own[0] if own else (matches[0] if len(matches) == 1 else None)
     if chosen is None:
         raise await _fail([requested])
-    out = await _profile_candidates(db, servers, chosen)
+    out = await _profile_candidates(db, servers, chosen, protocol)
     if not out:
         raise await _fail(_profile_models(chosen))
     return out, chosen
 
 
 async def resolve_candidates(
-    db: AsyncSession, principal: KeyPrincipal, requested: str
+    db: AsyncSession, principal: KeyPrincipal, requested: str, protocol: str = OPENAI
 ) -> list[tuple[Server, str]]:
     """Ordered concrete (server, model-id) candidates. Kept for non-routing callers."""
-    cands, _ = await resolve_candidates_full(db, principal, requested)
+    cands, _ = await resolve_candidates_full(db, principal, requested, protocol)
     return [(s, sm.model_id) for (s, sm) in cands]
 
 
 async def resolve_model(
-    db: AsyncSession, principal: KeyPrincipal, requested: str
+    db: AsyncSession, principal: KeyPrincipal, requested: str, protocol: str = OPENAI
 ) -> tuple[Server, str]:
     """Resolve to the single best concrete (server, model). Kept for non-failover callers."""
-    cands, _ = await resolve_candidates_full(db, principal, requested)
+    cands, _ = await resolve_candidates_full(db, principal, requested, protocol)
     s, sm = cands[0]
     return (s, sm.model_id)
