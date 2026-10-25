@@ -35,7 +35,7 @@ from ..schemas.admin import (
 )
 from ..security import encrypt_secret
 from ..tunnel.registry import registry
-from .cascade import tombstone_server
+from .cascade import owner_account_active, tombstone_server
 from .name_checks import active_server_name_taken
 from .sharing import sharing_widen_check
 
@@ -361,7 +361,14 @@ async def update_server(
         server.allow_nested_router = payload.allow_nested_router
         override_changed = True
     if payload.enabled is not None:
-        server.enabled = payload.enabled  # manual on/off toggle (#33)
+        # Manual on/off toggle (#33), guarded by the #142 revisit: enabling is refused while
+        # the owner's account is inactive (same rule as POST /enable below).
+        if payload.enabled and not await owner_account_active(db, server.owner_id):
+            raise HTTPException(
+                status_code=409,
+                detail="Cannot enable this server: its owner's account is disabled. Reactivate the user first.",
+            )
+        server.enabled = payload.enabled
     if payload.upstream_api_key is not None:
         # "" clears the stored key; a non-empty value replaces it; None leaves it be.
         server.engine_api_key_enc = (
@@ -431,8 +438,15 @@ async def revoke_server(
 
 async def _set_enabled(server_id: int, user: User, db: AsyncSession, enabled: bool) -> ServerOut:
     """Flip the manual on/off switch (#33). Disabling gates routing via eligibility without
-    dropping the tunnel socket, so in-flight streams finish; re-enabling restores candidacy."""
+    dropping the tunnel socket, so in-flight streams finish; re-enabling restores candidacy.
+    Enabling is refused while the server's owner account is inactive (#142 revisit: no user,
+    no server — deactivation cascades, and nobody may run a disabled account's fleet)."""
     server = await _get_owned(server_id, user, db)
+    if enabled and not await owner_account_active(db, server.owner_id):
+        raise HTTPException(
+            status_code=409,
+            detail="Cannot enable this server: its owner's account is disabled. Reactivate the user first.",
+        )
     server.enabled = enabled
     db.add(server)
     await db.commit()

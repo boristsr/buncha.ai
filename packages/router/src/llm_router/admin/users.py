@@ -1,7 +1,8 @@
 """Users REST API (§10.1, §10.4): admin CRUD over accounts and pending signup requests.
 
 Admins can create accounts directly (bypassing invite codes), toggle the admin flag,
-deactivate/reactivate, reset a password, and soft-delete (deactivate + anonymize, which
+deactivate/reactivate (deactivation cascades: the account's live servers are disabled too,
+#142 revisit), reset a password, and soft-delete (deactivate + anonymize, which
 revokes the user's keys and tombstones their servers so analytics history survives).
 Signup requests that arrived without an invite code are approved (creating the account)
 or denied here.
@@ -18,7 +19,7 @@ from ..db import session_scope
 from ..models import PendingSignup, User
 from ..schemas.admin import PendingSignupOut, UserCreate, UserOut, UserUpdate
 from ..security import hash_password
-from .cascade import deactivate_user
+from .cascade import deactivate_user, disable_owner_servers
 from .name_checks import email_taken, username_taken
 
 router = APIRouter(prefix="/admin/api/v1/users", tags=["admin-users"])
@@ -168,6 +169,12 @@ async def update_user(
         if not payload.is_active:
             await _ensure_not_last_admin(db, user)
         user.is_active = payload.is_active
+        if not payload.is_active:
+            # #142 revisit: no user, no server — deactivation cascades to the account's live
+            # servers in this same transaction, so the fleet stops routing the moment the
+            # account does. Reactivating the user does NOT re-enable them (explicit per-server
+            # enable, blocked while the owner is inactive).
+            await disable_owner_servers(db, user.id)
     if payload.password:
         user.password_hash = hash_password(payload.password)
     db.add(user)

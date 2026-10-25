@@ -9,11 +9,18 @@ eligibility layer that gates routing.
 #124 pinned what the switch means: disable is an admission gate, not a cut. Requests already in
 flight finish, and requests already queued keep their place and drain as slots free up; only a
 server actually going away (tunnel close, revoke, delete) fails queued waiters with 503.
+
+#142 (revisited) extended the switch to the account lifecycle: deactivating a user cascades
+`enabled = False` to every live server they own ("no user, no server"), and no enable path —
+REST endpoint, PATCH field, or SSR form — may flip a server back on while its owner's account
+is disabled. Reactivating the owner unblocks a deliberate per-server enable; servers are never
+auto-restored. The tests at the end pin this policy.
 """
 from __future__ import annotations
 
 import asyncio
 import os
+import uuid
 
 from fastapi.testclient import TestClient
 from sqlmodel import select
@@ -73,6 +80,34 @@ def _enabled_flag(server_id: int) -> bool:
         factory = get_session_factory()
         async with factory() as session:
             return (await session.get(Server, server_id)).enabled
+
+    return asyncio.run(_go())
+
+
+def _create_user(client: TestClient) -> int:
+    """Create a normal (non-admin) account through the REST surface; return its id."""
+    r = client.post(
+        "/admin/api/v1/users",
+        json={"username": f"casc-{uuid.uuid4().hex[:8]}", "password": "passw0rd123"},
+    )
+    assert r.status_code == 201
+    return r.json()["id"]
+
+
+def _seed_direct_server(owner_id: int) -> int:
+    """Attach an enabled direct server owned by the given user (bypasses the create path,
+    which always assigns the acting user as owner)."""
+    name = f"casc-{uuid.uuid4().hex[:8]}"
+
+    async def _go() -> int:
+        factory = get_session_factory()
+        async with factory() as session:
+            srv = Server(owner_id=owner_id, name=name, connect_mode=ConnectMode.direct,
+                         engine_url=DEAD_ENGINE)
+            session.add(srv)
+            await session.commit()
+            await session.refresh(srv)
+            return srv.id
 
     return asyncio.run(_go())
 
@@ -220,3 +255,65 @@ def test_ssr_toggle_flips_flag_and_shows_disabled_badge():
         c.post(f"/servers/{sid}/enabled", data={"enabled": "true", "csrf_token": _csrf(c)},
                follow_redirects=False)
         assert _enabled_flag(sid) is True
+
+
+# --------------------------------------------------------------------------- owner-disable cascade (#142)
+def test_rest_disable_cascades_and_enable_blocked_behind_disabled_owner():
+    """No user, no server (REST half): deactivating an account disables its live servers in the
+    same transaction, both REST enable surfaces refuse them until the owner is active again, and
+    reactivation never auto-restores a server — re-enabling is explicit."""
+    with TestClient(app) as c:
+        _login(c)
+        uid = _create_user(c)
+        sid = _seed_direct_server(uid)
+        other = _seed_direct_server(_user_id_by_name(ADMIN_USER))  # another owner's fleet
+
+        assert sid in _eligible_server_ids(uid)  # pre-state: live candidate for its owner
+
+        r = c.patch(f"/admin/api/v1/users/{uid}", json={"is_active": False})
+        assert r.status_code == 200
+
+    assert _enabled_flag(sid) is False  # cascade flipped the owner's server…
+    assert sid not in _eligible_server_ids(uid)  # …and it dropped out of routing at once
+
+    with TestClient(app) as c:
+        _login(c)
+        # Both REST enable surfaces refuse while the owner's account is disabled…
+        r = c.post(f"/admin/api/v1/servers/{sid}/enable")
+        assert r.status_code == 409 and "owner" in r.json()["detail"].lower()
+        r = c.patch(f"/admin/api/v1/servers/{sid}", json={"enabled": True})
+        assert r.status_code == 409
+        assert _enabled_flag(sid) is False
+
+        # …disabling remains allowed (idempotent), and other owners' servers are untouched.
+        assert c.patch(f"/admin/api/v1/servers/{sid}", json={"enabled": False}).status_code == 200
+        assert _enabled_flag(other) is True
+
+        # Reactivation unblocks a deliberate enable but does not auto-restore.
+        assert c.patch(f"/admin/api/v1/users/{uid}", json={"is_active": True}).status_code == 200
+        assert _enabled_flag(sid) is False
+        on = c.post(f"/admin/api/v1/servers/{sid}/enable")
+        assert on.status_code == 200 and on.json()["enabled"] is True
+
+    assert sid in _eligible_server_ids(uid)  # candidate again after explicit enable
+
+
+def test_ssr_toggle_cascades_and_web_enable_blocked_behind_disabled_owner():
+    """No user, no server (web half): the users-page deactivation disables the account's
+    servers, and the servers-page Enable form refuses to flip them back while the owner is
+    disabled — the actor who disabled the account cannot keep running its fleet."""
+    with TestClient(app) as c:
+        _login(c)
+        uid = _create_user(c)
+        sid = _seed_direct_server(uid)
+
+        r = c.post(f"/users/{uid}/toggle-active", data={"csrf_token": _csrf(c)},
+                   follow_redirects=False)
+        assert r.status_code == 303
+        assert _enabled_flag(sid) is False  # deactivation cascaded to their server
+
+        # The Enable form is blocked behind the disabled account and says why.
+        r = c.post(f"/servers/{sid}/enabled", data={"enabled": "true", "csrf_token": _csrf(c)},
+                   follow_redirects=True)
+        assert _enabled_flag(sid) is False
+        assert "Owner account is disabled" in r.text

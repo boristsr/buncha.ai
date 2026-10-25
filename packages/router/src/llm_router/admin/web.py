@@ -79,7 +79,7 @@ from ..settings_runtime import (
     set_or_clear_runtime_setting,
 )
 from ..tunnel.registry import registry
-from .cascade import deactivate_user, tombstone_server
+from .cascade import deactivate_user, disable_owner_servers, owner_account_active, tombstone_server
 from .keys import last_used_by_key
 from .name_checks import active_server_name_taken, email_taken, username_taken
 from .sharing import sharing_widen_check
@@ -1069,7 +1069,15 @@ async def servers_set_enabled(
     server = await _owned_server(server_id, user, db)
     if server is None:
         return await _redirect(request, "/servers", category="error", message="Server not found.")
-    server.enabled = enabled == "true"  # manual on/off switch (#33)
+    want_enabled = enabled == "true"
+    if want_enabled and not await owner_account_active(db, server.owner_id):
+        # #142 revisit: no user, no server — a disabled owner's servers stay disabled until the
+        # account is reactivated, so nobody who disabled the account can keep running its fleet.
+        return await _redirect(
+            request, "/servers", category="error",
+            message="Owner account is disabled — reactivate the user before enabling this server.",
+        )
+    server.enabled = want_enabled  # manual on/off switch (#33)
     db.add(server)
     await db.commit()
     state = "enabled" if server.enabled else "disabled"
@@ -1382,9 +1390,16 @@ async def users_toggle_active(
     if target.is_active and not await _has_other_admin(db, target):
         return await _redirect(request, "/users", category="error", message="Cannot deactivate the last admin.")
     target.is_active = not target.is_active
+    message = "Account status updated."
+    if not target.is_active:
+        # #142 revisit: no user, no server — deactivation disables the account's live servers
+        # in the same transaction; they are not auto-restored on reactivation.
+        disabled = await disable_owner_servers(db, target.id)
+        if disabled:
+            message = f"Account deactivated — {disabled} of their server(s) disabled."
     db.add(target)
     await db.commit()
-    return await _redirect(request, "/users", category="success", message="Account status updated.")
+    return await _redirect(request, "/users", category="success", message=message)
 
 
 @router.post("/users/{user_id}/delete")

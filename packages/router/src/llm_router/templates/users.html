@@ -58,7 +58,9 @@
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                 <button type="submit" class="link">{{ 'revoke admin' if u.is_admin else 'make admin' }}</button>
               </form>
-              <form method="post" action="/users/{{ u.id }}/toggle-active" class="inline">
+              <form method="post" action="/users/{{ u.id }}/toggle-active" class="inline"
+                    {% if u.is_active %}onsubmit="return confirm('Disable {{ u.username }}? All their live servers are disabled too (no user, no server); they stay disabled until the account is active again.');"
+                    {% endif %}>
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                 <button type="submit" class="link">{{ 'disable' if u.is_active else 'enable' }}</button>
               </form>

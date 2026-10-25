@@ -1,4 +1,4 @@
-"""Soft-deletion helpers (§16.8).
+"""Soft-deletion and account-lifecycle helpers (§16.8).
 
 Deleting an entity must never destroy analytics history. Servers and users are
 tombstoned — ``deleted_at`` stamped, secrets wiped, status deactivated — rather than
@@ -9,6 +9,10 @@ attribution, and the §9 foreign keys (declared without ON DELETE cascade, with
 
 Tombstoned rows are excluded from routing, health, and discovery loops and shown
 badged in the admin UI. There is no permanent-purge path in v1.
+
+The same module owns the #142 account-disable cascade: deactivating a user disables their
+live servers ("no user, no server"), and no path may re-enable a server while its owner's
+account is inactive — both are enforced here so every admin surface shares one implementation.
 """
 from __future__ import annotations
 
@@ -53,6 +57,41 @@ async def tombstone_server(db: AsyncSession, server_id: int) -> None:
 
     for model in (ServerModel, ServerUser, ConnectionPin, ResponseState):
         await db.exec(delete(model).where(model.server_id == server_id))
+
+
+async def owner_account_active(db: AsyncSession, owner_id: int) -> bool:
+    """#142 revisit: "no user, no server" — a server is only enableable while its owner's
+    account is live. A disabled (or tombstoned) owner's servers must stay disabled: otherwise
+    whoever triggered the disable could keep running the account's fleet while the owner is
+    locked out of their own administration. Re-enabling a server requires reactivating its
+    owner first. Callers must enforce this on every path that sets ``Server.enabled = True``.
+    """
+    owner = await db.get(User, owner_id)
+    return owner is not None and owner.is_active and owner.deleted_at is None
+
+
+async def disable_owner_servers(db: AsyncSession, owner_id: int) -> int:
+    """#142 revisit: deactivating an account disables every live server it owns — the same
+    manual ``enabled = False`` switch as the per-server disable (#33), so routing stops
+    immediately (eligibility gates on ``enabled``) while tunnels and in-flight streams drain
+    exactly like a server-level disable (#124: drain, not cut). Tombstoned servers are left
+    alone (already out of routing). Does not commit; runs inside the caller's transaction
+    alongside the ``is_active`` flip. Servers are NOT auto-restored on reactivation — an
+    explicit per-server enable is deliberate, and only possible once the owner is active.
+    Returns how many servers were flipped.
+    """
+    servers = (
+        await db.exec(
+            select(Server).where(Server.owner_id == owner_id, Server.deleted_at.is_(None))
+        )
+    ).all()
+    flipped = 0
+    for server in servers:
+        if server.enabled:
+            server.enabled = False
+            db.add(server)
+            flipped += 1
+    return flipped
 
 
 async def deactivate_user(db: AsyncSession, user_id: int) -> None:
