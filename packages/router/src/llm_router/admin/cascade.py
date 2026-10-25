@@ -1,11 +1,11 @@
 """Soft-deletion and account-lifecycle helpers (§16.8).
 
-Deleting an entity must never destroy analytics history. Servers and users are
-tombstoned — ``deleted_at`` stamped, secrets wiped, status deactivated — rather than
-removed, and client keys are revoked rather than deleted. Because the parent rows
-survive, ``RequestLog`` and ``ServerMetrics`` keep their server / key / user
-attribution, and the §9 foreign keys (declared without ON DELETE cascade, with
-``PRAGMA foreign_keys=ON``) are never orphaned.
+Deleting an entity must never destroy analytics history. Servers, users, and (since
+#168 gap 2) virtual profiles are tombstoned — ``deleted_at`` stamped, secrets wiped,
+status deactivated — rather than removed, and client keys are revoked rather than
+deleted. Because the parent rows survive, ``RequestLog`` and ``ServerMetrics`` keep
+their server / key / user attribution, and the §9 foreign keys (declared without ON
+DELETE cascade, with ``PRAGMA foreign_keys=ON``) are never orphaned.
 
 Tombstoned rows are excluded from routing, health, and discovery loops and shown
 badged in the admin UI. There is no permanent-purge path in v1.
@@ -26,12 +26,14 @@ from ..auth.keys import clear_key_cache
 from ..models import (
     ClientKey,
     ConnectionPin,
+    ProfileUser,
     ResponseState,
     Server,
     ServerModel,
     ServerStatus,
     ServerUser,
     User,
+    VirtualProfile,
     utcnow,
 )
 from ..security import hash_password
@@ -71,6 +73,23 @@ async def tombstone_server(db: AsyncSession, server_id: int) -> None:
         await conn.close(1000, "server deleted")
 
 
+async def tombstone_profile(db: AsyncSession, profile_id: int) -> None:
+    """Deactivate a virtual profile; keep the row and name for analytics (#168 gap 2).
+
+    Mirrors ``tombstone_server`` semantics: stamp ``deleted_at`` — which excludes the pool
+    from routing resolution (via ``profile_is_accessible``), from the REST/SSR lists, and
+    from its ``(owner_id, name)`` slot — and wipe its ``ProfileUser`` grant rows. There are
+    no secrets to wipe: the entries stay on the row so the tombstone stays recognizable in
+    the admin UI, exactly as a server keeps its friendly name.
+    """
+    profile = await db.get(VirtualProfile, profile_id)
+    if profile is None or profile.deleted_at is not None:
+        return
+    profile.deleted_at = utcnow()
+    db.add(profile)
+    await db.exec(delete(ProfileUser).where(ProfileUser.profile_id == profile_id))
+
+
 async def owner_account_active(db: AsyncSession, owner_id: int) -> bool:
     """#142 revisit: "no user, no server" — a server is only enableable while its owner's
     account is live. A disabled (or tombstoned) owner's servers must stay disabled: otherwise
@@ -107,13 +126,14 @@ async def disable_owner_servers(db: AsyncSession, owner_id: int) -> int:
 
 
 async def deactivate_user(db: AsyncSession, user_id: int) -> None:
-    """Deactivate + anonymize a user; revoke their keys and tombstone their servers.
+    """Deactivate + anonymize a user; revoke their keys, tombstone their servers/profiles.
 
     The account row survives (so ``RequestLog.user_id`` stays attributed) but is made
     unusable: a unique tombstone username, no email, an unverifiable password hash,
     and ``is_admin``/``is_active`` cleared. Their client keys are revoked (kept, so
-    per-key stats survive) and their servers are tombstoned (kept, so per-server stats
-    survive). Admin API tokens are left in place but become inert — the auth layer
+    per-key stats survive), their servers are tombstoned (kept, so per-server stats
+    survive), and their virtual profiles are tombstoned with grant rows wiped (#168
+    gap 2). Admin API tokens are left in place but become inert — the auth layer
     rejects any credential for an inactive user.
     """
     user = await db.get(User, user_id)
@@ -152,5 +172,16 @@ async def deactivate_user(db: AsyncSession, user_id: int) -> None:
     ).all():
         await tombstone_server(db, server.id)
 
-    # A deactivated user keeps no access grants on other users' servers.
+    # Tombstone (do not delete) their virtual profiles; their grant rows are wiped too.
+    for profile in (
+        await db.exec(
+            select(VirtualProfile).where(
+                VirtualProfile.owner_id == user_id, VirtualProfile.deleted_at.is_(None)
+            )
+        )
+    ).all():
+        await tombstone_profile(db, profile.id)
+
+    # A deactivated user keeps no access grants on other users' servers or profiles.
     await db.exec(delete(ServerUser).where(ServerUser.user_id == user_id))
+    await db.exec(delete(ProfileUser).where(ProfileUser.user_id == user_id))

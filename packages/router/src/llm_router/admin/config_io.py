@@ -104,7 +104,13 @@ async def build_config(db: AsyncSession) -> dict[str, Any]:
         for s in servers
     ]
 
-    profiles = (await db.exec(select(VirtualProfile).order_by(VirtualProfile.name))).all()
+    # #168 gap 2: tombstoned profiles are never exported — a config round-trip must not
+    # resurrect a deleted pool.
+    profiles = (
+        await db.exec(
+            select(VirtualProfile).where(VirtualProfile.deleted_at.is_(None)).order_by(VirtualProfile.name)
+        )
+    ).all()
     owner_ids = {p.owner_id for p in profiles}
     owner_names = (
         {u.id: u.username for u in (await db.exec(select(User).where(User.id.in_(owner_ids)))).all()}
@@ -260,7 +266,12 @@ async def _apply_virtual(db: AsyncSession, section: Any, admin_id: int, result: 
         strategy = VirtualStrategy(entry.get("strategy", VirtualStrategy.any.value))
         entries_json = json.dumps([{"model": str(m)} for m in (entry.get("entries") or [])])
         existing = (
-            await db.exec(select(VirtualProfile).where(VirtualProfile.owner_id == admin_id, VirtualProfile.name == name))
+            await db.exec(select(VirtualProfile).where(
+                VirtualProfile.owner_id == admin_id, VirtualProfile.name == name,
+                # #168 gap 2: match live rows only — a tombstone releases its name slot, so
+                # the import creates a fresh profile instead of resurrecting the dead one.
+                VirtualProfile.deleted_at.is_(None),
+            ))
         ).first()
         if existing is None:
             db.add(VirtualProfile(owner_id=admin_id, name=name, strategy=strategy, entries_json=entries_json))

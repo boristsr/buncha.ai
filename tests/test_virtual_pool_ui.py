@@ -242,3 +242,36 @@ def test_readonly_shared_profile_has_no_edit_controls():
         assert f'ro-{tag}/m-{tag}' in html                          # the pool is still visible
     finally:
         _cleanup([srv], [pid], [viewer])
+
+
+def test_deleted_profiles_render_badged_in_collapsed_section():
+    """#168 gap 2: the web page keeps tombstones visible.
+
+    A deleted pool lands in its own badged, collapsed section below the live cards
+    (the #95 server-page design) — never as a live card: the name, id, and pool stay
+    recognizable, but no edit form, share picker, or delete form is rendered for it.
+    """
+    admin = _admin_id()
+    tag = uuid.uuid4().hex[:8]
+    name = f"g2web-{tag}"
+    pid = _seed_profile(admin, name, [f"g2wm-{tag}"])
+    try:
+        with TestClient(app) as c:
+            _login(c)
+            html = _virtual_html(c)
+            assert f'action="/virtual/{pid}"' in html              # live editable card first
+            r = c.post(f"/virtual/{pid}/delete",
+                       data={"csrf_token": c.cookies.get("lr_csrf")}, follow_redirects=False)
+            assert r.status_code == 303
+
+            html = _virtual_html(c)
+            assert 'class="deleted-profiles"' in html              # the tombstone section exists
+            assert "Deleted profiles (" in html
+            assert f"<strong>{name}</strong>" in html              # badged by name…
+            assert f'<span class="id-tag">#{pid}</span>' in html  # …and id, still recognizable
+            assert 'status-offline">deleted' in html              # the deleted badge
+            # Immutable: no form is ever rendered for a tombstone.
+            assert f'action="/virtual/{pid}"' not in html
+            assert f'action="/virtual/{pid}/delete"' not in html
+    finally:
+        _cleanup([], [pid], [])

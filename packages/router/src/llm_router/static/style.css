@@ -396,10 +396,12 @@ button.switch:hover .switch-track { filter: brightness(1.2); }
 .engine-key-fields { display: flex; flex-direction: column; gap: 0.6rem; }
 
 /* #95: register form and deleted-servers list start collapsed; details works without JS. */
-.register-server > summary, .deleted-servers > summary {
+/* #168 gap 2: deleted profiles share the same collapsed-section treatment. */
+.register-server > summary, .deleted-servers > summary, .deleted-profiles > summary {
   cursor: pointer; font-weight: 600; font-size: 1.15rem; margin-top: 1.25rem;
 }
-.register-server[open] > summary, .deleted-servers[open] > summary { margin-bottom: 0.6rem; }
+.register-server[open] > summary, .deleted-servers[open] > summary,
+.deleted-profiles[open] > summary { margin-bottom: 0.6rem; }
 .register-server[open] > .muted { margin-bottom: 0.5rem; }
 
 /* Tombstoned models (#88): kept for analytics, dimmed and marked "may be available later". */

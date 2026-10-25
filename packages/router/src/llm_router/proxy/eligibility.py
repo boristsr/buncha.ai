@@ -138,7 +138,14 @@ async def candidates_for_model(
 
 
 async def profile_is_accessible(db: AsyncSession, user_id: int, profile: VirtualProfile) -> bool:
-    """A profile is usable by its owner, by everyone when share_scope==all, or by specific grantees."""
+    """A profile is usable by its owner, by everyone when share_scope==all, or by specific grantees.
+
+    #168 gap 2: tombstoned profiles (``deleted_at`` set) are accessible to nobody — every
+    routing and listing path funnels through this check, so one guard here excludes them
+    from candidate resolution, public-id lookup, and the REST/web lists alike.
+    """
+    if profile.deleted_at is not None:
+        return False
     if profile.owner_id == user_id:
         return True
     if profile.share_scope == ShareScope.all:
@@ -159,7 +166,8 @@ async def profile_is_accessible(db: AsyncSession, user_id: int, profile: Virtual
 async def accessible_profiles(db: AsyncSession, user_id: int) -> list[VirtualProfile]:
     """Virtual profiles this user may request: own + share_scope==all + specific grants."""
     out: list[VirtualProfile] = []
-    for profile in (await db.exec(select(VirtualProfile))).all():
+    stmt = select(VirtualProfile).where(VirtualProfile.deleted_at.is_(None))  # tombstones drop out (#168 gap 2)
+    for profile in (await db.exec(stmt)).all():
         if await profile_is_accessible(db, user_id, profile):
             out.append(profile)
     return out

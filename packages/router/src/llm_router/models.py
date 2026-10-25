@@ -4,7 +4,7 @@ from __future__ import annotations
 import enum
 from datetime import UTC, datetime
 
-from sqlalchemy import Column, Index, Text, UniqueConstraint, text
+from sqlalchemy import Column, Index, Text, text
 from sqlmodel import Field, SQLModel
 
 
@@ -319,18 +319,26 @@ class VirtualProfile(SQLModel, table=True):
     """A user-owned, shareable pool of concrete model ids (§6.5).
 
     Namespaced per owner: the public id is ``<owner-username>/<name>``, so two users may each
-    have a profile called ``fast-chat``. Sharing mirrors servers via ``share_scope``.
+    have a profile called ``fast-chat``. Sharing mirrors servers via ``share_scope``. A
+    tombstone (#168 gap 2) mirrors servers: the row and name survive for analytics, while
+    routing, REST lists, and the name slot all drop it.
     """
     __tablename__ = "virtual_profile"
     __table_args__ = (
-        UniqueConstraint("owner_id", "name", name="uq_virtual_profile_owner_name"),
+        # Active-scoped uniqueness (the #142 tombstone pattern): a tombstoned profile stops
+        # occupying its (owner_id, name) slot, so the name becomes reusable once deleted.
+        Index(
+            "ix_virtual_profile_owner_name_active", "owner_id", "name", unique=True,
+            sqlite_where=text("deleted_at IS NULL"),
+        ),
     )
     id: int | None = Field(default=None, primary_key=True)
     owner_id: int = Field(foreign_key="user.id", index=True)
-    name: str = Field(index=True)  # unique per owner (see __table_args__), not globally
+    name: str = Field(index=True)  # unique per owner among live rows (see __table_args__)
     strategy: VirtualStrategy = VirtualStrategy.any
     entries_json: str = Field(default="[]", sa_column=Column(Text))  # ordered [{model, servers?}]
     share_scope: ShareScope = ShareScope.owner
+    deleted_at: datetime | None = Field(default=None, index=True)
 
 
 class ProfileUser(SQLModel, table=True):

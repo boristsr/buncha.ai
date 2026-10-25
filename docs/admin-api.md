@@ -455,6 +455,11 @@ schema (`ServerCreate`, `KeyCreate`, `VirtualProfileCreate`, `UserCreate`, …).
 - `POST /virtual` `{name, strategy(any|best|fastest|custom), entries:[model ids], share_scope, share_user_ids}`.
 - `GET /virtual`, `PATCH /virtual/{id}`, `DELETE /virtual/{id}`. `entries` are ordered concrete
   model ids (bare or `server/model`).
+- **Tombstone semantics (#168 gap 2):** `DELETE` tombstones the profile (`204`, idempotent on
+  re-delete) instead of removing the row; tombstoned profiles are hidden from `GET` (404) and
+  immutable (`410` on `PATCH`), resolve for nobody in routing, and release their `(owner, name)`
+  slot so the same name is live-recreatable after deletion. Deleting a *user* tombstones their
+  profiles too and wipes the grant rows in both directions.
 
 ### Model prices (`/models`)
 - `GET /models` → `ModelCostOut` rows. `PATCH /models/{row_id}` `{cost_in_per_mtok,

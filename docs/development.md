@@ -134,8 +134,8 @@ Match these when adding code; several are backed by DB constraints or shared hel
   than replacing rowid pk — the scheme was evaluated and kept in #119.
 - **Slug names + active-scoped uniqueness.** Server / username / profile names are slugs
   (`[A-Za-z0-9_.-]`) and unique **among active rows** (partial unique indexes like
-  `ix_server_name_active`). Deleting tombstones the row (`deleted_at`) so the name frees up; do not
-  bypass `names.py` checks.
+  `ix_server_name_active` or `ix_virtual_profile_owner_name_active`, #168 gap 2). Deleting
+  tombstones the row (`deleted_at`) so the name frees up; do not bypass `names.py` checks.
 - **Ownership is owner-or-admin.** Every object is scoped to its owner unless the actor is an admin.
   Use `require_user` / `require_admin` from `auth/deps.py` and the same scoping in queries
   (`monitor/analytics._window`, server eligibility).

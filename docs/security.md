@@ -54,8 +54,9 @@ restart, so always set it in production.
 
 ### Wiping secrets on deletion
 
-Deleting a server or user is a **soft tombstone** (§16.8), not a hard delete — analytics
-history is preserved — but every secret attached to the entity is wiped at tombstone time:
+Deleting a server, user, or (since #168 gap 2) virtual profile is a **soft tombstone** (§16.8),
+not a hard delete — analytics history is preserved — but every secret attached to the entity
+is wiped at tombstone time:
 
 - **Server:** `tunnel_token_hash`, the encrypted `engine_api_key_enc`, and `engine_url` are
   cleared (the friendly name is kept). A tombstoned server's agent token can no longer
@@ -65,6 +66,11 @@ history is preserved — but every secret attached to the entity is wiped at tom
   account can never be re-authenticated. `is_admin`/`is_active` are cleared, which also
   disables the user's client keys and admin API tokens (the auth layer rejects any
   credential for an inactive account).
+- **Virtual profile (#168 gap 2):** pools carry no secrets, so tombstoning stamps `deleted_at`
+  and wipes every `ProfileUser` grant row (and, when the *owner's account* is deleted, also
+  the tombstoned account's grants on foreign pools). A tombstoned pool resolves for nobody,
+  releases its `(owner, name)` slot, and shows only as a badged tombstone card on the
+  Virtual page.
 
 There is no permanent-purge path in v1; tombstoned rows are hidden from routing and shown
 badged in the admin UI.

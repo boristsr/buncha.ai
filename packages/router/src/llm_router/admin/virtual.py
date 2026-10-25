@@ -22,6 +22,7 @@ from ..models import ProfileUser, ShareScope, User, VirtualProfile
 from ..names import public_id
 from ..proxy.eligibility import accessible_profiles, profile_is_accessible
 from ..schemas.admin import VirtualProfileCreate, VirtualProfileOut, VirtualProfileUpdate
+from .cascade import tombstone_profile
 from .sharing import validate_share_targets
 
 router = APIRouter(prefix="/admin/api/v1/virtual", tags=["admin-virtual"])
@@ -82,8 +83,16 @@ async def create_profile(
     db: AsyncSession = Depends(session_scope),
 ) -> VirtualProfileOut:
     name = payload.name.strip()
+    # #168 gap 2: the name slot is active-scoped — a tombstoned profile releases it, so the
+    # same name is reusable after deletion (DB backstop: ix_virtual_profile_owner_name_active).
     existing = (
-        await db.exec(select(VirtualProfile).where(VirtualProfile.owner_id == user.id, VirtualProfile.name == name))
+        await db.exec(
+            select(VirtualProfile).where(
+                VirtualProfile.owner_id == user.id,
+                VirtualProfile.name == name,
+                VirtualProfile.deleted_at.is_(None),
+            )
+        )
     ).first()
     if existing:
         raise HTTPException(status_code=409, detail="You already have a profile with that name")
@@ -131,6 +140,9 @@ async def update_profile(
         raise HTTPException(status_code=404, detail="Profile not found")
     if profile.owner_id != user.id and not user.is_admin:
         raise HTTPException(status_code=403, detail="Not your profile")
+    if profile.deleted_at is not None:
+        # #168 gap 2: tombstoned profiles are immutable — mirror the servers' 410 on mutation.
+        raise HTTPException(status_code=410, detail="Profile has been deleted")
     # #168 gap 3: validate grant targets before any write — a rejected edit leaves both the
     # profile fields and the previous grants untouched (and never writes ghost grants).
     if payload.share_user_ids is not None:
@@ -163,8 +175,9 @@ async def delete_profile(
         raise HTTPException(status_code=404, detail="Profile not found")
     if profile.owner_id != user.id and not user.is_admin:
         raise HTTPException(status_code=403, detail="Not your profile")
-    for link in (await db.exec(select(ProfileUser).where(ProfileUser.profile_id == profile.id))).all():
-        await db.delete(link)
-    await db.delete(profile)
+    # #168 gap 2: tombstone instead of hard-deleting (the row and name survive for analytics)
+    # and wipe the ProfileUser grant rows. tombstone_profile no-ops on an already-deleted
+    # profile, so re-deleting stays idempotent (204), same as a server.
+    await tombstone_profile(db, profile.id)
     await db.commit()
     return Response(status_code=204)

@@ -79,7 +79,7 @@ from ..settings_runtime import (
     set_or_clear_runtime_setting,
 )
 from ..tunnel.registry import registry
-from .cascade import deactivate_user, disable_owner_servers, owner_account_active, tombstone_server
+from .cascade import deactivate_user, disable_owner_servers, owner_account_active, tombstone_profile, tombstone_server
 from .keys import last_used_by_key
 from .name_checks import active_server_name_taken, email_taken, username_taken
 from .sharing import sharing_widen_check
@@ -1567,10 +1567,19 @@ async def _profile_grants_map(db: AsyncSession, profiles: list[VirtualProfile]) 
     return out
 
 
-async def _owned_profile(profile_id: int, user: User, db: AsyncSession) -> VirtualProfile | None:
-    """A profile the user may edit/delete: their own, or any profile if they are an admin."""
+async def _owned_profile(
+    profile_id: int, user: User, db: AsyncSession, *, include_deleted: bool = False
+) -> VirtualProfile | None:
+    """A profile the user may edit/delete: their own, or any profile if they are an admin.
+
+    #168 gap 2: tombstoned profiles are invisible here — no form may edit a tombstone —
+    except the delete handler (`include_deleted=True`), where re-delete is an idempotent
+    success, mirroring `_owned_server`/server delete.
+    """
     profile = await db.get(VirtualProfile, profile_id)
     if profile is None or (profile.owner_id != user.id and not user.is_admin):
+        return None
+    if profile.deleted_at is not None and not include_deleted:
         return None
     return profile
 
@@ -1610,7 +1619,15 @@ async def virtual_page(
     share_q = share_q.strip()
     profiles = await accessible_profiles(db, user.id)
     profiles.sort(key=lambda p: (p.owner_id != user.id, p.name))
-    entries = {p.id: _profile_entries(p) for p in profiles}
+    # #168 gap 2: tombstoned profiles feed the page's collapsed, badged section below
+    # (the #95 server-page design). A normal user sees only their own tombstones; an
+    # admin sees all. They are kept out of `profiles` so no picker or form is built for
+    # a dead pool (their grants were already wiped at tombstone time).
+    stmt = select(VirtualProfile).where(VirtualProfile.deleted_at.is_not(None)).order_by(VirtualProfile.id)
+    if not user.is_admin:
+        stmt = stmt.where(VirtualProfile.owner_id == user.id)
+    tombstones = list((await db.exec(stmt)).all())
+    entries = {p.id: _profile_entries(p) for p in profiles + tombstones}
     grants = await _profile_grants_map(db, profiles)
     all_user_rows = list((await db.exec(select(User))).all())
     owner_names = {u.id: u.username for u in all_user_rows}
@@ -1654,6 +1671,7 @@ async def virtual_page(
     entry_status = await _entry_availability(db, principal, all_entries)
     return render(
         request, "virtual.html", user=user, profiles=profiles, entries=entries,
+        tombstones=tombstones,
         share_selected=share_selected, share_candidates=share_candidates,
         share_remaining=share_remaining, share_q=share_q, create_candidates=create_candidates,
         create_remaining=create_remaining, owner_names=owner_names,
@@ -1681,7 +1699,11 @@ async def virtual_create(
     name = name.strip()
     if not is_slug(name):
         return await _redirect(request, "/virtual", category="error", message=f"Profile name: {SLUG_HINT}")
-    if (await db.exec(select(VirtualProfile).where(VirtualProfile.owner_id == user.id, VirtualProfile.name == name))).first():
+    if (await db.exec(select(VirtualProfile).where(
+        VirtualProfile.owner_id == user.id, VirtualProfile.name == name,
+        # #168 gap 2: the name slot is active-scoped — a tombstone releases it.
+        VirtualProfile.deleted_at.is_(None),
+    ))).first():
         return await _redirect(request, "/virtual", category="error", message="You already have a profile with that name.")
     models = [m.strip() for m in entries.splitlines() if m.strip()]
     scope = ShareScope(share_scope) if share_scope in ShareScope.__members__ else ShareScope.owner
@@ -1750,11 +1772,12 @@ async def virtual_delete(
     if user is None:
         return RedirectResponse("/login", status_code=303)
     validate_csrf(request, csrf_token)
-    profile = await _owned_profile(profile_id, user, db)
+    profile = await _owned_profile(profile_id, user, db, include_deleted=True)
     if profile is None:
         return await _redirect(request, "/virtual", category="error", message="Profile not found.")
-    await db.exec(delete(ProfileUser).where(ProfileUser.profile_id == profile.id))
-    await db.delete(profile)
+    # #168 gap 2: tombstone instead of hard-deleting; tombstone_profile also wipes the
+    # ProfileUser grant rows and no-ops on an already-deleted profile (idempotent delete).
+    await tombstone_profile(db, profile.id)
     await db.commit()
     return await _redirect(request, "/virtual", category="success", message="Profile deleted.")
 

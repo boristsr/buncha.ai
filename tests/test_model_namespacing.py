@@ -287,6 +287,95 @@ def test_profile_specific_grant_and_ambiguity():
         _cleanup([a], [p_admin, p_bob])
 
 
+def test_tombstoned_profile_stops_resolving():
+    """#168 gap 2: a tombstoned profile drops out of EVERY resolution path.
+
+    `profile_is_accessible` is the single choke point the prefix path, the bare-name
+    path, and the lists all funnel through, so the tombstone guard there turns a live
+    `share_scope=all` grant inert at once: both resolution routes 404 for every user.
+    The REST half mirrors servers — hidden from GET (404), immutable (410 on PATCH),
+    idempotent to re-delete (204).
+    """
+    admin = _admin_id()
+    bob = _make_user(f"g2bob-{uuid.uuid4().hex[:8]}")
+    tag = uuid.uuid4().hex[:8]
+    a = _seed_server(f"g2tomb-a-{tag}", admin, share_scope=ShareScope.all)
+    _seed_model(a, f"g2model-{tag}")
+    pid = _seed_profile(admin, f"g2pool-{tag}", [f"g2model-{tag}"], share_scope=ShareScope.all)
+    try:
+        # Live: bob resolves the shared pool by prefix and by bare name.
+        names, profile = _resolve(f"{ADMIN_USER}/g2pool-{tag}", bob)
+        assert profile == f"g2pool-{tag}"
+        assert names == [f"g2tomb-a-{tag}"]
+        assert _resolve(f"g2pool-{tag}", bob)[1] == f"g2pool-{tag}"
+
+        with TestClient(app) as c:
+            _login_admin(c)
+            assert c.delete(f"/admin/api/v1/virtual/{pid}").status_code == 204
+            # REST view of the tombstone: 404 on read, 410 on mutation, idempotent delete.
+            assert c.get(f"/admin/api/v1/virtual/{pid}").status_code == 404
+            assert c.patch(f"/admin/api/v1/virtual/{pid}",
+                           json={"strategy": "best"}).status_code == 410
+            assert c.delete(f"/admin/api/v1/virtual/{pid}").status_code == 204
+
+        # Routing: both resolution paths 404 — for the granted outsider and the owner alike.
+        assert _resolve_status(f"{ADMIN_USER}/g2pool-{tag}", bob) == 404
+        assert _resolve_status(f"g2pool-{tag}", bob) == 404
+        assert _resolve_status(f"{ADMIN_USER}/g2pool-{tag}", admin) == 404
+    finally:
+        _cleanup([a], [pid])
+
+
+def test_profile_name_unique_among_active_reusable_after_tombstone():
+    """#168 gap 2: (owner, name) uniqueness becomes active-scoped, like server names (#142).
+
+    The app-layer create check ignores tombstones — the same name is live-recreatable
+    after deletion — while live duplicates stay blocked (409). The partial unique index
+    `ix_virtual_profile_owner_name_active` enforces the same rule at the DB level.
+    """
+    admin = _admin_id()
+    tag = uuid.uuid4().hex[:8]
+    name = f"g2reuse-{tag}"
+    pid = _seed_profile(admin, name, ["g2m-a"])
+    try:
+        with TestClient(app) as c:
+            _login_admin(c)
+            # While live: the same (owner, name) is rejected.
+            r = c.post("/admin/api/v1/virtual", json={"name": name, "entries": ["g2m-b"]})
+            assert r.status_code == 409
+            # Tombstone via REST delete…
+            assert c.delete(f"/admin/api/v1/virtual/{pid}").status_code == 204
+            # …then the same name recreates live: the tombstone released its slot.
+            r = c.post("/admin/api/v1/virtual", json={"name": name, "strategy": "best",
+                                                      "entries": ["g2m-c"]})
+            assert r.status_code == 201
+            new_id = r.json()["id"]
+            assert new_id != pid
+
+        # DB backstop: two ACTIVE rows with the same (owner, name) fail on direct insert.
+        async def _attempt() -> None:
+            async with get_session_factory()() as s:
+                s.add(VirtualProfile(owner_id=admin, name=name, strategy=VirtualStrategy.any,
+                                     entries_json="[]"))
+                with pytest.raises(IntegrityError):
+                    await s.commit()
+                await s.rollback()
+
+        asyncio.run(_attempt())
+
+        async def _clean() -> None:
+            async with get_session_factory()() as s:
+                for p in (await s.exec(select(VirtualProfile).where(VirtualProfile.name == name))).all():
+                    for link in (await s.exec(select(ProfileUser).where(ProfileUser.profile_id == p.id))).all():
+                        await s.delete(link)
+                    await s.delete(p)
+                await s.commit()
+
+        asyncio.run(_clean())
+    finally:
+        _cleanup([], [pid])
+
+
 # --------------------------------------------------------------------------- listing
 def test_models_listing_keeps_same_model_on_two_servers_distinct():
     """/v1/models no longer collapses the same engine id on different servers."""

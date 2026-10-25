@@ -17,8 +17,19 @@ from llm_router import models
 from llm_router.auth.keys import KeyPrincipal, authenticate_client_key, clear_key_cache
 from llm_router.db import get_engine, get_session_factory
 from llm_router.main import app
-from llm_router.models import ClientKey, ConnectMode, KeyPriority, RequestLog, Server, ServerMetrics, ShareScope, User
-from llm_router.proxy.eligibility import authorized_servers
+from llm_router.models import (
+    ClientKey,
+    ConnectMode,
+    KeyPriority,
+    ProfileUser,
+    RequestLog,
+    Server,
+    ServerMetrics,
+    ShareScope,
+    User,
+    VirtualProfile,
+)
+from llm_router.proxy.eligibility import accessible_profiles, authorized_servers
 from llm_router.security import hash_password, sha256_hex
 
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
@@ -327,6 +338,93 @@ def test_disable_flushes_key_cache_immediately_both_surfaces():
                         follow_redirects=False)
         assert toggle.status_code == 303
         assert asyncio.run(_auth(raws[1])) is False
+
+
+def test_user_delete_tombstones_profiles_and_wipes_grants():
+    """#168 gap 2: the account tombstone cascades to virtual profiles.
+
+    Their pools get ``deleted_at`` stamped (rows kept for analytics), grant rows are
+    wiped in BOTH directions — grantees of their own pools, and their own grants held on
+    other users' live pools — and the pools vanish from every user's accessible set.
+    """
+    _ensure_admin()
+
+    async def _seed() -> tuple[int, int, int, int, int]:
+        factory = get_session_factory()
+        async with factory() as s:
+            victim = User(username=f"g2v-victim-{uuid.uuid4().hex[:8]}",
+                          password_hash=hash_password("passw0rd123"))
+            grantee = User(username=f"g2v-grantee-{uuid.uuid4().hex[:8]}",
+                           password_hash=hash_password("passw0rd123"))
+            third = User(username=f"g2v-third-{uuid.uuid4().hex[:8]}",
+                         password_hash=hash_password("passw0rd123"))
+            s.add_all([victim, grantee, third])
+            await s.commit()
+            pool_v = VirtualProfile(
+                owner_id=victim.id, name=f"g2v-pool-{uuid.uuid4().hex[:8]}",
+                entries_json='[{"model": "g2v-model"}]', share_scope=ShareScope.specific,
+            )
+            pool_t = VirtualProfile(
+                owner_id=third.id, name=f"g2v-other-{uuid.uuid4().hex[:8]}",
+                entries_json='[{"model": "g2v-model"}]', share_scope=ShareScope.specific,
+            )
+            s.add_all([pool_v, pool_t])
+            await s.commit()
+            await s.refresh(pool_v)
+            await s.refresh(pool_t)
+            s.add(ProfileUser(profile_id=pool_v.id, user_id=grantee.id))  # victim's pool -> grantee
+            s.add(ProfileUser(profile_id=pool_t.id, user_id=victim.id))   # third's pool  -> victim
+            await s.commit()
+            return victim.id, grantee.id, third.id, pool_v.id, pool_t.id
+
+    def _accessible(user_id: int) -> set[int]:
+        async def _go() -> set[int]:
+            factory = get_session_factory()
+            async with factory() as s:
+                return {p.id for p in await accessible_profiles(s, user_id)}
+
+        return asyncio.run(_go())
+
+    victim, grantee, third, pool_v, pool_t = asyncio.run(_seed())
+    try:
+        assert pool_v in _accessible(grantee)  # sane baseline: both grants work before the delete
+        assert pool_t in _accessible(victim)
+
+        with TestClient(app) as c:
+            _login(c)
+            assert c.delete(f"/admin/api/v1/users/{victim}").status_code == 204
+
+        assert pool_v not in _accessible(grantee)  # the dead pool no longer serves its grantee
+        assert pool_v not in _accessible(victim)   # ...and is invisible to its dead owner
+        assert pool_t in _accessible(third)        # the third party's live pool is untouched
+
+        async def _check() -> tuple[object, int, int]:
+            factory = get_session_factory()
+            async with factory() as s:
+                p = await s.get(VirtualProfile, pool_v)
+                own = len((await s.exec(select(ProfileUser).where(ProfileUser.profile_id == pool_v))).all())
+                held = len((await s.exec(select(ProfileUser).where(ProfileUser.user_id == victim))).all())
+                return p.deleted_at, own, held
+
+        deleted_at, own_grants, grants_held = asyncio.run(_check())
+        assert deleted_at is not None   # tombstone, not removal
+        assert own_grants == 0          # grantees of their pool are wiped with it
+        assert grants_held == 0         # their grants on foreign pools are wiped with the account
+    finally:
+        async def _clean() -> None:
+            factory = get_session_factory()
+            async with factory() as s:
+                for pid in (pool_v, pool_t):
+                    p = await s.get(VirtualProfile, pid)
+                    if p:
+                        await s.delete(p)
+                for uid in (victim, grantee, third):
+                    u = await s.get(User, uid)
+                    if u:
+                        await s.delete(u)
+                await s.commit()
+
+        asyncio.run(_clean())
 
 
 def test_deleted_users_servers_leave_the_eligible_fleet():

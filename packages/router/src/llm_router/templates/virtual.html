@@ -228,6 +228,30 @@
   {% else %}
     <p class="muted">No virtual profiles yet. Create one above.</p>
   {% endif %}
+  {% if tombstones %}
+    {# #168 gap 2: tombstoned profiles live in their own collapsed, badged section below
+       (the #95 server-page design), never interspersed. Immutable: no editor, no picker,
+       no delete form — only the name, id, and pool stay visible for recognizability. #}
+    <details class="deleted-profiles">
+      <summary>Deleted profiles ({{ tombstones | length }})</summary>
+      {% for p in tombstones %}
+        <div class="card server-deleted">
+          <div class="server-head">
+            <strong>{{ p.name }}</strong> <span class="id-tag">#{{ p.id }}</span>
+            <span class="status status-offline">deleted</span>
+            <span class="muted">{{ p.strategy.value }}</span>
+            <span class="muted">· owner {{ owner_names.get(p.owner_id, 'deleted user') }}</span>
+          </div>
+          <ol class="pool-list pool-readonly">
+            {% for m in entries[p.id] %}
+              <li class="pool-item" data-model="{{ m }}"><code class="pool-model">{{ m }}</code></li>
+            {% endfor %}
+          </ol>
+          {% if not entries[p.id] %}<p class="muted">Empty pool.</p>{% endif %}
+        </div>
+      {% endfor %}
+    </details>
+  {% endif %}
   <script>
     // Per-model pool editor (#36): remove one model, drag to reorder, add from the picker.
     // The visible list is the source of truth; a hidden textarea mirrors it in list order so the
