@@ -33,6 +33,12 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     "cancel_queued_on_disconnect": (bool, None, None),  # #169 kill switch, read per admission
     "client_disconnect_poll_s": (float, 0.05, 30.0),  # #169 disconnect-check cadence
     "pin_ttl_s": (int, 1, 86_400),
+    # Conversation identity telemetry (#165 Phase 1): all read per request, so web-UI edits take
+    # effect immediately; with conv_telemetry_enabled off nothing is hashed and the identity
+    # RequestLog columns stay NULL.
+    "conv_telemetry_enabled": (bool, None, None),  # #165 kill switch, read per request
+    "conv_block_chars": (int, 64, 262_144),  # #165 prefix-block granularity (canonical chars)
+    "conv_ttl_s": (int, 60, 86_400),  # #165 conversation idle window
     "keepalive_interval_s": (float, 0.5, 300.0),
     "rate_limit_per_key_per_min": (int, 0, 1_000_000),
     "health_check_interval_s": (float, 1.0, 3600.0),

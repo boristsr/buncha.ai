@@ -147,6 +147,12 @@ class Settings(BaseSettings):
     # virtual profile prefers that model (known to be resident there) over a pool model that may have
     # since unloaded, falling back to normal selection once the signal ages out.
     last_used_model_ttl_s: int = 300
+    # Conversation identity telemetry (#165 Phase 1): fingerprints each chat request's message
+    # chain and logs which conversation it continues. Pure instrument — dispatch never reads it,
+    # so switching it off leaves routing byte-identical to before #165.
+    conv_telemetry_enabled: bool = True
+    conv_block_chars: int = 4096  # prefix-block granularity, in canonicalized message characters
+    conv_ttl_s: int = 1800  # idle window before a returning conversation re-identifies
     keepalive_interval_s: float = 15.0
     # Optional per-client-key request-rate cap (§11). Token-bucket capacity per minute;
     # 0 disables. Enforced in the /v1 auth dependency; excess → 429 + Retry-After.

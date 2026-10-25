@@ -283,6 +283,16 @@ class RequestLog(SQLModel, table=True):
     queue_wait_ms: int | None = None
     pin_state: str | None = None  # hit | created | renewed | sticky
     model_status: str | None = None  # ready | loading | unloaded
+    # Conversation identity (#165 Phase 1, instrument only — never consulted by routing): a stable
+    # id for the client conversation this request continues (prefix-block fingerprint, see
+    # routing/conversation), its 1-based turn number, how many leading prefix blocks matched prior
+    # known history (0 for a brand-new conversation or no match), and the canonicalized chain size
+    # in characters — the residency-eligibility signal the #165 scheduling gate reads. NULL means
+    # "not computed": instrument off or a non-chat body, never a fabricated 0 (#66 discipline).
+    conversation_id: str | None = None
+    conv_turn_no: int | None = None
+    conv_prefix_blocks: int | None = None
+    conv_chain_chars: int | None = None
 
 
 class ServerMetrics(SQLModel, table=True):
