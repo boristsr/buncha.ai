@@ -71,7 +71,13 @@ from .eligibility import (
 from .errors import OpenAIAPIError
 from .protocols import ANTHROPIC, OPENAI, parse_protocols
 from .transport import build_client
-from .wire import _extract_cached_tokens, _scan_sse_usage, _usage_pair, wire_for
+from .wire import (
+    _extract_cached_tokens,
+    _scan_sse_usage,
+    _sse_error_event,
+    _usage_pair,
+    wire_for,
+)
 
 router = APIRouter(prefix="/v1", tags=["openai"])
 
@@ -482,14 +488,6 @@ def _make_completion(ctx: _Ctx, ch: Choice, resolved: str | None, start: float, 
 
 
 # --------------------------------------------------------------------------- streaming
-def _sse_error_event(exc: BaseException) -> bytes:
-    payload = {"error": {
-        "message": f"upstream stream failed: {exc}",
-        "type": "upstream_error", "code": "stream_error", "param": None,
-    }}
-    return ("data: " + json.dumps(payload) + "\n\n").encode("utf-8")
-
-
 def _is_usage_only_event(part: bytes) -> bool:
     """True for a complete SSE data event carrying a usage object with no choices — exactly
     the metadata-only event ``stream_options.include_usage`` adds to a stream."""
@@ -531,9 +529,10 @@ async def _sse_stream(resp: httpx.Response, client: httpx.AsyncClient,
                       on_complete, on_first_chunk, on_usage,
                       suppress_usage: bool = False,
                       scan: Callable[[bytes], tuple[int | None, int | None, int | None]] = _scan_sse_usage,
+                      error_event: Callable[[BaseException], bytes | None] = _sse_error_event,
                       ) -> AsyncIterator[bytes]:
-    """SSE passthrough: inject a keep-alive comment on upstream silence; emit a terminal
-    error event on mid-stream failure; release the slot when the stream ends.
+    """SSE passthrough: inject a keep-alive comment on upstream silence; end mid-stream
+    failure with the wire adapter's terminal frame; release the slot when the stream ends.
 
     ``suppress_usage`` (#159): when the router injected ``stream_options.include_usage`` for a
     requester who did not ask for usage, the engine's usage-only events are stripped from the
@@ -541,6 +540,10 @@ async def _sse_stream(resp: httpx.Response, client: httpx.AsyncClient,
 
     ``scan`` (#192 Seam B): the endpoint wire adapter's SSE usage scanner — which protocol
     events carry usage is wire knowledge, so it comes from ``proxy.wire``, not from here.
+
+    ``error_event`` (#163 Phase 3, docs/anthropic.md §6): the wire adapter's terminal frame
+    for a dying engine stream. The OpenAI wire injects its shipped error event; the Anthropic
+    wire answers ``None`` — the relayed stream simply ends where the engine stopped.
     """
     keepalive = get_settings().keepalive_interval_s
     it = resp.aiter_bytes()
@@ -558,7 +561,9 @@ async def _sse_stream(resp: httpx.Response, client: httpx.AsyncClient,
                 break
             except Exception as exc:  # httpx read error or tunnel ConnectionError
                 ok = False
-                yield _sse_error_event(exc)
+                frame = error_event(exc)
+                if frame is not None:  # #163 Phase 3: None = the stream just ends (§6)
+                    yield frame
                 break
             on_first_chunk()
             prompt, completion, cached = scan(chunk)
@@ -1053,7 +1058,8 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 # A gated engine answering a chat stream with a non-SSE body is a live-verified
                 # non-case (lmstudio/omlx stream SSE); _raw_stream stays byte-identical anyway.
                 gen = (_sse_stream(resp, client, on_complete, on_first_chunk, on_usage,
-                                   suppress_usage=inject_usage, scan=wire.scan_stream_usage)
+                                   suppress_usage=inject_usage, scan=wire.scan_stream_usage,
+                                   error_event=wire.stream_error_event)
                        if is_sse else _raw_stream(resp, client, on_complete))
                 resp_headers = _response_headers(resp)
                 resp_headers["x-accel-buffering"] = "no"  # never buffer SSE (§7)

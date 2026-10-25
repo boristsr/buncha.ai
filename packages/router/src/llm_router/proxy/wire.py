@@ -3,8 +3,11 @@ Seam B, #192).
 
 The request lifecycle in ``proxy.router`` is protocol-pluggable at exactly the points this
 module answers: which engine-side path to POST to (``upstream_path``), how to pull
-(prompt, completion, cached) tokens out of a relayed SSE stream (``scan_stream_usage``), and —
-through ``proxy.protocols`` + eligibility — which servers speak the client's protocol at all.
+(prompt, completion, cached) tokens out of a relayed SSE stream (``scan_stream_usage``), how
+the stored engine key is presented to the engine (``engine_auth_headers``), which model name a
+2xx JSON response reports back (``echo_model``), what a dying stream injects as a terminal
+frame (``stream_error_event``), and — through ``proxy.protocols`` + eligibility — which
+servers speak the client's protocol at all (the last three hooks landed with #163 Phases 2–3).
 
 v1 implements **same-protocol pass-through** only:
 
@@ -156,6 +159,19 @@ def _scan_anthropic_sse_usage(chunk: bytes) -> tuple[int | None, int | None, int
     return prompt, completion, cached
 
 
+def _sse_error_event(exc: BaseException) -> bytes:
+    """Terminal OpenAI-shaped error frame for a relayed stream that died mid-flight.
+
+    Moved out of ``proxy.router`` verbatim (#163 Phase 3) so the decision of *whether* a
+    dying stream gets such a frame is per-wire, like everything else here.
+    """
+    payload = {"error": {
+        "message": f"upstream stream failed: {exc}",
+        "type": "upstream_error", "code": "stream_error", "param": None,
+    }}
+    return ("data: " + json.dumps(payload) + "\n\n").encode("utf-8")
+
+
 class WireAdapter:
     """What the hot path asks the wire: engine-side path + SSE usage scanning.
 
@@ -195,6 +211,14 @@ class WireAdapter:
         """
         return resolved
 
+    def stream_error_event(self, exc: BaseException) -> bytes | None:
+        """Frame injected when an engine's relayed stream dies mid-flight (#163 Phase 3).
+
+        The OpenAI wire ships a terminal error event so clients record the failure as an
+        SSE event rather than a truncated connection — shipped behavior, unchanged.
+        """
+        return _sse_error_event(exc)
+
 
 class OpenAIWireAdapter(WireAdapter):
     """Today's OpenAI passthrough, unchanged: every hook is the shipped behavior."""
@@ -204,7 +228,8 @@ class OpenAIWireAdapter(WireAdapter):
 
 class AnthropicWireAdapter(WireAdapter):
     """Anthropic Messages passthrough: same path both directions, usage read from the
-    engine's own ``message_start`` / ``message_delta`` events, no injection, no stripping."""
+    engine's own ``message_start`` / ``message_delta`` events, no injection, no stripping,
+    and no synthesized frame when a stream dies (§6)."""
 
     protocol = ANTHROPIC
 
@@ -222,6 +247,13 @@ class AnthropicWireAdapter(WireAdapter):
         # must come back under the name the client sent, not the concrete copy the pool
         # picked. Engine-side bodies still carry the resolved id (§2 asymmetry).
         return requested if requested is not None else resolved
+
+    def stream_error_event(self, exc: BaseException) -> bytes | None:
+        # §6 (docs/anthropic.md): the Anthropic wire synthesizes no error events in v1.
+        # A dying engine ends the stream where it stopped; an Anthropic SDK reads the
+        # truncation as a connection failure — which is exactly what happened. Injecting
+        # an OpenAI-shaped frame into a Messages stream would only corrupt it.
+        return None
 
 
 WIRES: dict[str, WireAdapter] = {

@@ -202,8 +202,12 @@ null}`. No pagination in v1 (`has_more` always false).
    (warm probe and discovery battery threaded too), and the per-wire response echo via
    `WireAdapter.echo_model` — profile aliases round-trip through the live route. End-to-end tests drive the
    *mounted* routes (the dark-route test flipped to a live 401-before-routing assertion).
-3. **Streaming acceptance:** `ping` relay, engine `error`-event relay, tool-delta (`input_json_delta`)
-   frames, keepalive-comment interaction, disconnect/abort semantics.
+3. **Streaming acceptance:** ✅ `ping` relay, engine `error`-event relay, tool-delta (`input_json_delta`)
+   frames, and bare SSE comment heartbeats all relay byte-for-byte; keepalive comments inject ahead of the
+   first event without corrupting the relay (`: keep-alive` frames strip exactly); disconnect/abort semantics
+   carry over unchanged (proved through the mounted route against a slow engine). The one production piece:
+   the dying-stream terminal frame became a wire hook — `WireAdapter.stream_error_event` (OpenAI keeps its
+   shipped event; the Anthropic wire answers `None`, so a dying engine ends the stream where it stopped).
 4. **Field pass-through acceptance:** `system`, tools / `tool_use` / `tool_result` / `tool_choice`,
    thinking blocks, `stop_sequences`, sampling params, `metadata` — a mock engine that echoes what it
    received proves the envelope is validated but untranslated. (LM Studio live check deferred to Phase 8.)

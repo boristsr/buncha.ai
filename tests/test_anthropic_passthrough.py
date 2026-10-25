@@ -15,6 +15,13 @@ OpenAI traffic through the new filter is covered on the same pair: the OpenAI-pi
 still answers chat requests byte-verified, the OpenAI listing shape is untouched (profiles
 and all), and a cross-protocol model request 404s exactly like a genuinely unknown model
 (no route, not "temporarily unavailable") — on the mounted route too.
+
+#163 Phase 3 deepens the streaming acceptance: ``ping`` events, bare SSE comment heartbeats,
+tool-use ``input_json_delta`` fragments, and engine-emitted ``error`` events relay
+byte-for-byte; keep-alive comments inject ahead of the first event without corrupting the
+relay; a dying engine stream ends with **no synthesized frame** on this wire (the OpenAI
+wire's terminal event is asserted intact at the adapter level); and a client disconnect
+cancels the in-flight engine request through the mounted route.
 """
 from __future__ import annotations
 
@@ -34,8 +41,7 @@ from llm_router.auth.tokens import generate_client_key, hash_token
 from llm_router.config import get_settings
 from llm_router.db import get_session_factory
 from llm_router.main import app as router_app
-from llm_router.models import (ClientKey, ConnectMode, KeyPriority, RequestLog, Server,
-                               ServerModel, User, VirtualProfile)
+from llm_router.models import ClientKey, ConnectMode, KeyPriority, RequestLog, Server, ServerModel, User, VirtualProfile
 from llm_router.proxy.errors import OpenAIAPIError
 from llm_router.proxy.protocols import ANTHROPIC, KNOWN_PROTOCOLS, OPENAI
 from llm_router.proxy.router import (
@@ -56,8 +62,8 @@ from llm_router.proxy.wire import (
     _scan_anthropic_sse_usage,
     wire_for,
 )
-from llm_router.security import encrypt_secret
 from llm_router.routing.log_writer import flush_logs
+from llm_router.security import encrypt_secret
 
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
 
@@ -86,6 +92,63 @@ def _message_events(model: str) -> list[bytes]:
     ]
     return [f"event: {name}\ndata: {json.dumps(obj, separators=(',', ':'))}\n\n".encode()
             for name, obj in events]
+
+
+def _sse(event: str, obj: dict) -> bytes:
+    return f"event: {event}\ndata: {json.dumps(obj, separators=(',', ':'))}\n\n".encode()
+
+
+def _ping_events(model: str) -> list[bytes]:
+    """The canonical stream decorated the way real Messages engines decorate it: a leading
+    ``ping`` event, a mid-stream ``ping``, and a bare SSE comment heartbeat (§6: all relay
+    unchanged — comments are no-ops to Anthropic SDKs, not events)."""
+    ev = _message_events(model)
+    ping = _sse("ping", {"type": "ping"})
+    return [ping, *ev[:3], b": heartbeat\n\n", *ev[3:5], ping, *ev[5:]]
+
+
+def _tool_use_events(model: str) -> list[bytes]:
+    """A tool_use block whose ``input_json_delta`` fragments relay exactly as sent — the
+    router never parses or merges partial JSON (pass-through, §2)."""
+    return [
+        _sse("message_start", {"type": "message_start", "message": {
+            "id": "msg_apx", "type": "message", "role": "assistant", "model": model,
+            "content": [], "usage": dict(_USAGE_START)}}),
+        _sse("content_block_start", {"type": "content_block_start", "index": 0,
+                                     "content_block": {"type": "tool_use", "id": "toolu_apx",
+                                                       "name": "web_search", "input": {}}}),
+        _sse("content_block_delta", {"type": "content_block_delta", "index": 0,
+                                     "delta": {"type": "input_json_delta",
+                                               "partial_json": "{\"query\":"}}),
+        _sse("content_block_delta", {"type": "content_block_delta", "index": 0,
+                                     "delta": {"type": "input_json_delta",
+                                               "partial_json": "\"hi\"}"}}),
+        _sse("content_block_stop", {"type": "content_block_stop", "index": 0}),
+        _sse("message_delta", {"type": "message_delta",
+                               "delta": {"stop_reason": "tool_use", "stop_sequence": None},
+                               "usage": dict(_USAGE_DELTA)}),
+        _sse("message_stop", {"type": "message_stop"}),
+    ]
+
+
+def _error_event_events(model: str) -> list[bytes]:
+    """The engine reports failure *inside* the stream with its own ``error`` event and
+    closes: relay verbatim, synthesize nothing (§6)."""
+    return [*_message_events(model)[:3], _sse("error", {"type": "error", "error": {
+        "type": "overloaded_error", "message": "engine melted mid-generation"}})]
+
+
+async def _die_mid_events(model: str):
+    """Send one frame, then blow up mid-generator: uvicorn abandons the response and the
+    relay's httpx read raises. The Anthropic wire ends the stream with no synthetic frame."""
+    yield _message_events(model)[0]
+    raise RuntimeError("engine died mid-stream")
+
+
+async def _gapped_events(model: str, gap_s: float):
+    await asyncio.sleep(gap_s)  # upstream silence past the keepalive interval
+    for frame in _message_events(model):
+        yield frame
 
 
 def _message_json(model: str) -> dict:
@@ -118,6 +181,7 @@ class _Engine:
         self.require_x_api_key = require_x_api_key
         self.bodies: list[dict] = []
         self.headers_seen: list[dict[str, str]] = []
+        self.stream_states: dict[str, str] = {}  # test_id -> completed/cancelled (disconnect acceptance)
         self.hits: dict[str, int] = {}
         self.inflight = 0
         self.peak_inflight = 0
@@ -153,7 +217,7 @@ class _Engine:
                     return JSONResponse(status_code=500, content={
                         "type": "error", "error": {"type": "api_error", "message": "mock failure"}})
                 if body.get("stream"):
-                    return StreamingResponse(_message_events(body["model"]),
+                    return StreamingResponse(self._stream_for(body),
                                              media_type="text/event-stream")
                 return JSONResponse(_message_json(body["model"]))
             finally:
@@ -167,6 +231,44 @@ class _Engine:
                 return JSONResponse(_chat_json(body["model"]))
 
         return app
+
+    def _stream_for(self, body: dict):
+        """Per-request stream flavor via forwarded ``mock_kind`` — the fields ride through
+        the proxy untouched (a live demonstration of §2 forward-unparsed), and the engine
+        picks the flavor. ``canonical`` is the #192-era default."""
+        kind = body.get("mock_kind", "canonical")
+        model = body["model"]
+        if kind == "canonical":
+            return _message_events(model)
+        if kind == "ping":
+            return _ping_events(model)
+        if kind == "tool_use":
+            return _tool_use_events(model)
+        if kind == "error_event":
+            return _error_event_events(model)
+        if kind == "die_mid":
+            return _die_mid_events(model)
+        if kind == "gap":
+            return _gapped_events(model, float(body.get("mock_gap", 2.5)))
+        if kind == "slow":
+            return self._slow_events(model, body.get("test_id"))
+        raise ValueError(f"unknown mock_kind {kind!r}")
+
+    async def _slow_events(self, model: str, tid: str | None):
+        """Slow stream for disconnect acceptance: records whether it ran to completion or
+        was cancelled when the router aborted the request."""
+        frames = _message_events(model)
+        yield frames[0]
+        try:
+            for frame in frames[1:]:
+                await asyncio.sleep(0.5)
+                yield frame
+            if tid is not None:
+                self.stream_states[tid] = "completed"
+        except asyncio.CancelledError:
+            if tid is not None:
+                self.stream_states[tid] = "cancelled"
+            raise
 
 
 # --------------------------------------------------------------------------- harness plumbing
@@ -479,7 +581,7 @@ async def _run_live_routes() -> None:
                            models=["apx-live-anth"])
         await _seed_server(admin, engine_port, name="apx-live-b", protocols=[OPENAI],
                            models=["apx-live-open"])
-        principal, raw = await _seed_principal(admin, "apx-key-live")
+        _principal, raw = await _seed_principal(admin, "apx-key-live")  # raw key drives the live routes
         factory = get_session_factory()
         async with factory() as session:  # profile alias: OpenAI-side listing only (§11 decision)
             session.add(VirtualProfile(owner_id=admin, name="apx-alias-claude",
@@ -580,6 +682,116 @@ async def _run_engine_credential() -> None:
         assert raw not in joined  # the client's router key never traveled to the engine host
     finally:
         await _shutdown((server, task))
+
+
+async def _run_stream_kinds() -> None:
+    """§6 relay acceptance: ``ping`` events, a bare SSE comment heartbeat, tool-use
+    ``input_json_delta`` fragments, and an engine-emitted ``error`` event all reach the
+    client byte-for-byte. Usage accounting keeps reading whichever events carry it."""
+    port = _free_port()
+    engine = _Engine()
+    server, task = await _start(engine.app, port)
+    try:
+        admin = await _admin_id()
+        await _seed_server(admin, port, name="apx-kinds", protocols=[ANTHROPIC],
+                           models=["apx-kinds"])
+        principal, _raw = await _seed_principal(admin, "apx-key-kinds")
+        expected = {"ping": _ping_events("apx-kinds"),
+                    "tool_use": _tool_use_events("apx-kinds"),
+                    "error_event": _error_event_events("apx-kinds")}
+        for kind, frames in expected.items():
+            resp = await _dispatch(principal, "/v1/messages",
+                                   _body("apx-kinds", stream=True, mock_kind=kind))
+            assert isinstance(resp, StreamingResponse)
+            assert await _collect(resp) == b"".join(frames)
+        rows = await _rows("apx-kinds")
+        assert len(rows) == 3 and all(r.status == 200 for r in rows)
+        assert all((r.prompt_tokens, r.cached_tokens) == (11, 3) for r in rows)
+        # ping/tool_use streams carry message_delta (output 7); the error_event stream
+        # dies after message_start — its accounting stops at that event's output_tokens.
+        assert sorted(r.completion_tokens for r in rows) == [1, 7, 7]
+    finally:
+        await _shutdown((server, task))
+
+
+async def _run_keepalive_on_messages() -> None:
+    """Upstream silence past the keepalive interval injects ``: keep-alive`` comment frames
+    ahead of the first engine event; strip the exact injected frames and the relay is still
+    byte-identical (§6: comments, never event synthesis)."""
+    port = _free_port()
+    engine = _Engine()
+    server, task = await _start(engine.app, port)
+    try:
+        admin = await _admin_id()
+        await _seed_server(admin, port, name="apx-ka", protocols=[ANTHROPIC],
+                           models=["apx-ka"])
+        principal, _raw = await _seed_principal(admin, "apx-key-ka")
+        resp = await _dispatch(principal, "/v1/messages",
+                               _body("apx-ka", stream=True, mock_kind="gap", mock_gap=2.5))
+        collected = await _collect(resp)
+        assert collected.startswith(b": keep-alive\n\n")  # injected during the 2.5 s gap (1 s interval)
+        assert collected.replace(b": keep-alive\n\n", b"") == b"".join(_message_events("apx-ka"))
+        rows = await _rows("apx-ka")
+        assert len(rows) == 1 and rows[0].status == 200
+    finally:
+        await _shutdown((server, task))
+
+
+async def _run_dying_stream() -> None:
+    """Engine dies mid-stream: the relayed stream ends exactly where the engine stopped,
+    and the Anthropic wire synthesizes nothing (§6; §13 non-goal). The OpenAI wire's
+    shipped terminal event stays intact — asserted at the adapter level."""
+    port = _free_port()
+    engine = _Engine()
+    server, task = await _start(engine.app, port)
+    try:
+        admin = await _admin_id()
+        await _seed_server(admin, port, name="apx-die", protocols=[ANTHROPIC],
+                           models=["apx-die"])
+        principal, _raw = await _seed_principal(admin, "apx-key-die")
+        resp = await _dispatch(principal, "/v1/messages",
+                               _body("apx-die", stream=True, mock_kind="die_mid"))
+        collected = await _collect(resp)
+        assert collected == _message_events("apx-die")[0]  # only what the engine managed to send
+        assert b"stream_error" not in collected  # …and no OpenAI-shaped frame bolted on
+    finally:
+        await _shutdown((server, task))
+
+
+async def _run_disconnect() -> None:
+    """Client disconnect on a mounted Messages stream aborts the in-flight engine request
+    — #169 cancel semantics carry over to this wire unchanged."""
+    engine_port, router_port = _free_port(), _free_port()
+    engine = _Engine()
+    e_server, e_task = await _start(engine.app, engine_port)
+    try:
+        admin = await _admin_id()
+        await _seed_server(admin, engine_port, name="apx-disc", protocols=[ANTHROPIC],
+                           models=["apx-disc"])
+        _principal, raw = await _seed_principal(admin, "apx-key-disc")
+        r_server, r_task = await _start(router_app, router_port)
+        try:
+            async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}",
+                                         timeout=20.0) as client:
+                anth = {"authorization": f"Bearer {raw}", "anthropic-version": "2023-06-01"}
+                async with client.stream("POST", "/v1/messages",
+                                         json=_body("apx-disc", stream=True, mock_kind="slow",
+                                                    test_id="disc-1"),
+                                         headers=anth) as resp:
+                    assert resp.status_code == 200
+                    async for _ in resp.aiter_bytes():
+                        break  # read the first frame, then hang up mid-stream
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + 5.0
+            while loop.time() < deadline:
+                if engine.stream_states.get("disc-1") == "cancelled":
+                    return
+                await asyncio.sleep(0.05)
+            raise AssertionError(f"engine stream not cancelled: {engine.stream_states}")
+        finally:
+            await _shutdown((r_server, r_task))
+    finally:
+        await _shutdown((e_server, e_task))
 
 
 # --------------------------------------------------------------------------- tests
@@ -711,3 +923,29 @@ def test_client_credentials_are_dropped_before_the_engine():
     # engine credentials come only from build_client's protocol-aware injection.
     assert "x-api-key" in _DROP_REQUEST_HEADERS
     assert "authorization" in _DROP_REQUEST_HEADERS
+
+
+def test_stream_kinds_relay_byte_identical():
+    asyncio.run(_run_stream_kinds())
+
+
+def test_keepalive_comments_on_messages_streams():
+    asyncio.run(_run_keepalive_on_messages())
+
+
+def test_dying_engine_stream_synthesizes_nothing():
+    asyncio.run(_run_dying_stream())
+
+
+def test_client_disconnect_cancels_the_messages_stream():
+    asyncio.run(_run_disconnect())
+
+
+def test_dying_stream_terminal_frame_is_per_wire():
+    # The shipped OpenAI terminal error event stays exactly where it was; the Anthropic
+    # wire answers None — the relay just ends (§6, #163 Phase 3).
+    exc = RuntimeError("boom")
+    frame = wire_for(OPENAI).stream_error_event(exc)
+    assert frame is not None and frame.startswith(b"data: ")
+    assert b"stream_error" in frame and b"boom" in frame
+    assert wire_for(ANTHROPIC).stream_error_event(exc) is None
