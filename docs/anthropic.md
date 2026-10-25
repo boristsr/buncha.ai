@@ -1,0 +1,224 @@
+# Anthropic Messages API front door — design record (#163, Phase 1)
+
+> **Status: design pass output — no code changes in this document.** This is the written design the
+> #163 landing order demands before code ("endpoints / auth headers / alias-mapping surface written up
+> before code"). It binds Phases 2–8. Prerequisite **#192** has landed in full (engine-adapter registry,
+> protocol discovery + `Server.protocols_json`, wire adapters + protocol-filtered eligibility); this
+> document mounts a client-facing door on top of that machinery. Related: **#90** (assessment, closed),
+> **#50** (superseded), **#57** (hosted upstreams, out of scope).
+
+## 0. Ground rules (from the maintainer decision, 2026-10-25)
+
+- **v1 is same-protocol pass-through.** An Anthropic-format client (Claude Code with
+  `ANTHROPIC_BASE_URL` at the router) is served by an **Anthropic-speaking engine**. The router queues,
+  prioritizes, failovers, and reads usage — it does **not translate** bodies. Cross-protocol translation
+  is a separately deferred decision.
+- **Feature policy: support what the engine supports.** The router invents no features the engine lacks
+  and validates nothing the engine does not itself validate.
+- **No third-party-shim advice.** Engines without an Anthropic endpoint are simply not routable on the
+  Anthropic protocol. The shim text in the config generator (`snippets.py`, #123) stays **unchanged
+  until Phase 8** replaces it with the router-direct path (interim policy, 2026-10-25).
+- What #192 already provides for this door: protocol-filtered eligibility (cross-protocol requests are
+  invisible → 404), the dark `_ENDPOINTS["/v1/messages"]` entry (protocol `anthropic`, `gen_params=False`,
+  warm-gate member, path family `chat`), `wire_for(protocol)` selection in `_handle`, byte-identical SSE
+  relay with the Anthropic usage scanner (`message_start` / `message_delta`), and the acceptance suite
+  `tests/test_anthropic_passthrough.py` which already drives `_handle` exactly as a route would.
+
+## 1. Endpoint surface
+
+| Client endpoint | Serves | Phase | Notes |
+|---|---|---|---|
+| `POST /v1/messages` (streaming and non-streaming) | Messages generation | 2 | Mounts the existing dark `_ENDPOINTS` entry behind a real FastAPI route; streaming works immediately via the #192 machinery. Phase 3 deepens streaming acceptance. |
+| `GET /v1/models` (Anthropic shape) | model listing | 2 | Same route as today, output shape switched by the `anthropic-version` header (§11); OpenAI-format clients are untouched. |
+| `POST /v1/messages/count_tokens` | token counting | 5 | New `_ENDPOINTS` entry (`protocol=anthropic`, `gen_params=False`, warm-gate member, family `chat`) routed like a normal request (§9). |
+
+Client base URL is the router root — the Anthropic SDK/Claude Code append `/v1/...` themselves, and the
+router already mounts its proxy under `/v1`, so no path rewriting is needed: `ANTHROPIC_BASE_URL=http://
+<router>:8000` just works.
+
+Query strings are **not** part of routing or forwarding (today and for this wire alike): `/v1/messages?beta=true`
+matches the route by path and is forwarded engine-side as plain `/v1/messages`. `?beta=true` gets no special
+semantics — modern SDKs use the `anthropic-beta` header instead (§3).
+
+## 2. Request envelope — thin validation only
+
+Required in the JSON body: `model` (string), `messages` (array), `max_tokens` (number). Anything else is
+forwarded **unchanged and unparsed**: `system`, `tools`, `tool_choice`, `temperature`/`top_p`/`top_k`,
+`stop_sequences`, `thinking`, `metadata`, `service_tier`, `stream`, and future fields the router has never
+seen. Deep validation (`tool_use` block shape, thinking budgets, …) is the engine's job — the router's
+envelope check exists only to fail fast on bodies that cannot be requests. Malformed JSON or a missing
+required key → 400 in the Anthropic envelope (§7). The existing body cap (`max_request_body_bytes`, 64 MB)
+applies.
+
+**Model field asymmetry** (deliberate): engine-side, the forwarded body carries the *resolved concrete id*
+(the engine must receive a model it hosts — same as the OpenAI wire today). Client-side, the success
+response echoes the **requested name** (§5), so alias/profile requests (§10) come back under the name the
+client sent.
+
+## 3. Client headers
+
+| Header | Decision |
+|---|---|
+| `x-api-key` | Accepted as the client credential (Phase 7), preferred over `Authorization` on Anthropic routes. **Always dropped from the engine-forwarded headers** — like `authorization`, it is a client-side credential and must never reach an engine host (today it is not in `_DROP_REQUEST_HEADERS`; Phase 2 adds it there). |
+| `Authorization: Bearer sk-lr-…` | Accepted as the alternative credential — this is what Claude Code sends via `ANTHROPIC_AUTH_TOKEN`, so Phase 2's door is already usable by Claude Code before Phase 7 lands `x-api-key` acceptance. Engine-side it is already stripped. |
+| `anthropic-version` | Forwarded verbatim; **not validated** by the router (each engine polices its own compat). Its *presence* is the switch that selects the Anthropic listing shape on `GET /v1/models` (§11). |
+| `anthropic-beta` | Forwarded verbatim both directions (feature flags are engine-side facts). |
+| everything else (`anthropic-dangerous-direct-browser-access`, …) | Forwarded as today; response headers (`anthropic-ratelimit-*`, …) pass back through `_response_headers` unchanged. |
+
+## 4. Engine-side credentials (protocol-aware)
+
+`Server.engine_api_key_enc` (the server's own upstream key, §storage) is injected outbound. Today that is
+always `Authorization: Bearer <key>`. For the Anthropic wire the injection moves behind a `WireAdapter`
+hook `engine_auth_headers(key)`:
+
+- **openai** wire → `Authorization: Bearer <key>` (byte-identical to today).
+- **anthropic** wire → `x-api-key: <key>` **and** `Authorization: Bearer <key>` (LM Studio's Anthropic
+  compat authenticates via `x-api-key`; llama.cpp `--api-key` checks `Authorization`; injecting both lets
+  one stored key serve either engine convention).
+
+Tunnel mode keeps working unchanged: headers travel with the request down the tunnel and the agent relays
+them (the agent never stores the key).
+
+## 5. Response contract (success)
+
+- Byte-for-byte pass-through of engine bodies (JSON or SSE) and status codes — the #192 relay, already
+  acceptance-tested; no usage injection on this wire (§6).
+- **Model echo:** `_passthrough_json` rewrites the top-level `model` field. On the OpenAI wire it stays
+  *resolved concrete* (today's behavior, useful when a profile picked the copy). On the Anthropic wire it
+  echoes the **requested name** — the client-visible alias — so Claude Code sees its own model string back.
+- Engine-produced error bodies (4xx/5xx) pass through untouched: an Anthropic-speaking engine already
+  answers in the Anthropic envelope, and the router does not rewrite another API's errors.
+
+## 6. Streaming contract
+
+- The full Anthropic event sequence relays unchanged: `message_start` (with the nested `usage` the scanner
+  reads), `content_block_start/delta/stop` (text / `input_json_delta` / `thinking_delta` /
+  `signature_delta`), `message_delta` (final `output_tokens`), `message_stop`, `ping`, and engine-emitted
+  `error` events.
+- Keep-alive on upstream silence stays the existing SSE **comment** injection (`: …` frames) — comments are
+  no-ops to Anthropic SDKs and are not part of any event.
+- Mid-stream upstream failure: the stream ends where the engine stopped (identical to the OpenAI wire
+  today). If the engine emitted an Anthropic `error` event before dying, it relayed. The router
+  **synthesizes no error events** in v1.
+- Client disconnect keeps the existing cancel semantics (#169), queued and in-flight alike.
+- `_USAGE_INJECT_PATHS` stays OpenAI-only: Anthropic streams carry usage in their own events, so this wire
+  gets no `stream_options` injection and no usage-event suppression (#192 decision, restated).
+
+## 7. Error envelope (router-generated errors only)
+
+Router-raised errors on Anthropic routes render in the Anthropic shape
+`{"type":"error","error":{"type":…,"message":…}}`. Mechanism: `OpenAIAPIError` carries the endpoint's
+protocol and the exception handler renders per protocol; OpenAI-route rendering is untouched. Engine-served
+errors bypass this table (they are pass-through, §5).
+
+| Router condition (OpenAI-wire today) | Anthropic rendering |
+|---|---|
+| 401 `missing_key` / `invalid_api_key` | 401 `authentication_error` |
+| 403 `ip_not_allowed` (§11 allow list) | 403 `permission_error` |
+| 404 `model_not_found` — genuinely unknown model **or cross-protocol request** (#192: protocol mismatch is invisible candidacy; the #32 unknown-vs-unavailable classification is reused) | 404 `not_found_error` |
+| 503 `model_unavailable` + `Retry-After` (#32: model lives only on a currently unavailable server) | 529 `overloaded_error`, `Retry-After` preserved |
+| 413 body cap | 413 `request_too_large` |
+| 400 malformed JSON / missing required key (§2) | 400 `invalid_request_error` |
+| 429 per-key rate cap | 429 `rate_limit_error` |
+| router-internal failure (500) | 500 `api_error` |
+
+An engine's own cold-model `503 + Retry-After` is engine-served, therefore pass-through, not remapped.
+
+## 8. Usage → RequestLog columns (Phase 5)
+
+The cost plumbing (#159/#162) already understands Anthropic spellings; Phase 5 makes the mapping explicit
+by moving usage extraction behind a `WireAdapter.usage(payload)` hook (the stream side is already the
+adapter's scanner):
+
+| Anthropic usage field | RequestLog column |
+|---|---|
+| `input_tokens` | `prompt_tokens` |
+| `cache_creation_input_tokens` | added into `prompt_tokens` (charged at the base in-price) |
+| `cache_read_input_tokens` | `cached_tokens` (charged at the #162 cached price) |
+| `output_tokens` | `completion_tokens` |
+
+Documented approximation: Anthropic prices cache *writes* at a 1.25× premium, which the router's two-price
+model (base in / cached in) cannot express — cache writes are billed as ordinary input. `None` stays
+`None` when a field is unreported (#66 discipline: never a fabricated 0).
+
+## 9. `POST /v1/messages/count_tokens`
+
+- Routed as a normal request: eligibility (protocol-filtered), warm gate, queue/slots, failover — counting
+  is exact only when the model is resident, which is the warm gate's whole point. Candidates lacking the
+  route (`404`/`405` ∈ `_UNSUPPORTED`) fail over like any missing endpoint (`retry_on_missing=True`).
+- If **no** candidate serves the endpoint, the router answers with a documented heuristic estimate:
+  `input_tokens = max(1, ceil(chars / 4))` over the serialized string content of `system`, `messages`
+  (including tool results), and the `tools` JSON schemas — enough for context-budget UIs, explicitly not
+  billed data. The response is `{"input_tokens": N, "estimated": true}`.
+- The estimate response logs a normal completed RequestLog row with token columns `None`: a response-side
+  estimate must not pollute usage/cost analytics (#66).
+- Landscape: llama.cpp and vLLM serve the endpoint natively; Ollama 0.14 does not → estimate path; LM
+  Studio's native availability is verified per engine in Phase 8 live validation.
+
+## 10. Model-name alias mapping — **profiles as aliases** (no new schema)
+
+Claude Code requests `claude-*`-style names; engines host concrete ids. Decision: use the existing
+virtual-profile machinery (#82/#141/#168) as the alias surface — zero migration, zero new routing code.
+
+- Operators bake profiles whose **name is the alias** (`claude-sonnet-4-5-20250929` — valid profile slug
+  `[A-Za-z0-9_.-]`), with a pool of concrete routable ids. Bake them via REST, web settings, config
+  export, or MCP as usual.
+- Resolution is already exactly what aliases need (post-#192 it is protocol-filtered): bare name resolves
+  concrete-model-first, then accessible profile (own-profile preferred, else unambiguous); qualified
+  `<owner>/<profile>` pins to that owner's alias. Pool ranking/stickiness (#82) then chooses the concrete
+  copy per server, and pool models on **Anthropic-ineligible servers are invisible** to Anthropic requests.
+- The §5 echo rule makes the alias round-trip clean: Claude Code sends `claude-sonnet-4-5-…`, gets it
+  back, while RequestLog records the concrete resolved id for analytics (#33).
+- Listing asymmetry (decision): `GET /v1/models` in Anthropic shape lists **concrete ids only**. Profiles
+  are user constructs with namespacing semantics, not engine models; the alias recipe is documented for
+  the snippet (`ANTHROPIC_MODEL` may name either a concrete id or a fleet-baked profile alias). Surfacing
+  profile names in the listing is a follow-up if model pickers turn out to need it.
+
+## 11. `GET /v1/models` — Anthropic listing shape
+
+Shape selected by the **presence of the `anthropic-version` request header** (Anthropic SDKs send it on
+every request; OpenAI clients never do — the OpenAI listing is byte-identical for every existing client).
+
+```json
+{"data": [{"type": "model", "id": "<model_id>", "display_name": "<model_id>",
+           "created_at": "<ISO-8601, when the router first saw the server>"}],
+ "has_more": false, "first_id": "<first id>", "last_id": "<last id>"}
+```
+
+Scope: concrete models on servers that are authorized **and anthropic-eligible** (`protocols_json`
+contains `anthropic`) — the same visibility rule as routing, so a server not routable on this wire never
+appears in the listing. Empty listing → `{"data": [], "has_more": false, "first_id": null, "last_id":
+null}`. No pagination in v1 (`has_more` always false).
+
+## 12. Phase → commit map (each commit names #163)
+
+1. **Design pass** — this document. ✅
+2. **Mount the door:** `POST /v1/messages` route (streaming works immediately via #192), Anthropic-shape
+   `GET /v1/models` switch, `x-api-key` added to `_DROP_REQUEST_HEADERS`, engine-credential injection
+   moved behind `WireAdapter.engine_auth_headers`. Tests drive the *mounted* routes end-to-end (the
+   dark-route test in `tests/test_anthropic_passthrough.py` flips to a live-route assertion).
+3. **Streaming acceptance:** `ping` relay, engine `error`-event relay, tool-delta (`input_json_delta`)
+   frames, keepalive-comment interaction, disconnect/abort semantics.
+4. **Field pass-through acceptance:** `system`, tools / `tool_use` / `tool_result` / `tool_choice`,
+   thinking blocks, `stop_sequences`, sampling params, `metadata` — a mock engine that echoes what it
+   received proves the envelope is validated but untranslated. (LM Studio live check deferred to Phase 8.)
+5. **`count_tokens`** + the §8 usage-mapping hook + estimate fallback with its logging discipline.
+6. **Aliases:** tests pinning the profile-as-alias recipe end-to-end (Claude-style name → profile →
+   concrete engine copy, echo rule, protocol filtering), docs for the recipe. No new machinery expected;
+   if tests expose a gap, fix it here.
+7. **Anthropic error envelope** (§7 renderer + mapping table), `x-api-key` credential acceptance,
+   `anthropic-version`/`anthropic-beta` pass-through assertions.
+8. **Snippets + docs:** `snippets.py` Claude Code text switches to the router-direct native path (the
+   shim text is removed outright — this is *why* the ticket exists); `docs/api.md` gains the Anthropic
+   surface; live validation on the maintainer fleet (5700xt LM Studio ≥0.4.1 — engine restart tracked in
+   #190 — and box-anon oMLX after its native-Anthropic check). No load on non-owned servers.
+
+Push gate: a full `make check` before each push of a phase group (the ticket's "full `make check` gate
+before the series pushes").
+
+## 13. Explicit non-goals for v1
+
+Cross-protocol translation (any direction); hosted Anthropic / cloud upstreams (#57); `?beta=true`
+endpoint semantics; inventing engine features or re-validating engine-owned fields; usage injection on
+the Anthropic wire; synthetic mid-stream error events; caching/heuristic token accounting beyond the §9
+estimate; surfacing profile names in the model listing.
