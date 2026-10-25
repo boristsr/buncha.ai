@@ -1,0 +1,52 @@
+"""llama.cpp server (#87 detection: ``/props`` general/model config; #84/#85 enrichment:
+``n_ctx`` plus server-level ``embedding`` and a per-model ``mmproj`` (vision); #139 hint:
+``owned_by="llama.cpp"``/``"llamacpp"``)."""
+from __future__ import annotations
+
+from ...models import EngineType
+from .base import EngineAdapter, Match, ProbeCache, register
+
+
+@register
+class LlamaCppAdapter(EngineAdapter):
+    engine = EngineType.llama_cpp
+    priority = 50  # /props runs after the combined /health claims so Strata's /props cannot be claimed here
+    owned_by = ("llama.cpp", "llamacpp")
+    fallback_priority = 30
+
+    async def detect(self, probe: ProbeCache, model_entries: list) -> Match | None:
+        # llama.cpp server: /props exposes general/model config (n_ctx, mmproj).
+        data = await probe.json("/props")
+        if isinstance(data, dict) and ("general" in data or "model" in data or "n_ctx" in data):
+            general = data.get("general")
+            version = general.get("version") if isinstance(general, dict) else data.get("version")
+            return Match(str(version) if version is not None else None)
+        return None
+
+    async def enrich(self, probe: ProbeCache, model_ids: list[str]) -> dict[str, dict] | None:
+        props = await probe.json("/props")
+        if not isinstance(props, dict):
+            return {}
+        general = props.get("general") if isinstance(props.get("general"), dict) else {}
+        model = props.get("model") if isinstance(props.get("model"), dict) else {}
+        ctx = general.get("n_ctx") or props.get("n_ctx")
+        ctx = ctx if isinstance(ctx, int) else None
+
+        caps: dict[str, bool] = {}
+        if isinstance(general.get("embedding"), bool):
+            caps["embedding"] = general["embedding"]
+        mmproj = model.get("mmproj")
+        if isinstance(mmproj, str):
+            caps["vision"] = bool(mmproj.strip())
+
+        # /props describes the currently loaded model. Applying its context to every advertised model
+        # is only sound for a single-model llama-server; for multi-model hosts leave per-model context
+        # unknown rather than guess.
+        single = len(model_ids) == 1
+        out: dict[str, dict] = {}
+        for mid in model_ids:
+            out[mid] = {
+                "context_length": ctx if single else None,
+                "capabilities": dict(caps),
+            }
+        return out

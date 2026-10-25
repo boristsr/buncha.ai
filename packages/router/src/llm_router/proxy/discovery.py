@@ -16,18 +16,14 @@ from ..models import ConnectMode, EngineType, ModelStatus, Server, ServerModel, 
 from ..notify import ServerStatusChanged, emit
 from ..routing.warmth import invalidate_server
 from ..tunnel.registry import registry
-from .engine_enrich import enrich_models, normalize_capabilities
+from .engine_enrich import enrich_models
 from .engine_fingerprint import fingerprint_engine
+from .engines import adapter_for, enriches, normalize_capabilities
 from .transport import build_client
 
 _READY = {"ready", "loaded", "running", "online"}
 _LOADING = {"loading", "warming", "starting", "partial"}
 _UNLOADED = {"unloaded", "evicted", "not loaded", "not-loaded", "cold", "offloaded"}
-
-# Engine families whose native endpoint carries context length and capabilities (#84, #85).
-_ENRICH_ENGINES = {
-    EngineType.lmstudio.value, EngineType.llama_cpp.value, EngineType.ollama.value, EngineType.strata.value,
-}
 
 
 def _normalize_load_state(entry: dict) -> ModelStatus:
@@ -220,10 +216,13 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
         # loaded, and a rebooted engine advertises everything as available while hosting nothing.
         advertised_ids = [str(e["id"]) for e in entries if isinstance(e, dict) and e.get("id")]
         to_enrich = advertised_ids if force_reprobe or recovering else [m for m in advertised_ids if m not in known_ids]
-        if to_enrich and effective_engine in _ENRICH_ENGINES:
-            # Ollama fans out one /api/show per model, so bound it to the new models; the other
-            # families answer everything in a single call and use the full advertised set.
-            ids_for_engine = to_enrich if effective_engine == EngineType.ollama.value else advertised_ids
+        # #192 Seam A: whether the family enriches is derived from the adapter registry —
+        # no hand-maintained engine set. Families whose adapter fans out per model (Ollama's
+        # /api/show) bound the fan-out to the new models; the other families answer everything
+        # in a single call and use the full advertised set.
+        adapter = adapter_for(effective_engine)
+        if to_enrich and adapter is not None and enriches(adapter):
+            ids_for_engine = to_enrich if adapter.enrich_fanout else advertised_ids
             enrichment = await enrich_models(client, effective_engine, ids_for_engine)
     except Exception as exc:  # transport offline / engine unreachable
         log.warning("discovery_failed", server_id=server_id, error=str(exc))

@@ -1,0 +1,87 @@
+"""Strata (llama.cpp serving stack) — #87 detection via ``/health`` ``service: "strata"`` with
+version from ``/metrics`` ``engine.version`` (fallback ``/props`` ``build_info`` "Strata <version>"),
+plus a metrics-only fallback claim for deployments whose ``/health`` is unreachable; #84/#85
+enrichment via ``/models`` ``meta.n_ctx`` / ``architecture.input_modalities`` backfilled by the
+``/health`` engine context."""
+from __future__ import annotations
+
+from ...models import EngineType
+from .base import EngineAdapter, Match, ProbeCache, normalize_capabilities, register
+
+
+@register
+class StrataAdapter(EngineAdapter):
+    engine = EngineType.strata
+    priority = 30  # the combined /health probe must claim Strata BEFORE the llama.cpp and vLLM
+    # probes a Strata endpoint would otherwise partly satisfy (its /metrics carries strata:*
+    # series; its /props has no top-level general/model/n_ctx).
+
+    async def detect(self, probe: ProbeCache, model_entries: list) -> Match | None:
+        data = await probe.json("/health")
+        if isinstance(data, dict) and str(data.get("service", "")).strip().lower() == "strata":
+            version = None
+            metrics = await probe.json("/metrics")
+            if isinstance(metrics, dict) and isinstance(metrics.get("engine"), dict):
+                v = metrics["engine"].get("version")
+                if v is not None:
+                    version = str(v)
+            if version is None:
+                props = await probe.json("/props")
+                if isinstance(props, dict) and isinstance(props.get("build_info"), str):
+                    parts = props["build_info"].strip().split()
+                    if parts and parts[0].lower() == "strata" and len(parts) > 1:
+                        version = parts[-1]
+            return Match(version)
+        return None
+
+    async def enrich(self, probe: ProbeCache, model_ids: list[str]) -> dict[str, dict] | None:
+        """Strata nests each model's context in ``meta.n_ctx`` and its input types in
+        ``architecture.input_modalities`` (image -> vision). The engine context from ``/health`` fills
+        any advertised model Strata lists but has not loaded (its ``meta`` is then absent)."""
+        data = await probe.json("/models") or await probe.json("/v1/models")
+        out: dict[str, dict] = {}
+        if isinstance(data, dict) and isinstance(data.get("data"), list):
+            for obj in data["data"]:
+                if not isinstance(obj, dict) or not obj.get("id"):
+                    continue
+                meta = obj.get("meta") if isinstance(obj.get("meta"), dict) else {}
+                ctx = meta.get("n_ctx")
+                arch = obj.get("architecture") if isinstance(obj.get("architecture"), dict) else {}
+                out[str(obj["id"])] = {
+                    "context_length": ctx if isinstance(ctx, int) else None,
+                    "capabilities": normalize_capabilities(arch.get("input_modalities")),
+                }
+        if not out or any(v["context_length"] is None for v in out.values()):
+            health = await probe.json("/health")
+            engine_ctx = health.get("max_context") if isinstance(health, dict) else None
+            engine_ctx = engine_ctx if isinstance(engine_ctx, int) else None
+            images = isinstance(health, dict) and health.get("images") is True
+            if engine_ctx is not None or images:
+                for mid in model_ids:
+                    entry = out.setdefault(mid, {"context_length": None, "capabilities": {}})
+                    if entry["context_length"] is None and engine_ctx is not None:
+                        entry["context_length"] = engine_ctx
+                    if images:
+                        entry["capabilities"].setdefault("vision", True)
+        return out
+
+
+@register
+class StrataMetricsClaim(EngineAdapter):
+    """Strata deployments whose ``/health`` is unreachable still expose their distinctive
+    Prometheus namespace (``strata:*``). This secondary claim carries it into the registry at
+    priority 55 — after llama.cpp's ``/props`` probe and before vLLM's ``/metrics`` claim — so
+    the old chain's probe order and its "``strata:*`` beats ``vllm:*``" rule are reproduced
+    exactly. It carries no native reads of its own: enrichment and load state belong to
+    ``StrataAdapter`` (the lower priority wins ``adapter_for``)."""
+
+    engine = EngineType.strata
+    priority = 55
+
+    async def detect(self, probe: ProbeCache, model_entries: list) -> Match | None:
+        # Match the series prefix, not the bare word, so a vLLM server that merely mentions
+        # "strata" in a model label is not misread.
+        text = await probe.text("/metrics")
+        if text is not None and "strata:" in text:
+            return Match()
+        return None

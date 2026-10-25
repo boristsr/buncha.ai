@@ -1,9 +1,11 @@
-"""Fresh engine-side load state for admission decisions (#103 Tier 1).
+"""Fresh engine-side load state for admission decisions (#103 Tier 1, #192 Seam A).
 
 Discovery refreshes ``ServerModel.status`` on the health cadence, but a single-model
 engine can swap models inside those seconds — a minutes-old status is too stale to gate
 admission on. `load_state_map` reads the engine's native endpoint on demand (warmth.py
-caches the result for a couple of seconds):
+caches the result for a couple of seconds). The families that publish load state are
+adapters in the engine-adapter registry (``proxy/engines/``, Seam A), and the set is
+derived from which adapters define ``load_state`` — no hand-maintained set:
 
 * LM Studio — ``/api/v0/models`` reports a per-model ``state`` (``loaded`` /
   ``loading`` / ``not-loaded``) that its OpenAI ``/v1/models`` list omits.
@@ -19,17 +21,14 @@ from sqlmodel import select
 
 from ..db import get_session_factory
 from ..logging_config import get_logger
-from ..models import EngineType, Server, ServerModel
-from .engine_enrich import _get_json
+from ..models import Server, ServerModel
+from .engines import LOADED, LOADING, NOT_LOADED, ProbeCache, state_adapter_for
 from .transport import build_client
 
-LOADED = "loaded"
-LOADING = "loading"
-NOT_LOADED = "not-loaded"
+# Re-exported from the registry base so existing imports (warmth.py) keep working.
+__all__ = ["LOADED", "LOADING", "NOT_LOADED", "load_state_map"]
 
 log = get_logger("engine_state")
-
-_ENGINES_WITH_STATE = {EngineType.lmstudio.value, EngineType.ollama.value}
 
 
 async def _advertised_model_ids(server_id: int) -> list[str]:
@@ -45,48 +44,19 @@ async def _advertised_model_ids(server_id: int) -> list[str]:
     return [row.model_id for row in rows]
 
 
-def _lmstudio_states(data: object) -> dict[str, str] | None:
-    if not isinstance(data, dict) or not isinstance(data.get("data"), list):
-        return None
-    out: dict[str, str] = {}
-    for obj in data["data"]:
-        if not isinstance(obj, dict) or not obj.get("id"):
-            continue
-        raw = str(obj.get("state", "")).strip().lower()
-        if raw in ("loaded", "ready"):
-            out[str(obj["id"])] = LOADED
-        elif raw in ("loading", "warming"):
-            out[str(obj["id"])] = LOADING
-        elif raw:  # "not-loaded" and any future spelling: the engine says it is cold
-            out[str(obj["id"])] = NOT_LOADED
-    return out or None
-
-
-def _ollama_states(data: object, model_ids: list[str]) -> dict[str, str] | None:
-    if not isinstance(data, dict) or not isinstance(data.get("models"), list):
-        return None
-    resident = {
-        str(obj["model"]) for obj in data["models"] if isinstance(obj, dict) and obj.get("model")
-    }
-    # /api/ps lists only the loaded models; every advertised model absent from it is cold.
-    return {mid: (LOADED if mid in resident else NOT_LOADED) for mid in model_ids}
-
-
 async def load_state_map(server: Server) -> dict[str, str] | None:
     """Normalized ``{model_id: loaded|loading|not-loaded}`` from the engine itself, or
     None when the engine family publishes no load state (Tier 2 probe handles those).
     A transport failure also yields None — the engine simply stays opaque this cycle."""
-    engine = server.engine_type
-    if engine not in _ENGINES_WITH_STATE:
+    adapter = state_adapter_for(server.engine_type)
+    if adapter is None:
         return None
     client = build_client(server)
     try:
-        if engine == EngineType.lmstudio.value:
-            return _lmstudio_states(await _get_json(client, "/api/v0/models"))
-        ids = await _advertised_model_ids(server.id)
-        if not ids:
-            return None
-        return _ollama_states(await _get_json(client, "/api/ps"), ids)
+        probe = ProbeCache(client)
+        # The advertised-id read is lazy: Ollama needs the advertised set to mark unlisted
+        # models cold; LM Studio's native endpoint covers everything without it.
+        return await adapter.load_state(probe, lambda: _advertised_model_ids(server.id))
     except Exception as exc:  # transport offline / engine unresponsive
         log.debug("load_state_read_failed", server_id=server.id, error=str(exc))
         return None
