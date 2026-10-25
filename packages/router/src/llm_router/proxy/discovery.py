@@ -22,7 +22,7 @@ from ..tunnel.registry import registry
 from .engine_enrich import enrich_models
 from .engine_fingerprint import fingerprint_engine
 from .engines import adapter_for, enriches, normalize_capabilities
-from .protocols import detect_protocols
+from .protocols import ANTHROPIC, detect_protocols
 from .transport import build_client
 
 _READY = {"ready", "loaded", "running", "online"}
@@ -209,7 +209,16 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
             # itself is re-derived. Nested routers are skipped: their models route through the
             # outer router's own OpenAI surface (#139).
             if engine_type != EngineType.llm_router.value:
-                protocols, protocol_signals = await detect_protocols(client)
+                # #163 Phase 2: the battery probes Anthropic-wire paths. When the server has a
+                # stored engine key, that probe must carry it the way a Messages-speaking engine
+                # expects (x-api-key too), or a keyed Anthropic engine would 401 the battery and
+                # never claim the protocol. Without a stored key the shared client is identical.
+                battery = build_client(server, ANTHROPIC) if server.engine_api_key_enc else client
+                try:
+                    protocols, protocol_signals = await detect_protocols(battery)
+                finally:
+                    if battery is not client:
+                        await battery.aclose()
                 log.info(
                     "discovery_protocols", server_id=server_id,
                     protocols=sorted(protocols), signals=protocol_signals,

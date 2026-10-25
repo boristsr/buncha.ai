@@ -177,6 +177,24 @@ class WireAdapter:
         """(prompt, completion, cached) from one relayed SSE chunk; all None when absent."""
         return _scan_sse_usage(chunk)
 
+    def engine_auth_headers(self, key: str) -> dict[str, str]:
+        """Engine-side credential headers for this wire (#163 Phase 2).
+
+        ``Server.engine_api_key_enc`` is protocol-neutral storage; the wire decides how the
+        engine expects the key. OpenAI convention is Bearer — shipped behavior.
+        """
+        return {"Authorization": f"Bearer {key}"}
+
+    def echo_model(self, requested: str | None, resolved: str | None) -> str | None:
+        """Which model name a 2xx JSON response reports back to the client (#163 Phase 2).
+
+        OpenAI ships the resolved concrete id (useful when a profile picked the copy).
+        The Anthropic wire echoes the name the client *asked for*, so a profile-alias
+        request (docs/anthropic.md §10) round-trips under the client's own name while
+        RequestLog still records the concrete resolution for analytics.
+        """
+        return resolved
+
 
 class OpenAIWireAdapter(WireAdapter):
     """Today's OpenAI passthrough, unchanged: every hook is the shipped behavior."""
@@ -192,6 +210,18 @@ class AnthropicWireAdapter(WireAdapter):
 
     def scan_stream_usage(self, chunk: bytes) -> tuple[int | None, int | None, int | None]:
         return _scan_anthropic_sse_usage(chunk)
+
+    def engine_auth_headers(self, key: str) -> dict[str, str]:
+        # Anthropic-compat engines authenticate differently per project: LM Studio reads
+        # x-api-key, llama.cpp --api-key checks Authorization. Injecting both lets one
+        # stored engine key serve either convention.
+        return {"x-api-key": key, "Authorization": f"Bearer {key}"}
+
+    def echo_model(self, requested: str | None, resolved: str | None) -> str | None:
+        # Claude-style clients ask for alias names (docs/anthropic.md §10); the response
+        # must come back under the name the client sent, not the concrete copy the pool
+        # picked. Engine-side bodies still carry the resolved id (§2 asymmetry).
+        return requested if requested is not None else resolved
 
 
 WIRES: dict[str, WireAdapter] = {

@@ -1,17 +1,20 @@
-"""Anthropic pass-through acceptance (#192 Seam B): the protocol-pluggable hot path.
+"""Anthropic pass-through acceptance (#192 Seam B + #163 Phase 2): the door is mounted.
 
-The client-facing `/v1/messages` route is #163's front door; this exercises the machinery
-underneath it by driving ``_handle`` directly with a synthetic request, exactly as the route
-would dispatch it: protocol-filtered candidate eligibility, forwarding on the wire adapter's
-engine-side path, queue/slot admission, failover, and usage accounting read from Anthropic's
-own spellings (``input_tokens`` / ``output_tokens`` / ``cache_read_input_tokens``, and the
-``message_start`` / ``message_delta`` events of a Messages stream). The mock engines speak
-Anthropic on ``/v1/messages``; only the OpenAI-pinned one also carries a chat route, so zero
-hits on the chat side of the anthropic-pinned engine proves nothing crossed protocols.
+``POST /v1/messages`` is now live for clients, and the suite covers both layers. Unit level
+drives ``_handle`` directly, as the #192 commit did: protocol-filtered candidate eligibility,
+forwarding on the wire adapter's engine-side path, queue/slot admission, failover, and usage
+accounting read from Anthropic's own spellings (``input_tokens`` / ``output_tokens`` /
+``cache_read_input_tokens``, and the ``message_start`` / ``message_delta`` events of a
+Messages stream). End-to-end traffic runs through the *mounted* routes of the real app under
+uvicorn: Bearer router keys, both listing shapes of ``GET /v1/models`` (the
+``anthropic-version`` header switches them), client credentials that never reach an engine
+host, the stored engine key arriving in the shape the Anthropic wire says the engine expects
+(under the warm gate too), and the profile-alias round-trip that echoes the requested name.
 
 OpenAI traffic through the new filter is covered on the same pair: the OpenAI-pinned server
-still answers chat requests byte-verified, and a cross-protocol model request 404s exactly
-like a genuinely unknown model (no route, not "temporarily unavailable").
+still answers chat requests byte-verified, the OpenAI listing shape is untouched (profiles
+and all), and a cross-protocol model request 404s exactly like a genuinely unknown model
+(no route, not "temporarily unavailable") — on the mounted route too.
 """
 from __future__ import annotations
 
@@ -20,6 +23,7 @@ import json
 import os
 import socket
 
+import httpx
 import uvicorn
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -27,11 +31,15 @@ from sqlmodel import select
 
 from llm_router.auth.keys import KeyPrincipal
 from llm_router.auth.tokens import generate_client_key, hash_token
+from llm_router.config import get_settings
 from llm_router.db import get_session_factory
-from llm_router.models import ClientKey, ConnectMode, KeyPriority, RequestLog, Server, ServerModel, User
+from llm_router.main import app as router_app
+from llm_router.models import (ClientKey, ConnectMode, KeyPriority, RequestLog, Server,
+                               ServerModel, User, VirtualProfile)
 from llm_router.proxy.errors import OpenAIAPIError
 from llm_router.proxy.protocols import ANTHROPIC, KNOWN_PROTOCOLS, OPENAI
 from llm_router.proxy.router import (
+    _DROP_REQUEST_HEADERS,
     _ENDPOINTS,
     _PATH_FAMILIES,
     _WARM_GATE_PATHS,
@@ -40,6 +48,7 @@ from llm_router.proxy.router import (
     _scan_sse_usage,
     _usage_pair,
 )
+from llm_router.proxy.transport import build_client
 from llm_router.proxy.wire import (
     WIRES,
     AnthropicWireAdapter,
@@ -47,6 +56,7 @@ from llm_router.proxy.wire import (
     _scan_anthropic_sse_usage,
     wire_for,
 )
+from llm_router.security import encrypt_secret
 from llm_router.routing.log_writer import flush_logs
 
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
@@ -96,15 +106,18 @@ def _chat_json(model: str) -> dict:
 class _Engine:
     """Mock engine serving Anthropic on /v1/messages; optionally OpenAI chat too.
 
-    Counts route hits and peak in-flight messages, and records the exact JSON bodies the
-    router forwarded, so pass-through (no injection, no rewrite surprises) is assertable."""
+    Counts route hits and peak in-flight messages, records the exact JSON bodies and request
+    headers the router forwarded (credential drops and injections are assertable), and can
+    demand a specific ``x-api-key`` — standing in for LM Studio-style keyed engines."""
 
     def __init__(self, *, chat: bool = False, fail_messages: bool = False,
-                 sleep_s: float = 0.0) -> None:
+                 sleep_s: float = 0.0, require_x_api_key: str | None = None) -> None:
         self.chat = chat
         self.fail_messages = fail_messages
         self.sleep_s = sleep_s
+        self.require_x_api_key = require_x_api_key
         self.bodies: list[dict] = []
+        self.headers_seen: list[dict[str, str]] = []
         self.hits: dict[str, int] = {}
         self.inflight = 0
         self.peak_inflight = 0
@@ -126,6 +139,11 @@ class _Engine:
         async def _messages(request: Request) -> Response:
             body = await request.json()
             self.bodies.append(body)
+            self.headers_seen.append(dict(request.headers))
+            if self.require_x_api_key and request.headers.get("x-api-key") != self.require_x_api_key:
+                return JSONResponse(status_code=401, content={
+                    "type": "error",
+                    "error": {"type": "authentication_error", "message": "bad or missing x-api-key"}})
             self.inflight += 1
             self.peak_inflight = max(self.peak_inflight, self.inflight)
             try:
@@ -193,15 +211,22 @@ async def _admin_id() -> int:
 
 
 async def _seed_server(owner_id: int, port: int, *, name: str, protocols: list[str],
-                       models: list[str], max_concurrent: int = 4) -> int:
+                       models: list[str], max_concurrent: int = 4,
+                       single_model: bool = False,
+                       engine_key: str | None = None) -> int:
     """Direct-mode server pinned to ``protocols`` with seeded ready model rows — no discovery,
-    so the pin is exactly what the admin override would write."""
+    so the pin is exactly what the admin override would write. ``engine_key`` stores an
+    encrypted engine credential exactly as the admin form does (#163 Phase 2); ``single_model``
+    arms the warm gate for the server."""
     factory = get_session_factory()
     async with factory() as session:
         server = Server(
             owner_id=owner_id, name=name, connect_mode=ConnectMode.direct,
             engine_url=f"http://127.0.0.1:{port}", max_concurrent=max_concurrent,
             protocols_json=json.dumps(protocols),
+            single_model_mode=single_model,
+            engine_api_key_enc=(encrypt_secret(get_settings().secret_key, engine_key)
+                                if engine_key else None),
         )
         session.add(server)
         await session.commit()
@@ -213,7 +238,8 @@ async def _seed_server(owner_id: int, port: int, *, name: str, protocols: list[s
     return sid
 
 
-async def _seed_principal(owner_id: int, name: str) -> KeyPrincipal:
+async def _seed_principal(owner_id: int, name: str) -> tuple[KeyPrincipal, str]:
+    """Returns ``(principal, raw)`` — the raw key drives the mounted routes end-to-end (#163)."""
     factory = get_session_factory()
     async with factory() as session:
         raw = generate_client_key()
@@ -224,7 +250,7 @@ async def _seed_principal(owner_id: int, name: str) -> KeyPrincipal:
         await session.refresh(key)
         assert key.id is not None
         return KeyPrincipal(key_id=key.id, user_id=owner_id, priority=KeyPriority.medium,
-                            privacy_mode=False, is_admin=False, client_ip="127.0.0.1")
+                            privacy_mode=False, is_admin=False, client_ip="127.0.0.1"), raw
 
 
 def _http_request(path: str, body: dict) -> Request:
@@ -291,7 +317,7 @@ async def _run_passthrough() -> None:
         admin = await _admin_id()
         sid = await _seed_server(admin, port, name="apx-direct", protocols=[ANTHROPIC],
                                  models=["apx-passthrough"])
-        principal = await _seed_principal(admin, "apx-key-direct")
+        principal, _raw = await _seed_principal(admin, "apx-key-direct")
         body = _body("apx-passthrough")
         resp = await _dispatch(principal, "/v1/messages", body)
         assert resp.status_code == 200
@@ -320,7 +346,7 @@ async def _run_stream() -> None:
         admin = await _admin_id()
         sid = await _seed_server(admin, port, name="apx-stream", protocols=[ANTHROPIC],
                                  models=["apx-stream"])
-        principal = await _seed_principal(admin, "apx-key-stream")
+        principal, _raw = await _seed_principal(admin, "apx-key-stream")
         resp = await _dispatch(principal, "/v1/messages", _body("apx-stream", stream=True))
         assert isinstance(resp, StreamingResponse)
         assert resp.status_code == 200
@@ -350,7 +376,7 @@ async def _run_protocol_filter() -> None:
                                    models=["apx-pair", "apx-solo-anth"])
         sid_b = await _seed_server(admin, port_b, name="apx-filter-b", protocols=[OPENAI],
                                    models=["apx-pair", "apx-solo-open"])
-        principal = await _seed_principal(admin, "apx-key-filter")
+        principal, _raw = await _seed_principal(admin, "apx-key-filter")
 
         # (a) Messages request → only the anthropic-pinned server is even a candidate.
         resp = await _dispatch(principal, "/v1/messages", _body("apx-pair"))
@@ -399,7 +425,7 @@ async def _run_failover() -> None:
                                   models=["apx-fail"])
         sid2 = await _seed_server(admin, port2, name="apx-fail-2", protocols=[ANTHROPIC],
                                   models=["apx-fail"])
-        principal = await _seed_principal(admin, "apx-key-fail")
+        principal, _raw = await _seed_principal(admin, "apx-key-fail")
         resp = await _dispatch(principal, "/v1/messages", _body("apx-fail"))
         assert resp.status_code == 200
         assert json.loads(resp.body) == _message_json("apx-fail")
@@ -424,7 +450,7 @@ async def _run_queue_slots() -> None:
         admin = await _admin_id()
         sid = await _seed_server(admin, port, name="apx-queue", protocols=[ANTHROPIC],
                                  models=["apx-queue"], max_concurrent=1)
-        principal = await _seed_principal(admin, "apx-key-queue")
+        principal, _raw = await _seed_principal(admin, "apx-key-queue")
         r1, r2 = await asyncio.gather(
             _dispatch(principal, "/v1/messages", _body("apx-queue")),
             _dispatch(principal, "/v1/messages", _body("apx-queue")),
@@ -437,6 +463,121 @@ async def _run_queue_slots() -> None:
         # Rows are logged at completion: the first grabbed its slot, the second waited.
         assert rows[0].queue_wait_ms is not None and rows[0].queue_wait_ms <= 50
         assert rows[1].queue_wait_ms is not None and rows[1].queue_wait_ms >= 150
+    finally:
+        await _shutdown((server, task))
+
+
+async def _run_live_routes() -> None:
+    """#163 Phase 2 end-to-end through the mounted door: both listing shapes, the credential
+    drop, cross-protocol invisibility, the alias echo, and accounting on the live route."""
+    engine_port, router_port = _free_port(), _free_port()
+    engine = _Engine(chat=True)  # both wires physically present on one mock engine
+    e_server, e_task = await _start(engine.app, engine_port)
+    try:
+        admin = await _admin_id()
+        await _seed_server(admin, engine_port, name="apx-live-a", protocols=[ANTHROPIC],
+                           models=["apx-live-anth"])
+        await _seed_server(admin, engine_port, name="apx-live-b", protocols=[OPENAI],
+                           models=["apx-live-open"])
+        principal, raw = await _seed_principal(admin, "apx-key-live")
+        factory = get_session_factory()
+        async with factory() as session:  # profile alias: OpenAI-side listing only (§11 decision)
+            session.add(VirtualProfile(owner_id=admin, name="apx-alias-claude",
+                                       entries_json=json.dumps([{"model": "apx-live-anth"}])))
+            await session.commit()
+        r_server, r_task = await _start(router_app, router_port)
+        try:
+            base = f"http://127.0.0.1:{router_port}"
+            auth = {"authorization": f"Bearer {raw}"}
+            anth = {**auth, "anthropic-version": "2023-06-01", "x-api-key": "sk-lr-visible"}
+            async with httpx.AsyncClient(base_url=base, timeout=20.0) as client:
+                # (1) non-streaming pass-through on the mounted route
+                resp = await client.post("/v1/messages", json=_body("apx-live-anth"), headers=anth)
+                assert resp.status_code == 200
+                assert resp.json() == _message_json("apx-live-anth")
+                # Client credentials (Bearer and x-api-key alike) never reach the engine host;
+                # anthropic-version rides along untouched (§3 pass-through).
+                fwd = engine.headers_seen[-1]
+                assert "authorization" not in fwd and "x-api-key" not in fwd
+                assert fwd.get("anthropic-version") == "2023-06-01"
+                # (2) streaming on the live route: byte-identical relay to a real HTTP client
+                async with client.stream("POST", "/v1/messages",
+                                         json=_body("apx-live-anth", stream=True),
+                                         headers=anth) as sresp:
+                    assert sresp.status_code == 200
+                    collected = b""
+                    async for chunk in sresp.aiter_bytes():
+                        collected += chunk
+                assert collected == b"".join(_message_events("apx-live-anth"))
+                # (3) cross-protocol model: invisible candidacy → 404 through the live route
+                resp = await client.post("/v1/messages", json=_body("apx-live-open"), headers=anth)
+                assert resp.status_code == 404
+                assert resp.json()["error"]["code"] == "model_not_found"
+                # (4a) GET /v1/models in Anthropic shape — the anthropic-version header is the
+                # switch; only anthropic-eligible servers contribute; no profiles.
+                listing = (await client.get("/v1/models", headers=anth)).json()
+                assert set(listing) == {"data", "has_more", "first_id", "last_id"}
+                assert listing["has_more"] is False
+                ids = {e["id"] for e in listing["data"]}
+                assert ids == {"apx-live-a/apx-live-anth"}
+                entry = listing["data"][0]
+                assert entry["type"] == "model" and entry["display_name"] == "apx-live-anth"
+                assert "created_at" in entry and "object" not in entry
+                assert listing["first_id"] == listing["last_id"] == "apx-live-a/apx-live-anth"
+                # (4b) the OpenAI shape is untouched — profiles included, and the same
+                # eligibility rule keeps the anthropic-only server out of it.
+                olisting = (await client.get("/v1/models", headers=auth)).json()
+                assert olisting["object"] == "list"
+                oids = {e["id"] for e in olisting["data"]}
+                assert "apx-live-b/apx-live-open" in oids
+                assert "apx-live-a/apx-live-anth" not in oids
+                assert "admin/apx-alias-claude" in oids
+                # (5) profile-alias round-trip: qualified alias → concrete copy engine-side,
+                # response echoes the requested name (§5), RequestLog keeps the concrete (§10).
+                resp = await client.post("/v1/messages", json=_body("admin/apx-alias-claude"),
+                                         headers=anth)
+                assert resp.status_code == 200
+                assert resp.json()["model"] == "admin/apx-alias-claude"
+        finally:
+            await _shutdown((r_server, r_task))
+        rows = await _rows("apx-live-anth")
+        assert len(rows) == 2 and all(r.status == 200 for r in rows)
+        assert all((r.prompt_tokens, r.completion_tokens, r.cached_tokens) == (11, 7, 3)
+                   for r in rows)
+        alias_rows = await _rows("admin/apx-alias-claude")
+        assert len(alias_rows) == 1 and alias_rows[0].status == 200
+        assert alias_rows[0].model_resolved == "apx-live-anth"
+        assert engine.hit("POST", "/v1/messages") == 3  # 1+2+alias; the 404 never touched it
+        assert engine.hit("POST", "/v1/chat/completions") == 0  # nothing crossed protocols
+    finally:
+        await _shutdown((e_server, e_task))
+
+
+async def _run_engine_credential() -> None:
+    """Stored engine key + an Anthropic engine that only accepts ``x-api-key``: the wire
+    adapter's credential shape is what authenticates. single_model_mode arms the warm gate, so
+    the internal probe rides the same headers — broken protocol threading would surface as
+    503 model_warming (the 401'd probe fails the gate), not as this 200."""
+    port = _free_port()
+    engine = _Engine(require_x_api_key="apx-engine-key")
+    server, task = await _start(engine.app, port)
+    try:
+        admin = await _admin_id()
+        await _seed_server(admin, port, name="apx-keyed", protocols=[ANTHROPIC],
+                           models=["apx-keyed"], single_model=True, engine_key="apx-engine-key")
+        principal, raw = await _seed_principal(admin, "apx-key-keyed")
+        resp = await _dispatch(principal, "/v1/messages", _body("apx-keyed"))
+        assert resp.status_code == 200
+        assert json.loads(resp.body) == _message_json("apx-keyed")
+        # warm probe + client traffic: two engine calls, both authenticated in the
+        # Anthropic wire's shape (x-api-key and Bearer — one stored key, either convention).
+        assert engine.hit("POST", "/v1/messages") == 2
+        assert engine.headers_seen and all(
+            h.get("x-api-key") == "apx-engine-key"
+            and h.get("authorization") == "Bearer apx-engine-key"
+            for h in engine.headers_seen)
+        joined = " ".join(v for h in engine.headers_seen for v in h.values())
+        assert raw not in joined  # the client's router key never traveled to the engine host
     finally:
         await _shutdown((server, task))
 
@@ -505,7 +646,7 @@ def test_messages_endpoint_declares_the_anthropic_protocol():
     assert ep.requires_model and ep.retry_on_missing and not ep.fanout
     # #150 stored defaults are OpenAI-shaped: they must not leak into a Messages body.
     assert ep.gen_params is False
-    # every route mounted today stays on the OpenAI wire, unchanged.
+    # every endpoint other than the Messages door stays on the OpenAI wire, unchanged.
     assert [e.protocol for e in _ENDPOINTS.values() if e.path != "/v1/messages"] == \
         [OPENAI] * (len(_ENDPOINTS) - 1)
     # warm gate and drain affinity apply to the new path exactly like chat.
@@ -513,13 +654,60 @@ def test_messages_endpoint_declares_the_anthropic_protocol():
     assert _PATH_FAMILIES["/v1/messages"] == "chat"
 
 
-def test_the_messages_route_is_still_dark_for_clients():
-    """#192 lands the machinery only; mounting /v1/messages for clients is #163's front door."""
+def test_the_messages_route_is_mounted_for_clients():
+    """#163 Phase 2 opened the door: the catch-all no longer answers /v1/messages. Auth runs
+    first, so an unauthenticated POST gets 401 missing_key — not endpoint_not_supported."""
     from fastapi.testclient import TestClient
 
-    from llm_router.main import app as router_app
-
     with TestClient(router_app) as client:
-        resp = client.post("/v1/messages", json=_body("dark-model"))
-    assert resp.status_code == 404
-    assert resp.json()["error"]["code"] == "endpoint_not_supported"
+        resp = client.post("/v1/messages", json=_body("mounted-model"))
+    assert resp.status_code == 401
+    assert resp.json()["error"]["code"] == "missing_key"
+
+
+def test_live_routes_serve_the_messages_door():
+    asyncio.run(_run_live_routes())
+
+
+def test_engine_key_reaches_the_engine_in_the_wires_shape():
+    asyncio.run(_run_engine_credential())
+
+
+def test_wire_adapters_shape_the_engine_credential():
+    assert wire_for(OPENAI).engine_auth_headers("kk") == {"Authorization": "Bearer kk"}
+    assert wire_for(ANTHROPIC).engine_auth_headers("kk") == {
+        "x-api-key": "kk", "Authorization": "Bearer kk"}
+
+
+def test_echo_rule_resolved_for_openai_requested_for_anthropic():
+    assert wire_for(OPENAI).echo_model("admin/apx-alias-claude", "srv/model") == "srv/model"
+    assert wire_for(ANTHROPIC).echo_model("admin/apx-alias-claude", "srv/model") == "admin/apx-alias-claude"
+    assert wire_for(ANTHROPIC).echo_model(None, "srv/model") == "srv/model"  # sticky safety net
+
+
+def test_build_client_injects_the_stored_key_in_the_wires_shape():
+    async def _go() -> None:
+        server = Server(
+            owner_id=1, name="apx-creds", connect_mode=ConnectMode.direct,
+            engine_url="http://127.0.0.1:1",
+            engine_api_key_enc=encrypt_secret(get_settings().secret_key, "apx-creds-key"),
+        )
+        c_openai = build_client(server)  # the default: today's shape, untouched
+        c_anth = build_client(server, ANTHROPIC)
+        try:
+            assert c_openai.headers.get("authorization") == "Bearer apx-creds-key"
+            assert c_openai.headers.get("x-api-key") is None
+            assert c_anth.headers.get("x-api-key") == "apx-creds-key"
+            assert c_anth.headers.get("authorization") == "Bearer apx-creds-key"
+        finally:
+            await c_openai.aclose()
+            await c_anth.aclose()
+
+    asyncio.run(_go())
+
+
+def test_client_credentials_are_dropped_before_the_engine():
+    # Both spellings of the *client* credential are engine-side dropped (#163 Phase 2);
+    # engine credentials come only from build_client's protocol-aware injection.
+    assert "x-api-key" in _DROP_REQUEST_HEADERS
+    assert "authorization" in _DROP_REQUEST_HEADERS

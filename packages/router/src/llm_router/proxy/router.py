@@ -14,9 +14,10 @@ client-disconnect cancellation.
 Every route declares its client wire protocol (#192 Seam B): dispatch consults a
 per-protocol ``WireAdapter`` (``proxy.wire``) for the engine-side path and the SSE usage
 scan, and candidate resolution keeps only servers that speak the protocol
-(``proxy.protocols``). OpenAI routes — everything mounted today — keep the verbatim
-behavior above; the Anthropic ``/v1/messages`` entry already dispatches through this
-machinery but is opened to clients by #163.
+(``proxy.protocols``). OpenAI routes keep the verbatim behavior above; the Anthropic
+``/v1/messages`` route (#163) dispatches through this same machinery on its own wire —
+same-protocol pass-through, no translation, and the client's credential (``authorization``
+or ``x-api-key``) never reaches an engine host.
 
 Upstream responses are classified before they reach the client (§7):
 - 503 + Retry-After (cold model) → forwarded, not counted against the server.
@@ -77,6 +78,10 @@ router = APIRouter(prefix="/v1", tags=["openai"])
 _DROP_REQUEST_HEADERS = {
     "host", "content-length", "authorization", "connection", "keep-alive",
     "transfer-encoding", "accept-encoding", "proxy-authorization", "te", "upgrade",
+    # #163 Phase 2: x-api-key is the Anthropic wire's *client* credential — like
+    # authorization it must never reach an engine host. Engine-side credentials come from
+    # build_client's protocol-aware injection instead.
+    "x-api-key",
 }
 _DROP_RESPONSE_HEADERS = {
     "content-length", "transfer-encoding", "connection", "keep-alive",
@@ -974,7 +979,11 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             and path in _WARM_GATE_PATHS
         ):
             warm_ok, warm_reason = await warmth.ensure_warm(
-                ch.server, resolved, engine_path, _warm_probe_body(engine_path, resolved)
+                ch.server,
+                resolved,
+                engine_path,
+                _warm_probe_body(engine_path, resolved),
+                endpoint.protocol,  # #163: the probe speaks the same wire as the request
             )
             if not warm_ok:
                 warm_skipped = True
@@ -996,7 +1005,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             # starts this clock after acquire_slot).
             start = time.monotonic()
 
-        client = build_client(ch.server)
+        client = build_client(ch.server, endpoint.protocol)
         try:
             if stream:
                 req = client.build_request("POST", engine_path, headers=headers, content=forward_body)
@@ -1081,7 +1090,10 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             await client.aclose()
             await _complete_success(ctx, ch, resolved, start, resp)
             slot.release()
-            return _passthrough_json(resp, resolved)
+            # Echo policy is per-wire (#163 Phase 2): OpenAI reports the resolved concrete
+            # id; the Anthropic wire reports back the name the client asked for, so profile
+            # aliases round-trip. The *engine-side* body was rewritten to `resolved` above.
+            return _passthrough_json(resp, wire.echo_model(requested, resolved))
         except httpx.HTTPError as exc:  # connect error / timeout → failover
             await client.aclose()
             _record_failure(ctx, ch, resolved, 0, "transport_error", start)
@@ -1137,6 +1149,21 @@ async def completions(
     db: AsyncSession = Depends(session_scope),
 ) -> Response:
     return await _handle(request, principal, db, "/v1/completions")
+
+
+@router.post("/messages")
+async def messages(
+    request: Request,
+    principal: KeyPrincipal = Depends(require_client_key),
+    db: AsyncSession = Depends(session_scope),
+) -> Response:
+    """Anthropic Messages API pass-through (#163). Same lifecycle, same machinery — the
+    wire adapter (``proxy.wire.wire_for(anthropic)``) decides the engine-side path and the
+    usage scan, and candidate resolution sees only anthropic-eligible servers. Bodies are
+    relayed unchanged in both directions; the client may authenticate with a Bearer router
+    key today (``x-api-key`` acceptance lands with the error-envelope phase, #163 Phase 7).
+    Design record: ``docs/anthropic.md``."""
+    return await _handle(request, principal, db, "/v1/messages")
 
 
 @router.post("/embeddings")
@@ -1236,11 +1263,26 @@ async def moderations(
 
 @router.get("/models")
 async def list_models(
+    request: Request,
     principal: KeyPrincipal = Depends(require_client_key),
     db: AsyncSession = Depends(session_scope),
 ) -> dict:
-    """Namespaced model ids this key may use: `server/model` concrete + `username/profile` virtual."""
-    servers = await authorized_servers(db, principal)
+    """Namespaced model ids this key may use: `server/model` concrete + `username/profile` virtual.
+
+    Two shapes, one route (#163, docs/anthropic.md §11): the Anthropic listing
+    (``type``/``display_name``/``created_at``, plus ``has_more``/``first_id``/``last_id``)
+    is served when the client identifies as an Anthropic wire via the ``anthropic-version``
+    header — every Anthropic SDK sends it, no OpenAI client ever does, so existing clients
+    see the byte-identical OpenAI shape. Both shapes honor protocol eligibility: a server
+    that does not speak the request's wire contributes no models. The Anthropic shape lists
+    concrete engine models only — virtual profiles are router constructs with namespacing
+    semantics, not models an engine hosts (alias recipe: docs/anthropic.md §10).
+    """
+    protocol = ANTHROPIC if request.headers.get("anthropic-version") else OPENAI
+    servers = [
+        s for s in await authorized_servers(db, principal)
+        if protocol in parse_protocols(s.protocols_json)
+    ]
     data: dict[str, dict] = {}
     if servers:
         server_names = {s.id: s.name for s in servers}
@@ -1261,10 +1303,25 @@ async def list_models(
             if not model_is_available(server_by_id[sm.server_id], sm.model_id):
                 continue
             public = public_id(name, sm.model_id)
-            data.setdefault(public, {
-                "id": public, "object": "model", "owned_by": name,
-                "created": int(sm.updated_at.timestamp()),
-            })
+            if protocol == ANTHROPIC:
+                data.setdefault(public, {
+                    "type": "model", "id": public, "display_name": sm.model_id,
+                    "created_at": sm.updated_at.isoformat(),
+                })
+            else:
+                data.setdefault(public, {
+                    "id": public, "object": "model", "owned_by": name,
+                    "created": int(sm.updated_at.timestamp()),
+                })
+    if protocol == ANTHROPIC:
+        # Sorted by id so first_id/last_id are stable across calls (no pagination in v1).
+        items = sorted(data.values(), key=lambda e: e["id"])
+        return {
+            "data": items,
+            "has_more": False,
+            "first_id": items[0]["id"] if items else None,
+            "last_id": items[-1]["id"] if items else None,
+        }
     # The call wants the *user id*: passing the principal object made owner-scope profiles
     # fail the equality check and vanish from the list (latent bug, found by the #99 tests —
     # only share_scope==all profiles ever appeared here).

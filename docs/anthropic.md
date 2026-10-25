@@ -86,6 +86,8 @@ them (the agent never stores the key).
 - **Model echo:** `_passthrough_json` rewrites the top-level `model` field. On the OpenAI wire it stays
   *resolved concrete* (today's behavior, useful when a profile picked the copy). On the Anthropic wire it
   echoes the **requested name** — the client-visible alias — so Claude Code sees its own model string back.
+  The echo governs 2xx **JSON** responses only: streams relay byte-for-byte, so mid-stream frames
+  (`message_start`) carry the model string the *engine* was given — the concrete id it hosts.
 - Engine-produced error bodies (4xx/5xx) pass through untouched: an Anthropic-speaking engine already
   answers in the Anthropic envelope, and the router does not rewrite another API's errors.
 
@@ -180,8 +182,9 @@ Shape selected by the **presence of the `anthropic-version` request header** (An
 every request; OpenAI clients never do — the OpenAI listing is byte-identical for every existing client).
 
 ```json
-{"data": [{"type": "model", "id": "<model_id>", "display_name": "<model_id>",
-           "created_at": "<ISO-8601, when the router first saw the server>"}],
+{"data": [{"type": "model", "id": "<namespaced public id, `server/model`>",
+           "display_name": "<engine-side model id>",
+           "created_at": "<ISO-8601, when the router last saw the model>"}],
  "has_more": false, "first_id": "<first id>", "last_id": "<last id>"}
 ```
 
@@ -193,10 +196,12 @@ null}`. No pagination in v1 (`has_more` always false).
 ## 12. Phase → commit map (each commit names #163)
 
 1. **Design pass** — this document. ✅
-2. **Mount the door:** `POST /v1/messages` route (streaming works immediately via #192), Anthropic-shape
-   `GET /v1/models` switch, `x-api-key` added to `_DROP_REQUEST_HEADERS`, engine-credential injection
-   moved behind `WireAdapter.engine_auth_headers`. Tests drive the *mounted* routes end-to-end (the
-   dark-route test in `tests/test_anthropic_passthrough.py` flips to a live-route assertion).
+2. **Mount the door:** ✅ `POST /v1/messages` route (streaming worked immediately via #192), Anthropic-shape
+   `GET /v1/models` switch (and the same eligibility rule applied to both listing shapes), `x-api-key` added
+   to `_DROP_REQUEST_HEADERS`, engine-credential injection moved behind `WireAdapter.engine_auth_headers`
+   (warm probe and discovery battery threaded too), and the per-wire response echo via
+   `WireAdapter.echo_model` — profile aliases round-trip through the live route. End-to-end tests drive the
+   *mounted* routes (the dark-route test flipped to a live 401-before-routing assertion).
 3. **Streaming acceptance:** `ping` relay, engine `error`-event relay, tool-delta (`input_json_delta`)
    frames, keepalive-comment interaction, disconnect/abort semantics.
 4. **Field pass-through acceptance:** `system`, tools / `tool_use` / `tool_result` / `tool_choice`,

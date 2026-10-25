@@ -42,6 +42,7 @@ from ..config import get_settings
 from ..logging_config import get_logger
 from ..models import Server
 from ..proxy.engine_state import LOADED, LOADING, load_state_map
+from ..proxy.protocols import OPENAI
 from ..proxy.transport import build_client
 from .scheduler import scheduler_registry
 
@@ -131,7 +132,9 @@ async def _native_map(server: Server) -> dict[str, str] | None:
         return states
 
 
-async def _probe(server: Server, model: str, path: str, probe_body: dict) -> tuple[bool, str]:
+async def _probe(
+    server: Server, model: str, path: str, probe_body: dict, protocol: str = OPENAI
+) -> tuple[bool, str]:
     """Tier 2 (and Tier 1 not-loaded): an internal 1-token request that carries the
     engine through the load. The caller holds this request's scheduler slot across the
     probe; the scheduler's probing gate keeps same-model waiters queued until it ends.
@@ -153,12 +156,14 @@ async def _probe(server: Server, model: str, path: str, probe_body: dict) -> tup
                  waited_s=settings.warm_probe_wait_s)
         return False, "probe_busy"
     try:
-        return await _probe_under_gate(server, model, path, probe_body)
+        return await _probe_under_gate(server, model, path, probe_body, protocol)
     finally:
         gate.release()
 
 
-async def _probe_under_gate(server: Server, model: str, path: str, probe_body: dict) -> tuple[bool, str]:
+async def _probe_under_gate(
+    server: Server, model: str, path: str, probe_body: dict, protocol: str = OPENAI
+) -> tuple[bool, str]:
     """The probe proper, run engine-exclusively. The world may have moved while this
     arrival queued behind the gate, so re-derive the verdict before touching the engine:
     warm → admit, cooling → refuse, native LOADED (warmed meanwhile) → admit."""
@@ -181,7 +186,7 @@ async def _probe_under_gate(server: Server, model: str, path: str, probe_body: d
     start = time.monotonic()
     status: int | None = None
     try:
-        client = build_client(server)
+        client = build_client(server, protocol)
         try:
             resp = await client.post(
                 path,
@@ -234,13 +239,16 @@ async def _probe_under_gate(server: Server, model: str, path: str, probe_body: d
     return False, "probe_failed"
 
 
-async def ensure_warm(server: Server, model: str, path: str, probe_body: dict) -> tuple[bool, str]:
+async def ensure_warm(
+    server: Server, model: str, path: str, probe_body: dict, protocol: str = OPENAI
+) -> tuple[bool, str]:
     """May this request be handed to the engine now?
 
     Returns ``(ok, reason)``. When ok is False the caller must skip this candidate
     (failover semantics, no client-visible attempt happened); the reason drives the
     client-facing 503 `model_warming` fallback and its Retry-After when no candidate
-    could serve.
+    could serve. ``protocol`` (#163 Phase 2) shapes the probe's credentials: a Messages
+    probe reaches a keyed Anthropic engine the way that engine expects to be authenticated.
     """
     settings = get_settings()
     if not settings.warm_guard_enabled:
@@ -277,4 +285,4 @@ async def ensure_warm(server: Server, model: str, path: str, probe_body: dict) -
             return False, "loading_timeout"
         # state == NOT_LOADED, or the model is absent from the native map: probe.
 
-    return await _probe(server, model, path, probe_body)
+    return await _probe(server, model, path, probe_body, protocol)
