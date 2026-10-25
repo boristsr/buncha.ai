@@ -493,19 +493,27 @@ Both are scoped like the server CRUD surface: an admin sees every server, a norm
 ### Users (`/users`) — admin only
 - `GET /users`, `POST /users` `{username, password, email, is_admin}`, `GET/PATCH /users/{id}`.
 - Pending signups: `GET /users/pending`, `POST /users/pending/{id}/approve`, `DELETE /users/pending/{id}`.
-- **Account disable / delete semantics — answer of record (#142).** *Disable* is a credential
-  kill-switch, **not** a fleet kill-switch: sessions die immediately (cookies re-check `is_active`
-  every request), admin tokens go inert, and client keys stop authenticating once the ≤60 s
-  process-local key cache ages out — but the disabled owner's servers stay online, health-probed, and
-  routable to everyone they are shared with (grants survive, though invisible in the share picker),
-  consistent with the server-level "disable = drain, not cut" precedent (#124, row above). *Delete*
-  anonymizes the user into a tombstone, revokes their keys (cache cleared), tombstones their servers
-  (`status=offline`, tunnel token/engine key wiped, analytics preserved, tunnel **reconnects** refused)
-  and deletes grants *to* them — but it does **not** close a live tunnel socket (the agent keeps its
-  WS until its next handshake; re-`DELETE /servers/{id}` on the tombstone closes it) and does not
-  touch virtual profiles. "Disable drains the fleet" and "admin claims orphaned servers" are
-  explicitly *not* adopted semantics. The actionable gaps this audit found (socket close on tombstone,
-  profile cascade, grant-target validation, cache clear on disable) are tracked as hardening ticket #168.
+- **Account disable / delete semantics — answer of record (#142, revisited 2026-10-26).**
+  *Disable* is a credential **and** fleet kill-switch: sessions die immediately (cookies re-check
+  `is_active` every request), admin tokens go inert, client keys stop authenticating once the
+  ≤60 s process-local key cache ages out, and **every live server the account owns is flipped to
+  `enabled = False` in the same transaction** ("no user, no server") — the same manual switch as
+  #33, so the fleet drops out of routing eligibility at once. The drain semantics still hold:
+  in-flight and queued work is not cut, and tunnel sockets stay connected (the #124
+  "drain, not cut" precedent, row above). **No path may re-enable a disabled owner's servers** —
+  REST `/enable`, the PATCH `enabled` field, and the SSR Enable form all refuse (409 / error
+  flash) while the owner's account is inactive, so whoever triggered the disable cannot keep
+  running the account's fleet while the owner is locked out of their own administration.
+  Reactivating the user does *not* auto-restore servers; an explicit per-server enable (by owner
+  or admin) is required, and is unblocked only once the owner is active. *Delete* anonymizes the
+  user into a tombstone, revokes their keys (cache cleared), tombstones their servers
+  (`status=offline`, tunnel token/engine key wiped, analytics preserved, tunnel **reconnects**
+  refused) and deletes grants *to* them — but it does **not** close a live tunnel socket (the
+  agent keeps its WS until its next handshake; re-`DELETE /servers/{id}` on the tombstone closes
+  it) and does not touch virtual profiles. "Admin claims orphaned servers" remains an explicitly
+  *not* adopted semantics. The remaining actionable gaps this audit found (socket close on
+  tombstone, profile cascade, grant-target validation, cache clear on disable) are tracked as
+  hardening ticket #168.
 
 ### Invite codes (`/invite-codes`) — admin only
 - `POST /invite-codes` `{name, max_uses, expires_in_days}`, `GET /invite-codes`, `DELETE /invite-codes/{code}`.
