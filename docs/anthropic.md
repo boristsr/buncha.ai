@@ -275,6 +275,13 @@ null}`. No pagination in v1 (`has_more` always false).
    shim text is removed outright — this is *why* the ticket exists); `docs/api.md` gains the Anthropic
    surface; live validation on the maintainer fleet (5700xt LM Studio ≥0.4.1 — engine restart tracked in
    #190 — and box-anon oMLX after its native-Anthropic check). No load on non-owned servers.
+   ✅ snippets rewritten (env-var pins, no install step; `litellm` now appears nowhere in the
+   repo outside the pinning test), `docs/api.md` §10 added — door, protocol visibility,
+   credentials, alias echo, dual listing incl. the deliberate retrieve-shape gap,
+   `count_tokens`, per-door envelopes — with §1 table rows and a §7 pointer. ⏳ live fleet
+   validation deferred: the 5700xt LM Studio engine is down pending the #190 restart (needs
+   LM Studio ≥ 0.4.1), and box-anon's native-Anthropic check awaits — validation evidence only,
+   no code rides on it.
 
 Push gate: a full `make check` before each push of a phase group (the ticket's "full `make check` gate
 before the series pushes").

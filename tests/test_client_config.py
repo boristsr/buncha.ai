@@ -145,11 +145,17 @@ def test_snippets_render_named_tools_with_router_surface():
     # The router implements /v1/responses, so the native Codex wire API is the default.
     assert 'wire_api = "responses"' in codex
 
-    # Claude Code reaches the router through a translation shim pointed at the router's /v1.
-    assert "litellm --model openai/cfgsrv-7/llama-3 --api_base http://router.test:8000/v1" in (
-        by_id["claude-code"]["snippet"]
-    )
-    assert "ANTHROPIC_BASE_URL" in by_id["claude-code"]["snippet"]
+    # #163: Claude Code connects directly — the Messages door speaks its wire, no shim.
+    claude_snip = by_id["claude-code"]["snippet"]
+    assert "ANTHROPIC_BASE_URL=http://router.test:8000" in claude_snip
+    assert 'ANTHROPIC_API_KEY="$LLM_ROUTER_API_KEY"' in claude_snip
+    assert 'ANTHROPIC_MODEL="cfgsrv-7/llama-3"' in claude_snip
+    assert 'ANTHROPIC_SMALL_FAST_MODEL="cfgsrv-7/llama-3"' in claude_snip
+    # The shim instruction is retired: no snippet or note recommends LiteLLM anymore, and the
+    # Claude Code snippet runs no install step — it only points env vars at the router.
+    all_text = "\n".join(t["snippet"] + t["note"] for t in tools).lower()
+    assert "litellm" not in all_text
+    assert "pip install" not in claude_snip.lower()
 
     assert 'OPENAI_API_BASE_URL="http://router.test:8000/v1"' in by_id["openwebui"]["snippet"]
 

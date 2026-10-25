@@ -86,19 +86,19 @@ codex""",
         "id": "claude-code",
         "label": "Claude Code",
         "note": (
-            "Claude Code speaks Anthropic's Messages API; this router serves the OpenAI wire APIs, "
-            "so a translation shim sits between them. LiteLLM (third-party — verify flags against "
-            "its docs) serves Anthropic-style /v1/messages and forwards to the OpenAI backend."
+            "The router speaks the Anthropic Messages API natively at /v1/messages for every "
+            "server declared anthropic-capable (#163) — Claude Code connects directly, no shim. "
+            "Model names must be ids the router resolves for this key: GET /v1/models with an "
+            "anthropic-version header lists them, and a virtual profile named as a Claude-style "
+            "alias (docs/anthropic.md §10) can answer claude-* names with zero renaming."
         ),
         "snippet": """{key_export}
 
-# 1. Run the shim (LiteLLM proxy, third-party) in front of the router:
-pip install 'litellm[proxy]'
-litellm --model openai/{model} --api_base {base}/v1 --api_key "$LLM_ROUTER_API_KEY"
-
-# 2. Point Claude Code at the shim (default: http://localhost:4000):
-export ANTHROPIC_BASE_URL=http://localhost:4000
-export ANTHROPIC_AUTH_TOKEN="<litellm master key>"
+# Point Claude Code straight at the router's native Messages door (#163):
+export ANTHROPIC_BASE_URL={base}
+export ANTHROPIC_API_KEY="$LLM_ROUTER_API_KEY"
+export ANTHROPIC_MODEL="{model}"
+export ANTHROPIC_SMALL_FAST_MODEL="{model}"  # or a profile-alias name for Claude Code's haiku-tier picks
 claude""",
     },
     {

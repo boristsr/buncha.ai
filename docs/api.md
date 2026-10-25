@@ -27,7 +27,7 @@ see the admin REST API guide, [`docs/admin-api.md`](admin-api.md).
 | `DELETE /v1/responses/{id}` | — | Delete. Also drops the router's routing record for that id. |
 | `POST /v1/responses/{id}/cancel` | — | Cancel a background response. |
 | `POST /v1/responses/compact` | JSON | Compaction; a `previous_response_id` pins it to the owning server. |
-| `GET /v1/models` | — | Namespaced catalog: `server/model` and `username/profile`. Models blocked by a server's availability control (#99) are not listed. |
+| `GET /v1/models` | — | Namespaced catalog: `server/model` and `username/profile`. Models blocked by a server's availability control (#99) are not listed. An `anthropic-version` header selects the Anthropic-shaped listing — §10. |
 | `GET /v1/models/{model}` | — | Retrieve one model. Answered from the router's catalog, not proxied. |
 | `POST /v1/images/generations` | JSON | |
 | `POST /v1/images/variations` | JSON | |
@@ -36,6 +36,8 @@ see the admin REST API guide, [`docs/admin-api.md`](admin-api.md).
 | `POST /v1/audio/transcriptions` | multipart | |
 | `POST /v1/audio/translations` | multipart | |
 | `POST /v1/moderations` | JSON | `model` optional — see §4. |
+| `POST /v1/messages` | JSON | Anthropic Messages API pass-through (#163) — §10. |
+| `POST /v1/messages/count_tokens` | JSON | Anthropic token counting; heuristic estimate when no eligible engine serves it — §10. |
 | `GET /v1/realtime` (WebSocket) | JSON events | The realtime turn session API (#100) — see §8. Plain HTTP methods on this path still answer the 404 below. |
 
 Anything else under `/v1` gets an OpenAI-format 404 with `code: "endpoint_not_supported"`,
@@ -194,7 +196,8 @@ upstream round-trip.
 
 Every router-generated error uses the OpenAI envelope, so OpenAI SDKs parse it without
 knowing the router exists. Upstream errors are forwarded unchanged, so an engine's own error
-code reaches the client.
+code reaches the client. (This section describes the OpenAI door; the Messages door renders
+the same conditions in the Anthropic envelope — §10.)
 
 | `code` | Status | Meaning |
 |---|---|---|
@@ -339,3 +342,56 @@ while preflights from any other origin are rejected `400` by the middleware itse
 or unset list mounts no middleware at all: an unconfigured deployment behaves exactly as
 above, and that remains the default. The setting is boot-only (middleware is assembled with
 the app): change it in the environment and restart, not on the Settings page.
+
+---
+
+## 10. Anthropic Messages door — `POST /v1/messages` (#163)
+
+The router speaks **two client wires on the same `/v1` origin**. Everything in §1 above is
+OpenAI-shaped; `POST /v1/messages` and `POST /v1/messages/count_tokens` speak Anthropic's
+Messages API. v1 is **same-protocol pass-through**: an Anthropic client reaches only servers
+that speak that wire, request and response bodies (including SSE streams) relay byte-for-byte,
+and the router never translates between wires. Cross-protocol translation is a separate, open
+decision. The full design record is [`docs/anthropic.md`](anthropic.md); acceptance tests are
+`tests/test_anthropic_passthrough.py`.
+
+**Which models are visible.** Candidates at this door are protocol-filtered (#192): only
+servers whose protocol set includes `anthropic` — those where the discovery probe battery
+found a same-origin `/v1/messages` (LM Studio ≥ 0.4.1, llama.cpp, vLLM, Ollama, …). A model
+that exists only on OpenAI-only servers is *invisible* here and answers 404 exactly like a
+genuinely unknown model; the same model routes normally at the OpenAI door.
+
+**Auth.** The same client keys work on both doors: `Authorization: Bearer sk-lr-…` or,
+Anthropic-SDK style, `x-api-key: sk-lr-…` — Bearer keeps precedence when both are present, so
+Claude Code works with zero client-side reconfiguration. Client credentials never reach engine
+hosts; the router injects each engine's own credential in that wire's shape (Anthropic engines
+get both `x-api-key` and `Authorization`). `anthropic-version` and `anthropic-beta` ride
+through to the engine untouched; query strings are not routed.
+
+**Model names.** Concrete ids and `username/profile` virtual profiles all resolve as in §4. On
+this door the JSON answer echoes the model name **as asked** — a profile named
+`claude-sonnet-4-5-20250929` lets Claude Code type Claude-style names with zero renaming,
+while the engine only ever sees the concrete pool id (RequestLog records both, #33; alias
+recipe: [`docs/anthropic.md`](anthropic.md) §10). Stream events relay untouched; the OpenAI
+door keeps echoing the resolved concrete id.
+
+**Listing.** `GET /v1/models` answers in Anthropic shape (`{"data":[{"type":"model","id":…}]}`,
+sorted by id, concrete ids only — profiles excluded, Anthropic-eligible servers only) when the
+request carries an `anthropic-version` header; without it the shipped OpenAI listing is
+byte-identical. Known, deliberate v1 gap: `GET /v1/models/{model}` retrieve stays OpenAI-shape
+even for Anthropic clients.
+
+**`count_tokens`.** Routed like generation — same candidate resolution, warm gate, and failover
+(its probe rides the `/v1/messages` route, so a count never loads a JIT model). If no eligible
+engine implements the route, the router answers a heuristic
+`{"input_tokens": N, "estimated": true}` instead of failing. `max_tokens` is not required; only
+`model` and `messages` are.
+
+**Errors.** Router-generated errors render in the envelope of the door they happened at. The
+§7 OpenAI table above describes the OpenAI door unchanged; at the Messages door the same
+conditions answer the Anthropic shape `{"type":"error","error":{"type":…,"message":…}}`: 400
+`invalid_request_error`, 401 `authentication_error`, 403 `permission_error`, 404
+`not_found_error`, 413 `request_too_large`, 429 `rate_limit_error`, and the router's "busy now,
+retry later" 503s (`model_unavailable`, `model_warming`) read as 529 `overloaded_error` with
+`Retry-After` preserved. Engine-served errors bypass this on both doors: the engine's own
+status and body relay byte-verbatim.
