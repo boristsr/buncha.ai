@@ -17,7 +17,7 @@ from llm_router import models
 from llm_router.auth.keys import KeyPrincipal, authenticate_client_key, clear_key_cache
 from llm_router.db import get_engine, get_session_factory
 from llm_router.main import app
-from llm_router.models import ClientKey, ConnectMode, KeyPriority, RequestLog, Server, ServerMetrics
+from llm_router.models import ClientKey, ConnectMode, KeyPriority, RequestLog, Server, ServerMetrics, ShareScope, User
 from llm_router.proxy.eligibility import authorized_servers
 from llm_router.security import hash_password, sha256_hex
 
@@ -327,6 +327,63 @@ def test_disable_flushes_key_cache_immediately_both_surfaces():
                         follow_redirects=False)
         assert toggle.status_code == 303
         assert asyncio.run(_auth(raws[1])) is False
+
+
+def test_deleted_users_servers_leave_the_eligible_fleet():
+    """#168 gap 7: pin the DELETE half of the disable/delete semantics.
+
+    The #142 revisit pinned the disable side (cascade + no-enable-behind-a-disabled-owner,
+    tests/test_server_enabled.py). Here the guarantee is that an account tombstone removes
+    the account's servers from every live key's routable fleet — checked from a third party
+    whose access was a `share_scope=all` grant, with `require_live=False` so a lingering
+    status badge can never mask the exclusion, and from the (dead) owner's own view.
+    """
+    _ensure_admin()
+
+    async def _seed() -> tuple[int, int, KeyPrincipal, KeyPrincipal]:
+        factory = get_session_factory()
+        async with factory() as session:
+            victim = User(username=f"sdfl-victim-{uuid.uuid4().hex[:8]}",
+                          password_hash=hash_password("passw0rd123"))
+            third = User(username=f"sdfl-third-{uuid.uuid4().hex[:8]}",
+                         password_hash=hash_password("passw0rd123"))
+            session.add_all([victim, third])
+            await session.commit()
+            await session.refresh(victim)
+            await session.refresh(third)
+            server = Server(
+                owner_id=victim.id, name=f"sdfl-{uuid.uuid4().hex[:8]}",
+                connect_mode=ConnectMode.direct, engine_url="http://127.0.0.1:9/",
+                share_scope=ShareScope.all,
+            )
+            session.add(server)
+            await session.commit()
+            await session.refresh(server)
+            uid_victim, sid = victim.id, server.id
+            p_third = KeyPrincipal(key_id=0, user_id=third.id, priority=KeyPriority.medium,
+                                   privacy_mode=False, is_admin=False)
+            p_victim = KeyPrincipal(key_id=0, user_id=victim.id, priority=KeyPriority.medium,
+                                    privacy_mode=False, is_admin=False)
+            return uid_victim, sid, p_third, p_victim
+
+    def _fleet(principal: KeyPrincipal) -> set[int]:
+        async def _go() -> set[int]:
+            factory = get_session_factory()
+            async with factory() as session:
+                return {s.id for s in await authorized_servers(session, principal, require_live=False)}
+
+        return asyncio.run(_go())
+
+    uid_victim, sid, p_third, p_victim = asyncio.run(_seed())
+    assert sid in _fleet(p_third)   # sane starting state: the all-scope grant serves the third party
+    assert sid in _fleet(p_victim)  # the owner sees their own server
+
+    with TestClient(app) as c:
+        _login(c)
+        assert c.delete(f"/admin/api/v1/users/{uid_victim}").status_code == 204
+
+    assert sid not in _fleet(p_third)   # third-party grants never outlive the server's tombstone
+    assert sid not in _fleet(p_victim)  # the anonymized owner has no fleet either
 
 
 def test_deleted_filter_all_active_deleted():
