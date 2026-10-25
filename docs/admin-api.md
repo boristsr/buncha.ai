@@ -495,9 +495,11 @@ Both are scoped like the server CRUD surface: an admin sees every server, a norm
 - Pending signups: `GET /users/pending`, `POST /users/pending/{id}/approve`, `DELETE /users/pending/{id}`.
 - **Account disable / delete semantics — answer of record (#142, revisited 2026-10-26).**
   *Disable* is a credential **and** fleet kill-switch: sessions die immediately (cookies re-check
-  `is_active` every request), admin tokens go inert, client keys stop authenticating once the
-  ≤60 s process-local key cache ages out, and **every live server the account owns is flipped to
-  `enabled = False` in the same transaction** ("no user, no server") — the same manual switch as
+  `is_active` every request), admin tokens go inert, client keys stop authenticating immediately
+  on the acting worker — both disable paths flush the process-local key cache (#168 gap 4); other
+  workers of a multi-worker deployment are bounded by its ≤60 s TTL — and **every live server
+  the account owns is flipped to `enabled = False` in the same transaction** ("no user, no
+  server") — the same manual switch as
   #33, so the fleet drops out of routing eligibility at once. The drain semantics still hold:
   in-flight and queued work is not cut, and tunnel sockets stay connected (the #124
   "drain, not cut" precedent, row above). **No path may re-enable a disabled owner's servers** —

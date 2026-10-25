@@ -1,11 +1,20 @@
 """Phase 2 auth tests: login/logout, gated signup, CSRF, admin API tokens (§16.2)."""
 from __future__ import annotations
 
+import asyncio
 import os
+import time
+import uuid
 
 from fastapi.testclient import TestClient
+from sqlmodel import select
 
+from llm_router.auth import keys as keys_module
+from llm_router.auth.keys import authenticate_client_key, clear_key_cache
+from llm_router.db import get_session_factory
 from llm_router.main import app
+from llm_router.models import ClientKey, User, utcnow
+from llm_router.security import hash_password, sha256_hex
 
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
@@ -180,3 +189,55 @@ def test_non_admin_cannot_manage_invite_codes():
         )
         r = c.post("/admin/api/v1/invite-codes", json={"max_uses": 1})
         assert r.status_code == 403
+
+
+def test_key_cache_staleness_is_bounded_by_ttl(monkeypatch):
+    """#168 gap 5: pin the documented key-cache staleness bound. A cached principal
+    survives an invalidation that never reached this cache — exactly what a *non-acting*
+    worker in a multi-worker deployment sees after a revoke/disable flushed only the
+    acting worker — but the staleness is bounded by the TTL: once it expires the DB is
+    consulted again and the invalidation sticks. A short TTL is patched to keep the test
+    fast; the shipped 60 s bound and its per-mode meaning are documented in
+    docs/security.md §2.
+    """
+    with TestClient(app):  # ensure schema + bootstrap admin exist
+        pass
+    monkeypatch.setattr(keys_module, "_CACHE_TTL", 0.4)
+    clear_key_cache()  # isolate from principals cached by earlier tests
+
+    raw = "sk-lr-" + uuid.uuid4().hex
+
+    async def _seed() -> None:
+        factory = get_session_factory()
+        async with factory() as session:
+            user = User(username=f"ttl-{uuid.uuid4().hex[:8]}", password_hash=hash_password("passw0rd123"))
+            session.add(user)
+            await session.commit()
+            await session.refresh(user)
+            session.add(ClientKey(user_id=user.id, name="ttl-key", key_hash=sha256_hex(raw),
+                                  key_prefix="sk-lr-x"))
+            await session.commit()
+
+    async def _auth() -> bool:
+        factory = get_session_factory()
+        async with factory() as session:
+            return await authenticate_client_key(raw, session) is not None
+
+    async def _revoke_out_of_band() -> None:
+        # Revoke WITHOUT calling clear_key_cache(): this worker's view of the key stays
+        # stale, like every worker that did not handle the admin request.
+        factory = get_session_factory()
+        async with factory() as session:
+            key = (await session.exec(select(ClientKey).where(ClientKey.key_hash == sha256_hex(raw)))).first()
+            key.revoked_at = utcnow()
+            session.add(key)
+            await session.commit()
+
+    asyncio.run(_seed())
+    assert asyncio.run(_auth()) is True  # DB path: the principal is now cached
+
+    asyncio.run(_revoke_out_of_band())
+    assert asyncio.run(_auth()) is True  # staleness window: the warm cache short-circuits the DB
+
+    time.sleep(0.5)  # patched TTL (0.4 s) elapses
+    assert asyncio.run(_auth()) is False  # bounded: cache miss, DB consulted, revoked key rejected

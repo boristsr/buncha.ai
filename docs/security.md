@@ -69,6 +69,28 @@ history is preserved — but every secret attached to the entity is wiped at tom
 There is no permanent-purge path in v1; tombstoned rows are hidden from routing and shown
 badged in the admin UI.
 
+### Credential invalidation and the ≤60 s key-cache window (#168)
+
+Client-key authentication rides a process-local cache (`auth/keys.py`, TTL **60 s**) so
+requests need no DB round-trip. Successful authentications are cached, and a cached hit
+short-circuits the DB check that rejects revoked keys and inactive owners — so revocation
+is only real once caches are flushed. **Every invalidation path flushes the cache**: key
+revoke (REST and SSR), server tombstone paths, and account *disable* as well as *delete*
+(the disable flush landed with #168 gap 4, next to the #142 server cascade).
+
+The bound differs by deployment mode:
+
+- **Single-worker (the v1 default, §2.3):** the flush covers the whole router — disable,
+  revoke, and delete take effect **immediately**.
+- **Multi-worker:** each worker keeps its own cache and `clear_key_cache()` only reaches
+  the worker that handled the admin call. Other workers' entries age out on their own, so
+  invalidation across processes is **bounded at ≤60 s**.
+
+During that residual window a *disabled* account can no longer reach its own servers either
+way — deactivation flips them `enabled=False` in the same transaction (#142 revisit) — so
+the only stale traffic possible is the disabled account's keys hitting still-live servers
+shared to them by others. The bound is pinned by a test in `tests/test_auth.py`.
+
 ---
 
 ## 3. First-boot admin and the generated password
