@@ -3,6 +3,9 @@
 The settings form's "Share scope" dropdown offers `specific`, and the picker now lets an
 owner/admin choose which users may route through the server. Grants back the ServerUser
 rows; switching scope away from `specific` clears them; the owner is never a grantee.
+The last two tests pin #168 gap 3: REST grant lists — servers and virtual profiles alike —
+must name existing, active accounts; unknown, disabled, or tombstoned ids get a 422 before
+any write, and a rejected edit leaves previous grants untouched.
 """
 from __future__ import annotations
 
@@ -16,7 +19,7 @@ from sqlmodel import select
 from llm_router.auth.keys import KeyPrincipal
 from llm_router.db import get_session_factory
 from llm_router.main import app
-from llm_router.models import KeyPriority, Server, ServerModel, ServerUser, User
+from llm_router.models import KeyPriority, ProfileUser, Server, ServerModel, ServerUser, User
 from llm_router.proxy.eligibility import authorized_servers
 
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
@@ -333,3 +336,100 @@ def test_servers_page_hides_management_for_shared_servers():
     assert f"/servers/{sid}/delete" in html
     assert f"/servers/{sid}/regenerate" in html
     assert DEAD_ENGINE in html
+
+
+def test_rest_share_grants_reject_invalid_targets():
+    """#168 gap 3: REST share grants are validated against live accounts before any write.
+
+    An unknown id gets a clean 422 (previously it crashed the grant commit on the FK
+    constraint), and a disabled or tombstoned account gets a 422 instead of landing as a
+    ghost grant — a ServerUser row that resolves to nobody and can only ever be narrowed.
+    Rejected edits run before the grant-replacement block, so existing grants survive.
+    """
+    with TestClient(app) as c:
+        _login(c)
+        c.post("/servers", data={"name": "target-srv", "engine_url": DEAD_ENGINE,
+                                 "connect_mode": "tunnel", "csrf_token": _csrf(c)})
+        for uname in ("gap3-active", "gap3-off", "gap3-gone"):
+            c.post("/users", data={"username": uname, "password": "gap3password",
+                                   "csrf_token": _csrf(c)})
+    sid = _id_by_name(Server, "target-srv")
+    active = _user_id_by_name("gap3-active")
+    off = _user_id_by_name("gap3-off")
+    gone = _user_id_by_name("gap3-gone")
+
+    with TestClient(app) as c:
+        _login(c)
+        # Disable one target account, tombstone the other.
+        assert c.patch(f"/admin/api/v1/users/{off}", json={"is_active": False}).status_code == 200
+        assert c.delete(f"/admin/api/v1/users/{gone}").status_code == 204
+
+        # A valid grant lands under `specific`.
+        r = c.patch(f"/admin/api/v1/servers/{sid}",
+                    json={"share_scope": "specific", "share_user_ids": [active]})
+        assert r.status_code == 200
+        assert _granted_user_ids(sid) == {active}
+
+        # Unknown id: 422, not an FK crash at commit.
+        r = c.patch(f"/admin/api/v1/servers/{sid}", json={"share_user_ids": [active, 999999]})
+        assert r.status_code == 422
+        # Disabled account: ghost grant refused.
+        r = c.patch(f"/admin/api/v1/servers/{sid}", json={"share_user_ids": [off]})
+        assert r.status_code == 422
+        # Tombstoned account: ghost grant refused.
+        r = c.patch(f"/admin/api/v1/servers/{sid}", json={"share_user_ids": [gone]})
+        assert r.status_code == 422
+
+        # All-or-nothing: every rejection left the earlier grants untouched.
+        assert _granted_user_ids(sid) == {active}
+
+
+def test_rest_profile_grants_reject_invalid_targets():
+    """#168 gap 3, virtual-profile side: profile share lists are validated like server
+    grants. A create naming a dead account is 422 before anything is written; a PATCH
+    naming unknown, disabled, or tombstoned ids is 422 and leaves the existing grants —
+    and the profile's other fields — untouched.
+    """
+    with TestClient(app) as c:
+        _login(c)
+        for uname in ("g3p-active", "g3p-off", "g3p-gone"):
+            c.post("/users", data={"username": uname, "password": "g3ppassword",
+                                   "csrf_token": _csrf(c)})
+    active = _user_id_by_name("g3p-active")
+    off = _user_id_by_name("g3p-off")
+    gone = _user_id_by_name("g3p-gone")
+
+    def _granted_profile_user_ids(pid: int) -> set[int]:
+        async def _go() -> set[int]:
+            factory = get_session_factory()
+            async with factory() as session:
+                rows = (await session.exec(select(ProfileUser).where(ProfileUser.profile_id == pid))).all()
+                return {r.user_id for r in rows}
+
+        return asyncio.run(_go())
+
+    with TestClient(app) as c:
+        _login(c)
+        assert c.patch(f"/admin/api/v1/users/{off}", json={"is_active": False}).status_code == 200
+        assert c.delete(f"/admin/api/v1/users/{gone}").status_code == 204
+
+        # Create with a tombstoned grantee: 422, and no profile row behind it.
+        r = c.post("/admin/api/v1/virtual", json={"name": "pool-a", "strategy": "any",
+                                                  "entries": ["m1"], "share_scope": "specific",
+                                                  "share_user_ids": [gone]})
+        assert r.status_code == 422
+
+        # Create with a valid grant lands.
+        r = c.post("/admin/api/v1/virtual", json={"name": "pool-a", "strategy": "any",
+                                                  "entries": ["m1"], "share_scope": "specific",
+                                                  "share_user_ids": [active]})
+        assert r.status_code == 201
+        pid = r.json()["id"]
+        assert _granted_profile_user_ids(pid) == {active}
+
+        # Unknown id and disabled id are both refused; grants untouched.
+        assert c.patch(f"/admin/api/v1/virtual/{pid}",
+                       json={"share_user_ids": [active, 999999]}).status_code == 422
+        assert c.patch(f"/admin/api/v1/virtual/{pid}",
+                       json={"share_user_ids": [off]}).status_code == 422
+        assert _granted_profile_user_ids(pid) == {active}

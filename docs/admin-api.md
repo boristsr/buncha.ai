@@ -247,6 +247,13 @@ operational edits are unchanged. A bulk `POST /admin/api/v1/config` entry that t
 foreign server skips just the `share_scope` field (logged `config_server_share_skipped`) and
 still applies the entry's other fields.
 
+**Grant-target validation (#168 gap 3).** Every REST grant list — server `share_user_ids` and
+virtual-profile create/`PATCH` alike — must name existing, **active** accounts. An unknown,
+tombstoned, or disabled target gets a `422` listing the offending ids, raised *before* any
+grant write, so a rejected edit never disturbs the existing grants and ghost grants can never
+exist. The SSR forms are validated by construction: they only ever write grantees drawn from
+the active-user picker.
+
 ### 4.4a Model availability control (#99)
 
 Per server, which of its discovered models are advertised to clients and routable — **without**

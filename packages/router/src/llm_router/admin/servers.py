@@ -37,7 +37,7 @@ from ..security import encrypt_secret
 from ..tunnel.registry import registry
 from .cascade import owner_account_active, tombstone_server
 from .name_checks import active_server_name_taken
-from .sharing import sharing_widen_check
+from .sharing import sharing_widen_check, validate_share_targets
 
 router = APIRouter(prefix="/admin/api/v1/servers", tags=["admin-servers"])
 
@@ -324,6 +324,14 @@ async def update_server(
         )
         if error is not None:
             raise HTTPException(status_code=403, detail=error)
+        # #168 gap 3: grant targets are validated BEFORE any write — an unknown id gets a
+        # clean 422 instead of an FK crash at commit, and tombstoned/disabled accounts get a
+        # 422 instead of landing as ghost grants (rows that resolve to nobody). Rejected
+        # edits never reach the grant-replacement block, so previous grants stay untouched.
+        if payload.share_user_ids is not None:
+            target_error = await validate_share_targets(db, payload.share_user_ids)
+            if target_error is not None:
+                raise HTTPException(status_code=422, detail=target_error)
     url_changed = False
     override_changed = False  # #139: a flip of the nested-router override drives the re-probe too
     if payload.name is not None:

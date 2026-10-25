@@ -15,7 +15,7 @@ from collections.abc import Iterable
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from ..models import Server, ServerUser, ShareScope
+from ..models import Server, ServerUser, ShareScope, User
 
 # One error string reused by every surface: REST 403 detail, SSR flash, import log reason.
 WIDEN_DETAIL = "Admins may not widen sharing on a server they do not own (they may narrow it)."
@@ -58,3 +58,25 @@ async def sharing_widen_check(
     if audience_after <= audience_before:
         return None
     return WIDEN_DETAIL
+
+
+# #168 gap 3: a grant may only name a live, active account. The SSR picker presents only
+# shareable candidates (`_shareable_users`), but REST callers can submit any id: an unknown
+# one hits the FK constraint as a 500, and tombstoned or deactivated accounts would land as
+# ghost grants — rows that resolve to nobody and can only be re-narrowed by an admin.
+async def validate_share_targets(db: AsyncSession, user_ids: Iterable[int]) -> str | None:
+    """Return a 422-ready error when share targets name unknown, tombstoned, or inactive users.
+
+    `None` means every id is an existing, active account. Callers must run this BEFORE
+    replacing grant rows, so a rejected edit leaves the previous grants untouched.
+    """
+    ids = set(user_ids)
+    if not ids:
+        return None
+    rows = (await db.exec(select(User).where(User.id.in_(ids)))).all()
+    live = {u.id for u in rows if u.deleted_at is None and u.is_active}
+    bad = sorted(ids - live)
+    if bad:
+        listed = ", ".join(str(uid) for uid in bad)
+        return f"Share grants must name existing, active accounts (unknown, deleted, or disabled: {listed})."
+    return None

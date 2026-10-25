@@ -1013,6 +1013,9 @@ async def servers_update(
     # so they are never stored as a grantee.
     await db.exec(delete(ServerUser).where(ServerUser.server_id == server.id))
     if server.share_scope == ShareScope.specific:
+        # #168 gap 3: `valid_ids` is the SSR-side grant-target validation — the picker only
+        # ever offers active users, and a crafted form POST naming unknown, tombstoned, or
+        # disabled ids has those ids dropped, so a ghost grant can never be written here.
         valid_ids = {u.id for u in await _shareable_users(db)}
         for uid in share_user_ids:
             if uid != server.owner_id and uid in valid_ids:

@@ -22,6 +22,7 @@ from ..models import ProfileUser, ShareScope, User, VirtualProfile
 from ..names import public_id
 from ..proxy.eligibility import accessible_profiles, profile_is_accessible
 from ..schemas.admin import VirtualProfileCreate, VirtualProfileOut, VirtualProfileUpdate
+from .sharing import validate_share_targets
 
 router = APIRouter(prefix="/admin/api/v1/virtual", tags=["admin-virtual"])
 
@@ -86,6 +87,12 @@ async def create_profile(
     ).first()
     if existing:
         raise HTTPException(status_code=409, detail="You already have a profile with that name")
+    # #168 gap 3: grant lists must name existing, active accounts on every REST surface;
+    # validation runs before any write so a rejected create leaves nothing behind.
+    if payload.share_user_ids is not None:
+        target_error = await validate_share_targets(db, payload.share_user_ids)
+        if target_error is not None:
+            raise HTTPException(status_code=422, detail=target_error)
     profile = VirtualProfile(
         owner_id=user.id, name=name, strategy=payload.strategy,
         entries_json=json.dumps([{"model": m} for m in payload.entries]),
@@ -124,6 +131,12 @@ async def update_profile(
         raise HTTPException(status_code=404, detail="Profile not found")
     if profile.owner_id != user.id and not user.is_admin:
         raise HTTPException(status_code=403, detail="Not your profile")
+    # #168 gap 3: validate grant targets before any write — a rejected edit leaves both the
+    # profile fields and the previous grants untouched (and never writes ghost grants).
+    if payload.share_user_ids is not None:
+        target_error = await validate_share_targets(db, payload.share_user_ids)
+        if target_error is not None:
+            raise HTTPException(status_code=422, detail=target_error)
     if payload.strategy is not None:
         profile.strategy = payload.strategy
     if payload.entries is not None:
