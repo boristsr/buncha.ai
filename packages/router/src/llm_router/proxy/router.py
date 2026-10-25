@@ -144,6 +144,7 @@ class _Endpoint:
     protocol: str = OPENAI  # client wire protocol this route serves (#192 Seam B, proxy.wire)
     multipart: bool = False  # normally multipart/form-data (carries a file part)
     requires_model: bool = True  # a `model` field is needed to pick candidates
+    required_fields: tuple[str, ...] = ()  # other presence-checked fields (§2 thin validation)
     fanout: bool = False  # model optional: fall back to every authorized server
     retry_on_missing: bool = True  # upstream 404/405/501 means the engine lacks the route
     gen_params: bool = False  # generation endpoint: per-model generation defaults apply here (#150)
@@ -171,7 +172,10 @@ _ENDPOINTS: dict[str, _Endpoint] = {
         # OpenAI-shaped and must not leak into a Messages body (#163 decides their mapping);
         # #159 usage injection is OpenAI-chat-only anyway — an Anthropic stream carries
         # usage in its own events.
-        _Endpoint("/v1/messages", protocol=ANTHROPIC),
+        # #163 §2: thin validation only — presence of the three required fields is checked,
+        # everything else (system blocks, tools, thinking history, sampling params…) rides
+        # through unparsed and byte-identical; a body that fails here never reaches an engine.
+        _Endpoint("/v1/messages", protocol=ANTHROPIC, required_fields=("messages", "max_tokens")),
     )
 }
 
@@ -792,6 +796,15 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             400, "Missing 'model' form field" if is_multipart else "Missing 'model' field",
             "invalid_request_error", param="model",
         )
+    # §2 (docs/anthropic.md) thin validation (#163 Phase 4): only the endpoint's required
+    # fields must be present — values are not interpreted, the rest of the envelope is
+    # forwarded to the engine exactly as sent.
+    if payload is not None:
+        for field in endpoint.required_fields:
+            if payload.get(field) is None:
+                raise OpenAIAPIError(
+                    400, f"Missing '{field}' field", "invalid_request_error", param=field,
+                )
 
     request_priority = parse_request_priority(request.headers.get("x-priority"))
     rank = priority_rank(principal.priority, request_priority)

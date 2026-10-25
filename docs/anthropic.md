@@ -208,9 +208,13 @@ null}`. No pagination in v1 (`has_more` always false).
    carry over unchanged (proved through the mounted route against a slow engine). The one production piece:
    the dying-stream terminal frame became a wire hook — `WireAdapter.stream_error_event` (OpenAI keeps its
    shipped event; the Anthropic wire answers `None`, so a dying engine ends the stream where it stopped).
-4. **Field pass-through acceptance:** `system`, tools / `tool_use` / `tool_result` / `tool_choice`,
-   thinking blocks, `stop_sequences`, sampling params, `metadata` — a mock engine that echoes what it
-   received proves the envelope is validated but untranslated. (LM Studio live check deferred to Phase 8.)
+4. **Field pass-through acceptance:** ✅ `_Endpoint.required_fields` (descriptor-level thin
+   validation: presence of `messages` + `max_tokens` next to the existing `model` rule — OpenAI
+   endpoints keep their shipped empty set); a full envelope (cache_control system blocks, tool
+   schemas, `tool_choice`, `tool_use`/`tool_result` history, a signed thinking block, `metadata`,
+   `stop_sequences`, sampling params) reaches the engine byte-identically and is echoed back
+   field-for-field; bodies missing a required field 400 `invalid_request_error` before routing,
+   engine untouched. (LM Studio live check deferred to Phase 8.)
 5. **`count_tokens`** + the §8 usage-mapping hook + estimate fallback with its logging discipline.
 6. **Aliases:** tests pinning the profile-as-alias recipe end-to-end (Claude-style name → profile →
    concrete engine copy, echo rule, protocol filtering), docs for the recipe. No new machinery expected;

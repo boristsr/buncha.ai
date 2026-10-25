@@ -22,6 +22,13 @@ byte-for-byte; keep-alive comments inject ahead of the first event without corru
 relay; a dying engine stream ends with **no synthesized frame** on this wire (the OpenAI
 wire's terminal event is asserted intact at the adapter level); and a client disconnect
 cancels the in-flight engine request through the mounted route.
+
+#163 Phase 4 lands the §2 thin validation (``required_fields`` on the endpoint descriptor:
+``model``/``messages``/``max_tokens`` presence, nothing else) and accepts the rest of the
+Anthropic envelope as forward-unparsed: an echo engine hands a full body — cache_control
+system blocks, tool schemas, tool_choice, tool_use/tool_result history, a signed thinking
+block, metadata, stop sequences, sampling params — straight back, byte-identically on the
+wire, and a body missing a required field 400s before routing without the engine noticing.
 """
 from __future__ import annotations
 
@@ -170,16 +177,21 @@ class _Engine:
     """Mock engine serving Anthropic on /v1/messages; optionally OpenAI chat too.
 
     Counts route hits and peak in-flight messages, records the exact JSON bodies and request
-    headers the router forwarded (credential drops and injections are assertable), and can
-    demand a specific ``x-api-key`` — standing in for LM Studio-style keyed engines."""
+    headers the router forwarded (credential drops and injections are assertable), can demand
+    a specific ``x-api-key`` — standing in for LM Studio-style keyed engines — and in ``echo``
+    mode answers by handing the received body straight back, proving the envelope arrived
+    field-for-field (#163 Phase 4, docs/anthropic.md §2)."""
 
     def __init__(self, *, chat: bool = False, fail_messages: bool = False,
-                 sleep_s: float = 0.0, require_x_api_key: str | None = None) -> None:
+                 sleep_s: float = 0.0, require_x_api_key: str | None = None,
+                 echo: bool = False) -> None:
         self.chat = chat
         self.fail_messages = fail_messages
         self.sleep_s = sleep_s
         self.require_x_api_key = require_x_api_key
+        self.echo = echo
         self.bodies: list[dict] = []
+        self.raw_bodies: list[bytes] = []  # exact bytes the router put on the wire
         self.headers_seen: list[dict[str, str]] = []
         self.stream_states: dict[str, str] = {}  # test_id -> completed/cancelled (disconnect acceptance)
         self.hits: dict[str, int] = {}
@@ -201,7 +213,9 @@ class _Engine:
 
         @app.post("/v1/messages")
         async def _messages(request: Request) -> Response:
-            body = await request.json()
+            raw = await request.body()
+            self.raw_bodies.append(raw)
+            body = json.loads(raw)
             self.bodies.append(body)
             self.headers_seen.append(dict(request.headers))
             if self.require_x_api_key and request.headers.get("x-api-key") != self.require_x_api_key:
@@ -219,6 +233,11 @@ class _Engine:
                 if body.get("stream"):
                     return StreamingResponse(self._stream_for(body),
                                              media_type="text/event-stream")
+                if self.echo:
+                    return JSONResponse({"type": "message", "id": "msg_apx_echo",
+                                         "role": "assistant", "model": body["model"],
+                                         "content": [{"type": "text", "text": "echoed"}],
+                                         "stop_reason": "end_turn", "echo": body})
                 return JSONResponse(_message_json(body["model"]))
             finally:
                 self.inflight -= 1
@@ -794,6 +813,69 @@ async def _run_disconnect() -> None:
         await _shutdown((e_server, e_task))
 
 
+async def _run_field_passthrough() -> None:
+    """§2 thin validation + forward-unparsed (#163 Phase 4): a full Anthropic envelope —
+    cache_control system blocks, tool schemas + tool_choice, tool_use/tool_result history,
+    a signed thinking block, metadata, stop_sequences, sampling params — reaches the engine
+    field-for-field (the echo engine hands the body straight back, and the engine's recorded
+    raw bytes prove byte-identical forwarding in the no-alias case), while a body missing a
+    *required* field is rejected before routing: the engine never hears of it."""
+    port = _free_port()
+    engine = _Engine(echo=True)
+    server, task = await _start(engine.app, port)
+    try:
+        admin = await _admin_id()
+        await _seed_server(admin, port, name="apx-fields", protocols=[ANTHROPIC],
+                           models=["apx-fields"])
+        principal, _raw = await _seed_principal(admin, "apx-key-fields")
+        envelope = {
+            "model": "apx-fields",
+            "max_tokens": 256,
+            "system": [
+                {"type": "text", "text": "be brief", "cache_control": {"type": "ephemeral"}},
+                {"type": "text", "text": "plain tail"},
+            ],
+            "messages": [
+                {"role": "user", "content": "what happened?"},
+                {"role": "assistant", "content": [
+                    {"type": "thinking", "thinking": "hmm...", "signature": "sig_xyz"},
+                    {"type": "text", "text": "thinking out loud"},
+                    {"type": "tool_use", "id": "toolu_1", "name": "web_search",
+                     "input": {"query": "what happened"}}]},
+                {"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": "toolu_1",
+                     "content": "it happened", "is_error": False}]},
+            ],
+            "tools": [{"name": "web_search", "description": "search the web",
+                       "input_schema": {"type": "object",
+                                        "properties": {"query": {"type": "string"}},
+                                        "required": ["query"]}}],
+            "tool_choice": {"type": "tool", "name": "web_search"},
+            "stop_sequences": ["END", "\n\n"],
+            "temperature": 0.7,
+            "top_p": 0.9,
+            "top_k": 5,
+            "metadata": {"user_id": "u_42"},
+        }
+        resp = await _dispatch(principal, "/v1/messages", envelope)
+        assert resp.status_code == 200
+        assert json.loads(resp.body)["echo"] == envelope  # field-for-field, value-for-value
+        assert engine.raw_bodies == [json.dumps(envelope).encode()]  # byte-identical, no alias
+        assert engine.bodies == [envelope]
+
+        for field in ("model", "messages", "max_tokens"):
+            broken = {k: v for k, v in envelope.items() if k != field}
+            try:
+                await _dispatch(principal, "/v1/messages", broken)
+                raise AssertionError(f"missing {field} must not reach routing")
+            except OpenAIAPIError as exc:
+                assert exc.status == 400 and exc.err_type == "invalid_request_error"
+                assert exc.param == field, (field, exc.param)
+        assert len(engine.raw_bodies) == 1  # all three broken bodies stopped at the router's door
+    finally:
+        await _shutdown((server, task))
+
+
 # --------------------------------------------------------------------------- tests
 
 
@@ -949,3 +1031,7 @@ def test_dying_stream_terminal_frame_is_per_wire():
     assert frame is not None and frame.startswith(b"data: ")
     assert b"stream_error" in frame and b"boom" in frame
     assert wire_for(ANTHROPIC).stream_error_event(exc) is None
+
+
+def test_full_envelope_passes_through_unparsed():
+    asyncio.run(_run_field_passthrough())
