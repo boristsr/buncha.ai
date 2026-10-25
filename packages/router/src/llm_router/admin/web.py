@@ -1128,10 +1128,7 @@ async def servers_delete(
     server = await _owned_server(server_id, user, db, include_deleted=True)
     if server is None:
         return await _redirect(request, "/servers", category="error", message="Server not found.")
-    conn = registry.get(server.id)
-    if conn is not None:
-        await conn.close(1000, "deleted")
-    await tombstone_server(db, server.id)
+    await tombstone_server(db, server.id)  # #168 gap 1: tombstone now also closes the live tunnel socket
     await db.commit()
     return await _redirect(request, "/servers", category="success", message="Server deleted.")
 

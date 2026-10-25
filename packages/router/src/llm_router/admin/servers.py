@@ -500,7 +500,6 @@ async def delete_server(
     db: AsyncSession = Depends(session_scope),
 ) -> Response:
     server = await _get_owned(server_id, user, db, include_deleted=True)
-    await _close_live(server_id)
-    await tombstone_server(db, server.id)
+    await tombstone_server(db, server.id)  # #168 gap 1: tombstone now also closes the live tunnel socket
     await db.commit()
     return Response(status_code=204)

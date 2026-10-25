@@ -35,6 +35,7 @@ from ..models import (
     utcnow,
 )
 from ..security import hash_password
+from ..tunnel.registry import registry
 
 
 async def tombstone_server(db: AsyncSession, server_id: int) -> None:
@@ -44,6 +45,13 @@ async def tombstone_server(db: AsyncSession, server_id: int) -> None:
     engine URL) but keeps the friendly name so the tombstone stays recognizable in
     analytics. Operational rows (discovered models, share grants, pins, sticky
     response-state) are dropped; stats (ServerMetrics, RequestLog) are preserved.
+
+    Tombstoning is a *disappearance* event (#124 vocabulary): the live tunnel socket
+    is closed here too (#168 gap 1), shared by the user-delete and server-delete paths.
+    The endpoint's disconnect cleanup (registry unregister, ``fail_all``, scheduler
+    ``fail_server``, pin invalidation, offline badge) then does the rest — queued and
+    in-flight tunnel requests fail instead of lingering, and the agent's reconnect is
+    refused because the token hash and the live row are gone.
     """
     server = await db.get(Server, server_id)
     if server is None or server.deleted_at is not None:
@@ -57,6 +65,10 @@ async def tombstone_server(db: AsyncSession, server_id: int) -> None:
 
     for model in (ServerModel, ServerUser, ConnectionPin, ResponseState):
         await db.exec(delete(model).where(model.server_id == server_id))
+
+    conn = registry.get(server_id)
+    if conn is not None:
+        await conn.close(1000, "server deleted")
 
 
 async def owner_account_active(db: AsyncSession, owner_id: int) -> bool:
