@@ -190,6 +190,17 @@ _ENDPOINTS: dict[str, _Endpoint] = {
     )
 }
 
+
+def protocol_for_path(path: str) -> str:
+    """Which client-facing wire a mounted path speaks (#163 Phase 7, docs/anthropic.md §7).
+    The endpoint table is the single source of truth; the exception handler uses it so a
+    router-generated error is rendered in the envelope of the door it actually happened at —
+    raise sites (auth, queue, rate cap, routing) stay protocol-agnostic. Any other path
+    speaks OpenAI, unchanged."""
+    ep = _ENDPOINTS.get(path)
+    return ep.protocol if ep is not None else OPENAI
+
+
 # #159: streaming usage capture. These engine families were live-verified (2026-10-22 probes on
 # the maintainer fleet) to accept ``stream_options.include_usage`` on the OpenAI chat routes and
 # report usage when asked — so the router injects it for their streams when the requester did
@@ -1246,8 +1257,9 @@ async def messages(
     """Anthropic Messages API pass-through (#163). Same lifecycle, same machinery — the
     wire adapter (``proxy.wire.wire_for(anthropic)``) decides the engine-side path and the
     usage scan, and candidate resolution sees only anthropic-eligible servers. Bodies are
-    relayed unchanged in both directions; the client may authenticate with a Bearer router
-    key today (``x-api-key`` acceptance lands with the error-envelope phase, #163 Phase 7).
+    relayed unchanged in both directions; the client authenticates with a Bearer router key
+    or, Anthropic-style, carries the same key in ``x-api-key`` (#163 Phase 7), and
+    router-generated errors on this door answer in the Anthropic envelope (§7).
     Design record: ``docs/anthropic.md``."""
     return await _handle(request, principal, db, "/v1/messages")
 

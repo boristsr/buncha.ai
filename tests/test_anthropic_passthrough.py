@@ -46,6 +46,15 @@ while the OpenAI wire keeps reporting the resolved id (count responses carry no 
 at all), pool members on protocol-ineligible servers stay invisible *inside* the pool, and the
 RequestLog records the as-typed name in ``virtual_profile`` next to the concrete
 ``model_resolved`` (#33).
+
+#163 Phase 7 completes §7: router-generated errors render in the envelope of the door they
+happened at — the exception handler asks the endpoint table which wire a path speaks, so
+raise sites stay protocol-agnostic — the Anthropic door answers the canonical
+``{"type":"error","error":{type,message}}`` shape (no code/param slots), 503s read as 529
+overloaded_error with Retry-After preserved, engine-served failures relay untouched, and
+clients may authenticate Anthropic-style with ``x-api-key`` carrying the router key while
+anthropic-version/anthropic-beta ride through to the engine verbatim. The OpenAI door
+renders byte-identically to shipped behavior.
 """
 from __future__ import annotations
 
@@ -78,6 +87,7 @@ from llm_router.proxy.router import (
     _handle,
     _scan_sse_usage,
     _usage_pair,
+    protocol_for_path,
 )
 from llm_router.proxy.transport import build_client
 from llm_router.proxy.wire import (
@@ -667,10 +677,12 @@ async def _run_live_routes() -> None:
                     async for chunk in sresp.aiter_bytes():
                         collected += chunk
                 assert collected == b"".join(_message_events("apx-live-anth"))
-                # (3) cross-protocol model: invisible candidacy → 404 through the live route
+                # (3) cross-protocol model: invisible candidacy → 404 through the live route;
+                # from Phase 7 the 404 answers in the door's own envelope (§7).
                 resp = await client.post("/v1/messages", json=_body("apx-live-open"), headers=anth)
                 assert resp.status_code == 404
-                assert resp.json()["error"]["code"] == "model_not_found"
+                body = resp.json()
+                assert body["type"] == "error" and body["error"]["type"] == "not_found_error"
                 # (4a) GET /v1/models in Anthropic shape — the anthropic-version header is the
                 # switch; only anthropic-eligible servers contribute; no profiles.
                 listing = (await client.get("/v1/models", headers=anth)).json()
@@ -1110,6 +1122,84 @@ async def _run_alias_recipe() -> None:
         await _shutdown((server, task))
 
 
+async def _run_error_envelopes() -> None:
+    """§7 acceptance (#163 Phase 7) over real HTTP on the mounted doors: router-generated
+    errors render in the envelope of the door they happened at, engine-served failures stay
+    byte-verbatim pass-through, the client may authenticate Anthropic-style with `x-api-key`
+    alone (the credential still never reaches the engine), and anthropic-beta rides through
+    untouched beside anthropic-version. The OpenAI door beside it renders exactly as shipped."""
+    port, bad_port, router_port = _free_port(), _free_port(), _free_port()
+    engine = _Engine(chat=True)                   # healthy host: both doors physically open
+    broken = _Engine(fail_messages=True)          # engine-served failure stand-in
+    server, task = await _start(engine.app, port)
+    b_server, b_task = await _start(broken.app, bad_port)
+    try:
+        admin = await _admin_id()
+        await _seed_server(admin, port, name="apx-env-host", protocols=[ANTHROPIC],
+                           models=["apx-env-model"])
+        await _seed_server(admin, port, name="apx-env-open", protocols=[OPENAI],
+                           models=["apx-env-open-model"])
+        await _seed_server(admin, bad_port, name="apx-env-broken", protocols=[ANTHROPIC],
+                           models=["apx-env-broken"])
+        _principal, raw = await _seed_principal(admin, "apx-key-env")
+        bearer = {"authorization": f"Bearer {raw}"}
+        r_server, r_task = await _start(router_app, router_port)
+        try:
+            async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}",
+                                         timeout=20.0) as client:
+                # (1) unauthenticated on the Messages door: 401 in the Anthropic envelope —
+                # the canonical shape has no code/param slot, the message carries the detail.
+                resp = await client.post("/v1/messages", json=_body("apx-env-model"))
+                assert resp.status_code == 401
+                assert resp.json() == {"type": "error",
+                                       "error": {"type": "authentication_error",
+                                                 "message": "Missing API key"}}
+                # (2) x-api-key alone authenticates a router key on this door (Claude Code
+                # needs zero client-side reconfiguration); version + beta headers pass through
+                # to the engine verbatim while both client credentials stay behind the drop.
+                anth_style = {"x-api-key": raw, "anthropic-version": "2023-06-01",
+                              "anthropic-beta": "prompt-caching-2024-07-31"}
+                resp = await client.post("/v1/messages", json=_body("apx-env-model"),
+                                         headers=anth_style)
+                assert resp.status_code == 200
+                assert resp.json() == _message_json("apx-env-model")
+                fwd = engine.headers_seen[-1]
+                assert "authorization" not in fwd and "x-api-key" not in fwd
+                assert fwd.get("anthropic-version") == "2023-06-01"
+                assert fwd.get("anthropic-beta") == "prompt-caching-2024-07-31"
+                # (3) thin-validation 400 (§2) renders in the door's envelope too.
+                resp = await client.post("/v1/messages", headers=bearer,
+                                         json={"model": "apx-env-model",
+                                               "messages": [{"role": "user", "content": "hi"}]})
+                assert resp.status_code == 400
+                body = resp.json()
+                assert body["type"] == "error" and body["error"]["type"] == "invalid_request_error"
+                # (4) the same router condition at two doors → two envelopes: unknown model
+                # answers not_found_error here…
+                resp = await client.post("/v1/messages", json=_body("apx-nope"), headers=bearer)
+                assert resp.status_code == 404
+                body = resp.json()
+                assert list(body) == ["type", "error"]  # the canonical Anthropic shape…
+                assert list(body["error"]) == ["type", "message"]  # …has no code/param slot
+                assert body["error"]["type"] == "not_found_error"
+                # …and byte-identically shipped OpenAI rendering at the OpenAI door.
+                resp = await client.post("/v1/chat/completions",
+                                         json={"model": "apx-nope", "messages": []}, headers=bearer)
+                assert resp.status_code == 404
+                body = resp.json()
+                assert list(body) == ["error"] and body["error"]["code"] == "model_not_found"
+                # (5) an engine-served failure bypasses the §7 table entirely: the engine's
+                # own body and status relay untouched (here 500, not remapped to 529).
+                resp = await client.post("/v1/messages", json=_body("apx-env-broken"), headers=bearer)
+                assert resp.status_code == 500
+                assert resp.json() == {"type": "error",
+                                       "error": {"type": "api_error", "message": "mock failure"}}
+        finally:
+            await _shutdown((r_server, r_task))
+    finally:
+        await _shutdown((server, task), (b_server, b_task))
+
+
 # --------------------------------------------------------------------------- tests
 
 
@@ -1191,13 +1281,16 @@ def test_messages_endpoint_declares_the_anthropic_protocol():
 
 def test_the_messages_route_is_mounted_for_clients():
     """#163 Phase 2 opened the door: the catch-all no longer answers /v1/messages. Auth runs
-    first, so an unauthenticated POST gets 401 missing_key — not endpoint_not_supported."""
+    first, so an unauthenticated POST gets 401 — not endpoint_not_supported — and from Phase 7
+    that 401 speaks the door's own envelope (§7)."""
     from fastapi.testclient import TestClient
 
     with TestClient(router_app) as client:
         resp = client.post("/v1/messages", json=_body("mounted-model"))
     assert resp.status_code == 401
-    assert resp.json()["error"]["code"] == "missing_key"
+    body = resp.json()
+    assert body["type"] == "error" and body["error"]["type"] == "authentication_error"
+    assert body["error"]["message"] == "Missing API key"
 
 
 def test_live_routes_serve_the_messages_door():
@@ -1321,3 +1414,45 @@ def test_stream_scan_folds_cache_creation():
 
 def test_profiles_act_as_claude_aliases_end_to_end():
     asyncio.run(_run_alias_recipe())
+
+
+def test_error_envelopes_render_per_door():
+    asyncio.run(_run_error_envelopes())
+
+
+def test_anthropic_error_envelope_follows_the_status_table():
+    # §7 renderer unit: one condition, two doors, two envelopes; the OpenAI rendering is
+    # the untouched shipped method. 503s read as the wire's overload answer 529 with
+    # Retry-After preserved; everything unmapped collapses canonically.
+    exc = OpenAIAPIError(503, "Model is warming up", "model_unavailable",
+                         code="model_warming", headers={"retry-after": "7"})
+    oai = exc.to_response()
+    assert oai.status_code == 503 and json.loads(oai.body)["error"]["code"] == "model_warming"
+    anth = exc.to_anthropic_response()
+    assert anth.status_code == 529
+    assert json.loads(anth.body) == {"type": "error",
+                                     "error": {"type": "overloaded_error",
+                                               "message": "Model is warming up"}}
+    assert anth.headers["retry-after"] == "7"
+    cases = {400: (400, "invalid_request_error"), 401: (401, "authentication_error"),
+             403: (403, "permission_error"), 404: (404, "not_found_error"),
+             413: (413, "request_too_large"), 429: (429, "rate_limit_error"),
+             500: (500, "api_error"), 502: (500, "api_error"),
+             503: (529, "overloaded_error"), 418: (400, "invalid_request_error")}
+    for status, (out_status, etype) in cases.items():
+        resp = OpenAIAPIError(status, "detail", "irrelevant", code="irrelevant") \
+            .to_anthropic_response()
+        assert resp.status_code == out_status, status
+        assert json.loads(resp.body) == {"type": "error",
+                                         "error": {"type": etype, "message": "detail"}}, status
+
+
+def test_the_endpoint_table_answers_which_door_an_error_happened_at():
+    # §7 mechanism: raise sites stay protocol-agnostic; the mounted path decides the
+    # envelope — single source of truth is _ENDPOINTS. Unmounted subpaths keep the OpenAI
+    # door (and its unchanged rendering); only real Anthropic doors speak Anthropic.
+    assert protocol_for_path("/v1/messages") == ANTHROPIC
+    assert protocol_for_path(_COUNT_TOKENS) == ANTHROPIC
+    assert protocol_for_path("/v1/chat/completions") == OPENAI
+    assert protocol_for_path("/v1/messages/bogus") == OPENAI
+    assert protocol_for_path("/v1/nope") == OPENAI

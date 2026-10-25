@@ -1,7 +1,8 @@
-"""OpenAI-format error envelope for router-generated errors (§7).
+"""Error envelopes for router-generated errors (§7).
 
-Keeps OpenAI SDKs working without special-casing the router. Upstream errors are
-passed through unchanged elsewhere.
+Two renderings: the OpenAI shape keeps OpenAI SDKs working without special-casing the
+router; the Anthropic shape (#163 Phase 7, docs/anthropic.md §7) is what the Messages door
+answers with. Upstream errors are passed through unchanged elsewhere.
 """
 from __future__ import annotations
 
@@ -21,6 +22,21 @@ def openai_error(
     return JSONResponse(body, status_code=status, headers=headers)
 
 
+# docs/anthropic.md §7 table, keyed by the status a router condition raises with (the
+# conditions are raised protocol-agnostically; the door the request arrived at decides the
+# rendering). A router 503 is "busy now, retry later" on both wires: model_unavailable and
+# model_warming become this wire's 529 overloaded_error, Retry-After riding along.
+_ANTHROPIC_BY_STATUS: dict[int, tuple[int, str]] = {
+    400: (400, "invalid_request_error"),
+    401: (401, "authentication_error"),
+    403: (403, "permission_error"),
+    404: (404, "not_found_error"),
+    413: (413, "request_too_large"),
+    429: (429, "rate_limit_error"),
+    503: (529, "overloaded_error"),
+}
+
+
 class OpenAIAPIError(Exception):
     """Raised inside routing to short-circuit with an OpenAI-format response."""
 
@@ -38,3 +54,14 @@ class OpenAIAPIError(Exception):
     def to_response(self) -> Response:
         return openai_error(self.status, self.message, self.err_type,
                             self.code, self.param, self.headers)
+
+    def to_anthropic_response(self) -> Response:
+        """The Anthropic door's rendering of the same condition (§7). The wire's error
+        vocabulary is status-driven and canonical — `code`/`param` have no slot in it, the
+        message text carries the detail. Any router 5xx outside the overload mapping
+        collapses to 500 api_error; any unmapped 4xx to 400 invalid_request_error."""
+        status, err_type = _ANTHROPIC_BY_STATUS.get(
+            self.status,
+            (500, "api_error") if self.status >= 500 else (400, "invalid_request_error"))
+        return JSONResponse({"type": "error", "error": {"type": err_type, "message": self.message}},
+                            status_code=status, headers=self.headers)

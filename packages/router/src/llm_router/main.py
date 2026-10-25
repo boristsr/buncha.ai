@@ -35,6 +35,7 @@ from .notify.providers import maybe_register_gotify
 from .proxy import realtime as proxy_realtime
 from .proxy import router as proxy_router
 from .proxy.errors import OpenAIAPIError
+from .proxy.protocols import ANTHROPIC
 from .routing.log_writer import flush_logs, init_log_queue, log_writer_loop
 from .routing.metrics import metrics_snapshot_loop
 from .routing.pins import pin_table
@@ -149,9 +150,14 @@ def create_app() -> FastAPI:
             return JSONResponse({"status": "draining"}, status_code=503)
         return {"status": "ready"}
 
-    # Router-generated errors → OpenAI error envelope (§7).
+    # Router-generated errors → the envelope of the door they happened at (§7): the Messages
+    # door answers in the Anthropic shape (#163 Phase 7), every other door keeps the shipped
+    # OpenAI rendering byte-identical. Engine-served errors never reach here — they are
+    # pass-through responses, not raised conditions.
     @app.exception_handler(OpenAIAPIError)
     async def _openai_error_handler(request, exc: OpenAIAPIError):
+        if proxy_router.protocol_for_path(request.url.path) == ANTHROPIC:
+            return exc.to_anthropic_response()
         return exc.to_response()
 
     app.include_router(tunnel_endpoint.router)

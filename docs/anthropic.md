@@ -109,9 +109,17 @@ them (the agent never stores the key).
 ## 7. Error envelope (router-generated errors only)
 
 Router-raised errors on Anthropic routes render in the Anthropic shape
-`{"type":"error","error":{"type":…,"message":…}}`. Mechanism: `OpenAIAPIError` carries the endpoint's
-protocol and the exception handler renders per protocol; OpenAI-route rendering is untouched. Engine-served
-errors bypass this table (they are pass-through, §5).
+`{"type":"error","error":{"type":…,"message":…}}`. Mechanism (realized in Phase 7): the raise
+sites stay protocol-agnostic — auth, queue, rate cap and routing all share these conditions —
+and the app's exception handler resolves which wire the request path speaks
+(`proxy.router.protocol_for_path`, single source of truth `_ENDPOINTS`), selecting the per-wire
+renderer on the error (`to_response` vs `to_anthropic_response`). OpenAI-door rendering is
+untouched. Engine-served errors bypass this table (they are pass-through, §5).
+
+The Anthropic shape is canonical: `type` + `message` only — `code`/`param` have no slot, the
+message text carries the detail. Any router 503 (`model_unavailable` *and* `model_warming`:
+busy now, retry later) reads as 529 `overloaded_error` with `Retry-After` preserved; other
+router 5xx collapse to 500 `api_error`, unmapped 4xx to 400 `invalid_request_error`.
 
 | Router condition (OpenAI-wire today) | Anthropic rendering |
 |---|---|
@@ -125,6 +133,12 @@ errors bypass this table (they are pass-through, §5).
 | router-internal failure (500) | 500 `api_error` |
 
 An engine's own cold-model `503 + Retry-After` is engine-served, therefore pass-through, not remapped.
+
+Credential acceptance (landed with this phase): the doors take the router key in
+`Authorization: Bearer` **or** Anthropic-style `x-api-key` — Claude Code works with zero
+client-side reconfiguration. Bearer keeps precedence when present; either way the credential
+never reaches an engine host (§3 drop list). `anthropic-version`/`anthropic-beta` ride through
+to the engine untouched (§3), asserted in the Phase 7 acceptance.
 
 ## 8. Usage → RequestLog columns (Phase 5)
 
@@ -251,7 +265,12 @@ null}`. No pagination in v1 (`has_more` always false).
    discipline all pinned by `test_profiles_act_as_claude_aliases_end_to_end`; recipe block added to §10.
    No gap found — no routing code changed in this phase.
 7. **Anthropic error envelope** (§7 renderer + mapping table), `x-api-key` credential acceptance,
-   `anthropic-version`/`anthropic-beta` pass-through assertions.
+   `anthropic-version`/`anthropic-beta` pass-through assertions. ✅ status-driven renderer
+   (`OpenAIAPIError.to_anthropic_response`, door resolved from `_ENDPOINTS` via
+   `protocol_for_path` — raise sites untouched), 503→529+Retry-After and the 5xx→500 collapse,
+   canonical shape without `code`/`param`, engine bodies still relayed verbatim, `x-api-key`
+   accepted as a client credential on all proxy doors (Bearer precedence kept), live acceptance
+   incl. the paired OpenAI-door rendering-stays-shipped assert.
 8. **Snippets + docs:** `snippets.py` Claude Code text switches to the router-direct native path (the
    shim text is removed outright — this is *why* the ticket exists); `docs/api.md` gains the Anthropic
    surface; live validation on the maintainer fleet (5700xt LM Studio ≥0.4.1 — engine restart tracked in

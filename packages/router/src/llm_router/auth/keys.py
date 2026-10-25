@@ -81,10 +81,18 @@ async def require_client_key(
     request: Request,
     db: AsyncSession = Depends(session_scope),
 ) -> KeyPrincipal:
+    # #163 Phase 7 (docs/anthropic.md §7): Anthropic-style clients carry the credential in
+    # `x-api-key`, so a router key is accepted there too and Claude Code needs zero client-side
+    # reconfiguration. Bearer keeps precedence when present (shipped behavior, empty-token edge
+    # case included); the credential is client-side only either way — _DROP_REQUEST_HEADERS
+    # keeps it off the engine hop, where protocol-aware injection supplies the engine's own key.
     auth = request.headers.get("authorization", "")
-    if not auth.lower().startswith("bearer "):
-        raise OpenAIAPIError(401, "Missing API key", "authentication_error", code="missing_key")
-    raw = auth[len("bearer ") :].strip()
+    if auth.lower().startswith("bearer "):
+        raw = auth[len("bearer ") :].strip()
+    else:
+        raw = request.headers.get("x-api-key", "").strip()
+        if not raw:
+            raise OpenAIAPIError(401, "Missing API key", "authentication_error", code="missing_key")
     principal = await authenticate_client_key(raw, db)
     if principal is None:
         raise OpenAIAPIError(401, "Invalid API key", "authentication_error", code="invalid_api_key")
