@@ -2,7 +2,7 @@
 # Run `make <target>` from the repo root. Bare `make` prints this help.
 
 .DEFAULT_GOAL := help
-.PHONY: help install sync lint fix typecheck test check
+.PHONY: help install sync lint fix typecheck tycheck test check
 
 help: ## Show available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) \
@@ -20,8 +20,11 @@ fix: ## Ruff — lint + apply safe autofixes
 typecheck: ## mypy — type-check all three packages
 	@uv run mypy
 
+tycheck: ## ty — fast type-check (Astral), same check surface as mypy
+	@uv run ty check
+
 test: ## Run the full test suite
 	@uv run pytest
 
-check: lint typecheck test ## Full gate: lint + type-check + tests
+check: lint typecheck tycheck test ## Full gate: lint + mypy + ty + tests
 	@echo "✔ all checks passed"
