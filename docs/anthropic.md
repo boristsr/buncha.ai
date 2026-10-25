@@ -148,12 +148,19 @@ model (base in / cached in) cannot express — cache writes are billed as ordina
 - Routed as a normal request: eligibility (protocol-filtered), warm gate, queue/slots, failover — counting
   is exact only when the model is resident, which is the warm gate's whole point. Candidates lacking the
   route (`404`/`405` ∈ `_UNSUPPORTED`) fail over like any missing endpoint (`retry_on_missing=True`).
+  Implementation detail (Phase 5): a count does no inference and never loads a JIT model, so on a
+  single-model server the gate's 1-token probe rides the Messages **generation** route; the count request
+  itself follows only once the model is resident.
 - If **no** candidate serves the endpoint, the router answers with a documented heuristic estimate:
   `input_tokens = max(1, ceil(chars / 4))` over the serialized string content of `system`, `messages`
   (including tool results), and the `tools` JSON schemas — enough for context-budget UIs, explicitly not
   billed data. The response is `{"input_tokens": N, "estimated": true}`.
+  (Phase 5 realization: "serialized content" = compact JSON serialization of the three fields.)
+- A natively served count relays key-for-key: the §5 echo rewrite applies where the wire's response shape
+  has a `model` field — a count response has none, so the router must not inject one (Phase 5).
 - The estimate response logs a normal completed RequestLog row with token columns `None`: a response-side
-  estimate must not pollute usage/cost analytics (#66).
+  estimate must not pollute usage/cost analytics (#66). It sits next to the engines' own
+  `unsupported_endpoint` attempt rows, and credits no server.
 - Landscape: llama.cpp and vLLM serve the endpoint natively; Ollama 0.14 does not → estimate path; LM
   Studio's native availability is verified per engine in Phase 8 live validation.
 
@@ -215,7 +222,13 @@ null}`. No pagination in v1 (`has_more` always false).
    `stop_sequences`, sampling params) reaches the engine byte-identically and is echoed back
    field-for-field; bodies missing a required field 400 `invalid_request_error` before routing,
    engine untouched. (LM Studio live check deferred to Phase 8.)
-5. **`count_tokens`** + the §8 usage-mapping hook + estimate fallback with its logging discipline.
+5. **`count_tokens`** + the §8 usage-mapping hook + estimate fallback with its logging discipline:
+   ✅ the route joins `_ENDPOINTS` / `_WARM_GATE_PATHS` / chat family (probe rides the Messages
+   generation route, §9); native answers relay key-for-key with no injected `model`; exhausted
+   endpoint-missing attempts yield `{"input_tokens": max(1, ceil(chars/4)), "estimated": true}`
+   plus a token-NULL 200 row crediting no server (§9, #66). §8 landed as `WireAdapter.usage` —
+   the non-stream row now reads through the wire adapter, and both the OpenAI-era helpers and the
+   Anthropic fold (`cache_creation_input_tokens` → prompt) are exercised per wire.
 6. **Aliases:** tests pinning the profile-as-alias recipe end-to-end (Claude-style name → profile →
    concrete engine copy, echo rule, protocol filtering), docs for the recipe. No new machinery expected;
    if tests expose a gap, fix it here.

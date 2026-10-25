@@ -29,6 +29,15 @@ Anthropic envelope as forward-unparsed: an echo engine hands a full body — cac
 system blocks, tool schemas, tool_choice, tool_use/tool_result history, a signed thinking
 block, metadata, stop sequences, sampling params — straight back, byte-identically on the
 wire, and a body missing a required field 400s before routing without the engine noticing.
+
+#163 Phase 5 mounts ``POST /v1/messages/count_tokens`` (§9) on the routed surface: same
+protocol filter, same warm gate — probing via the Messages generation route, since a count
+never loads a model — same queue and failover. Engines that serve it natively relay their
+answer verbatim; when every candidate answers endpoint-missing the router answers its
+documented heuristic estimate (``estimated: true``), logged as a plain 200 row with every
+token column NULL (#66) next to the engines' attempt rows. §8 usage mapping now runs through
+``WireAdapter.usage``: cache-write tokens fold into prompt_tokens on both the stream scanner
+and the non-stream row.
 """
 from __future__ import annotations
 
@@ -52,6 +61,7 @@ from llm_router.models import ClientKey, ConnectMode, KeyPriority, RequestLog, S
 from llm_router.proxy.errors import OpenAIAPIError
 from llm_router.proxy.protocols import ANTHROPIC, KNOWN_PROTOCOLS, OPENAI
 from llm_router.proxy.router import (
+    _COUNT_TOKENS,
     _DROP_REQUEST_HEADERS,
     _ENDPOINTS,
     _PATH_FAMILIES,
@@ -180,17 +190,25 @@ class _Engine:
     headers the router forwarded (credential drops and injections are assertable), can demand
     a specific ``x-api-key`` — standing in for LM Studio-style keyed engines — and in ``echo``
     mode answers by handing the received body straight back, proving the envelope arrived
-    field-for-field (#163 Phase 4, docs/anthropic.md §2)."""
+    field-for-field (#163 Phase 4, docs/anthropic.md §2). ``count`` serves a native
+    ``/v1/messages/count_tokens`` route (llama.cpp/vLLM shape, Phase 5); without it the mock
+    answers FastAPI's own 404, standing in for Ollama 0.14. ``usage_extra`` merges extra
+    fields into the non-stream usage object — the §8 mapping test vehicle."""
 
     def __init__(self, *, chat: bool = False, fail_messages: bool = False,
                  sleep_s: float = 0.0, require_x_api_key: str | None = None,
-                 echo: bool = False) -> None:
+                 echo: bool = False, count: bool = False, count_reported: int = 123,
+                 usage_extra: dict | None = None) -> None:
         self.chat = chat
         self.fail_messages = fail_messages
         self.sleep_s = sleep_s
         self.require_x_api_key = require_x_api_key
         self.echo = echo
+        self.count = count
+        self.count_reported = count_reported
+        self.usage_extra = usage_extra
         self.bodies: list[dict] = []
+        self.count_bodies: list[dict] = []  # what the count route received, kept apart
         self.raw_bodies: list[bytes] = []  # exact bytes the router put on the wire
         self.headers_seen: list[dict[str, str]] = []
         self.stream_states: dict[str, str] = {}  # test_id -> completed/cancelled (disconnect acceptance)
@@ -238,9 +256,19 @@ class _Engine:
                                          "role": "assistant", "model": body["model"],
                                          "content": [{"type": "text", "text": "echoed"}],
                                          "stop_reason": "end_turn", "echo": body})
-                return JSONResponse(_message_json(body["model"]))
+                content = _message_json(body["model"])
+                if self.usage_extra:
+                    content["usage"] = {**content["usage"], **self.usage_extra}
+                return JSONResponse(content)
             finally:
                 self.inflight -= 1
+
+        if self.count:  # llama.cpp / vLLM-style native token counting route
+            @app.post("/v1/messages/count_tokens")
+            async def _count_tokens(request: Request) -> Response:
+                body = json.loads(await request.body())
+                self.count_bodies.append(body)
+                return JSONResponse({"input_tokens": self.count_reported})
 
         if self.chat:
             @app.post("/v1/chat/completions")
@@ -590,7 +618,8 @@ async def _run_queue_slots() -> None:
 
 async def _run_live_routes() -> None:
     """#163 Phase 2 end-to-end through the mounted door: both listing shapes, the credential
-    drop, cross-protocol invisibility, the alias echo, and accounting on the live route."""
+    drop, cross-protocol invisibility, the alias echo, and accounting on the live route;
+    Phase 5 adds the live count_tokens → estimate chain (§9)."""
     engine_port, router_port = _free_port(), _free_port()
     engine = _Engine(chat=True)  # both wires physically present on one mock engine
     e_server, e_task = await _start(engine.app, engine_port)
@@ -659,12 +688,29 @@ async def _run_live_routes() -> None:
                                          headers=anth)
                 assert resp.status_code == 200
                 assert resp.json()["model"] == "admin/apx-alias-claude"
+                # (6) POST /v1/messages/count_tokens through the mounted door: the mock engine
+                # has no count route (the §9 Ollama case) — the estimate answers on the live route.
+                resp = await client.post("/v1/messages/count_tokens",
+                                         json={"model": "apx-live-anth",
+                                               "messages": [{"role": "user",
+                                                            "content": "count this sentence"}]},
+                                         headers=anth)
+                assert resp.status_code == 200
+                data = resp.json()
+                assert data["estimated"] is True
+                msgs = [{"role": "user", "content": "count this sentence"}]
+                assert data["input_tokens"] == (
+                    len(json.dumps(msgs, separators=(",", ":"))) + 3) // 4
         finally:
             await _shutdown((r_server, r_task))
         rows = await _rows("apx-live-anth")
-        assert len(rows) == 2 and all(r.status == 200 for r in rows)
+        # The §9 chain on the live door: relay, stream, endpoint-missing attempt, estimate row.
+        assert [r.status for r in rows] == [200, 200, 404, 200]
         assert all((r.prompt_tokens, r.completion_tokens, r.cached_tokens) == (11, 7, 3)
-                   for r in rows)
+                   for r in rows[:2])
+        est = rows[-1]
+        assert est.server_id is None and est.error_class is None  # router-answered, no server credited
+        assert all(t is None for t in (est.prompt_tokens, est.completion_tokens, est.cached_tokens))
         alias_rows = await _rows("admin/apx-alias-claude")
         assert len(alias_rows) == 1 and alias_rows[0].status == 200
         assert alias_rows[0].model_resolved == "apx-live-anth"
@@ -876,6 +922,118 @@ async def _run_field_passthrough() -> None:
         await _shutdown((server, task))
 
 
+async def _run_count_served() -> None:
+    """§9 happy path (#163 Phase 5): an engine that natively serves count_tokens (llama.cpp /
+    vLLM shape) receives the body as sent — thin validation accepts it without ``max_tokens`` —
+    and its numeric answer relays verbatim. The count response carries no usage object, so the
+    row stays token-NULL: a count is context-budget UX, never billed data."""
+    port = _free_port()
+    engine = _Engine(count=True)
+    server, task = await _start(engine.app, port)
+    try:
+        admin = await _admin_id()
+        sid = await _seed_server(admin, port, name="apx-count", protocols=[ANTHROPIC],
+                                 models=["apx-count-served"])
+        principal, _raw = await _seed_principal(admin, "apx-key-count")
+        body = {"model": "apx-count-served",
+                "messages": [{"role": "user", "content": "count this sentence, please"}],
+                "system": "context budget",
+                "tools": [{"name": "noop", "input_schema": {"type": "object"}}]}
+        resp = await _dispatch(principal, _COUNT_TOKENS, body)
+        assert resp.status_code == 200
+        assert json.loads(resp.body) == {"input_tokens": 123}  # the engine's answer, verbatim
+        assert engine.hit("POST", "/v1/messages/count_tokens") == 1
+        assert engine.count_bodies == [body]
+        rows = await _rows("apx-count-served")
+        assert len(rows) == 1 and rows[0].status == 200 and rows[0].server_id == sid
+        assert all(t is None for t in (rows[0].prompt_tokens, rows[0].completion_tokens,
+                                       rows[0].cached_tokens))
+    finally:
+        await _shutdown((server, task))
+
+
+async def _run_count_estimate() -> None:
+    """§9 fallback: the engine lacks the count route (the Ollama 0.14 case). Failover still
+    tried it — then the router answers its documented heuristic, ``max(1, ceil(chars/4))`` over
+    the compact JSON of system + messages + tools, marked ``estimated: true``. The RequestLog
+    shows the §9 discipline end-to-end: the engine's own endpoint-missing attempt row, then a
+    plain 200 estimate row crediting no server and leaving every token column NULL (#66)."""
+    port = _free_port()
+    engine = _Engine()  # no count route → FastAPI's own 404, a _UNSUPPORTED failover
+    server, task = await _start(engine.app, port)
+    try:
+        admin = await _admin_id()
+        await _seed_server(admin, port, name="apx-est", protocols=[ANTHROPIC],
+                           models=["apx-est-count"])
+        principal, _raw = await _seed_principal(admin, "apx-key-est")
+        system = "answer briefly"
+        messages = [{"role": "user", "content": "how long is this prompt?"}]
+        tools = [{"name": "web_search", "input_schema": {"type": "object",
+                                                         "properties": {"q": {"type": "string"}}}}]
+        body = {"model": "apx-est-count", "messages": messages, "system": system, "tools": tools}
+        resp = await _dispatch(principal, _COUNT_TOKENS, body)
+        assert resp.status_code == 200
+        data = json.loads(resp.body)
+        assert data["estimated"] is True
+        chars = sum(len(json.dumps(v, separators=(",", ":"))) for v in (system, messages, tools))
+        assert data["input_tokens"] == max(1, (chars + 3) // 4)  # the documented formula, exactly
+        assert engine.hit("POST", "/v1/messages/count_tokens") == 1  # tried, not skipped
+        rows = await _rows("apx-est-count")
+        assert [r.status for r in rows] == [404, 200]  # attempt row, then the estimate row
+        assert rows[0].error_class == "unsupported_endpoint"
+        est = rows[1]
+        assert est.error_class is None and est.server_id is None  # router-answered, not a server's
+        assert est.model_resolved == "apx-est-count"
+        assert all(t is None for t in (est.prompt_tokens, est.completion_tokens, est.cached_tokens))
+    finally:
+        await _shutdown((server, task))
+
+
+async def _run_count_warms_via_messages() -> None:
+    """§9 warm-gate detail: a count does no inference and never loads a JIT model, so on a
+    single-model server the gate's 1-token probe rides the Messages generation route and the
+    counted request follows. The generation route sees only the probe; the count route only
+    ever sees the real request."""
+    port = _free_port()
+    engine = _Engine(count=True)
+    server, task = await _start(engine.app, port)
+    try:
+        admin = await _admin_id()
+        await _seed_server(admin, port, name="apx-warm", protocols=[ANTHROPIC],
+                           models=["apx-warm-count"], single_model=True)
+        principal, _raw = await _seed_principal(admin, "apx-key-warm")
+        body = {"model": "apx-warm-count", "messages": [{"role": "user", "content": "count"}]}
+        resp = await _dispatch(principal, _COUNT_TOKENS, body)
+        assert resp.status_code == 200 and json.loads(resp.body) == {"input_tokens": 123}
+        assert engine.bodies == [{"model": "apx-warm-count",
+                                  "messages": [{"role": "user", "content": "warmup"}],
+                                  "max_tokens": 1}]  # the probe, on the generation route
+        assert engine.count_bodies == [body]
+        assert engine.hit("POST", "/v1/messages") == 1  # probe only — the count never touched it
+    finally:
+        await _shutdown((server, task))
+
+
+async def _run_usage_mapping() -> None:
+    """§8 end-to-end: a reported ``cache_creation_input_tokens`` folds into prompt_tokens (the
+    1.25x write premium bills as ordinary input — the documented approximation), cache_read →
+    cached, output → completion: 11 + 4 = 15 prompt, 7 completion, 3 cached."""
+    port = _free_port()
+    engine = _Engine(usage_extra={"cache_creation_input_tokens": 4})
+    server, task = await _start(engine.app, port)
+    try:
+        admin = await _admin_id()
+        await _seed_server(admin, port, name="apx-cache", protocols=[ANTHROPIC],
+                           models=["apx-cache-map"])
+        principal, _raw = await _seed_principal(admin, "apx-key-cache")
+        resp = await _dispatch(principal, "/v1/messages", _body("apx-cache-map"))
+        assert resp.status_code == 200
+        row = (await _rows("apx-cache-map"))[0]
+        assert (row.prompt_tokens, row.completion_tokens, row.cached_tokens) == (15, 7, 3)
+    finally:
+        await _shutdown((server, task))
+
+
 # --------------------------------------------------------------------------- tests
 
 
@@ -940,12 +1098,19 @@ def test_messages_endpoint_declares_the_anthropic_protocol():
     assert ep.requires_model and ep.retry_on_missing and not ep.fanout
     # #150 stored defaults are OpenAI-shaped: they must not leak into a Messages body.
     assert ep.gen_params is False
-    # every endpoint other than the Messages door stays on the OpenAI wire, unchanged.
-    assert [e.protocol for e in _ENDPOINTS.values() if e.path != "/v1/messages"] == \
-        [OPENAI] * (len(_ENDPOINTS) - 1)
-    # warm gate and drain affinity apply to the new path exactly like chat.
-    assert "/v1/messages" in _WARM_GATE_PATHS
-    assert _PATH_FAMILIES["/v1/messages"] == "chat"
+    # §2 thin validation (Phase 4): presence-checked fields, nothing else.
+    assert ep.required_fields == ("messages", "max_tokens")
+    # §9 count_tokens (Phase 5): same wire, same gate, no max_tokens requirement.
+    count = _ENDPOINTS[_COUNT_TOKENS]
+    assert count.protocol == ANTHROPIC and count.retry_on_missing and not count.fanout
+    assert count.gen_params is False
+    assert count.required_fields == ("messages",)
+    # every endpoint other than the two Anthropic doors stays on the OpenAI wire, unchanged.
+    assert [e.protocol for e in _ENDPOINTS.values()
+            if e.path not in ("/v1/messages", _COUNT_TOKENS)] == [OPENAI] * (len(_ENDPOINTS) - 2)
+    # warm gate and drain affinity apply to the new paths exactly like chat.
+    assert "/v1/messages" in _WARM_GATE_PATHS and _COUNT_TOKENS in _WARM_GATE_PATHS
+    assert _PATH_FAMILIES["/v1/messages"] == "chat" == _PATH_FAMILIES[_COUNT_TOKENS]
 
 
 def test_the_messages_route_is_mounted_for_clients():
@@ -1035,3 +1200,44 @@ def test_dying_stream_terminal_frame_is_per_wire():
 
 def test_full_envelope_passes_through_unparsed():
     asyncio.run(_run_field_passthrough())
+
+
+def test_count_tokens_served_by_the_engine():
+    asyncio.run(_run_count_served())
+
+
+def test_count_tokens_estimate_fallback():
+    asyncio.run(_run_count_estimate())
+
+
+def test_count_tokens_warms_the_model_via_messages_route():
+    asyncio.run(_run_count_warms_via_messages())
+
+
+def test_cache_creation_folds_into_prompt_end_to_end():
+    asyncio.run(_run_usage_mapping())
+
+
+def test_wire_usage_hook_maps_per_wire():
+    # §8 hook (Phase 5): each wire reads its own usage spelling; #66 None discipline on both.
+    anth = wire_for(ANTHROPIC)
+    assert anth.usage({"usage": {"input_tokens": 10, "cache_creation_input_tokens": 5,
+                                 "cache_read_input_tokens": 7, "output_tokens": 3}}) == (15, 3, 7)
+    assert anth.usage({}) == (None, None, None)
+    oai = wire_for(OPENAI)
+    assert oai.usage({"usage": {"prompt_tokens": 10, "completion_tokens": 3,
+                                "prompt_tokens_details": {"cached_tokens": 2}}}) == (10, 3, 2)
+    # The shipped OpenAI-side read does not fold Anthropic's cache-write spelling — wire
+    # knowledge stays per-wire.
+    assert oai.usage({"usage": {"input_tokens": 10, "cache_creation_input_tokens": 5,
+                                "output_tokens": 3}}) == (10, 3, None)
+
+
+def test_stream_scan_folds_cache_creation():
+    # The §8 fold applies to the stream scanner too: a message_start cache write counts as
+    # prompt tokens in the accounting.
+    frame = (b"event: message_start\ndata: " + json.dumps(
+        {"type": "message_start", "message": {"usage": {"input_tokens": 11,
+         "cache_creation_input_tokens": 4, "cache_read_input_tokens": 3,
+         "output_tokens": 1}}}).encode() + b"\n\n")
+    assert _scan_anthropic_sse_usage(frame) == (15, 1, 3)

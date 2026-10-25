@@ -40,7 +40,7 @@ from dataclasses import dataclass
 
 import httpx
 from fastapi import APIRouter, Depends, Request, Response
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -72,10 +72,10 @@ from .errors import OpenAIAPIError
 from .protocols import ANTHROPIC, OPENAI, parse_protocols
 from .transport import build_client
 from .wire import (
-    _extract_cached_tokens,
+    _extract_cached_tokens,  # noqa: F401 — re-export: tests import the usage-shape helpers from router
     _scan_sse_usage,
     _sse_error_event,
-    _usage_pair,
+    _usage_pair,  # noqa: F401 (re-export, same reason)
     wire_for,
 )
 
@@ -121,8 +121,13 @@ _RESPONSES_FAMILY = frozenset({"/v1/responses", "/v1/responses/compact"})
 # embedding request could land exactly in a swap window (the soak's instant 500/502s).
 # Capability endpoints select servers by capability instead and are handled by their own
 # failover.
+# Anthropic token counting (docs/anthropic.md §9, #163 Phase 5): routed like a normal
+# chat-family request on the Anthropic wire; when no authorized engine serves the route the
+# router answers a documented heuristic estimate instead of the plain 404.
+_COUNT_TOKENS = "/v1/messages/count_tokens"
+
 _WARM_GATE_PATHS = frozenset({"/v1/chat/completions", "/v1/completions", "/v1/embeddings",
-                              "/v1/messages"})  # #192: the gate is warmth, not protocol
+                              "/v1/messages", _COUNT_TOKENS})  # #192: the gate is warmth, not protocol
 
 
 def _warm_probe_body(path: str, model: str) -> dict:
@@ -176,6 +181,12 @@ _ENDPOINTS: dict[str, _Endpoint] = {
         # everything else (system blocks, tools, thinking history, sampling params…) rides
         # through unparsed and byte-identical; a body that fails here never reaches an engine.
         _Endpoint("/v1/messages", protocol=ANTHROPIC, required_fields=("messages", "max_tokens")),
+        # #163 §9: token counting rides the same protocol filter, warm gate, queue, and
+        # endpoint-missing failover as Messages. The count request itself never loads a JIT
+        # model (a count does no inference), so the warm gate probes it via the Messages
+        # generation path — residency is exactly what makes a count exact. max_tokens is not
+        # required here: Anthropic's own count_tokens takes model + messages (+ system/tools).
+        _Endpoint(_COUNT_TOKENS, protocol=ANTHROPIC, required_fields=("messages",)),
     )
 }
 
@@ -209,6 +220,7 @@ _PATH_FAMILIES: dict[str, str] = {
     "/v1/audio/translations": "audio",
     "/v1/moderations": "moderation",
     "/v1/messages": "chat",  # #192 Seam B: the Messages route is a chat-family stream
+    _COUNT_TOKENS: "chat",  # #163 §9: counted on the same family, gated on the same residency
 }
 
 
@@ -401,8 +413,17 @@ def _record_rejection(ctx: _Ctx, ch: Choice, resolved: str | None, start: float,
 
 
 async def _complete_success(ctx: _Ctx, ch: Choice, resolved: str | None, start: float,
-                            resp: httpx.Response) -> None:
-    """Non-streaming completion: metrics + log + pin refresh + Responses response_id."""
+                            resp: httpx.Response,
+                            usage_hook: Callable[[dict], tuple[int | None, int | None, int | None]]
+                            | None = None,
+                            ) -> None:
+    """Non-streaming completion: metrics + log + pin refresh + Responses response_id.
+
+    ``usage_hook`` (#163 Phase 5, docs/anthropic.md §8): the endpoint wire adapter's
+    (prompt, completion, cached) extractor for this response body — which usage spellings
+    mean what is wire knowledge, so it comes from ``proxy.wire`` exactly like the stream
+    scanner. Defaults to the OpenAI adapter's mapping.
+    """
     latency_ms = int((time.monotonic() - start) * 1000)
     prompt_tokens = completion_tokens = cached_tokens = None
     data = None
@@ -411,10 +432,8 @@ async def _complete_success(ctx: _Ctx, ch: Choice, resolved: str | None, start: 
     except (ValueError, json.JSONDecodeError):
         data = None
     if isinstance(data, dict):
-        usage = data.get("usage")
-        if isinstance(usage, dict):
-            prompt_tokens, completion_tokens = _usage_pair(usage)
-            cached_tokens = _extract_cached_tokens(usage)
+        prompt_tokens, completion_tokens, cached_tokens = (
+            usage_hook or wire_for(OPENAI).usage)(data)
     tps = None
     if completion_tokens and latency_ms > 0:
         tps = completion_tokens / (latency_ms / 1000.0)
@@ -746,6 +765,39 @@ async def _read_body(request: Request) -> bytes:
     return raw
 
 
+# --------------------------------------------------------------------------- count_tokens estimate
+def _estimate_input_tokens(payload: dict) -> int:
+    """Documented heuristic for count_tokens when no engine serves the route (§9):
+    ``max(1, ceil(chars / 4))`` over the compact JSON serialization of the parts that really
+    consume context — ``system``, ``messages`` (tool results included), and the ``tools``
+    schemas. Enough for a context-budget UI, never billed data."""
+    chars = 0
+    for key in ("system", "messages", "tools"):
+        value = payload.get(key)
+        if value is not None:
+            chars += len(json.dumps(value, separators=(",", ":")))
+    return max(1, (chars + 3) // 4)
+
+
+def _record_estimate(ctx: _Ctx, resolved: str | None, latency_ms: int) -> None:
+    """The estimate's RequestLog row (§9, #66): a plain completed 200 with every token column
+    NULL — a router-side estimate must not pollute usage/cost analytics. The failed engine
+    attempts each already left their own `unsupported_endpoint` row behind."""
+    enqueue_log({
+        "ts": utcnow(),
+        "key_id": ctx.principal.key_id, "user_id": ctx.principal.user_id, "server_id": None,
+        "model_requested": ctx.requested, "model_resolved": resolved,
+        "virtual_profile": ctx.virtual_profile,
+        "status": 200, "error_class": None, "latency_ms": latency_ms, "ttft_ms": None,
+        "prompt_tokens": None, "completion_tokens": None, "cached_tokens": None,
+        "key_priority": ctx.principal.priority, "request_priority": ctx.request_priority,
+        "streamed": False, "client_ip": ctx.principal.client_ip,
+        "queue_wait_ms": ctx.queue_wait_ms,
+        "conversation_id": ctx.conversation_id, "conv_turn_no": ctx.conv_turn_no,
+        "conv_prefix_blocks": ctx.conv_prefix_blocks, "conv_chain_chars": ctx.conv_chain_chars,
+    })
+
+
 async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, path: str) -> Response:
     endpoint = _ENDPOINTS[path]
     wire = wire_for(endpoint.protocol)  # #192 Seam B: per-protocol wire knowledge (proxy.wire)
@@ -996,11 +1048,15 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             and resolved is not None
             and path in _WARM_GATE_PATHS
         ):
+            gate_engine_path = "/v1/messages" if path == _COUNT_TOKENS else engine_path
             warm_ok, warm_reason = await warmth.ensure_warm(
                 ch.server,
                 resolved,
-                engine_path,
-                _warm_probe_body(engine_path, resolved),
+                # §9: a count does no inference and never loads a JIT model — so on a
+                # count_tokens request the gate warms via the Messages generation route and
+                # the counted request follows once the model is actually resident.
+                gate_engine_path,
+                _warm_probe_body(gate_engine_path, resolved),
                 endpoint.protocol,  # #163: the probe speaks the same wire as the request
             )
             if not warm_ok:
@@ -1107,12 +1163,15 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 slot.release()
                 return _passthrough_json(resp, resolved)
             await client.aclose()
-            await _complete_success(ctx, ch, resolved, start, resp)
+            await _complete_success(ctx, ch, resolved, start, resp, usage_hook=wire.usage)
             slot.release()
             # Echo policy is per-wire (#163 Phase 2): OpenAI reports the resolved concrete
             # id; the Anthropic wire reports back the name the client asked for, so profile
             # aliases round-trip. The *engine-side* body was rewritten to `resolved` above.
-            return _passthrough_json(resp, wire.echo_model(requested, resolved))
+            # §9: a count response has no model field to echo into — None relays the engine's
+            # {"input_tokens": N} key-for-key instead of fabricating one.
+            echoed = None if path == _COUNT_TOKENS else wire.echo_model(requested, resolved)
+            return _passthrough_json(resp, echoed)
         except httpx.HTTPError as exc:  # connect error / timeout → failover
             await client.aclose()
             _record_failure(ctx, ch, resolved, 0, "transport_error", start)
@@ -1143,6 +1202,14 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             headers={"retry-after": str(max(1, warm_retry_after))},
         )
     if missing_endpoint:
+        if path == _COUNT_TOKENS and payload is not None:
+            # §9: every candidate that could serve the model answered "no such route"
+            # (Ollama 0.14 is the known case). The router estimates instead of failing: the
+            # context-budget UI gets a number marked as estimated, the row keeps analytics
+            # clean, and the engines' own 404s stay recorded as endpoint-missing attempts.
+            _record_estimate(ctx, resolved, int((time.monotonic() - start) * 1000))
+            return JSONResponse({"input_tokens": _estimate_input_tokens(payload),
+                                 "estimated": True}, status_code=200)
         named = path if requested is None else f"{path} for model '{requested}'"
         raise OpenAIAPIError(
             404, f"No authorized server implements {named}", "invalid_request_error",
@@ -1183,6 +1250,19 @@ async def messages(
     key today (``x-api-key`` acceptance lands with the error-envelope phase, #163 Phase 7).
     Design record: ``docs/anthropic.md``."""
     return await _handle(request, principal, db, "/v1/messages")
+
+
+@router.post("/messages/count_tokens")
+async def messages_count_tokens(
+    request: Request,
+    principal: KeyPrincipal = Depends(require_client_key),
+    db: AsyncSession = Depends(session_scope),
+) -> Response:
+    """Anthropic ``POST /v1/messages/count_tokens`` (#163 Phase 5, docs/anthropic.md §9):
+    routed like a Messages request through eligibility, warm gate, queue, and failover; when
+    no authorized engine serves the route the router answers its documented heuristic
+    estimate (``estimated: true``, token columns NULL) instead of a 404."""
+    return await _handle(request, principal, db, _COUNT_TOKENS)
 
 
 @router.post("/embeddings")

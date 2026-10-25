@@ -18,9 +18,11 @@ v1 implements **same-protocol pass-through** only:
   Anthropic's own usage events (``message_start`` / ``message_delta``), which the engine
   emits natively — the router injects nothing and strips nothing on a Messages stream
   (the #159 injection machinery is gated to the OpenAI chat/completions paths).
-  Non-streaming Anthropic usage already landed here: ``_usage_pair`` accepts the
-  ``input_tokens`` / ``output_tokens`` spellings and ``_extract_cached_tokens`` the
-  ``cache_read_input_tokens`` one.
+  Non-stream usage lands on the §8 mapping of docs/anthropic.md (#163 Phase 5): both wires
+  extract through ``WireAdapter.usage``, the OpenAI adapter keeps the shipped
+  ``_usage_pair`` / ``_extract_cached_tokens`` reading, and the Anthropic adapter folds
+  ``cache_creation_input_tokens`` into prompt_tokens beside the ``cache_read`` → cached
+  reading both wires already share.
 
 Cross-protocol pairs (OpenAI client → Anthropic-speaking engine or vice versa) never reach
 an adapter: candidate eligibility resolves them as *no route* (404 like a genuinely unknown
@@ -116,6 +118,22 @@ def _scan_sse_usage(chunk: bytes) -> tuple[int | None, int | None, int | None]:
     return prompt, completion, cached
 
 
+def _anthropic_usage(usage: dict) -> tuple[int | None, int | None, int | None]:
+    """§8 mapping (docs/anthropic.md) for one Anthropic usage object.
+
+    ``input_tokens`` → prompt, ``cache_read_input_tokens`` → cached, ``output_tokens`` →
+    completion — with ``cache_creation_input_tokens`` folded into the prompt: Anthropic bills
+    cache *writes* at a 1.25x premium the router's two-price model (base in / cached in)
+    cannot express, so they bill as ordinary input (the documented approximation). A field
+    the engine does not report stays None — never a fabricated 0 (#66).
+    """
+    prompt, completion = _usage_pair(usage)
+    cache_write = usage.get("cache_creation_input_tokens")
+    if prompt is not None and isinstance(cache_write, int) and not isinstance(cache_write, bool):
+        prompt += cache_write
+    return prompt, completion, _extract_cached_tokens(usage)
+
+
 def _scan_anthropic_sse_usage(chunk: bytes) -> tuple[int | None, int | None, int | None]:
     """Best-effort (prompt, completion, cached) token capture from an Anthropic SSE chunk.
 
@@ -148,14 +166,13 @@ def _scan_anthropic_sse_usage(chunk: bytes) -> tuple[int | None, int | None, int
             usage = obj["usage"]  # message_delta (and any future top-level usage event)
         if usage is None:
             continue
-        p, c = _usage_pair(usage)
+        p, c, k = _anthropic_usage(usage)
         if p is not None:
             prompt = p
         if c is not None:
             completion = c
-        cached_tokens = _extract_cached_tokens(usage)
-        if cached_tokens is not None:
-            cached = cached_tokens
+        if k is not None:
+            cached = k
     return prompt, completion, cached
 
 
@@ -173,7 +190,8 @@ def _sse_error_event(exc: BaseException) -> bytes:
 
 
 class WireAdapter:
-    """What the hot path asks the wire: engine-side path + SSE usage scanning.
+    """What the hot path asks the wire: engine-side path, usage reads (stream and
+    non-stream), engine credentials, response echo name, dying-stream frame.
 
     One stateless instance per protocol. Body transforms are absent by design in the
     pass-through era (see module docstring).
@@ -192,6 +210,20 @@ class WireAdapter:
     def scan_stream_usage(self, chunk: bytes) -> tuple[int | None, int | None, int | None]:
         """(prompt, completion, cached) from one relayed SSE chunk; all None when absent."""
         return _scan_sse_usage(chunk)
+
+    def usage(self, payload: dict) -> tuple[int | None, int | None, int | None]:
+        """(prompt, completion, cached) from a non-streaming JSON response body
+        (§8, #163 Phase 5).
+
+        The OpenAI reading is shipped behavior: ``prompt_tokens`` / ``completion_tokens``
+        (with the Responses-API spellings aliased) plus the nested-or-top-level
+        ``cached_tokens`` (#159). An unreported field stays None (#66).
+        """
+        usage = payload.get("usage")
+        if not isinstance(usage, dict):
+            return None, None, None
+        prompt, completion = _usage_pair(usage)
+        return prompt, completion, _extract_cached_tokens(usage)
 
     def engine_auth_headers(self, key: str) -> dict[str, str]:
         """Engine-side credential headers for this wire (#163 Phase 2).
@@ -228,13 +260,21 @@ class OpenAIWireAdapter(WireAdapter):
 
 class AnthropicWireAdapter(WireAdapter):
     """Anthropic Messages passthrough: same path both directions, usage read from the
-    engine's own ``message_start`` / ``message_delta`` events, no injection, no stripping,
-    and no synthesized frame when a stream dies (§6)."""
+    engine's own ``message_start`` / ``message_delta`` events on streams and the §8
+    mapping on JSON bodies, no injection, no stripping, and no synthesized frame when a
+    stream dies (§6)."""
 
     protocol = ANTHROPIC
 
     def scan_stream_usage(self, chunk: bytes) -> tuple[int | None, int | None, int | None]:
         return _scan_anthropic_sse_usage(chunk)
+
+    def usage(self, payload: dict) -> tuple[int | None, int | None, int | None]:
+        # §8: input → prompt (with cache *writes* folded in — the 1.25x write premium is
+        # unexpressible in the router's two-price model, documented approximation),
+        # cache_read → cached, output → completion.
+        usage = payload.get("usage")
+        return _anthropic_usage(usage) if isinstance(usage, dict) else (None, None, None)
 
     def engine_auth_headers(self, key: str) -> dict[str, str]:
         # Anthropic-compat engines authenticate differently per project: LM Studio reads
