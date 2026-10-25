@@ -38,6 +38,14 @@ documented heuristic estimate (``estimated: true``), logged as a plain 200 row w
 token column NULL (#66) next to the engines' attempt rows. §8 usage mapping now runs through
 ``WireAdapter.usage``: cache-write tokens fold into prompt_tokens on both the stream scanner
 and the non-stream row.
+
+#163 Phase 6 pins the §10 alias recipe with acceptance tests and no new machinery: a virtual
+profile named as a Claude-style alias resolves bare and qualified on the Anthropic door, the
+engine only ever sees the concrete pool id, the alias round-trips to the client on that wire
+while the OpenAI wire keeps reporting the resolved id (count responses carry no model field
+at all), pool members on protocol-ineligible servers stay invisible *inside* the pool, and the
+RequestLog records the as-typed name in ``virtual_profile`` next to the concrete
+``model_resolved`` (#33).
 """
 from __future__ import annotations
 
@@ -1034,6 +1042,74 @@ async def _run_usage_mapping() -> None:
         await _shutdown((server, task))
 
 
+async def _run_alias_recipe() -> None:
+    """§10 acceptance (#163 Phase 6): the profile-as-alias recipe end-to-end, zero new
+    machinery. A profile named as a Claude-style alias resolves bare *and* qualified on the
+    Messages door; the engine only ever sees the concrete pool id, the client only ever sees
+    the name it asked for (§5 echo), and the RequestLog records both (#33). Protocol filtering
+    reaches *inside* the pool: a member on an OpenAI-only server is invisible to Anthropic
+    requests — and routes fine on OpenAI ones, where the shipped echo reports the concrete id
+    instead of the alias."""
+    port = _free_port()
+    engine = _Engine(chat=True, count=True)  # both doors physically open on one mock engine
+    server, task = await _start(engine.app, port)
+    try:
+        admin = await _admin_id()
+        await _seed_server(admin, port, name="apx-alias-host", protocols=[ANTHROPIC],
+                           models=["apx-alias-real"])
+        await _seed_server(admin, port, name="apx-alias-openhost", protocols=[OPENAI],
+                           models=["apx-alias-open"])
+        principal, _raw = await _seed_principal(admin, "apx-key-alias")
+        alias = "claude-sonnet-4-5-20250929"  # a valid profile slug: the name *is* the alias
+        factory = get_session_factory()
+        async with factory() as session:
+            session.add(VirtualProfile(owner_id=admin, name=alias,
+                                       entries_json=json.dumps([{"model": "apx-alias-real"}])))
+            session.add(VirtualProfile(owner_id=admin, name="claude-haiku-split",
+                                       entries_json=json.dumps([{"model": "apx-alias-open"}])))
+            await session.commit()
+        # (1) bare alias on the Messages door — the client-side name Claude Code would type.
+        resp = await _dispatch(principal, "/v1/messages", _body(alias))
+        assert resp.status_code == 200
+        assert json.loads(resp.body)["model"] == alias  # §5: the wire answers the asked name
+        assert engine.bodies[-1]["model"] == "apx-alias-real"  # the engine sees the concrete id
+        # (2) the qualified form pins this owner's alias; the echo keeps the as-typed name.
+        resp = await _dispatch(principal, "/v1/messages", _body(f"admin/{alias}"))
+        assert resp.status_code == 200
+        assert json.loads(resp.body)["model"] == f"admin/{alias}"
+        assert engine.bodies[-1]["model"] == "apx-alias-real"
+        # (3) count_tokens honors the same resolution — Claude Code budgets before generating.
+        resp = await _dispatch(principal, _COUNT_TOKENS,
+                               {"model": alias, "messages": [{"role": "user", "content": "budget"}]})
+        assert json.loads(resp.body) == {"input_tokens": 123}  # verbatim relay, no model key
+        assert engine.count_bodies[-1]["model"] == "apx-alias-real"
+        # (4) protocol filtering reaches inside the pool: an alias whose only member lives on
+        # an OpenAI-only server has no Anthropic-eligible candidate.
+        try:
+            await _dispatch(principal, "/v1/messages", _body("claude-haiku-split"))
+            raise AssertionError("anthropic-ineligible pool member must not route")
+        except OpenAIAPIError as exc:
+            assert exc.status == 404 and exc.code == "model_not_found"
+        # (5) the same alias routes fine on the OpenAI door — and there the shipped echo
+        # reports the concrete id, not the alias (§5 asymmetry, §11 listing shape's twin).
+        resp = await _dispatch(principal, "/v1/chat/completions",
+                               {"model": "claude-haiku-split",
+                                "messages": [{"role": "user", "content": "hi"}]})
+        assert resp.status_code == 200
+        assert json.loads(resp.body)["model"] == "apx-alias-open"
+        # (6) analytics discipline (#33): the as-typed name rides `virtual_profile`, the
+        # concrete pool id rides `model_resolved`, on every request shape including the count.
+        rows = await _rows(alias)
+        assert [r.status for r in rows] == [200, 200]  # generation + count, both as the alias
+        assert all(r.virtual_profile == alias and r.model_resolved == "apx-alias-real"
+                   for r in rows)
+        qual = await _rows(f"admin/{alias}")
+        assert len(qual) == 1 and qual[0].virtual_profile == f"admin/{alias}"
+        assert qual[0].model_resolved == "apx-alias-real"
+    finally:
+        await _shutdown((server, task))
+
+
 # --------------------------------------------------------------------------- tests
 
 
@@ -1241,3 +1317,7 @@ def test_stream_scan_folds_cache_creation():
          "cache_creation_input_tokens": 4, "cache_read_input_tokens": 3,
          "output_tokens": 1}}}).encode() + b"\n\n")
     assert _scan_anthropic_sse_usage(frame) == (15, 1, 3)
+
+
+def test_profiles_act_as_claude_aliases_end_to_end():
+    asyncio.run(_run_alias_recipe())

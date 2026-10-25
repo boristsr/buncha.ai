@@ -183,6 +183,21 @@ virtual-profile machinery (#82/#141/#168) as the alias surface — zero migratio
   the snippet (`ANTHROPIC_MODEL` may name either a concrete id or a fleet-baked profile alias). Surfacing
   profile names in the listing is a follow-up if model pickers turn out to need it.
 
+The recipe in practice — ordinary profile calls, nothing Anthropic-specific (baked via REST here; web,
+config export, or MCP work the same):
+
+```bash
+curl -s -X POST "${AUTH[@]}" -H "Content-Type: application/json" \
+  "$BASE/admin/api/v1/virtual" \
+  -d '{"name": "claude-sonnet-4-5-20250929", "strategy": "any",
+       "entries": ["box-anon/claude-3-5-sonnet-latest", "gpu1/llama-3.1-70b"]}'
+```
+
+Claude Code then works with **zero client-side renaming**: it asks for `claude-sonnet-4-5-20250929`,
+the pool pick lands on a concrete copy on an Anthropic-capable server, and every answer — generation
+and `count_tokens` alike — resolves through the same alias, with the engine only ever seeing the
+concrete id. Phase 6 acceptance: `test_profiles_act_as_claude_aliases_end_to_end`.
+
 ## 11. `GET /v1/models` — Anthropic listing shape
 
 Shape selected by the **presence of the `anthropic-version` request header** (Anthropic SDKs send it on
@@ -231,7 +246,10 @@ null}`. No pagination in v1 (`has_more` always false).
    Anthropic fold (`cache_creation_input_tokens` → prompt) are exercised per wire.
 6. **Aliases:** tests pinning the profile-as-alias recipe end-to-end (Claude-style name → profile →
    concrete engine copy, echo rule, protocol filtering), docs for the recipe. No new machinery expected;
-   if tests expose a gap, fix it here.
+   if tests expose a gap, fix it here. ✅ bare and qualified resolution, engine-side rewrite, §5 echo
+   (JSON only — count responses carry no model field), in-pool protocol invisibility, and the #33 row
+   discipline all pinned by `test_profiles_act_as_claude_aliases_end_to_end`; recipe block added to §10.
+   No gap found — no routing code changed in this phase.
 7. **Anthropic error envelope** (§7 renderer + mapping table), `x-api-key` credential acceptance,
    `anthropic-version`/`anthropic-beta` pass-through assertions.
 8. **Snippets + docs:** `snippets.py` Claude Code text switches to the router-direct native path (the
