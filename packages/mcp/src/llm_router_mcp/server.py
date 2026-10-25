@@ -55,6 +55,7 @@ def build_server(client: RouterClient) -> MCPServer:
         enabled: bool = True,
         single_model_mode: bool = False,
         allow_nested_router: bool = False,
+        protocols: list[str] | None = None,
     ) -> dict[str, Any]:
         """Register a server. Tunnel mode returns a shown-once tunnel_token + docker_command.
 
@@ -64,12 +65,16 @@ def build_server(client: RouterClient) -> MCPServer:
         a time (#98) — use it for engines that keep only one model resident.
         allow_nested_router=true accepts an engine_url that is another LLM Router; by default
         discovery detects the nesting and refuses the server (#139).
+        protocols is an initial wire-protocol pin (#192), e.g. ["anthropic"]; omitted (the
+        default []) means "never probed". The server's first fingerprint cycle re-derives the
+        set from the engine's own answers — for a lasting pin use update_server after the
+        server has been probed once.
         """
         return await client.create_server(
             name=name, connect_mode=connect_mode, engine_url=engine_url,
             max_concurrent=max_concurrent, node_type=node_type, share_scope=share_scope,
             enabled=enabled, single_model_mode=single_model_mode,
-            allow_nested_router=allow_nested_router,
+            allow_nested_router=allow_nested_router, protocols=protocols or [],
         )
 
     @mcp.tool()
@@ -85,6 +90,7 @@ def build_server(client: RouterClient) -> MCPServer:
         model_selection: list[str] | None = None,
         single_model_mode: bool | None = None,
         allow_nested_router: bool | None = None,
+        protocols: list[str] | None = None,
     ) -> dict[str, Any]:
         """Edit a server's settings. Only the fields you pass are changed.
 
@@ -99,12 +105,20 @@ def build_server(client: RouterClient) -> MCPServer:
         Nested router (#139): allow_nested_router=true lets the server route even though its
         engine_url is another LLM Router; false (the default) makes discovery refuse it.
         A flip takes effect on the next discovery pass.
+
+        Wire protocols (#192): protocols replaces the server's protocol pin — the client API
+        dialects it may be routed under, chosen from ["openai", "anthropic"] (routing is
+        same-protocol pass-through, so a /v1/messages client only reaches an anthropic
+        server). The pin survives ordinary discovery cycles; refresh_server (or an
+        engine_url change) re-derives it from the engine's own answers. get_server reports
+        the effective set.
         """
         return await client.update_server(
             server_id, name=name, engine_url=engine_url, max_concurrent=max_concurrent,
             node_type=node_type, share_scope=share_scope, enabled=enabled,
             model_access_mode=model_access_mode, model_selection=model_selection,
             single_model_mode=single_model_mode, allow_nested_router=allow_nested_router,
+            protocols=protocols,
         )
 
     @mcp.tool()

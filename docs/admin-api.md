@@ -158,6 +158,7 @@ unique among **active** entries; a violation is a `422`/`409`.
 | `model_selection` | list of bare engine ids | `[]` | the ids the mode acts on (#99); `blocklist` + `[]` = everything available |
 | `single_model_mode` | bool | `false` | this engine runs concurrent requests for only one model at a time (#98, see 4.4b) |
 | `allow_nested_router` | bool | `false` | accept an engine URL that is another LLM Router instead of refusing it (#139, see 4.4c) |
+| `protocols` | list of protocol names | `[]` | initial wire-protocol pin (#192, see 4.4d); the first fingerprint cycle re-derives the set from the engine's own answers |
 | `upstream_api_key` | string \| null | `null` | engine API key, encrypted at rest |
 
 ```bash
@@ -179,6 +180,7 @@ The response is a `ServerCreated` — the server plus two **shown-once** secrets
   "model_access_mode": "blocklist", "model_selection": [],
   "single_model_mode": false,
   "allow_nested_router": false,
+  "protocols": ["openai"],
   "created_at": "2026-10-16T18:40:00Z", "last_seen_at": null,
   "tunnel_token": "tun-…",
   "docker_command": "docker run -d --name llm-router-agent-gpu1-7 --restart unless-stopped \\\n  --network host \\\n  -e ROUTER_URL=\"wss://router.example.com/tunnel\" \\\n  -e TUNNEL_TOKEN=\"tun-…\" \\\n  -e ENGINE_URL=\"http://127.0.0.1:8000\" \\\n  <registry>/llm-router-agent:latest"
@@ -220,7 +222,7 @@ an agent should poll.
 
 | Action | Endpoint | Body / effect |
 |---|---|---|
-| Edit fields | `PATCH /servers/{id}` | `ServerUpdate`: `name`, `engine_url`, `max_concurrent`, `node_type`, `share_scope`, `enabled`, `share_user_ids`, `model_access_mode`, `model_selection`, `single_model_mode`, `allow_nested_router` (#139, see 4.4c), `upstream_api_key` (partial; `null` leaves unchanged) |
+| Edit fields | `PATCH /servers/{id}` | `ServerUpdate`: `name`, `engine_url`, `max_concurrent`, `node_type`, `share_scope`, `enabled`, `share_user_ids`, `model_access_mode`, `model_selection`, `single_model_mode`, `allow_nested_router` (#139, see 4.4c), `protocols` (#192, see 4.4d), `upstream_api_key` (partial; `null` leaves unchanged) |
 | List models with availability | `GET /servers/{id}/models` | each discovered model as `{model_id, public_id, status, available}` (#99) |
 | Gate routing off/on | `POST /servers/{id}/disable` · `/enable` | operator switch (#33), independent of health. Disable gates admission, it does not cut (#124): in-flight requests finish and already-queued requests keep their place and drain as slots free. Only `regenerate-token` / `revoke` / `DELETE` (and a tunnel dropping) fail queued waiters, with 503 |
 | Rotate tunnel token | `POST /servers/{id}/regenerate-token` | returns a new `ServerCreated` with a fresh `tunnel_token` + `docker_command` |
@@ -364,13 +366,45 @@ If an allowed-then-registered nested router still shows `discovery_nested_router
 check `engine_api_key` first: a nested router is an API surface, so its engine API key must be a
 **client key** (`sk-lr-…`) of the inner router, not an admin token.
 
+#### 4.4d Wire protocols — which API dialects a server routes (`protocols`, #192)
+
+Routing is same-protocol pass-through: a client's request only reaches servers whose engine
+speaks that client's protocol. Every server response carries `protocols` — the **effective**
+set, chosen from `openai` (the OpenAI-compatible `/v1` surface, the floor) and `anthropic`
+(the Messages API, `/v1/messages`, when the engine mounts it same-origin). A never-probed
+server reports `["openai"]`: exactly the pre-#192 behavior, so existing fleets need no data
+migration.
+
+Discovery records the set on the **engine-fingerprint cadence only** (first probe, engine
+still unknown, or an explicit re-probe — engine URL change, nested-flag flip, *Refresh
+models*), by asking the origin itself with inference-free answers: `OPTIONS /v1/messages`
+(405 = the path is routed) and `POST /v1/messages` with an empty body (400/422 = a routed
+route that fails validation **before resolving any model** — nothing is generated; an
+Anthropic-shaped `{"type":"error","error":{…}}` body is conclusive on its own). Ordinary
+health cycles never rewrite it. The `discovery_protocols` log event names the signals seen,
+so a claim (or a miss) is auditable.
+
+`PATCH protocols` is the **manual pin** for engines whose answers the probes cannot decide
+(an auth-gated Messages route, a single quirky signal): a present list **replaces** the set
+(`["openai","anthropic"]` both, `["anthropic"]` anthropic-only, `[]` back to the default),
+`null` leaves it unchanged, and unknown protocol names are rejected with 422. The pin
+survives ordinary cycles; an explicit re-derive re-probes the engine and replaces it, which
+is the point of those actions.
+
+```bash
+curl -s -X PATCH "$BASE/admin/api/v1/servers/7" \
+  -H "Authorization: Bearer $ADMIN_TOKEN" -H "Content-Type: application/json" \
+  -d '{"protocols":["openai","anthropic"]}'
+```
+
 ### 4.5 Model discovery cadence + manual refresh (#81)
 
 Model discovery is not a separate poller — it rides on the health check. A background loop probes
 every reachable server's `GET /v1/models` once per `health_check_interval_s` (default **60s**), and
 that probe *is* discovery: it refreshes the model catalog, the engine fingerprint (#87), and each
-model's load state. Discovery also runs eagerly on create (direct mode) and when a tunnel agent
-first connects.
+model's load state; on the fingerprint cadence it also records the wire protocols the origin
+answers (#192, see 4.4d). Discovery also runs eagerly on create (direct mode) and when a tunnel
+agent first connects.
 
 What a cycle does, and what it deliberately does **not** redo:
 
@@ -586,7 +620,8 @@ Document shape (`version: 1`):
     {"name": "gpu1", "connect_mode": "tunnel", "engine_url": "http://127.0.0.1:8000",
      "max_concurrent": 4, "node_type": "auto", "share_scope": "owner",
      "model_access_mode": "blocklist", "model_selection": ["llama-3.1-8b"],
-     "single_model_mode": true, "allow_nested_router": false}
+     "single_model_mode": true, "allow_nested_router": false,
+     "protocols": ["openai"]}
   ],
   "virtual_profiles": [
     {"name": "fast-pool", "owner": "admin", "strategy": "fastest",
@@ -604,7 +639,10 @@ the same rule: a present key is applied, an absent key leaves the server's flag 
 export always includes it. The nested-router override (`allow_nested_router`, #139) round-trips
 the same way — an exported fleet that deliberately routes through another router restores with
 the gate open, and one that was refused restores refused (it is re-fingerprinted, and re-refused,
-on its next discovery pass).
+on its next discovery pass). The wire-protocol pin (`protocols`, #192) round-trips too: export
+carries the **effective** set (a never-probed server exports `["openai"]`), a present key
+**replaces** the stored pin, an absent key leaves it untouched, and unknown protocol names are
+dropped with a warning rather than silently unrouting a server.
 
 The same builder seeds the system on first boot from `data/config.yaml`.
 

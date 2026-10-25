@@ -36,6 +36,7 @@ from ..models import (
     VirtualStrategy,
 )
 from ..names import is_slug
+from ..proxy.protocols import KNOWN_PROTOCOLS, parse_protocols
 from ..proxy.ssrf import validate_engine_url
 from ..settings_runtime import set_runtime_setting
 from .sharing import sharing_widen_check
@@ -78,6 +79,26 @@ def _selection_of(server: Server) -> list[str]:
     return [str(x) for x in raw] if isinstance(raw, list) else []
 
 
+def _protocols_entry(entry: dict, name: str, log) -> str:
+    """Stored protocols_json for a config entry (#192): an absent key stays "[]" (never
+    probed = OpenAI-only). Unknown protocol names are dropped with a warning — a typo in a
+    config document must not silently make a server unroutable on the protocol filter."""
+    raw = entry.get("protocols")
+    if raw is None:
+        return "[]"
+    if not isinstance(raw, list):
+        log.warning("config_server_protocols_skipped", name=name, reason="protocols is not a list")
+        return "[]"
+    names = {str(x).strip().lower() for x in raw if str(x).strip()}
+    unknown = sorted(names - set(KNOWN_PROTOCOLS))
+    if unknown:
+        log.warning(
+            "config_server_protocols_unknown", name=name, unknown=unknown,
+            known=list(KNOWN_PROTOCOLS),
+        )
+    return json.dumps(sorted(names & set(KNOWN_PROTOCOLS)))
+
+
 async def build_config(db: AsyncSession) -> dict[str, Any]:
     from ..settings_runtime import get_runtime_overrides
 
@@ -100,6 +121,9 @@ async def build_config(db: AsyncSession) -> dict[str, Any]:
             # #99: model availability control round-trips through the config document.
             "model_access_mode": s.model_access_mode.value,
             "model_selection": _selection_of(s),
+            # #192: the *effective* wire-protocol set (never-probed servers export as
+            # ["openai"], matching what routing honors).
+            "protocols": sorted(parse_protocols(s.protocols_json)),
         }
         for s in servers
     ]
@@ -204,6 +228,10 @@ async def _apply_servers(db: AsyncSession, section: Any, admin_id: int, result: 
                 model_selection_json=json.dumps(
                     [str(x) for x in entry.get("model_selection") or [] if str(x).strip()]
                 ),
+                # #192 (additive): absent in exports predating #192 → never probed. An
+                # entry's protocols seed the server; its first fingerprint cycle re-derives
+                # the set from the engine's own answers.
+                protocols_json=_protocols_entry(entry, name, log),
             )
             if connect_mode == ConnectMode.tunnel:
                 server.tunnel_token_hash = hash_token(generate_tunnel_token())
@@ -243,6 +271,11 @@ async def _apply_servers(db: AsyncSession, section: Any, admin_id: int, result: 
             # takes effect on the next discovery cycle, same as the REST/SSR paths.
             if entry.get("allow_nested_router") is not None:
                 existing.allow_nested_router = bool(entry["allow_nested_router"])
+            # #192: a present protocols key REPLACES the pin (declarative, like the model
+            # selection); absent leaves it untouched. Re-derivation by a fingerprint cycle
+            # works the same as on the REST path.
+            if entry.get("protocols") is not None:
+                existing.protocols_json = _protocols_entry(entry, name, log)
             # #99: mode and selection are declarative — present keys are applied, absent
             # ones leave the server's control untouched (an explicit empty selection clears).
             if entry.get("model_access_mode"):

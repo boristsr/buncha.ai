@@ -62,6 +62,7 @@ from ..proxy.eligibility import (
     selected_model_ids,
 )
 from ..proxy.errors import OpenAIAPIError
+from ..proxy.protocols import ANTHROPIC, KNOWN_PROTOCOLS, OPENAI, parse_protocols
 from ..proxy.ssrf import validate_engine_url
 from ..security import (
     encrypt_secret,
@@ -147,6 +148,23 @@ def _engine_label(raw: str | None) -> str:
 
 
 templates.env.filters["engine_label"] = _engine_label
+
+
+def _protocol_label(raw: str) -> str:
+    """Human label for a wire-protocol name (#192) — the server-form checkboxes.
+
+    Display-only: stored values and routing keep the lowercase protocol names. The label
+    names the API dialect a client can actually use on this server — the OpenAI-compatible
+    ``/v1`` surface or the Anthropic Messages ``/v1/messages`` surface.
+    """
+    if raw == OPENAI:
+        return "OpenAI /v1"
+    if raw == ANTHROPIC:
+        return "Anthropic Messages"
+    return raw
+
+
+templates.env.filters["protocol_label"] = _protocol_label
 
 
 def _status_label(raw) -> str:
@@ -749,6 +767,9 @@ async def _render_servers(
     # #99: the selection (for the picker's checkboxes) and the resulting availability flags
     # (for the models table) are computed from mode+selection, exactly like routing does.
     selections = {s.id: selected_model_ids(s) for s in servers}
+    # #192: the effective wire-protocol set per server (exactly what routing honors), for
+    # the card tags and the settings-form checkboxes.
+    protocols_map = {s.id: sorted(parse_protocols(s.protocols_json)) for s in servers}
     availabilities = {
         s.id: {m.model_id: model_is_available(s, m.model_id) for m in models.get(s.id, [])}
         for s in servers
@@ -800,6 +821,7 @@ async def _render_servers(
         owner_names=owner_names, share_selected=share_selected,
         share_candidates=share_candidates, share_remaining=share_remaining, share_q=share_q,
         model_selections=selections, model_availabilities=availabilities, model_counts=model_counts,
+        protocols_map=protocols_map, known_protocols=KNOWN_PROTOCOLS,
         command=command, created_name=created_name, status_code=status_code,
         status=status, enabled=enabled, server_errors=server_errors,
     )
@@ -928,6 +950,11 @@ async def servers_update(
     # #139: nested-router override checkbox — replace semantics like the #98 box: checked →
     # True, absent (unchecked) → False.
     allow_nested_router: str | None = Form(default=None),
+    # #192: wire-protocol checkboxes — replace semantics like the model selection: the form
+    # always renders the known protocols, checked boxes become the stored pin, unchecked ones
+    # drop out. Unknown names in a crafted POST are filtered out; "all unchecked" stores [] =
+    # the never-probed default (OpenAI-only).
+    protocols: list[str] = Form(default=[]),
     upstream_api_key: str | None = Form(default=None),
     clear_engine_key: str | None = Form(default=None),
     csrf_token: str = Form(...),
@@ -997,6 +1024,12 @@ async def servers_update(
     nested_wanted = (allow_nested_router or "").strip().lower() in {"on", "true", "1", "yes"}
     override_changed = nested_wanted != server.allow_nested_router
     server.allow_nested_router = nested_wanted
+    # #192: store the protocol pin — checked names (filtered to the known set, deduped,
+    # lowercased) replace the column; [] stores the never-probed default. Not a re-probe
+    # trigger: the pin survives ordinary cycles, and a URL/override change below re-derives
+    # it by design (mirrors the REST PATCH semantics in admin/servers.py).
+    wanted_protocols = {str(p).strip().lower() for p in protocols if str(p).strip()}
+    server.protocols_json = json.dumps(sorted(wanted_protocols & set(KNOWN_PROTOCOLS)))
     # Engine key: the "clear" checkbox wipes it; a non-empty field replaces it; a blank
     # field (with no clear) leaves the stored key unchanged.
     if clear_engine_key is not None:

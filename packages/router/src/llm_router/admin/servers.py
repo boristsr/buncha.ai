@@ -24,6 +24,7 @@ from ..models import ConnectMode, ModelAccessMode, Server, ServerModel, ServerSt
 from ..names import SLUG_HINT, is_slug, public_id
 from ..proxy.discovery import discover_server
 from ..proxy.eligibility import model_is_available
+from ..proxy.protocols import parse_protocols
 from ..proxy.ssrf import validate_engine_url
 from ..schemas.admin import (
     ServerConnectOut,
@@ -88,6 +89,9 @@ def _to_out(server: Server, model_count: int) -> ServerOut:
         model_access_mode=server.model_access_mode,
         model_selection=_selection_list(server),
         single_model_mode=server.single_model_mode,
+        # #192: the *effective* protocol set (stored "[]" / corrupt resolves to the OpenAI
+        # floor), so the API reports what routing actually honors, not the raw column.
+        protocols=sorted(parse_protocols(server.protocols_json)),
     )
 
 
@@ -173,6 +177,11 @@ async def create_server(
         single_model_mode=payload.single_model_mode,
         # #139: nested-router opt-in (default False = a detected router upstream is refused).
         allow_nested_router=payload.allow_nested_router,
+        # #192: optional initial protocol pin (usually [] = "never probed"). The server's
+        # first fingerprint cycle re-derives the set from the origin's own answers, so a
+        # create-time pin only truly survives for engines that were unreachable at creation
+        # or connect later through a tunnel (see ServerCreate.protocols).
+        protocols_json=json.dumps(payload.protocols),
         status=ServerStatus.offline,
     )
     token: str | None = None
@@ -363,6 +372,13 @@ async def update_server(
         server.model_selection_json = json.dumps(payload.model_selection)
     if payload.single_model_mode is not None:
         server.single_model_mode = payload.single_model_mode  # #98 admission flag
+    # #192: manual protocol pin. Written straight to the column and deliberately NOT a
+    # re-probe trigger: writing [] clears back to the never-probed OpenAI default. Discovery
+    # rewrites the set only on a fingerprint cycle, so this pin survives ordinary health
+    # cycles; the forced re-probe below (URL change / override flip) re-derives it, which is
+    # by design — those actions ask the engine again.
+    if payload.protocols is not None:
+        server.protocols_json = json.dumps(payload.protocols)
     # #139: flipping the nested-router override is a discovery decision, not just a row flag:
     # remember the flip so the trigger below re-runs the probe in either direction.
     if payload.allow_nested_router is not None and payload.allow_nested_router != server.allow_nested_router:

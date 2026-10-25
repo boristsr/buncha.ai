@@ -49,18 +49,19 @@ class Match:
 
 
 class ProbeCache:
-    """Lazy per-detection-cycle GET cache shared by every adapter.
+    """Lazy per-detection-cycle probe cache shared by every adapter.
 
-    Each native path is fetched at most once per fingerprint cycle — which is what the
-    hand-written chain effectively did for the combined ``/health`` probe (Strata and oMLX
-    read the same body) and now guarantees for every shared path (e.g. the router gate's
-    and oMLX's ``/openapi.json`` reads). ``post_json`` is not cached: the Ollama
+    Each native GET (and OPTIONS) path is fetched at most once per fingerprint cycle — which
+    is what the hand-written chain effectively did for the combined ``/health`` probe (Strata
+    and oMLX read the same body) and now guarantees for every shared path (e.g. the router
+    gate's and oMLX's ``/openapi.json`` reads). POSTs are never cached: the Ollama
     ``/api/show`` fan-out posts a distinct body per model.
     """
 
     def __init__(self, client: httpx.AsyncClient) -> None:
         self._client = client
         self._responses: dict[str, httpx.Response | None] = {}
+        self._options: dict[str, int | None] = {}
 
     async def response(self, path: str) -> httpx.Response | None:
         """GET once per cycle, returning the raw response at any status (the #139 gate
@@ -98,16 +99,36 @@ class ProbeCache:
 
     async def post_json(self, path: str, body: dict):
         """POST a JSON body and parse the JSON response; None on any error or non-JSON."""
+        status, parsed = await self.post_json_status(path, body)
+        return parsed if status == 200 else None
+
+    async def post_json_status(self, path: str, body: dict) -> tuple[int | None, object]:
+        """POST a JSON body and report ``(status_code, parsed JSON body or None)``; the status
+        code carries the verdict while the body is parsed only when it is JSON at all. Never
+        cached — POST bodies differ per call (the Ollama /api/show fan-out, one-shot protocol
+        probes). status None means the transport failed."""
         try:
             resp = await self._client.post(path, json=body)
-        except Exception:
-            return None
-        if resp.status_code != 200 or "json" not in resp.headers.get("content-type", ""):
-            return None
-        try:
-            return resp.json()
-        except Exception:
-            return None
+        except Exception:  # transport offline / engine unreachable / tunnel closed
+            return None, None
+        parsed: object = None
+        if "json" in resp.headers.get("content-type", ""):
+            try:
+                parsed = resp.json()
+            except Exception:
+                parsed = None
+        return resp.status_code, parsed
+
+    async def options(self, path: str) -> int | None:
+        """OPTIONS a path at most once per cycle and return its status code; None when the
+        engine is unreachable. The status *is* the answer: 405 means the path is routed for
+        another method, 404 that nothing listens at it (#192 protocol probes)."""
+        if path not in self._options:
+            try:
+                self._options[path] = (await self._client.options(path)).status_code
+            except Exception:  # transport offline / engine unreachable / tunnel closed
+                self._options[path] = None
+        return self._options[path]
 
 
 class EngineAdapter:

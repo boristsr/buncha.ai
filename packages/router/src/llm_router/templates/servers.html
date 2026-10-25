@@ -107,6 +107,9 @@
           {% if s.single_model_mode %}<span class="tag" title="Single-model mode (#98): this server only runs concurrent requests for one model; requests for other models queue until the served model drains.">single-model</span>{% endif %}
           {# #engine: the family + version fingerprinted from the endpoint's native API. #91: the generic floor renders as "OpenAI-compatible", not "openai". #}
           {% if s.engine_type %}<span class="tag" title="Engine family detected {{ s.engine_detected_at | iso_utc }}{% if s.engine_version %} · version {{ s.engine_version }}{% endif %}">engine: {{ s.engine_type | engine_label }}{% if s.engine_version %} {{ s.engine_version }}{% endif %}</span>{% endif %}
+          {# #192: a protocol tag beyond the OpenAI floor — the server shows it once Anthropic
+             Messages requests may route here (probe-confirmed or admin-pinned). #}
+          {% if 'anthropic' in protocols_map.get(s.id, []) %}<span class="tag" title="Wire protocols (#192): this engine answers the Anthropic Messages API on the same origin, so /v1/messages clients can route here too — routing is same-protocol pass-through.">anthropic</span>{% endif %}
           {# #139: a nesting verdict is a state, not just a family — the tag names which way the
              gate went, so a refused server's zero models is self-explaining. #}
           {% if s.engine_type == 'llm_router' %}
@@ -200,6 +203,23 @@
                     <button type="button" class="tip"
                             data-tip="Let this server route even when discovery detects its engine URL is another LLM Router (#139). Unchecked — the default — that detection refuses the server: models tombstoned, held unreachable, retries backing off until the URL points at a real engine."
                             title="Route this server even if its engine is another LLM Router (#139); by default that nesting is refused.">?</button>
+                  </div>
+                  {# #192: wire-protocol pin. The boxes show the effective set; saving stores what
+                     is ticked as a manual pin that survives ordinary discovery cycles, while
+                     'Refresh models' or an engine URL change re-derives it from the engine's own
+                     inference-free /v1/messages answers. Ticking nothing restores the never-probed
+                     default (OpenAI /v1 only). #}
+                  <div class="subcheck-row">
+                    {% for proto in known_protocols %}
+                    <label class="checkbox">
+                      <input type="checkbox" name="protocols" value="{{ proto }}"
+                             {% if proto in protocols_map.get(s.id, []) %}checked{% endif %}>
+                      {{ proto | protocol_label }}
+                    </label>
+                    {% endfor %}
+                    <button type="button" class="tip"
+                            data-tip="Which client API dialects this engine really speaks (#192): requests only route here under a ticked protocol. Discovery reads the engine's own method/validation answers on /v1/messages without ever generating; your ticks override that verdict until 'Refresh models' or an engine URL change asks again."
+                            title="Routing is same-protocol pass-through (#192): clients reach this server only under the ticked protocols.">?</button>
                   </div>
                   {# #149: the engine key is part of *how the router reaches the engine* (sent
                      to the engine URL, direct or relayed by the tunnel agent), so it lives in

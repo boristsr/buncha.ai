@@ -2,7 +2,10 @@
 
 Triggered on tunnel connect / direct-server creation and on the health-check cadence
 (§11). Load-state is best-effort normalized to ready/loading/unloaded (decision D3);
-engines that do not report it are treated as ready.
+engines that do not report it are treated as ready. On the engine-fingerprint cadence
+(#87) a cycle also (re-)detects the engine family, refuses nested routers (#139) and
+records the wire protocols the origin answers (#192); ordinary cycles leave those verdicts
+cached — and leave any admin protocol override pinned.
 """
 from __future__ import annotations
 
@@ -19,6 +22,7 @@ from ..tunnel.registry import registry
 from .engine_enrich import enrich_models
 from .engine_fingerprint import fingerprint_engine
 from .engines import adapter_for, enriches, normalize_capabilities
+from .protocols import detect_protocols
 from .transport import build_client
 
 _READY = {"ready", "loaded", "running", "online"}
@@ -182,6 +186,7 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
     engine_type: str | None = None
     engine_version: str | None = None
     router_signals: list[str] = []
+    protocols: frozenset[str] | None = None
     entries: list = []
     enrichment: dict[str, dict] = {}
     try:
@@ -195,6 +200,20 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
             # fingerprint is what names the misconfiguration instead of leaving the server
             # looking merely offline.
             engine_type, engine_version, router_signals = await fingerprint_engine(client, entries)
+            # #192: the same cycle records which *wire protocols* the origin itself answers.
+            # Routing is same-protocol pass-through, so this set decides which clients may
+            # use this server at all (the eligibility filter's protocol half). The probes are
+            # inference-free (method and validation replies only), and gating them on the
+            # engine-fingerprint cadence is what makes an admin's protocol override survive
+            # ordinary health cycles — re-derivation happens exactly when the engine verdict
+            # itself is re-derived. Nested routers are skipped: their models route through the
+            # outer router's own OpenAI surface (#139).
+            if engine_type != EngineType.llm_router.value:
+                protocols, protocol_signals = await detect_protocols(client)
+                log.info(
+                    "discovery_protocols", server_id=server_id,
+                    protocols=sorted(protocols), signals=protocol_signals,
+                )
         effective_engine = engine_type if engine_type is not None else cached_engine
         # #139: fresh detection or stored fingerprint — this server's engine endpoint is
         # another LLM Router; the override is the operator's explicit word that it is intended.
@@ -324,6 +343,11 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
                 server.engine_type = engine_type
                 server.engine_version = engine_version
                 server.engine_detected_at = utcnow()
+            if protocols is not None:
+                # #192: only a fingerprint cycle records protocols, and then it records the
+                # full probed set explicitly (sorted so the stored JSON is stable). Ordinary
+                # cycles leave the column — and with it any admin pin — untouched.
+                server.protocols_json = json.dumps(sorted(protocols))
             session.add(server)
         await session.commit()
 
