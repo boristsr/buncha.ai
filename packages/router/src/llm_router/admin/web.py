@@ -1392,6 +1392,9 @@ async def users_toggle_active(
         # #142 revisit: no user, no server — deactivation disables the account's live servers
         # in the same transaction; they are not auto-restored on reactivation.
         disabled = await disable_owner_servers(db, target.id)
+        # #168 gap 4: flush the process-local key cache (acting worker only; other workers
+        # stay bounded by the ≤60 s TTL) so their keys stop authenticating immediately.
+        clear_key_cache()
         if disabled:
             message = f"Account deactivated — {disabled} of their server(s) disabled."
     db.add(target)

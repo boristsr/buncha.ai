@@ -290,6 +290,45 @@ def test_deactivated_user_cannot_be_reactivated_or_edited():
 
 
 # --------------------------------------------------------------------------- list filters
+def test_disable_flushes_key_cache_immediately_both_surfaces():
+    """#168 gap 4: both disable surfaces (REST PATCH, SSR toggle) flush the process-local
+    key cache, so a disabled account's client keys stop authenticating immediately instead
+    of riding the warm ≤60 s cache that short-circuits the DB's inactive-owner rejection.
+    Each surface is verified against its own warmed key: the second key is re-warmed after
+    the first flush so the web-toggle assertion proves the web path's own flush."""
+    _ensure_admin()
+    with TestClient(app) as c:
+        _login(c)
+        uids, raws = [], []
+        for label in ("rest", "ssr"):
+            created = c.post("/admin/api/v1/users", json={
+                "username": f"sdcache-{label}-{uuid.uuid4().hex[:8]}", "password": "passw0rd123"})
+            uid = created.json()["id"]
+            uids.append(uid)
+            raws.append(_seed_user_stack(uid)["raw"])
+
+        async def _auth(raw: str) -> bool:
+            factory = get_session_factory()
+            async with factory() as session:
+                return await authenticate_client_key(raw, session) is not None
+
+        # Warm both keys into the cache while the accounts are live.
+        assert asyncio.run(_auth(raws[0])) is True
+        assert asyncio.run(_auth(raws[1])) is True
+
+        # REST deactivation: key dies on the very next attempt (no manual clear_key_cache).
+        assert c.patch(f"/admin/api/v1/users/{uids[0]}", json={"is_active": False}).status_code == 200
+        assert asyncio.run(_auth(raws[0])) is False
+
+        # Re-warm the second key (the global flush evicted it too), then disable through
+        # the web toggle: its next attempt must miss the cache as well.
+        assert asyncio.run(_auth(raws[1])) is True
+        toggle = c.post(f"/users/{uids[1]}/toggle-active", data={"csrf_token": _csrf(c)},
+                        follow_redirects=False)
+        assert toggle.status_code == 303
+        assert asyncio.run(_auth(raws[1])) is False
+
+
 def test_deleted_filter_all_active_deleted():
     _ensure_admin()
     username = f"sduser3-{uuid.uuid4().hex[:8]}"

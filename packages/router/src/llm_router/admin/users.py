@@ -15,6 +15,7 @@ from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..auth.deps import require_admin
+from ..auth.keys import clear_key_cache
 from ..db import session_scope
 from ..models import PendingSignup, User
 from ..schemas.admin import PendingSignupOut, UserCreate, UserOut, UserUpdate
@@ -175,6 +176,10 @@ async def update_user(
             # account does. Reactivating the user does NOT re-enable them (explicit per-server
             # enable, blocked while the owner is inactive).
             await disable_owner_servers(db, user.id)
+            # #168 gap 4: flush the process-local key cache so the account's client keys
+            # stop authenticating immediately, not after the ≤60 s TTL ages out. Only the
+            # acting worker's cache flushes; other workers stay bounded by the TTL (§13).
+            clear_key_cache()
     if payload.password:
         user.password_hash = hash_password(payload.password)
     db.add(user)
