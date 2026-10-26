@@ -14,7 +14,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from ..auth.deps import require_user
 from ..db import session_scope
 from ..models import User, utcnow
-from ..monitor import analytics
+from ..monitor import analytics, thrash
 
 router = APIRouter(prefix="/admin/api/v1/analytics", tags=["admin-analytics"])
 
@@ -193,6 +193,23 @@ async def get_speed(
     return await analytics.speed_report(
         db, since=_since(window), user_id=_scope(user), min_samples=min_samples
     )
+
+
+@router.get("/thrash")
+async def get_thrash(
+    window: str = Query(default="24h"),
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(session_scope),
+) -> dict:
+    """Conversation-thrash economics (#165 Phase 2a): cold/warm turn cost per (server, model),
+    interruption events with estimated re-prefill waste, the residency-floor calibration sweep,
+    the cached-ratio regime view per server, and a per-server enforce/do-not-enforce verdict.
+
+    The numbers are mined from the Phase-1 conversation-identity columns, so the instrument
+    must be on (and chat traffic must have run) for the window to say anything; an empty
+    window reports that explicitly rather than inventing a verdict.
+    """
+    return await thrash.thrash_report(db, since=_since(window), user_id=_scope(user))
 
 
 @router.get("/requests")

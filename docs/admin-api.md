@@ -599,6 +599,20 @@ Both are scoped like the server CRUD surface: an admin sees every server, a norm
   5 s (#120): the last-hour per-minute series (throughput bars, red error slice, latency line) plus
   the current in-flight / queued tiles. The SSR page renders it once without JS (first-paint
   snapshot); `dashboard.js` re-polls this endpoint for the live view.
+- `GET /analytics/thrash?window=24h` — conversation-thrash economics (#165 Phase 2a), mined from
+  the conversation-identity telemetry: `pairs` reports cold vs warm turn latency per
+  (server, model) plus each **interruption event** with its estimated re-prefill waste
+  (`wasted_ms` = the returning turn's prefill minus that conversation's own warm baseline) and the
+  drain cost of keeping it resident; `floor_calibration` sweeps conversation-size floors, each
+  reporting the re-prefill it would have avoided against the hold wait it would add; every server
+  entry carries its prompt-size cached-ratio bands, whether a thrash regime was seen (a large-prompt
+  band mostly uncached), and a `verdict` of `enforce-candidate`, `do-not-enforce` or
+  `no-contention`. `recommended_floor_chars` is the smallest floor whose avoided cost beats the
+  added wait by `enforce_ratio` (2.0) — the residency floor is calibrated from real traffic, never
+  preset (§6). Needs the conversation instrument (`conv_telemetry_enabled`) and chat traffic in the
+  window; an empty window says so rather than inventing a verdict. The same numbers are available
+  offline against the SQLite file (WAL permits concurrent readers):
+  `python -m scripts.thrash_report --window 7d [--server <name|id>] [--data-dir <dir>] [--json]`.
 
 ---
 
