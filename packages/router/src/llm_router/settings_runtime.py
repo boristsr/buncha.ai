@@ -39,6 +39,15 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     "conv_telemetry_enabled": (bool, None, None),  # #165 kill switch, read per request
     "conv_block_chars": (int, 64, 262_144),  # #165 prefix-block granularity (canonical chars)
     "conv_ttl_s": (int, 60, 86_400),  # #165 conversation idle window
+    # Residency shadow (#165 Phase 2b): read per dispatch, so a web-UI edit takes effect on the
+    # next request. With conv_shadow_enabled off the planner does no work at all and the shadow
+    # RequestLog columns stay NULL — routing is byte-identical to before the feature.
+    "conv_shadow_enabled": (bool, None, None),  # #165 shadow kill switch, read per dispatch
+    "conv_residency_floor_chars": (int, 1_024, 4_194_304),  # #165 residency floor (canonical chars)
+    "conv_residency_window_s": (int, 1, 3600),  # #165 base protection horizon
+    "conv_residency_deficit_turns": (int, 0, 100),  # #165 turns added to the horizon
+    "conv_residency_hold_cap_s": (int, 1, 3600),  # #165 starvation floor for any shadow hold
+    "conv_prefill_ms_per_kchar": (float, 1.0, 100_000.0),  # #165 price of a lost prefix
     "keepalive_interval_s": (float, 0.5, 300.0),
     "rate_limit_per_key_per_min": (int, 0, 1_000_000),
     "health_check_interval_s": (float, 1.0, 3600.0),

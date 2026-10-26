@@ -111,6 +111,7 @@ async def _fresh_world() -> None:
     from llm_router.routing.log_writer import init_log_queue
     from llm_router.routing.metrics import metrics_registry
     from llm_router.routing.pins import pin_table
+    from llm_router.routing.residency import residency_planner
     from llm_router.routing.scheduler import scheduler_registry
 
     init_log_queue()  # drop the previous module's buffered, unflushed rows
@@ -122,6 +123,7 @@ async def _fresh_world() -> None:
     metrics_registry.clear()
     last_used_registry.clear()
     conversation_registry.clear()  # #165: per-file isolation of the conversation identity tree
+    residency_planner.clear()  # #165 Phase 2b: shadow residency state is per-file too
     warmth.reset()  # also drops asyncio.Locks bound to a previous module's event loop
     clear_health_state()
     await pin_table.load()  # reload from the just-wiped DB → empties the in-memory pin cache

@@ -94,6 +94,19 @@ def render_text(report: dict) -> str:
         )
     lines.append("")
 
+    sh = report["shadow"]
+    lines.append(
+        f"Shadow residency: {sh['verdict']} | {sh['evaluated_dispatches']} dispatches evaluated, "
+        f"{sh['holds']} would have been held | avoided re-prefill {_fmt(sh['saved_ms'], ' ms')} vs "
+        f"extra wait {_fmt(sh['added_delay_ms'], ' ms')}"
+        f"{'' if sh['saved_over_added'] is None else f' = {sh['saved_over_added']}x'}"
+    )
+    if sh["verdict"] == "not-evaluated":
+        lines.append(
+            "  (Shadow mode is off, so enforcement's value is unmeasured. Turn conv_shadow_enabled "
+            "on for a while: it changes nothing and shows what residency scheduling would have done.)"
+        )
+
     calib = report["floor_calibration"]
     if calib:
         lines.append("Residency-floor calibration (per conversation size, all servers):")
@@ -112,7 +125,8 @@ def render_text(report: dict) -> str:
         lines.append("Per server:")
         for s in servers:
             lines.append(
-                f"  {s['server_name'] or s['server_id']}: {s['verdict']} | "
+                f"  {s['server_name'] or s['server_id']}: {s['verdict']} / recommend "
+                f"{s['recommendation']} | "
                 f"identity rows {s['identity_rows']}, conversations {s['conversations']}, "
                 f"interruptions {s['interruptions']} ({s['evidenced_events']} with waste evidence)"
             )
@@ -128,6 +142,18 @@ def render_text(report: dict) -> str:
             )
             lines.append(f"    cached ratio by prompt size: {bands} | "
                          f"thrash regime seen: {'yes' if s['thrash_regime_seen'] else 'no'}")
+            sh = s["shadow"]
+            lines.append(
+                f"    shadow residency: {sh['verdict']} | evaluated {sh['evaluated_dispatches']}"
+                f" dispatches, would hold {sh['holds']} times | saved {_fmt(sh['saved_ms'], ' ms')}"
+                f" vs extra wait {_fmt(sh['added_delay_ms'], ' ms')}"
+                f" (observed queue {_fmt(sh['observed_queue_ms'], ' ms')})"
+            )
+            if sh["top_protected"]:
+                lines.append("      would protect: " + ", ".join(
+                    f"{p['interrupt_id'][:12]} ({p['holds']}x, {_fmt(p['saved_ms'], ' ms')})"
+                    for p in sh["top_protected"]
+                ))
         lines.append("")
 
     pairs = [p for p in report["pairs"] if p["served_identity"]][:10]
@@ -149,6 +175,14 @@ def render_text(report: dict) -> str:
         "floor. 'do-not-enforce' means conversations contend but the waste never outweighs the "
         "hold wait. 'no-contention' means conversations never interrupted each other here, so "
         "the feature has nothing to do. Enable it server-by-server, not fleet-wide (§3)."
+    )
+    lines.append(
+        "Reading the shadow: it replays the same traffic through the residency rule without "
+        "delaying anything, so 'saved ms' is re-prefill enforcement would have avoided and "
+        "'extra wait' is the hold beyond the queue wait those requests already paid. "
+        "'worth-enforcing' means the saving beats the extra wait by the enforce ratio; the "
+        "per-server recommendation says enforce only where that agrees with the measured "
+        "history. Shadow off means the counterfactual is simply unmeasured."
     )
     return "\n".join(lines)
 

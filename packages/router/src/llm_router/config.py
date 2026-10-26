@@ -153,6 +153,17 @@ class Settings(BaseSettings):
     conv_telemetry_enabled: bool = True
     conv_block_chars: int = 4096  # prefix-block granularity, in canonicalized message characters
     conv_ttl_s: int = 1800  # idle window before a returning conversation re-identifies
+    # Residency scheduling shadow (#165 Phase 2b): the planner evaluates a residency window at
+    # dispatch and records the counterfactual on the log row, but never holds, reorders, or delays
+    # anything. Off by default, so routing stays exactly today's fair interleaving; on, the shadow
+    # columns fill and `thrash_report` gains the counterfactual-vs-observed verdict that decides
+    # whether Phase 3's enforcement is worth turning on, server by server.
+    conv_shadow_enabled: bool = False
+    conv_residency_floor_chars: int = 32_768  # residency floor: below it, re-prefilling is cheap
+    conv_residency_window_s: int = 60  # base protection horizon
+    conv_residency_deficit_turns: int = 3  # turns the protected chain is short of its prefix
+    conv_residency_hold_cap_s: int = 300  # starvation floor: no request waits out a longer hold
+    conv_prefill_ms_per_kchar: float = 250.0  # prefill cost used to price a lost prefix
     keepalive_interval_s: float = 15.0
     # Optional per-client-key request-rate cap (§11). Token-bucket capacity per minute;
     # 0 disables. Enforced in the /v1 auth dependency; excess → 429 + Retry-After.

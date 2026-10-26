@@ -31,6 +31,12 @@ Methodology (all over served rows, chronological per (server, model_resolved)):
   band that stays mostly uncached is the collapse signature §3 names as the condition
   for windows to activate at all; a server whose large prompts cache well is in the
   benign regime and would see zero benefit.
+- **Shadow replay** (Phase 2b): the `shadow_*` columns carry what the residency rule would
+  have decided at each dispatch. Per server the report prices the holds it would have made
+  (`saved_ms` of avoided re-prefill) against the *extra* delay they would have caused — the
+  shadow hold minus the queue wait that request actually paid — and pairs that with the
+  mined history into one `recommendation`. Enforcement needs both to agree; shadow alone or
+  history alone is a reason to keep measuring.
 
 Rows without conversation identity (instrument off, non-chat bodies) still feed the
 size-band view — the §5 failure mode 1 fallback ("drop the tree, keep raw mining") stands
@@ -54,9 +60,12 @@ _THRASH_COLS = (
     RequestLog.server_id, Server.name, RequestLog.model_resolved,
     RequestLog.conversation_id, RequestLog.conv_turn_no, RequestLog.conv_chain_chars,
     RequestLog.status, RequestLog.latency_ms, RequestLog.ttft_ms,
-    RequestLog.prompt_tokens, RequestLog.cached_tokens,
+    RequestLog.prompt_tokens, RequestLog.cached_tokens, RequestLog.queue_wait_ms,
+    RequestLog.shadow_conv_eligible, RequestLog.shadow_hold_ms,
+    RequestLog.shadow_saved_ms, RequestLog.shadow_interrupt_id,
 )
-(_SID, _SNAME, _MRES, _CONV, _TURN, _CHARS, _ST, _LAT, _TTFT, _PROMPT, _CACHED) = range(11)
+(_SID, _SNAME, _MRES, _CONV, _TURN, _CHARS, _ST, _LAT, _TTFT, _PROMPT, _CACHED, _QUEUE,
+ _SH_EL, _SH_HOLD, _SH_SAVED, _SH_INT) = range(16)
 
 # Prompt-size bands (tokens) for the cached-ratio regime view. None = open-ended top band.
 _SIZE_BANDS: tuple[tuple[int, int | None], ...] = (
@@ -200,6 +209,57 @@ def _regime_seen(bands: list[dict]) -> bool:
     return False
 
 
+def _shadow_view(rows: list[tuple]) -> dict:
+    """The Phase-2b counterfactual: what residency windows would have done on this traffic.
+
+    `added_delay_ms` is the **extra** wait a window would have imposed — the shadow hold minus
+    the queue wait that request actually paid, floored at zero: a request that really waited
+    that long proves the hold would have cost it nothing extra. Weighing it against `saved_ms`
+    on the same rows is the enforce/no-enforce arithmetic Phase 3 needs, measured on live
+    traffic rather than asserted in advance (§8 Phase-2 acceptance).
+    """
+    evaluated = [r for r in rows if r[_SH_EL] is not None]
+    holds = [r for r in evaluated if r[_SH_EL]]
+    hold_ms = saved_ms = added_ms = observed_ms = 0
+    per_conv: dict[str, dict] = {}
+    for r in holds:
+        hold = r[_SH_HOLD] or 0
+        saved = r[_SH_SAVED] or 0
+        waited = r[_QUEUE] or 0
+        hold_ms += hold
+        saved_ms += saved
+        observed_ms += waited
+        added_ms += max(0, hold - waited)
+        if r[_SH_INT]:
+            entry = per_conv.setdefault(
+                r[_SH_INT], {"interrupt_id": r[_SH_INT], "holds": 0, "saved_ms": 0}
+            )
+            entry["holds"] += 1
+            entry["saved_ms"] += saved
+    if not evaluated:
+        verdict = "not-evaluated"  # shadow off, or this scope has no chat dispatches
+    elif not holds:
+        verdict = "no-holds"  # evaluated every dispatch: no conversation was worth protecting
+    elif added_ms == 0:
+        verdict = "worth-enforcing" if saved_ms else "no-holds"  # protection would be free
+    elif saved_ms >= added_ms * _ENFORCE_RATIO:
+        verdict = "worth-enforcing"
+    else:
+        verdict = "not-worth-enforcing"
+    return {
+        "evaluated_dispatches": len(evaluated),
+        "holds": len(holds),
+        "hold_ms": hold_ms,
+        "saved_ms": saved_ms,
+        "added_delay_ms": added_ms,
+        "observed_queue_ms": observed_ms,
+        "saved_over_added": round(saved_ms / added_ms, 2) if added_ms else None,
+        "enforce_ratio": _ENFORCE_RATIO,
+        "verdict": verdict,
+        "top_protected": sorted(per_conv.values(), key=lambda d: d["saved_ms"], reverse=True)[:5],
+    }
+
+
 def _calibrate(interruptions: list[dict], served_identity_rows: list[tuple]) -> tuple[list[dict], int | None]:
     """Residency-floor sweep over the size ladder (§6: calibrated, never preset blind).
 
@@ -232,6 +292,16 @@ def _calibrate(interruptions: list[dict], served_identity_rows: list[tuple]) -> 
         None,
     )
     return calib, recommended
+
+
+def _new_server(server_id: int | None, name: str | None) -> dict:
+    """One server's rollup accumulator (created whether or not it has analysed pairs)."""
+    return {
+        "server_id": server_id, "server_name": name, "identity_rows": 0,
+        "conversations": 0, "pairs": 0, "interruptions": 0, "evidenced_events": 0,
+        "avoided_ms": 0, "added_wait_ms": 0, "cold_lat": [], "warm_lat": [],
+        "cold_per_kchar": [], "rows": [],
+    }
 
 
 async def thrash_report(
@@ -271,12 +341,7 @@ async def thrash_report(
     # Per-server rollup over that server's (server, model) pairs.
     rollup: dict[int | None, dict] = {}
     for (sid, _mres), a in analyses.items():
-        srv = rollup.setdefault(sid, {
-            "server_id": sid, "server_name": names.get(sid), "identity_rows": 0,
-            "conversations": 0, "pairs": 0, "interruptions": 0, "evidenced_events": 0,
-            "avoided_ms": 0, "added_wait_ms": 0, "cold_lat": [], "warm_lat": [],
-            "cold_per_kchar": [], "rows": [],
-        })
+        srv = rollup.setdefault(sid, _new_server(sid, names.get(sid)))
         srv["identity_rows"] += a["served_identity"]
         srv["conversations"] = max(srv["conversations"], a["conversations"])
         srv["pairs"] += 1
@@ -294,8 +359,12 @@ async def thrash_report(
         if a["cold_prefill_ms_per_kchar"] is not None:
             srv["cold_per_kchar"].append(a["cold_prefill_ms_per_kchar"])
     for r in rows:
-        if r[_SID] is not None:
-            rollup[r[_SID]]["rows"].append(r)
+        sid = r[_SID]
+        if sid is not None:
+            # A server can have rows with no model_resolved (capability endpoints), so the
+            # rollup entry is created here too, not only from the pair analyses above.
+            srv = rollup.setdefault(sid, _new_server(sid, names.get(sid)))
+            srv["rows"].append(r)
 
     calibration, recommended_floor = _calibrate(
         [ev for a in analyses.values() for ev in a["interruptions"]], served_identity
@@ -313,6 +382,21 @@ async def thrash_report(
             verdict = "do-not-enforce"
         else:
             verdict = "no-contention"
+        shadow = _shadow_view(srv["rows"])
+        # The Phase-3 recommendation: the mined history says whether interleaving *has been*
+        # expensive, the shadow says what enforcing *would have* cost and saved on this same
+        # traffic. Enforcement is ready only where both agree — one alone is a reason to keep
+        # measuring, not to change an admission decision (§8 Phase-2 acceptance).
+        if shadow["verdict"] == "worth-enforcing" and verdict == "enforce-candidate":
+            recommendation = "enforce-ready"
+        elif shadow["verdict"] == "worth-enforcing":
+            recommendation = "shadow-candidate-history-quiet"
+        elif shadow["verdict"] == "not-worth-enforcing":
+            recommendation = "do-not-enforce"
+        elif shadow["verdict"] == "no-holds":
+            recommendation = "no-eligible-conversations"
+        else:
+            recommendation = "shadow-not-evaluated"
         servers.append({
             "server_id": sid, "server_name": srv["server_name"],
             "identity_rows": srv["identity_rows"], "conversations": srv["conversations"],
@@ -326,6 +410,8 @@ async def thrash_report(
             "size_bands": bands,
             "thrash_regime_seen": _regime_seen(bands),
             "verdict": verdict,
+            "shadow": shadow,
+            "recommendation": recommendation,
         })
     servers.sort(key=lambda d: d["avoided_ms"], reverse=True)
 
@@ -357,6 +443,28 @@ async def thrash_report(
             "the interruptions are not devastating. Do not enforce yet; keep measuring."
         )
 
+    # The shadow layer is what turns "thrash looks expensive" into "enforcement would have paid
+    # here": it replays the same traffic through the window rule and prices the hold against the
+    # queue waits those requests really paid (§8 Phase-2 acceptance).
+    shadow = _shadow_view(rows)
+    ready = [str(s["server_name"] or s["server_id"]) for s in servers
+             if s["recommendation"] == "enforce-ready"]
+    if shadow["verdict"] == "not-evaluated":
+        verdict += (
+            " Shadow residency is off, so the counterfactual is unmeasured: turn"
+            " `conv_shadow_enabled` on to see what enforcement would have cost and saved on live"
+            " traffic before enabling it (§8 Phase 2)."
+        )
+    else:
+        verdict += (
+            f" Shadow mode evaluated {shadow['evaluated_dispatches']} dispatches and would have held"
+            f" the engine {shadow['holds']} times: {shadow['saved_ms']} ms of re-prefill avoided"
+            f" against {shadow['added_delay_ms']} ms of extra wait beyond what those requests"
+            " already queued for. "
+            + (f"Enforce-ready: {', '.join(ready)}." if ready
+               else "No server is enforce-ready yet — enforcement needs history and shadow to agree.")
+        )
+
     return {
         "window_start": since.isoformat(),
         "overview": {
@@ -370,6 +478,7 @@ async def thrash_report(
         "recommended_floor_chars": recommended_floor,
         "enforce_ratio": _ENFORCE_RATIO,
         "floor_calibration": calibration,
+        "shadow": shadow,
         "servers": servers,
         "pairs": by_model,
     }

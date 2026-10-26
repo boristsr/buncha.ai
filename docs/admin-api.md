@@ -613,6 +613,19 @@ Both are scoped like the server CRUD surface: an admin sees every server, a norm
   window; an empty window says so rather than inventing a verdict. The same numbers are available
   offline against the SQLite file (WAL permits concurrent readers):
   `python -m scripts.thrash_report --window 7d [--server <name|id>] [--data-dir <dir>] [--json]`.
+- Shadow residency (#165 Phase 2b) rides on the same endpoint: each server entry and the report
+  root carry a `shadow` block — dispatches evaluated, holds the residency rule *would* have made,
+  the re-prefill (`saved_ms`) they would have avoided, and `added_delay_ms`: the hold **minus** the
+  queue wait those requests actually paid, floored at zero. `verdict` is `worth-enforcing`,
+  `not-worth-enforcing`, `no-holds`, or `not-evaluated`, and each server's `recommendation`
+  combines that with the mined history (`enforce-ready` only where both agree; enforcement is a
+  Phase-3 decision). The decision is recorded on every served row
+  (`shadow_conv_eligible`, `shadow_hold_ms`, `shadow_saved_ms`, `shadow_interrupt_id`) and never
+  acts: enabling the shadow changes no admission decision, and while `conv_shadow_enabled` is off
+  (the default) those columns stay NULL and the router does no residency reasoning. All six knobs
+  — `conv_shadow_enabled`, `conv_residency_floor_chars`, `conv_residency_window_s`,
+  `conv_residency_deficit_turns`, `conv_residency_hold_cap_s`, `conv_prefill_ms_per_kchar` — are
+  runtime-editable on the Settings page and through `PUT /admin/api/v1/settings`.
 
 ---
 

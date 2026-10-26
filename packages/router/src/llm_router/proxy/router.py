@@ -57,6 +57,7 @@ from ..routing.log_writer import enqueue_log
 from ..routing.metrics import metrics_registry
 from ..routing.pins import pin_table
 from ..routing.priority import parse_request_priority, priority_rank
+from ..routing.residency import residency_planner
 from ..routing.scheduler import Slot, acquire_slot, scheduler_registry
 from ..routing.scoring import rank_candidates
 from ..routing.virtual import order_pool
@@ -272,6 +273,12 @@ class _Ctx:
     conv_turn_no: int | None = None
     conv_prefix_blocks: int | None = None
     conv_chain_chars: int | None = None
+    # #165 Phase 2b shadow residency decision for this attempt (None = shadow off / no
+    # conversation identity). Recorded only: nothing here changes an admission decision.
+    shadow_conv_eligible: bool | None = None
+    shadow_hold_ms: int | None = None
+    shadow_saved_ms: int | None = None
+    shadow_interrupt_id: str | None = None
 
 
 # --------------------------------------------------------------------------- headers
@@ -345,7 +352,21 @@ def _log_row(ctx: _Ctx, ch: Choice, resolved: str | None, *, status: int, error_
         # off or the body is not a chat request (#66: never a fabricated 0).
         "conversation_id": ctx.conversation_id, "conv_turn_no": ctx.conv_turn_no,
         "conv_prefix_blocks": ctx.conv_prefix_blocks, "conv_chain_chars": ctx.conv_chain_chars,
+        # #165 Phase 2b: the residency counterfactual evaluated at this dispatch — what a
+        # protection window would have held and saved. NULL unless the shadow is on, so an
+        # untouched deployment reads "not evaluated" rather than "no protection needed" (#66).
+        "shadow_conv_eligible": ctx.shadow_conv_eligible, "shadow_hold_ms": ctx.shadow_hold_ms,
+        "shadow_saved_ms": ctx.shadow_saved_ms, "shadow_interrupt_id": ctx.shadow_interrupt_id,
     })
+    # The turn just ended on this (server, model) pair: tell the shadow planner, so its horizon
+    # runs from a real completion and its turn-cost EMA comes from real served turns. Off is a
+    # no-op, and a planner fault must never affect the response (§8 Phase-2 contract).
+    try:
+        residency_planner.note_completion(
+            ch.server.id, resolved, ctx.conversation_id, ok=status < 400, latency_ms=latency_ms
+        )
+    except Exception:  # shadow telemetry is never allowed to break a request
+        pass
 
 
 def _record_refusal(
@@ -1016,6 +1037,22 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                     new_payload["stream_options"] = {"include_usage": True}
                 forward_body = json.dumps(new_payload).encode("utf-8")
 
+        # #165 Phase 2b: the residency decision evaluated at this dispatch boundary — would
+        # letting this request onto the pair interrupt a conversation whose cached prefix is
+        # expensive to rebuild, and what holding it would have cost and saved? Evaluation only:
+        # the answer rides on the log row and never delays or reorders anything here. A planner
+        # fault must not affect routing, same discipline as the Phase-1 instrument.
+        if conv is not None and ch.model is not None and get_settings().conv_shadow_enabled:
+            try:
+                shadow = residency_planner.decide(ch.server.id, ch.model, conv)
+            except Exception:  # shadow telemetry is never allowed to break a request
+                shadow = None
+            if shadow is not None:
+                ctx.shadow_conv_eligible = shadow.eligible
+                ctx.shadow_hold_ms = shadow.hold_ms
+                ctx.shadow_saved_ms = shadow.saved_ms
+                ctx.shadow_interrupt_id = shadow.interrupt_id
+
         try:
             enqueue_at = time.monotonic()
             slot = await acquire_slot(
@@ -1028,6 +1065,13 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             )
             # Time waiting for a slot (0 on a non-blocking grab, >0 when queued) (§11).
             ctx.queue_wait_ms = int((time.monotonic() - enqueue_at) * 1000)
+            # #165 Phase 2b: this request now owns the pair's cache — the next arrival on the
+            # pair decides against *it*. Nothing about the grab itself changed.
+            if conv is not None and ch.model is not None:
+                try:
+                    residency_planner.note_dispatch(ch.server.id, ch.model, conv)
+                except Exception:  # shadow telemetry is never allowed to break a request
+                    pass
         except OpenAIAPIError as exc:
             # queue_full (503) / queue_timeout (504) / server_offline (503) / client_cancelled
             # (499, #169) is terminal for

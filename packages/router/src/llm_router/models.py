@@ -303,6 +303,16 @@ class RequestLog(SQLModel, table=True):
     conv_turn_no: int | None = None
     conv_prefix_blocks: int | None = None
     conv_chain_chars: int | None = None
+    # Residency scheduling shadow decision (#165 Phase 2b), recorded at dispatch and never acted
+    # on: whether this request would have interrupted a conversation worth holding on that engine,
+    # how long the protection window would have held it, what re-prefill that protection would have
+    # saved, and which conversation it protected. All four are NULL unless `conv_shadow_enabled` is
+    # on, so the default state is "not evaluated" rather than a fabricated verdict (#66). Mining
+    # them (monitor/thrash.py) is what decides Phase 3's per-server enforce/do-not-enforce call.
+    shadow_conv_eligible: bool | None = None
+    shadow_hold_ms: int | None = None
+    shadow_saved_ms: int | None = None
+    shadow_interrupt_id: str | None = None
 
 
 class ServerMetrics(SQLModel, table=True):
