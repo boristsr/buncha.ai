@@ -527,33 +527,39 @@ def _hour_graph_svg(series: list[dict]) -> str:
 # column header can name the window it shows, and so the dashboard / servers / models pages all
 # describe the same window. The Analytics page uses its own selectable window instead.
 _SPEED_WINDOW_HOURS = 24
+# The minimum served requests that make a rate worth showing (#202). One value for every page:
+# the same em dash means the same thing wherever it appears. `speed_report`'s REST default
+# matches, so a page and the endpoint agree on what "cold" means.
+_SPEED_MIN_SAMPLES = 3
 
 
 async def _speed_maps(
     db: AsyncSession, user: User
-) -> tuple[dict, dict, dict, int]:
-    """Average tokens/sec per server, per (server, model) and per bare model, over a fixed window.
+) -> tuple[dict, dict, int]:
+    """Average tokens/sec per (server, model) and per bare model over `_SPEED_WINDOW_HOURS`.
 
     `speed_report` (#86) is the single source of these averages — until #202 it was only reachable
-    through REST. Its ``min_samples`` gate is left at the default: a group with too few served
-    requests reports ``None`` rather than a one-sample number, so a page shows an em dash instead of
-    ranking a cold model as fast. ``limit=None`` because a page needs every group, not the speed
-    board's top-N (the same reason the model catalog passes None).
+    through REST. The ``min_samples`` gate is the shared `_SPEED_MIN_SAMPLES`: a group with too few
+    served requests reports ``None`` rather than a one-sample number, so a page shows an em dash
+    instead of ranking a cold model as fast. ``limit=None`` because a page needs every group, not
+    the speed board's top-N (the same reason the model catalog passes None). Per-*server* speeds are
+    not looked up here: #204 folds them into `analytics.server_rollup`, the one per-server stat set.
     """
     report = await analytics.speed_report(
         db,
         since=utcnow() - timedelta(hours=_SPEED_WINDOW_HOURS),
         user_id=None if user.is_admin else user.id,
+        min_samples=_SPEED_MIN_SAMPLES,
         limit=None,
     )
-    by_server = {r["server_id"]: r for r in report["servers"]}
     by_server_model = {(r["server_id"], r["model"]): r for r in report["server_models"]}
     by_model = {r["model"]: r for r in report["models"]}
-    return by_server, by_server_model, by_model, report["min_samples"]
+    return by_server_model, by_model, report["min_samples"]
 
 
 @router.get("/")
-async def dashboard(    request: Request,
+async def dashboard(
+    request: Request,
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
 ):
@@ -563,7 +569,12 @@ async def dashboard(    request: Request,
         return render(request, "landing.html", user=None)
     since = utcnow() - timedelta(hours=24)
     scope = None if user.is_admin else user.id  # admins see everything (§10.1)
-    servers = await analytics.server_status(db, user_id=user.id, is_admin=user.is_admin)
+    # #204: one per-server stat set (live queue state + EWMA + the 24 h aggregates) from
+    # `analytics.server_rollup`, rendered by the shared component. The window matches the tiles
+    # above so a column and a tile reading the same thing cannot report different numbers.
+    servers = await analytics.server_rollup(
+        db, since=since, user_id=user.id, is_admin=user.is_admin, min_samples=_SPEED_MIN_SAMPLES
+    )
     recent = await analytics.recent_activity(db, user_id=scope, limit=15)
     stats = await analytics.summary(db, since=since, user_id=scope)
     # #120: live tiles + last-hour graph. Totals are summed over the servers this viewer can
@@ -574,14 +585,10 @@ async def dashboard(    request: Request,
     # a server by name even after it is deleted; friendly names are not unique, so the id
     # is always shown alongside.
     server_names = dict((await db.exec(select(Server.id, Server.name))).all())
-    # #202: average tokens/sec per server over the same 24 h as the tiles above, alongside the
-    # live EWMA the table already shows — the two are different measurements and now say so.
-    _speed_by_server, _by_server_model, _by_model, speed_min_samples = await _speed_maps(db, user)
     return render(
         request, "dashboard.html", user=user,
         servers=servers, recent=recent, stats=stats, server_names=server_names,
-        speed_by_server=_speed_by_server, speed_hours=_SPEED_WINDOW_HOURS,
-        speed_min_samples=speed_min_samples,
+        speed_hours=_SPEED_WINDOW_HOURS, speed_min_samples=_SPEED_MIN_SAMPLES,
         live_active=sum(s["active"] for s in servers),
         live_queued=sum(s["queued"] for s in servers),
         graph_svg=_hour_graph_svg(live_series),
@@ -603,13 +610,18 @@ async def analytics_page(
     scope = None if user.is_admin else user.id
     stats = await analytics.summary(db, since=since, user_id=scope)
     series = await analytics.usage_over_time(db, since=since, user_id=scope)
-    by_server = await analytics.usage_by_server(db, since=since, user_id=scope)
     by_model = await analytics.usage_by_model(db, since=since, user_id=scope)
     by_user = await analytics.usage_by_user(db, since=since, user_id=scope)
     by_key = await analytics.usage_by_key(db, since=since, user_id=scope)
     routing = await analytics.routing_report(db, since=since, user_id=scope)
-    routing_servers = await analytics.routing_by_server(db, since=since, user_id=scope)
     routing_models = await analytics.routing_by_model(db, since=since, user_id=scope)
+    # #204: the same per-server stat set the dashboard and the Servers page render — the page's
+    # own selectable window is what it measures, and the component puts that window in every label.
+    # `usage_by_server` and `routing_by_server` stay on the REST surface for agents, but the page
+    # no longer splits one server across two tables with different vocabularies.
+    server_rows = await analytics.server_rollup(
+        db, since=since, user_id=user.id, is_admin=user.is_admin, min_samples=_SPEED_MIN_SAMPLES
+    )
     # #125: failure breakdown by error class over the same window as every other table here.
     error_classes = await analytics.errors_by_class(db, since=since, user_id=scope)
     # #133: out-of-queue refusals per model/profile — the refusal rate the error timeline
@@ -617,9 +629,9 @@ async def analytics_page(
     refusals = await analytics.refusals_by_model(db, since=since, user_id=scope)
     return render(
         request, "analytics.html", user=user, window=window,
-        stats=stats, series=series, by_server=by_server, by_model=by_model,
-        by_user=by_user, by_key=by_key,
-        routing=routing, routing_servers=routing_servers, routing_models=routing_models,
+        stats=stats, series=series, by_model=by_model, by_user=by_user, by_key=by_key,
+        routing=routing, routing_models=routing_models,
+        server_rows=server_rows, speed_min_samples=_SPEED_MIN_SAMPLES,
         error_classes=error_classes, refusals=refusals,
     )
 
@@ -869,9 +881,16 @@ async def _render_servers(
         )
     # #202: average tokens/sec per (server, model) for the card model tables, over the same fixed
     # window the recent-error mini-tables use (a card answers "what does this model do here?").
-    _by_server, model_speeds, _by_model, speed_min_samples = await _speed_maps(db, user)
+    model_speeds, _bare_speeds, speed_min_samples = await _speed_maps(db, user)
+    # #204: the shared per-server stat set, so this page shows runtime state as well as config.
+    # Same fixed window as the model speeds and the recent-error tables above.
+    server_rows = await analytics.server_rollup(
+        db, since=utcnow() - timedelta(hours=_SPEED_WINDOW_HOURS),
+        user_id=user.id, is_admin=user.is_admin, min_samples=speed_min_samples,
+    )
     return render(
         request, "servers.html", user=user, servers=servers, models=models,
+        server_rows=server_rows,
         owner_names=owner_names, share_selected=share_selected,
         share_candidates=share_candidates, share_remaining=share_remaining, share_q=share_q,
         model_selections=selections, model_availabilities=availabilities, model_counts=model_counts,
@@ -2191,7 +2210,7 @@ async def models_page(
     profiles.sort(key=lambda p: p["public_id"])
     # #202: average tokens/sec for each concrete model on its own server, and for each bare id
     # across the servers offering it — the page used to have no speed columns at all.
-    _by_server, model_speeds, model_speeds_bare, speed_min_samples = await _speed_maps(db, user)
+    model_speeds, model_speeds_bare, speed_min_samples = await _speed_maps(db, user)
     return render(request, "models.html", user=user, concrete=concrete, bare=bare, profiles=profiles,
                   model_speeds=model_speeds, model_speeds_bare=model_speeds_bare,
                   speed_hours=_SPEED_WINDOW_HOURS, speed_min_samples=speed_min_samples)

@@ -120,17 +120,17 @@ def test_dashboard_shows_average_tps_beside_the_ewma_and_labels_both():
     with TestClient(app) as c:
         _login(c)
         html = c.get("/").text
-    # Two columns, named so they cannot be mistaken for each other (#202).
-    assert "<th>Tok/s (EWMA)</th>" in html
-    assert '<th class="num">Tok/s avg (24 h)</th>' in html
+    # Two columns, named so they cannot be mistaken for each other (#202). #204 moved both into
+    # the shared per-server component, so the labels are matched on their closing tag.
+    assert "Tok/s (EWMA)</th>" in html
+    assert "Tok/s avg (24 h)</th>" in html
     # The averaged row, and the below-gate row rendering an em dash instead of a speed.
     assert PREFILL_CELL in _row(html, f"{info['name_a']} <span class=\"muted\">#{info['a']}</span>",
                                 "<h2>Servers</h2>")
     cold = _row(html, f"{info['name_b']} <span class=\"muted\">#{info['b']}</span>", "<h2>Servers</h2>")
     assert "—" in cold and PREFILL_CELL not in cold
     # The window and the gate are stated, not implied by a bare header.
-    start = html.index("<h2>Servers</h2>")
-    legend = html[start:start + 3000]
+    legend = html[html.index("</table>", html.index("<h2>Servers</h2>")):][:1500]
     assert "live estimate over the last few requests" in legend
     assert "last 24 h" in legend
     assert "fewer than 3 served requests" in legend
@@ -173,14 +173,15 @@ def test_analytics_reports_prefill_and_output_averages_per_server_and_model():
     with TestClient(app) as c:
         _login(c)
         html = c.get("/analytics?window=24").text
-    assert "Routing by server <span class=\"muted\">· last 24 hours</span>" in html
+    # #204 merged the per-server tables into one component; the per-model routing table keeps
+    # its own three rate columns, and the per-server table carries the same averages.
     assert "Routing by model <span class=\"muted\">· last 24 hours</span>" in html
+    assert "Per-server stats <span class=\"muted\">· last 24 hours</span>" in html
     for header in ('<th class="num">Prefill tok/s (avg)</th>',
                    '<th class="num">Decode tok/s (avg)</th>',
                    '<th class="num">Output tok/s (avg)</th>'):
-        assert html.count(header) == 2  # once per table
-    server_row = _row(html, f"#{info['a']}</span>", "Routing by server")
-    assert "2,000" in server_row and ">20<" in server_row and "18.2" in server_row
+        assert html.count(header) == 1  # the by-model table
+    assert PREFILL_CELL in _row(html, f"#{info['a']}</span>", "Per-server stats")
     model_row = _row(html, f"<td>{info['model_a']}</td>", "Routing by model")
     assert "2,000" in model_row and "18.2" in model_row
 

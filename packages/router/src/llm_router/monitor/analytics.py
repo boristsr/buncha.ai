@@ -468,12 +468,14 @@ async def server_status(db: AsyncSession, *, user_id: int | None, is_admin: bool
 
 # --------------------------------------------------------------------------- routing analytics (§11)
 # Columns a routing report aggregates over, in a fixed tuple order.
+# `error_class` (#204) lets a per-server row count failures the way every fleet view does:
+# `status >= 400` misses a transport failure where the engine never answered (status 0).
 _ROUTING_COLS = (
     RequestLog.status, RequestLog.latency_ms, RequestLog.ttft_ms, RequestLog.queue_wait_ms,
     RequestLog.prompt_tokens, RequestLog.completion_tokens, RequestLog.pin_state,
-    RequestLog.model_status,
+    RequestLog.model_status, RequestLog.error_class,
 )
-_ST, _LAT, _TTFT, _QUEUE, _PROMPT, _COMPL, _PIN, _MSTAT = range(8)
+_ST, _LAT, _TTFT, _QUEUE, _PROMPT, _COMPL, _PIN, _MSTAT, _ERRCLS = range(9)
 
 
 def _mean(values: list[float]) -> float | None:
@@ -515,6 +517,10 @@ def _routing_metrics(rows: list[tuple]) -> dict:
     attempt does not masquerade as a warm hit.
     """
     served = [r for r in rows if r[_ST] < 400]
+    # #204: the failed-attempt count and token totals join the same report. Errors follow
+    # `_failed`'s predicate, so a status-0 transport failure (error_class set, engine never
+    # answered) counts here exactly as it does in the fleet aggregates.
+    errors = sum(1 for r in rows if r[_ST] >= 400 or r[_ERRCLS] is not None)
     pin = {"hit": 0, "created": 0, "renewed": 0, "sticky": 0}
     warm = {"ready": 0, "loading": 0, "unloaded": 0}
     for r in served:
@@ -527,6 +533,13 @@ def _routing_metrics(rows: list[tuple]) -> dict:
     return {
         "requests": len(rows),
         "served": len(served),
+        # #204: the count/rate and token totals every page now quotes, so a per-server row no
+        # longer needs `usage_by_server` alongside the routing report to answer "how many
+        # requests, how many failed, how many tokens?". Rates are over all attributed rows.
+        "errors": errors,
+        "error_rate": round(errors / len(rows), 3) if rows else None,
+        "prompt_tokens": sum(r[_PROMPT] or 0 for r in rows),
+        "completion_tokens": sum(r[_COMPL] or 0 for r in rows),
         # Pinning effectiveness.
         "pin_hit": pin["hit"],
         "pin_renewed": pin["renewed"],
@@ -573,9 +586,14 @@ async def routing_report(db: AsyncSession, *, since: datetime, user_id: int | No
 
 
 async def routing_by_server(
-    db: AsyncSession, *, since: datetime, user_id: int | None = None, limit: int = 20
+    db: AsyncSession, *, since: datetime, user_id: int | None = None, limit: int | None = 20
 ) -> list[dict]:
-    """Per-server routing report: pin hit rate, warm-model rate, throughput."""
+    """Per-server routing report: counts, tokens, pin hit rate, warm-model rate, throughput.
+
+    Null-server rows (out-of-queue refusals) are excluded (#133). `limit=None` returns every
+    server with traffic in the window, which the unified per-server stat set needs (#204) — a
+    page must not silently drop a low-traffic server from its fleet table.
+    """
     conds = _window([], since, user_id)
     conds.append(RequestLog.server_id.is_not(None))  # #133: refusals are not a server's routing story
     rows = (
@@ -725,6 +743,82 @@ async def speed_report(
         "servers": servers[:limit],
         "server_models": server_models[:limit],
     }
+
+
+# --------------------------------------------------------------------------- unified per-server stats (#204)
+# One stat set per server, quoted identically by the dashboard, the Servers page and Analytics.
+# Before this, three surfaces named the same ideas differently: `Tok/s` meant an EWMA on the
+# dashboard and a windowed decode rate on Analytics, errors were a rate in one place and a count
+# in another, and no page showed a server's tokens at all. These keys are that contract —
+# `templates/_server_stats.html` is the only place they are rendered, and a page supplies the
+# window it measured rather than inventing its own vocabulary.
+#
+# Two measurements deliberately coexist and are labelled as such:
+#   * `ewma_*`   — live estimate over the last few requests (`routing/metrics.py`), what the
+#                  `fastest` strategy routes on. Not an average.
+#   * `avg_*` / `*_tps` — windowed over `since`, the same figures the analytics REST reports.
+PER_SERVER_STATS: tuple[str, ...] = (
+    # live queue + serving state (in-memory, no window)
+    "active", "queued", "max_concurrent", "serving_model", "single_model_mode", "status",
+    # windowed counts
+    "requests", "errors", "error_rate", "prompt_tokens", "completion_tokens",
+    # windowed averages over served dispatches
+    "avg_ttft_ms", "avg_latency_ms", "avg_queue_wait_ms", "pin_hit_rate", "warm_ready_rate",
+    # windowed average tokens/sec, gated on a minimum sample count (speed_report, #86)
+    "prefill_tps", "decode_tps", "output_tps", "speed_samples",
+    # live EWMA, kept distinct
+    "ewma_ttfb_ms", "ewma_latency_ms", "ewma_tps",
+)
+
+
+async def server_rollup(
+    db: AsyncSession, *, since: datetime, user_id: int | None, is_admin: bool, min_samples: int = 3
+) -> list[dict]:
+    """Every server the viewer can access, with the one per-server stat set attached.
+
+    The live half comes from `server_status` (scheduler/metrics registries — no window), the
+    windowed half from `routing_by_server` (counts, tokens, served-only averages, pin/warm rates)
+    and `speed_report` (average tokens/sec, gated so a cold server is not ranked on one request).
+    A server with no traffic in the window still gets a row with zeroes and Nones: silence is a
+    fact about a server, and dropping the row would make the fleet table disagree with the
+    Servers page. Out-of-queue refusals stay out of a server's numbers (#133) — they were the
+    router's admission decision, not this engine's work.
+    """
+    servers = await server_status(db, user_id=user_id, is_admin=is_admin)
+    scope = None if is_admin else user_id
+    routing = {
+        r["server_id"]: r
+        for r in await routing_by_server(db, since=since, user_id=scope, limit=None)
+    }
+    speed = {
+        r["server_id"]: r
+        for r in (await speed_report(
+            db, since=since, user_id=scope, min_samples=min_samples, limit=None
+        ))["servers"]
+    }
+    out: list[dict] = []
+    for s in servers:
+        r = routing.get(s["id"], {})
+        sp = speed.get(s["id"], {})
+        out.append({
+            **s,
+            "requests": r.get("requests", 0),
+            "served": r.get("served", 0),
+            "errors": r.get("errors", 0),
+            "error_rate": r.get("error_rate"),
+            "prompt_tokens": r.get("prompt_tokens", 0),
+            "completion_tokens": r.get("completion_tokens", 0),
+            "avg_ttft_ms": r.get("avg_ttft_ms"),
+            "avg_latency_ms": r.get("avg_latency_ms"),
+            "avg_queue_wait_ms": r.get("avg_queue_wait_ms"),
+            "pin_hit_rate": r.get("pin_hit_rate"),
+            "warm_ready_rate": r.get("warm_ready_rate"),
+            "prefill_tps": sp.get("prefill_tps"),
+            "decode_tps": sp.get("decode_tps"),
+            "output_tps": sp.get("output_tps"),
+            "speed_samples": sp.get("samples", 0),
+        })
+    return out
 
 
 async def recent_requests(

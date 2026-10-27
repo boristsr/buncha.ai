@@ -1,4 +1,7 @@
 {% extends "base.html" %}
+{# #204: the Servers page had no runtime stats at all — the dashboard had live ones, Analytics had
+   windowed ones, and neither page agreed. The shared per-server component goes on this page too. #}
+{% from "_server_stats.html" import stats_table, stats_legend with context %}
 {% block title %}Servers — LLM Router{% endblock %}
 {% block content %}
   <h1>Servers</h1>
@@ -89,6 +92,16 @@
       {% endif %}
     </form>
   </noscript>
+  {# #204: runtime stats on the page named Servers, from the same component the dashboard uses.
+     `only` keeps the table in step with the filters above, so the stats and the cards below
+     always describe the same set of servers. #}
+  {% if live_servers and server_rows %}
+    <h2>Per-server stats <span class="muted">· last {{ speed_hours }} hours</span></h2>
+    {{ stats_table(server_rows, speed_hours, speed_min_samples,
+                   only=live_servers | map(attribute='id') | list) }}
+    {{ stats_legend(speed_hours, speed_min_samples) }}
+  {% endif %}
+
   {% if live_servers %}
     {% for s in live_servers %}
       {# #79: each live server is a single row (name + status + quick toggle); settings and

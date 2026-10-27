@@ -200,7 +200,7 @@ def test_analytics_and_requests_pages_render_routing():
         assert analytics_page.status_code == 200
         assert "Routing effectiveness" in analytics_page.text
         assert "Latency" in analytics_page.text
-        assert "Routing by server" in analytics_page.text
+        assert "Per-server stats" in analytics_page.text  # #204: one table, not "By server" + "Routing by server"
 
         requests_page = c.get("/requests?window=1")
         assert requests_page.status_code == 200

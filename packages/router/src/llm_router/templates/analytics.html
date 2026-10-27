@@ -1,4 +1,6 @@
 {% extends "base.html" %}
+{# #204: the same per-server component the dashboard uses — one vocabulary on both pages. #}
+{% from "_server_stats.html" import stats_table, stats_legend with context %}
 {% block title %}Analytics — LLM Router{% endblock %}
 {% block content %}
   <h1>Analytics</h1>
@@ -43,23 +45,16 @@
     <p class="muted">No requests in this window.</p>
   {% endif %}
 
-  <h2>By server</h2>
-  {% if by_server %}
-    <table class="data">
-      <thead><tr><th>Server</th><th>Requests</th><th>Errors</th><th>Avg latency (ms)</th></tr></thead>
-      <tbody>
-        {% for row in by_server %}
-          <tr>
-            <td>{% if row.server_name or row.server_id is not none %}{{ row.server_name or '' }} <span class="muted">#{{ row.server_id }}</span>{% else %}—{% endif %}</td>
-            <td>{{ row.count | nsep }}</td>
-            <td>{{ row.errors | nsep }}</td>
-            <td>{{ row.avg_latency_ms | nsep }}</td>
-          </tr>
-        {% endfor %}
-      </tbody>
-    </table>
+  {# #204: the shared per-server component. This used to be two tables — "By server"
+     (requests / errors / avg latency) and "Routing by server" (requests / pin / warm / TTFT /
+     decode tok/s) — which quoted a server's request count twice with different accompanying
+     numbers and never showed its tokens. One table, one vocabulary, window in every label. #}
+  <h2>Per-server stats <span class="muted">· last {{ window }} hour{{ 's' if window != 1 else '' }}</span></h2>
+  {% if server_rows %}
+    {{ stats_table(server_rows, window, speed_min_samples) }}
+    {{ stats_legend(window, speed_min_samples) }}
   {% else %}
-    <p class="muted">No data.</p>
+    <p class="muted">No servers you can access.</p>
   {% endif %}
 
   <h2>By model</h2>
@@ -205,32 +200,9 @@
     <div class="stat"><span class="stat-value">{{ routing.avg_output_tps | nsep }}</span><span class="stat-label">Output tok/s</span></div>
   </section>
 
-  <h2>Routing by server <span class="muted">· last {{ window }} hour{{ 's' if window != 1 else '' }}</span></h2>
-  {% if routing_servers %}
-    <table class="data">
-      <thead><tr><th>Server</th><th>Requests</th><th>Pin hit</th><th>Warm rate</th><th>TTFT (ms)</th><th>Decode (ms)</th><th class="num">Prefill tok/s (avg)</th><th class="num">Decode tok/s (avg)</th><th class="num">Output tok/s (avg)</th></tr></thead>
-      <tbody>
-        {% for row in routing_servers %}
-          <tr>
-            <td>{% if row.server_name or row.server_id is not none %}{{ row.server_name or '' }} <span class="muted">#{{ row.server_id }}</span>{% else %}—{% endif %}</td>
-            <td>{{ row.requests | nsep }}</td>
-            <td>{{ '%.0f%%' % (row.pin_hit_rate * 100) if row.pin_hit_rate is not none else '—' }}</td>
-            <td>{{ '%.0f%%' % (row.warm_ready_rate * 100) if row.warm_ready_rate is not none else '—' }}</td>
-            <td>{{ row.avg_ttft_ms | nsep }}</td>
-            <td>{{ row.avg_decode_ms | nsep }}</td>
-            {# #202: the three average rates _routing_metrics already computed — only decode was
-               rendered, so a prefill-bound server looked slow on decode alone. These are windowed
-               means, not the dashboard's live EWMA. #}
-            <td class="num">{{ row.avg_prefill_tps | nsep }}</td>
-            <td class="num">{{ row.avg_decode_tps | nsep }}</td>
-            <td class="num">{{ row.avg_output_tps | nsep }}</td>
-          </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  {% else %}
-    <p class="muted">No data.</p>
-  {% endif %}
+  {# #204: the per-server routing detail this table used to show (requests, pin hit, warm rate,
+     TTFT, decode ms, decode tok/s) now lives in the unified "Per-server stats" table above —
+     same fields, same vocabulary, one set of numbers instead of two. #}
 
   <h2>Routing by model <span class="muted">· last {{ window }} hour{{ 's' if window != 1 else '' }}</span></h2>
   {% if routing_models %}
