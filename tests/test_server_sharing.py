@@ -321,11 +321,13 @@ def test_servers_page_hides_management_for_shared_servers():
         _update(c, sid, share_scope="specific", share_user_ids=[viewer], name="gate-srv")
 
     # The granted viewer sees the server, labelled shared, with no controls or engine URL.
+    # #206: "shared" without naming who shares it.
     with TestClient(app) as c:
         _login_as(c, "gateviewer", "gateviewerpw")
         html = c.get("/servers").text
     assert "gate-srv" in html
-    assert "shared by admin" in html
+    assert "· shared</span>" in html
+    assert "shared by" not in html
     assert f'action="/servers/{sid}"' not in html       # no settings form
     assert f"/servers/{sid}/delete" not in html          # no delete
     assert f"/servers/{sid}/regenerate" not in html      # no token regeneration

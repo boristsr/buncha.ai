@@ -855,7 +855,8 @@ async def _render_servers(
     owner_rows = (
         list((await db.exec(select(User).where(User.id.in_(owner_ids)))).all()) if owner_ids else []
     )
-    owner_names = {u.id: u.username for u in owner_rows}
+    # #206: the owner's username is no longer rendered for a server the viewer does not own, so
+    # this only feeds the sharing editor's "exclude the owner" rule — no name map is built.
     owner_by_id = {u.id: u for u in owner_rows}
     # #102/#140: candidates are search-driven per owned card (no share_q → grantees only plus a
     # further-match count; share_q → a CANDIDATE_LIMIT shortlist); grantees always render so the
@@ -892,7 +893,7 @@ async def _render_servers(
     return render(
         request, "servers.html", user=user, servers=servers, models=models,
         server_rows=server_rows,
-        owner_names=owner_names, share_selected=share_selected,
+        share_selected=share_selected,
         share_candidates=share_candidates, share_remaining=share_remaining, share_q=share_q,
         model_selections=selections, model_availabilities=availabilities, model_counts=model_counts,
         model_speeds=model_speeds, speed_hours=_SPEED_WINDOW_HOURS,

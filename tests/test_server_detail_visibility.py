@@ -33,8 +33,11 @@ from llm_router.db import get_engine, get_session_factory
 from llm_router.main import app
 from llm_router.models import (
     ConnectMode,
+    ModelAccessMode,
+    ModelStatus,
     RequestLog,
     Server,
+    ServerModel,
     ServerStatus,
     ServerUser,
     ShareScope,
@@ -335,3 +338,93 @@ def test_analytics_page_hides_the_per_server_numbers_of_a_foreign_server():
         _login_viewer(c, info, "peer")
         owner_html = c.get("/analytics?window=24").text
     assert _stats_row(owner_html, info["sid"])[4] == "3"
+
+
+# --------------------------------------------------------------------------- the Servers page
+VISIBLE_MODEL = "peer-visible-model"
+HIDDEN_MODEL = "peer-hidden-model"
+GONE_MODEL = "peer-gone-model"
+CTX = "262144"          # the owner's context length, rendered raw by the full table
+OWNER_FAIL = "upstream_5xx"
+
+
+def _seed_models(info: dict) -> None:
+    """The owner's operational detail about this server's models: load state, context,
+    capabilities, cost, a tombstoned discovery and one recent failure."""
+
+    async def _go() -> None:
+        factory = get_session_factory()
+        async with factory() as session:
+            srv = await session.get(Server, info["sid"])
+            assert srv is not None
+            srv.model_access_mode = ModelAccessMode.blocklist
+            srv.model_selection_json = f'["{HIDDEN_MODEL}"]'
+            session.add(ServerModel(
+                server_id=info["sid"], model_id=VISIBLE_MODEL, status=ModelStatus.ready,
+                context_length=int(CTX), capabilities_json='{"tools": true}',
+                cost_in_per_mtok=2.5, cost_out_per_mtok=10.0,
+            ))
+            session.add(ServerModel(
+                server_id=info["sid"], model_id=HIDDEN_MODEL, status=ModelStatus.unloaded,
+                context_length=8192,
+            ))
+            session.add(ServerModel(server_id=info["sid"], model_id=GONE_MODEL,
+                                    deleted_at=utcnow()))
+            session.add(RequestLog(
+                ts=utcnow() - timedelta(minutes=3), model_requested=VISIBLE_MODEL,
+                user_id=info["peer_id"], server_id=info["sid"], status=502,
+                error_class=OWNER_FAIL, latency_ms=42.0,
+            ))
+            await session.commit()
+
+    asyncio.run(_go())
+
+
+def _card(html: str, sid: int) -> str:
+    """One server card's markup, so an assertion cannot be satisfied by another server — or by
+    the per-server stats table above the cards, which prints the same `#id`."""
+    i = html.index(f'</strong> <span class="muted">#{sid}</span>')  # the card's head line
+    start = html.rindex('class="card server-card server-row"', 0, i)
+    end = html.find('class="card server-card server-row"', i)  # the next card, if any
+    return html[start:end if end != -1 else len(html)]
+
+
+def test_a_grantees_servers_page_shows_ids_and_routability_only():
+    info = _seed(uuid.uuid4().hex[:8])
+    _seed_models(info)
+    with TestClient(app) as c:
+        _login_viewer(c, info, "grant")
+        html = c.get("/servers").text
+    card = _card(html, info["sid"])
+    # What they need to send a request: the ids the router will dispatch, and which are hidden.
+    assert VISIBLE_MODEL in card and HIDDEN_MODEL in card
+    assert "routable" in card and "hidden" in card
+    assert "Models you can route to" in card
+    assert "direct · shared" in card                      # shared, without saying by whom
+    assert info["peer"] not in card
+    # Everything that describes how the owner runs and prices the engine.
+    for leak in (CTX, "8192", "<td>tools</td>", "$/Mtok", "Load state", "Capabilities",
+                 "Tok/s avg", GONE_MODEL, "Recent errors", OWNER_FAIL, "single-model"):
+        assert leak not in card, leak
+
+
+def test_the_owner_keeps_the_full_model_table_and_error_log():
+    info = _seed(uuid.uuid4().hex[:8])
+    _seed_models(info)
+    with TestClient(app) as c:
+        _login_viewer(c, info, "peer")
+        html = c.get("/servers").text
+    card = _card(html, info["sid"])
+    assert "<th>Load state</th>" in card and "<th>Capabilities</th>" in card
+    assert CTX in card and "<td>tools</td>" in card and "$/Mtok" in card
+    assert GONE_MODEL in card and "may be available later" in card   # the owner's discovery history
+    assert "Recent errors (24h)" in card and OWNER_FAIL in card
+    assert "single-model" in card                          # the owner chose the gate (#98)
+    assert "· shared</span>" not in card                    # their own server is not "shared to them"
+
+    # An admin runs the fleet: same detail, plus the owner's name so they can act on it.
+    with TestClient(app) as c:
+        _login_as(c, ADMIN_USER, ADMIN_PASS)
+        admin_html = c.get("/servers").text
+    admin_card = _card(admin_html, info["sid"])
+    assert "Recent errors (24h)" in admin_card and CTX in admin_card

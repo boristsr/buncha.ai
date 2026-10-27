@@ -397,6 +397,34 @@ curl -s -X PATCH "$BASE/admin/api/v1/servers/7" \
   -d '{"protocols":["openai","anthropic"]}'
 ```
 
+### 4.4d What a shared server reveals to its grantees (#206)
+
+Sharing a server (`share_scope = all`, or `specific` + `share_user_ids`) makes it **routable** for
+the grantee. It does not make it theirs to inspect. One rule, `analytics.sees_server_detail()`
+(owner-or-admin), is the read-side of the #141 write rule, and it applies on every surface:
+
+- **Kept for a grantee:** the server exists, its id and name, `connect_mode`, and health `status`
+  (`#115`'s `unreachable` included). That is everything needed to send it a request.
+- **Withheld (arrives as `null`, never `0`)**: `node_type`, `max_concurrent`, `single_model_mode`,
+  `serving_model`, `owner_id`, `owner`, `active`, `queued`, `ewma_ttfb_ms`, `ewma_latency_ms`,
+  `ewma_tps`, `error_rate_1h` — plus every windowed aggregate (`requests`, `errors`, `error_rate`,
+  tokens, latency means, pin/warm rates, tokens/sec). `owned` on the row says which case applies.
+  `null` rather than `0` because an unknown load must not read as an idle engine.
+- **REST:** `/analytics/live` and `/analytics/dashboard` return the trimmed rows, and the
+  dashboard's in-flight / queued totals sum only servers the caller owns. `GET
+  /admin/api/v1/servers/{foreign_id}` keeps its `404` (`_get_owned`), so a grantee cannot read a
+  foreign server's settings, engine URL, key state or model list through the API at all.
+- **Web pages:** the dashboard, Servers and Analytics render a non-owned row's live cells as
+  `owner-only` and its measured columns as an em dash, tag it `shared` **without the owner's
+  username**, and drop its `single-model` badge. A foreign server's model list is reduced to the
+  ids plus `routable` / `hidden` — no load state, context length, capabilities, cost or
+  tokens/sec — and its *Recent errors (24h)* table is not rendered. An **admin** sees all of it,
+  including which user owns the server (`shared · <username>`), because admins act on the fleet.
+- **Stated decision (not a leak):** a grantee's *own* traffic rows keep the foreign server's name
+  (`/analytics/servers` — it is their own routing view of where their requests went). A server
+  owner sees aggregate counts and timings for requests other users made on their server, because
+  that is their load; what identifies those callers is handled in `/analytics/requests`.
+
 ### 4.5 Model discovery cadence + manual refresh (#81)
 
 Model discovery is not a separate poller — it rides on the health check. A background loop probes
@@ -586,13 +614,10 @@ Both are scoped like the server CRUD surface: an admin sees every server, a norm
 - `GET /analytics/summary`, `/timeseries`, `/servers`, `/models`, `/users`, `/keys`, `/live`,
   `/routing`, `/routing/servers`, `/routing/models`, `/requests`. Non-admins see only their own
   scope; admins see everything. `summary` reports `refusals` separately from `errors` (#133).
-  In `/live` and `/dashboard`, a server the viewer does **not** own — one merely shared with them
-  (#206) — reports `owned: false` and `null` for every owner-only field (`node_type`,
-  `max_concurrent`, `single_model_mode`, `serving_model`, `owner_id`, `owner`, `active`, `queued`,
-  `ewma_ttfb_ms`, `ewma_latency_ms`, `ewma_tps`, `error_rate_1h`), and the dashboard's in-flight /
-  queued totals sum only the servers they own. Kept: the server's id, name, connect mode and health
-  `status` — enough to route to a shared server, not enough to profile someone else's engine. The
-  rule is `analytics.sees_server_detail()` (owner-or-admin), the read-side of the #141 write rule.
+  In `/live` and `/dashboard`, a server merely shared with the viewer (#206) reports `owned: false`
+  and `null` for every owner-only field, and the in-flight / queued tiles sum only the servers the
+  caller owns. See §4.4d for the rule (`analytics.sees_server_detail()`, owner-or-admin), the
+  withheld field list, and what a grantee keeps.
 - `GET /analytics/refusals?window=24h` — out-of-queue refusals per model/profile (#133): count
   per refusal class and last occurrence. These RequestLog rows carry `server_id = NULL` — the
   router refused before selecting a server — so per-server views never show them; this query
