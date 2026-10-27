@@ -73,8 +73,10 @@ from ..security import (
 )
 from ..settings_runtime import (
     RUNTIME_SETTINGS,
+    SETTING_LABELS,
     clear_runtime_setting,
     defaults,
+    env_var_name,
     get_runtime_overrides,
     reset_runtime_settings,
     set_or_clear_runtime_setting,
@@ -2269,7 +2271,90 @@ _NOTIFY_KEYS = frozenset(_NOTIFY_TOGGLES) | frozenset(_NOTIFY_ADVANCED)
 _SETTING_HELP: dict[str, str] = {
     **_ROUTING_HELP, **_BRANDING_SETTINGS, **_DEPLOYMENT_SETTINGS, **_ACCOUNT_SETTINGS,
     **_NOTIFICATION_HELP,
+    # The allow-list card has its own prose paragraph, so this only adds what that paragraph does
+    # not say: the scope boundary that keeps a wrong entry from locking the operator out.
+    "ip_allowlist": "Newline-separated entries, normalised to CIDR ranges. Applies to /v1 only; "
+                    "the admin panel is never gated by this list, so a bad entry cannot lock you out.",
 }
+
+# Routing & system keys split into named cards (#205). One run-on table used to hold all 45
+# ungrouped keys under a single "Routing & system" heading, so a knob could only be found by its
+# snake_case key. Each group below becomes its own card on the page. The partition must claim every
+# key that no dedicated card owns — tests/test_settings_page_labels.py asserts the two cover the
+# registry exactly. A key in neither place still renders in the final "Other" card, so a newly
+# registered setting can never be invisible on the page.
+_ROUTING_GROUPS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
+    (
+        "logging", "Logging",
+        "Verbosity of the router's own log output.",
+        ("log_level",),
+    ),
+    (
+        "queueing", "Queueing & admission",
+        "How many requests the router holds, where they wait, and when it refuses instead of queueing.",
+        (
+            "queue_global_depth", "queue_per_server_factor", "queue_wait_timeout_s",
+            "rate_limit_per_key_per_min", "family_affinity_max_wait_s",
+            "cancel_queued_on_disconnect", "client_disconnect_poll_s",
+        ),
+    ),
+    (
+        "conversation", "Conversation pinning & telemetry",
+        "Keeps a multi-turn chat on one server, and measures conversations (#165) without routing on them.",
+        ("pin_ttl_s", "conv_telemetry_enabled", "conv_block_chars", "conv_ttl_s"),
+    ),
+    (
+        "residency", "Conversation residency",
+        "The #165 residency planner's protection model — shadow only while the guard is on, so nothing is delayed.",
+        (
+            "conv_shadow_enabled", "conv_residency_floor_chars", "conv_residency_window_s",
+            "conv_residency_deficit_turns", "conv_residency_hold_cap_s", "conv_prefill_ms_per_kchar",
+        ),
+    ),
+    (
+        "warm", "Warm-handoff guard",
+        "Single-model engines: keep client traffic out of the model-swap window (#103, #180, #181).",
+        (
+            "warm_guard_enabled", "warm_state_cache_s", "warm_valid_s", "warm_probe_timeout_s",
+            "warm_probe_wait_s", "warm_wait_timeout_s", "warm_cooldown_s",
+            "warm_busy_cooldown_s", "warm_instant_failure_ms",
+        ),
+    ),
+    (
+        "health", "Health checks & failover",
+        "How often servers are probed, when one is marked degraded, the failover pause, and tunnel keepalives.",
+        (
+            "health_check_interval_s", "health_failure_threshold", "failover_backoff_s",
+            "keepalive_interval_s",
+        ),
+    ),
+    (
+        "upstream", "Upstream timeouts & request limits",
+        "How long the router waits on an engine, the largest body it accepts, and how long resumable response state lives.",
+        (
+            "upstream_connect_timeout", "upstream_read_timeout", "max_request_body_bytes",
+            "response_state_ttl_s",
+        ),
+    ),
+    (
+        "scoring", "Routing score weights",
+        "How the fastest strategy ranks candidates (relative weights), and what counts as a fast node.",
+        (
+            "score_w_tps", "score_w_lat", "score_w_err", "score_w_load", "score_w_node",
+            "node_fast_tps_threshold",
+        ),
+    ),
+    (
+        "retention", "Request log retention",
+        "How long request rows, metrics, and routing state are kept before the retention job prunes them.",
+        ("request_log_retention_days", "retention_interval_s"),
+    ),
+    (
+        "security", "Security & session",
+        "Cookie flags and how the router reads the client address behind a reverse proxy.",
+        ("cookie_secure", "trust_forwarded_for"),
+    ),
+)
 
 
 @router.get("/settings")
@@ -2286,35 +2371,44 @@ async def settings_page(
 
     def _field(key: str) -> dict:
         typ, lo, hi = RUNTIME_SETTINGS[key]
+        help_text = _SETTING_HELP.get(key)
+        # #205: the tooltip opens with the identifier — the settings key and the env variable that
+        # seeds it — so an operator can match the control to .env or an API payload. `title` is the
+        # same content on one line for the no-JS path, where the native tooltip is the only one.
+        tip_id = f"{key} · {env_var_name(key)}"
         return {
-            "key": key, "type": typ.__name__,
+            "key": key, "label": SETTING_LABELS[key], "env": env_var_name(key),
+            "type": typ.__name__,
             "value": getattr(settings, key),
             "default": defaults_map.get(key),
             "overridden": key in overrides,
             "lo": lo, "hi": hi,
-            "help": _SETTING_HELP.get(key),
+            "help": help_text,
+            "tip_id": tip_id,
+            "title": f"{tip_id} — {help_text}" if help_text else tip_id,
         }
 
     branding = [_field(k) for k in _BRANDING_SETTINGS]
     deployment = [_field(k) for k in _DEPLOYMENT_SETTINGS]
     account = [_field(k) for k in _ACCOUNT_SETTINGS]
-    other = [
-        _field(key)
-        for key in RUNTIME_SETTINGS
-        # ip_allowlist renders in its own textarea section; the notify_* knobs render in the
-        # Notifications card (#144); list-typed keys otherwise fall through to the generic table.
-        if key != "ip_allowlist"
-        and key not in _DEPLOYMENT_SETTINGS
-        and key not in _ACCOUNT_SETTINGS
-        and key not in _BRANDING_SETTINGS
-        and key not in _NOTIFY_KEYS
+    groups = [
+        {"name": name, "title": title, "blurb": blurb, "fields": [_field(k) for k in keys]}
+        for name, title, blurb, keys in _ROUTING_GROUPS
     ]
+    # Anything the cards and groups do not claim (a registry key added without a group) still has
+    # to be editable, so it lands in a trailing "Other" card instead of vanishing from the page.
+    claimed = {"ip_allowlist"} | set(_DEPLOYMENT_SETTINGS) | set(_ACCOUNT_SETTINGS) | set(
+        _BRANDING_SETTINGS
+    ) | _NOTIFY_KEYS | {k for _, _, _, keys in _ROUTING_GROUPS for k in keys}
+    ungrouped = [_field(key) for key in RUNTIME_SETTINGS if key not in claimed]
     notify_toggles = [{**_field(key), "label": label} for key, label in _NOTIFY_TOGGLES.items()]
     notify_advanced = [_field(key) for key in _NOTIFY_ADVANCED]
     return render(
         request, "settings.html", user=user,
-        branding=branding, deployment=deployment, account=account, fields=other,
+        branding=branding, deployment=deployment, account=account, groups=groups,
+        ungrouped=ungrouped,
         notify_toggles=notify_toggles, notify_advanced=notify_advanced,
+        ip_allowlist_field=_field("ip_allowlist"),
         allowlist=list(getattr(settings, "ip_allowlist", [])),
     )
 

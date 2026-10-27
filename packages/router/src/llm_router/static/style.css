@@ -565,6 +565,9 @@ button.switch:hover .switch-track { filter: brightness(1.2); }
 .settings-section h2 { margin: 0; font-size: 1.05rem; }
 .settings-section textarea { width: 100%; resize: vertical; }
 .field-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; }
+/* #205: a field's display name with its "?" badge beside it, outside the <label> so pressing the
+   badge never focuses the control the label points at. */
+.field-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem; }
 .settings-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem; }
 .settings-reset-all { color: var(--error); }
 .settings-table input, .settings-table select { width: 100%; min-width: 7rem; }
@@ -607,6 +610,13 @@ body.has-save-bar { padding-bottom: 4.5rem; }
   box-shadow: 0 8px 22px var(--sh-pop); font-size: 0.82rem; line-height: 1.4; text-align: left;
 }
 .tooltip[hidden] { display: none; }
+/* #205: the tooltip's first line is the identifier — the settings key and the env variable that
+   seeds it — so the prose below can be matched to .env or an API payload. */
+.tooltip-id {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.72rem; color: var(--accent); margin-bottom: 0.35rem;
+  word-break: break-all;
+}
 @media (prefers-reduced-motion: no-preference) {
   .tip { transition: color 0.15s ease, border-color 0.15s ease; }
 }

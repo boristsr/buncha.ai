@@ -17,7 +17,7 @@ from typing import Any
 
 from sqlmodel import select
 
-from .config import Settings, get_settings
+from .config import ENV_PREFIX, Settings, get_settings
 from .db import get_session_factory
 from .logging_config import get_logger
 from .models import Setting
@@ -114,6 +114,90 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     # server_name = just "LLM Router". Read at render time, so edits show up on the next page
     # load. (The project repo link is the fixed REPO_URL constant, not a runtime setting.)
     "server_name": (str, None, None),
+}
+
+
+def env_var_name(key: str) -> str:
+    """The environment variable that seeds a runtime setting (``LLM_ROUTER_QUEUE_GLOBAL_DEPTH``).
+
+    ``Settings`` reads every field through ``ENV_PREFIX``, so this is the exact name an operator
+    writes in ``.env``; the Settings page shows it inside each tooltip (#205) to connect the UI
+    control to the file and to the ``PUT /admin/api/v1/settings`` payload.
+    """
+    return f"{ENV_PREFIX}{key.upper()}"
+
+
+# Display name for every runtime key (#205): what the Settings page renders instead of the raw
+# snake_case key. Presentation only — routing and validation read RUNTIME_SETTINGS, this only
+# names it. Both must cover exactly the same keys (tests/test_settings_page_labels.py pins that),
+# so a new runtime knob can never reach the page as an unlabelled identifier.
+SETTING_LABELS: dict[str, str] = {
+    "log_level": "Log level",
+    "queue_global_depth": "Global queue depth",
+    "queue_per_server_factor": "Per-server queue factor",
+    "queue_wait_timeout_s": "Queue wait timeout",
+    "family_affinity_max_wait_s": "Family affinity wait",
+    "cancel_queued_on_disconnect": "Cancel queued on disconnect",
+    "client_disconnect_poll_s": "Disconnect poll interval",
+    "pin_ttl_s": "Conversation pin TTL",
+    "conv_telemetry_enabled": "Conversation telemetry",
+    "conv_block_chars": "Fingerprint block size",
+    "conv_ttl_s": "Conversation idle window",
+    "conv_shadow_enabled": "Residency shadow mode",
+    "conv_residency_floor_chars": "Residency floor",
+    "conv_residency_window_s": "Residency window",
+    "conv_residency_deficit_turns": "Residency deficit turns",
+    "conv_residency_hold_cap_s": "Residency hold cap",
+    "conv_prefill_ms_per_kchar": "Cold prefill cost",
+    "keepalive_interval_s": "Tunnel keepalive interval",
+    "rate_limit_per_key_per_min": "Rate limit per key",
+    "health_check_interval_s": "Health check interval",
+    "health_failure_threshold": "Health failure threshold",
+    "warm_guard_enabled": "Warm-handoff guard",
+    "warm_state_cache_s": "Load-state cache age",
+    "warm_valid_s": "Warm verdict validity",
+    "warm_probe_timeout_s": "Warm-up probe timeout",
+    "warm_probe_wait_s": "Probe gate wait",
+    "warm_wait_timeout_s": "Loading-model wait timeout",
+    "warm_cooldown_s": "Probe failure cooldown",
+    "warm_busy_cooldown_s": "Mid-swap cooldown",
+    "warm_instant_failure_ms": "Instant-failure window",
+    "failover_backoff_s": "Failover backoff",
+    "request_log_retention_days": "Request log retention",
+    "retention_interval_s": "Retention job interval",
+    "notify_enabled": "All notifications",
+    "notify_disabled_providers": "Silenced providers",
+    "notify_check_interval_s": "Notification check interval",
+    "notify_rate_limit_per_min": "Notification rate limit",
+    "notify_spike_enabled": "Traffic spikes",
+    "notify_spike_window_s": "Spike window",
+    "notify_spike_factor": "Spike factor",
+    "notify_spike_min_rpm": "Spike minimum requests",
+    "notify_spike_cooldown_s": "Spike cooldown",
+    "notify_status_enabled": "Server status changes",
+    "notify_signup_enabled": "New signups",
+    "notify_servers": "Notified servers",
+    "notify_gotify_priority": "Gotify priority",
+    "upstream_connect_timeout": "Upstream connect timeout",
+    "upstream_read_timeout": "Upstream read timeout",
+    "max_request_body_bytes": "Max request body",
+    "score_w_tps": "Score weight — throughput",
+    "score_w_lat": "Score weight — latency",
+    "score_w_err": "Score weight — error rate",
+    "score_w_load": "Score weight — current load",
+    "score_w_node": "Score weight — node type",
+    "node_fast_tps_threshold": "Fast-node throughput threshold",
+    "response_state_ttl_s": "Response state TTL",
+    "cookie_secure": "Secure cookies",
+    "ip_allowlist": "Client IP allow list",
+    "trust_forwarded_for": "Trust X-Forwarded-For",
+    "public_url": "Public URL",
+    "agent_image": "Agent image",
+    "agent_container_name": "Agent container name",
+    "allow_private_engine_urls": "Allow private engine URLs",
+    "allow_public_signup": "Allow public signup",
+    "signup_auto_approve": "Auto-approve signups",
+    "server_name": "Server name",
 }
 
 

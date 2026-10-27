@@ -1,13 +1,67 @@
 {% extends "base.html" %}
 {% block title %}Settings — LLM Router{% endblock %}
+
+{# #205: every setting renders its display name (settings_runtime.SETTING_LABELS), never the raw
+   key. The key and its env variable move into the "?" tooltip's first line, so a control can still
+   be matched to .env or to a PUT /admin/api/v1/settings payload. #}
+{% macro tip(f) %}
+  <button type="button" class="tip" data-id="{{ f.tip_id }}" data-tip="{{ f.help or '' }}"
+          title="{{ f.title }}" aria-label="More about {{ f.label }} ({{ f.key }})">?</button>
+{% endmacro %}
+
+{% macro settings_table(fields) %}
+  {# Wrapped for horizontal scroll (#68) so the wide rows degrade on mobile without JS. #}
+  <div class="table-scroll">
+    <table class="data settings-table">
+      <thead>
+        <tr><th>Setting</th><th>Value</th><th>Type</th><th>Range</th><th>Env default</th><th></th></tr>
+      </thead>
+      <tbody>
+        {% for f in fields %}
+          <tr>
+            <td>
+              {{ f.label }}
+              {% if f.overridden %}<span class="tag">overridden</span>{% endif %}
+              {{ tip(f) }}
+            </td>
+            <td>
+              {% if f.type == 'bool' %}
+                <select name="{{ f.key }}">
+                  <option value="true" {% if f.value %}selected{% endif %}>true</option>
+                  <option value="false" {% if not f.value %}selected{% endif %}>false</option>
+                </select>
+              {% elif f.type == 'str' %}
+                <input name="{{ f.key }}" value="{{ f.value if f.value is not none else '' }}">
+              {% elif f.type == 'list' %}
+                <input name="{{ f.key }}" value="{{ f.value | join(', ') }}" placeholder="comma-separated names">
+              {% else %}
+                <input type="number" step="any" name="{{ f.key }}" value="{{ f.value }}">
+              {% endif %}
+            </td>
+            <td>{{ f.type }}</td>
+            <td class="muted">{{ f.lo if f.lo is not none else '—' }} .. {{ f.hi if f.hi is not none else '—' }}</td>
+            <td class="muted"><code>{{ f.default if f.default is not none else '—' }}</code></td>
+            <td>
+              {% if f.overridden %}
+                <button type="button" class="link" onclick="resetSetting('{{ f.key }}')">Reset</button>
+              {% endif %}
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+{% endmacro %}
+
 {% block content %}
   <h1>Settings</h1>
   <p class="muted">
-    Runtime system configuration. Changes take effect immediately and persist across restarts.
-    Each field shows the value from the environment file as its default; an edited field is
-    an override and can be reset back to that default individually, or all at once below.
-    Secrets and boot-only options (secret key, data dir, host/port, bootstrap credentials)
-    are not editable here.
+    Runtime system configuration, grouped by what the knobs govern. Changes take effect immediately
+    and persist across restarts. Each field shows the value from the environment file as its
+    default; an edited field is an override and can be reset back to that default individually, or
+    all at once below. The <strong>?</strong> on every setting names its settings key and the
+    <code>LLM_ROUTER_*</code> variable that seeds it. Secrets and boot-only options (secret key,
+    data dir, host/port, bootstrap credentials) are not editable here.
   </p>
 
   <form method="post" action="/settings" class="settings-form">
@@ -15,6 +69,10 @@
 
     <section class="settings-section">
       <h2>Client IP allow list</h2>
+      <div class="field-head">
+        <label for="ip_allowlist"><strong>Allowed client addresses</strong></label>
+        {{ tip(ip_allowlist_field) }}
+      </div>
       <p class="muted">
         One address or CIDR range per line — e.g. <code>203.0.113.7</code>,
         <code>192.168.0.0/16</code>, <code>2001:db8::/32</code>. Leave empty to accept
@@ -35,11 +93,13 @@
       <div class="deployment-grid">
         {% for f in branding %}
           <div class="deployment-field">
-            <label for="{{ f.key }}">
-              <strong>{{ f.key }}</strong>
-              {% if f.overridden %}<span class="tag">overridden</span>{% endif %}
-            </label>
-            {% if f.help %}<small class="hint">{{ f.help }}</small>{% endif %}
+            <div class="field-head">
+              <label for="{{ f.key }}">
+                <strong>{{ f.label }}</strong>
+                {% if f.overridden %}<span class="tag">overridden</span>{% endif %}
+              </label>
+              {{ tip(f) }}
+            </div>
             <input id="{{ f.key }}" name="{{ f.key }}"
                    value="{{ f.value if f.value is not none else '' }}">
             <div class="field-foot">
@@ -62,11 +122,13 @@
       <div class="deployment-grid">
         {% for f in deployment %}
           <div class="deployment-field">
-            <label for="{{ f.key }}">
-              <strong>{{ f.key }}</strong>
-              {% if f.overridden %}<span class="tag">overridden</span>{% endif %}
-            </label>
-            {% if f.help %}<small class="hint">{{ f.help }}</small>{% endif %}
+            <div class="field-head">
+              <label for="{{ f.key }}">
+                <strong>{{ f.label }}</strong>
+                {% if f.overridden %}<span class="tag">overridden</span>{% endif %}
+              </label>
+              {{ tip(f) }}
+            </div>
             {% if f.type == 'bool' %}
               <select id="{{ f.key }}" name="{{ f.key }}">
                 <option value="true" {% if f.value %}selected{% endif %}>true</option>
@@ -92,11 +154,13 @@
       <div class="deployment-grid">
         {% for f in account %}
           <div class="deployment-field">
-            <label for="{{ f.key }}">
-              <strong>{{ f.key }}</strong>
-              {% if f.overridden %}<span class="tag">overridden</span>{% endif %}
-            </label>
-            {% if f.help %}<small class="hint">{{ f.help }}</small>{% endif %}
+            <div class="field-head">
+              <label for="{{ f.key }}">
+                <strong>{{ f.label }}</strong>
+                {% if f.overridden %}<span class="tag">overridden</span>{% endif %}
+              </label>
+              {{ tip(f) }}
+            </div>
             <select id="{{ f.key }}" name="{{ f.key }}">
               <option value="true" {% if f.value %}selected{% endif %}>true</option>
               <option value="false" {% if not f.value %}selected{% endif %}>false</option>
@@ -129,10 +193,7 @@
                      {% if f.value %}checked{% endif %}>
               <strong>{{ f.label }}</strong>
             </label>
-            {% if f.help %}
-              <button type="button" class="tip" data-tip="{{ f.help }}" title="{{ f.help }}"
-                      aria-label="More about {{ f.key }}">?</button>
-            {% endif %}
+            {{ tip(f) }}
             {% if f.overridden %}<span class="tag">overridden</span>{% endif %}
             <small class="muted">env default: <code>{{ 'true' if f.default else 'false' }}</code></small>
             {% if f.overridden %}
@@ -146,93 +207,31 @@
         <summary>Advanced notification controls
           <span class="muted substate">(cadence · storm guard · spike tuning · providers)</span>
         </summary>
-        <div class="table-scroll">
-          <table class="data settings-table">
-            <thead>
-              <tr><th>Setting</th><th>Value</th><th>Type</th><th>Range</th><th>Env default</th><th></th></tr>
-            </thead>
-            <tbody>
-              {% for f in notify_advanced %}
-                <tr>
-                  <td>
-                    <code>{{ f.key }}</code>
-                    {% if f.overridden %}<span class="tag">overridden</span>{% endif %}
-                    {% if f.help %}
-                      <button type="button" class="tip" data-tip="{{ f.help }}" title="{{ f.help }}"
-                              aria-label="More about {{ f.key }}">?</button>
-                    {% endif %}
-                  </td>
-                  <td>
-                    {% if f.type == 'str' %}
-                      <input name="{{ f.key }}" value="{{ f.value if f.value is not none else '' }}">
-                    {% elif f.type == 'list' %}
-                      <input name="{{ f.key }}" value="{{ f.value | join(', ') }}" placeholder="comma-separated names">
-                    {% else %}
-                      <input type="number" step="any" name="{{ f.key }}" value="{{ f.value }}">
-                    {% endif %}
-                  </td>
-                  <td>{{ f.type }}</td>
-                  <td class="muted">{{ f.lo if f.lo is not none else '—' }} .. {{ f.hi if f.hi is not none else '—' }}</td>
-                  <td class="muted"><code>{{ f.default if f.default is not none else '—' }}</code></td>
-                  <td>
-                    {% if f.overridden %}
-                      <button type="button" class="link" onclick="resetSetting('{{ f.key }}')">Reset</button>
-                    {% endif %}
-                  </td>
-                </tr>
-              {% endfor %}
-            </tbody>
-          </table>
-        </div>
+        {{ settings_table(notify_advanced) }}
       </details>
     </section>
 
-    <section class="settings-section">
-      <h2>Routing &amp; system</h2>
-      <div class="table-scroll">
-        <table class="data settings-table">
-          <thead>
-            <tr><th>Setting</th><th>Value</th><th>Type</th><th>Range</th><th>Env default</th><th></th></tr>
-          </thead>
-          <tbody>
-            {% for f in fields %}
-              <tr>
-                <td>
-                  <code>{{ f.key }}</code>
-                  {% if f.overridden %}<span class="tag">overridden</span>{% endif %}
-                  {% if f.help %}
-                    <button type="button" class="tip" data-tip="{{ f.help }}" title="{{ f.help }}"
-                            aria-label="More about {{ f.key }}">?</button>
-                  {% endif %}
-                </td>
-                <td>
-                  {% if f.type == 'bool' %}
-                    <select name="{{ f.key }}">
-                      <option value="true" {% if f.value %}selected{% endif %}>true</option>
-                      <option value="false" {% if not f.value %}selected{% endif %}>false</option>
-                    </select>
-                  {% elif f.type == 'str' %}
-                    <input name="{{ f.key }}" value="{{ f.value if f.value is not none else '' }}">
-                  {% elif f.type == 'list' %}
-                    <input name="{{ f.key }}" value="{{ f.value | join(', ') }}" placeholder="comma-separated names">
-                  {% else %}
-                    <input type="number" step="any" name="{{ f.key }}" value="{{ f.value }}">
-                  {% endif %}
-                </td>
-                <td>{{ f.type }}</td>
-                <td class="muted">{{ f.lo if f.lo is not none else '—' }} .. {{ f.hi if f.hi is not none else '—' }}</td>
-                <td class="muted"><code>{{ f.default if f.default is not none else '—' }}</code></td>
-                <td>
-                  {% if f.overridden %}
-                    <button type="button" class="link" onclick="resetSetting('{{ f.key }}')">Reset</button>
-                  {% endif %}
-                </td>
-              </tr>
-            {% endfor %}
-          </tbody>
-        </table>
-      </div>
-    </section>
+    {# #205: the routing/system knobs are grouped by what they govern. The old single
+       "Routing &amp; system" table held all 45 of them under one heading. #}
+    {% for g in groups %}
+      <section class="settings-section">
+        <h2>{{ g.title }}</h2>
+        <p class="muted">{{ g.blurb }}</p>
+        {{ settings_table(g.fields) }}
+      </section>
+    {% endfor %}
+
+    {# Fail-safe: a registry key that no card or group claims still has to be editable. #}
+    {% if ungrouped %}
+      <section class="settings-section">
+        <h2>Other</h2>
+        <p class="muted">
+          Runtime settings that no group covers yet. They are editable here like any other;
+          grouping them with their peers keeps this card empty.
+        </p>
+        {{ settings_table(ungrouped) }}
+      </section>
+    {% endif %}
 
     <div class="settings-actions">
       <button type="submit" class="btn btn-primary">Save settings</button>
@@ -257,8 +256,8 @@
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   </form>
 
-  {# #76: one shared, fixed-position tooltip reused by every routing/system "?" badge, so it is
-     never clipped by the horizontally-scrolling settings table. #}
+  {# #76: one shared, fixed-position tooltip reused by every setting's "?" badge, so it is
+     never clipped by a horizontally-scrolling table. #}
   <div id="tooltip" class="tooltip" role="tooltip" hidden></div>
 
   <script>
@@ -288,18 +287,31 @@
       form.addEventListener('change', markDirty);
     })();
 
-    // #76: routing & system tooltips. Each small "?" badge reveals its setting's description on
-    // hover (desktop), focus (keyboard), and tap (touch). A single shared, fixed-position tooltip
-    // avoids clipping inside the horizontally-scrolling table. Without JS the description still
-    // shows as a native title tooltip and the "?" still signals that more info is available.
+    // #76: setting tooltips. Each small "?" badge reveals its description on hover (desktop),
+    // focus (keyboard), and tap (touch). A single shared, fixed-position tooltip avoids clipping
+    // inside a horizontally-scrolling table. Without JS the description still shows as a native
+    // title tooltip and the "?" still signals that more info is available.
+    // #205: data-id is the identifier line (settings key · env variable) shown above the prose.
     (function () {
       var tip = document.getElementById('tooltip');
       if (!tip) return;
       var open = null;
       function show(el) {
+        var id = el.getAttribute('data-id');
         var text = el.getAttribute('data-tip');
-        if (!text) return;
-        tip.textContent = text;
+        if (!id && !text) return;
+        tip.textContent = '';
+        if (id) {
+          var head = document.createElement('div');
+          head.className = 'tooltip-id';
+          head.textContent = id;
+          tip.appendChild(head);
+        }
+        if (text) {
+          var body = document.createElement('div');
+          body.textContent = text;
+          tip.appendChild(body);
+        }
         tip.hidden = false;
         var r = el.getBoundingClientRect();
         var t = tip.getBoundingClientRect();
@@ -335,9 +347,9 @@
       window.addEventListener('scroll', hide, true);
     })();
 
-    // #144: the collapsed "Advanced notification controls" block remembers its open/closed
-    // state per browser — the same localStorage contract the server-card subsections use via
-    // ui.js (fields inside a closed <details> still submit, so collapsing never drops a setting).
+    // #144: collapsed blocks remember their open/closed state per browser — the same
+    // localStorage contract the server-card subsections use via ui.js (fields inside a closed
+    // <details> still submit, so collapsing never drops a setting).
     document.querySelectorAll('details[data-section]').forEach(function (d) {
       var key = 'lr-section:' + d.getAttribute('data-section');
       var saved = null;

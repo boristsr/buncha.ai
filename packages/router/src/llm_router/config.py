@@ -14,10 +14,15 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 # blanking it hides the landing-page link.
 REPO_URL = "https://github.com/boristsr/buncha.ai"
 
+# Env prefix every ``Settings`` field reads from (``LLM_ROUTER_PORT``, …). Kept as a constant so
+# the Settings page can show an operator the variable name behind a control (#205) without
+# hard-coding the prefix a second time.
+ENV_PREFIX = "LLM_ROUTER_"
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_prefix="LLM_ROUTER_",
+        env_prefix=ENV_PREFIX,
         env_file=".env",
         env_file_encoding="utf-8",
         extra="ignore",

@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 from sqlmodel import select
 
 from llm_router import models
+from llm_router.admin import web as web_module
 from llm_router.db import get_engine, get_session_factory
 from llm_router.main import app
 from llm_router.models import User
@@ -86,10 +87,14 @@ def test_notifications_section_is_a_dedicated_card():
     for key in TOGGLES:
         assert html.count(f'name="{key}" value="false"') == 1
         assert html.count(f'name="{key}" value="true"') == 1
-    # The notify_* rows moved out of the routing/system run-on entirely.
-    start = html.find("Routing &amp; system")
-    routing_section = html[start:html.find("</section>", start)]
-    assert "notify_" not in routing_section
+    # The notify_* rows moved out of the routing/system run-on entirely (#205 split that run-on
+    # into named group cards): from the first group card onward no notify_* knob appears.
+    groups_start = min(
+        html.find(f"<h2>{t.replace('&', '&amp;')}</h2>")
+        for _n, t, _b, _k in web_module._ROUTING_GROUPS
+    )
+    assert groups_start != -1
+    assert "notify_" not in html[groups_start:]
 
 
 def test_advanced_block_is_collapsed_and_remembered():

@@ -13,13 +13,14 @@ from fastapi.testclient import TestClient
 from sqlmodel import select
 
 from llm_router import models
+from llm_router.admin import web as web_module
 from llm_router.command import container_name, generate_docker_command
 from llm_router.config import Settings, get_settings
 from llm_router.db import get_engine, get_session_factory
 from llm_router.main import app
 from llm_router.models import User
 from llm_router.security import hash_password
-from llm_router.settings_runtime import reset_runtime_settings
+from llm_router.settings_runtime import RUNTIME_SETTINGS, SETTING_LABELS, reset_runtime_settings
 
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
@@ -76,19 +77,21 @@ def test_settings_page_surfaces_deployment_fields():
 
 
 def test_settings_page_is_grouped_into_section_cards():
-    """#68: the settings form is broken into labelled section cards, and the wide routing
-    table sits inside a horizontal-scroll wrapper so it degrades on mobile."""
+    """#68: the settings form is broken into labelled section cards, and each wide table sits
+    inside a horizontal-scroll wrapper so it degrades on mobile. #205 replaced the single
+    "Routing & system" card with one card per setting group."""
     _ensure_admin()
     with TestClient(app) as c:
         _login(c)
         page = c.get("/settings")
     assert page.status_code == 200
-    # Each labelled group is its own card.
-    assert page.text.count('class="settings-section"') >= 5
-    # The routing table is wrapped for horizontal scroll.
-    routing_idx = page.text.find("Routing &amp; system")
-    assert routing_idx != -1
-    assert 'class="table-scroll"' in page.text[routing_idx:routing_idx + 200]
+    # Each labelled group is its own card: the original five, plus a card per routing group.
+    assert page.text.count('class="settings-section"') >= 5 + len(web_module._ROUTING_GROUPS)
+    # Every group card's table is wrapped for horizontal scroll. (Jinja escapes the '&' in a
+    # group title, hence the entity in the heading lookup.)
+    for _name, title, _blurb, _keys in web_module._ROUTING_GROUPS:
+        anchor = page.text.find(f"<h2>{title.replace('&', '&amp;')}</h2>")
+        assert anchor != -1 and 'class="table-scroll"' in page.text[anchor:anchor + 400]
 
 
 def test_settings_page_has_floating_save_bar():
@@ -110,7 +113,8 @@ def test_settings_page_has_floating_save_bar():
 
 
 def test_routing_settings_have_tooltips_and_help():
-    """#76: every Routing & system row carries a ? affordance and its help text renders."""
+    """#76: every setting row carries a ? affordance and its help text renders. #205 extended the
+    badge to every registered key and moved the identifier into the tooltip."""
     _ensure_admin()
     with TestClient(app) as c:
         _login(c)
@@ -118,14 +122,14 @@ def test_routing_settings_have_tooltips_and_help():
     # Shared tooltip container + reveal script are present.
     assert 'id="tooltip"' in html
     assert "querySelectorAll('.tip')" in html
-    # Each routing/system setting renders a ? badge carrying its help text.
+    # Each setting renders a ? badge labelled by its display name and carrying its key.
     for key in ("queue_global_depth", "upstream_read_timeout", "score_w_tps", "trust_forwarded_for"):
-        assert f'aria-label="More about {key}"' in html
+        assert f'aria-label="More about {SETTING_LABELS[key]} ({key})"' in html
     # The help text itself is rendered (representative phrases from distinct settings).
     assert "rejected with 413" in html
     assert "leftmost X-Forwarded-For" in html
-    # One ? badge per routing/system setting (there are 23 of them).
-    assert html.count('class="tip"') >= 20
+    # One ? badge per registered runtime setting.
+    assert html.count('class="tip"') == len(RUNTIME_SETTINGS)
 
 
 def test_agent_command_settings_editable_and_reset():
