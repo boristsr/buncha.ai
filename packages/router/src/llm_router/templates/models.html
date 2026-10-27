@@ -9,11 +9,17 @@
   </p>
 
   <h2>Concrete models</h2>
+  <p class="muted">
+    <em>Tok/s avg</em> is this model's mean per-request rate on that server over the last
+    {{ speed_hours }} h, as prefill / decode / output{% if not user.is_admin %} — from your own
+    requests{% endif %}. An em dash means fewer than {{ speed_min_samples }} served requests, so a
+    cold model is not ranked on one sample.
+  </p>
   {% if concrete %}
     <div class="table-scroll">
     <table class="data model-browser">
       <thead>
-        <tr><th>Model id</th><th>Server</th><th>Engine</th><th>Status</th><th>Context</th><th>Capabilities</th><th></th></tr>
+        <tr><th>Model id</th><th>Server</th><th>Engine</th><th>Status</th><th>Context</th><th>Capabilities</th><th class="num">Tok/s avg ({{ speed_hours }} h)</th><th></th></tr>
       </thead>
       <tbody>
         {% for m in concrete %}
@@ -24,6 +30,11 @@
             <td>{{ m.status }}</td>
             <td>{{ m.context_length if m.context_length is not none else '—' }}</td>
             <td>{{ (m.capabilities_json | cap_list) or '—' }}</td>
+            {# #202: the per-(server, model) average the model catalog already reports (#86). #}
+            {% set sp = model_speeds.get((m.server_id, m.model_id)) %}
+            <td class="num">
+              {% if sp %}{{ sp.prefill_tps | nsep }} / {{ sp.decode_tps | nsep }} / {{ sp.output_tps | nsep }}{% else %}—{% endif %}
+            </td>
             <td><button type="button" class="link copy-btn" data-copy="{{ m.public_id }}">Copy</button></td>
           </tr>
         {% endfor %}
@@ -42,17 +53,23 @@
     Each engine's own model id, without the <code>server/</code> prefix. The same bare id hosted by
     several servers is grouped into a single row; the <em>Servers</em> column lists every server that
     offers it. A bare id is itself requestable — the router resolves it across your authorized
-    servers and picks among them. Virtual profiles are not listed here.
+    servers and picks among them. Virtual profiles are not listed here. <em>Tok/s avg</em> pools
+    every server offering that id (prefill / decode / output over the last {{ speed_hours }} h).
   </p>
   {% if bare %}
     <div class="table-scroll">
     <table class="data model-browser">
-      <thead><tr><th>Bare model id</th><th>Servers offering it</th><th></th></tr></thead>
+      <thead><tr><th>Bare model id</th><th>Servers offering it</th><th class="num">Tok/s avg ({{ speed_hours }} h)</th><th></th></tr></thead>
       <tbody>
         {% for b in bare %}
           <tr>
             <td><code class="copyable">{{ b.model_id }}</code></td>
             <td>{{ b.servers | join(', ') }}</td>
+            {# #202: per-model averages across every authorized server hosting this id. #}
+            {% set sp = model_speeds_bare.get(b.model_id) %}
+            <td class="num">
+              {% if sp %}{{ sp.prefill_tps | nsep }} / {{ sp.decode_tps | nsep }} / {{ sp.output_tps | nsep }}{% else %}—{% endif %}
+            </td>
             <td><button type="button" class="link copy-btn" data-copy="{{ b.model_id }}">Copy</button></td>
           </tr>
         {% endfor %}

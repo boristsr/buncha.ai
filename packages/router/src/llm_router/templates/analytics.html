@@ -205,10 +205,10 @@
     <div class="stat"><span class="stat-value">{{ routing.avg_output_tps | nsep }}</span><span class="stat-label">Output tok/s</span></div>
   </section>
 
-  <h2>Routing by server</h2>
+  <h2>Routing by server <span class="muted">· last {{ window }} hour{{ 's' if window != 1 else '' }}</span></h2>
   {% if routing_servers %}
     <table class="data">
-      <thead><tr><th>Server</th><th>Requests</th><th>Pin hit</th><th>Warm rate</th><th>TTFT (ms)</th><th>Decode (ms)</th><th>Decode tok/s</th></tr></thead>
+      <thead><tr><th>Server</th><th>Requests</th><th>Pin hit</th><th>Warm rate</th><th>TTFT (ms)</th><th>Decode (ms)</th><th class="num">Prefill tok/s (avg)</th><th class="num">Decode tok/s (avg)</th><th class="num">Output tok/s (avg)</th></tr></thead>
       <tbody>
         {% for row in routing_servers %}
           <tr>
@@ -218,7 +218,12 @@
             <td>{{ '%.0f%%' % (row.warm_ready_rate * 100) if row.warm_ready_rate is not none else '—' }}</td>
             <td>{{ row.avg_ttft_ms | nsep }}</td>
             <td>{{ row.avg_decode_ms | nsep }}</td>
-            <td>{{ row.avg_decode_tps | nsep }}</td>
+            {# #202: the three average rates _routing_metrics already computed — only decode was
+               rendered, so a prefill-bound server looked slow on decode alone. These are windowed
+               means, not the dashboard's live EWMA. #}
+            <td class="num">{{ row.avg_prefill_tps | nsep }}</td>
+            <td class="num">{{ row.avg_decode_tps | nsep }}</td>
+            <td class="num">{{ row.avg_output_tps | nsep }}</td>
           </tr>
         {% endfor %}
       </tbody>
@@ -227,10 +232,10 @@
     <p class="muted">No data.</p>
   {% endif %}
 
-  <h2>Routing by model</h2>
+  <h2>Routing by model <span class="muted">· last {{ window }} hour{{ 's' if window != 1 else '' }}</span></h2>
   {% if routing_models %}
     <table class="data">
-      <thead><tr><th>Model</th><th>Requests</th><th>Pin hit</th><th>Warm rate</th><th>TTFT (ms)</th><th>Decode tok/s</th></tr></thead>
+      <thead><tr><th>Model</th><th>Requests</th><th>Pin hit</th><th>Warm rate</th><th>TTFT (ms)</th><th class="num">Prefill tok/s (avg)</th><th class="num">Decode tok/s (avg)</th><th class="num">Output tok/s (avg)</th></tr></thead>
       <tbody>
         {% for row in routing_models %}
           <tr>
@@ -239,7 +244,9 @@
             <td>{{ '%.0f%%' % (row.pin_hit_rate * 100) if row.pin_hit_rate is not none else '—' }}</td>
             <td>{{ '%.0f%%' % (row.warm_ready_rate * 100) if row.warm_ready_rate is not none else '—' }}</td>
             <td>{{ row.avg_ttft_ms | nsep }}</td>
-            <td>{{ row.avg_decode_tps | nsep }}</td>
+            <td class="num">{{ row.avg_prefill_tps | nsep }}</td>
+            <td class="num">{{ row.avg_decode_tps | nsep }}</td>
+            <td class="num">{{ row.avg_output_tps | nsep }}</td>
           </tr>
         {% endfor %}
       </tbody>

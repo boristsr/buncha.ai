@@ -84,7 +84,8 @@
       <thead>
         <tr>
           <th>Name</th><th>Mode</th><th>Status</th><th>Active / Queued</th>
-          <th>TTFT (ms)</th><th>Latency (ms)</th><th>Tok/s</th><th>Errors (1h)</th>
+          <th>TTFT (ms)</th><th>Latency (ms)</th><th>Tok/s (EWMA)</th>
+          <th class="num">Tok/s avg ({{ speed_hours }} h)</th><th>Errors (1h)</th>
         </tr>
       </thead>
       <tbody>
@@ -102,11 +103,26 @@
             <td>{{ s.ewma_ttfb_ms | nsep }}</td>
             <td>{{ s.ewma_latency_ms | nsep }}</td>
             <td>{{ s.ewma_tps | nsep }}</td>
+            {# #202: the windowed mean of per-request rates (prefill / decode / output), the same
+               figures GET /admin/api/v1/analytics/speed reports. It is deliberately shown beside,
+               not instead of, the EWMA column: EWMA is the last-few-samples estimate that the
+               fastest strategy routes on, not an average. #}
+            {% set sp = speed_by_server.get(s.id) %}
+            <td class="num">
+              {% if sp %}{{ sp.prefill_tps | nsep }} / {{ sp.decode_tps | nsep }} / {{ sp.output_tps | nsep }}{% else %}—{% endif %}
+            </td>
             <td>{{ '%.1f%%' % (s.error_rate_1h * 100) }}</td>
           </tr>
         {% endfor %}
       </tbody>
     </table>
+    <p class="muted">
+      <strong>Tok/s (EWMA)</strong> is the live estimate over the last few requests (what the
+      <code>fastest</code> strategy routes on). <strong>Tok/s avg</strong> is the mean of
+      per-request rates over the last {{ speed_hours }} h, shown as prefill / decode / output.
+      An em dash means fewer than {{ speed_min_samples }} served requests produced that rate in the
+      window — a cold model is neither fast nor slow.
+    </p>
   {% else %}
     <p class="muted">No servers yet. <a href="/servers">Register one</a>.</p>
   {% endif %}

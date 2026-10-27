@@ -379,11 +379,11 @@
           <div class="models-head">
             <h3>Models</h3>
           </div>
-          <p class="muted models-cadence">Auto-refreshed each health cycle; new models are enriched on first sight. Refresh forces a full re-probe.</p>
+          <p class="muted models-cadence">Auto-refreshed each health cycle; new models are enriched on first sight. Refresh forces a full re-probe. <em>Tok/s avg</em> is the mean of per-request rates over the last {{ speed_hours }} h (prefill / decode / output); an em dash means fewer than {{ speed_min_samples }} served requests for that model here.</p>
           {% if server_models %}
             <table class="data">
               <thead>
-                <tr><th>Model</th><th>Load state</th><th>Routing</th><th>Context</th><th>Capabilities</th><th class="num">Cost in / out ($/Mtok)</th></tr>
+                <tr><th>Model</th><th>Load state</th><th>Routing</th><th>Context</th><th>Capabilities</th><th class="num">Cost in / out ($/Mtok)</th><th class="num">Tok/s avg ({{ speed_hours }} h)</th></tr>
               </thead>
               <tbody>
                 {% for m in server_models %}
@@ -412,6 +412,12 @@
                     {# #203: the same separator rule as every other token/price surface (#112);
                        unpriced stays an em dash rather than a raw float or a fake 0. #}
                     <td class="num">{{ m.cost_in_per_mtok | nsep }} / {{ m.cost_out_per_mtok | nsep }}</td>
+                    {# #202: this model's average tokens/sec on THIS server, gated on a minimum
+                       sample count so a cold model is not ranked on one request. #}
+                    {% set sp = model_speeds.get((s.id, m.model_id)) %}
+                    <td class="num">
+                      {% if sp %}{{ sp.prefill_tps | nsep }} / {{ sp.decode_tps | nsep }} / {{ sp.output_tps | nsep }}{% else %}—{% endif %}
+                    </td>
                   </tr>
                 {% endfor %}
               </tbody>
