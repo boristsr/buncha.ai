@@ -98,11 +98,13 @@ def test_model_costs_page_and_form_carry_cached_price():
         assert (row["cost_in_per_mtok"], row["cost_cached_in_per_mtok"],
                 row["cost_out_per_mtok"]) == (1.5, 0.15, 3.0)
 
-        # Served page: the third price column exists and renders its value.
+        # Served page: the third price column exists and renders its value. (#203 trimmed the
+        # input values to bare decimals, so an integral price shows "3" rather than "3.0".)
         page = c.get("/model-costs").text
-        cell = page[page.index(f'action="/model-costs/{row_id}"'):][:1000]
+        start = page.index(f'action="/model-costs/{row_id}"')
+        cell = page[start:page.index("</tr>", start)]
         assert 'name="cost_cached"' in cell
-        assert 'value="0.15"' in cell and 'value="1.5"' in cell and 'value="3.0"' in cell
+        assert 'value="0.15"' in cell and 'value="1.5"' in cell and 'value="3"' in cell
 
         # SSR clear semantics: a blank clears the cached price while in/out survive —
         # unlike REST, where an omitted key means "no change".

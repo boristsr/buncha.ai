@@ -208,6 +208,22 @@ def _nsep(v) -> str:
 templates.env.filters["nsep"] = _nsep
 
 
+def _nfield(v) -> str:
+    """A number as an `<input type="number">` value (#203).
+
+    `nsep` is the display filter, but its thousands separators are not valid in a number input.
+    This is the same number without them: ``None`` renders "" (blank means "unset"), floats keep
+    their significant digits with trailing zeros trimmed, so a stored 0.0025 stays 0.0025 and a
+    binary artifact like 0.10000000000000001 never leaks into the field.
+    """
+    if v is None:
+        return ""
+    return f"{float(v):.10f}".replace(",", "").rstrip("0").rstrip(".")
+
+
+templates.env.filters["nfield"] = _nfield
+
+
 MIN_PASSWORD_LEN = 8
 
 router = APIRouter()
@@ -1836,6 +1852,7 @@ async def model_costs_update(
     cost_in: str = Form(default=""),
     cost_cached: str = Form(default=""),
     cost_out: str = Form(default=""),
+    clear: str = Form(default=""),
     csrf_token: str = Form(...),
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
@@ -1846,12 +1863,20 @@ async def model_costs_update(
     row = await db.get(ServerModel, row_id)
     if row is None:
         return await _redirect(request, "/model-costs", category="error", message="Model row not found.")
-    row.cost_in_per_mtok = _parse_cost(cost_in)
-    row.cost_cached_in_per_mtok = _parse_cost(cost_cached)
-    row.cost_out_per_mtok = _parse_cost(cost_out)
+    # #203: "Clear" is an explicit affordance (`name=clear`), so an operator does not have to
+    # blank three fields to unprice a model. The blank-means-unset contract is unchanged:
+    # each individual field still clears by emptying it.
+    if clear:
+        row.cost_in_per_mtok = row.cost_cached_in_per_mtok = row.cost_out_per_mtok = None
+        message = "Costs cleared."
+    else:
+        row.cost_in_per_mtok = _parse_cost(cost_in)
+        row.cost_cached_in_per_mtok = _parse_cost(cost_cached)
+        row.cost_out_per_mtok = _parse_cost(cost_out)
+        message = "Cost updated."
     db.add(row)
     await db.commit()
-    return await _redirect(request, "/model-costs", category="success", message="Cost updated.")
+    return await _redirect(request, "/model-costs", category="success", message=message)
 
 
 def _parse_cost(value: str) -> float | None:

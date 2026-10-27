@@ -6,40 +6,68 @@
     Optional per-model prices (USD per million tokens) used as a tie-breaker by the
     <code>any</code> and <code>fastest</code> virtual strategies. <em>Cost in</em> bills the
     whole prompt; <em>cost cached in</em> is the discounted price the cached prompt tokens are
-    billed at, so the uncached premium is <code>in − cached in</code> (#162). Leave blank to
-    clear a price.
+    billed at, so the uncached premium is <code>in − cached in</code> (#162). Leave a field
+    blank, or press <em>Clear</em>, to unprice it.
   </p>
 
   {% if rows %}
-    <table class="data">
-      <thead>
-        <tr><th>Model</th><th>Server</th><th>Cost in / Mtok</th><th>Cost cached in / Mtok</th><th>Cost out / Mtok</th><th></th></tr>
-      </thead>
-      <tbody>
-        {% for r in rows %}
+    {# #203: no-JS horizontal scroll, so the price columns cannot widen the page (the base
+       template's auto-wrapper skips a table that is already wrapped, #68). #}
+    <div class="table-scroll">
+      <table class="data">
+        <thead>
           <tr>
-            <td>{{ r.model_id }}</td>
-            <td>{% if r.server_id in server_names %}{{ server_names[r.server_id] }} {% endif %}<span class="muted">#{{ r.server_id if r.server_id is not none else '—' }}</span></td>
-            {# One form spans the three price columns: the save button must submit all of them #}
-            <td colspan="4">
-              <form method="post" action="/model-costs/{{ r.id }}" class="inline-form">
-                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                <span class="muted">in</span>
-                <input type="number" step="0.01" min="0" name="cost_in"
-                       value="{{ r.cost_in_per_mtok if r.cost_in_per_mtok is not none else '' }}">
-                <span class="muted">cached in</span>
-                <input type="number" step="0.01" min="0" name="cost_cached"
-                       value="{{ r.cost_cached_in_per_mtok if r.cost_cached_in_per_mtok is not none else '' }}">
-                <span class="muted">out</span>
-                <input type="number" step="0.01" min="0" name="cost_out"
-                       value="{{ r.cost_out_per_mtok if r.cost_out_per_mtok is not none else '' }}">
-                <button type="submit" class="link">save</button>
-              </form>
-            </td>
+            <th>Model</th><th>Server</th>
+            <th class="num">Cost in ($/Mtok)</th>
+            <th class="num">Cost cached in ($/Mtok)</th>
+            <th class="num">Cost out ($/Mtok)</th>
+            <th>Actions</th>
           </tr>
-        {% endfor %}
-      </tbody>
-    </table>
+        </thead>
+        <tbody>
+          {% for r in rows %}
+            {# One form per row, declared in the first cell: the three price inputs and both
+               buttons attach to it with the HTML5 `form` attribute, so every input sits under
+               its own header instead of inside one colspan cell (#203). Plain HTML — the
+               submit still sends all three fields plus the CSRF token, no JS involved. #}
+            {% set fid = "cost-%d" | format(r.id) %}
+            <tr>
+              <td>
+                {{ r.model_id }}
+                <form id="{{ fid }}" method="post" action="/model-costs/{{ r.id }}">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                </form>
+              </td>
+              <td>{% if r.server_id in server_names %}{{ server_names[r.server_id] }} {% endif %}<span class="muted">#{{ r.server_id if r.server_id is not none else '—' }}</span></td>
+              <td class="num">
+                <label class="sr-only" for="cost-in-{{ r.id }}">Cost in, USD per million tokens</label>
+                <input id="cost-in-{{ r.id }}" type="number" step="any" min="0" name="cost_in"
+                       form="{{ fid }}" class="num" aria-label="Cost in ($/Mtok)"
+                       value="{{ r.cost_in_per_mtok | nfield }}">
+              </td>
+              <td class="num">
+                <label class="sr-only" for="cost-cached-{{ r.id }}">Cost cached in, USD per million tokens</label>
+                <input id="cost-cached-{{ r.id }}" type="number" step="any" min="0" name="cost_cached"
+                       form="{{ fid }}" class="num" aria-label="Cost cached in ($/Mtok)"
+                       value="{{ r.cost_cached_in_per_mtok | nfield }}">
+              </td>
+              <td class="num">
+                <label class="sr-only" for="cost-out-{{ r.id }}">Cost out, USD per million tokens</label>
+                <input id="cost-out-{{ r.id }}" type="number" step="any" min="0" name="cost_out"
+                       form="{{ fid }}" class="num" aria-label="Cost out ($/Mtok)"
+                       value="{{ r.cost_out_per_mtok | nfield }}">
+              </td>
+              {# #140 hierarchy: one primary action, secondary Clear separated from it. #}
+              <td class="cost-actions">
+                <button type="submit" form="{{ fid }}">Save</button>
+                <button type="submit" form="{{ fid }}" name="clear" value="1"
+                        class="btn-secondary">Clear</button>
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
   {% else %}
     <p class="muted">No discovered models yet.</p>
   {% endif %}
