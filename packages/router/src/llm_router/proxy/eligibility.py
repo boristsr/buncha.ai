@@ -268,6 +268,18 @@ async def _match_model(
     return await candidates_for_model(db, servers, requested, protocol, requirements)
 
 
+async def profile_candidates(
+    db: AsyncSession, servers: list[Server], profile: VirtualProfile, protocol: str = OPENAI
+) -> list[tuple[Server, ServerModel]]:
+    """What a profile's pool could dispatch to on ``protocol``, without a requirement or an error.
+
+    The listing route (#64 step 4) needs the pool's members to say what the pool can do; the
+    dispatch path keeps using ``_profile_candidates`` with the request's requirements, which is the
+    only place a pool with no eligible member should become a 404/503/400 rather than an empty list.
+    """
+    return await _profile_candidates(db, servers, profile, protocol, None)
+
+
 async def _profile_candidates(
     db: AsyncSession, servers: list[Server], profile: VirtualProfile, protocol: str = OPENAI,
     requirements: Requirements | None = None,

@@ -215,6 +215,27 @@ def stored_capabilities(row: ServerModel, protocol: str | None = None) -> dict[s
     return {flag: merged[flag] for flag in CAP_KEYS if flag in merged}
 
 
+def merge_views(views: list[dict[str, bool]]) -> dict[str, bool]:
+    """What a request to one advertised id actually gets, across the hosts it may reach (#64 step 4).
+
+    An id that several servers host is served by whichever of them can answer, and a virtual profile
+    dispatches across its pool — so the honest entry describes that behaviour, which is the policy
+    the hot path already applies (comment 5206's decision 2): a capability is ``true`` when *any*
+    host claims it, because a request needing it is routed to that host; ``false`` only when every
+    host denies it, which is precisely when the router refuses the request with
+    `capability_not_supported`; and absent when nobody has answered, because the router tries
+    anyway and the engine's own answer is the client's. Context is aggregated the other way (the
+    ``min`` in `router._advertised`), because routing does not narrow by window — there the smallest
+    number is the only one that is never a lie (#64 comment 5018).
+    """
+    out: dict[str, bool] = {}
+    for flag in CAP_KEYS:
+        values = [view[flag] for view in views if flag in view]
+        if values:
+            out[flag] = any(values)
+    return out
+
+
 def validate_flags(blob: object, *, field: str) -> dict[str, bool]:
     """Validate a submitted ``{flag: bool}`` map: every key must be a known capability and every
     value a real bool. Unknown names are refused rather than dropped — a typo'd flag would store a

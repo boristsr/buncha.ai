@@ -45,6 +45,7 @@ from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..auth.keys import KeyPrincipal, require_client_key
+from ..capabilities import merge_views
 from ..config import get_settings
 from ..db import session_scope
 from ..genparams import stored_params
@@ -69,6 +70,7 @@ from .eligibility import (
     capability_view,
     is_live,
     model_is_available,
+    profile_candidates,
     resolve_candidates_full,
 )
 from .errors import OpenAIAPIError
@@ -203,6 +205,19 @@ def protocol_for_path(path: str) -> str:
     speaks OpenAI, unchanged."""
     ep = _ENDPOINTS.get(path)
     return ep.protocol if ep is not None else OPENAI
+
+
+def protocol_for_request(request: Request) -> str:
+    """Which wire *this* request speaks: its mounted path (#163 §7), plus the one header case.
+
+    `/v1/models` and its retrieve answer both shapes from a single path, selecting on
+    ``anthropic-version`` — so a router-raised error at that path happened at the door the header
+    chose, and must be rendered there (#192 comment 5017's gap 2: that header selects the door's
+    discovery shape *and* its filter, not only the request route).
+    """
+    if request.url.path.startswith("/v1/models") and request.headers.get("anthropic-version"):
+        return ANTHROPIC
+    return protocol_for_path(request.url.path)
 
 
 # #159: streaming usage capture. These engine families were live-verified (2026-10-22 probes on
@@ -1440,6 +1455,24 @@ async def moderations(
     return await _handle(request, principal, db, "/v1/moderations")
 
 
+def _advertised(rows: list[ServerModel], protocol: str) -> tuple[dict[str, bool], int | None]:
+    """What one advertised id may claim on ``protocol``: its capabilities and its context window.
+
+    A single row answers for itself. Several — a bare id hosted on more than one server, or a
+    virtual profile's pool — answer the way the router would actually behave for that id: a
+    capability counts as available when any host claims it (a request needing it reaches that host)
+    and as unavailable only when every host denies it (the router refuses), while the window is the
+    smallest across hosts, because routing does not narrow by context and anything larger is a lie
+    (#64 comment 5018). An unknown window is ``None`` rather than ``0``, or one engine that
+    publishes nothing would drag every bare id's advertised minimum to zero; an unanswered
+    capability stays absent rather than ``false``, which is also how the hot path reads it.
+    """
+    views = [capability_view(sm, protocol) for sm in rows]
+    caps = merge_views(views) if len(rows) > 1 else (views[0] if views else {})
+    windows = [sm.context_length for sm in rows if sm.context_length is not None]
+    return caps, min(windows) if windows else None
+
+
 @router.get("/models")
 async def list_models(
     request: Request,
@@ -1456,6 +1489,14 @@ async def list_models(
     that does not speak the request's wire contributes no models. The Anthropic shape lists
     concrete engine models only — virtual profiles are router constructs with namespacing
     semantics, not models an engine hosts (alias recipe: docs/anthropic.md §10).
+
+    Every entry in either shape carries ``capabilities`` and ``context_length`` (#64 step 4): the
+    row's own effective view **for the door being served** (declared > that door's observation >
+    the engine's floor), so an Anthropic client sees what the Messages wire can do rather than what
+    the OpenAI body claims — the Messages door always says ``embedding: false``, because that wire
+    has no embeddings endpoint. A virtual profile's entry describes its pool — see ``_advertised``.
+    Both keys are present even when nothing is known: ``{}`` and ``null`` mean "not advertised",
+    never "cannot".
     """
     protocol = ANTHROPIC if request.headers.get("anthropic-version") else OPENAI
     servers = [
@@ -1482,15 +1523,18 @@ async def list_models(
             if not model_is_available(server_by_id[sm.server_id], sm.model_id):
                 continue
             public = public_id(name, sm.model_id)
+            caps, ctx = _advertised([sm], protocol)
             if protocol == ANTHROPIC:
                 data.setdefault(public, {
                     "type": "model", "id": public, "display_name": sm.model_id,
                     "created_at": sm.updated_at.isoformat(),
+                    "capabilities": caps, "context_length": ctx,
                 })
             else:
                 data.setdefault(public, {
                     "id": public, "object": "model", "owned_by": name,
                     "created": int(sm.updated_at.timestamp()),
+                    "capabilities": caps, "context_length": ctx,
                 })
     if protocol == ANTHROPIC:
         # Sorted by id so first_id/last_id are stable across calls (no pagination in v1).
@@ -1509,45 +1553,76 @@ async def list_models(
         if not owner:
             continue
         public = public_id(owner.username, profile.name)
-        data[public] = {"id": public, "object": "model", "owned_by": owner.username, "created": 0}
+        # What the pool may claim is what its dispatchable members have in common (#64 comment
+        # 5018's never-a-lie rule); a pool with nothing resolvable on this door says nothing.
+        members = await profile_candidates(db, servers, profile, protocol) if servers else []
+        caps, ctx = _advertised([sm for _, sm in members], protocol)
+        data[public] = {"id": public, "object": "model", "owned_by": owner.username, "created": 0,
+                        "capabilities": caps, "context_length": ctx}
     return {"object": "list", "data": list(data.values())}
 
 
 @router.get("/models/{model_id:path}")
 async def retrieve_model(
     model_id: str,
+    request: Request,
     principal: KeyPrincipal = Depends(require_client_key),
     db: AsyncSession = Depends(session_scope),
 ) -> dict:
-    """OpenAI model retrieve, answered from the router's own catalog (§6.6).
+    """Model retrieve, answered from the router's own catalog (§6.6) on the caller's door (#163).
 
     Served locally rather than proxied: the catalog is what discovery read from the engine's
     `/v1/models`, so retrieving any advertised model works even when the engine implements no
     retrieve route at all — and it costs no queue slot or upstream round-trip. Engine-reported
     fields are carried through; the router's namespaced public id is what `id` reports.
+
+    The ``anthropic-version`` header decides both the shape and the candidacy (#192 comment 5017):
+    a model only an OpenAI-only engine hosts is not retrievable on the Messages door, exactly as it
+    is not listed there, and a virtual profile — which the Anthropic listing deliberately omits — is
+    not retrievable there either. ``capabilities``/``context_length`` follow the listing's rule: a
+    qualified id reports its own server's values, a bare id the agreement across its hosts, with
+    ``owned_by`` naming the server a request would reach first.
     """
-    cands, profile = await resolve_candidates_full(db, principal, model_id)
+    protocol = ANTHROPIC if request.headers.get("anthropic-version") else OPENAI
+    cands, profile = await resolve_candidates_full(db, principal, model_id, protocol)
     if profile is not None:
+        if protocol == ANTHROPIC:
+            raise OpenAIAPIError(
+                404, f"The model '{model_id}' is not available to this key",
+                "invalid_request_error", code="model_not_found", param="model",
+            )
         owner = await db.get(User, profile.owner_id)
+        caps, ctx = _advertised([sm for _, sm in cands], protocol)
         return {
             "id": public_id(owner.username, profile.name) if owner else model_id,
             "object": "model", "created": 0,
             "owned_by": owner.username if owner else "virtual",
+            "capabilities": caps, "context_length": ctx,
         }
     server, sm = cands[0]
+    caps, ctx = _advertised([sm for _, sm in cands], protocol)
+    public = public_id(server.name, sm.model_id)
+    if protocol == ANTHROPIC:
+        return {
+            "type": "model", "id": public, "display_name": sm.model_id,
+            "created_at": sm.updated_at.isoformat(),
+            "capabilities": caps, "context_length": ctx,
+        }
     try:
         meta = json.loads(sm.meta_json or "{}")
     except json.JSONDecodeError:
         meta = {}
     body = {
         **(meta if isinstance(meta, dict) else {}),
-        "id": public_id(server.name, sm.model_id),
+        "id": public,
         "object": "model",
         "created": int(sm.updated_at.timestamp()),
         "owned_by": server.name,
+        "capabilities": caps,
     }
-    if sm.context_length is not None:
-        body.setdefault("context_length", sm.context_length)
+    if ctx is None and len(cands) == 1 and isinstance(meta.get("context_length"), int):
+        ctx = meta["context_length"]  # an engine entry value the discovery sniff left unset
+    body["context_length"] = ctx
     return body
 
 

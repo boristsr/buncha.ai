@@ -157,7 +157,7 @@ def create_app() -> FastAPI:
     # pass-through responses, not raised conditions.
     @app.exception_handler(OpenAIAPIError)
     async def _openai_error_handler(request, exc: OpenAIAPIError):
-        if proxy_router.protocol_for_path(request.url.path) == ANTHROPIC:
+        if proxy_router.protocol_for_request(request) == ANTHROPIC:
             return exc.to_anthropic_response()
         return exc.to_response()
 
