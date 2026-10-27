@@ -37,6 +37,7 @@ the first translating adapter will grow the request/response hooks when — and 
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 
 from .protocols import ANTHROPIC, OPENAI
 
@@ -134,7 +135,48 @@ def _anthropic_usage(usage: dict) -> tuple[int | None, int | None, int | None]:
     return prompt, completion, _extract_cached_tokens(usage)
 
 
-def _scan_anthropic_sse_usage(chunk: bytes) -> tuple[int | None, int | None, int | None]:
+# The Messages API's own usage counters. The stream merge tracks these raw names rather than
+# the derived triple, so a later partial event cannot erase a counter only an earlier one sent.
+_USAGE_COUNTERS = ("input_tokens", "cache_creation_input_tokens",
+                   "cache_read_input_tokens", "output_tokens")
+
+
+def _merge_anthropic_usage(counters: dict[str, int | None], usage: dict) -> None:
+    """Fold one Messages usage object into a stream's running counters (#198).
+
+    Last reported value wins per counter, like the ledger's usage hook — but on the engine's
+    raw counters instead of the §8-mapped triple, because one Messages stream reports the same
+    counters twice in different shapes. ``message_start`` carries the input side (on a
+    spec-following engine it is the *only* copy of ``cache_read_input_tokens`` and
+    ``cache_creation_input_tokens``), while ``message_delta`` carries the final
+    ``output_tokens`` and often repeats ``input_tokens`` *without* the cache fields — oMLX does
+    exactly that. Merging derived triples lets that partial repeat overwrite a prompt that had
+    already folded the cache write in, and is precisely how streamed rows lost cache usage.
+    Counters cannot double-count: two views of the same counter are the same number, not two
+    numbers to add, so the merge takes the value rather than summing.
+    """
+    for key in _USAGE_COUNTERS:
+        v = usage.get(key)
+        if isinstance(v, int) and not isinstance(v, bool):
+            counters[key] = v
+
+
+def _anthropic_from_counters(counters: dict[str, int | None]) -> tuple[int | None, int | None, int | None]:
+    """§8 mapping over merged counters — the same rule as ``_anthropic_usage``, one field each.
+
+    An unreported counter stays None, so a stream whose engine never mentions cache usage ends
+    up NULL rather than 0 (#66), exactly as the non-stream path does.
+    """
+    prompt = counters.get("input_tokens")
+    cache_write = counters.get("cache_creation_input_tokens")
+    if prompt is not None and isinstance(cache_write, int) and not isinstance(cache_write, bool):
+        prompt += cache_write
+    return prompt, counters.get("output_tokens"), counters.get("cache_read_input_tokens")
+
+
+def _scan_anthropic_sse_usage(chunk: bytes,
+                              counters: dict[str, int | None] | None = None,
+                              ) -> tuple[int | None, int | None, int | None]:
     """Best-effort (prompt, completion, cached) token capture from an Anthropic SSE chunk.
 
     The Messages API reports usage in its own protocol events, which a passthrough relay
@@ -142,8 +184,13 @@ def _scan_anthropic_sse_usage(chunk: bytes) -> tuple[int | None, int | None, int
     (``input_tokens``, ``cache_read_input_tokens``, and an initial ``output_tokens``), and
     ``message_delta`` carries a top-level ``usage`` with the final ``output_tokens`` total.
     Whatever the engine sent wins — the router never injects or strips on this wire.
+
+    ``counters`` is the running per-stream view (#198): usage arrives split across events *and*
+    across TCP chunks, so the hot path passes the adapter's per-request dictionary in and gets
+    the merged reading back. Without it the scan is single-chunk, which is all a one-frame
+    stream (and the unit tests) need.
     """
-    prompt = completion = cached = None
+    merged = counters if counters is not None else {}
     for line in chunk.split(b"\n"):
         line = line.strip()
         if not line.startswith(b"data:"):
@@ -166,14 +213,8 @@ def _scan_anthropic_sse_usage(chunk: bytes) -> tuple[int | None, int | None, int
             usage = obj["usage"]  # message_delta (and any future top-level usage event)
         if usage is None:
             continue
-        p, c, k = _anthropic_usage(usage)
-        if p is not None:
-            prompt = p
-        if c is not None:
-            completion = c
-        if k is not None:
-            cached = k
-    return prompt, completion, cached
+        _merge_anthropic_usage(merged, usage)
+    return _anthropic_from_counters(merged)
 
 
 def _sse_error_event(exc: BaseException) -> bytes:
@@ -208,8 +249,22 @@ class WireAdapter:
         return path
 
     def scan_stream_usage(self, chunk: bytes) -> tuple[int | None, int | None, int | None]:
-        """(prompt, completion, cached) from one relayed SSE chunk; all None when absent."""
+        """(prompt, completion, cached) from one relayed SSE chunk; all None when absent.
+
+        Deliberately stateless: a chunk that carries no usage says nothing about the rest of
+        the stream. The hot path uses ``stream_usage_scanner``, which carries the wire's own
+        running view across chunks.
+        """
         return _scan_sse_usage(chunk)
+
+    def stream_usage_scanner(self) -> Callable[[bytes], tuple[int | None, int | None, int | None]]:
+        """A scanner bound to ONE in-flight stream (#198), so concurrent requests never share usage.
+
+        The OpenAI wire needs no running view: its usage object arrives complete in a single
+        chunk (#159's ``stream_options.include_usage``), and the ledger hook already keeps the
+        last reported value per field. A wire that splits usage across events overrides this.
+        """
+        return self.scan_stream_usage
 
     def usage(self, payload: dict) -> tuple[int | None, int | None, int | None]:
         """(prompt, completion, cached) from a non-streaming JSON response body
@@ -268,6 +323,15 @@ class AnthropicWireAdapter(WireAdapter):
 
     def scan_stream_usage(self, chunk: bytes) -> tuple[int | None, int | None, int | None]:
         return _scan_anthropic_sse_usage(chunk)
+
+    def stream_usage_scanner(self) -> Callable[[bytes], tuple[int | None, int | None, int | None]]:
+        # Usage lands in two events *and* two chunks: message_start carries the input side (and
+        # the only cache counters on a spec-following engine), message_delta the final output —
+        # sometimes repeating input without the cache fields (#198: that partial view used to
+        # clobber the cached count and the cache-write fold). One dictionary per stream merges
+        # them by counter, so neither copy is added twice and neither clobbers the other.
+        counters: dict[str, int | None] = {}
+        return lambda chunk: _scan_anthropic_sse_usage(chunk, counters)
 
     def usage(self, payload: dict) -> tuple[int | None, int | None, int | None]:
         # §8: input → prompt (with cache *writes* folded in — the 1.25x write premium is

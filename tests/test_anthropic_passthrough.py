@@ -94,6 +94,8 @@ from llm_router.proxy.wire import (
     WIRES,
     AnthropicWireAdapter,
     OpenAIWireAdapter,
+    _anthropic_from_counters,
+    _merge_anthropic_usage,
     _scan_anthropic_sse_usage,
     wire_for,
 )
@@ -127,6 +129,25 @@ def _message_events(model: str) -> list[bytes]:
     ]
     return [f"event: {name}\ndata: {json.dumps(obj, separators=(',', ':'))}\n\n".encode()
             for name, obj in events]
+
+
+def _split_usage_events(model: str) -> list[bytes]:
+    """A Messages stream whose cache counters appear in ``message_start`` only (#198).
+
+    Spec shape, verified against the live oMLX capture: the delta repeats ``input_tokens``
+    without the cache fields, so last-frame-wins loses both the cached count and the
+    cache-write fold. Frames are relayed separately, as TCP delivers them.
+    """
+    return [
+        _frame("message_start", _SPEC_START, model=model),
+        _sse("content_block_start", {"type": "content_block_start", "index": 0,
+                                     "content_block": {"type": "text", "text": ""}}),
+        _sse("content_block_delta", {"type": "content_block_delta", "index": 0,
+                                     "delta": {"type": "text_delta", "text": "hello"}}),
+        _sse("content_block_stop", {"type": "content_block_stop", "index": 0}),
+        _frame("message_delta", _SPEC_DELTA),
+        _sse("message_stop", {"type": "message_stop"}),
+    ]
 
 
 def _sse(event: str, obj: dict) -> bytes:
@@ -315,6 +336,8 @@ class _Engine:
             return _die_mid_events(model)
         if kind == "gap":
             return _gapped_events(model, float(body.get("mock_gap", 2.5)))
+        if kind == "split_usage":  # #198: cache counters only in message_start
+            return _split_usage_events(model)
         if kind == "slow":
             return self._slow_events(model, body.get("test_id"))
         raise ValueError(f"unknown mock_kind {kind!r}")
@@ -1248,12 +1271,106 @@ def test_anthropic_scanner_reads_both_usage_events():
     assert _scan_anthropic_sse_usage(b"") == (None, None, None)
 
 
+# --- #198: a Messages stream reports its counters twice, in different shapes ------------
+
+# Captured live from box-anon on 2026-10-27 (`/v1/messages`, stream=true, with a
+# `cache_control` breakpoint): message_start carries only the input side, and the cache
+# counters arrive in message_delta *beside* a repeat of input_tokens.
+_OMLX_START = {"input_tokens": 0, "output_tokens": 0}
+_OMLX_DELTA = {"output_tokens": 12, "input_tokens": 0,
+               "cache_creation_input_tokens": 5, "cache_read_input_tokens": 775}
+# The spec-following shape the ticket is about: message_start is the ONLY copy of the cache
+# counters, and message_delta repeats input_tokens without them.
+_SPEC_START = {"input_tokens": 60, "cache_creation_input_tokens": 40,
+               "cache_read_input_tokens": 500, "output_tokens": 1}
+_SPEC_DELTA = {"output_tokens": 43, "input_tokens": 60}
+
+
+def _frame(event: str, usage: dict, **message_fields) -> bytes:
+    """One Messages usage frame, as an engine puts it on the wire.
+
+    ``message_start`` nests its counters under ``message.usage``; ``message_delta`` reports a
+    top-level ``usage``. ``message_fields`` add siblings (e.g. ``model``)."""
+    if event == "message_start":
+        payload = {"type": "message_start",
+                   "message": {"id": "m", "content": [], "usage": usage, **message_fields}}
+    else:
+        payload = {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": usage}
+    return f"event: {event}\ndata: {json.dumps(payload, separators=(',', ':'))}\n\n".encode()
+
+
+def test_stream_usage_merges_across_chunks_instead_of_last_frame_winning():
+    """The capture this ticket exists for (#198): each event alone proves nothing.
+
+    Both shapes measured live. Scanning the delta frame in isolation still reports only what
+    that frame carries (that is honest per-frame reading), but the per-request scanner used by
+    the hot path merges counters across chunks: the cached count survives a delta that omits
+    it, and the cache-write fold survives a delta that repeats input_tokens without it.
+    """
+    scanner = wire_for(ANTHROPIC).stream_usage_scanner()
+    assert scanner(_frame("message_start", _SPEC_START)) == (100, 1, 500)   # 60 + 40 cache write
+    assert scanner(_frame("message_delta", _SPEC_DELTA)) == (100, 43, 500)  # delta alone: (60,43,None)
+    assert _scan_anthropic_sse_usage(_frame("message_delta", _SPEC_DELTA)) == (60, 43, None)
+
+    omlx = wire_for(ANTHROPIC).stream_usage_scanner()
+    assert omlx(_frame("message_start", _OMLX_START)) == (0, 0, None)
+    assert omlx(_frame("message_delta", _OMLX_DELTA)) == (5, 12, 775)
+
+
+def test_stream_merge_never_adds_two_views_of_one_counter():
+    """Re-reporting a counter is the same number, not extra tokens (#198)."""
+    counters: dict[str, int | None] = {}
+    _merge_anthropic_usage(counters, _SPEC_START)
+    _merge_anthropic_usage(counters, _SPEC_DELTA)
+    _merge_anthropic_usage(counters, {"output_tokens": 43, "input_tokens": 60,
+                                      "cache_read_input_tokens": 500})
+    assert counters == {"input_tokens": 60, "cache_creation_input_tokens": 40,
+                        "cache_read_input_tokens": 500, "output_tokens": 43}
+    assert _anthropic_from_counters(counters) == (100, 43, 500)
+
+
+def test_stream_merge_keeps_the_final_deltas_output_total():
+    """message_start's output_tokens is an initial count; the last delta is the total."""
+    scanner = wire_for(ANTHROPIC).stream_usage_scanner()
+    scanner(_frame("message_start", {"input_tokens": 10, "output_tokens": 0}))
+    assert scanner(_frame("message_delta", {"output_tokens": 5})) == (10, 5, None)
+    assert scanner(_frame("message_delta", {"output_tokens": 12})) == (10, 12, None)
+
+
+def test_stream_without_cache_fields_stays_null_not_zero():
+    """#66 discipline unchanged on the merged path: an engine that never mentions cache → NULL."""
+    scanner = wire_for(ANTHROPIC).stream_usage_scanner()
+    scanner(_frame("message_start", _OMLX_START))
+    assert scanner(_frame("message_delta", {"output_tokens": 20, "input_tokens": 57})) == (57, 20, None)
+    assert _anthropic_from_counters({}) == (None, None, None)
+
+
+def test_stream_usage_state_is_per_request():
+    """Two concurrent streams must not read each other's counters (#198)."""
+    a, b = (wire_for(ANTHROPIC).stream_usage_scanner() for _ in range(2))
+    a(_frame("message_start", _SPEC_START))
+    assert b(_frame("message_start", {"input_tokens": 3, "output_tokens": 1})) == (3, 1, None)
+    assert b(_frame("message_delta", {"output_tokens": 2})) == (3, 2, None)
+    assert a(_frame("message_delta", _SPEC_DELTA)) == (100, 43, 500)
+
+
+def test_anthropic_scanner_is_stateless_by_default():
+    """Without the running view a chunk reports only its own events (unit-test path)."""
+    assert _scan_anthropic_sse_usage(_frame("message_delta", _SPEC_DELTA)) == (60, 43, None)
+    counters: dict[str, int | None] = {}
+    assert _scan_anthropic_sse_usage(_frame("message_start", _SPEC_START), counters) == (100, 1, 500)
+    assert _scan_anthropic_sse_usage(_frame("message_delta", _SPEC_DELTA), counters) == (100, 43, 500)
+
+
 def test_openai_wire_scanner_is_the_shipped_helper():
     chunk = (b'data: {"usage": {"prompt_tokens": 3, "completion_tokens": 2,'
              b' "prompt_tokens_details": {"cached_tokens": 1}}}\n\ndata: [DONE]\n\n')
     assert wire_for(OPENAI).scan_stream_usage(chunk) == (3, 2, 1)
     # router still re-exports the primitives for existing consumers (tests, realtime):
     assert _scan_sse_usage(chunk) == wire_for(OPENAI).scan_stream_usage(chunk)
+    # The OpenAI hot path shares that stateless read: its usage object arrives complete in one
+    # chunk (#159), so there is nothing to merge across chunks (#198 left this wire untouched).
+    assert wire_for(OPENAI).stream_usage_scanner()(chunk) == (3, 2, 1)
     assert _usage_pair({"input_tokens": 4, "output_tokens": 2}) == (4, 2)
     assert _extract_cached_tokens({"cache_read_input_tokens": 6}) == 6
 
@@ -1410,6 +1527,40 @@ def test_stream_scan_folds_cache_creation():
          "cache_creation_input_tokens": 4, "cache_read_input_tokens": 3,
          "output_tokens": 1}}}).encode() + b"\n\n")
     assert _scan_anthropic_sse_usage(frame) == (15, 1, 3)
+
+
+async def _run_stream_cache_only_in_message_start() -> None:
+    """The row a Claude Code-style stream used to lose (#198), end to end.
+
+    The mock engine sends the spec shape — cache counters only in message_start, the delta
+    repeating input_tokens without them — split across separate chunks, as TCP delivers them.
+    """
+    port = _free_port()
+    engine = _Engine()
+    server, task = await _start(engine.app, port)
+    try:
+        admin = await _admin_id()
+        sid = await _seed_server(admin, port, name="apx-cache", protocols=[ANTHROPIC],
+                                 models=["apx-cache"])
+        principal, _raw = await _seed_principal(admin, "apx-key-cache")
+        resp = await _dispatch(principal, "/v1/messages",
+                               _body("apx-cache", stream=True, mock_kind="split_usage"))
+        assert isinstance(resp, StreamingResponse)
+        # passthrough stays byte-for-byte: the merge is a read, never a rewrite
+        assert await _collect(resp) == b"".join(_split_usage_events("apx-cache"))
+        rows = await _rows("apx-cache")
+        assert len(rows) == 1
+        row = rows[0]
+        assert row.streamed is True and row.server_id == sid
+        # cached is message_start's alone, and prompt keeps the cache-write fold the delta
+        # would otherwise have dropped.
+        assert (row.prompt_tokens, row.completion_tokens, row.cached_tokens) == (100, 43, 500)
+    finally:
+        await _shutdown((server, task))
+
+
+def test_streamed_messages_row_keeps_the_cache_counters_from_message_start():
+    asyncio.run(_run_stream_cache_only_in_message_start())
 
 
 def test_profiles_act_as_claude_aliases_end_to_end():

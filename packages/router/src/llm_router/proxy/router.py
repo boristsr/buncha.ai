@@ -1182,7 +1182,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 # A gated engine answering a chat stream with a non-SSE body is a live-verified
                 # non-case (lmstudio/omlx stream SSE); _raw_stream stays byte-identical anyway.
                 gen = (_sse_stream(resp, client, on_complete, on_first_chunk, on_usage,
-                                   suppress_usage=inject_usage, scan=wire.scan_stream_usage,
+                                   suppress_usage=inject_usage, scan=wire.stream_usage_scanner(),
                                    error_event=wire.stream_error_event)
                        if is_sse else _raw_stream(resp, client, on_complete))
                 resp_headers = _response_headers(resp)
