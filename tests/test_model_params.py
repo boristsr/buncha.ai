@@ -16,7 +16,9 @@ behind a collapsed custom-fields JSON section. Three surfaces are covered here:
   /admin/api/v1/model-params, including known-field typing (#152) and the /fields contract.
 
 The mock engine records every body it receives in _SEEN, so "what the engine actually got" is
-asserted directly — the only witness that matters for an injection feature.
+asserted directly — the only witness that matters for an injection feature. Discovery's inference-free
+probes (#192, #64) are the deliberate exception: they are rejected at the mock's validation layer and
+never recorded, because they are not served requests.
 """
 from __future__ import annotations
 
@@ -31,6 +33,7 @@ from datetime import UTC, datetime, timedelta
 import httpx
 import uvicorn
 from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
@@ -115,6 +118,10 @@ async def _completions(request: Request):
 @engine_app.post("/v1/embeddings")
 async def _embed(request: Request):
     body = await request.json()
+    if not body.get("input"):
+        # #64's per-door battery arrives here with an empty body; a real engine's validation layer
+        # answers it (`"'input' field is required"`) without serving or recording a request.
+        return JSONResponse({"error": "'input' field is required"}, status_code=400)
     _record(request, body)
     return {"object": "list", "model": body.get("model"),
             "data": [{"object": "embedding", "embedding": [0.1, 0.2, 0.3], "index": 0}]}

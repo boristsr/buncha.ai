@@ -77,8 +77,9 @@ the proxy half can only *talk to* OpenAI-shaped ones.
    `CAP_KEYS = (tools, vision, audio, embedding, reasoning, structured_output)`. New engines plug
    into the same map. What an adapter reports is only the **floor**: #64 keeps the operator's
    declared tags and per-door observations in a separate column (`capability_overlay_json`,
-   `capabilities.py`) that discovery never writes, so an engine that publishes nothing (oMLX) can
-   still be told what its models do.
+   `capabilities.py`), whose declared scope discovery never writes and whose observation scope it
+   owns only for `embedding` — so an engine that publishes nothing (oMLX) can still be told what its
+   models do.
 5. **A generic context fallback.** `_context_length` scans many spellings/nestings on the `/v1/models`
    entry itself, so a context window is captured even for a family with no dedicated enricher (this is
    how oMLX's `max_model_len` is captured without an oMLX enricher).

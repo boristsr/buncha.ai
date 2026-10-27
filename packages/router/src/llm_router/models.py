@@ -245,8 +245,9 @@ class ServerModel(SQLModel, table=True):
     # The capability overlay (#64): what no engine endpoint can report. Two scopes — the operator's
     # declared tags (`"declared"`, authoritative) and per-door observations (`"protocols"`, keyed by
     # the #192 protocol names). Precedence declared > door > the floor above > absent, and an absent
-    # key stays "unknown" rather than "unsupported". Discovery never writes this column, so a
-    # declared tag survives every health cycle (the params/cost-column precedent). See `capabilities.py`.
+    # key stays "unknown" rather than "unsupported". Discovery writes only the `"protocols"` scope,
+    # and only on an engine-fingerprint cycle (#64); a declared tag survives every health cycle and
+    # every probe (the params/cost-column precedent). See `capabilities.py`.
     capability_overlay_json: str = Field(default="{}", sa_column=Column(Text))
     status: ModelStatus = ModelStatus.ready
     cost_in_per_mtok: float | None = None

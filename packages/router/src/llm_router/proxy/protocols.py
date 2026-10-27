@@ -103,3 +103,101 @@ async def _anthropic_signals(probe: ProbeCache) -> list[str]:
             signals.append("anthropic_error_envelope")
 
     return signals
+
+
+# --------------------------------------------------------------------------- per-door capabilities (#64)
+# The one capability-shaped route the OpenAI door's battery can decide. A model's ability to serve
+# `/v1/embeddings` is per-model, while the origin answers for the whole origin — so this probe may
+# only ever record the *negative* fact: a route the origin does not mount rules embeddings out for
+# every model on it, while a route that answers says nothing about a particular model.
+EMBEDDINGS_ROUTE = "/v1/embeddings"
+
+# A path no engine mounts and the router never routes, asked beside the embeddings route as the
+# origin's own definition of "nothing listens here". Engines disagree about that answer far too much
+# to assume it — Strata 404s unknown paths, LM Studio answers HTTP **200** with
+# `{"error": "Unexpected endpoint or method."}`, oMLX 405s every `OPTIONS`. A lone 404 on the
+# embeddings route is therefore only conclusive when the origin's answer for a path it cannot know
+# about is 404 too.
+PROBE_CONTROL_PATH = "/v1/lm-router-probe-unrouted"
+
+# Facts of a wire that no probe needs to ask about: the Messages API has no embeddings endpoint, so
+# a model cannot embed on the Anthropic door however its engine reports the capability. Writing it
+# per door is what keeps a per-door listing honest on a server whose floor claims `embedding: true`
+# for models that are reachable on both doors (#64 comment 5206's oMLX/LM Studio observation).
+DOOR_RULES: dict[str, dict[str, bool]] = {ANTHROPIC: {"embedding": False}}
+
+
+async def probe_door_capabilities(
+    client: httpx.AsyncClient, doors: frozenset[str]
+) -> tuple[dict[str, dict[str, bool]], list[str]]:
+    """What each door of an origin is known *not* to carry (#64 step 1's probe hook).
+
+    Returns ``(observations, signals)`` covering **every** door in ``doors`` — an empty map means
+    "this door was probed and nothing was decided", which is how an earlier cycle's verdict for a
+    door that has since gone quiet gets withdrawn rather than left behind.
+
+    Inference-free in the same way as the protocol battery: two ``POST`` requests with an empty body
+    — no model field, so nothing can resolve a model, load one, or generate. ``embedding`` is
+    recorded ``false`` on the OpenAI door only when the origin's two answers agree it routes nothing
+    at `/v1/embeddings`:
+
+    - ``404`` at the embeddings route **and** ``404`` at the control path, neither body naming a
+      model (**conclusive**) — that pair is the origin's own answer for an unrouted path (Strata
+      replies ``{"error": {"message": "not found"}}`` to both, LM Studio's catch-all 200s both).
+    - ``400``/``422`` at the embeddings route — mounted and validating before any model resolves
+      (LM Studio: ``"'input' field is required"``; a second box: "No models loaded"). Reachability is
+      proven, nothing about a model is, so no fact is recorded.
+    - Everything else is undecidable, and undecidable stores nothing: a ``404`` the control path does
+      not agree with (a gateway whose unknown-path default is a catch-all), a ``404`` that blames a
+      model (an OpenAI-compatible shim validating `model` first — Ollama's `/v1` shim serves
+      embeddings and 404s "model not found"), a ``401`` (oMLX without its engine key), a catch-all
+      ``200`` (LM Studio answers HTTP 200 with an error body), or a transport failure. #64's
+      asymmetry is that only a proven ``false`` may exclude a candidate, so a wrong ``false`` here —
+      which would silently take a working embeddings host out of routing — is never worth guessing
+      at.
+    """
+    signals: list[str] = []
+    observations: dict[str, dict[str, bool]] = {}
+    for door in sorted(doors):
+        flags: dict[str, bool] = dict(DOOR_RULES.get(door, {}))
+        if door == OPENAI:
+            status, text = await _empty_post(client, EMBEDDINGS_ROUTE)
+            control_status, control_text = await _empty_post(client, PROBE_CONTROL_PATH)
+            if status is None or control_status is None:
+                signals.append("embeddings_probe_offline")
+            elif _names_model(status, text) or _names_model(control_status, control_text):
+                signals.append("embeddings_probe_names_a_model")
+            elif status == 404 and control_status == 404:
+                flags["embedding"] = False
+                signals.append("embeddings_route_absent")
+            elif status == 404:
+                signals.append("embeddings_404_not_agreed_by_control")
+            elif status in (400, 422):
+                signals.append("embeddings_route_mounted")
+            else:
+                signals.append(f"embeddings_route_undecidable_{status}")
+        observations[door] = flags
+    return observations, signals
+
+
+async def _empty_post(client: httpx.AsyncClient, path: str) -> tuple[int | None, str]:
+    """POST an empty JSON body and report ``(status, raw text)``; status None when the transport
+    failed. Raw text rather than parsed JSON: a reply that blames a model need not be JSON, and the
+    negative this probe records must not rest on a body the probe happened to parse.
+    """
+    try:
+        resp = await client.post(path, json={})
+    except Exception:  # transport offline / engine unreachable / tunnel closed
+        return None, ""
+    return resp.status_code, resp.text
+
+
+def _names_model(status: int, text: str) -> bool:
+    """True when a ``404`` reply blames a *model* rather than a path.
+
+    A 404 naming a model comes from a route that exists and validated first — an OpenAI-compatible
+    gateway answering "model not found" to an empty body (Ollama's `/v1` shim) mounts embeddings and
+    would be wrongly excluded. Only a 404 is examined: engines whose catch-all mentions a model
+    (LM Studio's "No models loaded" behind a validation 400) are saying something else entirely.
+    """
+    return status == 404 and "model" in text.lower()

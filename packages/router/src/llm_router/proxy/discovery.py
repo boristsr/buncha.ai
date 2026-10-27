@@ -3,9 +3,10 @@
 Triggered on tunnel connect / direct-server creation and on the health-check cadence
 (§11). Load-state is best-effort normalized to ready/loading/unloaded (decision D3);
 engines that do not report it are treated as ready. On the engine-fingerprint cadence
-(#87) a cycle also (re-)detects the engine family, refuses nested routers (#139) and
-records the wire protocols the origin answers (#192); ordinary cycles leave those verdicts
-cached — and leave any admin protocol override pinned.
+(#87) a cycle also (re-)detects the engine family, refuses nested routers (#139),
+records the wire protocols the origin answers (#192) and what each of those doors cannot
+carry (#64); ordinary cycles leave those verdicts cached — and leave any admin protocol
+override or declared capability tag pinned.
 """
 from __future__ import annotations
 
@@ -13,6 +14,7 @@ import json
 
 from sqlmodel import select
 
+from ..capabilities import merge_probe_observations
 from ..db import get_session_factory
 from ..logging_config import get_logger
 from ..models import ConnectMode, EngineType, ModelStatus, Server, ServerModel, ServerStatus, utcnow
@@ -22,7 +24,7 @@ from ..tunnel.registry import registry
 from .engine_enrich import enrich_models
 from .engine_fingerprint import fingerprint_engine
 from .engines import adapter_for, enriches, normalize_capabilities
-from .protocols import ANTHROPIC, detect_protocols
+from .protocols import ANTHROPIC, detect_protocols, probe_door_capabilities
 from .transport import build_client
 
 _READY = {"ready", "loaded", "running", "online"}
@@ -187,6 +189,9 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
     engine_version: str | None = None
     router_signals: list[str] = []
     protocols: frozenset[str] | None = None
+    # #64: per-door capability observations, set only on a fingerprint cycle. None means "no probe
+    # ran this cycle", which is what keeps ordinary health cycles from rewriting a row's overlay.
+    door_caps: dict[str, dict[str, bool]] | None = None
     entries: list = []
     enrichment: dict[str, dict] = {}
     try:
@@ -216,12 +221,22 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
                 battery = build_client(server, ANTHROPIC) if server.engine_api_key_enc else client
                 try:
                     protocols, protocol_signals = await detect_protocols(battery)
+                    # #64: the same battery, aimed at what each door *cannot* carry. It rides this
+                    # cadence for the same reason the protocol claim does — an origin's routing
+                    # surface changes when its deployment changes, and never between those events —
+                    # and it stays inference-free (one empty-body POST, answered before any model is
+                    # resolved). An undecidable answer records nothing.
+                    door_caps, cap_signals = await probe_door_capabilities(battery, protocols)
                 finally:
                     if battery is not client:
                         await battery.aclose()
                 log.info(
                     "discovery_protocols", server_id=server_id,
                     protocols=sorted(protocols), signals=protocol_signals,
+                )
+                log.info(
+                    "discovery_capability_probe", server_id=server_id,
+                    doors=dict(sorted(door_caps.items())), signals=cap_signals,
                 )
         effective_engine = engine_type if engine_type is not None else cached_engine
         # #139: fresh detection or stored fingerprint — this server's engine endpoint is
@@ -318,6 +333,9 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
                 session.add(ServerModel(
                     server_id=server_id, model_id=model_id, meta_json=meta,
                     context_length=ctx, capabilities_json=json.dumps(caps),
+                    capability_overlay_json=(
+                        merge_probe_observations(None, door_caps) if door_caps is not None else "{}"
+                    ),
                     status=status, updated_at=utcnow(),
                 ))
             else:
@@ -326,6 +344,13 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
                 row.status = status
                 if caps:  # only overwrite when we actually learned something
                     row.capabilities_json = json.dumps(caps)
+                if door_caps is not None:
+                    # #64: only a fingerprint cycle rewrites the observation scope, and only the
+                    # keys the probe owns — the operator's `declared` tags and their own door words
+                    # survive every cycle (the protocol-override precedent beside this line). The
+                    # serializer is key-stable, so an unchanged verdict does not churn the row.
+                    row.capability_overlay_json = merge_probe_observations(
+                        row.capability_overlay_json, door_caps)
                 row.deleted_at = None  # reappeared after a tombstone (#88): live again
                 row.updated_at = utcnow()
                 session.add(row)

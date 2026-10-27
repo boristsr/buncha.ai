@@ -162,6 +162,11 @@ def _make_engine(tag: str, models: dict[str, Any], served: list[str]) -> FastAPI
     @app.post("/v1/embeddings")
     async def _embeddings(request: Request):
         body = await request.json()
+        if not body.get("input"):
+            # #64's door battery arrives here with an empty body, the way the live engines'
+            # validation layer answers it. Like the Messages probe beside it, a probe is not a
+            # served request: `served` is what a test proves the router *asked* an engine.
+            return JSONResponse({"error": "'input' field is required"}, status_code=400)
         served.append(f"{tag}:/v1/embeddings")
         return {
             "object": "list", "model": body.get("model"), "served_by": tag,

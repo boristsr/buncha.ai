@@ -609,7 +609,7 @@ said something:
 | Layer | Field | Who writes it | Meaning of an absent key |
 |---|---|---|---|
 | floor | `reported` | discovery, from the engine's own native endpoint (#85) | the engine said nothing |
-| door observation | `protocols` | the #192 probe cycle, per wire (writable today; the probe hook writes the same scope) | nobody probed that door |
+| door observation | `protocols` | discovery's per-door battery (#64) — it owns only the `embedding` key there — and you, per wire | nobody probed that door |
 | declaration | `declared` | **you** | nobody has said either way |
 
 Precedence is `declared` > that door's observation > the floor > absent, and **an absent key is
@@ -618,6 +618,22 @@ ranks an unknown one last. That distinction is the whole reason the column exist
 capability data for any model (including the embedding models it serves) and a vLLM box's tool-calling
 is a launch flag (`--enable-auto-tool-choice` + `--tool-call-parser`) that no endpoint reports, so the
 operator is the only source of truth for those facts.
+
+**What the probe records.** The fingerprint cycle that re-derives protocols (#192) asks each door one
+more inference-free question: can this origin demonstrably *not* embed? Absence is concluded only when
+two empty-body POSTs agree: `404` at `/v1/embeddings` **and** `404` at a path no engine mounts
+(`/v1/lm-router-probe-unrouted`), neither body naming a model. That pair is the origin's own answer for
+an unrouted path (Strata answers `{"error": {"message": "not found"}}` to both). Engines disagree about
+unknown paths too much to assume one status: LM Studio answers HTTP **200** with
+`{"error": "Unexpected endpoint or method."}`, oMLX answers `401` without its engine key and `405` to
+`OPTIONS` on everything, and an OpenAI-compatible shim that validates `model` first answers `404`
+"model not found" to an empty body while happily serving embeddings. A validation `400`/`422` proves
+the route exists and says nothing about a model; every other answer decides nothing — and *nothing* is
+what gets stored, because #64's asymmetry is that only a proven `false` may exclude a candidate. The
+Anthropic door is `false` by wire rule: the Messages API has no embeddings endpoint at all. The
+`discovery_capability_probe` log event names the verdict and the signals behind it
+(`embeddings_route_absent`, `embeddings_route_mounted`, `embeddings_404_not_agreed_by_control`,
+`embeddings_probe_names_a_model`, `embeddings_probe_offline`).
 
 - `GET /model-capabilities` → `ModelCapabilitiesOut` rows `{id, server_id, server, model, reported,
   declared, protocols}`: every live model on servers you own (all servers for an admin).
@@ -631,6 +647,10 @@ operator is the only source of truth for those facts.
   A value must be a real boolean and a name must be in the vocabulary — a typo is a `400`, not a
   silently dropped fact, because `{"structured_ouput": true}` would store something nobody can read
   back. A scope that is not an object at all is a `422` (schema error).
+
+  Declare `embedding` in `declared`, not inside a door map: that key within `protocols` belongs to
+  discovery's battery, which rewrites it when it proves a door cannot embed and withdraws it when it
+  can no longer check — a durable claim about the model belongs where no probe can reach it.
 
 ```bash
 curl -s -X PATCH "$BASE/admin/api/v1/model-capabilities/12" \

@@ -13,8 +13,9 @@ Pinned here:
 * precedence — declared > door > floor, and an absent key is **unknown**, never a fabricated
   ``false`` (#64 comment 5206: an explicit ``false`` excludes a candidate, an absent key only
   ranks it last — a strict "must declare" rule would 404 every oMLX model);
-* discovery rewrites the floor and never touches the overlay, so a declared tag survives a health
-  cycle that changes the engine's answer — the params (#150) and cost-column (#162) precedent;
+* discovery rewrites the floor, and writes only the probe-owned key of the overlay's door scope: a
+  declared tag survives a health cycle that changes the engine's answer — the params (#150) and
+  cost-column (#162) precedent — and so do the operator's own words about a door;
 * the REST write path replaces one scope at a time: a present key replaces it, ``{}`` clears it
   back to "inherit the floor", an omitted or null key leaves it alone;
 * unknown flags, non-bool values and protocols the router cannot speak are a 400 rather than a
@@ -488,7 +489,9 @@ def test_discovery_rewrites_the_floor_and_never_the_overlay():
 
             row_id, floor, overlay = await _read()
             assert json.loads(floor) == {"tools": True}
-            assert overlay == "{}"  # a fresh row inherits: nothing declared, nothing observed
+            # The first pass is a fingerprint cycle, and this mock mounts no embeddings route — the
+            # probe records that negative, which is all it is allowed to record (#64).
+            assert json.loads(overlay) == {"protocols": {"openai": {"embedding": False}}}
 
             async with get_session_factory()() as s:
                 row = await s.get(ServerModel, row_id)
@@ -505,7 +508,12 @@ def test_discovery_rewrites_the_floor_and_never_the_overlay():
 
             row_id, floor, overlay = await _read()
             assert json.loads(floor) == {"tools": True, "structured_output": False}
-            assert json.loads(overlay) == declared, "discovery must never write the overlay"
+            # The declared scope and the operator's own door word survive the most aggressive cycle
+            # there is; the only thing discovery rewrites is the key its probe owns.
+            assert json.loads(overlay) == {
+                "declared": declared["declared"],
+                "protocols": {"anthropic": {"tools": False}, "openai": {"embedding": False}},
+            }
             async with get_session_factory()() as s:
                 row = await s.get(ServerModel, row_id)
                 assert row is not None and row.context_length == 16384

@@ -16,8 +16,9 @@ Two columns say what a model on a server can do, and they are deliberately separ
   reports no capabilities at all, even for its embedding models) there is no endpoint to ask.
   ``protocols`` is keyed by wire protocol (#192) and carries what the probe cycle learns about a
   single door — an engine that answers Anthropic may not do tools the same way there as on its
-  OpenAI surface. That probe hook is a later commit of #64; the scope exists and is writable now,
-  so the shape an operator and a probe share is settled before either of them writes it.
+  OpenAI surface. That hook runs inside #192's fingerprint battery (`protocols.probe_door_capabilities`)
+  and records only what a door can be *shown not* to carry. An operator may write the same scope by
+  hand, and inside one door the probe rewrites only the keys it owns (``PROBE_OWNED_KEYS``).
 
 Precedence when answering "can this model do *flag* on *door*": **declared > protocols[door] >
 floor > absent**. The operator's word beats an observation; an observation beats the engine's
@@ -97,7 +98,11 @@ CAPABILITY_FIELDS: dict[str, CapabilityField] = {f.key: f for f in (
     CapabilityField(
         "embedding", "Embeddings",
         "Declare it for models served by /v1/embeddings. oMLX hosts embedding models and reports "
-        "nothing about them, so a declared true is what makes them findable.",
+        "nothing about them, so a declared true is what makes them findable. Discovery owns the "
+        "`embedding` key inside a door's observation map and rewrites or withdraws it every "
+        "fingerprint cycle — false where a door demonstrably cannot embed (an origin whose "
+        "/v1/embeddings answers 404, and the Anthropic door always, since the Messages API has no "
+        "embeddings endpoint) — so a durable claim belongs in `declared`, which outranks it.",
     ),
     CapabilityField(
         "reasoning", "Reasoning / thinking",
@@ -162,6 +167,36 @@ def overlay_json(declared: dict[str, bool], protocols: dict[str, dict[str, bool]
             for door, flags in sorted(protocols.items())
         }
     return json.dumps(blob)
+
+
+# Inside one door's observation map, the keys a discovery probe owns. Everything else in that scope
+# is the operator's word — the admin PATCH writes the same map — so a probe cycle must not erase it.
+PROBE_OWNED_KEYS: frozenset[str] = frozenset({"embedding"})
+
+
+def merge_probe_observations(raw: str | None, doors: dict[str, dict[str, bool]]) -> str:
+    """Rewrite the probe-owned part of the ``protocols`` scope from one fingerprint cycle.
+
+    ``declared`` is left exactly as stored, and inside every door's map the operator's keys are left
+    as stored: a probe may only write the keys it owns (``PROBE_OWNED_KEYS``). For a door the cycle
+    did not probe, its own key is *dropped* rather than kept — a verdict from an earlier deployment
+    must not survive the cycle that could no longer check it, and a stale ``false`` would go on
+    excluding a door the server regained, or would reappear if an admin pinned that door back.
+
+    A probe's own key may overwrite an operator's claim about the same door, because an origin that
+    does not mount the route is evidence rather than opinion. An operator who wants the last word
+    uses ``declared``, which outranks every door observation.
+    """
+    overlay = parse_overlay(raw)
+    protocols: dict[str, dict[str, bool]] = {}
+    for door in sorted(set(overlay.protocols) | set(doors)):
+        flags = {key: value for key, value in overlay.protocols.get(door, {}).items()
+                 if key not in PROBE_OWNED_KEYS}
+        flags.update({key: value for key, value in doors.get(door, {}).items()
+                      if key in PROBE_OWNED_KEYS})
+        if flags:
+            protocols[door] = flags
+    return overlay_json(overlay.declared, protocols)
 
 
 def stored_capabilities(row: ServerModel, protocol: str | None = None) -> dict[str, bool]:
