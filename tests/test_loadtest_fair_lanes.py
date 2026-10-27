@@ -236,6 +236,40 @@ def test_burst_targets_round_robins_lanes_on_distinct_models():
     assert len(_burst_targets(thin, 4, random.Random(1))) == 3
 
 
+class _CapSampler:
+    """Admin analytics stand-in (#200): reports each server's capacity, like /analytics/live."""
+
+    def __init__(self, caps: dict[str, int]) -> None:
+        self.caps = caps
+        self.snapshots = 0
+
+    async def snapshot(self) -> list[dict]:
+        self.snapshots += 1
+        return [{"name": name, "max_concurrent": cap, "active": 0, "queued": 0,
+                 "serving_model": None, "single_model_mode": False}
+                for name, cap in self.caps.items()]
+
+    async def aclose(self) -> None:
+        pass
+
+
+async def test_offered_load_ratio_survives_a_run_with_no_checkpoint(capsys):
+    """A short run whose `--report-interval` exceeds `--duration` samples no checkpoint at all, so the
+    lane ratios used to print "capacity unknown" even with `--admin-token` (#200): the mode's whole
+    point is saying which server that equal worker count actually saturates, so one final snapshot is
+    taken rather than reporting nothing.
+    """
+    client = _LaneStub([*A, *B])
+    sampler = _CapSampler({"srvA": 1, "srvB": 8})
+    rc = await cmd_batchsoak(client, **_kwargs(per_server_concurrency=1, duration=0.4,
+                                               report_interval=30.0, sampler=sampler))
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert sampler.snapshots >= 1
+    assert "srvA=1/1=1.00x" in out and "srvB=1/8=0.12x" in out, out
+    assert "capacity unknown" not in out
+
+
 # --------------------------------------------------------------------------- the lane pin
 async def test_lanes_pin_the_qualified_id_and_say_why_bare_pct_was_dropped(capsys):
     """A lane holds its server only through the qualified id (#200, run B13).

@@ -627,6 +627,13 @@ async def cmd_batchsoak(
                 task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         if sampler is not None:
+            # #200: one last snapshot if no checkpoint ever ran (`--report-interval` >= `--duration`
+            # on a short run) — otherwise the offered-load ratio and the final attribution row have
+            # nothing to read and every lane prints "capacity unknown" despite --admin-token.
+            if not snap_rows:
+                with contextlib.suppress(Exception):
+                    snap_rows = [row for row in await sampler.snapshot()  # type: ignore[union-attr]
+                                 if not row.get("deleted")]
             with contextlib.suppress(Exception):
                 await sampler.aclose()  # type: ignore[attr-defined, union-attr]
         if json_file is not None:
