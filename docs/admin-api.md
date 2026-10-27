@@ -824,7 +824,12 @@ Document shape (`version: 1`):
     {"name": "fast-pool", "owner": "admin", "strategy": "fastest",
      "share_scope": "all", "entries": ["gpu1/llama-3.1-8b"]}
   ],
-  "model_costs": [ {"model": "gpu1/llama-3.1-8b", "cost_in_per_mtok": 0.1, "cost_cached_in_per_mtok": 0.02, "cost_out_per_mtok": 0.3} ]
+  "model_costs": [ {"model": "gpu1/llama-3.1-8b", "cost_in_per_mtok": 0.1, "cost_cached_in_per_mtok": 0.02, "cost_out_per_mtok": 0.3} ],
+  "model_capabilities": [
+    {"server": "gpu1", "model": "llama-3.1-8b",
+     "declared": {"tools": true, "structured_output": false},
+     "protocols": {"anthropic": {"tools": false}}}
+  ]
 }
 ```
 
@@ -844,6 +849,24 @@ round-trips as free text — export always includes it (`null` when the server h
 present key applies it (`""` clears it), an absent key leaves the server's label alone, so an
 import of an older export never strips a label the instance has since acquired.
 
+`model_capabilities` (#64 facts, #144 round-trip) carries the capability overlay — the deployment
+facts no engine endpoint can report, so a fleet exported without it would have to be re-declared by
+hand. Each entry names **both** its server and the bare engine `model`, because a declaration is
+about a model on one box: the same id hosted elsewhere is a different deployment with different
+facts, so unlike prices this section is never aggregated across servers. A present scope **replaces**
+that scope, exactly as `PATCH /model-capabilities/{row_id}` does — `declared: {}` clears the
+operator's tags back to "inherit the engine's answer" — and an omitted scope is left alone. Export
+only ever carries the **operator's** words: discovery owns the `embedding` key inside a door's
+observation map and re-derives it every fingerprint cycle, so it is never exported (an import that
+wrote it would read as a human claim and be overwritten on the next pass). Tombstoned model rows and
+rows on a deleted server are not exported. An entry this instance cannot yet honour — a server it
+does not have, or a model not yet discovered onto one — is skipped and counted
+(`config_model_capabilities_skipped`, `capabilities_skipped`) rather than becoming an invented
+`ServerModel` row or failing the whole document: re-import once the server is online and the
+declaration applies. A value outside the vocabulary is skipped the same way, leaving that row's
+stored overlay untouched instead of half-written. Import reports `capabilities_updated` /
+`capabilities_skipped`.
+
 **A new server's name is validated on import** (#207): it must be a slug and must not be an
 active server's name or a live account's username. A violating entry is skipped and logged
 (`config_server_skipped`, counted in `servers_skipped`) instead of creating a row whose name
@@ -852,7 +875,9 @@ on the server and make its models unroutable. Existing rows are exempt, exactly 
 grandfathers a name recorded before the rule (e.g. one with spaces), so re-importing an export
 stays idempotent. Profile entries already validated the slug here.
 
-The same builder seeds the system on first boot from `data/config.yaml`.
+The same builder seeds the system on first boot from `data/config.yaml` — except `model_costs` and
+`model_capabilities`, which need discovered rows to attach to and therefore only round-trip through
+`POST /config` once the fleet is online.
 
 ---
 

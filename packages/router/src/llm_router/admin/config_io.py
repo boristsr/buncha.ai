@@ -2,11 +2,11 @@
 
 The exported document is the *configuration* surface an operator or AI agent drives:
 runtime settings overrides, server definitions (non-secret fields only), virtual-model
-profiles, and per-model prices. Secrets (password hashes, client keys, tunnel tokens,
-upstream API keys) and ephemeral state (logs, metrics, pins, response state) are never
-exported — importing regenerates tunnel tokens and leaves accounts/keys to their own
-APIs. Import is idempotent and additive: it creates missing entries and updates mutable
-fields, never deletes.
+profiles, per-model prices, and per-model capability declarations (#64). Secrets (password
+hashes, client keys, tunnel tokens, upstream API keys) and ephemeral state (logs, metrics,
+pins, response state) are never exported — importing regenerates tunnel tokens and leaves
+accounts/keys to their own APIs. Import is idempotent and additive: it creates missing
+entries and updates mutable fields, never deletes.
 
 The same builder/section-appliers also seed the system on first boot from ``data/config.yaml``.
 """
@@ -20,6 +20,15 @@ from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..auth.tokens import generate_tunnel_token, hash_token
+from ..capabilities import (
+    CAP_KEYS,
+    PROBE_OWNED_KEYS,
+    CapabilitiesError,
+    overlay_json,
+    parse_overlay,
+    validate_flags,
+    validate_protocol_map,
+)
 from ..config import get_settings
 from ..db import get_session_factory
 from ..logging_config import get_logger
@@ -71,6 +80,27 @@ def _profile_entries(raw: str) -> list[str]:
 
 
 # --------------------------------------------------------------------------- export
+def _in_vocab_order(flags: dict[str, bool]) -> dict[str, bool]:
+    """Capability flags in vocabulary order, so an export is byte-stable across round-trips."""
+    return {flag: flags[flag] for flag in CAP_KEYS if flag in flags}
+
+
+def _operator_door_words(protocols: dict[str, dict[str, bool]]) -> dict[str, dict[str, bool]]:
+    """A door's observations minus the keys discovery owns (#64).
+
+    A config document is the operator's intent, so it must not carry facts a fingerprint cycle
+    re-derives: exporting the probe's `embedding` verdict would make an import read as though the
+    operator had claimed it, and the probe overwrites or withdraws that key on its next pass anyway.
+    An empty door map after the filter is dropped rather than exported as `{}`.
+    """
+    out: dict[str, dict[str, bool]] = {}
+    for door, flags in protocols.items():
+        kept = _in_vocab_order({k: v for k, v in flags.items() if k not in PROBE_OWNED_KEYS})
+        if kept:
+            out[door] = kept
+    return out
+
+
 def _selection_of(server: Server) -> list[str]:
     """#99: the server's model selection as a list (corrupt stored JSON → empty)."""
     try:
@@ -119,6 +149,7 @@ async def build_config(db: AsyncSession) -> dict[str, Any]:
     servers = (
         await db.exec(select(Server).where(Server.deleted_at.is_(None)).order_by(Server.name))
     ).all()
+    names = {s.id: s.name for s in servers}
     servers_out = [
         {
             "name": s.name,
@@ -183,12 +214,39 @@ async def build_config(db: AsyncSession) -> dict[str, Any]:
             entry["cost_out_per_mtok"] = row.cost_out_per_mtok
     costs_out = [{"model": m, **v} for m, v in sorted(costs.items())]
 
+    # Capability declarations (#64, #144): the operator's overlay, per (server, model) row —
+    # a tag about a model on one box says nothing about another box hosting the same id, so
+    # unlike prices this is not aggregated across servers. Rows on a deleted server are not
+    # exported (there is nothing to restore them onto), and tombstoned rows are skipped like
+    # tombstoned profiles (#168 gap 2): a round-trip must not re-attach a fact to a model its
+    # engine no longer advertises.
+    caps_out: list[dict[str, Any]] = []
+    for row in (await db.exec(
+        select(ServerModel).where(ServerModel.deleted_at.is_(None))
+    )).all():
+        name = names.get(row.server_id)
+        if name is None:
+            continue
+        overlay = parse_overlay(row.capability_overlay_json)
+        declared = _in_vocab_order(overlay.declared)
+        protocols = _operator_door_words(overlay.protocols)
+        if not declared and not protocols:
+            continue
+        cap_entry: dict[str, Any] = {"server": name, "model": row.model_id}
+        if declared:
+            cap_entry["declared"] = declared
+        if protocols:
+            cap_entry["protocols"] = protocols
+        caps_out.append(cap_entry)
+    caps_out.sort(key=lambda e: (str(e["server"]), str(e["model"])))
+
     return {
         "version": CONFIG_VERSION,
         "settings": await get_runtime_overrides(),
         "servers": servers_out,
         "virtual_profiles": profiles_out,
         "model_costs": costs_out,
+        "model_capabilities": caps_out,
     }
 
 
@@ -381,6 +439,71 @@ async def _apply_costs(db: AsyncSession, section: Any, result: dict[str, int]) -
             result["costs_updated"] += len(rows)
 
 
+async def _apply_capabilities(
+    db: AsyncSession, section: Any, result: dict[str, int]
+) -> None:
+    """Apply the `model_capabilities` section (#64 facts, #144 round-trip).
+
+    An entry names its server and the bare engine model id, because a capability declaration is about
+    a model on one box: the same id elsewhere is a different deployment with different facts. A
+    present scope **replaces** that scope on the row, exactly as `PATCH /model-capabilities/{row}`
+    does — `{}` clears it back to "inherit the engine's answer" — and an omitted scope is left alone.
+
+    Entries are skipped rather than fatal, in the two ways an import legitimately runs ahead of the
+    fleet: the server is not in this instance yet, or the model has not been discovered onto it yet.
+    Both are logged (`config_model_capabilities_skipped`) and counted, so re-importing once the
+    server is online applies the declaration; silently creating a `ServerModel` row would invent a
+    model the engine has never advertised. A value outside the vocabulary is skipped the same way —
+    the same reasoning as an unknown protocol name on a server entry, and it leaves the row's stored
+    overlay untouched rather than half-written.
+    """
+    log = get_logger("config")
+    for entry in section or []:
+        if not isinstance(entry, dict):
+            continue
+        server_name = str(entry.get("server") or "").strip()
+        model = str(entry.get("model") or "").strip()
+        if not server_name or not model:
+            continue
+        server = (await db.exec(select(Server).where(
+            Server.name == server_name, Server.deleted_at.is_(None)
+        ))).first()
+        if server is None:
+            log.warning("config_model_capabilities_skipped", server=server_name, model=model,
+                        reason="unknown server")
+            result["capabilities_skipped"] += 1
+            continue
+        rows = (await db.exec(select(ServerModel).where(
+            ServerModel.server_id == server.id,
+            ServerModel.model_id == model,
+            ServerModel.deleted_at.is_(None),
+        ))).all()
+        if not rows:
+            log.warning("config_model_capabilities_skipped", server=server_name, model=model,
+                        reason="model not discovered yet; re-import once the server is online")
+            result["capabilities_skipped"] += 1
+            continue
+        try:
+            declared = (validate_flags(entry["declared"], field="declared")
+                        if entry.get("declared") is not None else None)
+            protocols = (validate_protocol_map(entry["protocols"], field="protocols")
+                         if entry.get("protocols") is not None else None)
+        except CapabilitiesError as exc:
+            log.warning("config_model_capabilities_skipped", server=server_name, model=model,
+                        reason=str(exc))
+            result["capabilities_skipped"] += 1
+            continue
+        for row in rows:
+            overlay = parse_overlay(row.capability_overlay_json)
+            row.capability_overlay_json = overlay_json(
+                declared if declared is not None else overlay.declared,
+                protocols if protocols is not None else overlay.protocols,
+            )
+            db.add(row)
+        await db.commit()
+        result["capabilities_updated"] += len(rows)
+
+
 async def apply_config(cfg: dict[str, Any], *, admin_id: int) -> dict[str, int]:
     """Apply an imported config document. Additive/idempotent; returns per-section counts."""
     result = {
@@ -391,6 +514,8 @@ async def apply_config(cfg: dict[str, Any], *, admin_id: int) -> dict[str, int]:
         "profiles_created": 0,
         "profiles_updated": 0,
         "costs_updated": 0,
+        "capabilities_updated": 0,
+        "capabilities_skipped": 0,
     }
     # Settings first (each override manages its own session), then the rest in one session.
     await _apply_settings(cfg.get("settings"), result)
@@ -399,6 +524,7 @@ async def apply_config(cfg: dict[str, Any], *, admin_id: int) -> dict[str, int]:
         await _apply_servers(db, cfg.get("servers"), admin_id, result)
         await _apply_virtual(db, cfg.get("virtual_profiles"), admin_id, result)
         await _apply_costs(db, cfg.get("model_costs"), result)
+        await _apply_capabilities(db, cfg.get("model_capabilities"), result)
     return result
 
 
@@ -444,6 +570,9 @@ async def seed_config_from_yaml() -> dict[str, int]:
             async with factory() as db:
                 await _apply_servers(db, cfg["servers"], admin_id, result)
 
+    # Neither model costs nor model capabilities are seeded: on a first boot there are no discovered
+    # rows to attach either to. Both round-trip through `POST /admin/api/v1/config` once the fleet is
+    # online, which is the same contract the price surface already has.
     if cfg.get("virtual_profiles") and await _table_empty(VirtualProfile):
         admin_id = await _first_admin_id()
         if admin_id is not None:
