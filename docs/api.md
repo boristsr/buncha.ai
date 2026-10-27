@@ -27,8 +27,8 @@ see the admin REST API guide, [`docs/admin-api.md`](admin-api.md).
 | `DELETE /v1/responses/{id}` | — | Delete. Also drops the router's routing record for that id. |
 | `POST /v1/responses/{id}/cancel` | — | Cancel a background response. |
 | `POST /v1/responses/compact` | JSON | Compaction; a `previous_response_id` pins it to the owning server. |
-| `GET /v1/models` | — | Namespaced catalog: `server/model` and `username/profile`. Models blocked by a server's availability control (#99) are not listed. An `anthropic-version` header selects the Anthropic-shaped listing — §10. |
-| `GET /v1/models/{model}` | — | Retrieve one model. Answered from the router's catalog, not proxied. |
+| `GET /v1/models` | — | Namespaced catalog: `server/model` and `username/profile`. Models blocked by a server's availability control (#99) are not listed. Every entry carries `capabilities` and `context_length` for the door being served (#64) — §4. An `anthropic-version` header selects the Anthropic-shaped listing — §10. |
+| `GET /v1/models/{model}` | — | Retrieve one model. Answered from the router's catalog, not proxied, and on the caller's **door**: an `anthropic-version` header gives the Anthropic shape and Anthropic-eligible candidacy only (#192, #64) — §10. |
 | `POST /v1/images/generations` | JSON | |
 | `POST /v1/images/variations` | JSON | |
 | `POST /v1/images/edits` | multipart | File part forwarded byte-for-byte. |
@@ -118,6 +118,28 @@ WebSocket, killing every other request multiplexed on it.
   and a `Retry-After` header (the shortest wait across those unavailable servers). The router keeps
   the model in the catalog while its server is down and backs off exponentially instead of pretending
   the model vanished (#32).
+- **Capability-aware routing (#64):** a request states what it needs of the model — tool definitions,
+  image or audio content, a thinking channel, a JSON-schema constraint, or simply the
+  `/v1/embeddings` route — and the router reads that requirement **from the door the request speaks**
+  (`proxy/requirements.py`). The two wires spell the same need differently and one of them cannot
+  express it at all: the Messages API has no `response_format`, so a client that wants schema-shaped
+  JSON out of it declares a tool and forces `tool_choice`, and requiring structured output *there*
+  would exclude every Anthropic model on the fleet (per-door shapes:
+  [`docs/anthropic.md`](anthropic.md) §11a). Each candidate is then read against its **effective**
+  capability view — the operator's declared tag (`docs/admin-api.md` §model-catalog) over that door's
+  probe observation over the engine's own floor (#85). An explicit `false` **excludes** the candidate;
+  a key nobody has answered is *unknown* and only ranks it last, so engines that publish nothing about
+  any model (oMLX) still serve the request rather than being 404'd. When **every** authorized candidate
+  denies a required flag the router refuses with **400** `capability_not_supported`, naming the flag and
+  why the request needed it, and no engine is contacted; the request-log row carries no `server_id`,
+  because the refusal is the router's decision rather than any server's failure. Against the other
+  resolution answers the order is: hosts exist but are unavailable → **503** `model_unavailable`; hosts
+  exist but all deny a required capability → **400** `capability_not_supported`; nothing hosts the id →
+  **404** `model_not_found`. A `previous_response_id` chain pins the request to the server holding its
+  state, so a chain whose server denies the capability is refused rather than sent a request that
+  server will reject (§6.8). Nothing is inferred from a model's *name*: `qwen3.5-2b` naming a
+  tool-capable architecture says nothing about how this server was launched, which is exactly what the
+  overlay exists to record.
 - **Server model availability control (#99):** a server can blocklist, allowlist, or fully disable
   models without unregistering anything (server side: `docs/admin-api.md` §4.4a). A model that its
   server currently blocks is treated as if it did not exist *on that server*: it is absent from
@@ -143,6 +165,7 @@ classifies the engine's answer before it reaches the client.
 |---|---|
 | `503` + `Retry-After` | Model is cold (§6.9). Forwarded verbatim, not counted against the server. (Distinct from a router-generated `503` + `Retry-After` with `code: model_unavailable`, which means the model's only authorized servers are unavailable — see §4 / #32.) |
 | `404` / `405` / `406` / `501` on a proxied endpoint | **Capability gap.** Try the next candidate server. Logged as `unsupported_endpoint`, **not** counted in the server's error rate, and **no pin** is created — a server that cannot do speech is still a fine server for chat, and pinning a key to the server that just 404'd would send every follow-up there too. |
+| The request needs a capability every authorized candidate answers **`false`** | **The router's own refusal** (§4): **400** `capability_not_supported`, raised *before* any candidate is contacted — no engine is asked, no server's error rate moves, no pin is created, and the log row has no `server_id`. Distinct from the row below it: an engine's 4xx is its answer to a request it accepted, this is the router declining a request it can already see will fail (#64). |
 | Any other `4xx` (`400`, `409`, `413`, `422`, `429`, …) | The engine's real answer to this request. Forwarded verbatim. Latency is sampled, but **no success or failure verdict** is recorded and **no pin** is created: a rejected request says nothing about the server's health, and counting it as a success would make a server that refuses half its traffic look healthier than one that serves it. |
 | `5xx` (other than cold) or a transport failure | Fail over to the next candidate, counted as an error. At most one retry per §7. |
 | `2xx` / `3xx` | Success: metrics, request log, pin refresh. |
@@ -153,6 +176,19 @@ If every candidate reports a capability gap, the client gets:
 {"error": {"message": "No authorized server implements /v1/audio/speech for model 'apoc/tts'",
            "type": "invalid_request_error", "param": null, "code": "endpoint_not_supported"}}
 ```
+
+A capability the *model* cannot do is answered differently from a route the *engine* does not
+implement, because the two facts come from different places and the second is discovered only by
+trying (§4, #64):
+
+```json
+{"error": {"message": "The model 'apoc/tts' cannot serve this request: no authorized server supports tools (the request sends tool definitions)",
+           "type": "invalid_request_error", "param": "model", "code": "capability_not_supported"}}
+```
+
+That refusal requires someone to have said `false` — a declared tag, or a door's probe observation. A
+silent engine is *unknown*, not denied, so it stays eligible and ranked last: the way to make a model
+findable or unfindable on purpose is `PATCH /admin/api/v1/model-capabilities/{row_id}`.
 
 Retrieve-style calls (`GET`/`DELETE /v1/responses/{id}`, `GET /v1/models/{model}`) are the
 exception: there a 404 is a legitimate answer — that response or model does not exist — so it
@@ -204,6 +240,7 @@ the same conditions in the Anthropic envelope — §10.)
 | `endpoint_not_supported` | 404 | Path outside the API surface, or no authorized server implements it. |
 | `model_not_found` | 404 | No authorized server hosts that model — or its host blocks it under the #99 availability control (§4), or a sticky chain's model was blocked after the chain was created. |
 | `model_unavailable` | 503 | Model is cached on a server the key may use, but that server is currently offline / degraded / disabled; `Retry-After` gives the next retry time (#32). |
+| `capability_not_supported` | 400 | Every authorized server answers `false` for a capability this request needs (#64, §4). `param` is `model`, the message names the capability and why the request needed it, and no engine was contacted — an engine's own opaque "unsupported task type" never tells the client which capability it lacked. |
 | `response_not_found` | 404 | Unknown (or another key's) `response_id`. |
 | `previous_response_id_not_found` | 400 | Chain expired, never recorded, or owned by another key. |
 | `request_too_large` | 413 | Body over `max_request_body_bytes`. |
@@ -378,8 +415,24 @@ door keeps echoing the resolved concrete id.
 **Listing.** `GET /v1/models` answers in Anthropic shape (`{"data":[{"type":"model","id":…}]}`,
 sorted by id, concrete ids only — profiles excluded, Anthropic-eligible servers only) when the
 request carries an `anthropic-version` header; without it the shipped OpenAI listing is
-byte-identical. Known, deliberate v1 gap: `GET /v1/models/{model}` retrieve stays OpenAI-shape
-even for Anthropic clients.
+byte-identical. That header selects the **door**, not merely the shape (#192 comment 5017's gap 2,
+closed by #64): `GET /v1/models/{model}` retrieve renders the same shape *and* applies the same
+candidacy, so a model hosted only on OpenAI-only engines is not retrievable here either — it answers
+404 `not_found_error`, exactly as it is invisible in the listing — and a virtual profile, which this
+listing deliberately omits, is not retrievable on this door at all.
+
+Every entry in **both** shapes carries `capabilities` and `context_length`, read for the door being
+served (#64): the operator's declared tag over that door's probe observation over the engine's floor.
+A qualified id reports its own server's values; a bare id, or a profile's pooled entry, reports the
+agreement routing would actually behave as — a capability is claimed if any host claims it (a request
+needing it reaches that host), denied only if every host denies it (the router refuses), and the
+window is the **smallest** across hosts, because routing does not narrow by context and advertising a
+larger one is a lie. `{}` and `null` mean "nobody has said", never "cannot". On this door a
+fingerprinted server answers `embedding: false` however its engine's own floor claims — a wire rule,
+because the Messages API has no embeddings endpoint — so an Anthropic client is not promised an
+embedding it could not get; an operator's `declared` tag still outranks it (declared > door > floor)
+without making such a request serveable here. Per-door capability shapes:
+[`docs/anthropic.md`](anthropic.md) §11a.
 
 **`count_tokens`.** Routed like generation — same candidate resolution, warm gate, and failover
 (its probe rides the `/v1/messages` route, so a count never loads a JIT model). If no eligible

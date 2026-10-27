@@ -61,7 +61,7 @@ client sent.
 |---|---|
 | `x-api-key` | Accepted as the client credential (Phase 7), preferred over `Authorization` on Anthropic routes. **Always dropped from the engine-forwarded headers** — like `authorization`, it is a client-side credential and must never reach an engine host (today it is not in `_DROP_REQUEST_HEADERS`; Phase 2 adds it there). |
 | `Authorization: Bearer sk-lr-…` | Accepted as the alternative credential — this is what Claude Code sends via `ANTHROPIC_AUTH_TOKEN`, so Phase 2's door is already usable by Claude Code before Phase 7 lands `x-api-key` acceptance. Engine-side it is already stripped. |
-| `anthropic-version` | Forwarded verbatim; **not validated** by the router (each engine polices its own compat). Its *presence* is the switch that selects the Anthropic listing shape on `GET /v1/models` (§11). |
+| `anthropic-version` | Forwarded verbatim; **not validated** by the router (each engine polices its own compat). Its *presence* is the switch on `GET /v1/models`, and since #64 it selects the **door** rather than only the shape: listing shape, retrieve shape *and* retrieve candidacy, and the envelope a router-raised error at that path renders in — `proxy.router.protocol_for_request` is the single source (mounted path plus this one header case), closing #192 comment 5017's gap 2. |
 | `anthropic-beta` | Forwarded verbatim both directions (feature flags are engine-side facts). |
 | everything else (`anthropic-dangerous-direct-browser-access`, …) | Forwarded as today; response headers (`anthropic-ratelimit-*`, …) pass back through `_response_headers` unchanged. |
 
@@ -111,10 +111,11 @@ them (the agent never stores the key).
 Router-raised errors on Anthropic routes render in the Anthropic shape
 `{"type":"error","error":{"type":…,"message":…}}`. Mechanism (realized in Phase 7): the raise
 sites stay protocol-agnostic — auth, queue, rate cap and routing all share these conditions —
-and the app's exception handler resolves which wire the request path speaks
-(`proxy.router.protocol_for_path`, single source of truth `_ENDPOINTS`), selecting the per-wire
-renderer on the error (`to_response` vs `to_anthropic_response`). OpenAI-door rendering is
-untouched. Engine-served errors bypass this table (they are pass-through, §5).
+and the app's exception handler resolves which wire the request speaks
+(`proxy.router.protocol_for_request` — the mounted path via `protocol_for_path`, single source of truth
+`_ENDPOINTS`, plus the `anthropic-version` case on `/v1/models*`), selecting the per-wire renderer on
+the error (`to_response` vs `to_anthropic_response`). OpenAI-door rendering is untouched. Engine-served
+errors bypass this table (they are pass-through, §5).
 
 The Anthropic shape is canonical: `type` + `message` only — `code`/`param` have no slot, the
 message text carries the detail. Any router 503 (`model_unavailable` *and* `model_warming`:
@@ -129,6 +130,7 @@ router 5xx collapse to 500 `api_error`, unmapped 4xx to 400 `invalid_request_err
 | 503 `model_unavailable` + `Retry-After` (#32: model lives only on a currently unavailable server) | 529 `overloaded_error`, `Retry-After` preserved |
 | 413 body cap | 413 `request_too_large` |
 | 400 malformed JSON / missing required key (§2) | 400 `invalid_request_error` |
+| 400 `capability_not_supported` (#64: every authorized candidate answers `false` for a capability the request needs — see §11a; raised before any candidate is contacted, so the engine never gets a request it would reject) | 400 `invalid_request_error`, message names the capability and why the request needed it |
 | 429 per-key rate cap | 429 `rate_limit_error` |
 | router-internal failure (500) | 500 `api_error` |
 
@@ -220,7 +222,8 @@ every request; OpenAI clients never do — the OpenAI listing is byte-identical 
 ```json
 {"data": [{"type": "model", "id": "<namespaced public id, `server/model`>",
            "display_name": "<engine-side model id>",
-           "created_at": "<ISO-8601, when the router last saw the model>"}],
+           "created_at": "<ISO-8601, when the router last saw the model>",
+           "capabilities": {"tools": true, "vision": false}, "context_length": 131072}],
  "has_more": false, "first_id": "<first id>", "last_id": "<last id>"}
 ```
 
@@ -228,6 +231,60 @@ Scope: concrete models on servers that are authorized **and anthropic-eligible**
 contains `anthropic`) — the same visibility rule as routing, so a server not routable on this wire never
 appears in the listing. Empty listing → `{"data": [], "has_more": false, "first_id": null, "last_id":
 null}`. No pagination in v1 (`has_more` always false).
+
+`capabilities` and `context_length` ride on every entry of **both** shapes (#64 step 4), read for the
+door being served — the operator's declared tag over that door's probe observation over the engine's
+floor (#85). Both keys are present even when nobody has said anything: `{}` and `null` mean "not
+advertised", never "cannot". A qualified id reports its own server's values; a bare id reports the
+agreement routing behaves as — a capability is claimed if any host claims it (a request needing it
+reaches that host), denied only when every host denies it (the router refuses), and the window is the
+**smallest** across hosts because routing does not narrow by context (#64 comment 5018). See §11a for
+what this door can and cannot claim.
+
+`GET /v1/models/{id}` retrieve honours the same header as **shape and filter** (#192 comment 5017's gap
+1 *and* 2, closed by #64): a model hosted only on OpenAI-only engines answers 404 here exactly as it is
+absent from the listing, and a virtual profile — deliberately omitted from this listing — is not
+retrievable on this door either.
+
+## 11a. Capability shapes per door (#64, #192)
+
+The same *need* arrives as different JSON on the two wires, and one need has no shape at all on this
+door. `proxy/requirements.py` reads the door's own spelling, and the extracted flag is then applied to
+each candidate's effective view (§7's refusal, docs/api.md §4). Nothing is inferred from a model's name.
+
+| What the request needs | OpenAI door | This door | Flag required |
+|---|---|---|---|
+| tool calling | `tools` (or legacy `functions`) present, or a `tool_choice` / `function_call` that is not an off-spelling | `tools` present, or `tool_choice` set to anything but an off-spelling — an object naming a tool counts, because it forces a call | `tools` |
+| image input | parts typed `image_url` / `image` / `image_path` (also the bare-key form engines accept), `/v1/images/variations`, `/v1/images/edits` | content blocks of type `image` **and** `document` — a PDF block is multimodal an image-blind model cannot read | `vision` |
+| audio | parts `input_audio` / `audio_url` / `audio`, `modalities: ["audio"]` or an `audio` object asking for audio out, the three `/v1/audio/*` routes | content block `audio` | `audio` |
+| embeddings | the `/v1/embeddings` route itself | **no endpoint on this wire** | `embedding` (never required here) |
+| reasoning / thinking | `reasoning_effort`, `reasoning` as a string or `{enabled: true}` / `{effort: …}`, or a borrowed `thinking` toggle | `thinking` — `{"type": …}` other than an off-spelling, `budget_tokens` above 0, or `true` | `reasoning` |
+| structured output | `response_format` of type `json_schema` / `json_object`, or the Responses API's nested `text.format` with one of those; a bare `"json"` or `{"type": "text"}` is JSON *flavour*, not a schema, so it requires nothing | **no shape exists** — a client wanting schema-shaped JSON declares a tool and forces `tool_choice`, so the need arrives as `tools` | `structured_output` (never required here) |
+
+An off-spelling is `none` / `disabled` / `off` / `false`: a toggle that says "not asking for this"
+requires nothing. Nesting is scanned two levels deep — a message's content list and a `tool_result`'s
+own content list, because a screenshot returned by a tool is still image input the model must read.
+
+What that means in practice, from this door:
+
+- **`embedding` is denied here by a wire rule, not an engine's answer.** The probe records
+  `embedding: false` for every `anthropic` observation, because the Messages API has no embeddings
+  endpoint — so a fingerprinted server denies it however its engine's floor claims, and the same rows
+  answer `embedding: true` on the OpenAI door. An operator's `declared` tag still outranks that
+  (precedence is declared > door > floor, comment 5206), but nothing routable follows from it here:
+  there is no embeddings route on this wire to serve, so the flag is inert on this door and only
+  meaningful on the OpenAI one.
+- **Structured output is never required on this door.** Requiring it would exclude every Anthropic
+  model on the fleet, since no client can express it; the need arrives as `tools` instead. A declared
+  `structured_output: false` still excludes that model from an OpenAI-door request that needs it.
+- **Capabilities are read from the wire's own shapes.** A live oMLX `messages` answer carrying content
+  blocks of `type: "thinking"` is the evidence these shapes differ from the OpenAI body; the router
+  relays them and does not translate.
+- **A denial is the router's answer, not an engine's.** Every authorized candidate answering `false` for
+  a required flag is refused with 400 `invalid_request_error` before any candidate is contacted, so the
+  request-log row has no `server_id` and the client is told which capability it lacked instead of an
+  engine's opaque "unsupported task type". An absent key is *unknown*, not denied: that candidate stays
+  eligible and ranks last (#64 comment 5206's decision 2).
 
 ## 12. Phase → commit map (each commit names #163)
 
