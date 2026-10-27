@@ -11,6 +11,7 @@ from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..auth.keys import KeyPrincipal
+from ..capabilities import stored_capabilities
 from ..models import (
     ConnectMode,
     ModelAccessMode,
@@ -30,6 +31,7 @@ from ..tunnel.registry import registry
 from .backoff import retry_after_seconds
 from .errors import OpenAIAPIError
 from .protocols import OPENAI, parse_protocols
+from .requirements import Requirements
 
 
 def _is_live(server: Server) -> bool:
@@ -74,6 +76,57 @@ def model_is_available(server: Server, model_id: str) -> bool:
     return model_id not in selected
 
 
+# --------------------------------------------------------------------------- capability dimension (#64)
+
+
+def capability_view(row: ServerModel, protocol: str) -> dict[str, bool]:
+    """What this row can do on ``protocol``: declared > that door's observation > engine floor.
+
+    Computed per candidate rather than cached: two small JSON blobs per row, on a candidate list that
+    is at most a handful of servers. Absent keys stay absent — that is what makes "unknown" rank last
+    instead of excluding a server.
+    """
+    return stored_capabilities(row, protocol)
+
+
+def capability_gap(row: ServerModel, protocol: str, requirements: Requirements | None) -> list[str]:
+    """The required flags this row *denies* — an explicit ``False`` only (#64 comment 5206)."""
+    if requirements is None or requirements.is_empty():
+        return []
+    return requirements.missing(capability_view(row, protocol))
+
+
+def capability_penalty(row: ServerModel, protocol: str, requirements: Requirements | None) -> int:
+    """Ordering weight: 0 when the row reports every required flag, 1 when nobody has said.
+
+    This outranks the warm preference, deliberately: cold is a temporary property of a server that
+    *can* serve the request, while an unreported capability is a question nobody answered — and an
+    engine that reports nothing at all (oMLX) must still be reachable, just not first.
+    """
+    if requirements is None or requirements.is_empty():
+        return 0
+    caps = capability_view(row, protocol)
+    return 0 if all(caps.get(flag) is True for flag in requirements.required) else 1
+
+
+def capability_denied(requested: str, requirements: Requirements) -> OpenAIAPIError:
+    """The router's own refusal when every authorized candidate has answered ``false`` (#64).
+
+    Refusing here instead of forwarding an engine's 4xx is the point of the whole rule: the answer is
+    attributable in the request log (`capability_not_supported`, no `server_id` — it is the router's
+    decision, not any server's failure) and it names the capability the client asked for, which an
+    engine's opaque "unsupported task type" never does.
+    """
+    gaps = ", ".join(sorted(requirements.required))
+    reasons = "; ".join(requirements.describe(flag) for flag in sorted(requirements.required))
+    return OpenAIAPIError(
+        400,
+        f"The model '{requested}' cannot serve this request: no authorized server supports "
+        f"{gaps} ({reasons})",
+        "invalid_request_error", code="capability_not_supported", param="model",
+    )
+
+
 async def authorized_servers(
     db: AsyncSession, principal: KeyPrincipal, *, require_live: bool = True
 ) -> list[Server]:
@@ -110,7 +163,8 @@ async def authorized_servers(
 
 
 async def candidates_for_model(
-    db: AsyncSession, servers: list[Server], model: str, protocol: str = OPENAI
+    db: AsyncSession, servers: list[Server], model: str, protocol: str = OPENAI,
+    requirements: Requirements | None = None,
 ) -> list[tuple[Server, ServerModel]]:
     """Candidate (server, model-row) pairs for a bare model id among ``servers``.
 
@@ -119,6 +173,12 @@ async def candidates_for_model(
     floor; see ``proxy.protocols``). A protocol-mismatched server is invisible here, so a
     cross-protocol request 404s exactly like a genuinely unknown model ("no route"), and
     every candidate path below funnels through this single filter.
+
+    #64 adds the capability dimension on top of it, with a different failure shape on purpose: a
+    server that declares ``false`` for a capability this request needs is **excluded**, while one
+    whose key is absent stays eligible and only ranks last. So a capability refusal is not a "no
+    route" 404 — it means every server that hosts this model said no, which is the caller's
+    `_fail` to classify (and the router answers it with its own 400 envelope).
     """
     servers = [s for s in servers if protocol in parse_protocols(s.protocols_json)]
     if not servers:
@@ -142,8 +202,13 @@ async def candidates_for_model(
         for s in servers
         if s.id in by_server and model_is_available(s, by_server[s.id].model_id)
     ]
-    # Prefer warm (`ready`) models over cold/loading ones (§6.9), then by server id.
-    cands.sort(key=lambda t: (0 if t[1].status == ModelStatus.ready else 1, t[0].id))
+    # #64: a server that answers `false` is not a candidate for this request at all. Unknown
+    # rows are kept — dropping them would 400 every model on an engine that reports nothing.
+    cands = [(s, sm) for s, sm in cands if not capability_gap(sm, protocol, requirements)]
+    # Capable, then warm, then server id (§6.9, #64): an engine that reported the capability beats
+    # one that stayed silent, and inside that tier a resident model beats a cold one.
+    cands.sort(key=lambda t: (capability_penalty(t[1], protocol, requirements),
+                              0 if t[1].status == ModelStatus.ready else 1, t[0].id))
     return cands
 
 
@@ -184,7 +249,8 @@ async def accessible_profiles(db: AsyncSession, user_id: int) -> list[VirtualPro
 
 
 async def _match_model(
-    db: AsyncSession, servers: list[Server], requested: str, protocol: str = OPENAI
+    db: AsyncSession, servers: list[Server], requested: str, protocol: str = OPENAI,
+    requirements: Requirements | None = None,
 ) -> list[tuple[Server, ServerModel]]:
     """Resolve a possibly-prefixed concrete model id to candidates among ``servers``.
 
@@ -198,12 +264,13 @@ async def _match_model(
         prefix, rest = parts
         named = [s for s in servers if s.name == prefix]
         if named:
-            return await candidates_for_model(db, named, rest, protocol)
-    return await candidates_for_model(db, servers, requested, protocol)
+            return await candidates_for_model(db, named, rest, protocol, requirements)
+    return await candidates_for_model(db, servers, requested, protocol, requirements)
 
 
 async def _profile_candidates(
-    db: AsyncSession, servers: list[Server], profile: VirtualProfile, protocol: str = OPENAI
+    db: AsyncSession, servers: list[Server], profile: VirtualProfile, protocol: str = OPENAI,
+    requirements: Requirements | None = None,
 ) -> list[tuple[Server, ServerModel]]:
     """Gather candidates across a profile's pool, one model per server.
 
@@ -225,7 +292,7 @@ async def _profile_candidates(
         model = entry.get("model") if isinstance(entry, dict) else entry
         if not model:
             continue
-        for s, sm in await _match_model(db, servers, str(model), protocol):
+        for s, sm in await _match_model(db, servers, str(model), protocol, requirements):
             bucket = matches.setdefault(s.id, [])
             if all(existing.model_id != sm.model_id for existing in bucket):
                 bucket.append(sm)
@@ -240,6 +307,10 @@ async def _profile_candidates(
                     chosen = sm
                     break
         out.append((server_by_id[sid], chosen))
+    # #64: a pool member that denies a required capability is dropped by `_match_model` above;
+    # among the survivors a capable member is tried first, and the stable sort keeps the pool's
+    # own ranking inside each tier (pool order is the profile's ranking, #82).
+    out.sort(key=lambda t: capability_penalty(t[1], protocol, requirements))
     return out
 
 
@@ -265,7 +336,8 @@ def _profile_models(profile: VirtualProfile) -> list[str]:
 
 
 async def _unavailable_error(
-    db: AsyncSession, principal: KeyPrincipal, model_strings: list[str], protocol: str = OPENAI
+    db: AsyncSession, principal: KeyPrincipal, model_strings: list[str], protocol: str = OPENAI,
+    requirements: Requirements | None = None,
 ) -> OpenAIAPIError | None:
     """503 + exponential Retry-After when a requested model is cached on a server the principal may
     use but that is currently unavailable (offline / degraded / disabled) (#32).
@@ -279,7 +351,9 @@ async def _unavailable_error(
         return None
     unavail: list[Server] = []
     for ms in model_strings:
-        for server, _sm in await _match_model(db, all_auth, ms, protocol):
+        # Requirements ride along: a host that declares `false` is not "temporarily unavailable",
+        # it is not a host for *this* request, and telling the client to retry it would be a lie.
+        for server, _sm in await _match_model(db, all_auth, ms, protocol, requirements):
             if not _is_live(server):
                 unavail.append(server)
     if not unavail:
@@ -292,8 +366,30 @@ async def _unavailable_error(
     )
 
 
+async def _every_host_denied(
+    db: AsyncSession, principal: KeyPrincipal, model_strings: list[str], protocol: str,
+    requirements: Requirements,
+) -> bool:
+    """True when this model is hosted here, and every host answers ``false`` (#64).
+
+    Read with ``require_live=False`` on purpose: a model whose only host is degraded *and* refuses
+    tool calling is a capability answer, not an outage, so it must not come back as a 404. A model no
+    authorized server hosts at all answers False, so the caller still 404s it — "unknown" and "refused"
+    stay different facts, exactly as they are on the column. ``_match_model`` is deliberately called
+    without ``requirements`` here: the denying rows are precisely the ones we need to see.
+    """
+    all_auth = await authorized_servers(db, principal, require_live=False)
+    if not all_auth:
+        return False
+    rows: list[ServerModel] = []
+    for ms in model_strings:
+        rows.extend(sm for _s, sm in await _match_model(db, all_auth, ms, protocol))
+    return bool(rows) and all(capability_gap(sm, protocol, requirements) for sm in rows)
+
+
 async def resolve_candidates_full(
-    db: AsyncSession, principal: KeyPrincipal, requested: str, protocol: str = OPENAI
+    db: AsyncSession, principal: KeyPrincipal, requested: str, protocol: str = OPENAI,
+    requirements: Requirements | None = None,
 ) -> tuple[list[tuple[Server, ServerModel]], VirtualProfile | None]:
     """Concrete candidates (with their `ServerModel`) + the virtual profile, if any.
 
@@ -305,14 +401,25 @@ async def resolve_candidates_full(
     Retry-After when it is cached only on a currently unavailable server (#32). ``protocol``
     (#192 Seam B) narrows candidacy to servers speaking that wire protocol — servers that do
     not are not even seen by the 503 classification, so a cross-protocol request 404s.
+    ``requirements`` (#64) is the request's capability demand: it excludes candidates that answer
+    ``false``, ranks unknown ones last, and when every host of an otherwise-resolvable model has
+    refused, raises the router's own 400 `capability_not_supported`. The order of those three
+    answers is deliberate — a server that could serve this request but is offline answers 503
+    (retrying is honest), a server that refuses answers 400 (retrying is not), and a model nobody
+    hosts answers 404.
     """
     servers = await authorized_servers(db, principal)
 
     async def _fail(model_strings: list[str]) -> OpenAIAPIError:
         """404 for a genuinely unknown model; 503 + Retry-After when it lives only on an
-        unavailable server (#32)."""
-        err = await _unavailable_error(db, principal, model_strings, protocol)
-        return err if err is not None else _not_found(requested)
+        unavailable server (#32); 400 `capability_not_supported` when every host refuses (#64)."""
+        err = await _unavailable_error(db, principal, model_strings, protocol, requirements)
+        if err is not None:
+            return err
+        if requirements is not None and not requirements.is_empty() and await _every_host_denied(
+                db, principal, model_strings, protocol, requirements):
+            return capability_denied(requested, requirements)
+        return _not_found(requested)
 
     parts = split_prefixed(requested)
     if parts:
@@ -320,7 +427,7 @@ async def resolve_candidates_full(
         # 1) A prefix naming an authorized server pins to that server's copy of the model.
         named = [s for s in servers if s.name == prefix]
         if named:
-            cands = await candidates_for_model(db, named, rest, protocol)
+            cands = await candidates_for_model(db, named, rest, protocol, requirements)
             if cands:
                 return cands, None
             raise await _fail([requested])
@@ -332,19 +439,19 @@ async def resolve_candidates_full(
                 owner_profile = p
                 break
         if owner_profile is not None:
-            out = await _profile_candidates(db, servers, owner_profile, protocol)
+            out = await _profile_candidates(db, servers, owner_profile, protocol, requirements)
             if not out:
                 raise await _fail(_profile_models(owner_profile))
             return out, owner_profile
         # 3) Prefix is neither a server name nor a profile owner: the whole string is a bare
         #    engine id that legitimately contains a slash (e.g. an HF-style `org/model`).
-        cands = await candidates_for_model(db, servers, requested, protocol)
+        cands = await candidates_for_model(db, servers, requested, protocol, requirements)
         if cands:
             return cands, None
         raise await _fail([requested])
 
     # Bare id: concrete models first, then a virtual profile requested by its bare name.
-    cands = await candidates_for_model(db, servers, requested, protocol)
+    cands = await candidates_for_model(db, servers, requested, protocol, requirements)
     if cands:
         return cands, None
 
@@ -357,7 +464,7 @@ async def resolve_candidates_full(
     chosen = own[0] if own else (matches[0] if len(matches) == 1 else None)
     if chosen is None:
         raise await _fail([requested])
-    out = await _profile_candidates(db, servers, chosen, protocol)
+    out = await _profile_candidates(db, servers, chosen, protocol, requirements)
     if not out:
         raise await _fail(_profile_models(chosen))
     return out, chosen
@@ -366,7 +473,11 @@ async def resolve_candidates_full(
 async def resolve_candidates(
     db: AsyncSession, principal: KeyPrincipal, requested: str, protocol: str = OPENAI
 ) -> list[tuple[Server, str]]:
-    """Ordered concrete (server, model-id) candidates. Kept for non-routing callers."""
+    """Ordered concrete (server, model-id) candidates. Kept for non-routing callers.
+
+    No `requirements`: listing and retrieving a model asks nothing of it (#64 gates requests,
+    not descriptions), so these stay the capability-blind views they were before.
+    """
     cands, _ = await resolve_candidates_full(db, principal, requested, protocol)
     return [(s, sm.model_id) for (s, sm) in cands]
 

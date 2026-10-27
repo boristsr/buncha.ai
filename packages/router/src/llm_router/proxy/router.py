@@ -65,12 +65,15 @@ from . import multipart
 from .eligibility import (
     accessible_profiles,
     authorized_servers,
+    capability_denied,
+    capability_view,
     is_live,
     model_is_available,
     resolve_candidates_full,
 )
 from .errors import OpenAIAPIError
 from .protocols import ANTHROPIC, OPENAI, parse_protocols
+from .requirements import Requirements, requirements_for
 from .transport import build_client
 from .wire import (
     _extract_cached_tokens,  # noqa: F401 — re-export: tests import the usage-shape helpers from router
@@ -738,7 +741,9 @@ async def _chain_matches(db: AsyncSession, principal: KeyPrincipal, requested: s
     return requested == state.model
 
 
-async def _sticky_choices(db: AsyncSession, state: ResponseState, principal: KeyPrincipal) -> list[Choice]:
+async def _sticky_choices(db: AsyncSession, state: ResponseState, principal: KeyPrincipal,
+                          requirements: Requirements | None = None,
+                          protocol: str = OPENAI) -> list[Choice]:
     """Hard-route a chain turn to the server holding its conversation state (§6.8). The model is
     already known to match the request (checked by ``_chain_matches``); the chain's model is
     served and the request's ``previous_response_id`` is forwarded so the engine continues it."""
@@ -771,6 +776,13 @@ async def _sticky_choices(db: AsyncSession, state: ResponseState, principal: Key
     )).first()
     if sm is None:
         sm = ServerModel(server_id=server.id, model_id=state.model, status=ModelStatus.ready)
+    if requirements is not None and not requirements.is_empty() and requirements.missing(
+            capability_view(sm, protocol)):
+        # §6.8 pins a chain to the server holding its state, so there is no other candidate to try:
+        # a server that refuses this request's capability must be refused rather than sent an engine
+        # request it will reject (#64). The client hears which capability, and the chain stays intact
+        # for a turn that does not need it.
+        raise capability_denied(state.model, requirements)
     return [Choice(server, state.model, sm)]
 
 
@@ -890,6 +902,12 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                     400, f"Missing '{field}' field", "invalid_request_error", param=field,
                 )
 
+    # #64: what this request needs of the model, read from its door and its body before any later
+    # rewrite (stored defaults, the resolved-model swap) changes it. It gates candidacy — a server
+    # that declares `false` is not a candidate, one that stayed silent only ranks last — and it is
+    # why a capability refusal here is the router's own answer instead of an engine's opaque 4xx.
+    requirements = requirements_for(endpoint.protocol, path, payload)
+
     request_priority = parse_request_priority(request.headers.get("x-priority"))
     rank = priority_rank(principal.priority, request_priority)
 
@@ -913,12 +931,14 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             )
         if await _chain_matches(db, principal, requested, state):
             try:
-                choices = await _sticky_choices(db, state, principal)
+                choices = await _sticky_choices(db, state, principal, requirements,
+                                                endpoint.protocol)
             except OpenAIAPIError as exc:
-                if exc.status >= 500:
-                    # The chain's own server went offline: `sticky_target_unavailable`
-                    # (503) is an out-of-queue refusal like any other — one null-server
-                    # row, with the chain's model as `model_resolved` (#133).
+                if exc.status >= 500 or exc.code == "capability_not_supported":
+                    # Either the chain's own server went offline (`sticky_target_unavailable`,
+                    # 503) or it refuses this request's capability (#64, 400). Both are
+                    # out-of-queue refusals the router answered before any engine attempt: one
+                    # null-server row, with the chain's model as `model_resolved` (#133).
                     _record_refusal(
                         principal, logged_model, None, status=exc.status,
                         error_class=exc.code or "server_error", model_resolved=state.model,
@@ -933,10 +953,14 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
         cands: list[tuple[Server, ServerModel]] | None = None
         if requested is not None:
             try:
-                cands, profile = await resolve_candidates_full(db, principal, requested, protocol=endpoint.protocol)
+                cands, profile = await resolve_candidates_full(
+                    db, principal, requested, protocol=endpoint.protocol, requirements=requirements)
             except OpenAIAPIError as exc:
                 if not endpoint.fanout:
-                    if exc.status >= 500:
+                    # 5xx refusals are out-of-queue rows (#133); #64's capability refusal is too —
+                    # the router answered before any engine attempt, and `server_id` stays NULL
+                    # because the refusal is the router's decision, not any server's failure.
+                    if exc.status >= 500 or exc.code == "capability_not_supported":
                         # `model_unavailable` (503): the model is cached on a server the
                         # principal may use, but none is live. The profile a successful
                         # pick would have produced is unobtainable here, so the profile
