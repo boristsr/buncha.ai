@@ -20,6 +20,7 @@ from ..auth.flash import clear_flash, peek_flash, set_flash
 from ..auth.keys import KeyPrincipal, clear_key_cache
 from ..auth.sessions import clear_session_cookie, set_session_cookie
 from ..auth.tokens import generate_client_key, generate_tunnel_token, hash_token, key_prefix
+from ..capabilities import parse_flags, parse_overlay
 from ..command import generate_docker_command
 from ..config import REPO_URL, get_settings
 from ..db import session_scope
@@ -61,6 +62,7 @@ from ..proxy.eligibility import (
     resolve_candidates_full,
     selected_model_ids,
 )
+from ..proxy.engines import CAP_KEYS
 from ..proxy.errors import OpenAIAPIError
 from ..proxy.protocols import ANTHROPIC, KNOWN_PROTOCOLS, OPENAI, parse_protocols
 from ..proxy.ssrf import validate_engine_url
@@ -111,23 +113,46 @@ def _iso_utc(dt: datetime | None) -> str:
 templates.env.filters["iso_utc"] = _iso_utc
 
 
+def _cap_words(flags: dict[str, bool]) -> str:
+    """Capability flags in vocabulary order, a reported `false` rendered as `no <flag>` (#64).
+
+    A `false` used to be dropped from the display as if it said nothing interesting. #64 made it
+    load-bearing: an explicit false is what excludes a model from a request that needs that flag,
+    while an absent key merely ranks it last. An operator reading this cell therefore has to see that
+    the engine said **no** — which is a different statement from its saying nothing at all.
+    """
+    return ", ".join(flag if flags[flag] else f"no {flag}" for flag in CAP_KEYS if flag in flags)
+
+
 def _cap_list(raw: str | None) -> str:
-    """Render a ``ServerModel.capabilities_json`` blob as a short human list of the flags it
-    reports true (#engine surfacing). An empty blob or a parse error renders as an empty string,
-    so the template can fall back to an em dash."""
-    if not raw:
-        return ""
-    import json
-    try:
-        caps = json.loads(raw)
-    except (ValueError, TypeError):
-        return ""
-    if not isinstance(caps, dict):
-        return ""
-    return ", ".join(flag for flag, on in caps.items() if on is True)
+    """Render a ``ServerModel.capabilities_json`` blob — the engine-reported floor (#85) — as a short
+    human list. An empty blob or a parse error renders as an empty string, so the template can fall
+    back to an em dash."""
+    return _cap_words(parse_flags(raw))
 
 
 templates.env.filters["cap_list"] = _cap_list
+
+
+def _cap_overlay_notes(raw: str | None) -> str:
+    """Render a ``ServerModel.capability_overlay_json`` blob (#64) beside the engine's floor.
+
+    Both scopes are named, because they mean different things and outrank the floor differently:
+    ``declared`` is the operator's word about the model on every door, a ``protocols`` entry is what
+    one wire was observed to do. A declared false reads as `no <flag>` for the same reason the
+    floor's does — that exclusion is exactly what an operator added on purpose. An empty overlay
+    renders as an empty string, so the template falls back to an em dash.
+    """
+    overlay = parse_overlay(raw)
+    parts: list[str] = []
+    if overlay.declared:
+        parts.append(f"declared: {_cap_words(overlay.declared)}")
+    for door in sorted(overlay.protocols):
+        parts.append(f"{door}: {_cap_words(overlay.protocols[door])}")
+    return " · ".join(parts)
+
+
+templates.env.filters["cap_overlay_notes"] = _cap_overlay_notes
 
 
 def _engine_label(raw: str | None) -> str:
@@ -2210,6 +2235,10 @@ async def models_page(
                 # #engine: the hosting server's detected family + this model's capability flags.
                 "engine_type": server_engine.get(sm.server_id),
                 "capabilities_json": sm.capabilities_json,
+                # #64: the operator's declared tags and each door's observation, shown apart from
+                # the engine's answer above — they outrank it, and a declared `false` is why a
+                # request needing that flag is refused rather than routed.
+                "capability_overlay_json": sm.capability_overlay_json,
                 "status": sm.status.value,
                 "context_length": sm.context_length,
             })

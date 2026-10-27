@@ -110,8 +110,23 @@ class RouterClient:
         return data
 
     # ---- model catalog ---------------------------------------------------------------------
-    async def list_models(self) -> list[dict[str, Any]]:
-        data: list[dict[str, Any]] = await self._call("GET", "/admin/api/v1/model-catalog")
+    async def list_models(
+        self,
+        capabilities: str | None = None,
+        protocol: str | None = None,
+        window: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Capability-aware model search (#64 step 4): `capabilities` is a comma-separated list of
+        flags, `protocol` narrows to one wire (#192), `window` the speed look-back."""
+        params: dict[str, Any] = {}
+        if capabilities:
+            params["capabilities"] = capabilities
+        if protocol:
+            params["protocol"] = protocol
+        if window:
+            params["window"] = window
+        data: list[dict[str, Any]] = await self._call("GET", "/admin/api/v1/model-catalog",
+                                                      params=params or None)
         return data
 
     # ---- model capacity --------------------------------------------------------------------

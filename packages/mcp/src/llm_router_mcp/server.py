@@ -170,9 +170,32 @@ def build_server(client: RouterClient) -> MCPServer:
         return await client.connect_instructions(server_id)
 
     @mcp.tool()
-    async def list_models() -> list[dict[str, Any]]:
-        """Concrete models routable from the servers this token manages, with exact ids."""
-        return await client.list_models()
+    async def list_models(
+        capabilities: str | None = None,
+        protocol: str | None = None,
+        window: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Concrete models routable from the servers this token manages, with exact ids.
+
+        Each row reports what the engine said (`capabilities`), what the operator declared
+        (`declared_capabilities`), what one wire was observed to do (`protocol_capabilities`), and
+        the map routing would act on (`effective_capabilities`) — plus its context window and speed.
+
+        Capabilities (#64): pass `capabilities` as a comma-separated list of flags (tools, vision,
+        audio, embedding, reasoning, structured_output) to keep only models that *say* they can do
+        all of them. A capability nobody reported is not a `false`, but it is not `true` either, so a
+        silent engine's models (oMLX publishes none) only appear once their owner declares the tag —
+        which is why an empty result means "nobody has said", not "impossible". Routing is looser:
+        it still tries an unknown candidate, last.
+
+        Protocol (#192): `protocol` = "openai" or "anthropic" evaluates the search on that door and
+        returns only servers speaking it. The Messages door always answers `embedding: false`, since
+        that API has no embeddings endpoint, so searching embeddings on it finds nothing whatever an
+        engine claims.
+
+        `window` is the speed look-back: 1h / 24h / 7d / 30d, or a number of hours.
+        """
+        return await client.list_models(capabilities=capabilities, protocol=protocol, window=window)
 
     @mcp.tool()
     async def model_capacity(model: str | None = None) -> Any:

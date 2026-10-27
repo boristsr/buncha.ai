@@ -9,22 +9,28 @@ Each row also carries a speed profile (#86) — prefill / decode / output tokens
 recent window for that model on that server, plus the server's live EWMA — so an agent ranking
 models by speed can do it from the same call it already uses to discover them. Rates are gated on a
 minimum sample count; the sample counts and window ride along so the agent knows the confidence.
+
+`capabilities=` searches that intelligence for a capability (#64 step 4), and `protocol=` evaluates
+the search against one wire (#192): both the door's observation and the server's own door membership
+then apply, so an agent looking for a Messages-door model is not pointed at an OpenAI-only engine.
 """
 from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..auth.deps import require_user
-from ..capabilities import parse_flags, parse_overlay
+from ..capabilities import parse_flags, parse_overlay, stored_capabilities
 from ..db import session_scope
 from ..models import Server, ServerModel, User, utcnow
 from ..monitor import analytics
 from ..names import public_id
 from ..proxy.eligibility import model_is_available
+from ..proxy.engines import CAP_KEYS
+from ..proxy.protocols import KNOWN_PROTOCOLS, parse_protocols
 from ..routing.metrics import metrics_registry
 from ..schemas.admin import ModelCatalogOut
 
@@ -50,12 +56,74 @@ def _capabilities(sm: ServerModel) -> dict[str, bool]:
     return parse_flags(sm.capabilities_json)
 
 
+def _capability_filter(raw: str | None) -> list[str]:
+    """Parse `capabilities=` (comma or space separated) into vocabulary flags (#64 step 4).
+
+    A flag outside the vocabulary is refused rather than quietly ignored: a misspelled search would
+    otherwise answer with an empty list that reads like an honest "no model here does that", when it
+    really means "no row has a key spelled like that".
+    """
+    if not raw or not raw.strip():
+        return []
+    flags: list[str] = []
+    for piece in raw.replace(",", " ").split():
+        flag = piece.strip().lower()
+        if flag not in flags:
+            flags.append(flag)
+    unknown = sorted(f for f in flags if f not in CAP_KEYS)
+    if unknown:
+        raise HTTPException(
+            400,
+            f"Unknown capability {', '.join(unknown)}; "
+            f"known capabilities: {', '.join(CAP_KEYS)}",
+        )
+    return flags
+
+
+def _protocol_filter(raw: str | None) -> str | None:
+    """Parse `protocol=` into a door name (#192's vocabulary); None means the door-independent view."""
+    if not raw or not raw.strip():
+        return None
+    name = raw.strip().lower()
+    if name not in KNOWN_PROTOCOLS:
+        raise HTTPException(
+            400, f"Unknown protocol {name}; known protocols: {', '.join(KNOWN_PROTOCOLS)}"
+        )
+    return name
+
+
+def _searchable(caps: dict[str, bool], required: list[str]) -> bool:
+    """Whether a row's view reports every requested flag as **true** (#64 step 4's search rule).
+
+    Deliberately stricter than the routing rule it mirrors: routing reads an absent key as *unknown*
+    and still tries that candidate, last (#64 comment 5206's decision 2). A catalog search answers
+    "which models *say* they can do this", and returning every silent engine would make that answer
+    meaningless — oMLX publishes no capability data for anything, so all of its models would look
+    able. A model nobody has reported is not findable until its owner declares the tag on
+    `PATCH /admin/api/v1/model-capabilities/{row}`, which is what that surface exists for.
+    """
+    return all(caps.get(flag) is True for flag in required)
+
+
 @router.get("", response_model=list[ModelCatalogOut])
 async def list_models(
     window: str = Query("24h", description="Speed look-back: 1h/24h/7d/30d or a number of hours."),
+    capabilities: str | None = Query(
+        None,
+        description="Keep only rows whose effective view reports every listed capability as true "
+                    f"({', '.join(CAP_KEYS)}). Comma or space separated. An unreported capability "
+                    "is not true, so a silent engine's models appear once their owner declares it.",
+    ),
+    protocol: str | None = Query(
+        None,
+        description=f"Evaluate on one door ({', '.join(KNOWN_PROTOCOLS)}): that door's observation "
+                    "outranks the engine floor, and only servers speaking that door are returned.",
+    ),
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> list[ModelCatalogOut]:
+    required = _capability_filter(capabilities)
+    door = _protocol_filter(protocol)
     stmt = select(Server).where(Server.deleted_at.is_(None))
     if not user.is_admin:
         stmt = stmt.where(Server.owner_id == user.id)
@@ -88,6 +156,14 @@ async def list_models(
         # it from the catalog exactly as /v1/models and the resolver do.
         if not model_is_available(server_by_id[sm.server_id], sm.model_id):
             continue
+        # #192 Seam B, from the catalog side: a door the server does not speak is not a route to
+        # that model, so searching on a door must not offer a model only reachable on another.
+        if door is not None and door not in parse_protocols(server_by_id[sm.server_id].protocols_json):
+            continue
+        overlay = parse_overlay(sm.capability_overlay_json)
+        effective = stored_capabilities(sm, door)
+        if not _searchable(effective, required):
+            continue
         sp = speed_map.get((sm.server_id, sm.model_id))
         m = metrics_registry.peek(sm.server_id)
         out.append(
@@ -99,7 +175,10 @@ async def list_models(
                 status=sm.status.value,
                 context_length=sm.context_length,
                 capabilities=_capabilities(sm),
-                declared_capabilities=parse_overlay(sm.capability_overlay_json).declared,
+                declared_capabilities=overlay.declared,
+                protocol_capabilities=overlay.protocols,
+                effective_capabilities=effective,
+                protocol=door,
                 engine_type=engines.get(sm.server_id),
                 prefill_tps=sp["prefill_tps"] if sp else None,
                 decode_tps=sp["decode_tps"] if sp else None,

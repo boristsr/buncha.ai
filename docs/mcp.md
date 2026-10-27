@@ -103,7 +103,7 @@ runbook for the full flow lives at
 | `regenerate_token(server_id)` | Mint a fresh `tunnel_token` + `docker_command` (shown once); invalidates the old one. |
 | `delete_server(server_id)` | Soft-delete (tombstone); metrics and request attribution are preserved. |
 | `connect_instructions(server_id)` | Copy-pasteable agent command **without** rotating the token (non-destructive). |
-| `list_models()` | Concrete models routable from this token's servers, with exact `<server>/<model_id>` ids, plus a speed profile (#86): prefill/decode/output tokens-per-second and the sample counts behind them. Capabilities arrive as two layers so you can tell who said what — `capabilities` is the engine's own answer (#85), `declared_capabilities` the operator's word, which outranks it (#64); an absent flag is unknown, not unsupported. |
+| `list_models(capabilities=None, protocol=None, window=None)` | Concrete models routable from this token's servers, with exact `<server>/<model_id>` ids, plus a speed profile (#86): prefill/decode/output tokens-per-second and the sample counts behind them. Capabilities arrive in three layers so you can tell who said what — `capabilities` is the engine's own answer (#85), `declared_capabilities` the operator's word, `protocol_capabilities` what one wire was observed to do, and `effective_capabilities` the map routing acts on, precedence declared > door > floor (#64); an absent flag is unknown, not unsupported. `capabilities="tools,vision"` keeps only models that *say* they can do all of them, and `protocol` evaluates the search on one door and returns only servers speaking it — so a silent engine's models are findable only once their owner declared the tag, and embeddings on the `anthropic` door never match (the Messages API has no embeddings endpoint). `window` is the speed look-back: 1h / 24h / 7d / 30d. |
 | `model_capacity(model=None)` | Concurrency a model can back: live servers offering it × their `max_concurrent`. Omit `model` for all models; pass a bare model id for one model + its contributing servers. |
 
 ## The configure-a-live-server flow
@@ -124,7 +124,8 @@ Two admin endpoints back the tools and are also usable directly by scripts:
 
 - `GET /admin/api/v1/model-catalog` — the discovered-model catalog scoped to the caller
   (own servers, or all for an admin): `public_id`, `server`, `model_id`, `status`,
-  `context_length`. (Distinct from the admin-only `GET /admin/api/v1/models` cost table.)
+  `context_length`, the capability layers and `engine_type`, plus `?capabilities=` / `?protocol=`
+  to search them (#64, #192). (Distinct from the admin-only `GET /admin/api/v1/models` cost table.)
 - `GET /admin/api/v1/model-capacity` and `GET /admin/api/v1/model-capacity/{model_id}` — per-model
   concurrency capacity (#83): live, enabled servers offering the model × their `max_concurrent`,
   with the contributing servers listed. `404` when no live server offers the model.

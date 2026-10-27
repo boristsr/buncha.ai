@@ -336,6 +336,16 @@ class ModelCatalogOut(BaseModel):
     # `capabilities` so a reader can tell who said what — an engine that reports nothing (oMLX)
     # leaves `capabilities` empty while a declared tag still says the model embeds.
     declared_capabilities: dict[str, bool] = {}
+    # What a fingerprint cycle showed about a single wire (#64), keyed by protocol name. Reported
+    # apart because these facts are door-scoped: a door that demonstrably cannot embed says nothing
+    # about the model, nor about the other door.
+    protocol_capabilities: dict[str, dict[str, bool]] = {}
+    # The map routing would act on for the `protocol` field below: declared > that door's
+    # observation > engine floor. This is what the catalog's `capabilities=` filter matches, so a
+    # search for a capability and a request needing it are answered from the same view.
+    effective_capabilities: dict[str, bool] = {}
+    # The door the caller searched on, echoed back (None = the door-independent view).
+    protocol: str | None = None
     engine_type: str | None = None  # detected engine family of the hosting server (#87)
     # Speed (#86): tokens/sec over a recent window for this model on this server, from served
     # requests. A rate is None when too few samples produced it (see `samples` / per-metric counts);

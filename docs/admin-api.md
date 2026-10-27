@@ -668,10 +668,22 @@ your word in place.
 - `GET /model-catalog` → `ModelCatalogOut` rows: the concrete models you can route to, with the exact
   `public_id` (`<server>/<model_id>`) to send to `/v1`, plus `context_length`, normalized
   `capabilities` (#85 — the engine's floor), `declared_capabilities` (#64 — the operator's word, which
-  outranks it) and the hosting server's `engine_type` (#87). Each row also carries a speed
+  outranks it), `protocol_capabilities` (#64 — what a single wire was observed to do, keyed by
+  protocol), `effective_capabilities` (#64 — the map routing acts on: declared > that door's
+  observation > floor) and the hosting server's `engine_type` (#87). Each row also carries a speed
   profile (#86) — `prefill_tps` / `decode_tps` / `output_tps` / `ewma_tps` over `window` (default
   `24h`) with the `samples` behind each rate — so an agent can rank models by speed from the same
   call it uses to discover them.
+- `GET /model-catalog?capabilities=tools,vision` searches that capability intelligence (#64), and
+  `?protocol=anthropic` evaluates it on one wire (#192). A row is kept when its
+  `effective_capabilities` reports **every** listed flag as `true`, and with a protocol given only
+  servers speaking that door are returned — the same narrowing as routing, so a search cannot offer a
+  model the caller could not reach on that wire. Two consequences worth knowing: an unreported flag is
+  not `true`, so a silent engine's models (oMLX publishes nothing) become findable only once their
+  owner declares the tag; and `capabilities=embedding&protocol=anthropic` finds nothing, because the
+  Messages API has no embeddings endpoint at all. A flag or protocol outside the vocabulary answers
+  `400` naming the known names, rather than returning an empty list that would look like "no model
+  here does that". Routing is looser on purpose: an unknown candidate is still tried, last.
 - `GET /model-capacity` → `ModelCapacityOut` rows (#83): for each model, `capacity` = the sum of
   `max_concurrent` across the **live, enabled** servers offering it, and `servers[]` naming each
   contributor. Use it to self-throttle instead of guessing.
