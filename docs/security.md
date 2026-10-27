@@ -134,6 +134,17 @@ Log in immediately after first boot and change the password.
   hidden form field) on every mutating form.
 * Ownership is enforced on servers, keys, and profiles: a non-admin only sees and edits their
   own resources.
+* **Sharing a server makes it routable, not readable** (#206). `analytics.sees_server_detail()`
+  (owner-or-admin) is the read-side of that write rule: a grantee keeps the server's id, name,
+  connect mode and health status, and gets `null` for its capacity, live queue, served model,
+  EWMAs, owner and every windowed aggregate — `null`, never `0`, so an unknown load cannot read as
+  an idle engine. Foreign rows on the Servers page lose their model load state, context length,
+  capabilities, cost and speed, and their error log.
+* **Other tenants' identities are not shared with a server owner** (#206). A server owner's
+  analytics window includes the traffic other accounts caused on their servers — that is their
+  load — but those rows read **another user** / **another user's key** with no `user_id`/`key_id`,
+  and the aggregate tables report only how many distinct accounts or keys they cover. `client_ip`
+  is deliberately kept: it identifies a network source to diagnose, not an account (#25).
 
 ---
 

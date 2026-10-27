@@ -397,7 +397,7 @@ curl -s -X PATCH "$BASE/admin/api/v1/servers/7" \
   -d '{"protocols":["openai","anthropic"]}'
 ```
 
-### 4.4d What a shared server reveals to its grantees (#206)
+### 4.4e What a shared server reveals to its grantees (#206)
 
 Sharing a server (`share_scope = all`, or `specific` + `share_user_ids`) makes it **routable** for
 the grantee. It does not make it theirs to inspect. One rule, `analytics.sees_server_detail()`
@@ -420,10 +420,21 @@ the grantee. It does not make it theirs to inspect. One rule, `analytics.sees_se
   ids plus `routable` / `hidden` — no load state, context length, capabilities, cost or
   tokens/sec — and its *Recent errors (24h)* table is not rendered. An **admin** sees all of it,
   including which user owns the server (`shared · <username>`), because admins act on the fleet.
+- **Other tenants in a server owner's window:** an owner's analytics scope includes requests other
+  accounts made on their servers, because the counts, tokens and timings *are* their load. What is
+  theirs is the traffic; what is not is the identity behind it (#206). `/analytics/users` and
+  `/analytics/keys` fold every account that is not the viewer into a single row labelled
+  **another user** / **another user's key** with a `null` id, plus `account_count` / `key_count` so
+  the owner still knows how many accounts or keys hit them; `/analytics/requests` masks `username`
+  and `key_name` on each foreign row and sets `key_id` to `null`, so a row cannot be linked back to
+  a stranger's key. The pages render the same labels, and the request log states the rule.
+- **Stated decision — `client_ip` is kept.** A masked row still shows the address the request came
+  from: it is what an owner diagnoses an unreachable engine, an unexpected client, or an allow-list
+  against (#25), and it identifies a network source rather than an account in this router. An
+  account's key label and username say *who*; the address says *where from*, and only the first is
+  the router's own identity record.
 - **Stated decision (not a leak):** a grantee's *own* traffic rows keep the foreign server's name
-  (`/analytics/servers` — it is their own routing view of where their requests went). A server
-  owner sees aggregate counts and timings for requests other users made on their server, because
-  that is their load; what identifies those callers is handled in `/analytics/requests`.
+  (`/analytics/servers` — it is their own routing view of where their requests went).
 
 ### 4.5 Model discovery cadence + manual refresh (#81)
 
@@ -616,8 +627,16 @@ Both are scoped like the server CRUD surface: an admin sees every server, a norm
   scope; admins see everything. `summary` reports `refusals` separately from `errors` (#133).
   In `/live` and `/dashboard`, a server merely shared with the viewer (#206) reports `owned: false`
   and `null` for every owner-only field, and the in-flight / queued tiles sum only the servers the
-  caller owns. See §4.4d for the rule (`analytics.sees_server_detail()`, owner-or-admin), the
+  caller owns. See §4.4e for the rule (`analytics.sees_server_detail()`, owner-or-admin), the
   withheld field list, and what a grantee keeps.
+- `GET /analytics/users`, `/keys`, `/requests` scope a non-admin to "their own requests + the
+  requests that ran on servers they own" (#25). The **figures** of another account's traffic are
+  the server owner's load and stay; the **identities** behind them are masked (#206). In `users`
+  and `keys`, every row that is not the viewer's collapses into ONE bucket — `username`
+  `"another user"` / `key_name` "another user's key", `user_id`/`key_id` `null`, `masked: true` —
+  with `account_count` / `key_count` saying how many distinct accounts or keys it covers. In
+  `requests`, each foreign row keeps its timings, tokens and `client_ip` and loses its
+  `username`, `key_name` and `key_id`. See §4.4e.
 - `GET /analytics/refusals?window=24h` — out-of-queue refusals per model/profile (#133): count
   per refusal class and last occurrence. These RequestLog rows carry `server_id = NULL` — the
   router refused before selecting a server — so per-server views never show them; this query

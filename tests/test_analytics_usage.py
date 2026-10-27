@@ -190,16 +190,18 @@ def _seed_owner() -> dict:
 
             model = f"own-{tag}"
 
-            def log(user_id, key_id, server_id, ptok, ctok) -> RequestLog:
+            def log(user_id, key_id, server_id, ptok, ctok, client_ip=None) -> RequestLog:
                 return RequestLog(
                     ts=utcnow(), model_requested=model, model_resolved=model,
                     user_id=user_id, key_id=key_id, server_id=server_id, status=200,
                     latency_ms=100, prompt_tokens=ptok, completion_tokens=ctok,
+                    client_ip=client_ip,
                 )
 
             session.add_all([
                 log(u_o.id, k_o.id, srv.id, 10, 5),     # R1 owner on S
-                log(u_g.id, k_g.id, srv.id, 100, 200),  # R2 guest on S  (owner sees)
+                # R2 guest on S (owner sees); its source address is the owner's to know
+                log(u_g.id, k_g.id, srv.id, 100, 200, client_ip="203.0.113.7"),
                 log(u_g.id, k_g.id, None, 7, 7),        # R3 guest elsewhere (owner must not see)
                 log(u_o.id, k_o.id, None, 1, 1),        # R4 owner elsewhere (owner sees own)
             ])
@@ -218,17 +220,27 @@ def test_server_owner_sees_all_traffic_on_their_servers():
     since = utcnow() - timedelta(hours=1)
 
     # The owner sees their own requests (R1+R4) plus the guest's request that landed on their
-    # server (R2) — but NOT the guest's traffic on servers they don't own (R3).
+    # server (R2) — but NOT the guest's traffic on servers they don't own (R3). #206: the guest's
+    # contribution arrives as one masked bucket, so the owner keeps the load figure and never
+    # learns the account or the key label behind it.
     users = _run(lambda s: analytics.usage_by_user(s, since=since, user_id=info["owner_id"], limit=1000))
-    by_name = {r["username"]: r for r in users}
-    assert set(by_name) == {info["owner"], info["guest"]}
-    assert by_name[info["owner"]]["count"] == 2 and by_name[info["owner"]]["total_tokens"] == 17   # R1(15) + R4(2)
-    assert by_name[info["guest"]]["count"] == 1 and by_name[info["guest"]]["total_tokens"] == 300  # R2 only
+    assert {r["username"] for r in users} == {info["owner"], analytics.OTHER_USER}
+    own = next(r for r in users if not r["masked"])
+    assert own["user_id"] == info["owner_id"] and own["account_count"] == 1
+    assert own["count"] == 2 and own["total_tokens"] == 17                    # R1(15) + R4(2)
+    other = next(r for r in users if r["masked"])
+    assert other["user_id"] is None and other["account_count"] == 1
+    assert other["count"] == 1 and other["total_tokens"] == 300               # R2 only
+    assert info["guest"] not in {r["username"] for r in users}
 
     keys = _run(lambda s: analytics.usage_by_key(s, since=since, user_id=info["owner_id"], limit=1000))
-    kby = {r["key_name"]: r for r in keys}
-    assert set(kby) == {info["owner_key"], info["guest_key"]}
-    assert kby[info["guest_key"]]["count"] == 1  # only the request that hit the owner's server
+    assert {r["key_name"] for r in keys} == {info["owner_key"], analytics.OTHER_KEY}
+    own_key = next(r for r in keys if not r["masked"])
+    assert own_key["key_id"] is not None and own_key["key_count"] == 1
+    masked_key = next(r for r in keys if r["masked"])
+    assert masked_key["key_id"] is None and masked_key["key_count"] == 1
+    assert masked_key["count"] == 1  # only the request that hit the owner's server
+    assert info["guest_key"] not in {r["key_name"] for r in keys}
 
     # Direction is one-way: the guest (who owns nothing) sees only their own two requests,
     # never the owner's.
@@ -237,11 +249,17 @@ def test_server_owner_sees_all_traffic_on_their_servers():
     assert next(r for r in g_users if r["username"] == info["guest"])["count"] == 2  # R2 + R3
 
     # The per-request log widens the same way: the owner's log includes the guest's row on their
-    # server (R2) but not the guest's row elsewhere (R3).
+    # server (R2) but not the guest's row elsewhere (R3) — and that row carries no identity (#206).
     rows = _run(lambda s: analytics.recent_requests(s, since=since, user_id=info["owner_id"], limit=1000))
     mine = [r for r in rows if r["model"] == info["model"]]
     assert len(mine) == 3  # R1, R2, R4
-    assert sum(1 for r in mine if r["username"] == info["guest"]) == 1  # only R2
+    foreign = [r for r in mine if r["masked"]]
+    assert len(foreign) == 1  # only R2
+    assert foreign[0]["username"] == analytics.OTHER_USER
+    assert foreign[0]["key_name"] == analytics.OTHER_KEY
+    assert foreign[0]["key_id"] is None  # not linkable back to the guest's key
+    assert foreign[0]["client_ip"] is not None  # a masked row is still diagnosable as a source
+    assert sum(1 for r in mine if r["username"] == info["guest"]) == 0
 
 
 # --------------------------------------------------------------------------- SSR + REST surfaces

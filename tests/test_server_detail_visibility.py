@@ -20,6 +20,7 @@ non-empty one is proof of withholding rather than of an empty table.
 from __future__ import annotations
 
 import asyncio
+import html as html_lib
 import os
 import re
 import uuid
@@ -29,9 +30,11 @@ from fastapi.testclient import TestClient
 from sqlmodel import select
 
 from llm_router import models
+from llm_router.auth.tokens import generate_client_key, hash_token
 from llm_router.db import get_engine, get_session_factory
 from llm_router.main import app
 from llm_router.models import (
+    ClientKey,
     ConnectMode,
     ModelAccessMode,
     ModelStatus,
@@ -380,6 +383,18 @@ def _seed_models(info: dict) -> None:
     asyncio.run(_go())
 
 
+def _rows_text(page: str, start: str) -> str:
+    """Text of the first table at or after `start`, tags stripped and entities unescaped.
+
+    Scoping an assertion to one table keeps it from being satisfied by a legend or a privacy note
+    elsewhere on the page, and unescaping undoes Jinja's autoescape of the mask label's apostrophe
+    (`another user&#39;s key`) so the test can name it the way a reader sees it.
+    """
+    i = page.index(start)
+    segment = page[i:page.index("</table>", i)]
+    return html_lib.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", segment)))
+
+
 def _card(html: str, sid: int) -> str:
     """One server card's markup, so an assertion cannot be satisfied by another server — or by
     the per-server stats table above the cards, which prints the same `#id`."""
@@ -428,3 +443,86 @@ def test_the_owner_keeps_the_full_model_table_and_error_log():
         admin_html = c.get("/servers").text
     admin_card = _card(admin_html, info["sid"])
     assert "Recent errors (24h)" in admin_card and CTX in admin_card
+
+
+# --------------------------------------------------------------------------- the request log
+GUEST_KEY = "grant-private-key"
+GUEST_IP = "203.0.113.7"
+
+
+def _seed_guest_request(info: dict) -> None:
+    """A request the grantee made on the owner's server, under their own key and address: the
+    owner must see that it happened and what it cost, without seeing who or which key did it."""
+
+    async def _go() -> None:
+        factory = get_session_factory()
+        async with factory() as session:
+            key = ClientKey(user_id=info["grant_id"], name=GUEST_KEY,
+                            key_hash=hash_token(generate_client_key()), key_prefix="sk-lr-xyz")
+            session.add(key)
+            await session.commit()
+            await session.refresh(key)
+            session.add(RequestLog(
+                ts=utcnow() - timedelta(minutes=5), model_requested=info["name"],
+                model_resolved=info["name"], user_id=info["grant_id"], key_id=key.id,
+                server_id=info["sid"], status=200, latency_ms=321.0, ttft_ms=44.0,
+                prompt_tokens=60, completion_tokens=12, client_ip=GUEST_IP,
+            ))
+            await session.commit()
+
+    asyncio.run(_go())
+
+
+def test_a_server_owner_sees_other_tenants_load_but_not_their_identity():
+    info = _seed(uuid.uuid4().hex[:8])
+    _seed_guest_request(info)
+
+    with TestClient(app) as c:
+        _login_viewer(c, info, "peer")          # the server's owner
+        req_html = c.get("/requests").text
+        ana_html = c.get("/analytics?window=24").text
+
+    log = _rows_text(req_html, '<table class="data request-log">')
+    assert GUEST_IP in log                          # the address is how you diagnose a server
+    assert "another user's key" in log and "another user" in log
+    assert GUEST_KEY not in log and info["grant"] not in log
+    assert "another user · 1 account(s)" in _rows_text(ana_html, "<h2>By user</h2>")
+    assert "another user's key · 1 key(s)" in _rows_text(ana_html, "<h2>By API key</h2>")
+    assert "another user" in _rows_text(ana_html, "<h2>By user</h2>")
+    assert GUEST_KEY not in ana_html and info["grant"] not in ana_html
+
+    # The same over REST, so an agent cannot read what the page hides.
+    with TestClient(app) as c:
+        _login_viewer(c, info, "peer")
+        rows = c.get("/admin/api/v1/analytics/requests?window=24h").json()
+        users = c.get("/admin/api/v1/analytics/users?window=24h").json()
+        keys = c.get("/admin/api/v1/analytics/keys?window=24h").json()
+    # Two of the four rows in the owner's window are the grantee's (the seeded one and the keyed
+    # one): both are load for the owner, neither may say who made it.
+    foreign = [r for r in rows if r["masked"]]
+    assert len(foreign) == 2 and all(r["key_id"] is None for r in foreign)
+    assert {r["username"] for r in users} == {info["peer"], analytics.OTHER_USER}
+    # The owner's seeded rows carry no key, so they stay the anonymous row they always were; only
+    # the grantee's keyed traffic is folded into the mask.
+    assert {r["key_name"] for r in keys} == {analytics.OTHER_KEY, None}
+
+    # The owner's own rows are never masked, and their own key label still shows.
+    own = [r for r in rows if not r["masked"]]
+    assert len(own) == 2 and all(r["username"] == info["peer"] for r in own)
+
+
+def test_an_admin_and_the_account_itself_still_see_the_names():
+    info = _seed(uuid.uuid4().hex[:8])
+    _seed_guest_request(info)
+
+    with TestClient(app) as c:
+        _login_as(c, ADMIN_USER, ADMIN_PASS)
+        admin = _rows_text(c.get("/requests").text, '<table class="data request-log">')
+    assert GUEST_KEY in admin and info["grant"] in admin
+    assert "another user" not in admin            # an admin runs the fleet, so it names everyone
+
+    with TestClient(app) as c:
+        _login_viewer(c, info, "grant")
+        own = _rows_text(c.get("/requests").text, '<table class="data request-log">')
+    assert GUEST_KEY in own and info["grant"] in own
+    assert "another user's key" not in own        # their own rows are never masked

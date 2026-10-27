@@ -10,8 +10,9 @@ from __future__ import annotations
 
 from collections import defaultdict
 from datetime import datetime, timedelta
+from typing import Any, cast
 
-from sqlalchemy import case, func, or_
+from sqlalchemy import ColumnElement, case, func, or_
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -50,6 +51,25 @@ def sees_server_detail(owner_id: int | None, user_id: int | None, is_admin: bool
     it?", which `GET /admin/api/v1/servers` already refuses to hand over for a foreign server.
     """
     return is_admin or (user_id is not None and owner_id == user_id)
+
+
+# Who a request row belongs to, from the point of view of a viewer who is not an admin (#206).
+# A server owner's analytics window deliberately includes other tenants' traffic that landed on
+# their servers — the counts, tokens and timings are their load picture and stay — but the
+# *identity* of the account or key behind those rows is not theirs to know. A masked row says so
+# with one of these labels instead of naming a stranger. `client_ip` is kept: the address a
+# request came from is what the owner diagnoses an outage or an allow-list against (#25), and it
+# identifies a network source, not an account in this router.
+OTHER_USER = "another user"
+OTHER_KEY = "another user's key"
+# Request/user/key ids are primary keys starting at 1, so 0 is a safe SQL sentinel for "the bucket
+# of everyone who is not me" — it can never collide with a real id.
+_OTHER_BUCKET = 0
+
+
+def is_foreign_row(row_user_id: int | None, viewer_id: int | None) -> bool:
+    """True when a request row belongs to somebody other than the viewer (admins pass None)."""
+    return viewer_id is not None and row_user_id != viewer_id
 
 
 def _window(conds: list, since: datetime, user_id: int | None) -> list:
@@ -241,35 +261,52 @@ async def usage_by_user(
     """Requests + tokens grouped by the account that made them.
 
     Admins (``user_id=None``) see every account. A non-admin sees their own requests plus every
-    request that landed on a server they own, so the table also lists the other accounts that
-    used their servers. A NULL ``user_id`` (a request made under a cached principal) surfaces as
+    request that landed on a server they own — the load on their servers — but #206 folds every
+    account that is not the viewer into ONE masked row (`username` = `OTHER_USER`, `user_id` =
+    None, `masked` = True): the owner keeps the figures they need (requests, errors, tokens, mean
+    latency, and `account_count` = how many distinct accounts the bucket covers) without learning who
+    those accounts are. A NULL ``user_id`` (a request made under a cached principal) surfaces as
     an anonymous row, and only for admins.
     """
     conds = _window([], since, user_id)
     err = case((or_(RequestLog.status >= 400, RequestLog.error_class.is_not(None)), 1), else_=0)
+    # Both branches are SQL *expressions*; SQLModel types a mapped attribute as its value type,
+    # so the plain-column arm needs narrowing to the column-element type the `case` arm has.
+    uid_expr: ColumnElement[Any]
+    name_expr: ColumnElement[Any]
+    if user_id is None:
+        uid_expr, name_expr = (cast("ColumnElement[Any]", RequestLog.user_id),
+                               cast("ColumnElement[Any]", User.username))
+    else:
+        uid_expr = case((RequestLog.user_id == user_id, RequestLog.user_id), else_=_OTHER_BUCKET)
+        name_expr = case((RequestLog.user_id == user_id, User.username), else_=OTHER_USER)
     rows = (
         await db.exec(
             select(
-                RequestLog.user_id,
-                User.username,
+                uid_expr,
+                name_expr,
                 func.count(),
                 func.sum(err),
                 func.coalesce(func.sum(RequestLog.prompt_tokens), 0),
                 func.coalesce(func.sum(RequestLog.completion_tokens), 0),
                 func.coalesce(func.sum(RequestLog.cached_tokens), 0),
                 func.avg(RequestLog.latency_ms),
+                func.count(func.distinct(RequestLog.user_id)),
             )
             .outerjoin(User, RequestLog.user_id == User.id)
             .where(*conds)
-            .group_by(RequestLog.user_id, User.username)
+            .group_by(uid_expr, name_expr)
             .order_by(func.count().desc())
             .limit(limit)
         )
     ).all()
     return [
         {
-            "user_id": uid,
+            # The sentinel id is reported as None: a masked row must not be linkable to an account.
+            "user_id": None if uid == _OTHER_BUCKET else uid,
             "username": username,
+            "masked": uid == _OTHER_BUCKET,
+            "account_count": int(accounts or 0),
             "count": int(cnt),
             "errors": int(errs or 0),
             "prompt_tokens": int(ptok or 0),
@@ -279,7 +316,7 @@ async def usage_by_user(
             "uncached_tokens": int(ptok or 0) - int(cached or 0),
             "avg_latency_ms": round(avg, 1) if avg is not None else None,
         }
-        for uid, username, cnt, errs, ptok, ctok, cached, avg in rows
+        for uid, username, cnt, errs, ptok, ctok, cached, avg, accounts in rows
     ]
 
 
@@ -289,34 +326,48 @@ async def usage_by_key(
     """Requests + tokens grouped by the API key that made them.
 
     Scoped the same way as ``usage_by_user``: admins see every key; a non-admin sees their own
-    keys plus the keys of other accounts that used a server they own. A NULL ``key_id`` (a
-    request with no key attribution) surfaces as an anonymous row, and only for admins.
+    keys plus the traffic of other accounts that used a server they own — which #206 folds into
+    one masked row (`key_name` = `OTHER_KEY`, `key_id` = None, `masked` = True, `key_count` =
+    how many distinct keys it covers). A server owner keeps the load numbers; another tenant's key *label*
+    is not theirs to read. A NULL ``key_id`` (a request with no key attribution) surfaces as an
+    anonymous row, and only for admins.
     """
     conds = _window([], since, user_id)
     err = case((or_(RequestLog.status >= 400, RequestLog.error_class.is_not(None)), 1), else_=0)
+    kid_expr: ColumnElement[Any]
+    name_expr: ColumnElement[Any]
+    if user_id is None:
+        kid_expr, name_expr = (cast("ColumnElement[Any]", RequestLog.key_id),
+                               cast("ColumnElement[Any]", ClientKey.name))
+    else:
+        kid_expr = case((RequestLog.user_id == user_id, RequestLog.key_id), else_=_OTHER_BUCKET)
+        name_expr = case((RequestLog.user_id == user_id, ClientKey.name), else_=OTHER_KEY)
     rows = (
         await db.exec(
             select(
-                RequestLog.key_id,
-                ClientKey.name,
+                kid_expr,
+                name_expr,
                 func.count(),
                 func.sum(err),
                 func.coalesce(func.sum(RequestLog.prompt_tokens), 0),
                 func.coalesce(func.sum(RequestLog.completion_tokens), 0),
                 func.coalesce(func.sum(RequestLog.cached_tokens), 0),
                 func.avg(RequestLog.latency_ms),
+                func.count(func.distinct(RequestLog.key_id)),
             )
             .outerjoin(ClientKey, RequestLog.key_id == ClientKey.id)
             .where(*conds)
-            .group_by(RequestLog.key_id, ClientKey.name)
+            .group_by(kid_expr, name_expr)
             .order_by(func.count().desc())
             .limit(limit)
         )
     ).all()
     return [
         {
-            "key_id": kid,
+            "key_id": None if kid == _OTHER_BUCKET else kid,
             "key_name": name,
+            "masked": kid == _OTHER_BUCKET,
+            "key_count": int(keys or 0),
             "count": int(cnt),
             "errors": int(errs or 0),
             "prompt_tokens": int(ptok or 0),
@@ -326,7 +377,7 @@ async def usage_by_key(
             "uncached_tokens": int(ptok or 0) - int(cached or 0),
             "avg_latency_ms": round(avg, 1) if avg is not None else None,
         }
-        for kid, name, cnt, errs, ptok, ctok, cached, avg in rows
+        for kid, name, cnt, errs, ptok, ctok, cached, avg, keys in rows
     ]
 
 
@@ -892,7 +943,14 @@ async def recent_requests(
     time, tokens, and derived prefill/decode rates — joined so tombstoned names survive.
 
     `errors_only=True` (#125) restricts the listing to failed attempts (see `_failed`).
-    `server_ids` restricts it further to those servers' dispatches."""
+    `server_ids` restricts it further to those servers' dispatches.
+
+    A row belonging to somebody other than the viewer — another account's request that landed on
+    a server the viewer owns — keeps its timings and token counts (that is the owner's load) but
+    loses its identities (#206): `key_name`/`username` become `OTHER_KEY`/`OTHER_USER` and
+    `key_id` becomes None, so the row cannot be linked back to a stranger's key. `masked` says
+    which rows are masked; `client_ip` stays, because diagnosing a server is what an owner needs
+    it for."""
     conds = _window([], since, user_id)
     if errors_only:
         conds = _failed(conds)
@@ -919,9 +977,14 @@ async def recent_requests(
         uncached = None
         if log.prompt_tokens is not None and cached is not None:
             uncached = log.prompt_tokens - cached
+        # #206: another account's row keeps its timings and token counts — that is the server
+        # owner's load picture — while the account and key behind it stay that account's own.
+        foreign = is_foreign_row(log.user_id, user_id)
         out.append({
             "id": log.id, "ts": log.ts,
-            "client_ip": log.client_ip, "key_id": log.key_id, "key_name": key_name, "username": username,
+            "client_ip": log.client_ip, "key_id": None if foreign else log.key_id,
+            "key_name": OTHER_KEY if foreign else key_name,
+            "username": OTHER_USER if foreign else username, "masked": foreign,
             "model": log.model_requested, "model_resolved": log.model_resolved,
             "server_id": log.server_id, "server_name": server_name,
             "status": log.status, "error_class": log.error_class,

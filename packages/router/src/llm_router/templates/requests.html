@@ -8,7 +8,7 @@
     <a class="{{ 'active' if window == 24 else '' }}" href="/requests?window=24">24h</a> ·
     <a class="{{ 'active' if window == 168 else '' }}" href="/requests?window=168">7d</a> ·
     <a class="{{ 'active' if window == 720 else '' }}" href="/requests?window=720">30d</a>
-    — last {{ window }} hour{{ 's' if window != 1 else '' }}{% if not user.is_admin %} for your requests{% endif %}. Latest 100 requests.
+    — last {{ window }} hour{{ 's' if window != 1 else '' }}{% if not user.is_admin %} for your requests and the requests that ran on servers you own{% endif %}. Latest 100 requests.
   </p>
   <p class="muted">
     View:
@@ -20,6 +20,14 @@
   <p class="muted">
     Request logs record metadata only (model, status, latency, token counts) — never prompt or completion text.
   </p>
+  {% if not user.is_admin %}
+    <p class="muted">
+      A row from another account that ran on a server you own keeps its timings and token counts —
+      that is your load — and reads "another user" / "another user's key" instead of naming them
+      (#206). The client address stays: it is how you diagnose a server, and it identifies a
+      network source, not an account here.
+    </p>
+  {% endif %}
 
   {% if requests %}
     <div class="table-scroll">
@@ -38,8 +46,19 @@
           <tr>
             <td><time class="ts" datetime="{{ r.ts | iso_utc }}">{{ r.ts.strftime('%m-%d %H:%M:%S') }}</time></td>
             <td><code>{{ r.client_ip or '—' }}</code></td>
-            <td>{% if r.key_name or r.key_id is not none %}{{ r.key_name or '' }} <span class="muted">#{{ r.key_id }}</span>{% else %}—{% endif %}</td>
-            <td>{{ r.username or '—' }}</td>
+            {# #206: a masked row is another account's request that landed on YOUR server. The
+               timings and tokens are yours to read (it is your load); the account and the key
+               label are theirs, so the row names neither. #}
+            <td>
+              {% if r.masked %}
+                <span class="muted" title="Another account's request that ran on your server (#206): its timings and tokens are your load, its key label and username are not yours to read.">{{ r.key_name }}</span>
+              {% elif r.key_name or r.key_id is not none %}
+                {{ r.key_name or '' }} <span class="muted">#{{ r.key_id }}</span>
+              {% else %}
+                —
+              {% endif %}
+            </td>
+            <td>{% if r.masked %}<span class="muted" title="Another account ran this on your server (#206): you see the load it caused, not who they are.">{{ r.username }}</span>{% else %}{{ r.username or '—' }}{% endif %}</td>
             <td>{{ r.model }}</td>
             <td>{% if r.server_name or r.server_id is not none %}{{ r.server_name or '' }} <span class="muted">#{{ r.server_id }}</span>{% else %}—{% endif %}</td>
             <td class="{{ 'badge-err' if r.status >= 400 else 'badge-ok' }}">{{ r.status }}</td>

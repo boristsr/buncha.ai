@@ -78,7 +78,7 @@
       <tbody>
         {% for row in by_user %}
           <tr>
-            <td>{% if row.username or row.user_id is not none %}{{ row.username or '' }} <span class="muted">#{{ row.user_id }}</span>{% else %}anonymous{% endif %}</td>
+            <td>{% if row.masked %}<span class="muted" title="Everything that ran on your servers from accounts other than yours (#206): the load is yours to read, the accounts are not.">{{ row.username }} · {{ row.account_count }} account(s)</span>{% elif row.username or row.user_id is not none %}{{ row.username or '' }} <span class="muted">#{{ row.user_id }}</span>{% else %}anonymous{% endif %}</td>
             <td>{{ row.count | nsep }}</td>
             <td>{{ row.errors | nsep }}</td>
             <td>{{ row.prompt_tokens | nsep }}</td>
@@ -102,7 +102,7 @@
       <tbody>
         {% for row in by_key %}
           <tr>
-            <td>{% if row.key_name or row.key_id is not none %}{{ row.key_name or '' }} <span class="muted">#{{ row.key_id }}</span>{% else %}anonymous{% endif %}</td>
+            <td>{% if row.masked %}<span class="muted" title="Keys other accounts used on your servers (#206): their labels are theirs, the load they caused on your engine is yours.">{{ row.key_name }} · {{ row.key_count }} key(s)</span>{% elif row.key_name or row.key_id is not none %}{{ row.key_name or '' }} <span class="muted">#{{ row.key_id }}</span>{% else %}anonymous{% endif %}</td>
             <td>{{ row.count | nsep }}</td>
             <td>{{ row.errors | nsep }}</td>
             <td>{{ row.prompt_tokens | nsep }}</td>
