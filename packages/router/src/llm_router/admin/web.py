@@ -967,9 +967,10 @@ async def servers_register(
     validate_csrf(request, csrf_token)
     # #207: a blank name is generated (`Galloping-Goliath`) instead of the literal "server", which
     # collided the moment a second server was added. The form is pre-filled with a suggestion, so a
-    # collision on a name of that shape means another operator registered it first — retry with a
-    # generated name rather than failing the form. A name the operator typed themselves stays an
-    # error: silently renaming the server they asked for would be worse than telling them.
+    # collision on a name of that shape means another operator registered it first — retry rather
+    # than failing the form, and try *their* pair with a counter first (`Galloping-Goliath-2`) so
+    # the result is still recognisably the name they submitted. A name the operator typed
+    # themselves stays an error: silently renaming the server they asked for is worse than the error.
     name = name.strip()
     renamed_from = None
     if not name:
@@ -982,7 +983,7 @@ async def servers_register(
             if not is_generated_name(name):
                 return await _redirect(request, "/servers", category="error", message=f"{taken}.")
             renamed_from = name
-            name = await free_server_name(db)
+            name = await free_server_name(db, base=name)
     engine_url = engine_url.strip() or "http://127.0.0.1:8000"
     mode = ConnectMode.direct if connect_mode == "direct" else ConnectMode.tunnel
 

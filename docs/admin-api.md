@@ -177,9 +177,11 @@ blank string — registers the server as a random `Galloping-Goliath`-style slug
 because the old literal `"server"` fallback collided on the second registration. It is
 dash-joined so the slug charset holds, and the resolver skips a name that an active server or a
 live username already owns; a taken pair gets a counter (`Galloping-Goliath-2`) rather than a
-`409`. The generated name is an ordinary editable name, but it is the server's **public-id
-prefix**: every model it serves is advertised as `Galloping-Goliath/<model>`, so pass an
-explicit name when client configs must stay stable.
+`409`. The web form pre-fills a suggestion, and if that suggestion was claimed between rendering
+and submitting, the form retries the same pair with a counter instead of failing. The generated
+name is an ordinary editable name, but it is the server's **public-id prefix**: every model it
+serves is advertised as `Galloping-Goliath/<model>`, so pass an explicit name when client configs
+must stay stable.
 
 The response is a `ServerCreated` — the server plus two **shown-once** secrets:
 

@@ -18,6 +18,7 @@ prefix as a server first and a profile owner second.
 from __future__ import annotations
 
 import random
+from collections.abc import Iterator
 
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -66,19 +67,30 @@ MAX_BASE_ATTEMPTS = 24
 MAX_COUNTER_DEPTH = 30
 
 
+def _candidate_bases(base: str | None, rng: random.Random | None) -> Iterator[str]:
+    """Names to try, in order: the caller's pair first, then fresh suggestions (#207)."""
+    if base is not None:
+        yield base
+    for _ in range(MAX_BASE_ATTEMPTS):
+        yield suggested_server_name(rng)
+
+
 async def free_server_name(
-    db: AsyncSession, *, rng: random.Random | None = None
+    db: AsyncSession, *, base: str | None = None, rng: random.Random | None = None
 ) -> str:
     """A generated server name that no active server and no live account owns (#207).
 
     The uniqueness check is global, so two operators registering at the same moment can be handed
     the same suggestion: a collision appends a counter (``Galloping-Goliath-2``) rather than
     failing, and the counter only walks a pair that is genuinely taken.
+
+    ``base`` is the pair to try first — the name the operator just submitted — so a taken
+    suggestion becomes ``Galloping-Goliath-2`` and reads as *their* name with a counter, not an
+    unrelated pair nobody was offered. Its counter walk runs before any fresh suggestion.
     """
-    for _ in range(MAX_BASE_ATTEMPTS):
-        base = suggested_server_name(rng)
+    for candidate_base in _candidate_bases(base, rng):
         for depth in range(1, MAX_COUNTER_DEPTH + 1):
-            candidate = base if depth == 1 else countered(base, depth)
+            candidate = candidate_base if depth == 1 else countered(candidate_base, depth)
             if await server_name_taken(db, candidate) is None:
                 return candidate
     raise RuntimeError(

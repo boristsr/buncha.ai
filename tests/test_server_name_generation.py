@@ -279,10 +279,14 @@ def test_web_form_prefills_a_generated_name_and_blank_registers_one():
             assert c.delete(f"/admin/api/v1/servers/{sid}").status_code == 204
 
 
-def _pin(monkeypatch, suggestion: str) -> None:
-    """Pin both callers: the page's pre-filled suggestion (`web`) and the retry's generator."""
-    monkeypatch.setattr(name_checks, "suggested_server_name", lambda rng=None: suggestion)
+def _pin(monkeypatch, suggestion: str, fresh: str = "Zooming-Zebu") -> None:
+    """Pin the page's pre-filled suggestion (`web`) and the fallback generator separately.
+
+    Using a DIFFERENT pair for the fallback proves the retry counters the submitted suggestion
+    (`Leaping-Unicorn-2`) instead of quietly handing out a fresh, unrelated pair.
+    """
     monkeypatch.setattr(web, "suggested_server_name", lambda rng=None: suggestion)
+    monkeypatch.setattr(name_checks, "suggested_server_name", lambda rng=None: fresh)
 
 
 def test_web_collision_on_a_suggestion_retries_with_a_generated_name(monkeypatch):
