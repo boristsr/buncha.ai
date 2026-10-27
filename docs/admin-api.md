@@ -735,6 +735,14 @@ carries the **effective** set (a never-probed server exports `["openai"]`), a pr
 **replaces** the stored pin, an absent key leaves it untouched, and unknown protocol names are
 dropped with a warning rather than silently unrouting a server.
 
+**A new server's name is validated on import** (#207): it must be a slug and must not be an
+active server's name or a live account's username. A violating entry is skipped and logged
+(`config_server_skipped`, counted in `servers_skipped`) instead of creating a row whose name
+contains the `/` separator — that would corrupt the first-slash split of every public model id
+on the server and make its models unroutable. Existing rows are exempt, exactly as a rename
+grandfathers a name recorded before the rule (e.g. one with spaces), so re-importing an export
+stays idempotent. Profile entries already validated the slug here.
+
 The same builder seeds the system on first boot from `data/config.yaml`.
 
 ---

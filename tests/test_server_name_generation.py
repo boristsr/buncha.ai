@@ -349,3 +349,43 @@ def test_web_rename_to_a_username_is_an_error():
             _login(c)
             assert c.delete(f"/admin/api/v1/servers/{sid}").status_code == 204
         _drop_user(user_id)
+
+# --------------------------------------------------------------------------- bulk setup (§10.2, #207)
+def test_config_import_refuses_a_name_that_breaks_the_namespace():
+    admin_id = _ensure_admin()
+    bad_slug = "bad/name-207"
+    clash = "carol207"
+    ok = f"cfg-ok-{uuid.uuid4().hex[:8]}"
+    grandfathered = "My Grandfathered Server"
+    with TestClient(app) as c:
+        _login(c)
+        user_id = _add_user(clash)
+        _insert_server(grandfathered, admin_id)
+        try:
+            doc = {
+                "version": 1,
+                "servers": [
+                    {"name": bad_slug, "connect_mode": "tunnel"},
+                    {"name": clash, "connect_mode": "tunnel"},
+                    {"name": ok, "connect_mode": "tunnel"},
+                    # A name already in the database with a space is grandfathered: re-importing
+                    # an export must stay idempotent rather than start skipping the row.
+                    {"name": grandfathered, "connect_mode": "tunnel", "max_concurrent": 5},
+                ],
+            }
+            r = c.post("/admin/api/v1/config?format=json", json=doc)
+            assert r.status_code == 200, r.text
+            result = r.json()
+            assert result["servers_created"] == 1
+            assert result["servers_skipped"] == 2
+            assert result["servers_updated"] == 1
+            names = _server_names()
+            assert ok in names and bad_slug not in names and clash not in names
+            assert grandfathered in names, "a grandfathered row must not become un-importable"
+            for wanted in (ok, grandfathered):
+                row = next(s for s in c.get("/admin/api/v1/servers").json() if s["name"] == wanted)
+                if wanted == grandfathered:
+                    assert row["max_concurrent"] == 5, "the update path must still apply fields"
+                assert c.delete(f"/admin/api/v1/servers/{row['id']}").status_code == 204
+        finally:
+            _drop_user(user_id)

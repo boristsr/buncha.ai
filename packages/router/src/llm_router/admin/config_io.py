@@ -35,10 +35,11 @@ from ..models import (
     VirtualProfile,
     VirtualStrategy,
 )
-from ..names import is_slug
+from ..names import SLUG_HINT, is_slug
 from ..proxy.protocols import KNOWN_PROTOCOLS, parse_protocols
 from ..proxy.ssrf import validate_engine_url
 from ..settings_runtime import set_runtime_setting
+from .name_checks import server_name_taken
 from .sharing import sharing_widen_check
 
 CONFIG_VERSION = 1
@@ -201,6 +202,22 @@ async def _apply_servers(db: AsyncSession, section: Any, admin_id: int, result: 
             )
         ).first()
         if existing is None:
+            # #207: bulk setup used to accept any non-empty name, so an import could create a
+            # server whose name contains the `/` separator — which corrupts `split_prefixed`'s
+            # first-slash split and makes that server's models unroutable by their public ids.
+            # REST and the web form already enforced the slug; the importer now does too, and a
+            # name that is a live account's username is refused for the same namespace reason.
+            # Both checks run only on create: a grandfathered name already in the database (e.g.
+            # one with spaces) stays importable, exactly as a rename grandfathers it.
+            if not is_slug(name):
+                log.warning("config_server_skipped", name=name, reason=SLUG_HINT)
+                result["servers_skipped"] += 1
+                continue
+            taken = await server_name_taken(db, name)
+            if taken is not None:
+                log.warning("config_server_skipped", name=name, reason=taken)
+                result["servers_skipped"] += 1
+                continue
             engine_url = str(entry.get("engine_url") or "http://127.0.0.1:8000")
             if connect_mode == ConnectMode.direct:
                 try:
