@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import uuid
 from datetime import datetime, timedelta
 
@@ -137,6 +138,16 @@ def _minute_series(user_id: int | None, minutes: int = 60) -> list[dict]:
 def _anchor() -> datetime:
     """A timestamp safely inside the current minute (seeding and querying share it)."""
     return utcnow().replace(second=0, microsecond=0) + timedelta(seconds=1)
+
+
+def _tile_value(body: str, label: str) -> str:
+    """The value rendered in the stat tile labelled `label` (#201 token group)."""
+    m = re.search(
+        r'<span class="stat-value">([^<]+)</span>\s*<span class="stat-label">' + re.escape(label) + "</span>",
+        body,
+    )
+    assert m, f"stat tile {label!r} not rendered"
+    return m.group(1)
 
 
 # --------------------------------------------------------------------------- minute_series
@@ -308,3 +319,39 @@ def test_dashboard_ssr_renders_live_tiles_graph_and_cells():
     with TestClient(app) as anon:
         landing = anon.get("/").text
         assert "Requests in flight" not in landing  # anonymous visitors keep the landing page
+
+
+def test_dashboard_ssr_renders_the_token_group():
+    """#201: output and total tokens are rendered next to cached/uncached input.
+
+    Seeded under a fresh non-admin account so the tiles describe only these rows — the
+    dashboard scopes a non-admin's summary to their own activity.
+    """
+    uname = f"tokens-{uuid.uuid4().hex[:8]}"
+    uid = _ensure_user(uname, "pw-tokens-123")
+    sid = _seed_server(uid, "ssr-tokens")
+    floor = _anchor().replace(second=0, microsecond=0)
+    _seed_logs([
+        {"user_id": uid, "server_id": sid, "model_requested": "m",
+         "ts": floor + timedelta(seconds=2), "status": 200, "latency_ms": 100.0,
+         "prompt_tokens": 12000, "completion_tokens": 3400, "cached_tokens": 200},
+        {"user_id": uid, "server_id": sid, "model_requested": "m",
+         "ts": floor + timedelta(seconds=3), "status": 200, "latency_ms": 80.0,
+         "prompt_tokens": 8000, "completion_tokens": 600},  # cached not reported (#159 NULL)
+    ])
+    with TestClient(app) as c:
+        _login_as(c, uname, "pw-tokens-123")
+        body = c.get("/").text
+    for label in ("Input (24h)", "Cached input (24h)", "Uncached input (24h)", "Output (24h)",
+                  "Total tokens (24h)"):
+        assert label in body
+    # #112 separators, and each value paired with its own tile: in 20,000 / cached 200 /
+    # uncached 19,800 (the NULL row contributes no cached) / out 4,000 / total 24,000.
+    assert _tile_value(body, "Input (24h)") == "20,000"
+    assert _tile_value(body, "Cached input (24h)") == "200"
+    assert _tile_value(body, "Uncached input (24h)") == "19,800"
+    assert _tile_value(body, "Output (24h)") == "4,000"
+    assert _tile_value(body, "Total tokens (24h)") == "24,000"
+    # The recent-activity table carries the same numbers per row (#112's "In / Out tok" cell).
+    assert "<th>In / Out tok</th>" in body
+    assert "12,000 / 3,400" in body and "8,000 / 600" in body

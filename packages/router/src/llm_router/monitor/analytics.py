@@ -60,7 +60,7 @@ def _failed(conds: list) -> list:
 
 
 async def summary(db: AsyncSession, *, since: datetime, user_id: int | None = None) -> dict:
-    """Totals, error rate, and average latency/TTFT over the window."""
+    """Totals, error rate, average latency/TTFT and token totals over the window."""
     conds = _window([], since, user_id)
     total = await db.scalar(select(func.count()).select_from(RequestLog).where(*conds)) or 0
     # #125: the error count follows `_failed` so a status-0 transport failure (engine never
@@ -92,6 +92,9 @@ async def summary(db: AsyncSession, *, since: datetime, user_id: int | None = No
         "avg_ttft_ms": round(avg_ttft, 1) if avg_ttft is not None else None,
         "prompt_tokens": int(in_tok),
         "completion_tokens": int(out_tok),
+        # #201: the whole billable volume in one number. `summary()` already summed both sides;
+        # the dashboard needs the pair (and their sum) to price a window by eye.
+        "total_tokens": int(in_tok) + int(out_tok),
         "cached_tokens": int(cached_tok),
         "uncached_tokens": int(in_tok) - int(cached_tok),
     }

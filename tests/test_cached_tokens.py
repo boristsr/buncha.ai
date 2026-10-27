@@ -138,6 +138,9 @@ def test_summary_reports_cached_and_uncached_input():
     assert s["prompt_tokens"] == 300
     assert s["cached_tokens"] == 40
     assert s["uncached_tokens"] == 260
+    # #201: the output side and the combined volume, which is what the dashboard now renders.
+    assert s["completion_tokens"] == 30
+    assert s["total_tokens"] == 330  # prompt(300) + completion(30), cached not double-counted
 
 
 def test_usage_by_user_and_key_split_cached_from_uncached():

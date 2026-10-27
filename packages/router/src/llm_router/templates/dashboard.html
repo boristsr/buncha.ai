@@ -45,6 +45,13 @@
       <span class="stat-value">{{ stats.avg_ttft_ms | nsep }}</span>
       <span class="stat-label">Avg TTFT (ms)</span>
     </div>
+    {# #201: the token group. Cached/uncached input alone cannot price a window — output was
+       already summed by analytics.summary() but never rendered here, so all four numbers plus
+       their sum are shown, following the #112 separator convention. #}
+    <div class="stat">
+      <span class="stat-value">{{ stats.prompt_tokens | nsep }}</span>
+      <span class="stat-label">Input (24h)</span>
+    </div>
     <div class="stat">
       <span class="stat-value">{{ stats.cached_tokens | nsep }}</span>
       <span class="stat-label">Cached input (24h)</span>
@@ -52,6 +59,14 @@
     <div class="stat">
       <span class="stat-value">{{ stats.uncached_tokens | nsep }}</span>
       <span class="stat-label">Uncached input (24h)</span>
+    </div>
+    <div class="stat">
+      <span class="stat-value">{{ stats.completion_tokens | nsep }}</span>
+      <span class="stat-label">Output (24h)</span>
+    </div>
+    <div class="stat">
+      <span class="stat-value">{{ stats.total_tokens | nsep }}</span>
+      <span class="stat-label">Total tokens (24h)</span>
     </div>
   </section>
 
@@ -100,7 +115,7 @@
   {% if recent %}
     <table class="data">
       <thead>
-        <tr><th>Time</th><th>Model</th><th>Server</th><th>Status</th><th>Error class</th><th>Latency</th><th>Streamed</th></tr>
+        <tr><th>Time</th><th>Model</th><th>Server</th><th>Status</th><th>Error class</th><th>Latency</th><th>In / Out tok</th><th>Streamed</th></tr>
       </thead>
       <tbody>
         {% for r in recent %}
@@ -112,6 +127,9 @@
             {# #125: why a failed row failed — upstream_5xx / transport_error / … #}
             <td>{{ r.error_class or '—' }}</td>
             <td>{{ r.latency_ms | nsep }}</td>
+            {# #201: same "In / Out tok" cell as the request log (#112), so a row's cost is
+               visible without leaving the dashboard. NULL stays an em dash (#159). #}
+            <td>{{ r.prompt_tokens | nsep }} / {{ r.completion_tokens | nsep }}</td>
             <td>{{ 'yes' if r.streamed else 'no' }}</td>
           </tr>
         {% endfor %}
