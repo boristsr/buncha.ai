@@ -14,6 +14,10 @@ name the feature each run exercised**. It is built for two jobs from the dev-app
   parallel queue) where every request tests exactly one feature, on both transports.
 - **#97 — reasoning effort:** a **reasoning** comparison that asks the SAME question at each
   reasoning-effort level per model and reports whether the knob changes output depth/length.
+- **#200 — resolution-surface and offered-load fairness:** `--bare-pct` sends the model's **bare**
+  (unqualified) id as well as the advertised namespaced one and reports the two separately, and
+  `--fair-server` gives each server an equal number of workers instead of letting the advertised id
+  count decide who gets loaded.
 - **#101 — realtime sessions:** a **realtime** mode that drives the router's WebSocket
   `/v1/realtime` turn protocol (#100) — open/close, concurrent sessions, sustained load with
   reconnects — and lines realtime sessions up against plain-HTTP and SSE request styles.
@@ -92,6 +96,7 @@ server) and, if that route errors, retries once on the other route before markin
 
 Stress:   `--requests N` (default 200)  `--concurrency N` (default 16)
           `--stream-pct PCT` (#126): ~PCT% of chat requests ride SSE, the rest JSON
+          `--bare-pct PCT` (#200): ~PCT% of requests address the model bare (unqualified)
 Soak:     `--duration SECONDS` (default 3600 = 1h)  `--concurrency N` (default 8)
           `--report-interval SECONDS` (default 30)  `--delay SECONDS` (per-request rate limiter)
           `--failfast-after N` (default 8)  `--failfast-timeout SECONDS` (default 70 — above the
@@ -100,6 +105,7 @@ Soak:     `--duration SECONDS` (default 3600 = 1h)  `--concurrency N` (default 8
           `--cool-off-max SECONDS` (default 900, escalation cap)  — see
           "Surviving an engine outage" below
           `--stream-pct PCT` (#126): ~PCT% of chat requests ride SSE, the rest JSON
+          `--bare-pct PCT` (#200): ~PCT% of requests address the model bare (unqualified)
 Batchsoak: `--duration SECONDS` (default 3600 = 1h)  `--concurrency N` (default 2 sticky workers)
           `--delay SECONDS` (default 6, per-worker floor)  `--jitter SECONDS` (default 4 added at random)
           `--sticky-min/--sticky-max N` (default 15..28 requests per model phase)  `--max-tokens N` (default 24)
@@ -110,6 +116,10 @@ Batchsoak: `--duration SECONDS` (default 3600 = 1h)  `--concurrency N` (default 
           `--retry-after-max SECONDS` (default 30; 0 disables — #182, see "Batch-affinity soak")
           `--admin-token TOKEN` (opt-in read-only per-server attribution)  `--json-out PATH`
           `--stream-pct PCT` (#126): mix transports per request — see "Batch-affinity soak" below
+          `--bare-pct PCT` (#200): mix model-id forms per request — see "Batch-affinity soak" below
+          `--per-server-concurrency N` / `--fair-server` (#200): one fairness lane per server with N
+          sticky workers each instead of the shared `--concurrency` pool — see "Per-server fairness
+          lanes" below
 Random:   `--iterations N` (default 50)  `--report-every N` (default 10)
 Features: `--feature short|long|image|tools|queue` (repeatable; default: all five)
           `--context-tokens N` (default 2048)  `--parallel N` (default 8, queue mode)
@@ -139,6 +149,9 @@ queue_events(503+504)=N                     # stress / soak only
 transport mix: N/M requests rode the SSE path (P%)      # only when a run genuinely mixed transports
 [json] requests=… ok=… rate=…%  status: …  errors: …  latency_ms p50=… p95=…
 [stream] requests=… ok=… rate=…%  status: …  errors: …  latency_ms p50=… p95=…  ttfb_ms p50=… p95=…
+id-form mix: N/M requests were sent bare (unqualified) (P%)   # only when --bare-pct mixed forms
+[bare] requests=… ok=… rate=…%  status: …  errors: …  faults: …  latency_ms p50=… p95=…
+[namespaced] requests=… ok=… rate=…%  status: …  errors: …  faults: …  latency_ms p50=… p95=…
 ```
 
 The **`attribution`** line is the one to trust when something looks alarming:
@@ -173,6 +186,15 @@ The **`transport mix`** block (#126) prints only when a run genuinely mixed tran
 `--stream-pct` run, or a `--stream` run whose pool holds embeddings): per-transport success rate,
 status/error histograms and latency — plus **TTFB** on the SSE side — so a stream-only fault cannot
 hide inside a blended average. Embeddings always count as `json` (they have no SSE form, #113).
+
+The **`id-form mix`** block (#200) prints only when a `--bare-pct` run genuinely mixed forms, and
+splits the same numbers per form. Read it as a **resolution** split rather than an engine split: a
+bare id is scored across every authorized server hosting it (and falls back to a uniquely-named
+profile, or to reading the whole string as an engine id containing a slash), so a fault or a latency
+outlier sitting in the `bare` bucket while `namespaced` stays clean is the multi-candidate path, not
+a slower engine. Unlike transports, **embeddings are eligible** here — a bare embedding id is exactly
+the case where two servers host the same id. Cool-off still keys the advertised model, so an outage
+retires both forms of a dead engine together.
 
 For a soak, a healthy run is **5xx_upstream=0, transport=0, queue_events=0, fault buckets all zero**
 with a stable `max_consecutive_failures`. A drift of 502s late in a run (100% early, degrading later)
@@ -347,6 +369,8 @@ measures dispatch, not the engine.
 | Fleet-health baseline | `soak --filter <family> --concurrency 4 --delay 0.5 --duration 3600` | steady-state stability: reconnects, `max_consecutive_failures`, late-run 5xx drift |
 | Queue stress | `stress --concurrency 16 --requests 200` — concurrency **above** total fleet capacity (sum of `max_concurrent`) | the router's admission decisions: `503 queue_full` vs `504 queue_timeout`, `queue_events` |
 | Routing & failover behaviour | `stress`, or `batchsoak --stream-pct 50`, over a warm `--filter` set | pre-first-byte rescues, per-attempt requestlog rows (#104), per-transport split (#126) |
+| Bare-id resolution coverage | `stress --bare-pct 50` (or `batchsoak --bare-pct 50`) over a surface where one id exists on two servers | multi-candidate scoring, profile-by-bare-name, engine ids containing a slash — split per form (#200) |
+| Balanced fleet load | `batchsoak --fair-server` (or `--per-server-concurrency N`) | every server offered the same load regardless of its id count, plus each lane's requests/latency/faults and `workers/max_concurrent` (#200) |
 | Feature breadth | `features` / `reasoning` / `realtime` | capability matrices and comparison tables — deliberately *not* load |
 
 **Match client patience to the router's queue settings.** A queued request waits for a slot
@@ -377,6 +401,11 @@ The client report and `RequestLog` are two views of one ledger. The rules that m
   eventual 200 row — identically on the SSE transport before the first delta (#126 twins). Client
   failures matching server-side 5xx/0 rows exactly (1:1) is the signature of *no rescue firing*;
   fewer client failures than rows means rescues happened.
+- **`model_requested` is the id the client SENT, not the id that answered (#200).** A `--bare-pct`
+  run writes bare rows (`model_requested = qwen3.5-2b`) beside namespaced ones, and the ledger's
+  `server_id` says which server actually served the bare id — so the client's `by_model` counts and
+  the `id-form mix` line reconcile against the ledger without guessing, and "which server won a
+  two-candidate id" is a query, not an inference.
 - **Some rows have no client-side twin at all.** When a candidate must load a model before serving,
   the router runs its internal warm-up probe (#103); a failed probe logs a `warm_probe_failed` row
   (502) under the requesting key even though the client never sees that probe's status. Expect the
@@ -531,14 +560,55 @@ the gate path instead of randomizing it away:
   `lat_ms_p50/p95/p99`, `model_switches`, `queue_episodes`, `cool_off_events`,
   `stall_guard_trips`, `retry_after_waits`/`retry_after_recovered` (#182), `by_fault` (#134: the fault-bucket ledger at that checkpoint — `availability`/
   `engine`/`transport`/…), `transport` (#126: the `json`/`stream` buckets, each `sent`/`ok`/
-  `by_status`/`by_error`/`by_fault`/`lat_ms_p50/p95`, plus `ttfb_ms_p50/p95` on `stream`), and `servers`
+  `by_status`/`by_error`/`by_fault`/`lat_ms_p50/p95`, plus `ttfb_ms_p50/p95` on `stream`), `forms`
+  (#200: the same shape split by id form — `bare`/`qualified`), `lanes` (#200: the same shape per
+  fairness lane, keyed by server; absent without `--per-server-concurrency`), and `servers`
   (name → `active`/`queued`/`serving`/`single_model`; empty without `--admin-token`).
+- **Mixed model-id forms per request** (`--bare-pct N`, #200) — ~N% of requests address the model
+  **bare** (`qwen3.5-2b`) and the rest use the advertised `<server>/<model>` / `<user>/<profile>` id,
+  so both resolution paths collide inside the same sticky phases and queue dynamics. Bare ids are a
+  different code path in the router: they match every authorized server hosting the id (an id on two
+  servers is a multi-candidate routing decision), then a uniquely-named profile, then an engine id
+  containing a slash. Embeddings **are** eligible here, which is exactly the shared-embedding case
+  where two servers advertise one id. The warm-up sweep always uses the advertised id — warming means
+  loading a model on the server that serves it, and a bare id may resolve elsewhere. Checkpoints carry
+  an `[id-form] bare=…(ok …) namespaced=…(ok …)` sub-line, `--json-out` a `forms` split, and the final
+  summary the `id-form mix` + `[bare]`/`[namespaced]` lines. Cool-off keys the advertised model, so an
+  outage retires both forms together.
 - **Mixed transports per request** (`--stream-pct N`, #126) — ~N% of chat requests ride SSE and the
   rest JSON inside the same sticky phases and queue dynamics, so stream and non-stream
   fault/failover behaviour collide in ONE run; embeddings are never eligible (they have no SSE form).
   Mixed checkpoints carry a `[transport] json=…(ok …) stream=…(ok …)` sub-line, every `--json-out`
   line a `transport` split (sent/ok, status+error histograms, latency, stream TTFB), and the final
   summary its `transport mix` + `[json]`/`[stream]` split lines.
+
+### Per-server fairness lanes (`--per-server-concurrency N` / `--fair-server`, #200)
+
+With the shared pool, offered load follows the advertised **id count**: 10 ids on one host and 2 on
+another means ~5:1 offered load, so a run measures the busiest host and calls it the fleet. Fairness
+mode replaces that pool with **one lane per server, `N` sticky workers each** (`--fair-server` is
+`N=1`), so every server is offered the same load:
+
+- A lane offers **only its own server's ids** — no worker can hand server A a request meant for B,
+  which is what makes the per-lane numbers mean anything.
+- **Bursts are spread one target per lane** (round-robin, distinct models), so a periodic collision
+  tests every lane's queue at once instead of piling onto the host with the most ids.
+- **Virtual profiles are spread round-robin across lanes.** A profile is served by whichever of its
+  member servers the router picks, not by one lane's server, so a lane's numbers are the load it
+  *offered*, not the server that *served* — say so in a report rather than implying otherwise.
+- The report adds per-lane requests/latency/faults (`[server] requests=…`), checkpoints add a
+  `[lanes]` line, and `--json-out` adds `lanes`. With `--admin-token` the final summary also prints
+  each lane as `workers/max_concurrent=ratio` — equal workers is what the mode guarantees, the ratio
+  is what says which server is actually **saturated** rather than which one the tool loaded hardest.
+- `--concurrency` is unused in this mode; the run prints `workers=lane_count × N`. 0 (the default)
+  keeps the shared pool, so existing run scripts are unchanged.
+
+```bash
+# every server offered the same load, one steady worker each, and half the traffic bare
+uv run python -m scripts.loadtest batchsoak --key-file /tmp/lr_key.txt \
+  --admin-token "$ADMIN_TOKEN" --fair-server --bare-pct 50 --duration 900 \
+  --out /tmp/opencode/fair.txt --json-out /tmp/opencode/fair.jsonl
+```
 
 Cool-off and fail-fast hardening behave exactly as in `soak` (#94, #134 — including the escalating
 cool-off windows and the 70 s fail-fast cap), with one batchsoak-specific twist: a sticky worker on a
@@ -649,13 +719,15 @@ priority measurement plan from #166 runs against a router instance as part of a 
 - **`random`** — representative sampling across the surface (model-id resolution, including
   namespaced `server/model` ids).
 - **`stress`** — does the router queue, balance, and fail over correctly under a burst, and does the
-  client's keep-alive pool behave at the concurrency ceiling? Watch `queue_events(503+504)`.
+  client's keep-alive pool behave at the concurrency ceiling? Watch `queue_events(503+504)`;
+  `--bare-pct 50` puts half the burst on the bare-id resolution path (#200).
 - **`soak`** — does the connection stay stable over time? Watch `reconnects(transport)`,
   `max_consecutive_failures`, and late-run 5xx drift.
 - **`batchsoak`** — the batch-affinity shape: do sticky phases keep single-model-mode engines warm,
   do the gate's defer-and-drain paths behave on phase switches and bursts, and does the fleet return
   to zero queueing during the quiet drain? Watch `model_switches`, `queue_events`, `queue_episodes`,
-  `drain_abandoned`, and the `[servers]` checkpoint lines.
+  `drain_abandoned`, and the `[servers]` checkpoint lines. `--fair-server` loads every server equally
+  and reports each lane separately; `--bare-pct` mixes the two id forms in the same run (#200).
 - **`features`** — per-capability breadth with single-feature requests (long context, images, tool
   calls, queue admission), non-stream vs stream kept comparable. Watch `skipped_4xx` (engine doesn't
   support the feature), `misses` (2xx without demonstrating it), and `queue_events` in queue mode.
