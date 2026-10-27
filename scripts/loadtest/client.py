@@ -44,6 +44,13 @@ class ModelSpec:
     owned_by: str = ""
     embedding: bool = False
     bare: bool = False
+    # True for a virtual profile (`<username>/<profile>`). The list carries no capability flag for
+    # it, so this is the advertised `created: 0` sentinel the router uses for profiles
+    # (`proxy.router.list_models`) — a heuristic like `_EMBED_ID_RE`, and a concrete model's epoch
+    # timestamp cannot collide with it. #200 uses it to build per-server lanes: `owned_by` is a
+    # server name for a concrete model and an account username for a profile, and only the first
+    # identifies a lane.
+    profile: bool = False
 
 
 def bare_id(public_id: str) -> str:
@@ -67,7 +74,8 @@ def bare_spec(spec: ModelSpec) -> ModelSpec:
     """
     if spec.bare:
         return spec
-    return ModelSpec(id=bare_id(spec.id), owned_by=spec.owned_by, embedding=spec.embedding, bare=True)
+    return ModelSpec(id=bare_id(spec.id), owned_by=spec.owned_by, embedding=spec.embedding,
+                     bare=True, profile=spec.profile)
 
 
 def qualified_spec(spec: ModelSpec) -> ModelSpec:
@@ -78,7 +86,7 @@ def qualified_spec(spec: ModelSpec) -> ModelSpec:
     if not spec.bare:
         return spec
     return ModelSpec(id=public_id_of(spec), owned_by=spec.owned_by, embedding=spec.embedding,
-                     bare=False)
+                     bare=False, profile=spec.profile)
 
 
 def public_id_of(spec: ModelSpec) -> str:
@@ -394,6 +402,7 @@ class RouterClient:
                 id=str(entry["id"]),
                 owned_by=str(entry.get("owned_by", "")),
                 embedding=bool(_EMBED_ID_RE.search(str(entry.get("id", "")))),
+                profile=entry.get("created") == 0,
             )
             for entry in data
             if isinstance(entry, dict) and entry.get("id")

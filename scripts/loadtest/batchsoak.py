@@ -14,6 +14,12 @@ such engines want to be driven, and measures the gate paths deliberately:
 - every `--burst-every` seconds a burst of `--burst-k` concurrent requests on distinct models
   collides with whatever is being served: queue caps (503 queue_full / 504 queue_timeout) are
   the intended signal, reported as queue events.
+- `--per-server-concurrency N` / `--fair-server` (#200) replaces the shared worker pool with one
+  **lane per server**, each with the same N workers, so offered load tracks servers instead of the
+  number of ids each server happens to advertise (10 ids on one host vs 2 on another used to mean
+  5:1 offered load). A lane offers only its own server's ids; virtual profiles are spread round-robin
+  across lanes. Reports add per-lane requests/latency/faults next to the #93 attribution rows, and
+  each lane's offered load as a multiple of its own `max_concurrent`.
 - per-server attribution (#93): with `--admin-token` the tool samples the read-only admin
   analytics snapshot (`GET /admin/api/v1/analytics/live`) at every checkpoint and reports each
   server's active/queued/serving_model, counting `queue_episodes` — checkpoints where any
@@ -52,12 +58,13 @@ import random
 import re
 import sys
 import time
+from dataclasses import dataclass
 from typing import Any
 
 import httpx
 
 from .client import ModelSpec, Outcome, RouterClient, percentile
-from .commands import IdFormMix, Stats, TransportMix, _header, _select, cool_window
+from .commands import IdFormMix, Stats, TransportMix, TransportStats, _header, _select, cool_window
 
 WARM_PROMPT = "warm"
 
@@ -109,6 +116,77 @@ class LiveSampler:
         await self._http.aclose()
 
 
+@dataclass(frozen=True)
+class Lane:
+    """One server's slice of a fairness run (#200): the ids that lane is allowed to offer."""
+
+    server: str
+    targets: list[ModelSpec]
+
+
+def build_lanes(models: list[ModelSpec]) -> list[Lane]:
+    """One lane per server, so offered load stops tracking the advertised id count (#200).
+
+    `GET /v1/models` advertises `<server>/<engine-id>`, and `owned_by` is the server name for a
+    concrete model but the account name for a virtual profile (`profile`, the `created: 0` sentinel),
+    so only the first identifies a lane. Concrete models lane by their own server; a profile is
+    served by whichever of its member servers the router picks rather than by one lane's server, so it
+    is spread round-robin and its offered load is attributed to the lane that ISSUED it — the honest
+    reading of a request whose placement the router decides.
+    """
+    concrete = [m for m in models if not m.profile and m.owned_by]
+    profiles = [m for m in models if m.profile]
+    servers = sorted({m.owned_by for m in concrete})
+    if not servers:
+        return []
+    by_server: dict[str, list[ModelSpec]] = {s: [m for m in concrete if m.owned_by == s] for s in servers}
+    for i, spec in enumerate(profiles):
+        by_server[servers[i % len(servers)]].append(spec)
+    return [Lane(server=s, targets=by_server[s]) for s in servers]
+
+
+def _burst_targets(units: list[tuple[Lane | None, list[ModelSpec]]], k: int,
+                   rng: random.Random) -> list[tuple[ModelSpec, Lane | None]]:
+    """A burst spread evenly across the fairness lanes, on distinct models (#200).
+
+    Sampling the whole pool at random would concentrate the burst on the server with the most ids —
+    the exact skew fairness mode exists to remove — so a collision meant to test every lane's queue
+    would land on one server instead. Round-robin over lanes, and a lane out of distinct models is
+    skipped rather than shrinking the burst.
+    """
+    live = [u for u in units if u[1]]
+    out: list[tuple[ModelSpec, Lane | None]] = []
+    picked: set[str] = set()
+    for i in range(k):
+        lane, lane_pool = live[i % len(live)]
+        fresh = [spec for spec in lane_pool if spec.id not in picked]
+        if not fresh:
+            continue
+        spec = rng.choice(fresh)
+        picked.add(spec.id)
+        out.append((spec, lane))
+    return out
+
+
+def _offered_load_line(lanes: list[Lane], workers_per_lane: int, rows: list[dict]) -> str:
+    """Each lane's offered load as a multiple of its server's own capacity (#200).
+
+    Equal workers per server is what the mode guarantees; whether that is the same LOAD for each
+    server depends on `max_concurrent`, which only the admin analytics snapshot reports — so a
+    server with capacity 1 and one with capacity 8 both get N workers, and the ratio is what tells
+    the operator which of them is actually saturated rather than which one the tool loaded hardest.
+    """
+    caps = {str(row.get("name")): row.get("max_concurrent") for row in rows}
+    parts = []
+    for lane in lanes:
+        cap = caps.get(lane.server)
+        if not cap:
+            parts.append(f"{lane.server}={workers_per_lane} worker(s)/capacity unknown")
+            continue
+        parts.append(f"{lane.server}={workers_per_lane}/{cap}={workers_per_lane / float(cap):.2f}x")
+    return "offered_load per server (workers / max_concurrent): " + "  ".join(parts)
+
+
 def _server_line(rows: list[dict]) -> str:
     parts = []
     for row in rows:
@@ -129,7 +207,7 @@ async def cmd_batchsoak(
     failfast_after: int = 8, failfast_timeout: float = 70.0,
     sampler: object | None = None, json_file: Any | None = None,
     stream_pct: float | None = None, bare_pct: float | None = None,
-    retry_after_max: float = 30.0,
+    retry_after_max: float = 30.0, per_server_concurrency: int = 0,
 ) -> int:
     try:
         models = _select(await client.list_models(), model_filter)
@@ -142,13 +220,24 @@ async def cmd_batchsoak(
         return 1
     embed_n = sum(1 for m in pool_models if m.embedding)
 
+    # #200: fairness mode replaces the shared pool with one lane per server, N workers each. The
+    # default (0) keeps the single shared pool, so every existing run script is unchanged.
+    lanes = build_lanes(pool_models) if per_server_concurrency > 0 else []
+    if per_server_concurrency > 0 and not lanes:
+        print("per-server fairness needs at least one concrete model: this key's surface is virtual "
+              "profiles only, so there is no server to build a lane from")
+        return 1
+    workers_per_lane = per_server_concurrency if lanes else concurrency
+    workers_total = workers_per_lane * len(lanes) if lanes else concurrency
+
     rng = random.Random()
     # #126: per-request transport choice; pct None → the legacy all-or-nothing `stream` flag.
     mix = TransportMix(stream_pct if stream_pct is not None else (100.0 if stream else 0.0), rng)
     forms = IdFormMix(bare_pct or 0.0, rng)  # #200: per-request id form (bare vs advertised)
     _header(
         f"Batch-affinity soak — {len(pool_models)} model(s) "
-        f"({len(pool_models) - embed_n} chat, {embed_n} embedding), {concurrency} sticky worker(s), {duration:.0f}s",
+        f"({len(pool_models) - embed_n} chat, {embed_n} embedding), {workers_total} sticky worker(s)"
+        f"{f' in {len(lanes)} fairness lane(s)' if lanes else ''}, {duration:.0f}s",
         ["batch affinity on single-model-mode servers (sticky model phases, #98)",
          "model-gate deferral + drain (every phase switch is a collision)",
          "queue caps under periodic bursts (503 queue_full / 504 queue_timeout = intended signal)",
@@ -168,7 +257,12 @@ async def cmd_batchsoak(
           "profile-by-bare-name, engine ids containing a slash — and the shared-embedding id, which "
           "has more than one candidate server" if forms.pct > 0
           else "namespaced model-id resolution only (advertised ids)"),
-         "per-server attribution via opt-in admin analytics sampling (queue_episodes)"],
+         "per-server attribution via opt-in admin analytics sampling (queue_episodes)",
+         # #200: claimed only in fairness mode, where offered load is a per-server quantity.
+         ("per-server offered-load fairness: one lane per server with an equal worker count, so the "
+          "server advertising the most ids no longer receives the most load") if lanes else
+         "offered load follows the shared worker pool across the whole surface (the id-count skew "
+          "this mode exists to remove; pass --fair-server for per-server fairness)"],
         ["warm-up: one sequential request per model before the timed phase (skipped with --no-warmup)",
          f"each worker stays on one model for {sticky_min}..{sticky_max} requests, then switches",
          f"burst of {burst_k} concurrent requests on distinct models every {burst_every:.0f}s "
@@ -180,6 +274,11 @@ async def cmd_batchsoak(
          else "admin analytics NOT sampled (pass --admin-token for per-server attribution)",
          mix.note(),  # #126: --stream-pct splits the run across transports per request
          forms.note(),  # #200: --bare-pct splits the run across id forms per request
+         (f"fairness lanes: {len(lanes)} server(s) x {workers_per_lane} worker(s) = {workers_total} "
+          "workers; a lane offers only its own server's ids, and bursts are spread one target per "
+          "lane" + (f" ({sum(1 for m in pool_models if m.profile)} virtual profile(s) spread "
+                     "round-robin across lanes)" if any(m.profile for m in pool_models) else "")
+          if lanes else f"single shared pool of {concurrency} worker(s) over all {len(pool_models)} id(s)")
     ])
 
     # ---------------------------------------------------------------- warm-up sweep
@@ -212,7 +311,16 @@ async def cmd_batchsoak(
         print(f"  warm-up done: {warmed}/{len(pool_models)} ok ({failed} failed) in {time.monotonic() - warm_start:.1f}s")
         sys.stdout.flush()
 
-    pool = [spec for spec in pool_models for _ in range(size_weight(spec.id) if weighted else 1)] or list(pool_models)
+    def lane_pool_of(targets: list[ModelSpec]) -> list[ModelSpec]:
+        return [spec for spec in targets for _ in range(size_weight(spec.id) if weighted else 1)] or list(targets)
+
+    # A worker gets the pool of ITS lane (#200); fairness off means one unit covering the whole
+    # surface, which is the pre-#200 shared pool.
+    units: list[tuple[Lane | None, list[ModelSpec]]] = (
+        [(lane, lane_pool_of(lane.targets)) for lane in lanes]
+        if lanes else [(None, lane_pool_of(pool_models))]
+    )
+    lane_stats: dict[str, TransportStats] = {lane.server: TransportStats() for lane in lanes}
     stats = Stats()
     by_model: dict[str, int] = {}
     switches = 0
@@ -263,12 +371,13 @@ async def cmd_batchsoak(
                   f"(escalation {cool_steps[spec.id]}, cap {cool_off_max:.0f}s)")
             sys.stdout.flush()
 
-    def pick(avoid: str | None = None) -> ModelSpec | None:
+    def pick(pool_list: list[ModelSpec], avoid: str | None = None) -> ModelSpec | None:
         now = time.monotonic()
-        live = [s for s in pool if cool_until.get(s.id, 0.0) <= now and (avoid is None or s.id != avoid)]
+        live = [s for s in pool_list if cool_until.get(s.id, 0.0) <= now
+                and (avoid is None or s.id != avoid)]
         if not live:
             if avoid is not None:
-                live = [s for s in pool if s.id != avoid]  # avoid one but every model is cooling: still switch
+                live = [s for s in pool_list if s.id != avoid]  # avoid one but every model is cooling: still switch
             if not live:
                 return None  # single-model surface: nothing to switch to
         return rng.choice(live)
@@ -300,7 +409,7 @@ async def cmd_batchsoak(
                            error=f"worker_error:{exc.__class__.__name__}", streamed=use_stream,
                            bare=spec.bare)
 
-    async def run_request(base: ModelSpec, feature: str) -> Outcome:
+    async def run_request(base: ModelSpec, feature: str, lane: Lane | None = None) -> Outcome:
         """Issue one request for `base` (the advertised pool entry) in this request's id form.
 
         The form is chosen per request, not per sticky phase (#200): the phase is the batch-affinity
@@ -339,6 +448,8 @@ async def cmd_batchsoak(
                         retry_after_recovered += 1
             book_model(base, outcome)  # #200: cool-off keys the advertised model, not the id form
             stats.record(outcome)
+            if lane is not None:  # #200: the lane that issued the request, not the server that served it
+                lane_stats[lane.server].record(outcome)
             by_model[spec.id] = by_model.get(spec.id, 0) + 1  # wire id, as the ledger records it
             return outcome
         finally:
@@ -346,14 +457,15 @@ async def cmd_batchsoak(
             if inflight == 0:
                 idle_event.set()  # last in-flight request landed — the drain can stop waiting
 
-    async def worker() -> None:
+    async def worker(unit: tuple[Lane | None, list[ModelSpec]]) -> None:
         # A counted switch is one the worker actually issued on (#148): the re-selection used
         # to bump `model_switches` immediately, so a final phase switch arriving right at the
         # quiet/deadline edge was counted for a phantom phase no request ever hit. The report
         # then desynced from the request trace that attribution reconciliations count against
         # (#94/#134) and made `switches == runs - 1` timing-dependent.
         nonlocal switches
-        spec = pick()
+        lane, lane_pool = unit
+        spec = pick(lane_pool)
         if spec is None:
             return
         since, sticky = 0, rng.randint(sticky_min, sticky_max)
@@ -362,11 +474,11 @@ async def cmd_batchsoak(
             if switched:
                 switches += 1  # the new phase's first request really lands on the new model
                 switched = False
-            await run_request(spec, "steady")
+            await run_request(spec, "steady", lane)
             since += 1
             cooling = cool_until.get(spec.id, 0.0) > time.monotonic()
             if since >= sticky or cooling:
-                nxt = pick(avoid=spec.id)
+                nxt = pick(lane_pool, avoid=spec.id)
                 if nxt is not None:
                     spec, since, sticky = nxt, 0, rng.randint(sticky_min, sticky_max)
                     switched = True
@@ -385,8 +497,11 @@ async def cmd_batchsoak(
             if quiet_event.is_set() or time.monotonic() >= issue_deadline:
                 return
             next_at += burst_every  # advance the schedule before firing, or bursts stack back-to-back
-            specs = rng.sample(pool_models, min(burst_k, len(pool_models)))
-            await asyncio.gather(*(run_request(spec, "burst") for spec in specs))
+            if lanes:  # #200: one target per lane, so a collision tests every lane's queue at once
+                targets = _burst_targets(units, burst_k, rng)
+            else:
+                targets = [(spec, None) for spec in rng.sample(pool_models, min(burst_k, len(pool_models)))]
+            await asyncio.gather(*(run_request(spec, "burst", lane) for spec, lane in targets))
 
     def json_line() -> None:
         if json_file is None:
@@ -399,6 +514,9 @@ async def cmd_batchsoak(
             "transport": {name: stats.buckets[name].summary() for name in ("json", "stream")},
             # #200: the same view split by id form (bare vs the advertised namespaced id).
             "forms": {name: stats.forms[name].summary() for name in ("bare", "qualified")},
+            # #200: per fairness lane — the per-server offered load, readable next to the #93 rows.
+            **({"lanes": {name: lane_stats[name].summary() for name in sorted(lane_stats)}}
+               if lane_stats else {}),
             "lat_ms_p50": percentile(list(stats.lat_window), 50),
             "lat_ms_p95": percentile(list(stats.lat_window), 95),
             "lat_ms_p99": percentile(list(stats.lat_window), 99),
@@ -454,12 +572,16 @@ async def cmd_batchsoak(
             if forms.mixed:  # #200: per-id-form counts ride every checkpoint
                 b, q = stats.forms["bare"], stats.forms["qualified"]
                 print(f"  [id-form] bare={b.total}(ok {b.ok}) namespaced={q.total}(ok {q.ok})")
+            if lane_stats:  # #200: offered load per lane rides every checkpoint
+                print("  [lanes] " + " | ".join(
+                    f"{name}={st.total}(ok {st.ok}) p50={percentile(list(st.lat_window), 50):.0f}ms "
+                    f"faults={sum(st.fault_hist.values())}" for name, st in sorted(lane_stats.items())))
             if snap_rows:
                 print(f"  [servers] {_server_line(snap_rows)}")
             sys.stdout.flush()
             json_line()
 
-    tasks = [asyncio.create_task(worker()) for _ in range(concurrency)]
+    tasks = [asyncio.create_task(worker(unit)) for unit in units for _ in range(workers_per_lane)]
     tasks.append(asyncio.create_task(burst_loop()))
     tasks.append(asyncio.create_task(reporter()))
     try:
@@ -494,8 +616,16 @@ async def cmd_batchsoak(
         print(line)
     for line in stats.form_lines():  # #200: per-id-form split (mixed runs only)
         print(line)
+    if lane_stats:  # #200: per-lane requests/latency/faults — the fairness view of the run
+        print(f"fairness lanes: {len(lanes)} server(s) x {workers_per_lane} worker(s) = "
+              f"{workers_total} workers, ids per lane: "
+              + ", ".join(f"{lane.server}={len(lane.targets)}" for lane in lanes))
+        for name in sorted(lane_stats):
+            print(f"  {lane_stats[name].line(name)}")
+        print(f"  {_offered_load_line(lanes, workers_per_lane, snap_rows)}")
     print(
-        f"queue_events(503+504)={stats.queue_events()}  duration={duration:.0f}s  concurrency={concurrency}  "
+        f"queue_events(503+504)={stats.queue_events()}  duration={duration:.0f}s  "
+        f"workers={workers_total}{f' ({len(lanes)} lane(s) x {workers_per_lane})' if lanes else ''}  "
         f"model_switches={switches}  by_model={_fmt_counter(by_model)}"
     )
     print(

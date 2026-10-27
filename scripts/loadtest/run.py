@@ -168,6 +168,19 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p_batch.add_argument("--duration", type=float, default=3600.0, help="seconds to keep loading (default 1h)")
     p_batch.add_argument("--concurrency", type=int, default=2, help="steady sticky workers (default 2)")
+    p_batch.add_argument(
+        "--per-server-concurrency", type=int, default=0, metavar="N",
+        help="per-server fairness (#200): replace the shared pool with one lane per server, N sticky "
+             "workers each, so offered load tracks servers instead of how many ids each server "
+             "advertises. A lane offers only its own server's ids; virtual profiles are spread "
+             "round-robin across lanes; bursts are spread one target per lane. 0 (default) keeps the "
+             "shared --concurrency pool",
+    )
+    p_batch.add_argument(
+        "--fair-server", dest="per_server_concurrency", action="store_const", const=1,
+        help="shorthand for --per-server-concurrency 1: exactly one steady worker per server, plus "
+             "the per-lane report (#200)",
+    )
     p_batch.add_argument("--report-interval", type=float, default=30.0)
     p_batch.add_argument("--delay", type=float, default=6.0, help="minimum seconds between a worker's requests")
     p_batch.add_argument("--jitter", type=float, default=4.0, help="extra random 0..jitter seconds on the delay")
@@ -305,13 +318,23 @@ async def _dispatch(client: RouterClient, args: argparse.Namespace, json_file: A
             failfast_timeout=args.failfast_timeout, sampler=sampler, json_file=json_file,
             stream_pct=args.stream_pct, bare_pct=args.bare_pct,
             retry_after_max=args.retry_after_max,
+            per_server_concurrency=args.per_server_concurrency,
         )
     return 2
 
 
+# Fairness mode sizes workers per lane, but the lane count only exists after /v1/models — an
+# underestimate here would throttle offered load, which is the very thing the mode measures.
+_LANE_CEILING = 16
+
+
 async def _run(args: argparse.Namespace, api_key: str, json_file: Any = None) -> int:
     # burstsoak bursts ride on top of the steady workers, so the pool must cover both at once.
-    max_connections = max(1, getattr(args, "concurrency", 8) + getattr(args, "burst_k", 0))
+    steady = getattr(args, "concurrency", 8)
+    fairness = getattr(args, "per_server_concurrency", 0)
+    if fairness > 0:
+        steady = fairness * _LANE_CEILING  # a ceiling, not a reservation: httpx opens sockets lazily
+    max_connections = max(1, steady + getattr(args, "burst_k", 0))
     async with RouterClient(
         base_url=args.base_url, api_key=api_key, timeout=args.timeout,
         max_connections=max_connections, verify=not args.insecure,
