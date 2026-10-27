@@ -28,6 +28,12 @@ such engines want to be driven, and measures the gate paths deliberately:
   the rest take JSON (embeddings are never eligible — they have no SSE form), so stream and
   non-stream fault/failover behaviour collide in ONE run under the same queue/pin dynamics. The
   report splits latency, TTFB, and error attribution per transport.
+- `--bare-pct N` (#200) mixes model-id forms per request: ~N% address the model bare
+  (`qwen3.5-2b`, resolved across every authorized server hosting it, then a uniquely-named profile)
+  and the rest use the advertised `<server>/<model>` id, so both resolution paths collide in the same
+  queue/pin dynamics and the report splits every number per form. The warm-up sweep always uses the
+  advertised id — its job is loading a model on the server that serves it, and a bare id may land on
+  a different server.
 
 The pool is every model the key advertises — **chat and embeddings both** (#113): an
 embedding-flagged model rides the same sticky-phase machinery on its own route
@@ -51,7 +57,7 @@ from typing import Any
 import httpx
 
 from .client import ModelSpec, Outcome, RouterClient, percentile
-from .commands import Stats, TransportMix, _header, _select, cool_window
+from .commands import IdFormMix, Stats, TransportMix, _header, _select, cool_window
 
 WARM_PROMPT = "warm"
 
@@ -122,7 +128,8 @@ async def cmd_batchsoak(
     cool_off: float = 60.0, cool_off_after: int = 3, cool_off_max: float = 900.0,
     failfast_after: int = 8, failfast_timeout: float = 70.0,
     sampler: object | None = None, json_file: Any | None = None,
-    stream_pct: float | None = None, retry_after_max: float = 30.0,
+    stream_pct: float | None = None, bare_pct: float | None = None,
+    retry_after_max: float = 30.0,
 ) -> int:
     try:
         models = _select(await client.list_models(), model_filter)
@@ -138,6 +145,7 @@ async def cmd_batchsoak(
     rng = random.Random()
     # #126: per-request transport choice; pct None → the legacy all-or-nothing `stream` flag.
     mix = TransportMix(stream_pct if stream_pct is not None else (100.0 if stream else 0.0), rng)
+    forms = IdFormMix(bare_pct or 0.0, rng)  # #200: per-request id form (bare vs advertised)
     _header(
         f"Batch-affinity soak — {len(pool_models)} model(s) "
         f"({len(pool_models) - embed_n} chat, {embed_n} embedding), {concurrency} sticky worker(s), {duration:.0f}s",
@@ -154,6 +162,12 @@ async def cmd_batchsoak(
           "Retry-After deferral disabled (--retry-after-max 0): every refusal books immediately"),
          "embeddings in the soak mix: embedding picks drive POST /v1/embeddings with a list input "
          "and validated vector payloads (#113)",
+         # #200: claimed only when the run sends the unqualified form. Cool-off and the sticky phase
+         # key the advertised model, so an outage retires both forms of a dead engine together.
+         (f"bare model-id resolution ({forms.pct:.0f}% of requests): multi-server candidate scoring, "
+          "profile-by-bare-name, engine ids containing a slash — and the shared-embedding id, which "
+          "has more than one candidate server" if forms.pct > 0
+          else "namespaced model-id resolution only (advertised ids)"),
          "per-server attribution via opt-in admin analytics sampling (queue_episodes)"],
         ["warm-up: one sequential request per model before the timed phase (skipped with --no-warmup)",
          f"each worker stays on one model for {sticky_min}..{sticky_max} requests, then switches",
@@ -164,8 +178,9 @@ async def cmd_batchsoak(
          "model picks are size-weighted by id hint" + (" (uniform with --no-weight)" if weighted else ""),
          "admin analytics sampled at every checkpoint" if sampler is not None
          else "admin analytics NOT sampled (pass --admin-token for per-server attribution)",
-         mix.note()],  # #126: --stream-pct splits the run across transports per request
-    )
+         mix.note(),  # #126: --stream-pct splits the run across transports per request
+         forms.note(),  # #200: --bare-pct splits the run across id forms per request
+    ])
 
     # ---------------------------------------------------------------- warm-up sweep
     if warm_up:
@@ -173,6 +188,8 @@ async def cmd_batchsoak(
         warmed, failed = 0, 0
         print(f"  warm-up sweep over {len(pool_models)} model(s)…")
         sys.stdout.flush()
+        # Advertised ids only: warming is about loading a model on the server that serves it, and a
+        # bare id (#200) may resolve to a different server hosting the same engine id.
         for spec in pool_models:
             ok = False
             for attempt in (1, 2):
@@ -276,13 +293,25 @@ async def cmd_batchsoak(
         except TimeoutError:
             stall_guard_trips += 1
             return Outcome(spec.id, f"batch ({feature})", False,
-                           error=f"stall_guard_timeout({failfast_timeout:.0f}s)", streamed=use_stream)
+                           error=f"stall_guard_timeout({failfast_timeout:.0f}s)", streamed=use_stream,
+                           bare=spec.bare)
         except Exception as exc:  # a broken request path must never end the soak
             return Outcome(spec.id, f"batch ({feature})", False,
-                           error=f"worker_error:{exc.__class__.__name__}", streamed=use_stream)
+                           error=f"worker_error:{exc.__class__.__name__}", streamed=use_stream,
+                           bare=spec.bare)
 
-    async def run_request(spec: ModelSpec, feature: str) -> Outcome:
+    async def run_request(base: ModelSpec, feature: str) -> Outcome:
+        """Issue one request for `base` (the advertised pool entry) in this request's id form.
+
+        The form is chosen per request, not per sticky phase (#200): the phase is the batch-affinity
+        unit for the engine, while a bare id is a resolution-path variable — so the request may be
+        served by any authorized server hosting the id, which is what the run wants to measure.
+        Cool-off books `base`, never the wire form: both forms are the same engine, so an outage must
+        retire them together. `by_model` books the WIRE id, which is what the router records as
+        `model_requested` (#93 reconciliation).
+        """
         nonlocal inflight, retry_after_waits, retry_after_recovered
+        spec = forms.apply(base)  # #200: what this request actually puts on the wire
         inflight += 1
         idle_event.clear()
         try:
@@ -308,9 +337,9 @@ async def cmd_batchsoak(
                     outcome = await _attempt(spec, feature, use_stream, fail_fast)
                     if outcome.ok:
                         retry_after_recovered += 1
-            book_model(spec, outcome)
+            book_model(base, outcome)  # #200: cool-off keys the advertised model, not the id form
             stats.record(outcome)
-            by_model[spec.id] = by_model.get(spec.id, 0) + 1
+            by_model[spec.id] = by_model.get(spec.id, 0) + 1  # wire id, as the ledger records it
             return outcome
         finally:
             inflight -= 1
@@ -368,6 +397,8 @@ async def cmd_batchsoak(
             "by_model": dict(by_model),
             # #126: per-transport split — sent/ok, status+error histograms, latency, stream TTFB.
             "transport": {name: stats.buckets[name].summary() for name in ("json", "stream")},
+            # #200: the same view split by id form (bare vs the advertised namespaced id).
+            "forms": {name: stats.forms[name].summary() for name in ("bare", "qualified")},
             "lat_ms_p50": percentile(list(stats.lat_window), 50),
             "lat_ms_p95": percentile(list(stats.lat_window), 95),
             "lat_ms_p99": percentile(list(stats.lat_window), 99),
@@ -420,6 +451,9 @@ async def cmd_batchsoak(
             if mix.mixed:  # #126: per-transport counts ride every checkpoint
                 j, s = stats.buckets["json"], stats.buckets["stream"]
                 print(f"  [transport] json={j.total}(ok {j.ok}) stream={s.total}(ok {s.ok})")
+            if forms.mixed:  # #200: per-id-form counts ride every checkpoint
+                b, q = stats.forms["bare"], stats.forms["qualified"]
+                print(f"  [id-form] bare={b.total}(ok {b.ok}) namespaced={q.total}(ok {q.ok})")
             if snap_rows:
                 print(f"  [servers] {_server_line(snap_rows)}")
             sys.stdout.flush()
@@ -457,6 +491,8 @@ async def cmd_batchsoak(
     for line in stats.summary_lines():
         print(line)
     for line in stats.transport_lines():  # #126: per-transport split (mixed runs only)
+        print(line)
+    for line in stats.form_lines():  # #200: per-id-form split (mixed runs only)
         print(line)
     print(
         f"queue_events(503+504)={stats.queue_events()}  duration={duration:.0f}s  concurrency={concurrency}  "

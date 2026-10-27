@@ -23,7 +23,7 @@ from .reasoning import DEFAULT_EFFORTS, DEFAULT_KNOB, REASONING_PROMPT, cmd_reas
 
 
 def _pct_arg(text: str) -> float:
-    """Validate --stream-pct: a 0..100 transport ratio (#126)."""
+    """Validate a 0..100 percentage ratio: --stream-pct (#126) and --bare-pct (#200)."""
     try:
         value = float(text)
     except ValueError as exc:
@@ -67,6 +67,10 @@ def _build_parser() -> argparse.ArgumentParser:
         "--stream-pct", type=_pct_arg, default=None, metavar="PCT",
         help="mixed transport run (#126): ~PCT%% of chat requests ride SSE, the rest JSON (embeddings are "
              "always non-stream); replaces --stream, splits the report's stats per transport",
+    )
+    p_stress.add_argument(
+        "--bare-pct", type=_pct_arg, default=None, metavar="PCT",
+        help="mixed model-id run (#200): ~PCT%% of requests address the model bare (unqualified, resolved across every authorized server hosting it and then a uniquely-named profile), the rest use the advertised namespaced id; splits the report's stats per id form",
     )
 
     p_features = sub.add_parser(
@@ -122,6 +126,10 @@ def _build_parser() -> argparse.ArgumentParser:
         "--stream-pct", type=_pct_arg, default=None, metavar="PCT",
         help="mixed transport soak (#126): ~PCT%% of chat requests ride SSE, the rest JSON (embeddings are "
              "always non-stream); replaces --stream, splits the report's stats per transport",
+    )
+    p_soak.add_argument(
+        "--bare-pct", type=_pct_arg, default=None, metavar="PCT",
+        help="mixed model-id run (#200): ~PCT%% of requests address the model bare (unqualified, resolved across every authorized server hosting it and then a uniquely-named profile), the rest use the advertised namespaced id; splits the report's stats per id form",
     )
     p_soak.add_argument("--report-interval", type=float, default=30.0)
     p_soak.add_argument("--delay", type=float, default=0.0, help="per-request delay, seconds (rate limiter)")
@@ -220,6 +228,11 @@ def _build_parser() -> argparse.ArgumentParser:
              "are never eligible); replaces --stream, splits checkpoints and --json-out stats per transport",
     )
     p_batch.add_argument(
+        "--bare-pct", type=_pct_arg, default=None, metavar="PCT",
+        help="mixed model-id run (#200): ~PCT%% of requests address the model bare (unqualified, resolved across every authorized server hosting it and then a uniquely-named profile), the rest use the advertised namespaced id; splits the report's stats per id form (the warm-up sweep always uses the advertised id, so every server loads the "
+             "model it serves)",
+    )
+    p_batch.add_argument(
         "--stream-stall-timeout", type=float, default=30.0,
         help="SSE inter-chunk stall guard after the first byte, seconds (0 disables) (#134, default 30s)",
     )
@@ -250,7 +263,7 @@ async def _dispatch(client: RouterClient, args: argparse.Namespace, json_file: A
         return await cmd_stress(
             client, requests=args.requests, concurrency=args.concurrency,
             prompt=args.prompt, stream=args.stream, model_filter=args.filter,
-            stream_pct=args.stream_pct,
+            stream_pct=args.stream_pct, bare_pct=args.bare_pct,
         )
     if args.command == "features":
         return await cmd_features(
@@ -273,7 +286,7 @@ async def _dispatch(client: RouterClient, args: argparse.Namespace, json_file: A
             model_filter=args.filter, failfast_after=args.failfast_after,
             failfast_timeout=args.failfast_timeout, cool_off=args.cool_off,
             cool_off_after=args.cool_off_after, cool_off_max=args.cool_off_max,
-            stream_pct=args.stream_pct,
+            stream_pct=args.stream_pct, bare_pct=args.bare_pct,
         )
     if args.command == "batchsoak":
         sampler = (
@@ -290,7 +303,8 @@ async def _dispatch(client: RouterClient, args: argparse.Namespace, json_file: A
             cool_off_after=args.cool_off_after, cool_off_max=args.cool_off_max,
             failfast_after=args.failfast_after,
             failfast_timeout=args.failfast_timeout, sampler=sampler, json_file=json_file,
-            stream_pct=args.stream_pct, retry_after_max=args.retry_after_max,
+            stream_pct=args.stream_pct, bare_pct=args.bare_pct,
+            retry_after_max=args.retry_after_max,
         )
     return 2
 

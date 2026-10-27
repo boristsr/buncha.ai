@@ -14,7 +14,7 @@ from collections import Counter, deque
 from dataclasses import dataclass, field
 from typing import Any
 
-from .client import ModelSpec, Outcome, RouterClient, fault_bucket, percentile
+from .client import ModelSpec, Outcome, RouterClient, bare_spec, fault_bucket, percentile, qualified_spec
 
 CHAT_PROMPT = "Reply with exactly one word."
 
@@ -44,9 +44,10 @@ def cool_window(base: float, step: int, cap: float) -> float:
 
 @dataclass
 class TransportStats:
-    """Per-transport counters (#126): the same view Stats keeps globally, split by the transport each
-    request actually rode (JSON POST vs SSE stream), so a mixed `--stream-pct` run attributes latency,
-    TTFB, and faults per transport instead of blending them into one average."""
+    """Per-bucket counters (#126, reused by #200): the same view Stats keeps globally, split by one
+    per-request dimension — the transport each request rode (JSON POST vs SSE stream), or the id form
+    it sent (bare vs namespaced) — so a mixed run attributes latency, TTFB, and faults per bucket
+    instead of blending them into one average."""
 
     total: int = 0
     ok: int = 0
@@ -138,6 +139,55 @@ class TransportMix:
         return "transport: every request takes the JSON path"
 
 
+class IdFormMix:
+    """Per-request id-form choice (#200): ``pct``% of requests address the model **bare**.
+
+    The router resolves far more than `GET /v1/models` advertises: a bare id matches concrete
+    candidates on every authorized server (so an id hosted by two servers is a multi-candidate
+    routing decision), then a uniquely-named virtual profile, and a prefix that is neither a server
+    nor a profile owner is read as an engine id containing a slash. Nothing in the tool sent that
+    form before, so one row of ~50,000 in the ledger exercised it.
+
+    Unlike transports, **embeddings are eligible** — a bare embedding id resolves like any other, and
+    that is precisely the shared-embedding case the router's multi-candidate path cares about. At 0
+    (the default) no request is rewritten, so every existing run script behaves exactly as before.
+    """
+
+    def __init__(self, pct: float, rng: random.Random) -> None:
+        self.pct = max(0.0, min(100.0, float(pct)))
+        self._rng = rng
+
+    @property
+    def mixed(self) -> bool:
+        return 0.0 < self.pct < 100.0
+
+    def pick(self) -> bool:
+        """True when this request should be rewritten to its bare id."""
+        if self.pct >= 100.0:
+            return True
+        if self.pct <= 0.0:
+            return False
+        return self._rng.random() * 100.0 < self.pct
+
+    def apply(self, spec: ModelSpec) -> ModelSpec:
+        """This request's spec: bare-form rewritten per `pick()`, otherwise the advertised one.
+
+        The returned spec is what goes on the wire, so its id is what the outcome reports and what
+        the router records as `model_requested` — the reconciliation key with the requestlog.
+        """
+        return bare_spec(spec) if self.pick() else qualified_spec(spec)
+
+    def note(self) -> str:
+        if self.mixed:
+            return (f"id-form mix: {self.pct:.0f}% of requests address the model bare (unqualified), "
+                    "the rest by their advertised `<server>/<model>` or `<user>/<profile>` id; the "
+                    "report splits every number per form, and a bare id may be served by any "
+                    "authorized server hosting it")
+        if self.pct >= 100.0:
+            return "id form: every request is sent bare (unqualified)"
+        return "id form: every request uses the advertised namespaced id"
+
+
 @dataclass
 class Stats:
     """Aggregate outcome counters + a rolling latency window for percentiles."""
@@ -162,11 +212,17 @@ class Stats:
     buckets: dict[str, TransportStats] = field(
         default_factory=lambda: {"json": TransportStats(), "stream": TransportStats()}
     )
+    # #200: the same view split by id form — bare (unqualified) vs the advertised namespaced id.
+    # Reported only when a run genuinely mixed forms, so namespaced-only runs report as before.
+    forms: dict[str, TransportStats] = field(
+        default_factory=lambda: {"qualified": TransportStats(), "bare": TransportStats()}
+    )
 
     def record(self, outcome: Outcome) -> None:
         self.total += 1
         self.status_hist[outcome.status_code] += 1
         (self.buckets["stream"] if outcome.streamed else self.buckets["json"]).record(outcome)
+        (self.forms["bare"] if outcome.bare else self.forms["qualified"]).record(outcome)
         if outcome.status_code == 0:
             self.transport_errors += 1
         if outcome.ok:
@@ -243,6 +299,24 @@ class Stats:
             f"transport mix: {s.total}/{self.total} requests rode the SSE path ({pct:.1f}%)",
             j.line("json"),
             s.line("stream"),
+        ]
+
+    def form_lines(self) -> list[str]:
+        """#200: the bare-vs-namespaced split — only printed when a run genuinely mixed id forms.
+
+        Both forms of every id stay in the report, split the way #126 splits transports, because the
+        two forms exercise different resolution paths: a bare id is scored across every authorized
+        server hosting it (and falls back to a profile / an engine id containing a slash), so a
+        failure or a latency outlier in the bare bucket is a resolution finding, not an engine one.
+        """
+        b, q = self.forms["bare"], self.forms["qualified"]
+        if not b.total or not q.total:
+            return []
+        pct = 100.0 * b.total / self.total
+        return [
+            f"id-form mix: {b.total}/{self.total} requests were sent bare (unqualified) ({pct:.1f}%)",
+            b.line("bare"),
+            q.line("namespaced"),
         ]
 
 
@@ -326,7 +400,9 @@ async def _probe_one(client: RouterClient, spec: ModelSpec, prompt: str, stream:
     if primary.ok:
         return primary
     # Retried on the opposite route before giving up (the /v1/models list carries no capability flags).
-    flipped = ModelSpec(id=spec.id, owned_by=spec.owned_by, embedding=not spec.embedding)
+    # The id form survives the flip (#200): re-qualifying a bare request would silently test the
+    # other resolution path instead of the one this run chose.
+    flipped = ModelSpec(id=spec.id, owned_by=spec.owned_by, embedding=not spec.embedding, bare=spec.bare)
     second = await client.send(flipped, prompt=prompt, stream=stream)
     if not second.ok and primary.error:  # both routes failed: name the primary one too (#113) —
         second.error = f"{second.error or 'unknown'}|first_route={primary.error}"  # e.g. a structurally
@@ -365,7 +441,7 @@ async def cmd_random(
 
 async def cmd_stress(
     client: RouterClient, *, requests: int, concurrency: int, prompt: str, stream: bool,
-    model_filter: str | None = None, stream_pct: float | None = None,
+    model_filter: str | None = None, stream_pct: float | None = None, bare_pct: float | None = None,
 ) -> int:
     models = _select(await client.list_models(), model_filter)
     if not models:
@@ -373,21 +449,27 @@ async def cmd_stress(
         return 1
     rng = random.Random()
     mix = TransportMix(stream_pct if stream_pct is not None else (100.0 if stream else 0.0), rng)
+    forms = IdFormMix(bare_pct or 0.0, rng)  # #200: --bare-pct sends the unqualified id form
     _header(
         "Concurrency stress — many in-flight requests across the model surface",
         ["priority queueing + slot acquisition (503 full / 504 queue-timeout)", "load balancing across servers",
-         "failover before first byte", "client connection reuse / keep-alive at the concurrency limit"],
+         "failover before first byte", "client connection reuse / keep-alive at the concurrency limit",
+         # #200: which resolution path the run actually exercised depends on the form it sent.
+         (f"bare model-id resolution ({forms.pct:.0f}% of requests): a bare id matches every authorized "
+          "server hosting it, then a uniquely-named virtual profile" if forms.pct > 0
+          else "namespaced model-id resolution only (advertised ids)")],
         [f"{requests} total requests dispatched as asyncio tasks, capped to {concurrency} concurrent in-flight "
          f"requests over a single shared {concurrency}-connection client (so keep-alive reuse is exercised); "
          "a misclassified model is retried on the alternate route, so throughput reflects engine behaviour "
          "rather than probe mismatches",
-         mix.note()],  # #126: --stream-pct runs attribute faults per transport
-    )
+         mix.note(),  # #126: --stream-pct runs attribute faults per transport
+         forms.note(),  # #200: --bare-pct runs attribute faults per id form
+    ])
     stats = Stats()
     lock = asyncio.Lock()
 
     async def one() -> None:
-        spec = rng.choice(models)
+        spec = forms.apply(rng.choice(models))  # #200: this request's id form
         outcome = await _probe_one(client, spec, prompt, mix.pick(spec))
         async with lock:  # single-threaded loop, but keeps the record explicit
             stats.record(outcome)
@@ -406,6 +488,8 @@ async def cmd_stress(
         print(line)
     for line in stats.transport_lines():  # #126: per-transport split (mixed runs only)
         print(line)
+    for line in stats.form_lines():  # #200: per-id-form split (mixed runs only)
+        print(line)
     thr = stats.total / elapsed if elapsed > 0 else 0.0
     print(f"elapsed={elapsed:.1f}s  throughput={thr:.1f} req/s  concurrency={concurrency}  "
           f"queue_events(503+504)={stats.queue_events()}")
@@ -417,7 +501,7 @@ async def cmd_soak(
     report_interval: float, delay: float, model_filter: str | None = None,
     failfast_after: int = 8, failfast_timeout: float = 70.0,
     cool_off: float = 60.0, cool_off_after: int = 3, cool_off_max: float = 900.0,
-    stream_pct: float | None = None,
+    stream_pct: float | None = None, bare_pct: float | None = None,
 ) -> int:
     try:
         models = _select(await client.list_models(), model_filter)
@@ -431,10 +515,16 @@ async def cmd_soak(
     rng = random.Random()
     # #126: per-request transport choice; pct None → the legacy all-or-nothing `stream` flag.
     mix = TransportMix(stream_pct if stream_pct is not None else (100.0 if stream else 0.0), rng)
+    forms = IdFormMix(bare_pct or 0.0, rng)  # #200: --bare-pct sends the unqualified id form
     _header(
         f"Soak — continuous load for {duration:.0f}s at concurrency {concurrency}",
         ["sustained connection stability / keep-alive", "queueing under continuous load",
          "routing + failover over time", "latency drift and error-rate drift",
+         # #200: claimed only when the run sends the unqualified form. Cool-off keys the advertised
+         # model, not the form, so an outage retires both forms of a dead engine together.
+         (f"bare model-id resolution ({forms.pct:.0f}% of requests) — multi-server candidate scoring, "
+          "profile-by-bare-name, and engine ids containing a slash" if forms.pct > 0
+          else "namespaced model-id resolution only (advertised ids)"),
          "engine-outage resilience: the run reaches its duration even when part of the fleet dies"],
         [f"{concurrency} concurrent workers send request-after-request on random models until the time limit",
          "each pick uses the chat/embeddings route-flip fallback, so a misclassified model is retried and "
@@ -448,8 +538,9 @@ async def cmd_soak(
          f"being measured; the ladder resets on the model's next success). The final summary splits faults "
          f"into availability / engine / transport buckets. "
          "A dead engine is a REPORTED result — the soak always reaches --duration and prints the summary.",
-         mix.note()],  # #126: --stream-pct runs attribute faults per transport
-    )
+         mix.note(),  # #126: --stream-pct runs attribute faults per transport
+         forms.note(),  # #200: --bare-pct runs attribute faults per id form
+    ])
     sem = asyncio.Semaphore(concurrency)
     deadline = time.monotonic() + duration
     stop = asyncio.Event()
@@ -501,7 +592,8 @@ async def cmd_soak(
     async def worker() -> None:
         nonlocal stall_guard_trips
         while not stop.is_set() and time.monotonic() < deadline:
-            spec = pick_model()
+            base = pick_model()  # the advertised model: cool-off tracks it, not the id form (#200)
+            spec = forms.apply(base)  # #200: this request's id form — a bare id resolves cross-server
             use_stream = mix.pick(spec)  # #126: this request's transport — synthesized faults carry it too
             try:
                 async with sem:
@@ -511,11 +603,12 @@ async def cmd_soak(
             except TimeoutError:
                 stall_guard_trips += 1
                 outcome = Outcome(spec.id, "stall_guard", False,
-                                  error=f"stall_guard_timeout({failfast_timeout:.0f}s)", streamed=use_stream)
+                                  error=f"stall_guard_timeout({failfast_timeout:.0f}s)", streamed=use_stream,
+                                  bare=spec.bare)
             except Exception as exc:  # a broken worker must never end the soak — record + continue
                 outcome = Outcome(spec.id, "probe", False, error=f"worker_error:{exc.__class__.__name__}",
-                                  streamed=use_stream)
-            book_model(spec, outcome)
+                                  streamed=use_stream, bare=spec.bare)
+            book_model(base, outcome)
             stats.record(outcome)
             if delay:
                 await asyncio.sleep(delay)
@@ -531,6 +624,8 @@ async def cmd_soak(
             cooling = sum(1 for until in cool_until.values() if until > time.monotonic())
             transport = (f" json={stats.buckets['json'].total} stream={stats.buckets['stream'].total}"
                          if mix.mixed else "")  # #126: per-transport counts in mixed checkpoint lines
+            id_forms = (f" bare={stats.forms['bare'].total} namespaced={stats.forms['qualified'].total}"
+                        if forms.mixed else "")  # #200: per-id-form counts in mixed checkpoint lines
             print(
                 f"  [soak t={stats.total:>6} reqs] success_rate={rate:.1f}% "
                 f"recent_reqs={done:>4} p50={percentile(window, 50):.0f}ms p95={percentile(window, 95):.0f}ms "
@@ -538,7 +633,7 @@ async def cmd_soak(
                 f"cooling_off={cooling:>2} stall_guard={stall_guard_trips:>3} "
                 f"fault_avail={stats.fault_hist.get('availability', 0):>4} "
                 f"fault_engine={stats.fault_hist.get('engine', 0):>3} "
-                f"fault_abort={stats.fault_hist.get('transport', 0):>3}{transport}"
+                f"fault_abort={stats.fault_hist.get('transport', 0):>3}{transport}{id_forms}"
             )
             # Flush so redirected progress lands on disk live: a soak is meant to report periodically,
             # and block-buffering (file redirection) would lose every checkpoint if the run is cut short.
@@ -562,6 +657,8 @@ async def cmd_soak(
     for line in stats.summary_lines():
         print(line)
     for line in stats.transport_lines():  # #126: per-transport split (mixed runs only)
+        print(line)
+    for line in stats.form_lines():  # #200: per-id-form split (mixed runs only)
         print(line)
     print(f"queue_events(503+504)={stats.queue_events()}  duration={duration:.0f}s  concurrency={concurrency}")
     print(f"cool_off_events={cool_off_events}  stall_guard_trips={stall_guard_trips}")

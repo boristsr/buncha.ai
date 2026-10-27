@@ -29,11 +29,68 @@ _EMBED_ID_RE = re.compile(
 
 @dataclass(frozen=True)
 class ModelSpec:
-    """One advertised model, with the router's namespaced public id and a chat-vs-embedding hint."""
+    """One model to send to, carrying the **wire id** (`id`) and the chat-vs-embedding hint.
+
+    `id` is what the request body says, so it is either the advertised namespaced public id
+    (`2080ti/qwen3.5-2b`) or its bare, unqualified form (`qwen3.5-2b`) — the router resolves both,
+    and the bare form is a different code path (`proxy.eligibility.resolve_candidates_full` matches
+    it on every authorized server, then a uniquely-named profile). `bare` says which form `id` is;
+    it is set by the caller that chose the form (#200) and stamped onto every outcome so a mixed run
+    can split its report per form — a string test on the id cannot do that, because a bare HF-style
+    id (`google/gemma-4-e2b`) contains a slash without being namespaced.
+    """
 
     id: str
     owned_by: str = ""
     embedding: bool = False
+    bare: bool = False
+
+
+def bare_id(public_id: str) -> str:
+    """Drop the first path segment of a public id → the unqualified form the router resolves (#200).
+
+    `2080ti/qwen3.5-2b` → `qwen3.5-2b`, `admin/fast` → `fast` (a virtual profile's bare name is
+    resolved own-owner-first, then only when uniquely named), and
+    `2080ti/google/gemma-4-e2b` → `google/gemma-4-e2b` (the router falls back to reading the whole
+    remainder as an engine id). An id with no slash is already bare, so this is idempotent.
+    """
+    _, _, rest = public_id.partition("/")
+    return rest or public_id
+
+
+def bare_spec(spec: ModelSpec) -> ModelSpec:
+    """The same model addressed by its bare, unqualified id (#200).
+
+    Idempotent: a spec already stamped `bare` is returned unchanged, because the stamp — not a slash
+    test — is what says which form the id is. Stripping twice would cut a second segment off an
+    HF-style id (`google/gemma-4-e2b` → `gemma-4-e2b`), which is a different model.
+    """
+    if spec.bare:
+        return spec
+    return ModelSpec(id=bare_id(spec.id), owned_by=spec.owned_by, embedding=spec.embedding, bare=True)
+
+
+def qualified_spec(spec: ModelSpec) -> ModelSpec:
+    """The same model addressed by its advertised namespaced id — the form used before #200.
+
+    Idempotent in the other direction: a spec already stamped namespaced is returned as written.
+    """
+    if not spec.bare:
+        return spec
+    return ModelSpec(id=public_id_of(spec), owned_by=spec.owned_by, embedding=spec.embedding,
+                     bare=False)
+
+
+def public_id_of(spec: ModelSpec) -> str:
+    """The advertised public id a spec came from.
+
+    A bare spec keeps the prefix it was built with in `owned_by` (the server name for a concrete
+    model, the profile owner's username for a virtual profile), so re-qualifying it is a join — the
+    split of a namespaced id is loss-free, so this round-trips.
+    """
+    if not spec.bare:
+        return spec.id
+    return f"{spec.owned_by}/{spec.id}" if spec.owned_by else spec.id
 
 
 @dataclass
@@ -67,6 +124,11 @@ class Outcome:
     # Set only by _stream_chat (and the embeddings stream guard), so the load commands can split
     # latency/TTFB and error attribution per transport in a mixed `--stream-pct` run.
     streamed: bool = False
+    # #200: which id form this request sent — True when the model was addressed bare (unqualified).
+    # Stamped by the client from `ModelSpec.bare` on every outcome, synthetic ones included, so a
+    # mixed `--bare-pct` run can split its report per form. It cannot be re-derived from the id: a
+    # bare HF-style id like `google/gemma-4-e2b` contains a slash yet is not namespaced.
+    bare: bool = False
     # #182: the router's `Retry-After` hint in seconds when the answer carried one (captured on
     # every non-200). batchsoak uses it to defer a refusal once before booking it as a phase
     # failure — measuring a protocol-compliant client instead of a worst-case one.
@@ -277,6 +339,16 @@ def _truncate(text: Any, limit: int = 180) -> str | None:
     return s if len(s) <= limit else s[: limit - 1] + "…"
 
 
+def _outcome(spec: ModelSpec, *args: Any, **kwargs: Any) -> Outcome:
+    """Build one outcome for ``spec``, stamping its id form (#200).
+
+    Every request path goes through here, so a mixed `--bare-pct` run cannot lose the stamp on a
+    branch — the same class of gap #126 hit when the SSE success path dropped `streamed`.
+    """
+    kwargs.setdefault("bare", spec.bare)
+    return Outcome(spec.id, *args, **kwargs)
+
+
 class RouterClient:
     """Authenticated client for the router's OpenAI-compatible API."""
 
@@ -357,7 +429,7 @@ class RouterClient:
         char/token columns (#97).
         """
         if spec.embedding and stream:
-            return Outcome(spec.id, "/v1/embeddings", False,
+            return _outcome(spec, "/v1/embeddings", False,
                            error="stream_not_supported_for_embeddings", feature=feature, streamed=True)
         if spec.embedding:
             return await self._post_json(spec, "/v1/embeddings", body, feature=feature)
@@ -372,7 +444,7 @@ class RouterClient:
         try:
             resp = await self._http.post(endpoint, json=body)
         except httpx.HTTPError as exc:
-            return Outcome(spec.id, endpoint, False, error=f"transport_error:{exc.__class__.__name__}",
+            return _outcome(spec, endpoint, False, error=f"transport_error:{exc.__class__.__name__}",
                            feature=feature)
         latency_ms = int((time.perf_counter() - start) * 1000)
         try:
@@ -390,11 +462,11 @@ class RouterClient:
                 expected = 1 if isinstance(raw_input, str) else (len(raw_input) if isinstance(raw_input, list) else None)
                 embeddings, embed_dim, payload_error = _extract_embeddings(payload, expected)
                 if payload_error:
-                    return Outcome(spec.id, endpoint, False, resp.status_code, latency_ms,
+                    return _outcome(spec, endpoint, False, resp.status_code, latency_ms,
                                    error=payload_error, feature=feature)
             answer_chars, reasoning_chars, reasoning_tokens = _extract_chat_answer(payload)
-            return Outcome(
-                spec.id, endpoint, True, resp.status_code, latency_ms,
+            return _outcome(
+                spec, endpoint, True, resp.status_code, latency_ms,
                 prompt_tokens=usage.get("prompt_tokens"),
                 completion_tokens=usage.get("completion_tokens"),
                 feature=feature, tool_calls=_payload_has_tool_calls(payload),
@@ -402,8 +474,8 @@ class RouterClient:
                 reasoning_tokens=reasoning_tokens,
                 embeddings=embeddings, embed_dim=embed_dim,
             )
-        return Outcome(
-            spec.id, endpoint, False, resp.status_code, latency_ms,
+        return _outcome(
+            spec, endpoint, False, resp.status_code, latency_ms,
             error=_error_message(payload), detail=_truncate((payload or {}).get("error") if payload else resp.text),
             feature=feature, retry_after_s=_retry_after_s(resp),
         )
@@ -430,7 +502,7 @@ class RouterClient:
             async with self._http.stream("POST", endpoint, json=body) as resp:
                 if resp.status_code != 200:
                     payload_text = (await resp.aread()).decode("utf-8", "replace")
-                    return Outcome(spec.id, endpoint, False, resp.status_code,
+                    return _outcome(spec, endpoint, False, resp.status_code,
                                    int((time.perf_counter() - start) * 1000), error=f"http_{resp.status_code}",
                                    feature=feature, detail=_truncate(payload_text), streamed=True,
                                    retry_after_s=_retry_after_s(resp))
@@ -447,7 +519,7 @@ class RouterClient:
                     except StopAsyncIteration:
                         break
                     except TimeoutError:
-                        return Outcome(spec.id, endpoint, False, 0,
+                        return _outcome(spec, endpoint, False, 0,
                                        int((time.perf_counter() - start) * 1000), ttfb_ms=ttfb_ms,
                                        error=f"stream_stall_timeout({self._stream_stall_s:.1f}s)",
                                        feature=feature, detail=f"chunks={chunks}", streamed=True)
@@ -465,10 +537,10 @@ class RouterClient:
                     if line.startswith("data:") and "[DONE]" in line:
                         break
         except httpx.HTTPError as exc:
-            return Outcome(spec.id, endpoint, False, error=f"stream_error:{exc.__class__.__name__}",
+            return _outcome(spec, endpoint, False, error=f"stream_error:{exc.__class__.__name__}",
                            feature=feature, streamed=True)
         latency_ms = int((time.perf_counter() - start) * 1000)
-        return Outcome(spec.id, f"{endpoint} (stream)", True, 200, latency_ms, ttfb_ms=ttfb_ms,
+        return _outcome(spec, f"{endpoint} (stream)", True, 200, latency_ms, ttfb_ms=ttfb_ms,
                        detail=f"chunks={chunks}", feature=feature, tool_calls=tool_calls,
                        completion_tokens=completion_tokens, content_chars=answer_chars,
                        reasoning_chars=reasoning_chars, reasoning_tokens=reasoning_tokens, streamed=True)
