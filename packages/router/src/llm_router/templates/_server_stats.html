@@ -37,7 +37,11 @@ are stated in the column labels. `analytics.PER_SERVER_STATS` is the matching fi
             {% set detail = s.owned %}
             <tr>
               <td>
-                {{ s.name }} <span class="muted">#{{ s.id }}</span>
+                {#- #207: the label leads, the addressing slug beside it — the same pairing the
+                    Servers page cards use, so a dashboard and its config page never disagree about
+                    which server a row is. A row with no label renders the slug byte-for-byte as it
+                    did before #207, so an upgraded instance's markup does not change at all. -#}
+                {% if s.display_name %}{{ s.display_name }} <span class="muted">{{ s.name }}</span>{% else %}{{ s.name }}{% endif %} <span class="muted">#{{ s.id }}</span>
                 {% if not detail or (user is defined and s.owner_id is not none and s.owner_id != user.id) %}
                   {# Which user shares it is the owner's to know; an admin runs the fleet, so an
                      admin still sees the name — and the title must not tell an admin that

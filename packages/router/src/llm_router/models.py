@@ -156,6 +156,13 @@ class Server(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     owner_id: int = Field(foreign_key="user.id", index=True)
     name: str
+    # Human-readable label (#207 option 2): free text — deliberately NOT a slug, NOT unique, and
+    # NOT an addressing key. `name` above stays the only thing routing, sharing and attribution
+    # resolve on (`<server>/<model>` public ids, the bare-id prefix match, `name_checks`), so this
+    # column is decoration: it never enters id resolution, uniqueness, or any privacy rule keyed on
+    # identity. None means "no label" and every surface falls back to the slug — no default is
+    # invented, because an operator leaving it blank must keep reading the name they registered.
+    display_name: str | None = None
     connect_mode: ConnectMode = ConnectMode.tunnel
     engine_url: str
     tunnel_token_hash: str | None = Field(default=None, unique=True, index=True, repr=False)

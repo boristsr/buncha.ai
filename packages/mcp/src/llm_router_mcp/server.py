@@ -47,6 +47,7 @@ def build_server(client: RouterClient) -> MCPServer:
     @mcp.tool()
     async def create_server(
         name: str | None = None,
+        display_name: str | None = None,
         connect_mode: str = "tunnel",
         engine_url: str = "http://127.0.0.1:8000",
         max_concurrent: int = 1,
@@ -64,6 +65,9 @@ def build_server(client: RouterClient) -> MCPServer:
         servers and usernames. The name is the server's public-id prefix — every model it
         serves is advertised as `<name>/<model>` — so pass a deliberate one when a client
         config must stay stable across restarts.
+        display_name is an optional human-readable label ("Studio Mac") (#207). It is free text,
+        not unique, and never used for addressing: clients keep sending `<name>/<model>`, so a
+        label changes only what the UI and analytics show. Omit it for no label.
         Pass enabled=false to stage a server before its agent connects. engine_url is the
         inference engine's OpenAI-compatible base URL.
         single_model_mode=true restricts concurrent requests on this server to one model at
@@ -76,7 +80,8 @@ def build_server(client: RouterClient) -> MCPServer:
         server has been probed once.
         """
         return await client.create_server(
-            name=name, connect_mode=connect_mode, engine_url=engine_url,
+            name=name, display_name=display_name, connect_mode=connect_mode,
+            engine_url=engine_url,
             max_concurrent=max_concurrent, node_type=node_type, share_scope=share_scope,
             enabled=enabled, single_model_mode=single_model_mode,
             allow_nested_router=allow_nested_router, protocols=protocols or [],
@@ -86,6 +91,7 @@ def build_server(client: RouterClient) -> MCPServer:
     async def update_server(
         server_id: int,
         name: str | None = None,
+        display_name: str | None = None,
         engine_url: str | None = None,
         max_concurrent: int | None = None,
         node_type: str | None = None,
@@ -117,9 +123,15 @@ def build_server(client: RouterClient) -> MCPServer:
         server). The pin survives ordinary discovery cycles; refresh_server (or an
         engine_url change) re-derives it from the engine's own answers. get_server reports
         the effective set.
+
+        Display name (#207): display_name sets a free-text label shown in the UI and analytics
+        ("Studio Mac"). It is never an id, never unique, and never slug-checked — clients keep
+        addressing this server as `<name>/<model>`, so relabelling breaks nothing. Pass "" to
+        clear it back to no label; omit it to leave the label alone.
         """
         return await client.update_server(
-            server_id, name=name, engine_url=engine_url, max_concurrent=max_concurrent,
+            server_id, name=name, display_name=display_name, engine_url=engine_url,
+            max_concurrent=max_concurrent,
             node_type=node_type, share_scope=share_scope, enabled=enabled,
             model_access_mode=model_access_mode, model_selection=model_selection,
             single_model_mode=single_model_mode, allow_nested_router=allow_nested_router,

@@ -38,6 +38,15 @@
           advertised as <code>{{ suggested_name }}/&lt;model&gt;</code>, so it appears in client
           configs and request-log rows. Rename the server later if you want a steadier name.</small>
       </label>
+      <label>Display name (optional)
+        {# #207: a free-text label — spaces allowed, not unique, never an id. It changes only what
+           the UI shows; the Name field above stays the public-id prefix. #}
+        <input name="display_name" value="" placeholder="{{ suggested_name }}" maxlength="120">
+        <small class="hint">A human-readable label for this server, e.g. <code>Studio Mac</code>.
+          It is <strong>not</strong> the name clients address — models stay
+          <code>{{ suggested_name }}/&lt;model&gt;</code>, and request-log attribution keys on the
+          server row — so relabelling later never breaks a client config.</small>
+      </label>
       <label>Engine URL
         <input name="engine_url" value="http://127.0.0.1:8000" required>
       </label>
@@ -123,7 +132,10 @@
         {% set server_models = models.get(s.id, []) %}
         {% set live_models = server_models | rejectattr('deleted_at') | list %}
         <div class="server-head">
-          <strong>{{ s.name }}</strong> <span class="muted">#{{ s.id }}</span>
+          {# #207: the label leads and the addressing slug sits beside it, so an operator reads
+             "Studio Mac" while the id a client sends stays visible. A card with no label renders
+             exactly what it rendered before #207. #}
+          <strong>{% if s.display_name %}{{ s.display_name }}{% else %}{{ s.name }}{% endif %}</strong>{% if s.display_name %} <span class="muted" title="Public-id prefix: clients address {{ s.name }}/&lt;model&gt;">{{ s.name }}</span>{% endif %} <span class="muted">#{{ s.id }}</span>
           {# #115: a degraded engine is an engine the health monitor cannot reach — the badge
              says "unreachable" (the title keeps the technical term + when the retry happens). #}
           <span class="status status-{{ s.status.value }}" title="{% if s.status.value == 'degraded' %}degraded: the health monitor cannot reach this engine, so it is excluded from routing and retried automatically{% if s.backoff_until %} (next probe after {{ s.backoff_until | iso_utc }}){% endif %}{% endif %}">{{ s.status.value | status_label }}</span>
@@ -186,6 +198,14 @@
               <fieldset class="settings-group">
                 <legend>Identity</legend>
                 <label>Name <input name="name" value="{{ s.name }}" title="{{ SLUG_HINT }}"></label>
+                {# #207: the label is decoration, so it is editable without the slug rule and
+                   without a uniqueness check — and changing it never re-numbers a public id. #}
+                <label>Display name
+                  <input name="display_name" value="{{ s.display_name or '' }}" maxlength="120"
+                         placeholder="{{ s.name }}">
+                  <small class="hint">Shown beside the name in this UI. Clients still address this
+                    server as <code>{{ s.name }}/&lt;model&gt;</code>; blank shows the name alone.</small>
+                </label>
               </fieldset>
 
               {# #140: Connection / Sharing / Model availability are collapsible subsections so
@@ -529,7 +549,9 @@
       {% for s in deleted_servers %}
         <div class="card server-card server-deleted">
           <div class="server-head">
-            <strong>{{ s.name }}</strong> <span class="muted">#{{ s.id }}</span>
+            {# #207: the label leads and the addressing slug sits beside it, so an operator sees
+               "Studio Mac" while the id a client sends stays visible. #88: a tombstone keeps both. #}
+            <strong>{% if s.display_name %}{{ s.display_name }}{% else %}{{ s.name }}{% endif %}</strong>{% if s.display_name %} <span class="muted" title="Public-id prefix: clients address {{ s.name }}/&lt;model&gt;">{{ s.name }}</span>{% endif %} <span class="muted">#{{ s.id }}</span>
             <span class="status status-offline">deleted</span>
             <span class="muted">anonymized · {{ s.connect_mode.value }}</span>
           </div>

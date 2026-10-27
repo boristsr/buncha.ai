@@ -953,6 +953,10 @@ async def servers_register(
     # #207: optional. An empty or absent name registers with a generated `<Verb>-<Creature>` name
     # (see below), so a `Form(...)` required field — which rejected even `name=` — is wrong here.
     name: str = Form(default=""),
+    # #207: optional free-text label shown beside the slug. It is decoration — the name below stays
+    # the public-id prefix — so it takes no slug check and no uniqueness check, and blank means "no
+    # label" rather than a value the form invents.
+    display_name: str = Form(default=""),
     engine_url: str = Form(default="http://127.0.0.1:8000"),
     connect_mode: str = Form(default="tunnel"),
     upstream_api_key: str | None = Form(default=None),
@@ -1000,6 +1004,9 @@ async def servers_register(
     server = Server(
         owner_id=user.id,
         name=name,
+        # #207: label if the operator gave one; blank leaves the row without a label so the card
+        # keeps rendering the slug.
+        display_name=display_name.strip() or None,
         connect_mode=mode,
         engine_url=engine_url,
         # #139: engine_url may deliberately be another router when the box is checked; unchecked
@@ -1029,6 +1036,9 @@ async def servers_update(
     request: Request,
     server_id: int,
     name: str = Form(...),
+    # #207: label, replace semantics like the other settings on this form: the field always
+    # renders, so a blank submit clears the label and the card falls back to the slug.
+    display_name: str = Form(default=""),
     engine_url: str = Form(...),
     max_concurrent: int = Form(...),
     node_type: str = Form(...),
@@ -1095,6 +1105,9 @@ async def servers_update(
         if taken is not None:
             return await _redirect(request, "/servers", category="error", message=f"{taken}.")
     server.name = new_name
+    # #207: replace semantics for the label (the form always renders the field). Nothing else on
+    # this form depends on it: the slug above is what addresses the server's models.
+    server.display_name = display_name.strip() or None
     server.engine_url = engine_url.strip() or server.engine_url
     server.max_concurrent = max(1, min(int(max_concurrent), 64))
     server.node_type = NodeType(node_type)

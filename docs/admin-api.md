@@ -152,6 +152,7 @@ when a live **account** owns it (#207). A server registered without a name gets 
 | Field | Type | Default | Notes |
 |---|---|---|---|
 | `name` | string \| null | `null` → generated | slug charset, unique among active servers **and live usernames** (#207); omitted or blank gets a generated `<Verb>-<Creature>` name, e.g. `Galloping-Goliath` |
+| `display_name` | string \| null | `null` | free-text label shown in the UI and analytics (#207, see 4.1a). Not a slug, not unique, never an id |
 | `connect_mode` | `tunnel` \| `direct` | `tunnel` | how the router reaches the engine |
 | `engine_url` | string | `http://127.0.0.1:8000` | the engine's OpenAI base URL |
 | `max_concurrent` | int 1–64 | `1` | concurrency cap on this engine |
@@ -183,11 +184,37 @@ name is an ordinary editable name, but it is the server's **public-id prefix**: 
 serves is advertised as `Galloping-Goliath/<model>`, so pass an explicit name when client configs
 must stay stable.
 
+#### 4.1a `display_name` — a label, not a name (#207)
+
+`display_name` is a free-text label ("Studio Mac", "big rig in the office") for operators who want a
+readable server without retyping a slug. It is deliberately weak:
+
+- **not a slug** — spaces, punctuation and any casing are accepted (there is no `SLUG_RE` check);
+- **not unique** — two servers may carry the same label; only `name` is unique;
+- **never an id** — `public_id` stays `<name>/<model>`, so `GET /v1/models`, a client config, the
+  bare-id prefix match, share scopes and `RequestLog.server_id` all keep using `name`. A label that
+  contains a `/` cannot break the namespace, because nothing splits on it;
+- **never privacy-keyed** — like `name` it is visible to anyone who can see the server, and it is
+  not one of the owner-only analytics fields (#206).
+
+Surfaces render it *beside* the slug, never in place of it (`ServerOut.display_name`, the Servers
+page cards, the per-server stats tables, `GET /admin/api/v1/live` rows). `null` means "no label", so
+an upgraded instance keeps showing exactly what it showed before. Relabelling is free:
+
+```bash
+curl -s -X PATCH "$BASE/admin/api/v1/servers/7" \
+  -H "Authorization: Bearer $ADMIN_TOKEN" -H "Content-Type: application/json" \
+  -d '{"display_name":"Studio Mac"}'
+```
+
+`PATCH` semantics follow the other partial fields: `null` (or omitting the key) leaves the label
+unchanged, `""` clears it back to no label, a value replaces it.
+
 The response is a `ServerCreated` — the server plus two **shown-once** secrets:
 
 ```json
 {
-  "id": 7, "name": "gpu1", "connect_mode": "tunnel",
+  "id": 7, "name": "gpu1", "display_name": null, "connect_mode": "tunnel",
   "engine_url": "http://127.0.0.1:8000", "status": "offline",
   "node_type": "auto", "max_concurrent": 4, "share_scope": "owner",
   "online": false, "enabled": true, "deleted": false,
@@ -237,7 +264,7 @@ an agent should poll.
 
 | Action | Endpoint | Body / effect |
 |---|---|---|
-| Edit fields | `PATCH /servers/{id}` | `ServerUpdate`: `name`, `engine_url`, `max_concurrent`, `node_type`, `share_scope`, `enabled`, `share_user_ids`, `model_access_mode`, `model_selection`, `single_model_mode`, `allow_nested_router` (#139, see 4.4c), `protocols` (#192, see 4.4d), `upstream_api_key` (partial; `null` leaves unchanged) |
+| Edit fields | `PATCH /servers/{id}` | `ServerUpdate`: `name`, `display_name` (#207, see 4.1a; `null` leaves it, `""` clears it), `engine_url`, `max_concurrent`, `node_type`, `share_scope`, `enabled`, `share_user_ids`, `model_access_mode`, `model_selection`, `single_model_mode`, `allow_nested_router` (#139, see 4.4c), `protocols` (#192, see 4.4d), `upstream_api_key` (partial; `null` leaves unchanged) |
 | List models with availability | `GET /servers/{id}/models` | each discovered model as `{model_id, public_id, status, available}` (#99) |
 | Gate routing off/on | `POST /servers/{id}/disable` · `/enable` | operator switch (#33), independent of health. Disable gates admission, it does not cut (#124): in-flight requests finish and already-queued requests keep their place and drain as slots free. Only `regenerate-token` / `revoke` / `DELETE` (and a tunnel dropping) fail queued waiters, with 503 |
 | Rotate tunnel token | `POST /servers/{id}/regenerate-token` | returns a new `ServerCreated` with a fresh `tunnel_token` + `docker_command` |
@@ -710,7 +737,8 @@ Document shape (`version: 1`):
   "version": 1,
   "settings": { "signup_auto_approve": true },
   "servers": [
-    {"name": "gpu1", "connect_mode": "tunnel", "engine_url": "http://127.0.0.1:8000",
+    {"name": "gpu1", "display_name": "Studio Mac", "connect_mode": "tunnel",
+     "engine_url": "http://127.0.0.1:8000",
      "max_concurrent": 4, "node_type": "auto", "share_scope": "owner",
      "model_access_mode": "blocklist", "model_selection": ["llama-3.1-8b"],
      "single_model_mode": true, "allow_nested_router": false,
@@ -735,7 +763,10 @@ the gate open, and one that was refused restores refused (it is re-fingerprinted
 on its next discovery pass). The wire-protocol pin (`protocols`, #192) round-trips too: export
 carries the **effective** set (a never-probed server exports `["openai"]`), a present key
 **replaces** the stored pin, an absent key leaves it untouched, and unknown protocol names are
-dropped with a warning rather than silently unrouting a server.
+dropped with a warning rather than silently unrouting a server. The label (`display_name`, #207)
+round-trips as free text — export always includes it (`null` when the server has no label), a
+present key applies it (`""` clears it), an absent key leaves the server's label alone, so an
+import of an older export never strips a label the instance has since acquired.
 
 **A new server's name is validated on import** (#207): it must be a slug and must not be an
 active server's name or a live account's username. A violating entry is skipped and logged

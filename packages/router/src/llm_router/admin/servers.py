@@ -68,6 +68,9 @@ def _to_out(server: Server, model_count: int) -> ServerOut:
     return ServerOut(
         id=server.id,
         name=server.name,
+        # #207: the operator's label, reported beside the slug. Nothing addresses on it — clients
+        # still send `<name>/<model>` — so it is safe to expose on a row a grantee can see.
+        display_name=server.display_name,
         connect_mode=server.connect_mode,
         engine_url=server.engine_url,
         status=server.status,
@@ -169,6 +172,10 @@ async def create_server(
     server = Server(
         owner_id=user.id,
         name=name,
+        # #207: an optional free-text label. It never affects `name`, the namespace checks above,
+        # or the public-id prefix — a server labelled "Studio Mac" is still addressed as
+        # `Galloping-Goliath/<model>`.
+        display_name=payload.display_name,
         connect_mode=payload.connect_mode,
         engine_url=payload.engine_url,
         max_concurrent=payload.max_concurrent,
@@ -362,6 +369,11 @@ async def update_server(
             if taken is not None:
                 raise HTTPException(status_code=409, detail=taken)
         server.name = new_name
+    # #207: the label is decoration, so unlike a name it takes no slug check, no uniqueness check
+    # and no re-discovery: None leaves it, "" clears it back to no label, a value replaces it.
+    # Attribution is untouched either way — RequestLog rows key on server_id, not on either string.
+    if payload.display_name is not None:
+        server.display_name = payload.display_name or None
     if payload.engine_url is not None and payload.engine_url != server.engine_url:
         if server.connect_mode == ConnectMode.direct:
             _validate_direct_url(payload.engine_url)  # SSRF guard (§11)

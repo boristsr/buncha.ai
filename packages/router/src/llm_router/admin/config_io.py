@@ -80,6 +80,19 @@ def _selection_of(server: Server) -> list[str]:
     return [str(x) for x in raw] if isinstance(raw, list) else []
 
 
+def _display_name_entry(entry: dict) -> str | None:
+    """#207 label from a config entry: free text, trimmed. Absent or blank means no label.
+
+    Deliberately not slug-checked and never compared for uniqueness: like every other additive
+    field here it can only set a value, never delete one, so an import cannot strip a label that
+    the instance already has.
+    """
+    raw = entry.get("display_name")
+    if raw is None:
+        return None
+    return str(raw).strip() or None
+
+
 def _protocols_entry(entry: dict, name: str, log) -> str:
     """Stored protocols_json for a config entry (#192): an absent key stays "[]" (never
     probed = OpenAI-only). Unknown protocol names are dropped with a warning — a typo in a
@@ -109,6 +122,9 @@ async def build_config(db: AsyncSession) -> dict[str, Any]:
     servers_out = [
         {
             "name": s.name,
+            # #207: the label round-trips as-is (including None) — an export/import cycle keeps it
+            # and never invents one. Absent in exports predating #207, which import as no label.
+            "display_name": s.display_name,
             "connect_mode": s.connect_mode.value,
             "engine_url": s.engine_url,
             "max_concurrent": s.max_concurrent,
@@ -229,6 +245,8 @@ async def _apply_servers(db: AsyncSession, section: Any, admin_id: int, result: 
             server = Server(
                 owner_id=admin_id,
                 name=name,
+                # #207: the label rides the entry as free text; absent means no label.
+                display_name=_display_name_entry(entry),
                 connect_mode=connect_mode,
                 engine_url=engine_url,
                 max_concurrent=int(entry.get("max_concurrent") or 8),
@@ -288,6 +306,11 @@ async def _apply_servers(db: AsyncSession, section: Any, admin_id: int, result: 
             # takes effect on the next discovery cycle, same as the REST/SSR paths.
             if entry.get("allow_nested_router") is not None:
                 existing.allow_nested_router = bool(entry["allow_nested_router"])
+            # #207: declarative like the flags above — a present label applies, "" clears it back
+            # to none, an absent key leaves the server's label alone (an import of an older export
+            # must not strip a label the instance has since acquired).
+            if entry.get("display_name") is not None:
+                existing.display_name = _display_name_entry(entry)
             # #192: a present protocols key REPLACES the pin (declarative, like the model
             # selection); absent leaves it untouched. Re-derivation by a fingerprint cycle
             # works the same as on the REST path.

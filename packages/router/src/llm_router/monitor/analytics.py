@@ -496,6 +496,8 @@ async def server_status(db: AsyncSession, *, user_id: int | None, is_admin: bool
     them the owner-only fields (#206) come back as ``None`` rather than a value or a zero —
     `GET /admin/api/v1/servers` already refuses a foreign server outright, so the analytics
     surfaces must not answer "how is someone else's engine configured and how loaded is it".
+    Rows carry both `name` (the addressing slug) and `display_name` (#207, may be None); renderers
+    show the label when present and the slug alongside, never the label in place of the slug.
     """
     stmt = select(Server).where(Server.deleted_at.is_(None)).order_by(Server.id)
     if not is_admin:
@@ -525,6 +527,10 @@ async def server_status(db: AsyncSession, *, user_id: int | None, is_admin: bool
         row = {
             "id": s.id,
             "name": s.name,
+            # #207: the operator's label beside the slug — the stats tables render it so a
+            # dashboard reads "Studio Mac" instead of a generated slug. Not owner-only (#206):
+            # `name` is already visible to a grantee, and a label is no more revealing than it.
+            "display_name": s.display_name,
             "connect_mode": s.connect_mode.value,
             "status": s.status.value,
             # #206: what the viewer may inspect. `owned` is False exactly for a server they only

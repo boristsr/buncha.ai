@@ -162,6 +162,18 @@ class ServerCreate(BaseModel):
     protocols: list[str] = Field(default_factory=list)
     # Direct mode only: the upstream engine's API key, encrypted at rest (§11).
     upstream_api_key: str | None = None
+    # A human-readable label (#207): free text, never a slug, never unique, never an id. `name`
+    # above stays the public-id prefix. Blank means no label.
+    display_name: str | None = Field(default=None, max_length=120)
+
+    @field_validator("display_name")
+    @classmethod
+    def _label(cls, v: str | None) -> str | None:
+        # #207: a label is free text (spaces, punctuation, any casing), so unlike `name` it is not
+        # slug-checked. Whitespace-only means "no label" — the row keeps None and renders the slug.
+        if v is None:
+            return None
+        return v.strip() or None
 
     @field_validator("name")
     @classmethod
@@ -187,6 +199,10 @@ class ServerCreate(BaseModel):
 class ServerOut(BaseModel):
     id: int
     name: str
+    # The operator's free-text label (#207), or None when they set none. Addressing — public model
+    # ids, sharing, routing, log attribution — always uses `name`; nothing reads this field for a
+    # lookup, so it is safe to change at any time without breaking a client config.
+    display_name: str | None = None
     connect_mode: ConnectMode
     engine_url: str
     status: ServerStatus
@@ -269,6 +285,18 @@ class ServerUpdate(BaseModel):
     # Upstream engine API key: None leaves it unchanged, "" clears it, a non-empty
     # value replaces it (encrypted at rest). Applies to direct and tunnel servers.
     upstream_api_key: str | None = None
+    # Human-readable label (#207): None leaves it unchanged, "" clears it back to no label
+    # (surfaces then render the slug), a non-empty value replaces it. Free text — never a slug,
+    # never unique, and never part of a public model id: renaming the label changes nothing about
+    # how this server's models are addressed or how its existing log rows resolve.
+    display_name: str | None = Field(default=None, max_length=120)
+
+    @field_validator("display_name")
+    @classmethod
+    def _label(cls, v: str | None) -> str | None:
+        # Unlike ServerCreate, "" must survive as "" here: on a PATCH it is the instruction to
+        # clear the label, while None means "I did not touch this field".
+        return None if v is None else v.strip()
 
     @field_validator("model_selection")
     @classmethod
