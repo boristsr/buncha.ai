@@ -72,8 +72,13 @@ the proxy half can only *talk to* OpenAI-shaped ones.
    `{id: {context_length, capabilities}}`; a family that exposes nothing returns `{}` and discovery
    keeps whatever `/v1/models` already carried. Absent capability ≠ reported `False`.
 4. **A shared capability vocabulary.** `normalize_capabilities` / `_map_cap` already fold every
-   engine's idiosyncratic spelling (`tool_use`, `function_calling`, `input_modalities`, `mmproj`, …) into
-   `CAP_KEYS = (tools, vision, audio, embedding, reasoning)`. New engines plug into the same map.
+   engine's idiosyncratic spelling (`tool_use`, `function_calling`, `input_modalities`, `mmproj`,
+   `structured_output`, …) into
+   `CAP_KEYS = (tools, vision, audio, embedding, reasoning, structured_output)`. New engines plug
+   into the same map. What an adapter reports is only the **floor**: #64 keeps the operator's
+   declared tags and per-door observations in a separate column (`capability_overlay_json`,
+   `capabilities.py`) that discovery never writes, so an engine that publishes nothing (oMLX) can
+   still be told what its models do.
 5. **A generic context fallback.** `_context_length` scans many spellings/nestings on the `/v1/models`
    entry itself, so a context window is captured even for a family with no dedicated enricher (this is
    how oMLX's `max_model_len` is captured without an oMLX enricher).

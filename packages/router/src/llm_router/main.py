@@ -15,6 +15,7 @@ from . import models
 from .admin import analytics as admin_analytics
 from .admin import api as admin_api
 from .admin import keys as admin_keys
+from .admin import model_capabilities as admin_model_capabilities
 from .admin import model_capacity as admin_model_capacity
 from .admin import model_costs as admin_model_costs
 from .admin import model_params as admin_model_params
@@ -172,6 +173,7 @@ def create_app() -> FastAPI:
     app.include_router(admin_virtual.router)
     app.include_router(admin_model_costs.router)
     app.include_router(admin_model_params.router)  # per-model generation defaults (#150)
+    app.include_router(admin_model_capabilities.router)  # declared capability tags (#64)
     app.include_router(admin_analytics.router)
     app.include_router(admin_web.router)  # SSR pages (mounted last: "/" catch-all)
 

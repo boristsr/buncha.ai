@@ -330,6 +330,12 @@ class ModelCatalogOut(BaseModel):
     # Normalized engine capability flags (#85): a present key means the engine reported it, an
     # absent key means "unknown". Empty when the engine exposes nothing.
     capabilities: dict[str, bool] = {}
+    # What the operator declared over the engine's answer (#64). This layer is authoritative:
+    # precedence is declared > per-door observation > the layer above, and a declared `false`
+    # excludes a candidate while an absent key only ranks it last. Kept separate from
+    # `capabilities` so a reader can tell who said what — an engine that reports nothing (oMLX)
+    # leaves `capabilities` empty while a declared tag still says the model embeds.
+    declared_capabilities: dict[str, bool] = {}
     engine_type: str | None = None  # detected engine family of the hosting server (#87)
     # Speed (#86): tokens/sec over a recent window for this model on this server, from served
     # requests. A rate is None when too few samples produced it (see `samples` / per-metric counts);
@@ -542,3 +548,50 @@ class ModelParamFieldOut(BaseModel):
     min: float | None = None
     max: float | None = None
     hint: str = ""
+
+
+# --------------------------------------------------------------------------- capabilities (#64)
+class ModelCapabilitiesOut(BaseModel):
+    """One model row's capability picture (#64), reported as three separate layers so a reader can
+    tell *who* said something:
+
+    - ``reported`` — the engine's own answer (#85): the map its adapter learned from the engine's
+      native endpoint. Rewritten by discovery; an absent key means the engine said nothing.
+    - ``declared`` — what the operator asserted (#64). Authoritative, and never written by
+      discovery, so it survives every health cycle.
+    - ``protocols`` — per-door observations (#192), keyed by protocol name.
+
+    Precedence is declared > door > reported > absent, and an absent key is *unknown*, not
+    *unsupported*.
+    """
+
+    id: int
+    server_id: int
+    server: str
+    model: str  # bare engine id (no server prefix)
+    reported: dict[str, bool] = Field(default_factory=dict)
+    declared: dict[str, bool] = Field(default_factory=dict)
+    protocols: dict[str, dict[str, bool]] = Field(default_factory=dict)
+
+
+class ModelCapabilitiesUpdate(BaseModel):
+    """Overlay scopes to write (#64). A present key **replaces** that scope; ``{}`` (or ``null``)
+    clears it, so the row falls back to the engine's answer; an omitted key leaves it alone.
+
+    Keys are the capability vocabulary from ``GET /fields`` and values must be real booleans — a
+    declared ``false`` is a deliberate exclusion, while dropping a key is the weaker "we do not
+    know". Unknown flag or protocol names are refused with 400 rather than dropped: a typo would
+    store a fact nobody can read back.
+    """
+
+    declared: dict[str, Any] | None = None
+    protocols: dict[str, Any] | None = None
+
+
+class CapabilityFieldOut(BaseModel):
+    """One capability flag the router's vocabulary knows (#64): the structured-field contract for
+    API/MCP consumers, mirroring ``GET /admin/api/v1/model-params/fields`` (#152)."""
+
+    key: str
+    label: str
+    hint: str

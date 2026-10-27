@@ -1,0 +1,129 @@
+"""Admin-declared capability tags (#64) — the REST mirror of the capability overlay.
+
+The overlay lives on each ``ServerModel`` row as a JSON object with two scopes: ``declared`` (the
+operator's word) and ``protocols`` (per-door observations, keyed by the #192 protocol names). The
+engine-reported floor stays in ``capabilities_json`` and keeps being rewritten by discovery; this
+router only ever writes the overlay, so a declared tag survives every health cycle — the same
+ownership rule the model params (#150) and the cost columns (#162) follow.
+
+Why the operator is a source of truth at all: tool-calling on a vLLM-style box is a launch flag no
+endpoint reports, and oMLX publishes no capability data for any of its models — including the
+embedding models it actually serves (#64 comment 5206). Without a declared tag those facts are
+unknowable, and an unknown key only ranks a candidate last instead of excluding it.
+
+Owner-or-admin, like the server and params surfaces: a user edits the tags of models on servers they
+own; an admin edits every server's. A row the viewer may not touch answers 404, mirroring how the
+servers API hides objects it does not own.
+"""
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, HTTPException
+from sqlmodel import select
+from sqlmodel.ext.asyncio.session import AsyncSession
+
+from ..auth.deps import require_user
+from ..capabilities import (
+    CAPABILITY_FIELDS,
+    CapabilitiesError,
+    overlay_json,
+    overlay_size_ok,
+    parse_flags,
+    parse_overlay,
+    validate_flags,
+    validate_protocol_map,
+)
+from ..db import session_scope
+from ..models import Server, ServerModel, User
+from ..schemas.admin import (
+    CapabilityFieldOut,
+    ModelCapabilitiesOut,
+    ModelCapabilitiesUpdate,
+)
+
+router = APIRouter(prefix="/admin/api/v1/model-capabilities", tags=["admin-model-capabilities"])
+
+
+async def _visible_row(db: AsyncSession, user: User, row_id: int) -> tuple[ServerModel, Server]:
+    """The row and its server if the row exists, is not tombstoned, sits on a live server, and is
+    owned-or-admin; otherwise 404 — the same "not yours, not here" answer the servers surface gives."""
+    row = await db.get(ServerModel, row_id)
+    if row is None or row.deleted_at is not None:
+        raise HTTPException(404, "Model row not found")
+    server = await db.get(Server, row.server_id)
+    if server is None or server.deleted_at is not None:
+        raise HTTPException(404, "Model row not found")
+    if not user.is_admin and server.owner_id != user.id:
+        raise HTTPException(404, "Model row not found")
+    return row, server
+
+
+def _to_out(row: ServerModel, server: Server) -> ModelCapabilitiesOut:
+    overlay = parse_overlay(row.capability_overlay_json)
+    return ModelCapabilitiesOut(
+        id=row.id,
+        server_id=row.server_id,
+        server=server.name,
+        model=row.model_id,
+        reported=parse_flags(row.capabilities_json),
+        declared=overlay.declared,
+        protocols=overlay.protocols,
+    )
+
+
+@router.get("", response_model=list[ModelCapabilitiesOut])
+async def list_model_capabilities(
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    """Every live model row the viewer may edit, with the three capability layers reported apart:
+    what the engine said, what the operator declared, and what each door was observed to do."""
+    stmt = (
+        select(ServerModel, Server)
+        .join(Server, Server.id == ServerModel.server_id)
+        .where(ServerModel.deleted_at.is_(None), Server.deleted_at.is_(None))
+    )
+    if not user.is_admin:
+        stmt = stmt.where(Server.owner_id == user.id)
+    rows = (await db.exec(stmt.order_by(Server.name, ServerModel.model_id))).all()
+    return [_to_out(row, server) for row, server in rows]
+
+
+@router.get("/fields", response_model=list[CapabilityFieldOut])
+async def capability_fields(user: User = Depends(require_user)):
+    """The capability vocabulary (#64): key, label, and the hint an operator declares from. A
+    consumer builds the same checklist the UI will show, and `false` is storable — an explicit
+    exclusion is weaker information than removing the key, and it is what excludes a candidate."""
+    return [
+        CapabilityFieldOut(key=f.key, label=f.label, hint=f.hint)
+        for f in CAPABILITY_FIELDS.values()
+    ]
+
+
+@router.patch("/{row_id}", response_model=ModelCapabilitiesOut)
+async def update_model_capabilities(
+    row_id: int,
+    body: ModelCapabilitiesUpdate,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    """Replace one overlay scope (#64): a present key replaces it, ``{}`` or ``null`` clears it back
+    to "inherit the engine's answer", an omitted key leaves that scope alone. Values must be real
+    booleans and keys must be flags in ``GET /fields``."""
+    row, server = await _visible_row(db, user, row_id)
+    overlay = parse_overlay(row.capability_overlay_json)
+    declared = overlay.declared
+    protocols = overlay.protocols
+    try:
+        if body.declared is not None:
+            declared = validate_flags(body.declared, field="declared")
+        if body.protocols is not None:
+            protocols = validate_protocol_map(body.protocols, field="protocols")
+        stored = overlay_json(declared, protocols)
+        overlay_size_ok(stored)
+    except CapabilitiesError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    row.capability_overlay_json = stored
+    db.add(row)
+    await db.commit()
+    await db.refresh(row)
+    return _to_out(row, server)

@@ -30,9 +30,13 @@ import httpx
 
 from ...models import EngineType
 
-# Normalized capability vocabulary surfaced to agents (#85). Lives here so adapters and
+# Normalized capability vocabulary surfaced to agents (#85, #64). Lives here so adapters and
 # their callers share one definition; engine_enrich re-exports it for existing callers.
-CAP_KEYS = ("tools", "vision", "audio", "embedding", "reasoning")
+# `structured_output` has no producing adapter yet: no bundled engine reports it on an endpoint we
+# read, so an absent key means "unknown" (#64's eligibility policy ranks such a candidate last
+# rather than excluding it) and the fact comes from the overlay's declared tags. The fold below
+# exists so an engine that *does* spell it lands on this key instead of being dropped.
+CAP_KEYS = ("tools", "vision", "audio", "embedding", "reasoning", "structured_output")
 
 # Normalized engine load state (#103 Tier 1). Lives here so adapters and warmth's proxy
 # (engine_state) share one definition; engine_state re-exports it for existing callers.
@@ -275,6 +279,14 @@ def _map_cap(name: str) -> str | None:
         return "embedding"
     if name in ("reasoning", "thinking"):
         return "reasoning"
+    # Structured output is what a `response_format`/`json_schema` request needs (#64). Nothing the
+    # router reads reports it today, so this flag normally comes from the operator's declared
+    # overlay; the spellings below are the ones engines in this space use when they do publish it.
+    if name in (
+        "structured_output", "structured_outputs", "structured-output",
+        "supports_structured_output", "json_schema", "json_schema_output", "json_mode", "grammar",
+    ):
+        return "structured_output"
     return None
 
 

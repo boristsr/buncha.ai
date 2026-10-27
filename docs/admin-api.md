@@ -601,10 +601,54 @@ schema (`ServerCreate`, `KeyCreate`, `VirtualProfileCreate`, `UserCreate`, …).
   "Model params" link: each model expands into a labelled knob array (blank = grey *Default* =
   inject nothing), with engine extras behind a collapsed *Custom fields* JSON section.
 
+### Model capability tags (`/model-capabilities`) (#64)
+
+Two layers say what a model can do, and the API reports them **separately** so a reader can tell who
+said something:
+
+| Layer | Field | Who writes it | Meaning of an absent key |
+|---|---|---|---|
+| floor | `reported` | discovery, from the engine's own native endpoint (#85) | the engine said nothing |
+| door observation | `protocols` | the #192 probe cycle, per wire (writable today; the probe hook writes the same scope) | nobody probed that door |
+| declaration | `declared` | **you** | nobody has said either way |
+
+Precedence is `declared` > that door's observation > the floor > absent, and **an absent key is
+"unknown", never "unsupported"**: routing excludes a candidate only on an explicit `false` and merely
+ranks an unknown one last. That distinction is the whole reason the column exists — oMLX publishes no
+capability data for any model (including the embedding models it serves) and a vLLM box's tool-calling
+is a launch flag (`--enable-auto-tool-choice` + `--tool-call-parser`) that no endpoint reports, so the
+operator is the only source of truth for those facts.
+
+- `GET /model-capabilities` → `ModelCapabilitiesOut` rows `{id, server_id, server, model, reported,
+  declared, protocols}`: every live model on servers you own (all servers for an admin).
+- `GET /model-capabilities/fields` → the vocabulary: `key`, `label`, and the `hint` an operator
+  declares from. Known flags are `tools`, `vision`, `audio`, `embedding`, `reasoning`,
+  `structured_output` — the last of which no engine endpoint the router reads reports today, so
+  that flag is nearly always the operator's word.
+- `PATCH /model-capabilities/{row_id}` `{declared: {"tools": true, "structured_output": false}}`
+  **replaces** that scope. `{}` clears it back to "inherit the engine's answer"; omitting the key, or
+  sending `null`, leaves it alone. `{protocols: {"anthropic": {"tools": false}}}` writes one door.
+  A value must be a real boolean and a name must be in the vocabulary — a typo is a `400`, not a
+  silently dropped fact, because `{"structured_ouput": true}` would store something nobody can read
+  back. A scope that is not an object at all is a `422` (schema error).
+
+```bash
+curl -s -X PATCH "$BASE/admin/api/v1/model-capabilities/12" \
+  -H "Authorization: Bearer $ADMIN_TOKEN" -H "Content-Type: application/json" \
+  -d '{"declared":{"embedding":true}}'
+```
+
+Declaring `false` is a *stronger* statement than removing a key: it excludes this server from a
+request that needs that capability, while removing it leaves the server eligible but ranked last.
+Discovery never rewrites the overlay, so your tags survive every health cycle (the params (#150) and
+cost-column (#162) precedent) — and a forced re-probe (#4.5) moves the engine's floor while leaving
+your word in place.
+
 ### Model catalog & capacity (`/model-catalog`, `/model-capacity`) — agent-facing model intelligence
 - `GET /model-catalog` → `ModelCatalogOut` rows: the concrete models you can route to, with the exact
   `public_id` (`<server>/<model_id>`) to send to `/v1`, plus `context_length`, normalized
-  `capabilities` (#85) and the hosting server's `engine_type` (#87). Each row also carries a speed
+  `capabilities` (#85 — the engine's floor), `declared_capabilities` (#64 — the operator's word, which
+  outranks it) and the hosting server's `engine_type` (#87). Each row also carries a speed
   profile (#86) — `prefill_tps` / `decode_tps` / `output_tps` / `ewma_tps` over `window` (default
   `24h`) with the `samples` behind each rate — so an agent can rank models by speed from the same
   call it uses to discover them.
@@ -790,3 +834,6 @@ The same builder seeds the system on first boot from `data/config.yaml`.
 5. Gate with `enable`/`disable`; rotate with `regenerate-token`; remove with `DELETE`.
 6. For bulk/declarative setup, use `POST /config` (additive) instead of many single calls.
 7. Treat every `*_token` / `key` / `docker_command` secret as shown-once — store it at creation.
+8. If an engine cannot report a capability its endpoint does not carry — a vLLM launch flag, or an
+   oMLX host that publishes nothing — declare it with `PATCH /model-capabilities/{row_id}`;
+   `GET /model-capabilities/fields` is the vocabulary.

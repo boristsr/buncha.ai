@@ -12,7 +12,6 @@ minimum sample count; the sample counts and window ride along so the agent knows
 """
 from __future__ import annotations
 
-import json
 from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Depends, Query
@@ -20,6 +19,7 @@ from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..auth.deps import require_user
+from ..capabilities import parse_flags, parse_overlay
 from ..db import session_scope
 from ..models import Server, ServerModel, User, utcnow
 from ..monitor import analytics
@@ -45,11 +45,9 @@ def _since(window: str) -> datetime:
 
 
 def _capabilities(sm: ServerModel) -> dict[str, bool]:
-    try:
-        parsed = json.loads(sm.capabilities_json or "{}")
-    except (ValueError, TypeError):
-        return {}
-    return parsed if isinstance(parsed, dict) else {}
+    """The engine-reported floor (#85). The overlay is reported separately, one field below, so a
+    reader can tell what the engine said from what the operator declared (#64)."""
+    return parse_flags(sm.capabilities_json)
 
 
 @router.get("", response_model=list[ModelCatalogOut])
@@ -101,6 +99,7 @@ async def list_models(
                 status=sm.status.value,
                 context_length=sm.context_length,
                 capabilities=_capabilities(sm),
+                declared_capabilities=parse_overlay(sm.capability_overlay_json).declared,
                 engine_type=engines.get(sm.server_id),
                 prefill_tps=sp["prefill_tps"] if sp else None,
                 decode_tps=sp["decode_tps"] if sp else None,

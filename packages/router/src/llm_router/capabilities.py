@@ -1,0 +1,222 @@
+"""Capability metadata: the engine-reported floor and the operator/probe overlay (#64, #85).
+
+Two columns say what a model on a server can do, and they are deliberately separate:
+
+- ``ServerModel.capabilities_json`` — the **floor** (#85): the map the matching engine adapter's
+  ``enrich()`` learned from that engine's own native endpoint, with the OpenAI ``/v1/models`` entry
+  as the fallback. Discovery rewrites it every time it learns something.
+- ``ServerModel.capability_overlay_json`` — the **overlay** (#64): facts no engine endpoint can
+  report. Two scopes inside one object::
+
+      {"declared":  {"tools": true, "structured_output": false},   # the operator's word
+       "protocols": {"anthropic": {"tools": true}}}                # one door's own observation
+
+  ``declared`` is what an operator asserts — authoritative, and the reason the column exists: on
+  vLLM-style boxes tool-calling is a *launch flag*, and on engines that publish nothing (oMLX
+  reports no capabilities at all, even for its embedding models) there is no endpoint to ask.
+  ``protocols`` is keyed by wire protocol (#192) and carries what the probe cycle learns about a
+  single door — an engine that answers Anthropic may not do tools the same way there as on its
+  OpenAI surface. That probe hook is a later commit of #64; the scope exists and is writable now,
+  so the shape an operator and a probe share is settled before either of them writes it.
+
+Precedence when answering "can this model do *flag* on *door*": **declared > protocols[door] >
+floor > absent**. The operator's word beats an observation; an observation beats the engine's
+general answer; an absent key means *unknown*, never *unsupported* — that distinction is the whole
+point of the column, and the eligibility policy built on it (#64) excludes a candidate only on an
+explicit ``false`` and merely ranks an unknown one last.
+
+Discovery never writes the overlay, so an operator's tag survives every health cycle exactly like
+the model params (#150) and the cost columns (#162) do.
+"""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from typing import Any
+
+from .models import ServerModel
+from .proxy.engines import CAP_KEYS
+from .proxy.protocols import KNOWN_PROTOCOLS
+
+# The overlay's two scopes. Both are optional; a stored object may carry either, both, or neither.
+DECLARED_SCOPE = "declared"
+PROTOCOLS_SCOPE = "protocols"
+
+# An overlay is config, not payload: a submitted blob is refused past this size rather than
+# silently truncating (the params blob's precedent, `genparams.MAX_PARAMS_JSON_CHARS`).
+MAX_OVERLAY_JSON_CHARS = 4096
+
+
+class CapabilitiesError(ValueError):
+    """A submitted capability blob cannot be stored; the message is user-facing."""
+
+
+@dataclass(frozen=True)
+class Overlay:
+    """The parsed overlay: what the operator declared, and what each door was observed to do."""
+
+    declared: dict[str, bool]
+    protocols: dict[str, dict[str, bool]]
+
+    def is_empty(self) -> bool:
+        return not self.declared and not self.protocols
+
+
+@dataclass(frozen=True)
+class CapabilityField:
+    """One capability flag of the vocabulary, with the wording an operator declares it from (#64).
+
+    The hints say *who actually knows* the fact: most of these are deployment properties the engine
+    cannot report on an endpoint the router reads, which is exactly why the overlay exists. The
+    labels are what a UI renders beside a checkbox.
+    """
+
+    key: str
+    label: str
+    hint: str
+
+
+# Ordered as the vocabulary reads best, and keyed so `GET /fields` and a later form share one list.
+CAPABILITY_FIELDS: dict[str, CapabilityField] = {f.key: f for f in (
+    CapabilityField(
+        "tools", "Tool calling",
+        "Declare it when the engine was started with tool parsing enabled. On vLLM that is a launch "
+        "flag (--enable-auto-tool-choice plus --tool-call-parser) no endpoint reports; LM Studio and "
+        "Ollama report it themselves.",
+    ),
+    CapabilityField(
+        "vision", "Image input",
+        "Declare it when the model accepts image content. Derived from the model type by LM Studio "
+        "and from input_modalities by Strata; oMLX publishes nothing, so its models stay unknown.",
+    ),
+    CapabilityField(
+        "audio", "Audio",
+        "Declare it when the engine accepts audio content. No bundled adapter reports it today, so "
+        "an absent key here means nobody has said either way.",
+    ),
+    CapabilityField(
+        "embedding", "Embeddings",
+        "Declare it for models served by /v1/embeddings. oMLX hosts embedding models and reports "
+        "nothing about them, so a declared true is what makes them findable.",
+    ),
+    CapabilityField(
+        "reasoning", "Reasoning / thinking",
+        "Declare it when the model emits a thinking channel a client can consume (the Anthropic door "
+        "surfaces it as content blocks of type thinking).",
+    ),
+    CapabilityField(
+        "structured_output", "Structured output",
+        "Declare it when a response_format / json_schema request is honored. No engine endpoint the "
+        "router reads reports it today, so this flag is almost always the operator's word.",
+    ),
+)}
+
+
+def parse_flags(raw: object) -> dict[str, bool]:
+    """Read a capability map tolerantly: a stored blob that is missing, corrupt, or not an object
+    answers `{}` (i.e. "nothing known"), and a value that is not a bool is dropped rather than
+    coerced — a truthy string must not read as a reported ``True``."""
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw or "{}")
+        except (ValueError, TypeError):
+            return {}
+    if not isinstance(raw, dict):
+        return {}
+    return {str(key): value for key, value in raw.items() if isinstance(value, bool)}
+
+
+def parse_overlay(raw: str | None) -> Overlay:
+    """Interpret ``ServerModel.capability_overlay_json``. Missing/corrupt/not-an-object means an
+    empty overlay, so a row written before #64 behaves exactly as it did before it."""
+    try:
+        blob = json.loads(raw or "{}")
+    except (ValueError, TypeError):
+        return Overlay(declared={}, protocols={})
+    if not isinstance(blob, dict):
+        return Overlay(declared={}, protocols={})
+    declared = parse_flags(blob.get(DECLARED_SCOPE))
+    protocols_raw = blob.get(PROTOCOLS_SCOPE)
+    protocols: dict[str, dict[str, bool]] = {}
+    if isinstance(protocols_raw, dict):
+        for name, flags in protocols_raw.items():
+            door = str(name).strip().lower()
+            parsed = parse_flags(flags)
+            if door in KNOWN_PROTOCOLS and parsed:
+                protocols[door] = parsed
+    return Overlay(declared=declared, protocols=protocols)
+
+
+def overlay_json(declared: dict[str, bool], protocols: dict[str, dict[str, bool]]) -> str:
+    """Serialize an overlay with stable key order, so an unchanged overlay does not churn its row.
+
+    Empty scopes are omitted rather than stored as ``{}``: a row that declares nothing reads as
+    ``{}`` and inherits the engine's floor.
+    """
+    blob: dict[str, Any] = {}
+    if declared:
+        blob[DECLARED_SCOPE] = {flag: declared[flag] for flag in CAP_KEYS if flag in declared}
+    if protocols:
+        blob[PROTOCOLS_SCOPE] = {
+            door: {flag: flags[flag] for flag in CAP_KEYS if flag in flags}
+            for door, flags in sorted(protocols.items())
+        }
+    return json.dumps(blob)
+
+
+def stored_capabilities(row: ServerModel, protocol: str | None = None) -> dict[str, bool]:
+    """The capability map to act on for ``row`` on ``protocol`` — precedence declared > door > floor.
+
+    ``protocol=None`` is the door-independent view: the floor plus the operator's word, with no
+    door-specific observation applied, because such an observation says something about *one* wire.
+    Keys stay in ``CAP_KEYS`` order so the merged map renders and compares stably.
+    """
+    merged = parse_flags(row.capabilities_json)
+    overlay = parse_overlay(row.capability_overlay_json)
+    if protocol is not None:
+        for flag, value in overlay.protocols.get(protocol.strip().lower(), {}).items():
+            merged[flag] = value
+    merged.update(overlay.declared)
+    return {flag: merged[flag] for flag in CAP_KEYS if flag in merged}
+
+
+def validate_flags(blob: object, *, field: str) -> dict[str, bool]:
+    """Validate a submitted ``{flag: bool}`` map: every key must be a known capability and every
+    value a real bool. Unknown names are refused rather than dropped — a typo'd flag would store a
+    fact nobody can read back, and `structured_ouput` would silently mean "nothing known"."""
+    if not isinstance(blob, dict):
+        raise CapabilitiesError(f"{field} must be an object of capability: true/false")
+    out: dict[str, bool] = {}
+    for key, value in blob.items():
+        flag = str(key).strip().lower()
+        if flag not in CAP_KEYS:
+            raise CapabilitiesError(
+                f"{field}: unknown capability {key!r}. Known flags: {', '.join(CAP_KEYS)}"
+            )
+        if not isinstance(value, bool):
+            raise CapabilitiesError(f"{field}: {key} must be true or false, not {type(value).__name__}")
+        out[flag] = value
+    return out
+
+
+def validate_protocol_map(blob: object, *, field: str) -> dict[str, dict[str, bool]]:
+    """Validate a submitted ``{protocol: {flag: bool}}`` map: doors must be protocols the router
+    knows (#192) and each door's flags go through the same capability check."""
+    if not isinstance(blob, dict):
+        raise CapabilitiesError(f"{field} must be an object of protocol: capability map")
+    out: dict[str, dict[str, bool]] = {}
+    for key, value in blob.items():
+        door = str(key).strip().lower()
+        if door not in KNOWN_PROTOCOLS:
+            raise CapabilitiesError(
+                f"{field}: unknown protocol {key!r}. Known protocols: {', '.join(KNOWN_PROTOCOLS)}"
+            )
+        out[door] = validate_flags(value, field=f"{field}[{door}]")
+    return out
+
+
+def overlay_size_ok(blob: str) -> None:
+    if len(blob) > MAX_OVERLAY_JSON_CHARS:
+        raise CapabilitiesError(
+            f"capability overlay is too large ({len(blob)} chars, max {MAX_OVERLAY_JSON_CHARS})"
+        )
