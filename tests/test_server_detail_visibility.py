@@ -1,0 +1,337 @@
+"""#206: a server shared with you stays routable but stops describing its owner.
+
+`GET /admin/api/v1/servers/{foreign_id}` already refuses outright (`_get_owned` → 404), yet the
+analytics and dashboard surfaces answered the same questions for a grantee: how many slots the
+engine allows (`max_concurrent`), what is running on it right now (`active`, `queued`,
+`serving_model`), how fast and how healthy it is (the live EWMAs), whether its single-model gate
+is set, and which user owns it. #141 refuses letting a non-owner *change* any of that; this is
+the read side of the same rule.
+
+One rule — `analytics.sees_server_detail()` (owner-or-admin) — trims every row, and a withheld
+figure arrives as ``None`` rather than ``0`` so an unknown load cannot read as an idle engine.
+What a grantee keeps: that the server exists, its name and id, its connect mode, and whether the
+health monitor reaches it (#115) — everything needed to route to it, nothing needed to profile it.
+
+Seeded state: `peer-srv` is owned by the non-admin `peer`, shared to `grant` only, with live
+scheduler/metrics state (3 active, 7 queued, batching `peer-secret-model`) and traffic from both
+`peer` and `grant` in the window — so a withheld number has a real value behind it, and a
+non-empty one is proof of withholding rather than of an empty table.
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+import re
+import uuid
+from datetime import timedelta
+
+from fastapi.testclient import TestClient
+from sqlmodel import select
+
+from llm_router import models
+from llm_router.db import get_engine, get_session_factory
+from llm_router.main import app
+from llm_router.models import (
+    ConnectMode,
+    RequestLog,
+    Server,
+    ServerStatus,
+    ServerUser,
+    ShareScope,
+    User,
+    utcnow,
+)
+from llm_router.monitor import analytics
+from llm_router.routing.metrics import metrics_registry
+from llm_router.routing.scheduler import scheduler_registry
+from llm_router.security import hash_password
+
+ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+
+OWNER_ONLY = (
+    "node_type", "max_concurrent", "single_model_mode", "serving_model", "owner_id", "owner",
+    "active", "queued", "ewma_ttfb_ms", "ewma_latency_ms", "ewma_tps", "error_rate_1h",
+)
+WINDOWED = (
+    "requests", "served", "errors", "error_rate", "prompt_tokens", "completion_tokens",
+    "avg_queue_wait_ms", "avg_ttft_ms", "avg_latency_ms", "pin_hit_rate", "warm_ready_rate",
+    "prefill_tps", "decode_tps", "output_tps", "speed_samples",
+)
+# The live scheduler/metrics state planted on the shared server: what a grantee must not read.
+SECRET_MODEL = "peer-secret-model"
+LIVE = {"active": 3, "queued": 7}
+
+
+def _pw(username: str) -> str:
+    return f"{username}-pw-1234"
+
+
+def _ensure_admin() -> int:
+    async def _go() -> int:
+        engine = get_engine()
+        async with engine.begin() as conn:
+            await conn.run_sync(models.SQLModel.metadata.create_all)
+        factory = get_session_factory()
+        async with factory() as session:
+            admin = (await session.exec(select(User).where(User.username == ADMIN_USER))).first()
+            if admin is None:
+                admin = User(username=ADMIN_USER, password_hash=hash_password(ADMIN_PASS),
+                             is_admin=True)
+                session.add(admin)
+                await session.commit()
+                await session.refresh(admin)
+            return admin.id
+
+    return asyncio.run(_go())
+
+
+def _mk_user(username: str) -> int:
+    async def _go() -> int:
+        factory = get_session_factory()
+        async with factory() as session:
+            user = User(username=username, password_hash=hash_password(_pw(username)))
+            session.add(user)
+            await session.commit()
+            await session.refresh(user)
+            return user.id
+
+    return asyncio.run(_go())
+
+
+def _seed(tag: str) -> dict:
+    """`peer-srv`, owned by `peer`, shared to `grant`, plus traffic from both of them."""
+    admin_id = _ensure_admin()
+    peer = _mk_user(f"peer-{tag}")
+    grant = _mk_user(f"grant-{tag}")
+    _mk_user(f"out-{tag}")  # exists to prove a server not shared with you is absent entirely
+    name = f"peer-srv-{tag}"
+
+    async def _go() -> int:
+        factory = get_session_factory()
+        async with factory() as session:
+            srv = Server(
+                owner_id=peer, name=name, connect_mode=ConnectMode.direct,
+                engine_url="http://127.0.0.1:9/", status=ServerStatus.online,
+                max_concurrent=8, single_model_mode=True, share_scope=ShareScope.specific,
+            )
+            session.add(srv)
+            await session.commit()
+            await session.refresh(srv)
+            sid = srv.id
+            assert sid is not None
+            session.add(ServerUser(server_id=sid, user_id=grant))
+
+            # Two served rows for the owner and one for the grantee, so the windowed aggregates
+            # are non-empty for whoever is allowed to see them.
+            for i, uid in enumerate((peer, peer, grant)):
+                session.add(RequestLog(
+                    ts=utcnow() - timedelta(minutes=i), model_requested=name,
+                    model_resolved=name, user_id=uid, server_id=sid, status=200,
+                    latency_ms=900.0, ttft_ms=120.0, queue_wait_ms=50.0, prompt_tokens=1000,
+                    completion_tokens=100, streamed=True, pin_state="hit", model_status="ready",
+                ))
+            await session.commit()
+            return sid
+
+    sid = asyncio.run(_go())
+
+    # In-memory runtime state, exactly as the dispatcher would leave it: this is the registry data
+    # `server_status` reads, and the part no DB window scoping ever covered.
+    async def _live() -> None:
+        factory = get_session_factory()
+        async with factory() as session:
+            srv = await session.get(Server, sid)
+            assert srv is not None
+            sched = scheduler_registry.get(srv)
+            sched.active = LIVE["active"]
+            sched.queued = LIVE["queued"]
+            sched.current_model = SECRET_MODEL
+        rt = metrics_registry.get(sid)
+        rt.update(latency_ms=900.0, ttfb_ms=120.0, tps=42.0)
+        rt.update(latency_ms=500.0, ttfb_ms=80.0, ok=False)
+
+    asyncio.run(_live())
+    return {
+        "sid": sid, "name": name, "admin": admin_id, "outsider": f"out-{tag}",
+        "peer": f"peer-{tag}", "grant": f"grant-{tag}", "peer_id": peer, "grant_id": grant,
+    }
+
+
+def _login_viewer(client: TestClient, info: dict, key: str) -> None:
+    """Log one of the seeded non-admins in: "peer" (the owner), "grant" (the grantee), "outsider"."""
+    _login_as(client, info[key], _pw(info[key]))
+
+
+def _login_as(client: TestClient, username: str, password: str) -> None:
+    client.get("/login")
+    token = client.cookies.get("lr_csrf")
+    r = client.post(
+        "/login",
+        data={"username": username, "password": password, "csrf_token": token},
+        follow_redirects=False,
+    )
+    assert r.status_code == 303
+
+
+def _status_rows(user_id: int | None, is_admin: bool, sid: int) -> dict:
+    async def _go() -> list[dict]:
+        factory = get_session_factory()
+        async with factory() as session:
+            return await analytics.server_status(session, user_id=user_id, is_admin=is_admin)
+
+    return next(s for s in asyncio.run(_go()) if s["id"] == sid)
+
+
+def _rollup(user_id: int | None, is_admin: bool, sid: int) -> dict:
+    async def _go() -> list[dict]:
+        factory = get_session_factory()
+        async with factory() as session:
+            return await analytics.server_rollup(
+                session, since=utcnow() - timedelta(hours=24), user_id=user_id,
+                is_admin=is_admin, min_samples=3,
+            )
+
+    return next(s for s in asyncio.run(_go()) if s["id"] == sid)
+
+
+def _stats_row(html: str, sid: int) -> list[str]:
+    """The shared per-server table's `<td>` cells for a server id, as normalised text."""
+    start = html.index('<table class="data server-stats">')
+    segment = html[start:html.index("</table>", start)]
+    i = segment.index(f'<span class="muted">#{sid}</span>')
+    row = segment[segment.rfind("<tr>", 0, i):segment.index("</tr>", i)]
+    return [re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", c)).strip()
+            for c in re.findall(r"<td[^>]*>(.*?)</td>", row, re.S)]
+
+
+# --------------------------------------------------------------------------- the read-side rule
+def test_grantee_gets_no_owner_only_field_and_no_owner_username():
+    info = _seed(uuid.uuid4().hex[:8])
+    row = _status_rows(info["grant_id"], False, info["sid"])
+    assert row["owned"] is False
+    for key in OWNER_ONLY:
+        assert row[key] is None, key
+    # Withheld, not zeroed: 0 active would read as an idle engine, which is a claim about it.
+    assert row["max_concurrent"] is None and row["active"] is None and row["queued"] is None
+    # What a grantee keeps — enough to route to the server, not enough to profile it.
+    assert row["name"] == info["name"] and row["connect_mode"] == "direct"
+    assert row["status"] == "online"
+
+
+def test_owner_and_admin_keep_every_figure():
+    info = _seed(uuid.uuid4().hex[:8])
+    owner = _status_rows(info["peer_id"], False, info["sid"])
+    assert owner["owned"] is True
+    assert owner["active"] == LIVE["active"] and owner["queued"] == LIVE["queued"]
+    assert owner["max_concurrent"] == 8 and owner["single_model_mode"] is True
+    assert owner["serving_model"] == SECRET_MODEL and owner["owner"] == info["peer"]
+    assert owner["ewma_ttfb_ms"] is not None and owner["error_rate_1h"] is not None
+
+    admin = _status_rows(info["admin"], True, info["sid"])
+    assert admin["owned"] is True  # an admin runs the fleet, so an admin owns every row's detail
+    assert admin["serving_model"] == SECRET_MODEL and admin["owner"] == owner["owner"]
+
+
+def test_rollup_withholds_the_whole_windowed_set_from_a_grantee():
+    """A grantee's own traffic on a shared server must not become a partially-measured row."""
+    info = _seed(uuid.uuid4().hex[:8])
+    grantee = _rollup(info["grant_id"], False, info["sid"])
+    for key in WINDOWED + OWNER_ONLY:
+        assert grantee[key] is None, key
+
+    owner = _rollup(info["peer_id"], False, info["sid"])
+    assert owner["requests"] == 3 and owner["prompt_tokens"] == 3000
+    # 1,000 prompt tokens in 120 ms of TTFT → 8,333 prefill tok/s, one rate per request.
+    assert owner["prefill_tps"] == 8333.3 and owner["speed_samples"] == 3
+
+
+def test_live_and_dashboard_rest_return_the_trimmed_rows():
+    info = _seed(uuid.uuid4().hex[:8])
+    with TestClient(app) as c:
+        _login_viewer(c, info, "grant")
+        rows = c.get("/admin/api/v1/analytics/live").json()
+        row = next(s for s in rows if s["id"] == info["sid"])
+        assert row["owned"] is False
+        for key in OWNER_ONLY:
+            assert row[key] is None, key
+        payload = c.get("/admin/api/v1/analytics/dashboard").json()
+        # The server carries 3 active and 7 queued in the registry; a grantee's tiles sum only
+        # the servers they own, so the withheld row contributes nothing.
+        assert payload["totals"] == {"active": 0, "queued": 0}
+        assert next(s for s in payload["servers"] if s["id"] == info["sid"])["active"] is None
+
+    with TestClient(app) as c:
+        _login_viewer(c, info, "peer")
+        totals = c.get("/admin/api/v1/analytics/dashboard").json()["totals"]
+        assert totals == {"active": LIVE["active"], "queued": LIVE["queued"]}
+
+
+# --------------------------------------------------------------------------- the pages
+def test_dashboard_page_gives_a_grantee_no_capacity_load_model_or_owner_name():
+    info = _seed(uuid.uuid4().hex[:8])
+    with TestClient(app) as c:
+        _login_viewer(c, info, "grant")
+        html = c.get("/").text
+
+    cells = _stats_row(html, info["sid"])
+    assert cells[1] == "online"                      # health is shared: you route to it, you may know it is up
+    assert cells[2] == "owner-only"                  # 3 / 7 of 8 are not the grantee's to read
+    assert cells[3] == "owner-only"                  # nor which model it is batching
+    assert cells[4:12] == ["—"] * 8                  # no windowed figure either, and no zero claim
+    assert SECRET_MODEL not in html
+    assert "shared · " not in html                   # the owner's username is theirs to know
+    assert "Shared with you by another user" in html
+    assert "owner-only" in html and "On a server shared with you" in html
+    # #120: the status cell keeps its id so the live poll still refreshes it; the load cells have
+    # no ids to refresh, so dashboard.js cannot paint a number into them.
+    assert f'id="live-status-{info["sid"]}"' in html
+    assert f'id="live-active-{info["sid"]}"' not in html
+    assert f'id="live-queued-{info["sid"]}"' not in html
+    assert 'id="live-active-total">0<' in html and "Requests in flight on your servers" in html
+
+
+def test_the_owner_and_admin_pages_read_the_same_row_in_full():
+    info = _seed(uuid.uuid4().hex[:8])
+    with TestClient(app) as c:
+        _login_viewer(c, info, "peer")
+        owner_html = c.get("/").text
+    owner = _stats_row(owner_html, info["sid"])
+    assert owner[2] == "3 / 7 of 8"
+    assert SECRET_MODEL in owner[3] and "single-model" in owner[3]
+    assert owner[4] == "3" and owner[5].startswith("0 ")
+    # Nothing in the owner's row is withheld — the only "owner-only" on the page is the legend.
+    assert all("owner-only" not in cell for cell in owner)
+
+    with TestClient(app) as c:
+        _login_as(c, ADMIN_USER, ADMIN_PASS)
+        admin_html = c.get("/").text
+    admin = _stats_row(admin_html, info["sid"])
+    # Every figure an admin reads about a foreign server is the owner's own view of it; the only
+    # difference is the tag naming the owner, which an admin may know (they run the fleet, and
+    # #141 lets them narrow its sharing) and a grantee may not.
+    assert admin[1:] == owner[1:]
+    assert f'shared · {info["peer"]}' in admin[0]
+    assert "shared" not in owner[0]
+
+
+def test_a_server_not_shared_with_the_viewer_is_absent_entirely():
+    info = _seed(uuid.uuid4().hex[:8])
+    with TestClient(app) as c:
+        _login_viewer(c, info, "outsider")
+        html = c.get("/").text
+    assert info["name"] not in html
+    assert f'#{info["sid"]}' not in html
+
+
+def test_analytics_page_hides_the_per_server_numbers_of_a_foreign_server():
+    info = _seed(uuid.uuid4().hex[:8])
+    with TestClient(app) as c:
+        _login_viewer(c, info, "grant")
+        html = c.get("/analytics?window=24").text
+    assert _stats_row(html, info["sid"])[4:12] == ["—"] * 8
+
+    with TestClient(app) as c:
+        _login_viewer(c, info, "peer")
+        owner_html = c.get("/analytics?window=24").text
+    assert _stats_row(owner_html, info["sid"])[4] == "3"

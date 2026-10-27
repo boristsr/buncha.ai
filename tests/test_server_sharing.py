@@ -281,12 +281,15 @@ def test_dashboard_lists_shared_servers_for_granted_user():
         _login(c)
         _update(c, sid, share_scope="specific", share_user_ids=[viewer], name="dash-shared")
 
-    # The granted viewer sees the shared server on their dashboard, tagged as shared.
+    # The granted viewer sees the shared server on their dashboard, tagged as shared — without the
+    # owner's username (#206: whose machine it is, is the owner's to know).
     with TestClient(app) as c:
         _login_as(c, "dashviewer", "dashviewerpw")
         html = c.get("/").text
     assert "dash-shared" in html
-    assert "shared · admin" in html
+    assert "shared · admin" not in html
+    assert "Shared with you by another user" in html
+    assert "owner-only" in html  # its capacity and live load are withheld from the grantee
 
     # The outsider (not granted) does not see it at all.
     with TestClient(app) as c:

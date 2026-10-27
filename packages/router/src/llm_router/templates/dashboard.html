@@ -17,13 +17,15 @@
   </p>
 
   <section class="stats" id="live-state">
+    {# #206: a server shared with the viewer reports no live state, so for a non-admin these
+       tiles are the load on the servers they own — stated rather than implied. #}
     <div class="stat">
       <span class="stat-value" id="live-active-total">{{ live_active }}</span>
-      <span class="stat-label">Requests in flight</span>
+      <span class="stat-label">Requests in flight{% if not user.is_admin %} on your servers{% endif %}</span>
     </div>
     <div class="stat">
       <span class="stat-value" id="live-queued-total">{{ live_queued }}</span>
-      <span class="stat-label">Requests queued</span>
+      <span class="stat-label">Requests queued{% if not user.is_admin %} on your servers{% endif %}</span>
     </div>
   </section>
 

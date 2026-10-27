@@ -30,6 +30,28 @@ def _owned_server_ids(user_id: int):
     return select(Server.id).where(Server.owner_id == user_id)
 
 
+# The per-server fields that describe how a server is *configured* and how *busy* it is. They
+# are the owner's operating picture, so #206 withholds them from a viewer who merely has the
+# server shared with them — the read-side of #141, which refuses letting a non-owner *change*
+# any of it. `None`, never a zero: a withheld number must not read as an idle server.
+OWNER_ONLY_SERVER_FIELDS: tuple[str, ...] = (
+    "node_type", "max_concurrent", "single_model_mode", "serving_model",
+    "owner_id", "owner", "active", "queued",
+    "ewma_ttfb_ms", "ewma_latency_ms", "ewma_tps", "error_rate_1h",
+)
+
+
+def sees_server_detail(owner_id: int | None, user_id: int | None, is_admin: bool) -> bool:
+    """Owner-or-admin — the one rule every per-server detail surface must apply (#206).
+
+    A shared server stays *routable* for its grantees: they still see that it exists, its name,
+    and whether the health monitor reaches it. Everything else in
+    `OWNER_ONLY_SERVER_FIELDS` answers "how is someone else's machine set up and how loaded is
+    it?", which `GET /admin/api/v1/servers` already refuses to hand over for a foreign server.
+    """
+    return is_admin or (user_id is not None and owner_id == user_id)
+
+
 def _window(conds: list, since: datetime, user_id: int | None) -> list:
     conds.append(RequestLog.ts >= since)
     if user_id is not None:
@@ -417,7 +439,13 @@ async def recent_errors(
 
 
 async def server_status(db: AsyncSession, *, user_id: int | None, is_admin: bool) -> list[dict]:
-    """Live per-server view: DB status + in-memory active/queued + EWMA metrics."""
+    """Live per-server view: DB status + in-memory active/queued + EWMA metrics.
+
+    Each row says whether the viewer *owns* it (`owned`), and for a server merely shared with
+    them the owner-only fields (#206) come back as ``None`` rather than a value or a zero —
+    `GET /admin/api/v1/servers` already refuses a foreign server outright, so the analytics
+    surfaces must not answer "how is someone else's engine configured and how loaded is it".
+    """
     stmt = select(Server).where(Server.deleted_at.is_(None)).order_by(Server.id)
     if not is_admin:
         # A user sees servers they own plus any shared to them (scope=all or a specific grant).
@@ -443,11 +471,14 @@ async def server_status(db: AsyncSession, *, user_id: int | None, is_admin: bool
     for s in servers:
         sched = scheduler_registry.peek(s.id)
         m = metrics_registry.peek(s.id)
-        out.append({
+        row = {
             "id": s.id,
             "name": s.name,
             "connect_mode": s.connect_mode.value,
             "status": s.status.value,
+            # #206: what the viewer may inspect. `owned` is False exactly for a server they only
+            # have shared with them, and every field below it then reads None instead of a value.
+            "owned": sees_server_detail(s.owner_id, user_id, is_admin),
             "node_type": s.node_type.value,
             "max_concurrent": s.max_concurrent,
             # #98: single-model mode + the model currently being batched, so a dashboard can
@@ -462,7 +493,14 @@ async def server_status(db: AsyncSession, *, user_id: int | None, is_admin: bool
             "ewma_latency_ms": round(m.ewma_latency_ms, 1) if m and m.ewma_latency_ms is not None else None,
             "ewma_tps": round(m.ewma_tps, 1) if m and m.ewma_tps is not None else None,
             "error_rate_1h": round(m.error_rate_1h(), 3) if m else 0.0,
-        })
+        }
+        if not row["owned"]:
+            # A withheld figure stays None rather than degrading to 0 — an unknown load must not
+            # read as an idle server, and a shared server's owner username is not the grantee's
+            # to know (#206). `GET /live` and `/dashboard` return the same trimmed rows.
+            for key in OWNER_ONLY_SERVER_FIELDS:
+                row[key] = None
+        out.append(row)
     return out
 
 
@@ -758,6 +796,9 @@ async def speed_report(
 #                  `fastest` strategy routes on. Not an average.
 #   * `avg_*` / `*_tps` — windowed over `since`, the same figures the analytics REST reports.
 PER_SERVER_STATS: tuple[str, ...] = (
+    # what the viewer may inspect at all: False for a server merely shared with them (#206),
+    # in which case every field below reads None rather than a value or a zero
+    "owned",
     # live queue + serving state (in-memory, no window)
     "active", "queued", "max_concurrent", "serving_model", "single_model_mode", "status",
     # windowed counts
@@ -771,6 +812,19 @@ PER_SERVER_STATS: tuple[str, ...] = (
 )
 
 
+# The windowed half of a rollup row, #206. `routing_by_server`/`speed_report` scope a non-admin's
+# window to "their own requests + requests on servers they own", so a foreign server's aggregate
+# would silently answer "how much did *you* use it?" while an owned row answers "everything
+# attributed to it" — two different questions in one column, which is exactly the drift #204 was
+# filed to remove. A row the viewer does not own therefore withholds the whole windowed set:
+# dashes everywhere rather than a partial, differently-measured picture of someone else's engine.
+WINDOWED_SERVER_FIELDS: tuple[str, ...] = (
+    "requests", "served", "errors", "error_rate", "prompt_tokens", "completion_tokens",
+    "avg_queue_wait_ms", "avg_ttft_ms", "avg_latency_ms", "pin_hit_rate", "warm_ready_rate",
+    "prefill_tps", "decode_tps", "output_tps", "speed_samples",
+)
+
+
 async def server_rollup(
     db: AsyncSession, *, since: datetime, user_id: int | None, is_admin: bool, min_samples: int = 3
 ) -> list[dict]:
@@ -779,6 +833,9 @@ async def server_rollup(
     The live half comes from `server_status` (scheduler/metrics registries — no window), the
     windowed half from `routing_by_server` (counts, tokens, served-only averages, pin/warm rates)
     and `speed_report` (average tokens/sec, gated so a cold server is not ranked on one request).
+    For a server merely shared with the viewer, `server_status` already nulls the owner-only live
+    fields and this nulls `WINDOWED_SERVER_FIELDS` too (#206), leaving name, id, connect mode and
+    health status — enough to route to it, not enough to profile it.
     A server with no traffic in the window still gets a row with zeroes and Nones: silence is a
     fact about a server, and dropping the row would make the fleet table disagree with the
     Servers page. Out-of-queue refusals stay out of a server's numbers (#133) — they were the
@@ -800,7 +857,7 @@ async def server_rollup(
     for s in servers:
         r = routing.get(s["id"], {})
         sp = speed.get(s["id"], {})
-        out.append({
+        row = {
             **s,
             "requests": r.get("requests", 0),
             "served": r.get("served", 0),
@@ -817,7 +874,13 @@ async def server_rollup(
             "decode_tps": sp.get("decode_tps"),
             "output_tps": sp.get("output_tps"),
             "speed_samples": sp.get("samples", 0),
-        })
+        }
+        if not s["owned"]:
+            # Zeroes would read as "this engine served nothing", which is a claim about someone
+            # else's machine; None reads as "not yours to see", which is the truth (#206).
+            for key in WINDOWED_SERVER_FIELDS:
+                row[key] = None
+        out.append(row)
     return out
 
 

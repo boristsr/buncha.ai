@@ -586,6 +586,13 @@ Both are scoped like the server CRUD surface: an admin sees every server, a norm
 - `GET /analytics/summary`, `/timeseries`, `/servers`, `/models`, `/users`, `/keys`, `/live`,
   `/routing`, `/routing/servers`, `/routing/models`, `/requests`. Non-admins see only their own
   scope; admins see everything. `summary` reports `refusals` separately from `errors` (#133).
+  In `/live` and `/dashboard`, a server the viewer does **not** own — one merely shared with them
+  (#206) — reports `owned: false` and `null` for every owner-only field (`node_type`,
+  `max_concurrent`, `single_model_mode`, `serving_model`, `owner_id`, `owner`, `active`, `queued`,
+  `ewma_ttfb_ms`, `ewma_latency_ms`, `ewma_tps`, `error_rate_1h`), and the dashboard's in-flight /
+  queued totals sum only the servers they own. Kept: the server's id, name, connect mode and health
+  `status` — enough to route to a shared server, not enough to profile someone else's engine. The
+  rule is `analytics.sees_server_detail()` (owner-or-admin), the read-side of the #141 write rule.
 - `GET /analytics/refusals?window=24h` — out-of-queue refusals per model/profile (#133): count
   per refusal class and last occurrence. These RequestLog rows carry `server_id = NULL` — the
   router refused before selecting a server — so per-server views never show them; this query

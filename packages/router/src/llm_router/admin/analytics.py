@@ -126,15 +126,18 @@ async def get_dashboard(
     The SSR page renders the same numbers on first paint; ``static/dashboard.js`` polls this
     endpoint every few seconds so the page updates without a manual refresh. Totals are summed
     over the servers this viewer can see — the same scope as the server table — so the tiles
-    never describe traffic the page cannot account for.
+    never describe traffic the page cannot account for. A server shared with the viewer reports
+    no live state at all (#206), so it contributes nothing to the totals: the tiles count the
+    servers the viewer owns, which is what they can act on.
     """
     servers = await analytics.server_status(db, user_id=user.id, is_admin=user.is_admin)
     series = await analytics.minute_series(db, minutes=minutes, user_id=_scope(user))
     return {
         "servers": servers,
         "totals": {
-            "active": sum(s["active"] for s in servers),
-            "queued": sum(s["queued"] for s in servers),
+            # `is not None` rather than `or 0`: a withheld figure must not become a load number.
+            "active": sum(s["active"] for s in servers if s["active"] is not None),
+            "queued": sum(s["queued"] for s in servers if s["queued"] is not None),
         },
         "series": [
             {

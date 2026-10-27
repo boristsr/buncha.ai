@@ -31,35 +31,52 @@ are stated in the column labels. `analytics.PER_SERVER_STATS` is the matching fi
       <tbody>
         {% for s in server_rows %}
           {% if only is none or s.id in only %}
+            {# #206: `owned` is False for a server the viewer only has shared with them, and its
+               owner-only and windowed fields arrive as None. A withheld cell says so; a zero
+               would read as an idle engine, which is a claim about someone else's machine. #}
+            {% set detail = s.owned %}
             <tr>
               <td>
                 {{ s.name }} <span class="muted">#{{ s.id }}</span>
-                {% if s.owner_id is not none and user is defined and s.owner_id != user.id %}
-                  <span class="tag">shared · {{ s.owner }}</span>
+                {% if not detail or (user is defined and s.owner_id is not none and s.owner_id != user.id) %}
+                  {# Which user shares it is the owner's to know; an admin runs the fleet, so an
+                     admin still sees the name. #}
+                  <span class="tag" title="Shared with you by another user: its owner's capacity, load, models and metrics are not shown here (#206).">{% if user is defined and user.is_admin %}shared · {{ s.owner }}{% else %}shared{% endif %}</span>
                 {% endif %}
-                <span class="muted">{{ s.connect_mode }} · {{ s.node_type }}</span>
+                <span class="muted">{{ s.connect_mode }}{% if s.node_type %} · {{ s.node_type }}{% endif %}</span>
               </td>
               {# #115: "unreachable" is what a degraded engine reads as; the ids are what the live
-                 dashboard poll (#120) refreshes without a reload. #}
+                 dashboard poll (#120) refreshes without a reload. Health status is deliberately
+                 NOT owner-only — a grantee must know whether a server they route to is reachable. #}
               <td><span class="status status-{{ s.status }}"{% if s.status == 'degraded' %} title="degraded: the health monitor cannot reach this engine, so it is excluded from routing"{% endif %} id="live-status-{{ s.id }}">{{ s.status | status_label }}</span></td>
-              <td><span id="live-active-{{ s.id }}">{{ s.active }}</span> / <span id="live-queued-{{ s.id }}">{{ s.queued }}</span> <span class="muted">of {{ s.max_concurrent }}</span></td>
               <td>
-                {{ s.serving_model or '—' }}
-                {% if s.single_model_mode %}<span class="tag" title="Single-model mode (#98): only one model's requests run concurrently; other models queue until it drains. This is why a server can show queued requests while slots are free.">single-model</span>{% endif %}
+                {% if detail %}
+                  <span id="live-active-{{ s.id }}">{{ s.active }}</span> / <span id="live-queued-{{ s.id }}">{{ s.queued }}</span> <span class="muted">of {{ s.max_concurrent }}</span>
+                {% else %}
+                  <span class="muted" title="Owner-only (#206): how loaded someone else's engine is, and how many slots it allows, is its owner's operating picture.">owner-only</span>
+                {% endif %}
               </td>
-              <td class="num">{{ s.requests | nsep }}</td>
-              <td class="num">
-                {{ s.errors | nsep }}
-                <span class="muted">{{ '%.1f%%' % (s.error_rate * 100) if s.error_rate is not none else '—' }}</span>
+              <td>
+                {% if detail %}
+                  {{ s.serving_model or '—' }}
+                  {% if s.single_model_mode %}<span class="tag" title="Single-model mode (#98): only one model's requests run concurrently; other models queue until it drains. This is why a server can show queued requests while slots are free.">single-model</span>{% endif %}
+                {% else %}
+                  <span class="muted" title="Owner-only (#206): which model someone else's engine is batching right now, and whether its queue is gated (#98).">owner-only</span>
+                {% endif %}
               </td>
-              <td class="num">{{ s.prompt_tokens | nsep }} / {{ s.completion_tokens | nsep }}</td>
-              <td class="num">{{ s.avg_queue_wait_ms | nsep }} / {{ s.avg_ttft_ms | nsep }} / {{ s.avg_latency_ms | nsep }}</td>
-              <td class="num">{{ s.prefill_tps | nsep }} / {{ s.decode_tps | nsep }} / {{ s.output_tps | nsep }}</td>
-              <td class="num">{{ s.ewma_ttfb_ms | nsep }} / {{ s.ewma_latency_ms | nsep }}</td>
-              <td class="num">{{ s.ewma_tps | nsep }}</td>
+              <td class="num">{{ '—' if not detail else s.requests | nsep }}</td>
               <td class="num">
-                {{ '%.0f%%' % (s.pin_hit_rate * 100) if s.pin_hit_rate is not none else '—' }}
-                / {{ '%.0f%%' % (s.warm_ready_rate * 100) if s.warm_ready_rate is not none else '—' }}
+                {% if not detail %}—{% else %}{{ s.errors | nsep }}
+                <span class="muted">{{ '%.1f%%' % (s.error_rate * 100) if s.error_rate is not none else '—' }}</span>{% endif %}
+              </td>
+              <td class="num">{% if not detail %}—{% else %}{{ s.prompt_tokens | nsep }} / {{ s.completion_tokens | nsep }}{% endif %}</td>
+              <td class="num">{% if not detail %}—{% else %}{{ s.avg_queue_wait_ms | nsep }} / {{ s.avg_ttft_ms | nsep }} / {{ s.avg_latency_ms | nsep }}{% endif %}</td>
+              <td class="num">{% if not detail %}—{% else %}{{ s.prefill_tps | nsep }} / {{ s.decode_tps | nsep }} / {{ s.output_tps | nsep }}{% endif %}</td>
+              <td class="num">{% if not detail %}—{% else %}{{ s.ewma_ttfb_ms | nsep }} / {{ s.ewma_latency_ms | nsep }}{% endif %}</td>
+              <td class="num">{{ '—' if not detail else s.ewma_tps | nsep }}</td>
+              <td class="num">
+                {% if not detail %}—{% else %}{{ '%.0f%%' % (s.pin_hit_rate * 100) if s.pin_hit_rate is not none else '—' }}
+                / {{ '%.0f%%' % (s.warm_ready_rate * 100) if s.warm_ready_rate is not none else '—' }}{% endif %}
               </td>
             </tr>
           {% endif %}
@@ -79,6 +96,8 @@ are stated in the column labels. `analytics.PER_SERVER_STATS` is the matching fi
     that <code>fastest</code> routes on. A latency or rate column shows an em dash when fewer than {{ min_samples }} served requests
     produced it, and a server with no traffic in the window shows zeroes rather than
     disappearing: silence is a fact about it. Out-of-queue refusals are counted fleet-wide, never
-    against a server.
+    against a server. On a server shared with you (#206), its owner's capacity, load and windowed
+    numbers are withheld: the live cells read <em>owner-only</em> and the measured columns read an
+    em dash — never a zero that would claim an idle engine.
   </p>
 {% endmacro %}

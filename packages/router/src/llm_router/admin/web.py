@@ -579,7 +579,8 @@ async def dashboard(
     stats = await analytics.summary(db, since=since, user_id=scope)
     # #120: live tiles + last-hour graph. Totals are summed over the servers this viewer can
     # see (same scope as the server table), mirroring what GET /admin/api/v1/analytics/dashboard
-    # returns to the polling script.
+    # returns to the polling script. A server shared with the viewer carries no live figures
+    # (#206), so it contributes nothing: for a non-admin the tiles mean "on your servers".
     live_series = await analytics.minute_series(db, minutes=60, user_id=scope)
     # id → name for every server (including tombstoned ones) so recent activity can label
     # a server by name even after it is deleted; friendly names are not unique, so the id
@@ -589,8 +590,8 @@ async def dashboard(
         request, "dashboard.html", user=user,
         servers=servers, recent=recent, stats=stats, server_names=server_names,
         speed_hours=_SPEED_WINDOW_HOURS, speed_min_samples=_SPEED_MIN_SAMPLES,
-        live_active=sum(s["active"] for s in servers),
-        live_queued=sum(s["queued"] for s in servers),
+        live_active=sum(s["active"] for s in servers if s["active"] is not None),
+        live_queued=sum(s["queued"] for s in servers if s["queued"] is not None),
         graph_svg=_hour_graph_svg(live_series),
     )
 
