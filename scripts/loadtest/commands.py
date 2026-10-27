@@ -151,10 +151,15 @@ class IdFormMix:
     Unlike transports, **embeddings are eligible** — a bare embedding id resolves like any other, and
     that is precisely the shared-embedding case the router's multi-candidate path cares about. At 0
     (the default) no request is rewritten, so every existing run script behaves exactly as before.
+
+    `enabled=False` forces the advertised form whatever `pct` says: batchsoak's fairness lanes use
+    that to pin their server's ids (a bare id may be served by any authorized server hosting it, so
+    rewriting one hands the lane's load elsewhere), and print that they ignored `--bare-pct` instead
+    of silently dropping it.
     """
 
-    def __init__(self, pct: float, rng: random.Random) -> None:
-        self.pct = max(0.0, min(100.0, float(pct)))
+    def __init__(self, pct: float, rng: random.Random, *, enabled: bool = True) -> None:
+        self.pct = max(0.0, min(100.0, float(pct))) if enabled else 0.0
         self._rng = rng
 
     @property

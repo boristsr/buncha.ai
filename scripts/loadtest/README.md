@@ -120,6 +120,8 @@ Batchsoak: `--duration SECONDS` (default 3600 = 1h)  `--concurrency N` (default 
           `--per-server-concurrency N` / `--fair-server` (#200): one fairness lane per server with N
           sticky workers each instead of the shared `--concurrency` pool — see "Per-server fairness
           lanes" below
+          `--lane-pin qualified|bare` (#200): the id form inside those lanes — `qualified` (default)
+          holds a lane to its server and ignores `--bare-pct`, `bare` mixes forms inside lanes
 Random:   `--iterations N` (default 50)  `--report-every N` (default 10)
 Features: `--feature short|long|image|tools|queue` (repeatable; default: all five)
           `--context-tokens N` (default 2048)  `--parallel N` (default 8, queue mode)
@@ -370,7 +372,8 @@ measures dispatch, not the engine.
 | Queue stress | `stress --concurrency 16 --requests 200` — concurrency **above** total fleet capacity (sum of `max_concurrent`) | the router's admission decisions: `503 queue_full` vs `504 queue_timeout`, `queue_events` |
 | Routing & failover behaviour | `stress`, or `batchsoak --stream-pct 50`, over a warm `--filter` set | pre-first-byte rescues, per-attempt requestlog rows (#104), per-transport split (#126) |
 | Bare-id resolution coverage | `stress --bare-pct 50` (or `batchsoak --bare-pct 50`) over a surface where one id exists on two servers | multi-candidate scoring, profile-by-bare-name, engine ids containing a slash — split per form (#200) |
-| Balanced fleet load | `batchsoak --fair-server` (or `--per-server-concurrency N`) | every server offered the same load regardless of its id count, plus each lane's requests/latency/faults and `workers/max_concurrent` (#200) |
+| Balanced fleet load | `batchsoak --fair-server` (or `--per-server-concurrency N`) | every server offered the same load regardless of its id count, plus each lane's requests/latency/faults and `workers/max_concurrent` (#200). Keep the default `--lane-pin qualified`: a bare id cannot pin a server |
+| Bare-id placement under equal offered load | `batchsoak --fair-server --bare-pct 50 --lane-pin bare` | where the router puts each lane's bare load — read `by_model` and the requestlog's `server_id` per lane; a two-candidate id landing almost entirely on one server is the multi-candidate scoring finding, not lane leakage (#200) |
 | Feature breadth | `features` / `reasoning` / `realtime` | capability matrices and comparison tables — deliberately *not* load |
 
 **Match client patience to the router's queue settings.** A queued request waits for a slot
@@ -590,24 +593,38 @@ mode replaces that pool with **one lane per server, `N` sticky workers each** (`
 `N=1`), so every server is offered the same load:
 
 - A lane offers **only its own server's ids** — no worker can hand server A a request meant for B,
-  which is what makes the per-lane numbers mean anything.
+  and each lane sends the **qualified** `<server>/<model>` id (`--lane-pin qualified`, the default),
+  because that is the only form that *pins* a server: a bare id is scored across every authorized
+  server hosting it, so B13's "2080ti lane" served its chat targets but sent its embedding ids to
+  LM Studio. A `--bare-pct` alongside fairness lanes is therefore ignored and printed as
+  `[lane-pin] … ignored` rather than silently dropped.
+- **`--lane-pin bare`** is the other question: mix forms inside the lanes and let the router choose
+  placement. Selection still respects lanes (a worker only ever offers its lane's ids), so what you
+  measure is *where the router puts a lane's bare load* — with two candidate servers that is a
+  distribution, and one server winning nearly all of it is a finding, not a tooling bug.
 - **Bursts are spread one target per lane** (round-robin, distinct models), so a periodic collision
   tests every lane's queue at once instead of piling onto the host with the most ids.
 - **Virtual profiles are spread round-robin across lanes.** A profile is served by whichever of its
   member servers the router picks, not by one lane's server, so a lane's numbers are the load it
   *offered*, not the server that *served* — say so in a report rather than implying otherwise.
 - The report adds per-lane requests/latency/faults (`[server] requests=…`), checkpoints add a
-  `[lanes]` line, and `--json-out` adds `lanes`. With `--admin-token` the final summary also prints
-  each lane as `workers/max_concurrent=ratio` — equal workers is what the mode guarantees, the ratio
+  `[lanes]` line, and `--json-out` adds `lanes`. The header always states the active lane pin, so a
+  report cannot present lane numbers whose placement meaning is ambiguous. With `--admin-token` the
+  final summary also prints each lane as `workers/max_concurrent=ratio` — equal workers is what the mode guarantees, the ratio
   is what says which server is actually **saturated** rather than which one the tool loaded hardest.
 - `--concurrency` is unused in this mode; the run prints `workers=lane_count × N`. 0 (the default)
   keeps the shared pool, so existing run scripts are unchanged.
 
 ```bash
-# every server offered the same load, one steady worker each, and half the traffic bare
+# every server offered the same load, one steady worker each, pinned to its own ids
 uv run python -m scripts.loadtest batchsoak --key-file /tmp/lr_key.txt \
-  --admin-token "$ADMIN_TOKEN" --fair-server --bare-pct 50 --duration 900 \
+  --admin-token "$ADMIN_TOKEN" --fair-server --duration 900 \
   --out /tmp/opencode/fair.txt --json-out /tmp/opencode/fair.jsonl
+
+# the same lanes, half the traffic bare, to see where the router actually puts it
+uv run python -m scripts.loadtest batchsoak --key-file /tmp/lr_key.txt \
+  --admin-token "$ADMIN_TOKEN" --fair-server --bare-pct 50 --lane-pin bare --duration 900 \
+  --out /tmp/opencode/fair-bare.txt --json-out /tmp/opencode/fair-bare.jsonl
 ```
 
 Cool-off and fail-fast hardening behave exactly as in `soak` (#94, #134 — including the escalating

@@ -177,6 +177,13 @@ def _build_parser() -> argparse.ArgumentParser:
              "shared --concurrency pool",
     )
     p_batch.add_argument(
+        "--lane-pin", choices=("qualified", "bare"), default="qualified", metavar="MODE",
+        help="id form inside fairness lanes (#200): 'qualified' (default) sends only `<server>/<model>`, "
+             "which is what holds a lane to its server (a --bare-pct alongside is ignored); 'bare' "
+             "applies --bare-pct inside the lanes too, so placement becomes the router's own choice and "
+             "a lane's numbers are offered load only. Ignored without a fairness lane",
+    )
+    p_batch.add_argument(
         "--fair-server", dest="per_server_concurrency", action="store_const", const=1,
         help="shorthand for --per-server-concurrency 1: exactly one steady worker per server, plus "
              "the per-lane report (#200)",
@@ -318,7 +325,7 @@ async def _dispatch(client: RouterClient, args: argparse.Namespace, json_file: A
             failfast_timeout=args.failfast_timeout, sampler=sampler, json_file=json_file,
             stream_pct=args.stream_pct, bare_pct=args.bare_pct,
             retry_after_max=args.retry_after_max,
-            per_server_concurrency=args.per_server_concurrency,
+            per_server_concurrency=args.per_server_concurrency, lane_pin=args.lane_pin,
         )
     return 2
 

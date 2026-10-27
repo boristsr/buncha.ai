@@ -20,6 +20,11 @@ such engines want to be driven, and measures the gate paths deliberately:
   5:1 offered load). A lane offers only its own server's ids; virtual profiles are spread round-robin
   across lanes. Reports add per-lane requests/latency/faults next to the #93 attribution rows, and
   each lane's offered load as a multiple of its own `max_concurrent`.
+- `--lane-pin qualified|bare` (#200) sets the id form inside lanes. `qualified` (default) keeps the
+  advertised `<server>/<model>` id, which is what actually holds a lane to its server, so a
+  `--bare-pct` alongside it is ignored and reported as such; `bare` applies `--bare-pct` inside the
+  lanes too, making placement the router's choice and a lane's numbers the load it *offered* only.
+
 - per-server attribution (#93): with `--admin-token` the tool samples the read-only admin
   analytics snapshot (`GET /admin/api/v1/analytics/live`) at every checkpoint and reports each
   server's active/queued/serving_model, counting `queue_episodes` — checkpoints where any
@@ -207,7 +212,7 @@ async def cmd_batchsoak(
     failfast_after: int = 8, failfast_timeout: float = 70.0,
     sampler: object | None = None, json_file: Any | None = None,
     stream_pct: float | None = None, bare_pct: float | None = None,
-    retry_after_max: float = 30.0, per_server_concurrency: int = 0,
+    retry_after_max: float = 30.0, per_server_concurrency: int = 0, lane_pin: str = "qualified",
 ) -> int:
     try:
         models = _select(await client.list_models(), model_filter)
@@ -233,7 +238,16 @@ async def cmd_batchsoak(
     rng = random.Random()
     # #126: per-request transport choice; pct None → the legacy all-or-nothing `stream` flag.
     mix = TransportMix(stream_pct if stream_pct is not None else (100.0 if stream else 0.0), rng)
-    forms = IdFormMix(bare_pct or 0.0, rng)  # #200: per-request id form (bare vs advertised)
+    # #200: inside fairness lanes the bare form cannot pin a lane's server (a bare id may be served by
+    # any authorized server hosting it), so lanes keep the advertised id unless the run asks to
+    # measure the router's own placement instead.
+    pin_bare = bool(lanes) and lane_pin == "bare"
+    forms = IdFormMix(bare_pct or 0.0, rng, enabled=not lanes or pin_bare)
+    if lanes and not pin_bare and (bare_pct or 0.0) > 0:
+        print(f"  [lane-pin] --bare-pct {bare_pct:.0f}% ignored: fairness lanes pin their own server's "
+              "ids with the qualified form, and a bare id may be served by another server hosting it. "
+              "Pass --lane-pin bare to mix forms inside lanes (placement becomes the router's choice).")
+        sys.stdout.flush()
     _header(
         f"Batch-affinity soak — {len(pool_models)} model(s) "
         f"({len(pool_models) - embed_n} chat, {embed_n} embedding), {workers_total} sticky worker(s)"
@@ -274,6 +288,12 @@ async def cmd_batchsoak(
          else "admin analytics NOT sampled (pass --admin-token for per-server attribution)",
          mix.note(),  # #126: --stream-pct splits the run across transports per request
          forms.note(),  # #200: --bare-pct splits the run across id forms per request
+         # #200: which id form holds a lane — the reading of every per-lane number depends on it.
+         ("lane-pin 'bare': lanes mix id forms, so a lane's placement is the router's choice and its "
+          "numbers are offered load only" if pin_bare
+          else "lane-pin 'qualified': fairness lanes send only the `<server>/<model>` id, which is what "
+               "actually holds a lane to its server" if lanes
+          else "no lanes: the id form follows --bare-pct across the shared pool"),
          (f"fairness lanes: {len(lanes)} server(s) x {workers_per_lane} worker(s) = {workers_total} "
           "workers; a lane offers only its own server's ids, and bursts are spread one target per "
           "lane" + (f" ({sum(1 for m in pool_models if m.profile)} virtual profile(s) spread "
@@ -415,6 +435,9 @@ async def cmd_batchsoak(
         The form is chosen per request, not per sticky phase (#200): the phase is the batch-affinity
         unit for the engine, while a bare id is a resolution-path variable — so the request may be
         served by any authorized server hosting the id, which is what the run wants to measure.
+        Inside fairness lanes the form stays qualified unless `--lane-pin bare` asked for the router's
+        own placement: a bare id hands the lane's load to whichever server wins the id, the leak in
+        `proxy/eligibility.py:146` that made run B13's lanes unequal.
         Cool-off books `base`, never the wire form: both forms are the same engine, so an outage must
         retire them together. `by_model` books the WIRE id, which is what the router records as
         `model_requested` (#93 reconciliation).

@@ -73,6 +73,7 @@ def _kwargs(**over) -> dict:
         "delay": 0.01, "jitter": 0.0, "sticky_min": 2, "sticky_max": 3, "max_tokens": 24,
         "warm_up": False, "burst_every": 0.0, "burst_k": 2, "quiet": 0.1, "drain_grace": 1.0,
         "weighted": False, "model_filter": None, "cool_off": 0.0, "cool_off_after": 3,
+        "lane_pin": "qualified",
     }
     base.update(over)
     return base
@@ -235,6 +236,54 @@ def test_burst_targets_round_robins_lanes_on_distinct_models():
     assert len(_burst_targets(thin, 4, random.Random(1))) == 3
 
 
+# --------------------------------------------------------------------------- the lane pin
+async def test_lanes_pin_the_qualified_id_and_say_why_bare_pct_was_dropped(capsys):
+    """A lane holds its server only through the qualified id (#200, run B13).
+
+    A bare id is scored across every authorized server hosting it, so rewriting a lane's ids would
+    hand that lane's load to whichever server wins — and silently ignoring `--bare-pct` would let one
+    report claim per-server fairness *and* a bare-id mix at the same time. Server B refuses
+    everything here, so a bare leak would also show up as failures in server A's lane.
+    """
+    client = _LaneStub(POOL, fail_prefix="srvB/")
+    rc = await cmd_batchsoak(client, **_kwargs(per_server_concurrency=1, bare_pct=100.0))
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "[lane-pin] --bare-pct 100% ignored" in out, out
+    assert "lane-pin 'qualified'" in out
+    assert "id form: every request uses the advertised namespaced id" in out  # no id-form split claimed
+    assert all("/" in model_id for model_id in client.ids), client.ids  # nothing went on the wire bare
+    assert "[srvA] requests=" in out and "errors: none" in out.split("[srvA] requests=")[1].split("\n")[0]
+
+
+async def test_lane_pin_bare_mixes_forms_inside_lanes_and_says_placement_is_not_pinned(capsys):
+    """`--lane-pin bare` is the other reading: mix forms inside lanes and measure the router's choice.
+
+    Lane membership still holds (each worker offers only its lane's ids), so the skew is placement,
+    not selection — which is why the report states it rather than leaving the lane columns to imply
+    that every request landed on its own server.
+    """
+    client = _LaneStub(POOL)
+    rc = await cmd_batchsoak(client, **_kwargs(per_server_concurrency=1, bare_pct=100.0,
+                                               lane_pin="bare"))
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "[lane-pin]" not in out  # the flag was honoured, not dropped
+    assert "lane-pin 'bare'" in out
+    assert "id form: every request is sent bare (unqualified)" in out
+    assert client.ids and all("/" not in model_id for model_id in client.ids), client.ids
+
+
+async def test_lane_pin_without_a_lane_is_a_no_op(capsys):
+    """Shared-pool runs keep honouring `--bare-pct`; the pin only exists with lanes (#200)."""
+    client = _LaneStub(POOL)
+    rc = await cmd_batchsoak(client, **_kwargs(concurrency=2, bare_pct=100.0, lane_pin="qualified"))
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "[lane-pin]" not in out and "lane-pin" not in out
+    assert client.ids and all("/" not in model_id for model_id in client.ids), client.ids
+
+
 # --------------------------------------------------------------------------- CLI wiring
 def test_fairness_flags_parse_and_default_to_the_shared_pool():
     parser = _build_parser()
@@ -244,7 +293,13 @@ def test_fairness_flags_parse_and_default_to_the_shared_pool():
         .per_server_concurrency == 3
     assert parser.parse_args(["batchsoak", "--api-key", "k", "--fair-server"]) \
         .per_server_concurrency == 1  # the shorthand is N=1
+    assert parser.parse_args(["batchsoak", "--api-key", "k"]).lane_pin == "qualified"
+    assert parser.parse_args(["batchsoak", "--api-key", "k", "--lane-pin", "bare"]).lane_pin == "bare"
+    with pytest.raises(SystemExit):  # an invalid pin
+        parser.parse_args(["batchsoak", "--api-key", "k", "--lane-pin", "server"])
     with pytest.raises(SystemExit):  # not a fairness knob on soak/stress: those pools are shared
         parser.parse_args(["soak", "--api-key", "k", "--fair-server"])
+    with pytest.raises(SystemExit):
+        parser.parse_args(["soak", "--api-key", "k", "--lane-pin", "bare"])
     with pytest.raises(SystemExit):
         parser.parse_args(["stress", "--api-key", "k", "--per-server-concurrency", "2"])
