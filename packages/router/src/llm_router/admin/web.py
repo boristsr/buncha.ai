@@ -51,7 +51,7 @@ from ..models import (
     utcnow,
 )
 from ..monitor import analytics
-from ..names import SLUG_HINT, is_slug, public_id
+from ..names import SLUG_HINT, is_generated_name, is_slug, public_id, suggested_server_name
 from ..notify import UserRegistrationPending, emit
 from ..proxy.discovery import discover_server
 from ..proxy.eligibility import (
@@ -84,7 +84,7 @@ from ..settings_runtime import (
 from ..tunnel.registry import registry
 from .cascade import deactivate_user, disable_owner_servers, owner_account_active, tombstone_profile, tombstone_server
 from .keys import last_used_by_key
-from .name_checks import active_server_name_taken, email_taken, username_taken
+from .name_checks import email_taken, free_server_name, server_name_taken, username_taken
 from .sharing import sharing_widen_check
 from .snippets import client_base_url, pinned_params, render_snippets, validated_base_override
 
@@ -823,8 +823,8 @@ async def _owned_server(
 
 
 async def _render_servers(
-    request, user, db, *, command=None, created_name=None, status_code=200, status="all",
-    enabled="all", share_q="",
+    request, user, db, *, command=None, created_name=None, renamed_from=None, status_code=200,
+    status="all", enabled="all", share_q="",
 ):
     servers = await _list_servers(user, db)
     models = await _server_models_map(db, servers)
@@ -899,7 +899,9 @@ async def _render_servers(
         model_speeds=model_speeds, speed_hours=_SPEED_WINDOW_HOURS,
         speed_min_samples=speed_min_samples,
         protocols_map=protocols_map, known_protocols=KNOWN_PROTOCOLS,
-        command=command, created_name=created_name, status_code=status_code,
+        command=command, created_name=created_name, renamed_from=renamed_from,
+        suggested_name=suggested_server_name(),
+        status_code=status_code,
         status=status, enabled=enabled, server_errors=server_errors,
     )
 
@@ -948,7 +950,9 @@ async def users_search(
 @router.post("/servers")
 async def servers_register(
     request: Request,
-    name: str = Form(...),
+    # #207: optional. An empty or absent name registers with a generated `<Verb>-<Creature>` name
+    # (see below), so a `Form(...)` required field — which rejected even `name=` — is wrong here.
+    name: str = Form(default=""),
     engine_url: str = Form(default="http://127.0.0.1:8000"),
     connect_mode: str = Form(default="tunnel"),
     upstream_api_key: str | None = Form(default=None),
@@ -961,13 +965,24 @@ async def servers_register(
     if user is None:
         return RedirectResponse("/login", status_code=303)
     validate_csrf(request, csrf_token)
-    name = name.strip() or "server"
-    if not is_slug(name):
+    # #207: a blank name is generated (`Galloping-Goliath`) instead of the literal "server", which
+    # collided the moment a second server was added. The form is pre-filled with a suggestion, so a
+    # collision on a name of that shape means another operator registered it first — retry with a
+    # generated name rather than failing the form. A name the operator typed themselves stays an
+    # error: silently renaming the server they asked for would be worse than telling them.
+    name = name.strip()
+    renamed_from = None
+    if not name:
+        name = await free_server_name(db)
+    elif not is_slug(name):
         return await _redirect(request, "/servers", category="error", message=f"Server name: {SLUG_HINT}")
-    if await active_server_name_taken(db, name):
-        return await _redirect(
-            request, "/servers", category="error", message=f"A server named {name!r} already exists."
-        )
+    else:
+        taken = await server_name_taken(db, name)
+        if taken is not None:
+            if not is_generated_name(name):
+                return await _redirect(request, "/servers", category="error", message=f"{taken}.")
+            renamed_from = name
+            name = await free_server_name(db)
     engine_url = engine_url.strip() or "http://127.0.0.1:8000"
     mode = ConnectMode.direct if connect_mode == "direct" else ConnectMode.tunnel
 
@@ -1004,7 +1019,8 @@ async def servers_register(
         command = None
     else:
         command = generate_docker_command(get_settings(), token, engine_url, request, server.name, server.id)
-    return await _render_servers(request, user, db, command=command, created_name=name)
+    return await _render_servers(request, user, db, command=command, created_name=name,
+                                 renamed_from=renamed_from)
 
 
 @router.post("/servers/{server_id}")
@@ -1071,10 +1087,12 @@ async def servers_update(
     # Grandfathered names (e.g. ones with spaces) may stay; a new/changed name must be a slug.
     if new_name != server.name and not is_slug(new_name):
         return await _redirect(request, "/servers", category="error", message=f"Server name: {SLUG_HINT}")
-    if new_name != server.name and await active_server_name_taken(db, new_name, exclude_id=server.id):
-        return await _redirect(
-            request, "/servers", category="error", message=f"A server named {new_name!r} already exists."
-        )
+    # A changed name cannot collide with another live server, nor take a live account's username
+    # (#207 — `<username>/<profile>` model ids share the same first-slash prefix namespace).
+    if new_name != server.name:
+        taken = await server_name_taken(db, new_name, exclude_id=server.id)
+        if taken is not None:
+            return await _redirect(request, "/servers", category="error", message=f"{taken}.")
     server.name = new_name
     server.engine_url = engine_url.strip() or server.engine_url
     server.max_concurrent = max(1, min(int(max_concurrent), 64))

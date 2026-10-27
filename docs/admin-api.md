@@ -135,7 +135,11 @@ Common codes: `401` (no/invalid credential), `403` (not admin / not owner), `404
 charset rule).
 
 Names (server, username, profile) are restricted to `[A-Za-z0-9_.-]` and must be
-unique among **active** entries; a violation is a `422`/`409`.
+unique among **active** entries; a violation is a `422`/`409`. The two prefix namespaces are
+one namespace: a public model id is `<server-name>/<model>` and a virtual profile is
+`<username>/<profile>`, both split on the first slash, so a server name is also unavailable
+when a live **account** owns it (#207). A server registered without a name gets a generated
+`<Verb>-<Creature>` slug instead — see §4.1.
 
 ---
 
@@ -147,7 +151,7 @@ unique among **active** entries; a violation is a `422`/`409`.
 
 | Field | Type | Default | Notes |
 |---|---|---|---|
-| `name` | string | required | slug charset, unique among active servers |
+| `name` | string \| null | `null` → generated | slug charset, unique among active servers **and live usernames** (#207); omitted or blank gets a generated `<Verb>-<Creature>` name, e.g. `Galloping-Goliath` |
 | `connect_mode` | `tunnel` \| `direct` | `tunnel` | how the router reaches the engine |
 | `engine_url` | string | `http://127.0.0.1:8000` | the engine's OpenAI base URL |
 | `max_concurrent` | int 1–64 | `1` | concurrency cap on this engine |
@@ -167,6 +171,15 @@ curl -s -X POST "$BASE/admin/api/v1/servers" \
   -H "Content-Type: application/json" \
   -d '{"name":"gpu1","connect_mode":"tunnel","engine_url":"http://127.0.0.1:8000","max_concurrent":4}'
 ```
+
+**A name you do not supply is generated** (#207). Omitting `name` — or sending `null` / a
+blank string — registers the server as a random `Galloping-Goliath`-style slug (`names.py`),
+because the old literal `"server"` fallback collided on the second registration. It is
+dash-joined so the slug charset holds, and the resolver skips a name that an active server or a
+live username already owns; a taken pair gets a counter (`Galloping-Goliath-2`) rather than a
+`409`. The generated name is an ordinary editable name, but it is the server's **public-id
+prefix**: every model it serves is advertised as `Galloping-Goliath/<model>`, so pass an
+explicit name when client configs must stay stable.
 
 The response is a `ServerCreated` — the server plus two **shown-once** secrets:
 

@@ -37,7 +37,7 @@ from ..schemas.admin import (
 from ..security import encrypt_secret
 from ..tunnel.registry import registry
 from .cascade import owner_account_active, tombstone_server
-from .name_checks import active_server_name_taken
+from .name_checks import free_server_name, server_name_taken
 from .sharing import sharing_widen_check, validate_share_targets
 
 router = APIRouter(prefix="/admin/api/v1/servers", tags=["admin-servers"])
@@ -158,11 +158,17 @@ async def create_server(
     settings = get_settings()
     if payload.connect_mode == ConnectMode.direct:
         _validate_direct_url(payload.engine_url)  # SSRF guard (§11)
-    if await active_server_name_taken(db, payload.name):
-        raise HTTPException(status_code=409, detail=f"A server named {payload.name!r} already exists")
+    # #207: a name the caller did not supply is generated (`Galloping-Goliath`), not the literal
+    # "server" that collided on the second registration. A supplied name is checked against both
+    # halves of the shared `<prefix>/<rest>` namespace — an active server's name and a live
+    # account's username — and a collision is a 409 rather than a second row nobody can address.
+    name = payload.name or await free_server_name(db)
+    taken = await server_name_taken(db, name)
+    if taken is not None:
+        raise HTTPException(status_code=409, detail=taken)
     server = Server(
         owner_id=user.id,
-        name=payload.name,
+        name=name,
         connect_mode=payload.connect_mode,
         engine_url=payload.engine_url,
         max_concurrent=payload.max_concurrent,
@@ -349,9 +355,12 @@ async def update_server(
         # a slug so the `server/model` namespace can never contain the `/` separator (§6.5).
         if new_name != server.name and not is_slug(new_name):
             raise HTTPException(status_code=422, detail=f"Server name: {SLUG_HINT}")
-        # Active-scoped uniqueness: a changed name cannot collide with another live server.
-        if new_name != server.name and await active_server_name_taken(db, new_name, exclude_id=server.id):
-            raise HTTPException(status_code=409, detail=f"A server named {new_name!r} already exists")
+        # Active-scoped uniqueness: a changed name cannot collide with another live server, nor
+        # take a live account's username (#207 — `<username>/<profile>` is the same namespace).
+        if new_name != server.name:
+            taken = await server_name_taken(db, new_name, exclude_id=server.id)
+            if taken is not None:
+                raise HTTPException(status_code=409, detail=taken)
         server.name = new_name
     if payload.engine_url is not None and payload.engine_url != server.engine_url:
         if server.connect_mode == ConnectMode.direct:

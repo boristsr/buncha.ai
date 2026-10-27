@@ -46,7 +46,7 @@ def build_server(client: RouterClient) -> MCPServer:
 
     @mcp.tool()
     async def create_server(
-        name: str,
+        name: str | None = None,
         connect_mode: str = "tunnel",
         engine_url: str = "http://127.0.0.1:8000",
         max_concurrent: int = 1,
@@ -59,8 +59,13 @@ def build_server(client: RouterClient) -> MCPServer:
     ) -> dict[str, Any]:
         """Register a server. Tunnel mode returns a shown-once tunnel_token + docker_command.
 
-        name must be a slug [A-Za-z0-9_.-]. Pass enabled=false to stage a server before its
-        agent connects. engine_url is the inference engine's OpenAI-compatible base URL.
+        name must be a slug [A-Za-z0-9_.-]; omit it to register with a generated
+        `<Verb>-<Creature>` name like Galloping-Goliath (#207), which is unique among live
+        servers and usernames. The name is the server's public-id prefix — every model it
+        serves is advertised as `<name>/<model>` — so pass a deliberate one when a client
+        config must stay stable across restarts.
+        Pass enabled=false to stage a server before its agent connects. engine_url is the
+        inference engine's OpenAI-compatible base URL.
         single_model_mode=true restricts concurrent requests on this server to one model at
         a time (#98) — use it for engines that keep only one model resident.
         allow_nested_router=true accepts an engine_url that is another LLM Router; by default

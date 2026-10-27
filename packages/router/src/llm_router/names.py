@@ -13,9 +13,15 @@ Server names, usernames, and profile names are the router-controlled prefixes, s
 restricted to a slug charset that can never contain the ``/`` separator. The engine-reported
 model id (the part after the first slash) keeps whatever the engine reports, including dots
 and further slashes; we always split on the FIRST slash only.
+
+Because a blank server name used to become the literal ``server`` — and so collided on the
+second registration — a new server with no name is given a generated ``<Verb>-<Creature>``
+prefix instead (#207). ``suggested_server_name`` below produces it; it is joined with a dash
+rather than a space precisely because ``SLUG_RE`` forbids spaces.
 """
 from __future__ import annotations
 
+import random
 import re
 
 # Letters, digits, dot, dash, underscore. No slash (the separator), no spaces, no other symbols.
@@ -43,3 +49,66 @@ def split_prefixed(requested: str) -> tuple[str, str] | None:
     if idx == -1:
         return None
     return requested[:idx], requested[idx + 1:]
+
+
+# --------------------------------------------------------------------------- generated names (#207)
+# A `<Verb>-<Creature>` pair (Galloping-Goliath, Jumping-Dragon, Leaping-Unicorn) is the default
+# server name: it is readable, and unlike the old `"server"` fallback it does not collide with the
+# next registration. Dash-joined because `SLUG_RE` forbids spaces, so the generated name is
+# slug-safe by construction and can go straight into `public_id` as the `<server>/` prefix.
+NAME_SEPARATOR = "-"
+
+VERBS: tuple[str, ...] = (
+    "Bouncing", "Capering", "Cantering", "Creeping", "Cruising", "Dashing", "Drifting",
+    "Flickering", "Fluttering", "Flying", "Frolicking", "Galloping", "Gliding", "Growling",
+    "Hovering", "Howling", "Jumping", "Leaping", "Marching", "Nudging", "Prancing",
+    "Prowling", "Racing", "Roaming", "Scampering", "Skipping", "Skittering", "Slithering",
+    "Soaring", "Striding", "Swirling", "Tumbling", "Trotting", "Vaulting", "Wandering",
+    "Zooming",
+)
+
+CREATURES: tuple[str, ...] = (
+    "Axolotl", "Basilisk", "Bison", "Catamount", "Cormorant", "Dragon", "Dragonfly", "Echidna",
+    "Elk", "Fennec", "Gecko", "Gazelle", "Goliath", "Hedgehog", "Ibex", "Jackalope", "Jaguar",
+    "Kangaroo", "Lemur", "Lynx", "Magpie", "Manatee", "Narwhal", "Octopus", "Okapi", "Osprey",
+    "Ostrich", "Pangolin", "Platypus", "Quokka", "Raccoon", "Roadrunner", "Sloth", "Tamandua",
+    "Tapir", "Tarantula", "Toucan", "Unicorn", "Vulture", "Walrus", "Warthog", "Wombat", "Yak",
+    "Zebu",
+)
+
+_VERB_SET = frozenset(v.lower() for v in VERBS)
+_CREATURE_SET = frozenset(c.lower() for c in CREATURES)
+# Not a security boundary (a name is not a secret), so the shared generator is fine here.
+_RNG = random.Random()
+
+
+def suggested_server_name(rng: random.Random | None = None) -> str:
+    """A fresh ``<Verb>-<Creature>`` server name, e.g. ``Galloping-Goliath`` (#207).
+
+    Never uniqueness-checked: uniqueness is global across owners and must be resolved against the
+    database, which ``admin.name_checks.free_server_name`` does. ``rng`` is injectable so tests can
+    pin a specific suggestion.
+    """
+    source = rng if rng is not None else _RNG
+    return f"{source.choice(VERBS)}{NAME_SEPARATOR}{source.choice(CREATURES)}"
+
+
+def countered(name: str, n: int) -> str:
+    """``name`` with a collision counter appended: ``Galloping-Goliath`` → ``Galloping-Goliath-2``."""
+    return f"{name}{NAME_SEPARATOR}{n}"
+
+
+def is_generated_name(value: str) -> bool:
+    """True when ``value`` has the generated shape, ``<Verb>-<Creature>`` or ``<Verb>-<Creature>-N``.
+
+    Case-insensitive, so an operator who rewrites the suggestion's casing is still recognised as
+    holding a suggestion rather than a name they chose deliberately. Anything else — including a
+    hand-typed name that merely looks cute — counts as chosen, and a collision on it stays an error
+    the operator has to resolve instead of a silent rename.
+    """
+    parts = value.split(NAME_SEPARATOR)
+    if len(parts) == 3 and not parts[2].isdigit():
+        return False
+    if len(parts) not in (2, 3):
+        return False
+    return parts[0].lower() in _VERB_SET and parts[1].lower() in _CREATURE_SET

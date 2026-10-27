@@ -131,7 +131,10 @@ class InviteOut(BaseModel):
 
 
 class ServerCreate(BaseModel):
-    name: str = Field(min_length=1, max_length=120)
+    # #207: optional. Omitted, None, or blank/whitespace means "give me a generated
+    # `<Verb>-<Creature>` name" (see `names.suggested_server_name`); the old literal `"server"`
+    # fallback collided on the second registration. A supplied name is still slug-validated.
+    name: str | None = Field(default=None, max_length=120)
     connect_mode: ConnectMode = ConnectMode.tunnel
     engine_url: str = "http://127.0.0.1:8000"
     max_concurrent: int = Field(default=1, ge=1, le=64)
@@ -162,7 +165,12 @@ class ServerCreate(BaseModel):
 
     @field_validator("name")
     @classmethod
-    def _slug(cls, v: str) -> str:
+    def _slug(cls, v: str | None) -> str | None:
+        # #207: blank means "generate one" and stays None for the route to resolve; anything the
+        # caller supplies is slug-validated here, so the REST path cannot bypass the charset the
+        # web form's client-side `pattern` enforces.
+        if v is None or not v.strip():
+            return None
         return _slug_field(v)
 
     @field_validator("model_selection")

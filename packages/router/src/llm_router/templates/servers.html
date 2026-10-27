@@ -10,6 +10,12 @@
     <div class="flash flash-success">
       Registered “{{ created_name }}”. Run this single command on the inference host to connect it:
     </div>
+    {% if renamed_from %}
+      {# #207: the suggestion in the form's name box had been claimed by someone else in the
+         meantime, so the server got a fresh generated name instead of failing the submit. #}
+      <p class="muted">“{{ renamed_from }}” was already taken, so this server was registered as
+        “{{ created_name }}”.</p>
+    {% endif %}
     <pre class="cmd">{{ command }}</pre>
   {% endif %}
 
@@ -23,8 +29,14 @@
     <form method="post" action="/servers" class="card">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <label>Name
-        <input name="name" placeholder="my-vllm" required pattern="[A-Za-z0-9_.\-]+" title="{{ SLUG_HINT }}">
-        <small class="hint">{{ SLUG_HINT }}</small>
+        {# #207: pre-filled with a generated `<Verb>-<Creature>` name and optional — leaving it
+           blank registers with a generated name (a fresh one if this suggestion got taken). #}
+        <input name="name" value="{{ suggested_name }}" placeholder="{{ suggested_name }}"
+               pattern="[A-Za-z0-9_.\-]+" title="{{ SLUG_HINT }}">
+        <small class="hint">{{ SLUG_HINT }} Leave it blank to register with a generated name.
+          The name is this server's <strong>public-id prefix</strong>: every model it serves is
+          advertised as <code>{{ suggested_name }}/&lt;model&gt;</code>, so it appears in client
+          configs and request-log rows. Rename the server later if you want a steadier name.</small>
       </label>
       <label>Engine URL
         <input name="engine_url" value="http://127.0.0.1:8000" required>
