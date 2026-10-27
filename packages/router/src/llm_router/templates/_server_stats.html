@@ -40,8 +40,10 @@ are stated in the column labels. `analytics.PER_SERVER_STATS` is the matching fi
                 {{ s.name }} <span class="muted">#{{ s.id }}</span>
                 {% if not detail or (user is defined and s.owner_id is not none and s.owner_id != user.id) %}
                   {# Which user shares it is the owner's to know; an admin runs the fleet, so an
-                     admin still sees the name. #}
-                  <span class="tag" title="Shared with you by another user: its owner's capacity, load, models and metrics are not shown here (#206).">{% if user is defined and user.is_admin %}shared · {{ s.owner }}{% else %}shared{% endif %}</span>
+                     admin still sees the name — and the title must not tell an admin that
+                     something is hidden from them when nothing is. #}
+                  {% set admin_viewer = user is defined and user.is_admin %}
+                  <span class="tag" title="{% if admin_viewer %}Owned by {{ s.owner }}. An admin runs the fleet, so this server's capacity, load and metrics are shown to you in full (#206).{% else %}Shared with you by another user: its owner's capacity, load, models and metrics are not shown here (#206).{% endif %}">shared{% if admin_viewer %} · {{ s.owner }}{% endif %}</span>
                 {% endif %}
                 <span class="muted">{{ s.connect_mode }}{% if s.node_type %} · {{ s.node_type }}{% endif %}</span>
               </td>

@@ -287,7 +287,7 @@ def test_dashboard_page_gives_a_grantee_no_capacity_load_model_or_owner_name():
     assert cells[4:12] == ["—"] * 8                  # no windowed figure either, and no zero claim
     assert SECRET_MODEL not in html
     assert "shared · " not in html                   # the owner's username is theirs to know
-    assert "Shared with you by another user" in html
+    assert "Shared with you by another user" in html and "not shown here" in html
     assert "owner-only" in html and "On a server shared with you" in html
     # #120: the status cell keeps its id so the live poll still refreshes it; the load cells have
     # no ids to refresh, so dashboard.js cannot paint a number into them.
@@ -319,6 +319,10 @@ def test_the_owner_and_admin_pages_read_the_same_row_in_full():
     assert admin[1:] == owner[1:]
     assert f'shared · {info["peer"]}' in admin[0]
     assert "shared" not in owner[0]
+    # The tag's tooltip describes the viewer: an admin is told who owns the server, not that
+    # something is hidden from them. Checked in the raw markup — a tooltip is an attribute, and
+    # _stats_row strips tags.
+    assert "Owned by" in admin_html and "not shown here" not in admin_html
 
 
 def test_a_server_not_shared_with_the_viewer_is_absent_entirely():
