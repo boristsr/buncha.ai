@@ -5,6 +5,7 @@ import json
 import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, Form, Query, Request
 from fastapi.responses import JSONResponse, RedirectResponse
@@ -253,6 +254,32 @@ def _nfield(v) -> str:
 
 
 templates.env.filters["nfield"] = _nfield
+
+
+def _money(v) -> str:
+    """A price per million tokens rendered as money (#217).
+
+    ``nsep`` separates thousands, which is what a token-count column needs. A price column needs a
+    currency marker and a decimal depth that suits the values operators actually store here: a cached
+    input price of $0.0025 is a real price, not a rounding artifact, and printing it as ``0.0025`` in
+    a column of ``2``s is what made the costs page read as raw floats. At or above a dollar the value
+    prints as cents with thousands separators; below a dollar it keeps up to four decimals, trimmed of
+    trailing zeros but never fewer than two, so 0.1 shows as ``$0.10`` and 0.0025 as ``$0.0025``.
+    ``None`` is the unset state and prints an em dash — an unpriced model must not read as free.
+
+    Display only: the edit field carries the stored value verbatim, so no rounding here can change a
+    price, and a sub-cent price stays exact through a save.
+    """
+    if v is None:
+        return "—"
+    value = float(v)
+    if value >= 1:
+        return f"${value:,.2f}"
+    whole, _, frac = f"${value:,.4f}".rstrip("0").partition(".")
+    return f"{whole}.{frac.ljust(2, '0')}"
+
+
+templates.env.filters["money"] = _money
 
 
 MIN_PASSWORD_LEN = 8
@@ -2100,14 +2127,106 @@ async def virtual_delete(
 @router.get("/model-costs")
 async def model_costs_page(
     request: Request,
+    q: str | None = Query(default=None),
+    server: int | None = Query(default=None),
+    priced: str = Query(default="all"),
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
 ):
+    """Per-model prices, as money, grouped by server, filtered (#217).
+
+    The page used to be one undifferentiated table over every ``ServerModel`` row: measured on the live
+    fleet it listed 47 rows against the 22 models that actually exist, because the rows of soft-deleted
+    servers and tombstoned models sat beside the live ones and could not be priced at all. Live rows
+    only now, grouped under the server that hosts them, with each price printed as money and the cached
+    discount spelled out beside it. ``?q=`` matches a model id or a server name, ``?server=`` narrows to
+    one server, and ``?priced=priced|unpriced`` answers the question the wall could not — which of these
+    have I actually priced.
+    """
     if (resp := await _require_admin_page(request, user)) is not None:
         return resp
-    rows = (await db.exec(select(ServerModel).order_by(ServerModel.model_id))).all()
-    servers = {s.id: s.name for s in (await db.exec(select(Server))).all()}
-    return render(request, "model_costs.html", user=user, rows=rows, server_names=servers)
+    pairs = (
+        await db.exec(
+            select(ServerModel, Server)
+            .join(Server, Server.id == ServerModel.server_id)
+            .where(ServerModel.deleted_at.is_(None), Server.deleted_at.is_(None))
+            .order_by(Server.name, ServerModel.model_id)
+        )
+    ).all()
+    total = len(pairs)
+    priced_total = sum(1 for model_row, _ in pairs if _model_priced(model_row))
+    # Chip list comes from the unfiltered set and in server-name order, so narrowing to one server
+    # never hides the servers you could switch to.
+    server_options: list[Server] = []
+    seen: set[int] = set()
+    for _, srv in pairs:
+        if srv.id not in seen:
+            seen.add(srv.id)
+            server_options.append(srv)
+
+    needle = (q or "").strip().lower()
+    priced = priced if priced in ("all", "priced", "unpriced") else "all"
+    groups: list[dict] = []
+    by_id: dict[int, dict] = {}
+    shown = 0
+    for model_row, srv in pairs:
+        if server is not None and srv.id != server:
+            continue
+        if needle and needle not in model_row.model_id.lower() and needle not in srv.name.lower():
+            continue
+        view = _cost_model_view(model_row)
+        if priced == "priced" and not view["priced"]:
+            continue
+        if priced == "unpriced" and view["priced"]:
+            continue
+        group = by_id.get(srv.id)
+        if group is None:
+            group = {"server": srv, "models": [], "priced": 0}
+            by_id[srv.id] = group
+            groups.append(group)
+        group["models"].append(view)
+        group["priced"] += 1 if view["priced"] else 0
+        shown += 1
+    return render(request, "model_costs.html", user=user, groups=groups, shown=shown, total=total,
+                  priced_total=priced_total, server_options=server_options,
+                  q=(q or "").strip(), priced=priced, server_filter=server)
+
+
+def _model_priced(row: ServerModel) -> bool:
+    """Whether a model carries any price at all (#217) — what the priced/unpriced filter counts."""
+    return any(
+        v is not None
+        for v in (row.cost_in_per_mtok, row.cost_cached_in_per_mtok, row.cost_out_per_mtok)
+    )
+
+
+def _cost_model_view(row: ServerModel) -> dict:
+    """One model's costs-page view: money display, the exact stored values the editor carries, and
+    the cached-in discount.
+
+    The discount is the only place the two in-prices get a relationship — #162 defines the uncached
+    premium as ``in − cached in`` but the page never said what that means for a given pair — so it is
+    worked out here rather than as template arithmetic. A model priced with no cached discount shows
+    ``no discount``; a missing cached price shows nothing, because there is no pair to compare.
+    """
+    in_price, cached, out_price = (
+        row.cost_in_per_mtok, row.cost_cached_in_per_mtok, row.cost_out_per_mtok
+    )
+    discount: int | None = None
+    if in_price and cached is not None:
+        pct = max(0, round((1 - cached / in_price) * 100))
+        # Rounding must never claim cached tokens are free when the row prices them above zero: a
+        # $0.0025 cached price beside a $1,234.57 input rounds to 100% and reads as "free".
+        discount = 100 if cached == 0 else min(99, pct)
+    return {
+        "row": row,
+        "priced": _model_priced(row),
+        "money": {"in": _money(in_price), "cached": _money(cached), "out": _money(out_price)},
+        # The editor keeps the stored value verbatim (bare digits, blank = unset): separators belong
+        # to the display, and rounding the field would silently reprice a sub-cent value (#203).
+        "stored": {"in": _nfield(in_price), "cached": _nfield(cached), "out": _nfield(out_price)},
+        "discount": discount,
+    }
 
 
 @router.post("/model-costs/{row_id}")
@@ -2118,6 +2237,9 @@ async def model_costs_update(
     cost_cached: str = Form(default=""),
     cost_out: str = Form(default=""),
     clear: str = Form(default=""),
+    back_q: str = Form(default=""),
+    back_server: str = Form(default=""),
+    back_priced: str = Form(default="all"),
     csrf_token: str = Form(...),
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
@@ -2125,9 +2247,10 @@ async def model_costs_update(
     if (resp := await _require_admin_page(request, user)) is not None:
         return resp
     validate_csrf(request, csrf_token)
+    target = _costs_page_url(back_q, back_server, back_priced)
     row = await db.get(ServerModel, row_id)
     if row is None:
-        return await _redirect(request, "/model-costs", category="error", message="Model row not found.")
+        return await _redirect(request, target, category="error", message="Model row not found.")
     # #203: "Clear" is an explicit affordance (`name=clear`), so an operator does not have to
     # blank three fields to unprice a model. The blank-means-unset contract is unchanged:
     # each individual field still clears by emptying it.
@@ -2141,7 +2264,24 @@ async def model_costs_update(
         message = "Cost updated."
     db.add(row)
     await db.commit()
-    return await _redirect(request, "/model-costs", category="success", message=message)
+    return await _redirect(request, target, category="success", message=message)
+
+
+def _costs_page_url(q: str, server: str, priced: str) -> str:
+    """The costs page URL for the filter the operator was working in (#217).
+
+    Save used to redirect to a bare `/model-costs`, so pricing a row from a narrowed or searched view
+    threw the flash onto a different list than the one the operator was reading — and on the
+    priced/unpriced filter the row just edited left the page entirely, which is how "no feedback after
+    saving" reads even though a flash was always there. Each row's form carries its own filter back as
+    hidden fields, so the redirect lands on the same list the edit came from.
+    """
+    params = {"priced": priced if priced in ("all", "priced", "unpriced") else "all"}
+    if server.strip().isdigit():
+        params["server"] = server.strip()
+    if q.strip():
+        params["q"] = q.strip()  # free text, so it goes through the encoder
+    return "/model-costs?" + urlencode(params)
 
 
 def _parse_cost(value: str) -> float | None:

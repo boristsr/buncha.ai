@@ -229,6 +229,34 @@ table.data th { color: var(--muted); font-weight: 600; }
 table.data th.num, table.data td.num { text-align: right; }
 td.num input.num { width: 7.5rem; text-align: right; }
 .cost-actions { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; }
+/* #217: a price column must read as money, not as floats. Tabular figures keep the decimal points
+   aligned down the column, and the cached-in cell carries the discount the pair implies (#162) so
+   the two in-prices have a visible relationship. Editing sits behind a row summary — fields inside a
+   closed <details> still submit (ui.js notes the same on the params page), so collapsing a row never
+   drops a price, and the row's open state survives a reload. */
+.money { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.cost-discount { display: block; white-space: nowrap; }
+.tag-priced { background: rgba(78,203,113,0.16); color: var(--success); }
+.cost-filter { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin: 0 0 1.2rem; }
+.cost-filter label {
+  display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.85rem; color: var(--muted);
+}
+.cost-filter input[type="search"] {
+  flex: 1 1 12rem; max-width: 22rem; padding: 0.4rem 0.6rem; border: 1px solid var(--border);
+  border-radius: 8px; background: var(--well); color: var(--fg); font: inherit;
+}
+.cost-edit > summary {
+  cursor: pointer; font-weight: 600; font-size: 0.85rem; list-style: none; white-space: nowrap;
+}
+.cost-edit > summary::-webkit-details-marker { display: none; }
+.cost-edit > summary::before { content: "▸ "; color: var(--accent); }
+.cost-edit[open] > summary::before { content: "▾ "; }
+.cost-edit form { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: flex-end; margin-top: 0.5rem; }
+.cost-edit label {
+  display: flex; flex-direction: column; gap: 0.2rem; font-size: 0.78rem; color: var(--muted);
+}
+.cost-edit input.num { width: 8.5rem; }
+.cost-edit .form-actions { margin-top: 0; }
 .sr-only {
   position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
   overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;

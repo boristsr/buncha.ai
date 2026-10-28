@@ -1,10 +1,16 @@
-"""#203: the model-costs page renders each price under its own header, formatted and labelled.
+"""The model-costs page as a price list (#217), with #203's structural guarantees still pinned.
 
-The page used to declare six headers over a `colspan="4"` cell holding the whole edit form, bind
-raw DB floats into the inputs, offer no currency marker, and let "blank the field and save" be
-the only way to unprice a model. These tests pin the corrected markup (header/unit alignment,
-`nfield` values without separator or float noise, real labels, `step="any"`, the no-JS
-`.table-scroll` wrapper) and the explicit `clear` submission.
+#203 fixed the structure: a six-column header over one merged `colspan="4"` cell, raw DB floats in the
+inputs, and "blank the field and save" as the only way to unprice a model. That fix stays in force here —
+one price per column under its own header, no merged cell, no thousands separator inside a field, and a
+sub-cent price that survives a save.
+
+#217 is about what the corrected markup still felt like to read: a wall of every `ServerModel` row, raw
+decimals with no currency marker, no relationship between the two in-prices, no way to find the models you
+had priced, and browser spinners on a money column. These tests pin the answers: prices printed as money
+with an em dash for unpriced, rows grouped under their server, live rows only, search and priced/unpriced
+filters, the cached discount stated where it belongs, the exact stored value kept in the edit field (and in
+the display's `title`) so formatting can never reprice anything, and a visible result after saving.
 """
 from __future__ import annotations
 
@@ -40,10 +46,10 @@ def _csrf(client: TestClient) -> str:
     return client.cookies.get("lr_csrf")
 
 
-def _seed_row(model_id: str, **prices) -> tuple[int, int]:
-    """An offline server + one ServerModel row carrying the given prices (None = unpriced)."""
+def _server(name: str) -> int:
+    """An offline server row — nothing is probed, so the page lists only what we insert."""
 
-    async def _go() -> tuple[int, int]:
+    async def _go() -> int:
         engine = get_engine()
         async with engine.begin() as conn:
             await conn.run_sync(models.SQLModel.metadata.create_all)
@@ -56,15 +62,26 @@ def _seed_row(model_id: str, **prices) -> tuple[int, int]:
                 session.add(admin)
                 await session.commit()
                 await session.refresh(admin)
-            server = Server(
-                owner_id=admin.id, name=model_id, connect_mode=ConnectMode.direct,
+            srv = Server(
+                owner_id=admin.id, name=name, connect_mode=ConnectMode.direct,
                 engine_url="http://127.0.0.1:9/", share_scope=ShareScope.owner,
             )
-            session.add(server)
+            session.add(srv)
             await session.commit()
-            await session.refresh(server)
+            await session.refresh(srv)
+            return srv.id
+
+    return asyncio.run(_go())
+
+
+def _model(server_id: int, model_id: str, **prices) -> int:
+    """One model row on ``server_id`` carrying the given prices (None = unpriced)."""
+
+    async def _go() -> int:
+        factory = get_session_factory()
+        async with factory() as session:
             row = ServerModel(
-                server_id=server.id, model_id=model_id,
+                server_id=server_id, model_id=model_id,
                 cost_in_per_mtok=prices.get("cost_in"),
                 cost_cached_in_per_mtok=prices.get("cost_cached"),
                 cost_out_per_mtok=prices.get("cost_out"),
@@ -72,9 +89,15 @@ def _seed_row(model_id: str, **prices) -> tuple[int, int]:
             session.add(row)
             await session.commit()
             await session.refresh(row)
-            return server.id, row.id
+            return row.id
 
     return asyncio.run(_go())
+
+
+def _seed_row(model_id: str, **prices) -> tuple[int, int]:
+    """One server hosting one model, the server named after the model (as before #217)."""
+    srv = _server(model_id)
+    return srv, _model(srv, model_id, **prices)
 
 
 def _row_prices(row_id: int) -> tuple[float | None, float | None, float | None]:
@@ -87,14 +110,30 @@ def _row_prices(row_id: int) -> tuple[float | None, float | None, float | None]:
     return asyncio.run(_go())
 
 
-def test_each_price_sits_under_its_own_header():
+def _row(page: str, model_id: str) -> str:
+    """One row's markup — the display cells and the editor — located by its model cell."""
+    start = page.index(f"<td>{model_id}")
+    return page[start:page.index("</tr>", start)]
+
+
+def _editor(page: str, row_id: int) -> str:
+    """The edit form of one row, from its action to the end of the row."""
+    start = page.index(f'action="/model-costs/{row_id}"')
+    return page[start:page.index("</tr>", start)]
+
+
+def test_prices_print_as_money_under_their_own_header():
     tag = uuid.uuid4().hex[:8]
-    server_id, row_id = _seed_row(f"costs-ui-{tag}", cost_in=1.5, cost_cached=0.15, cost_out=3.0)
+    srv = _server(f"costs-ui-{tag}")
+    model = f"priced-{tag}"
+    priced = _model(srv, model, cost_in=1.5, cost_cached=0.15, cost_out=3.0)
+    free_model = f"unpriced-{tag}"
+    _model(srv, free_model)
     with TestClient(app) as c:
         _login(c)
         page = c.get("/model-costs").text
 
-    # No merged cell, no empty trailing header: six headers, six cells.
+    # #203's structure: no merged cell, and every price under its own header.
     assert 'colspan="4"' not in page
     for header in ('<th class="num">Cost in ($/Mtok)</th>',
                    '<th class="num">Cost cached in ($/Mtok)</th>',
@@ -102,49 +141,260 @@ def test_each_price_sits_under_its_own_header():
                    "<th>Actions</th>"):
         assert header in page
     assert "<th></th>" not in page
-    # The row's form is declared once and the inputs attach to it (HTML5 `form`), so the
-    # submit still carries all three fields plus the CSRF token.
-    assert f'<form id="cost-{row_id}" method="post" action="/model-costs/{row_id}">' in page
-    for name in ("cost_in", "cost_cached", "cost_out"):
-        assert f'name="{name}"\n                       form="cost-{row_id}"' in page
-    assert 'name="csrf_token"' in page
-    # Real labels instead of the lowercase inline spans, and a step that cannot truncate a
-    # sub-cent stored price.
-    assert 'aria-label="Cost in ($/Mtok)"' in page
-    assert 'aria-label="Cost cached in ($/Mtok)"' in page
-    assert 'aria-label="Cost out ($/Mtok)"' in page
-    assert page.count('step="any"') == 3 and 'step="0.01"' not in page
-    # No-JS horizontal scroll (#68 shape), and an explicit clear button.
-    assert '<div class="table-scroll">' in page
-    assert 'name="clear" value="1"' in page
+
+    row = _row(page, model)
+    assert "$1.50" in row and "$0.15" in row and "$3.00" in row  # #217: money, not floats
+    assert '<span class="tag tag-priced">priced</span>' in row
+    assert page.count('class="tag tag-priced"') == 1, "only the priced row carries the chip"
+    # An unpriced model is three em dashes — the unset state must not read as free.
+    assert _row(page, free_model).count("—") == 3
+    assert '<div class="table-scroll">' in page  # #68: no-JS horizontal scroll
+    assert 'name="clear" value="1"' in _editor(page, priced)
     with TestClient(app) as c:
-        c.delete(f"/admin/api/v1/servers/{server_id}")
+        c.delete(f"/admin/api/v1/servers/{srv}")
 
 
-def test_field_values_are_clean_decimals_never_float_noise_or_separators():
+def test_the_editor_holds_the_exact_value_and_the_browser_stops_drawing_spinners():
     tag = uuid.uuid4().hex[:8]
-    # 0.1 + 0.2 is the classic binary artifact; 1234.5 would need a separator for display but
-    # a number input must hold the bare digits.
-    server_id, row_id = _seed_row(
-        f"costs-float-{tag}", cost_in=0.1 + 0.2, cost_cached=None, cost_out=1234.5
-    )
+    srv = _server(f"costs-float-{tag}")
+    model = f"float-{tag}"
+    row_id = _model(srv, model, cost_in=0.1 + 0.2, cost_cached=None, cost_out=1234.5)
     with TestClient(app) as c:
         _login(c)
         page = c.get("/model-costs").text
-    assert 'value="0.3"' in page and "0.30000000000000004" not in page
-    assert 'value="1234.5"' in page and "1,234.5" not in page
+
+    editor = _editor(page, row_id)
+    # The field is what a save sends, so it keeps bare digits: no separator, no float noise (#203).
+    assert 'value="0.3"' in editor and "0.30000000000000004" not in editor
+    assert 'value="1234.5"' in editor and "1,234.5" not in editor
     # Unpriced renders an empty field, not 0 — blank is the unset state (#162).
-    start = page.index(f'id="cost-{row_id}"')
-    cell = page[start:page.index("</tr>", start)]
-    assert f'name="cost_cached"\n                       form="cost-{row_id}"' in cell
-    assert 'value=""' in cell
+    assert 'name="cost_cached"' in editor and 'value=""' in editor
+    # #217: a money column must not draw number-input spinners, and must not truncate a price.
+    assert 'type="number"' not in editor and 'step=' not in editor
+    assert 'type="text"' in editor and 'inputmode="decimal"' in editor
+    # The display rounds a $1+ price to cents, so the exact stored value stays one hover away.
+    assert "$1,234.50" in _row(page, model)
+    assert 'title="Stored value: 1234.5"' in _row(page, model)
+    assert "—" in _row(page, model) and 'title="Stored value: unset"' in _row(page, model)
     with TestClient(app) as c:
-        c.delete(f"/admin/api/v1/servers/{server_id}")
+        c.delete(f"/admin/api/v1/servers/{srv}")
+
+
+def test_the_cached_discount_is_stated_beside_the_cached_price():
+    tag = uuid.uuid4().hex[:8]
+    srv = _server(f"costs-disc-{tag}")
+    disc, flat, nopair = f"disc-{tag}", f"flat-{tag}", f"nopair-{tag}"
+    _model(srv, disc, cost_in=1.5, cost_cached=0.15, cost_out=3.0)
+    _model(srv, flat, cost_in=2.0, cost_cached=2.0)
+    _model(srv, nopair, cost_in=2.0, cost_cached=None)
+    with TestClient(app) as c:
+        _login(c)
+        page = c.get("/model-costs").text
+
+    # #162 defines the uncached premium as `in - cached in`; the page now states what that is.
+    assert "saves 90%" in _row(page, disc)
+    assert "no discount" in _row(page, flat)
+    assert "saves" not in _row(page, nopair) and "no discount" not in _row(page, nopair)
+    with TestClient(app) as c:
+        c.delete(f"/admin/api/v1/servers/{srv}")
+
+
+def test_the_discount_hint_never_claims_a_priced_cache_is_free():
+    """Rounding a 99.99998 % pair up to "saves 100%" would say cached tokens cost nothing.
+
+    The row that produced this while the page was being built prices a $1,234.5678 input against a
+    $0.0025 cached input. A genuine 100% is still stated as 100% — that is what storing 0 means.
+    """
+    tag = uuid.uuid4().hex[:8]
+    srv = _server(f"costs-round-{tag}")
+    extreme, free = f"extreme-{tag}", f"free-{tag}"
+    _model(srv, extreme, cost_in=1234.5678, cost_cached=0.0025)
+    _model(srv, free, cost_in=1.0, cost_cached=0.0)
+    with TestClient(app) as c:
+        _login(c)
+        page = c.get("/model-costs").text
+
+        assert "saves 99%" in _row(page, extreme)
+        assert "saves 100%" not in _row(page, extreme)
+        assert "saves 100%" in _row(page, free)
+        c.delete(f"/admin/api/v1/servers/{srv}")
+
+
+def test_rows_are_grouped_under_the_server_that_hosts_them():
+    tag = uuid.uuid4().hex[:8]
+    one, two = f"grp-a-{tag}", f"grp-b-{tag}"
+    srv_a, srv_b = _server(one), _server(two)
+    _model(srv_a, f"model-a1-{tag}", cost_in=1.0)
+    _model(srv_a, f"model-a2-{tag}")
+    _model(srv_b, f"model-b1-{tag}")
+    with TestClient(app) as c:
+        _login(c)
+        page = c.get("/model-costs").text
+
+    assert f"<h3>{one}" in page and f"<h3>{two}" in page
+    assert "2 models" in page and "1 model" in page
+    assert "· 1 priced" in page and "· 0 priced" in page
+    # The Server column is redundant once each table sits under its server's heading.
+    assert "<th>Server</th>" not in page
+    # Each group links to itself, so "just this server" is one click.
+    assert f'href="/model-costs?priced=all&server={srv_a}"' in page
+    with TestClient(app) as c:
+        for sid in (srv_a, srv_b):
+            c.delete(f"/admin/api/v1/servers/{sid}")
+
+
+def test_only_live_models_are_listed():
+    """#217: the wall was half dead weight — 47 rows listed against the 22 models that exist.
+
+    Every ``ServerModel`` row used to be listed, including tombstoned model rows and the rows of
+    soft-deleted servers, which could not be priced at all because nothing routes to them.
+    """
+    tag = uuid.uuid4().hex[:8]
+    live_srv = _server(f"live-{tag}")
+    live_model = f"live-model-{tag}"
+    _model(live_srv, live_model)
+    gone_srv = _server(f"gone-{tag}")
+    gone_row = _model(gone_srv, f"gone-model-{tag}")
+    with TestClient(app) as c:
+        _login(c)
+        c.delete(f"/admin/api/v1/servers/{gone_srv}")  # cascades the model row away
+        page = c.get("/model-costs").text
+        assert live_model in page
+        assert f"gone-model-{tag}" not in page
+        assert "(1 shown of 1 live · 0 priced)" in page
+        assert f'action="/model-costs/{gone_row}"' not in page
+        c.delete(f"/admin/api/v1/servers/{live_srv}")
+
+
+def test_the_priced_filter_answers_which_models_have_a_price():
+    tag = uuid.uuid4().hex[:8]
+    srv = _server(f"filt-{tag}")
+    priced_row = _model(srv, f"p-{tag}", cost_in=1.0)
+    unpriced_row = _model(srv, f"u-{tag}")
+    with TestClient(app) as c:
+        _login(c)
+        priced_only = c.get("/model-costs?priced=priced").text
+        assert f'action="/model-costs/{priced_row}"' in priced_only
+        assert f'action="/model-costs/{unpriced_row}"' not in priced_only
+        assert "(1 shown of 2 live · 1 priced)" in priced_only
+
+        unpriced_only = c.get("/model-costs?priced=unpriced").text
+        assert f'action="/model-costs/{unpriced_row}"' in unpriced_only
+        assert f'action="/model-costs/{priced_row}"' not in unpriced_only
+
+        # The other chips stay reachable, and an unknown value falls back to showing everything.
+        assert 'href="/model-costs?priced=all"' in priced_only
+        assert "(2 shown of 2 live · 1 priced)" in c.get("/model-costs?priced=nope").text
+        c.delete(f"/admin/api/v1/servers/{srv}")
+
+
+def test_the_search_box_matches_a_model_id_or_a_server_name():
+    tag = uuid.uuid4().hex[:8]
+    srv = _server(f"sea-{tag}")
+    kept, dropped = f"qwen3-8b-{tag}", f"gemma-2b-{tag}"
+    kept_row = _model(srv, kept, cost_in=1.0)
+    dropped_row = _model(srv, dropped)
+    with TestClient(app) as c:
+        _login(c)
+        page = c.get(f"/model-costs?q=QWEN3-8B-{tag.upper()}").text
+        assert f'action="/model-costs/{kept_row}"' in page
+        assert f'action="/model-costs/{dropped_row}"' not in page
+        assert "(1 shown of 2 live · 1 priced)" in page
+        # The term survives the other filters, so searching and filtering compose. The macro emits
+        # safe markup, so the ampersands in its href are written out as-is rather than escaped.
+        assert f'href="/model-costs?priced=priced&q=QWEN3-8B-{tag.upper()}"' in page
+        assert f'name="q" value="QWEN3-8B-{tag.upper()}"' in page
+
+        # Matching on the server name keeps that server's whole set.
+        by_server = c.get(f"/model-costs?q=sea-{tag}").text
+        assert f'action="/model-costs/{kept_row}"' in by_server
+        assert f'action="/model-costs/{dropped_row}"' in by_server
+        # No match is an empty state with a way back, not a blank page.
+        empty = c.get("/model-costs?q=zzz-none").text
+        assert "No live model matches this filter" in empty
+        assert 'href="/model-costs"' in empty
+        c.delete(f"/admin/api/v1/servers/{srv}")
+
+
+def test_saving_says_what_landed():
+    """#217 asked for feedback after Save; this pins that the message reaches the page."""
+    tag = uuid.uuid4().hex[:8]
+    srv = _server(f"flash-{tag}")
+    row_id = _model(srv, f"flash-model-{tag}")
+    with TestClient(app) as c:
+        _login(c)
+        r = c.post(f"/model-costs/{row_id}",
+                   data={"cost_in": "1.5", "cost_cached": "0.15", "cost_out": "3.0",
+                         "csrf_token": _csrf(c)}, follow_redirects=True)
+        assert "Cost updated." in r.text
+        assert 'class="flash flash-success"' in r.text
+        assert "Costs cleared." in c.post(f"/model-costs/{row_id}",
+                                          data={"clear": "1", "csrf_token": _csrf(c)},
+                                          follow_redirects=True).text
+        c.delete(f"/admin/api/v1/servers/{srv}")
+
+
+def test_saving_keeps_the_filter_you_were_working_in():
+    """Save used to redirect to a bare `/model-costs` — which is why the ticket said there was no result.
+
+    The flash was always there, but it landed on the unfiltered page. On the *priced* filter that made
+    the row you had just priced disappear from the list you were working in, so saving looked like
+    nothing had happened. Each row's form carries its filter back, and the redirect keeps it.
+    """
+    tag = uuid.uuid4().hex[:8]
+    srv = _server(f"keep-{tag}")
+    model, hidden = f"kept-{tag}", f"hidden-{tag}"
+    row_id = _model(srv, model)
+    _model(srv, hidden)
+    with TestClient(app) as c:
+        _login(c)
+        filtered = c.get(f"/model-costs?server={srv}&priced=unpriced&q={model}").text
+        assert f'action="/model-costs/{row_id}"' in filtered
+        editor = _editor(filtered, row_id)
+        assert 'name="back_priced" value="unpriced"' in editor
+        assert f'name="back_q" value="{model}"' in editor
+        assert f'name="back_server" value="{srv}"' in editor
+        # An unfiltered page hands back nothing to narrow by, so Save cannot invent a server filter.
+        assert 'name="back_server"' not in _editor(c.get("/model-costs").text, row_id)
+
+        r = c.post(f"/model-costs/{row_id}",
+                   data={"cost_in": "2.0", "cost_out": "4.0",
+                         "back_priced": "unpriced", "back_q": model, "back_server": str(srv),
+                         "csrf_token": _csrf(c)}, follow_redirects=False)
+        assert r.status_code == 303
+        assert r.headers["location"] == f"/model-costs?priced=unpriced&server={srv}&q={model}"
+
+        # Now the row is priced, so it leaves the *unpriced* filter — and the flash that says so is on
+        # that filtered page, with a count that moved.
+        after = c.get(r.headers["location"]).text
+        assert "Cost updated." in after
+        assert "(0 shown of 2 live · 1 priced)" in after
+        assert f'action="/model-costs/{row_id}"' not in after
+        # The priced view is one click away and does show it.
+        assert f'action="/model-costs/{row_id}"' in c.get(f"/model-costs?priced=priced&q={model}").text
+        c.delete(f"/admin/api/v1/servers/{srv}")
+
+
+def test_a_sub_cent_price_survives_a_save():
+    tag = uuid.uuid4().hex[:8]
+    srv = _server(f"cent-{tag}")
+    row_id = _model(srv, f"cent-model-{tag}")
+    with TestClient(app) as c:
+        _login(c)
+        c.post(f"/model-costs/{row_id}",
+               data={"cost_in": "0.0025", "cost_cached": "0.0001", "cost_out": "0.02",
+                     "csrf_token": _csrf(c)}, follow_redirects=False)
+        assert _row_prices(row_id) == (0.0025, 0.0001, 0.02)
+        page = c.get("/model-costs").text
+        assert "$0.0025" in page and "$0.0001" in page and "$0.02" in page
+        assert "saves 96%" in _row(page, f"cent-model-{tag}")
+        assert 'value="0.0025"' in _editor(page, row_id)
+        c.delete(f"/admin/api/v1/servers/{srv}")
 
 
 def test_clear_button_unprices_all_three_fields():
     tag = uuid.uuid4().hex[:8]
-    server_id, row_id = _seed_row(f"costs-clear-{tag}")
+    srv, row_id = _seed_row(f"costs-clear-{tag}")
     with TestClient(app) as c:
         _login(c)
         r = c.post(f"/model-costs/{row_id}",
@@ -164,17 +414,17 @@ def test_clear_button_unprices_all_three_fields():
                data={"cost_in": "", "cost_cached": "0.2", "cost_out": "3.0",
                      "csrf_token": _csrf(c)}, follow_redirects=False)
         assert _row_prices(row_id) == (None, 0.2, 3.0)
-        c.delete(f"/admin/api/v1/servers/{server_id}")
+        c.delete(f"/admin/api/v1/servers/{srv}")
 
 
 def test_servers_page_model_table_formats_prices():
     tag = uuid.uuid4().hex[:8]
     model_id = f"costs-srv-{tag}"
-    server_id, _row_id = _seed_row(model_id, cost_in=1234.5678, cost_out=0.0025)
+    srv, _row_id = _seed_row(model_id, cost_in=1234.5678, cost_out=0.0025)
     with TestClient(app) as c:
         _login(c)
         page = c.get(f"/servers?filter={model_id}").text
     assert '<th class="num">Cost in / out ($/Mtok)</th>' in page
     assert "1,234.5678 / 0.0025" in page
     with TestClient(app) as c:
-        c.delete(f"/admin/api/v1/servers/{server_id}")
+        c.delete(f"/admin/api/v1/servers/{srv}")

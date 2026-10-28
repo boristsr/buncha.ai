@@ -580,6 +580,12 @@ schema (`ServerCreate`, `KeyCreate`, `VirtualProfileCreate`, `UserCreate`, …).
 - `GET /models` → `ModelCostOut` rows. `PATCH /models/{row_id}` `{cost_in_per_mtok,
   cost_cached_in_per_mtok, cost_out_per_mtok}` (routing tie-breaker only; the cached price
   #162 discounts the cached prompt tokens — the uncached premium is `in − cached`).
+- The browser surface is the **Costs** page: rows grouped under the server that hosts them, live models
+  only, each price printed as money (`$1.50`, `$0.0025`) with an em dash for unpriced, and the cached
+  discount stated beside it (#217). `?q=` searches a model id or a server name, `?server=` narrows to one
+  server, `?priced=priced|unpriced` answers which models carry a price. Editing sits behind a per-row
+  *Edit prices* summary whose fields hold the stored value verbatim, so the money formatting can never
+  reprice a sub-cent price.
 
 ### Model generation params (`/model-params`) (#150, #152)
 - `GET /model-params` → `ModelParamsOut` rows `{id, server_id, model, params}`: every live model on
