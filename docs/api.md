@@ -73,9 +73,8 @@ live-verified engine family (`lmstudio`, `omlx`) that did not send `stream_optio
 `stream_options: {"include_usage": true}` added (#159), so the requestlog records real token counts
 from the engine's usage chunk — that usage-only event is then stripped out of the stream before it
 reaches the client, so the bytes a client sees are the engine's own minus that event. A client that
-sent its own `stream_options` is never touched. A multipart upload is not parsed as JSON: its file
-parts ride through byte-for-byte, only its `model` form field is spliced to the bare id, and no
-field is ever added.
+sent its own `stream_options` is never touched. Neither edit reaches a multipart upload, which is
+not parsed as JSON at all (see below).
 
 **Per-model generation defaults (#150)** are then filled in: when the routed model has defaults
 stored (the **Params** page, or `PATCH /admin/api/v1/model-params/{row_id}`), every field of that
