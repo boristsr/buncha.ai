@@ -4,6 +4,11 @@ The OpenAI ``/v1/models`` list omits context length and capabilities for most en
 discovery fingerprints the family (#87) it reads the engine's native endpoint — LM Studio
 ``/api/v0/models``, llama.cpp ``/props``, Ollama ``/api/tags`` + ``/api/show`` — and stores the
 result on each ``ServerModel``. The catalog API then surfaces both to agents.
+
+#218 covers the cadence, which is where the value used to be lost: a row the engine had not
+answered is re-read on a later ordinary health cycle, and a cycle that reads no window keeps the
+one already stored instead of writing NULL over it. Families that fan out per model (Ollama) are
+re-read only on a forced reprobe.
 """
 from __future__ import annotations
 
@@ -12,6 +17,7 @@ import json
 import os
 import socket
 import uuid
+from contextlib import asynccontextmanager
 
 import uvicorn
 from fastapi import FastAPI, Request
@@ -107,6 +113,97 @@ def _lmstudio_real_app() -> FastAPI:
         ]}
 
     return app
+
+
+def _lmstudio_gated_app(publish: bool = True) -> tuple[FastAPI, dict]:
+    """LM Studio mock whose context window is published on demand, with a native-request counter.
+
+    LM Studio publishes the window only on ``/api/v0/models`` — its OpenAI ``/v1/models`` entry
+    carries nothing — so whether a row ever gets a number depends on *when* the native read runs
+    and on what a cycle that reads nothing writes. The mutable ``state`` lets a test make the
+    engine answer on one cycle and not the next, which is the #218 scenario: a row created while
+    the engine had no answer, kept alive by ordinary health cycles.
+    """
+    state = {"publish": publish, "native": 0}
+    app = FastAPI()
+
+    @app.get("/v1/models")
+    async def models():
+        return {"object": "list", "data": [
+            {"id": "lazy-model", "object": "model", "owned_by": "lmstudio"}]}
+
+    @app.get("/api/v0/models")
+    async def native():
+        state["native"] += 1
+        obj: dict = {"id": "lazy-model", "type": "llm", "state": "not-loaded"}
+        if state["publish"]:
+            obj["max_context_length"] = 262144
+        return {"object": "list", "data": [obj]}
+
+    return app, state
+
+
+def _lmstudio_loaded_app() -> FastAPI:
+    """LM Studio reports the window a loaded model is actually running with, beside its maximum.
+
+    A resident model carries ``loaded_context_length`` — the window configured for that load, which
+    can be smaller than the headline maximum (262 144 advertised vs 164 096 loaded). #218: routing
+    prices a request against the window in effect, so the loaded value is what must be stored; a
+    cold model reports no loaded window, and then the maximum is all the engine has to say.
+    """
+    app = FastAPI()
+
+    @app.get("/v1/models")
+    async def models():
+        return {"object": "list", "data": [
+            {"id": "resident", "object": "model", "owned_by": "lmstudio"},
+            {"id": "cold", "object": "model", "owned_by": "lmstudio"}]}
+
+    @app.get("/api/v0/models")
+    async def native():
+        return {"object": "list", "data": [
+            {"id": "resident", "type": "llm", "max_context_length": 262144,
+             "loaded_context_length": 164096, "state": "loaded"},
+            {"id": "cold", "type": "llm", "max_context_length": 512, "state": "not-loaded"},
+        ]}
+
+    return app
+
+
+def _ollama_gated_app(publish: bool = True) -> tuple[FastAPI, dict]:
+    """Ollama mock with a ``/api/show`` counter and an answer that can be switched off.
+
+    Ollama is the fan-out family, and the cost question of #218: its window comes from one POST per
+    model, so re-reading a row the engine never answered would spend a POST per model per health
+    cycle for as long as that row stays empty. The counter is how a test can say what an ordinary
+    cycle costs.
+    """
+    state = {"publish": publish, "show": 0}
+    app = FastAPI()
+
+    @app.get("/v1/models")
+    async def models():
+        return {"object": "list", "data": [{"id": "llama3:latest", "object": "model",
+                                            "owned_by": "ollama"}]}
+
+    @app.get("/api/version")
+    async def version():
+        return {"version": "0.5.4"}
+
+    @app.get("/api/tags")
+    async def tags():
+        return {"models": [{"name": "llama3:latest"}]}
+
+    @app.post("/api/show")
+    async def show(request: Request):
+        state["show"] += 1
+        if not state["publish"]:
+            return {}
+        body = await request.json()
+        return {"modelfile": "", "parameters": "num_ctx 8192", "capabilities": ["completion"],
+                "model_info": {"llama.context_length": 8192}} if body.get("name") else {}
+
+    return app, state
 
 
 def _strata_app() -> FastAPI:
@@ -208,8 +305,27 @@ async def _owner_id() -> int:
         return user.id
 
 
-async def _discover(app: FastAPI) -> dict[str, tuple[int | None, dict]]:
-    """Point a fresh direct server at ``app``, run discovery, return {model_id: (ctx, caps)}."""
+async def _rows(sid: int) -> dict[str, tuple[int | None, dict]]:
+    """What discovery has stored for this server: {model_id: (context_length, capabilities)}."""
+    factory = get_session_factory()
+    async with factory() as session:
+        rows = (await session.exec(select(ServerModel).where(ServerModel.server_id == sid))).all()
+        return {
+            r.model_id: (r.context_length, json.loads(r.capabilities_json or "{}"))
+            for r in rows
+        }
+
+
+@asynccontextmanager
+async def _engine(app: FastAPI):
+    """Serve ``app`` as an engine and yield a direct server row pointing at it.
+
+    The row is created in the database rather than through the admin API, so nothing probes it yet:
+    the first ``discover_server`` call below is the cycle that fingerprints the family and creates
+    the model rows, and every later call is an ordinary health cycle on a server whose engine verdict
+    is already cached — the cadence the health loop runs. #218 lives in that distinction, so tests
+    that need more than one cycle hold the engine open and change what it answers in between.
+    """
     port = _free_port()
     server, task = await _start(app, port)
     try:
@@ -224,15 +340,17 @@ async def _discover(app: FastAPI) -> dict[str, tuple[int | None, dict]]:
             await session.commit()
             await session.refresh(srv)
             sid = srv.id
-        assert await discover_server(sid)
-        async with factory() as session:
-            rows = (await session.exec(select(ServerModel).where(ServerModel.server_id == sid))).all()
-            return {
-                r.model_id: (r.context_length, json.loads(r.capabilities_json or "{}"))
-                for r in rows
-            }
+        assert sid is not None
+        yield sid
     finally:
         await _shutdown((server, task))
+
+
+async def _discover(app: FastAPI) -> dict[str, tuple[int | None, dict]]:
+    """Point a fresh direct server at ``app``, run discovery, return {model_id: (ctx, caps)}."""
+    async with _engine(app) as sid:
+        assert await discover_server(sid)
+        return await _rows(sid)
 
 
 # --------------------------------------------------------------------------- tests
@@ -293,6 +411,90 @@ def test_omlx_context_from_generic_scan():
     models = asyncio.run(_discover(_omlx_app()))
     ctx, _caps = models["Qwen3.5-4B-MLX-8bit"]
     assert ctx == 262144
+
+
+def test_lmstudio_stores_the_window_a_load_is_running_with():
+    # The headline maximum is not the window in effect: a resident model reports the one its load
+    # was configured with, and that is the number routing must price a request against (#218).
+    models = asyncio.run(_discover(_lmstudio_loaded_app()))
+    assert models["resident"][0] == 164096, "the loaded window, not the model's maximum"
+    assert models["cold"][0] == 512, "a cold model reports no loaded window: the maximum is the answer"
+
+
+def test_a_row_the_engine_could_not_answer_is_filled_by_the_next_health_cycle():
+    """#218: enrichment is not a once-per-model event — an unanswered row gets re-read.
+
+    A row created while ``/api/v0/models`` had no window used to be read exactly once, so the dash
+    the Models page showed was permanent: the engine publishes the window natively and nothing on
+    ``/v1/models``, and every later cycle only looked at models it had not seen before. An ordinary
+    cycle — no forced reprobe, no recovery — must fill such a row.
+    """
+    app, state = _lmstudio_gated_app(publish=False)
+
+    async def run():
+        async with _engine(app) as sid:
+            assert await discover_server(sid)
+            created = await _rows(sid)
+            state["publish"] = True  # the engine starts publishing the window
+            assert await discover_server(sid)  # an ordinary health cycle, nothing forced
+            return created, await _rows(sid)
+
+    created, after = asyncio.run(run())
+    assert created["lazy-model"][0] is None, "created while the engine had no answer"
+    assert after["lazy-model"][0] == 262144, "the next ordinary cycle fills it in"
+
+
+def test_a_known_window_survives_a_cycle_that_learned_nothing():
+    """#218: a cycle that observed no window must not write NULL over the one it already has.
+
+    The stored value used to be overwritten from the OpenAI entry on every cycle, and that entry
+    carries no window for LM Studio — so a value enrichment learned could not survive its first
+    health cycle. This is the same rule the capabilities write already follows: write only what this
+    cycle actually observed.
+    """
+    app, state = _lmstudio_gated_app(publish=True)
+
+    async def run():
+        async with _engine(app) as sid:
+            assert await discover_server(sid)
+            learned = (await _rows(sid))["lazy-model"][0]
+            state["publish"] = False  # the native endpoint stops answering
+            probes_before = state["native"]
+            assert await discover_server(sid)  # ordinary cycle: reads nothing, must keep the number
+            return learned, await _rows(sid), state["native"] - probes_before
+
+    learned, after, native_calls = asyncio.run(run())
+    assert learned == 262144
+    assert after["lazy-model"][0] == 262144, "a cycle that learned nothing must not erase it"
+    assert native_calls == 0, "and it stops paying for the native read once the value has landed"
+
+
+def test_a_fanout_family_does_not_re_read_every_model_on_each_cycle():
+    """#218's cost guard: a per-model read stays new-model-only, unless the operator forces it.
+
+    Ollama's window comes from one ``/api/show`` POST per model. Re-reading an unanswered row every
+    health cycle would spend a POST per empty row forever, on a window that engine may simply never
+    publish — so the ordinary cycle leaves it alone and "Refresh models" does the full read.
+    """
+    app, state = _ollama_gated_app(publish=False)
+
+    async def run():
+        async with _engine(app) as sid:
+            assert await discover_server(sid)
+            created = await _rows(sid)
+            after_first = state["show"]
+            assert await discover_server(sid)  # an ordinary health cycle
+            after_second = (state["show"], (await _rows(sid))["llama3:latest"][0])
+            state["publish"] = True
+            assert await discover_server(sid, force_reprobe=True)  # the card's "Refresh models"
+            return created, after_first, after_second, await _rows(sid), state["show"]
+
+    created, after_first, after_second, forced, after_force = asyncio.run(run())
+    assert created["llama3:latest"][0] is None
+    assert after_first == 1, "one /api/show for the new model"
+    assert after_second == (1, None), "an ordinary cycle does not re-read an empty row"
+    assert forced["llama3:latest"][0] == 8192, "a forced reprobe does read it"
+    assert after_force == 2, "and only a forced reprobe fans out again"
 
 
 def test_catalog_exposes_capabilities_and_engine():

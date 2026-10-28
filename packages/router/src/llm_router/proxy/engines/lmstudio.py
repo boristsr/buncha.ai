@@ -37,7 +37,14 @@ class LMStudioAdapter(EngineAdapter):
                     continue
                 # LM Studio spells the context window ``max_context_length`` in the current API; older
                 # builds used ``max_context``. Read the current key first, fall back to the legacy one.
-                ctx = obj.get("max_context_length")
+                # #218: when a model is loaded, LM Studio also reports ``loaded_context_length`` — the
+                # window actually configured for that load, which can be smaller than the model's
+                # maximum (262 144 headline vs 164 096 loaded). Routing must price a request against
+                # the window in effect, so the loaded value wins and the maximum is only the fallback
+                # while nothing is resident.
+                ctx = obj.get("loaded_context_length")
+                if not isinstance(ctx, int):
+                    ctx = obj.get("max_context_length")
                 if not isinstance(ctx, int):
                     ctx = obj.get("max_context")
                 caps = normalize_capabilities(obj.get("capabilities"))

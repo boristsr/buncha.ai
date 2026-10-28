@@ -202,6 +202,15 @@ Strata/oMLX discrimination and the `metrics`-only Strata claim). `engine_fingerp
 `_ENGINES_WITH_STATE` are derived from adapter capabilities — fan-out enrichment is an `enrich_fanout`
 class var that only Ollama declares. Covered by `tests/test_engine_adapters.py`.
 
+**What an `enrich()` costs per health cycle (#218).** Discovery re-reads a model when its stored
+`context_length` is `NULL`, not only when the model is new: an engine that publishes the window on its
+native endpoint and nothing on `/v1/models` (LM Studio) otherwise leaves that row empty forever. A
+single-call family therefore pays one extra native GET per cycle while any row is still unanswered, and
+stops once the value lands. A family with `enrich_fanout = True` is *not* re-read on an ordinary cycle
+—one POST per empty row per cycle would never end — and is read in full only by a forced re-probe, which
+is what the Servers page's "Refresh models" button issues. An ordinary cycle also never writes `NULL`
+over a window it already has: a cycle that observed nothing keeps what an earlier cycle learned.
+
 **Blast radius:** `engine_fingerprint.py`, `engine_enrich.py`, `discovery.py` internals; a new
 `proxy/engines/` package. **No** DB migration, **no** proxy/hot-path change, **no** API/template change.
 **Risk:** medium (detection ordering + the shared probe cache); mitigated by the existing fingerprint and

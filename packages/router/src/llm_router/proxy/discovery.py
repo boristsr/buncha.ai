@@ -170,12 +170,17 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
             return False
         cached_engine = server.engine_type
         need_fingerprint = force_reprobe or cached_engine in (None, EngineType.unknown.value)
-        known_ids = {
-            sm.model_id
-            for sm in (
-                await session.exec(select(ServerModel).where(ServerModel.server_id == server_id))
-            ).all()
-        }
+        cached_rows = (
+            await session.exec(select(ServerModel).where(ServerModel.server_id == server_id))
+        ).all()
+        known_ids = {sm.model_id for sm in cached_rows}
+        # #218: rows the router has never managed to fill in. Enrichment used to run only for
+        # models the router had not seen before, so a row created while its engine's native
+        # endpoint had no answer — or created before the enricher knew the family — kept a NULL
+        # context length for the rest of its life. LM Studio publishes `max_context_length` on
+        # /api/v0/models and nothing on /v1/models, which is exactly the dash the Models page
+        # showed for every model on both LM Studio hosts.
+        missing_context = {sm.model_id for sm in cached_rows if sm.context_length is None}
         # #132: a server that was not online has a possibly restarted engine behind it.
         # Whatever it now advertises is unproven until the engine's native load state (or
         # a warm probe) says otherwise — recovery must not manufacture `ready` from the
@@ -258,12 +263,22 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
         # is re-read: the native state is the only proof a rediscovered model is actually
         # loaded, and a rebooted engine advertises everything as available while hosting nothing.
         advertised_ids = [str(e["id"]) for e in entries if isinstance(e, dict) and e.get("id")]
-        to_enrich = advertised_ids if force_reprobe or recovering else [m for m in advertised_ids if m not in known_ids]
+        adapter = adapter_for(effective_engine)
+        # #218: a cached row with no context length is re-read on an ordinary cycle too, not only
+        # on a recovery or a forced reprobe. Families that answer every model in one native GET
+        # pay one extra request per cycle for such a row, and stop paying once the value lands.
+        # Families that fan out per model (Ollama's /api/show) stay on new-model-only: a window the
+        # engine never publishes would otherwise cost one POST per model per health cycle forever,
+        # and "Refresh models" already forces the full read.
+        to_enrich = advertised_ids if force_reprobe or recovering else [
+            m for m in advertised_ids
+            if m not in known_ids
+            or (m in missing_context and adapter is not None and not adapter.enrich_fanout)
+        ]
         # #192 Seam A: whether the family enriches is derived from the adapter registry —
         # no hand-maintained engine set. Families whose adapter fans out per model (Ollama's
         # /api/show) bound the fan-out to the new models; the other families answer everything
         # in a single call and use the full advertised set.
-        adapter = adapter_for(effective_engine)
         if to_enrich and adapter is not None and enriches(adapter):
             ids_for_engine = to_enrich if adapter.enrich_fanout else advertised_ids
             enrichment = await enrich_models(client, effective_engine, ids_for_engine)
@@ -340,7 +355,13 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
                 ))
             else:
                 row.meta_json = meta
-                row.context_length = ctx
+                # #218: a cycle that learned nothing must not erase what an earlier one learned.
+                # The OpenAI list carries no window for LM Studio, so an ordinary cycle computed
+                # None here and wrote it over the enriched value — the stored context length
+                # could not survive its first health cycle. Same rule as the capabilities below:
+                # write only when this cycle actually observed something.
+                if ctx is not None:
+                    row.context_length = ctx
                 row.status = status
                 if caps:  # only overwrite when we actually learned something
                     row.capabilities_json = json.dumps(caps)
