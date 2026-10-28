@@ -22,7 +22,7 @@
     <div class="table-scroll">
     <table class="data model-browser">
       <thead>
-        <tr><th>Model id</th><th>Server</th><th>Engine</th><th>Status</th><th>Context</th><th>Capabilities</th><th title="What the operator declared and what one wire was observed to do (#64). Both outrank the engine's answer beside them, and an explicit 'no' is what excludes this model from a request that needs that capability.">Declared / observed</th><th class="num">Tok/s avg ({{ speed_hours }} h)</th><th></th></tr>
+        <tr><th>Model id</th><th>Server</th><th>Engine</th><th>Status</th><th>Context</th><th>Capabilities</th><th title="The operator's declared tag and what a wire was seen to do (#64); both outrank the engine's own answer in the Capabilities column beside it. Only an explicit no excludes this model from a request that needs that capability.">Declared / observed</th><th class="num">Tok/s avg ({{ speed_hours }} h)</th><th></th></tr>
       </thead>
       <tbody>
         {% for m in concrete %}

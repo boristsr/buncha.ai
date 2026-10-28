@@ -117,18 +117,18 @@ are stated in the column labels. `analytics.PER_SERVER_STATS` is the matching fi
      tests quote stay on one line each — a wrapped phrase is not a substring. #}
   <p class="muted">
     <strong>{{ window_hours }} h</strong> columns are windowed over the last {{ window_hours }} hours.
-    <strong>Tok/s avg</strong> is the mean of per-request rates (prefill / decode / output), shown
-    beside — not instead of — <strong>Tok/s (EWMA)</strong>, the live estimate over the last few requests
-    that <code>fastest</code> routes on. A latency or rate column shows an em dash when fewer than {{ min_samples }} served requests
-    produced it, and a server with no traffic in the window shows zeroes rather than
-    disappearing: silence is a fact about it. A speed column says <strong>cold</strong> when it has
-    fewer than {{ min_samples }} served requests in the last {{ window_hours }} h — it needs {{ min_samples }} served requests
-    before an average is worth showing — and <strong>no text</strong> when it has served requests but
-    fewer than {{ min_samples }} of them generated at least {{ min_text_tokens }} tokens, because a
-    one-token reply measures scheduling rather than generation (#216). Neither is a zero: a measured
-    rate of 0.0 prints as a number. Out-of-queue refusals are counted fleet-wide, never
-    against a server. On a server shared with you (#206), its owner's capacity, load and windowed
-    numbers are withheld: the live cells read <em>not shown to you</em> and the measured columns read
-    an em dash — a figure kept from you, never a zero that would claim an idle engine.
+    <strong>Tok/s avg</strong> is the mean of per-request rates (prefill / decode / output), shown beside
+    <strong>Tok/s (EWMA)</strong> — the live estimate over the last few requests that <code>fastest</code>
+    routes on — neither replaces the other. A latency or rate column shows an em dash when
+    fewer than {{ min_samples }} served requests produced it, and a server with no traffic in the window
+    shows zeroes rather than disappearing: silence is a fact about it. A speed column says <strong>cold</strong> when
+    fewer than {{ min_samples }} served requests landed in the last {{ window_hours }} h, since an average
+    needs {{ min_samples }} before it is worth showing, and <strong>no text</strong> when it has served
+    requests but fewer than {{ min_samples }} of them generated at least {{ min_text_tokens }} tokens each:
+    a one-token reply measures scheduling, not generation (#216). Neither is a zero — a measured rate
+    prints as a number, 0.0 included. Out-of-queue refusals are counted fleet-wide, never against a
+    server. On a server shared with you (#206), its owner's capacity, load and windowed numbers are
+    withheld: live cells read <em>not shown to you</em> and measured columns read an em dash — a figure
+    kept from you, never a zero that would claim an idle engine.
   </p>
 {% endmacro %}
