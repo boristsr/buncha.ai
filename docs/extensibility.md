@@ -24,7 +24,7 @@ upstream servers), which this analysis informs.
 | Question | Answer |
 |---|---|
 | Are engines modular today? | **Yes.** Seam A landed: `proxy/engines/` is a one-file-per-family adapter registry, and the proxy has a protocol dimension (Seam B) — OpenAI stays verbatim, and a different protocol reaches the hot path only through its adapter. |
-| How hard to add a new **OpenAI-compatible** engine family? | **Small, as designed.** One new `proxy/engines/<family>.py` registering an `EngineAdapter`; no core-loop edits, no proxy change, no DB migration. Its protocol support (does the engine also speak Anthropic natively?) comes from the protocol probe battery (`proxy/protocols.py`) or an admin pin. |
+| How hard to add a new **OpenAI-compatible** engine family? | **Small, as designed.** One new `proxy/engines/<family>.py` registering an `EngineAdapter`, listed once in that package's bundled imports; no core-loop edits, no proxy change, no DB migration. Its protocol support (does the engine also speak Anthropic natively?) comes from the protocol probe battery (`proxy/protocols.py`) or an admin pin. |
 | How well would someone add **Anthropic as a server** (the router calls an Anthropic Messages-API endpoint as an upstream)? | **Landed as same-protocol pass-through (#192).** Clients speaking Anthropic `/v1/messages` are forwarded unchanged to engines whose *origin* answers that route — decided by the inference-free probe battery (`proxy/protocols.py:10-13`), not by the fingerprinted family name, because LM Studio, llama.cpp, Ollama and vLLM each gained the Messages route at different versions and behind deployment flags. An OpenAI client → Anthropic-speaking engine pair is a 404 "no route": cross-protocol *translation* is the separately deferred decision, and nothing in the tree does it. |
 | How well would someone add **Anthropic as a client API** (clients call the router using Anthropic `/v1/messages`)? | **Landed (#163).** `POST /v1/messages` and `POST /v1/messages/count_tokens` are mounted on the same `/v1` origin and ride the same lifecycle as the OpenAI routes — protocol-filtered eligibility, warm gate, queue/slots, failover, Anthropic-shaped usage accounting, `x-api-key` as a client credential, and Anthropic-shaped router-raised errors. Design record: `docs/anthropic.md`; client surface: `docs/api.md` §10. |
 | Is the architecture *ready* for this, or a *lot* of work? | **Ready — and one protocol beyond OpenAI has already been added this way.** Both seams from §6 landed. Adding another API standard = a protocol name in `proxy/protocols.py` + probe-battery signals + a `WireAdapter` in `proxy/wire.py` + engine-adapter knowledge + a mounted route (that is exactly the shape #192 + #163 took for Anthropic). Cross-protocol *translation* is the one open design question. |
@@ -122,7 +122,7 @@ contributor needs to know.
    engine hints; Strata's `/metrics` must be tested before vLLM's; the `/health` probe serves two families
    at once — but it is now declared, not implied: adapters carry an explicit `priority` and
    `fallback_priority`, and the ordering reason is written next to the priority that needs it
-   (`engines/strata.py:15`, `engines/llamacpp.py:13`, `engines/vllm.py:15`) instead of living inside one
+   (`engines/strata.py:15`, `engines/llamacpp.py:13`, `engines/vllm.py:17`) instead of living inside one
    long function.
 2. **Was: enrichment dispatch was a second chain.** `enrich_models` branched `if engine == lmstudio /
    llama_cpp / ollama / strata`, and `discovery` kept a separate, hand-maintained `_ENRICH_ENGINES` set
@@ -154,9 +154,12 @@ Recipe today (additive; no migration, no proxy change, no `discovery` edit):
    `engine`, a `priority` clear of the existing claims, `owned_by` plus a `fallback_priority` if the
    family labels `/v1/models` entries, `detect()` returning `Match(version=...)` or `None`, and optional
    `enrich()` / `load_state()`.
-3. Nothing else. `fingerprint_engine` loops the registry, and the derived enrich / load-state sets follow
-   from what the adapter defines (`engines/base.py:233,238`), so the old step of editing
-   `_ENRICH_ENGINES` is gone.
+3. `proxy/engines/__init__.py` — add the module to the bundled-import line. `@register` runs when
+   the module is imported, so a module that is not listed there never populates the registry: it
+   detects nothing, enriches nothing, and never appears in `fingerprint_engine`, with no error to say
+   so. Beyond that listing, nothing else. `fingerprint_engine` loops the registry, and the derived
+   enrich / load-state sets follow from what the adapter defines (`engines/base.py:233,238`), so the
+   old step of editing `_ENRICH_ENGINES` is gone.
 4. Tests — a mock FastAPI app exposing the native endpoint, mirroring `test_engine_adapters.py`. If the
    origin also answers another client wire, protocol discovery finds it (`proxy/protocols.py`); an admin
    pins `protocols` when the battery's answers stay undecidable.
@@ -244,8 +247,9 @@ class OllamaAdapter(EngineAdapter):
   preserved via `priority`.
 - `_ENRICH_ENGINES` is **derived** from which adapters define `enrich()` (families without an enricher —
   vLLM, oMLX — fall out automatically, matching today), eliminating the hand-maintained set.
-- Adding a family = **one new module** that registers itself; the core loops are never edited. This is
-  the "open to outside contributions" payoff.
+- Adding a family = **one new module** that registers itself plus one entry in this package's
+  bundled-import list (`proxy/engines/__init__.py` — unlisted means unregistered, silently); the core
+  loops are never edited. This is the "open to outside contributions" payoff.
 
 **Landed as** `proxy/engines/`: `base.py` (`EngineAdapter`, `Match`, per-cycle `ProbeCache`, the
 priority-ordered registry) plus the `ollama`, `lmstudio`, `strata`, `omlx`, `llamacpp`, and `vllm`

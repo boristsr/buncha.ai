@@ -6,7 +6,8 @@ or any production router; this rig lives entirely on 8100–8105.
 
 ## 0. Machine requirements
 
-- Python 3.12–3.14 (repo deps stop at 3.14; `uv sync` handles it).
+- Python 3.14 only (`requires-python = ">=3.14,<3.15"` in the root and every package, so 3.12 and
+  3.13 cannot resolve; `uv sync` handles it).
 - Repo cloned + `uv sync` (creates `.venv`), per `docs/development.md`.
 - Ports 8100–8105 free: `ss -ltn | grep -E ':810[0-5]'` prints nothing.
 - RAM headroom ≥ 4 GiB free. Full rig peak ≈ 2–3 GiB (router ~0.5 G, 5 engines

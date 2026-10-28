@@ -66,9 +66,16 @@ own — turn-based, text-first, mapped onto the streaming chat surface — as §
 
 ## 3. Bodies
 
-**JSON** bodies are forwarded with one edit: the `model` field is rewritten from the public
-namespaced id (`apoc/qwen3.8-next`) to the engine's own bare id (`qwen3.8-next`). An engine
-never sees the router's namespace.
+**JSON** bodies are forwarded with two edits. The `model` field is rewritten from the public
+namespaced id (`apoc/qwen3.8-next`) to the engine's own bare id (`qwen3.8-next`); an engine never
+sees the router's namespace. And a **streamed** request on chat completions or completions to a
+live-verified engine family (`lmstudio`, `omlx`) that did not send `stream_options` gets
+`stream_options: {"include_usage": true}` added (#159), so the requestlog records real token counts
+from the engine's usage chunk — that usage-only event is then stripped out of the stream before it
+reaches the client, so the bytes a client sees are the engine's own minus that event. A client that
+sent its own `stream_options` is never touched. A multipart upload is not parsed as JSON: its file
+parts ride through byte-for-byte, only its `model` form field is spliced to the bare id, and no
+field is ever added.
 
 **Per-model generation defaults (#150)** are then filled in: when the routed model has defaults
 stored (the **Params** page, or `PATCH /admin/api/v1/model-params/{row_id}`), every field of that
@@ -149,10 +156,12 @@ WebSocket, killing every other request multiplexed on it.
 
 `POST /v1/moderations` is the one endpoint that does not need a resolvable model. If the
 body names a model the router can resolve, it is routed normally. Otherwise the router routes
-on the **endpoint** instead: every authorized live server becomes a candidate, ordered by the
-same scoring as a model request, and the body's own `model` value is forwarded untouched. Up to
-four candidates are tried before giving up (§5). In the request log such a request is recorded
-against the endpoint path with no resolved model.
+on the **endpoint** instead: every authorized live server that speaks the OpenAI wire becomes a
+candidate, ordered by the same scoring as a model request, and the body's own `model` value is
+forwarded untouched. Up to four candidates are tried before giving up (§5). The request-log row
+keeps the `model` the client sent — a name this router could not resolve is still what was
+requested — and records the endpoint path as the requested name only when the body carried no
+model at all; neither case records a resolved model or a server.
 
 ---
 
@@ -261,7 +270,7 @@ the same conditions in the Anthropic envelope — §10.)
 | `server_offline` | 503 | The server went offline or degraded *while the request was queued*, so a waiter never dispatches into an engine that vanished mid-queue (`routing/scheduler.py:496-497`). |
 | `client_cancelled` | 499 | The client disconnected while the request was still queued (#169). Nothing is delivered — there is no client left to receive it — but the requestlog records the refusal with a null server and no engine attempt (`routing/scheduler.py:471-473`). |
 | `upstream_error` | 502 | Every candidate failed at the transport level. |
-| `stream_error` | 502 | A realtime turn whose upstream stream failed after the response had been created, so there is no status line left to change; the session is closed with this code and the turn ends as `response.failed` (`proxy/realtime.py:577-582`). |
+| `stream_error` | 502 | A realtime turn whose upstream stream failed after the response had been created, so there is no status line left to change; the turn ends with an `error` frame and `response.failed`, and **the session stays open and usable** for the next turn (§8, `proxy/realtime.py:577-584`). |
 | `rate_limit_exceeded` | 429 | Per-key cap reached (`rate_limit_per_key_per_min`, default `0` = no cap); `Retry-After` gives the seconds to wait. |
 
 In a streaming response, a mid-stream upstream failure is delivered as a terminal SSE `error`

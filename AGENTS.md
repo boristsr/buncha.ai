@@ -84,7 +84,9 @@ check that also discovers models. Tunnel mode needs the agent container to conne
 - **Names** (server/username/profile) are slugs `[A-Za-z0-9_.-]`, unique among active
   entries.
 - **Bulk setup:** `POST /admin/api/v1/config` is additive/idempotent (never deletes);
-  prefer it over many single calls for declarative configuration.
+  prefer it over many single calls for declarative configuration. Both config routes are
+  **admin-only** (an operator token gets 403), and a tunnel server they create returns counters
+  only — never its token — so start that server's agent with `POST /servers/{id}/regenerate-token`.
 - **Errors** on the admin API are `{"detail": "..."}` (FastAPI), not the OpenAI envelope.
 - **Free port 8000 carefully.** Never "clear" the port with a bare `lsof -ti:8000 | xargs kill`:
   `lsof -ti:<port>` matches *every* process with a socket on that port, and the OpenCode server

@@ -270,7 +270,7 @@ picked the filter, or a deleted row reads as a server that went missing.
 | Edit fields | `PATCH /servers/{id}` | `ServerUpdate`: `name`, `display_name` (#207, see 4.1a; `null` leaves it, `""` clears it), `engine_url`, `max_concurrent`, `node_type`, `share_scope`, `enabled`, `share_user_ids`, `model_access_mode`, `model_selection`, `single_model_mode`, `allow_nested_router` (#139, see 4.4c), `protocols` (#192, see 4.4d), `upstream_api_key` (partial; `null` leaves unchanged) |
 | List models with availability | `GET /servers/{id}/models` | each discovered model as `{model_id, public_id, status, available}` (#99) |
 | Gate routing off/on | `POST /servers/{id}/disable` · `/enable` | operator switch (#33), independent of health. Disable gates admission, it does not cut (#124): in-flight requests finish and already-queued requests keep their place and drain as slots free. Only `regenerate-token` / `revoke` / `DELETE` (and a tunnel dropping) fail queued waiters, with 503 |
-| Read the connect command again | `GET /servers/{id}/connect-instructions` | the same `docker_command` create returned, with the token replaced by `<PASTE_TUNNEL_TOKEN_FROM_CREATE>` (added with the MCP runbook, #62, `admin/servers.py:289-330`). **Non-destructive**: a lost or copy-pasted-out command is recoverable without rotating the live token, because the `tunnel_token` itself is shown only by create and rotate |
+| Read the connect command again | `GET /servers/{id}/connect-instructions` | the same `docker_command` create returned, with the token replaced by `<PASTE_TUNNEL_TOKEN_FROM_CREATE>` (added with the MCP runbook, #62, `admin/servers.py:295-344`). **Non-destructive**: a lost or copy-pasted-out command is recoverable without rotating the live token, because the `tunnel_token` itself is shown only by create and rotate |
 | Rotate tunnel token | `POST /servers/{id}/regenerate-token` | returns a new `ServerCreated` with a fresh `tunnel_token` + `docker_command` |
 | Take offline now | `POST /servers/{id}/revoke` | drops the live tunnel connection |
 | Soft-delete | `DELETE /servers/{id}` (204) | tombstone: anonymizes the server but keeps its analytics |
@@ -382,9 +382,9 @@ is actually doing. Discovery therefore fingerprints every reachable engine URL
 | Signal | What it keys on |
 |---|---|
 | `openapi_admin_paths` | the engine's `/openapi.json` advertises `/admin/api/v1/…` paths — **conclusive alone**, and the source of the detected version |
-| `admin_api_gate` | `/admin/api/v1/servers` answers 401/403 with a FastAPI `{"detail": …}` JSON body |
+| `admin_api_gate` | `GET /admin/api/v1/me` answers 401/403 with a FastAPI `{"detail": …}` JSON body — the probe has no admin credential, so expecting the gate's refusal is the point |
 | `router_health_pair` | `/healthz` answers `{"status":"ok"}` **and** `/readyz` answers 200 `{"status":"ready",…}` / 503 `{"status":"draining",…}` |
-| `namespaced_model_ids` | `/v1/models` advertises ids as `<server>/<model>` across more than one prefix |
+| `namespaced_model_ids` | **every** id on `/v1/models` contains a `/` — the router never lists a bare id. One shared prefix is enough to fire it, so this signal alone only corroborates: hosted engines legitimately advertise HF-style `microsoft/phi-3` |
 
 Verdict: the openapi signal alone, or **two or more** of the signals. Fingerprinting runs even
 when `/v1/models` fails — a router that is up but erroring is still a router.
@@ -563,7 +563,7 @@ schema (`ServerCreate`, `KeyCreate`, `VirtualProfileCreate`, `UserCreate`, …).
 - `GET /keys` → list (with derived `last_used_at`); `?deleted=active|deleted|all`, default `all`.
 - `DELETE /keys/{id}` (204) **revokes**: it sets `revoked_at` instead of deleting the row, and clears
   the process-local key cache so the key stops authenticating on the acting worker at once
-  (`admin/keys.py:131-145`). `RequestLog` rows keep their attribution, which is why per-key analytics
+  (`admin/keys.py:141-154`). `RequestLog` rows keep their attribution, which is why per-key analytics
   survive — the same FK is why `scripts/loadtest/mint_key` revokes rather than deletes.
 - `GET /keys/{id}/snippets` → ready-to-paste client configs for OpenCode, Codex, Claude Code,
   Open WebUI and a generic OpenAI-compatible block (`?base_url=`, `?model=` optional); the
@@ -730,14 +730,14 @@ Both are scoped like the server CRUD surface: an admin sees every server, a norm
   virtual profiles, and deletes grants *to* them. All four gaps that audit found are now implemented
   (#168), in one cascade (`admin/cascade.py`):
   - **the live tunnel socket is closed on tombstone** (`cascade.py:43-73`, called from
-    `admin/servers.py:548`), so the agent's WebSocket drops at once instead of surviving until its next
+    `admin/servers.py:572`), so the agent's WebSocket drops at once instead of surviving until its next
     handshake, and reconnects are refused because the token hash is wiped;
   - **virtual profiles are tombstoned with their grant rows wiped** (`cascade.py:176-183`), so a shared
     pool cannot outlive its owner and keep routing their servers;
   - **the key cache is flushed on disable** (`cascade.py:165`, `admin/users.py:178-182`) — see the
     disable paragraph above, where the same note about other workers' ≤60 s TTL still holds;
   - **share targets are validated before any grant row is written** (`admin/sharing.py:67-82`, called
-    from `admin/servers.py:349-356`): a REST body naming an unknown, tombstoned or inactive user is
+    from `admin/servers.py:366`): a REST body naming an unknown, tombstoned or inactive user is
     refused with `422` and the existing grants are left untouched, so ghost grants cannot be created.
   "Admin claims orphaned servers" remains an explicitly *not* adopted semantics: the tombstone keeps the
   row so analytics stay attributed.
@@ -755,9 +755,10 @@ Both are scoped like the server CRUD surface: an admin sees every server, a norm
   `RUNTIME_SETTINGS` (`settings_runtime.py:27-120`): **67 of the 86 settings fields**, and
   `GET /settings` returns exactly that set, so it is also how you tell a runtime-editable key from a
   boot-only one. The families are: the notification bus below, the queue and admission guards
-  (`queue_max`, `queue_wait_timeout_s`, `queue_full_policy`, `cancel_queued_on_disconnect`,
-  `client_disconnect_poll_s`), affinity and stickiness (`family_affinity_max_wait_s`, `pin_ttl_s`),
-  conversation residency (`conv_*`, #165), the warm-handoff gate (`warm_*`, #103/#180/#181), failover
+  (`queue_global_depth`, `queue_wait_timeout_s`, `queue_per_server_factor`,
+  `cancel_queued_on_disconnect`, `client_disconnect_poll_s`), affinity and stickiness
+  (`family_affinity_max_wait_s`, `pin_ttl_s`), conversation residency (`conv_*`, #165), the
+  warm-handoff gate (`warm_*`, #103/#180/#181), failover
   and scoring (`failover_backoff_s`, `score_w_*`, `node_fast_tps_threshold`), access and sharing
   (`allow_public_signup`, `signup_auto_approve`, `ip_allowlist`, `trust_forwarded_for`,
   `allow_private_engine_urls` — security-relevant and deliberately editable without a restart),
@@ -820,7 +821,8 @@ Both are scoped like the server CRUD surface: an admin sees every server, a norm
   5 s (#120): the window's per-minute series (throughput bars, red error slice, latency line) plus
   the current in-flight / queued tiles. The SSR page renders it once without JS (first-paint
   snapshot); `dashboard.js` re-polls this endpoint for the live view. `minutes` defaults to 60 and
-  is clamped to 10-360 (`admin/analytics.py:117-121`) — there is no `window=` parameter on this route,
+  is **validated**, not clamped: `ge=10, le=360` (`admin/analytics.py:142-147`), so `minutes=5` is a 422
+  validation error rather than a silently rounded 10. There is no `window=` parameter on this route,
   unlike the `window=24h` the other analytics endpoints take.
 - `GET /analytics/thrash?window=24h` — conversation-thrash economics (#165 Phase 2a), mined from
   the conversation-identity telemetry: `pairs` reports cold vs warm turn latency per

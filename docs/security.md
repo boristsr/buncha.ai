@@ -36,8 +36,11 @@ error responses**. Everything below maps to a concrete setting or code path.
 | Session cookie (`lr_session`) | n/a | signed, not stored | itsdangerous `URLSafeTimedSerializer` |
 | CSRF token (`lr_csrf`) | n/a | double-submit cookie + form field | guards SSR forms only |
 
-All high-entropy secrets are generated with `secrets.token_urlsafe`, displayed exactly once,
-and stored only as a hash (or encrypted, for upstream keys). There is no "reveal" endpoint.
+All high-entropy secrets come from Python's `secrets` module, displayed exactly once, and stored
+only as a hash (or encrypted, for upstream keys). The prefixed tokens — admin token, client key,
+tunnel token — are `secrets.token_bytes(32)` encoded base64url without padding
+(`security.new_token`); the bootstrap password, an ephemeral `secret_key` and the CSRF token use
+`secrets.token_urlsafe`. There is no "reveal" endpoint.
 
 ### The master secret
 
@@ -94,9 +97,15 @@ badged in the admin UI.
 Client-key authentication rides a process-local cache (`auth/keys.py`, TTL **60 s**) so
 requests need no DB round-trip. Successful authentications are cached, and a cached hit
 short-circuits the DB check that rejects revoked keys and inactive owners — so revocation
-is only real once caches are flushed. **Every invalidation path flushes the cache**: key
-revoke (REST and SSR), server tombstone paths, and account *disable* as well as *delete*
-(the disable flush landed with #168 gap 4, next to the #142 server cascade).
+is only real once caches are flushed. **Every path that invalidates a credential flushes
+it**: key revoke (REST and SSR), and account *disable* as well as *delete* (the disable
+flush landed with #168 gap 4, next to the #142 server cascade). A **server** tombstone
+flushes nothing, and does not need to: the cached principal carries no server facts — key
+id, account, priority, privacy mode, admin flag (`auth.keys.KeyPrincipal`) — and which
+servers a key may route to is read from the database on every request, so a deleted server
+stops being a candidate immediately whatever the cache holds. The TTL bounds *credential*
+revocation only, and only for the worker that handled the admin call — see the
+deployment-mode split below.
 
 The bound differs by deployment mode:
 
@@ -221,9 +230,10 @@ the SSR page, and is skipped (with a warning) during config import.
 `rate_limit_per_key_per_min` is a token bucket per authenticated client key, enforced in the
 `/v1` auth dependency (`proxy/ratelimit.py`, called from `auth/keys.py:111`), so it covers every
 HTTP door — the OpenAI routes and the Anthropic Messages door alike — and realtime turns are
-metered through the same bucket (`proxy/realtime.py:64`). `0` (the default) disables it. On excess
-the router returns a `429` with the door's own error envelope and a `Retry-After` header; a realtime
-turn that exceeds it is rejected, not the session closed.
+metered through the same bucket (`proxy/realtime.py:196,338` — handshake and per-turn). `0`
+(the default) disables it. On excess the router returns a `429` with the door's own error
+envelope and a `Retry-After` header; a realtime turn that exceeds it is rejected, not the
+session closed.
 
 It is **runtime-editable** (admin Settings page or config import), so you can raise or lower
 it without a restart. State is process-local; with a single router process it is exact, and
@@ -277,7 +287,7 @@ door renders the same condition as `{"type": "error", "error": {"type", "message
 Anthropic envelope has no slot for `code`/`param`, so the message text carries the detail — mapping
 status to status, the router's "busy now, retry later" 503s to Anthropic's `529 overloaded_error`
 with `Retry-After` preserved, any other 5xx to `500 api_error`, and an unmapped 4xx to
-`400 invalid_request_error` (`proxy/errors.py:29-70`). The conditions cover `400` (bad request),
+`400 invalid_request_error` (`proxy/errors.py:13-67`). The conditions cover `400` (bad request),
 `401` (`missing_key`, `invalid_api_key`), `403` (`ip_not_allowed`), `404` (`model_not_found`,
 `endpoint_not_supported`), `413` (`request_too_large`), `429` (rate limit), `502`/`503`/`504`
 (upstream and admission pressure). `docs/api.md` §7 is the full code list. Upstream engine errors

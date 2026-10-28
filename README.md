@@ -29,9 +29,11 @@ static datacenter behind it.
 ## Why you'd want this
 
 - **Need your local model reserved for you?** Set a server's share scope to *owner-only* and it
-  serves only you — and your requests always take priority **on your own hardware**. When you're
-  not using it, that capacity automatically returns to the shared pool. No reservation ceremony,
-  no reclamation step.
+  serves only you — and your queued requests dispatch ahead of everyone else's **on your own
+  hardware**, without preempting a request already running. Nothing is reserved in the other
+  direction: a server you *have* shared gives its spare capacity to whoever may route to it, and an
+  owner-only server's idle slots stay idle until you share it. No reservation ceremony, no
+  reclamation step.
 - **Server too loud at night?** Flip its enable switch off in the admin UI and the box leaves
   rotation immediately — new requests stop going there no matter how healthy it is, while
   in-flight streams finish gracefully. Flip it back on in the morning and it rejoins the pool.
@@ -56,8 +58,9 @@ static datacenter behind it.
 **Routing & load balancing**
 - Priority queue per server: low / medium / high client keys and request priorities, dispatched
   in strict rank order, with an owner-priority pass on each server's own hardware.
-- Scoring from live EWMA metrics (TTFB, latency, tokens/sec, error rate, free capacity) —
-  measured, not guessed.
+- Scoring from live EWMA metrics — tokens/sec, total latency, the last hour's error rate, free
+  capacity, and a node-affinity bonus, applied as a weighted sum; time to first byte is measured and
+  reported, but it is not one of the score's terms. Measured, not guessed.
 - **Connection pinning** for prompt caching: follow-up requests from the same key for the same
   model return to the same server while the KV cache is hot.
 - **Warm-model preference**: per-model load state (`ready` / `loading` / `unloaded`) is tracked,
@@ -169,8 +172,11 @@ discovered automatically, and nothing on that machine is exposed to the internet
   large bodies and liveness detection that catches half-open sockets.
 - **API surface.** The full OpenAI request surface the router implements — including what it
   deliberately does *not* implement and how engine capability gaps are classified — is specified
-  in [`docs/api.md`](docs/api.md). Every router error uses the OpenAI envelope, so SDKs parse
-  them without knowing the router exists.
+  in [`docs/api.md`](docs/api.md). A router-generated error carries the envelope of the door it
+  happened at: the OpenAI doors answer in the OpenAI shape, so SDKs parse them without knowing the
+  router exists, and the Anthropic Messages door answers in Anthropic's own error shape, mapping
+  statuses to that wire's vocabulary (`docs/anthropic.md` §7). An engine's own error response is
+  relayed unchanged on both doors.
 
 ### Stack & layout
 

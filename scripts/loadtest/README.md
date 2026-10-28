@@ -64,7 +64,7 @@ background keys.
 `mint_key` opens the router's **own database** (`llm_router.db`, i.e. its `data_dir`), so it works only
 where that DB lives — the machine running the router. Against a remote router, mint through the admin
 API instead: `POST /admin/api/v1/keys` (`{"name": …, "priority": "high"}`, key shown once) and
-`DELETE /admin/api/v1/keys/{id}` to revoke it (`admin/keys.py:50,131`).
+`DELETE /admin/api/v1/keys/{id}` to revoke it (`admin/keys.py:50,141`).
 
 ## Subcommands
 
@@ -80,10 +80,12 @@ API instead: `POST /admin/api/v1/keys` (`{"name": …, "priority": "high"}`, key
 | `reasoning` | Reasoning-effort comparison: same question × each effort, per model, both transports | 1 baseline + 1-per-effort-per-model |
 | `realtime` | Realtime websocket sessions on `/v1/realtime`: style comparison, concurrent sessions, sustained sessions + reconnects | 1-per-model-per-style, N-at-one-model, held sessions |
 
-`probe`, `random`, `stress`, and `soak` all use a **route-flip fallback**: the `/v1/models` *list*
+`probe`, `stress` and `soak` use a **route-flip fallback**: the `/v1/models` *list*
 carries no capability flags, so the tool guesses chat-vs-embedding from the model id (and the owning
 server) and, if that route rejects the payload's **shape**, retries once on the other route before
-marking the model failed (#113's bad-vector-shape case is the reason it exists).
+marking the model failed (#113's bad-vector-shape case is the reason it exists). `random` makes the
+same guess but sends each pick once, with no flip — a misclassified model fails there rather than
+being retried on the other route.
 An **availability refusal is terminal and never re-routed** (#214): `queue_full`, `queue_timeout`,
 `model_warming`, `model_unavailable`, `server_offline`, `sticky_target_unavailable` and `client_cancelled`
 are the router's capacity answer, not a route signal. Re-booking them doubled the offered load on the
@@ -384,7 +386,7 @@ The two extremes have both been measured: switch every request (uniform soak —
 never switch (B5's single-model pin — clean queue/priority signal, but the engines never swap).
 For realistic engine load go between them **on `batchsoak`, which owns the sticky flags**:
 `--sticky-min 1 --sticky-max 100` — each worker stays on one model for a random 1–100 requests, then
-switches to a *different* model (the re-pick excludes the current one, `batchsoak.py:400`, so every
+switches to a *different* model (the re-pick excludes the current one, `batchsoak.py:396-397`, so every
 phase end is a real swap). Start chat-only (`--filter <chat
 family>`) before adding embeddings to the churn pool, and calibrate prompt/`--max-tokens` so the
 engines actually generate — B5's hello prompt made oMLX answer in ~1.4 completion tokens, which
@@ -572,8 +574,9 @@ the gate path instead of randomizing it away:
   avoid them and that bursts drain.
 - **Size-weighted picks** — the size hint in the model id weights picks (`<=3B` ×3, mid ×2,
   `>=20B` ×1; `--no-weight` for uniform): heavier models serve and drain slower, so a uniform pool
-  would over-serve them. The pool is every chat model the key advertises (embeddings excluded;
-  virtual profiles stay in — cool-off retires one whose servers die mid-run); `--filter` narrows
+  would over-serve them. The pool is every model the key advertises (chat **and** embeddings, each
+  pick issued on its own route, and the run header prints the split; virtual profiles stay in —
+  cool-off retires one whose servers die mid-run); `--filter` narrows
   to one server/family as usual.
 - **Quiet drain** — issuing stops `--quiet` seconds (default 30) before the deadline and in-flight
   requests land on their own (`--drain-grace` bounds the wait, default 120) instead of being

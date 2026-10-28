@@ -55,7 +55,7 @@ Key variables:
 
 | Variable | Default | Notes |
 | --- | --- | --- |
-| `LLM_ROUTER_SECRET_KEY` | — | **Required.** Signs session/CSRF cookies and encrypts upstream keys. Generate once, keep stable. Unset, the router generates an ephemeral secret for this process and logs `ephemeral_secret` at startup, saying plainly that sessions will not survive a restart (`config.py:290-297`, `main.py:59-62`). It also derives the Fernet key that encrypts every upstream API key from this secret (`security.py:73`), so a key saved under one secret cannot be decrypted after the next boot. Never leave it unset in production. |
+| `LLM_ROUTER_SECRET_KEY` | — | **Required.** Signs session/CSRF cookies and encrypts upstream keys. Generate once, keep stable. Unset, the router generates an ephemeral secret for this process and logs `ephemeral_secret` at startup, saying plainly that sessions will not survive a restart (`config.py:290-297`, `main.py:59-63`). It also derives the Fernet key that encrypts every upstream API key from this secret (`security.py:73`), so a key saved under one secret cannot be decrypted after the next boot. Never leave it unset in production. |
 | `LLM_ROUTER_DATA_DIR` | `./data` | SQLite + `config.yaml` live here. Compose maps it to `/data`. |
 | `LLM_ROUTER_HOST` / `LLM_ROUTER_PORT` | `0.0.0.0` / `8000` | The app always serves plain HTTP; TLS is terminated in front of it. |
 | `LLM_ROUTER_PUBLIC_URL` | (derived from request) | **Set this behind TLS** so generated agent commands advertise `wss://…/tunnel` instead of `ws://`. |
@@ -80,7 +80,7 @@ Key variables:
 Three `LLM_ROUTER_*` variables are read by things *other than* `Settings`, and a bare `llm-router`
 launch ignores them:
 
-- `LLM_ROUTER_RUN_MIGRATIONS` — read only by the container entrypoint (`docker-entrypoint.sh:6-9`,
+- `LLM_ROUTER_RUN_MIGRATIONS` — read only by the container entrypoint (`docker-entrypoint.sh:9-12`,
   default `1`), which runs `alembic upgrade head` before the app starts. It is not a `Settings` field,
   so `uv run llm-router` does not consult it at all — see §9 for why a bare restart must migrate by hand.
 - `LLM_ROUTER_DOMAIN` and `LLM_ROUTER_CERT_EMAIL` — inputs to the nginx and certbot templates in the

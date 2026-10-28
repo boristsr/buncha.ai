@@ -4,7 +4,7 @@
 > evidence still outstanding.** This document was the written design #163's landing order demanded before
 > code ("endpoints / auth headers / alias-mapping surface written up before code"), and it stayed the record
 > each phase was written against — §12 is the phase-by-phase map of what each commit actually changed. The
-> door is mounted: `POST /v1/messages` and `POST /v1/messages/count_tokens` (`proxy/router.py:1336-1362`),
+> door is mounted: `POST /v1/messages` and `POST /v1/messages/count_tokens` (`proxy/router.py:1336-1375`),
 > on the same client-facing `/v1` origin as the OpenAI routes. What is *not* shipped is what §13 rules out
 > for v1 — above all cross-protocol body translation, which the code states as deliberately absent
 > (`proxy/wire.py:33-35`) rather than merely unimplemented. Prerequisite **#192** has landed in full
@@ -65,7 +65,7 @@ client sent.
 
 | Header | Decision |
 |---|---|
-| `x-api-key` | Accepted as the client credential (Phase 7), preferred over `Authorization` on Anthropic routes. **Always dropped from the engine-forwarded headers** — like `authorization`, it is a client-side credential and must never reach an engine host (today it is not in `_DROP_REQUEST_HEADERS`; Phase 2 adds it there). |
+| `x-api-key` | Accepted as the client credential (Phase 7); when both it and `Authorization` are present, the Bearer value wins (§7) — the door has one credential lookup for every wire (`auth.keys.require_client_key`). **Always dropped from the engine-forwarded headers** — like `authorization`, it is a client-side credential and must never reach an engine host; since Phase 2 `x-api-key` sits in `_DROP_REQUEST_HEADERS` to make that so, and the engine's own key comes from `build_client`'s protocol-aware injection instead. |
 | `Authorization: Bearer sk-lr-…` | Accepted as the alternative credential — this is what Claude Code sends via `ANTHROPIC_AUTH_TOKEN`, so Phase 2's door is already usable by Claude Code before Phase 7 lands `x-api-key` acceptance. Engine-side it is already stripped. |
 | `anthropic-version` | Forwarded verbatim; **not validated** by the router (each engine polices its own compat). Its *presence* is the switch on `GET /v1/models`, and since #64 it selects the **door** rather than only the shape: listing shape, retrieve shape *and* retrieve candidacy, and the envelope a router-raised error at that path renders in — `proxy.router.protocol_for_request` is the single source (mounted path plus this one header case), closing #192 comment 5017's gap 2. |
 | `anthropic-beta` | Forwarded verbatim both directions (feature flags are engine-side facts). |

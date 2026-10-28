@@ -55,11 +55,16 @@ AUTH=(-H "Authorization: Bearer $ADMIN_TOKEN")
 4. **Admin errors are `{"detail": "..."}`** (FastAPI), *not* the OpenAI error envelope. The OpenAI
    envelope belongs to the `/v1` proxy surface only. **Do not confuse the two APIs:**
    `/admin/api/v1/...` configures the router (admin token); `/v1/...` runs inference (client key).
-5. **Bulk setup is additive/idempotent.** `POST /admin/api/v1/config` creates missing entries and
-   updates mutable fields but **never deletes**. Prefer it over many single calls for declarative
-   setup. It mints a tunnel token only when it *creates* a tunnel server: an entry matching an
-   existing server leaves that server's token alone, so applying a config export never breaks a
-   running agent. Rotate deliberately with `POST /servers/{id}/regenerate-token`.
+5. **Bulk setup is additive/idempotent, and admin-only.** `POST /admin/api/v1/config` creates
+   missing entries and updates mutable fields but **never deletes**; `GET /admin/api/v1/config`
+   exports the same document. Both routes require an **admin** token, so an operator token gets
+   `403` there — with an operator token, do bulk setup as the ordinary per-object calls. When
+   config *creates* a tunnel server it generates a tunnel token but returns only per-section
+   counters: the plaintext token is never in the response, so that server's agent cannot be
+   started from the import — call `POST /servers/{id}/regenerate-token` for a usable
+   `tunnel_token` + `docker_command`. An entry matching an existing server leaves that server's
+   token alone, so applying a config export never breaks a running agent. Rotate deliberately
+   with the same route.
 
 ## The core flow (tunnel mode — the common case)
 
@@ -144,8 +149,11 @@ curl -s -X POST "$BASE/v1/chat/completions" \
   -d '{"model":"gpu1/llama-3.1-8b","messages":[{"role":"user","content":"ping"}]}'
 ```
 
-A successful completion proves the whole path (router → tunnel → engine) is live. A `404
-model_not_found` here means the model id is wrong or the server isn't routable yet — re-check step 4.
+A successful completion proves the whole path (router → tunnel → engine) is live. The two failures
+mean different things and neither is worth guessing about: a `503 model_unavailable` carrying
+`Retry-After` means the router has the model but its server is not routable yet (#32 — tunnel agent
+not connected, server disabled or degraded), so re-check step 4 and retry. A `404 model_not_found`
+means no server this key may use hosts that name — a wrong id, or a key that cannot see the server.
 
 ## Direct-mode variant (no agent process)
 
@@ -159,8 +167,14 @@ curl -s -X POST "${AUTH[@]}" -H "Content-Type: application/json" \
 
 On create, direct mode runs an immediate health check that **also discovers models**, so the
 response often already shows `routable: true` with `model_count > 0` — no docker step, no polling
-loop. `engine_url` is SSRF-guarded (private/link-local targets are rejected unless explicitly
-allowed). Steps 5 (client key + test call) are identical.
+loop. `engine_url` is SSRF-guarded, but **private and loopback addresses are allowed by default**
+(`allow_private_engine_urls=True`) — this router exists to dial your own engines, so
+`http://127.0.0.1:8000` and `http://10.0.0.5:8000` are valid targets. Only link-local (including the
+`169.254.169.254` metadata address), multicast, unspecified and reserved ranges are always refused;
+set the flag `False` to also refuse private/loopback on a multi-tenant deployment. A refused URL
+answers `422` on the create or PATCH — the guard runs where a URL is written, never later, so it can
+never be the reason an existing server goes `degraded`. Steps 5 (client key + test call) are
+identical.
 
 ## MCP alternative (agent-native)
 
@@ -170,7 +184,7 @@ If your harness has the router's MCP tools registered (`uv run llm-router-mcp`, 
 1. `create_server(name="gpu1", connect_mode="tunnel", max_concurrent=4)` → capture the shown-once
    `tunnel_token` + `docker_command`.
 2. Run that `docker_command` on the inference host.
-3. Poll `get_server(id)` until **`routable: true`**.
+3. Poll `get_server(server_id)` until **`routable: true`** (`server_id` is the tool's parameter name).
 4. `list_models()` → the exact `<server>/<model_id>` ids clients send to `/v1`.
 
 The remaining nine: `list_servers`, `update_server`, `enable_server`/`disable_server`,
@@ -206,19 +220,35 @@ curl -s -X POST "${AUTH[@]}" -H "Content-Type: application/json" \
 ```
 
 Additive and idempotent — creates missing entries, updates mutable fields, **never deletes**.
-Export the current config with `GET /admin/api/v1/config?format=yaml`.
+Export the current config with `GET /admin/api/v1/config?format=yaml`. Both routes are
+**admin-only**: with the operator token this runbook normally uses, they answer `403 Admin
+privileges required`, and a tunnel server applied here never yields its token in the response —
+see golden rule 5.
 
 ## Troubleshooting
 
 - **`401`** on any admin call — token missing/invalid/expired. Re-mint; expired tokens are rejected at auth.
-- **`403`** — you are not admin (users/settings/invite-codes are admin-only) or not the object's owner.
+- **`403`** — the route needs an admin: users, settings, invite-codes, `/tokens` and config
+  import/export are admin-only; or you widened sharing on someone else's server (#141), or you are
+  editing a virtual profile you do not own.
+- **`404` on an admin object read/write** — the object is not yours, or it does not exist: the
+  servers, keys and profile-read routes answer `404` rather than `403` to a stranger on purpose, so
+  a wrong token and a foreign object look identical. A **deleted** server answers `410`.
 - **`409` / `422`** on create — name already taken among active rows, or not a valid slug.
 - **`routable` stays false** — the agent never connected (check the docker container is running and
   `ROUTER_URL`/`TUNNEL_TOKEN` are correct), or the engine has no models / `engine_url` is wrong.
-- **`404 model_not_found` on `/v1`** — wrong model id (must be `<server>/<model>`), the key lacks
-  access, or the server isn't routable yet.
-- **Direct server `status: degraded`** — the router cannot reach `engine_url` (SSRF guard, wrong
-  host/port, or engine down).
+- **`404 model_not_found` on `/v1`** — no server this key may use hosts that name. A bare engine id
+  is fine and becomes a candidate on *every* authorized server hosting it, with scoring choosing
+  among them; `server/model` pins to one server, and note that a bare HF-style `org/model` is read
+  as that server's copy whenever a server named `org` exists. A bare profile name resolves only when
+  it is your own profile or unique among the profiles you may use; `user/profile` is unambiguous.
+  A server that hosts the model but is offline answers `503 model_unavailable` with `Retry-After`
+  instead (#32), and a host that denies a required capability answers `400 capability_not_supported`
+  (#64).
+- **Server `status: degraded`** — the health loop failed to reach it `health_failure_threshold` times
+  in a row (wrong host/port, engine down, a wrong engine key answering 401), or discovery refused it
+  as a nested LLM Router (#139), which also tombstones its cached models. The SSRF guard is never a
+  cause: it only runs where a URL is written and answers `422` there.
 
 ## Agent checklist
 
@@ -228,5 +258,6 @@ Export the current config with `GET /admin/api/v1/config?format=yaml`.
 4. Poll `GET /servers/{id}` until **`routable: true`** before sending traffic.
 5. Mint a client key (`POST /keys`, capture `sk-lr-…` once) and make a test `/v1/chat/completions` call.
 6. Gate with `enable`/`disable`, rotate with `regenerate-token`, remove with `DELETE`.
-7. Prefer `POST /config` (additive) for bulk/declarative setup.
+7. Prefer `POST /config` (additive) for bulk/declarative setup — admin token only; with an
+   operator token use the per-object calls.
 8. Treat every `*_token` / `key` / `docker_command` as shown-once — store it at creation.

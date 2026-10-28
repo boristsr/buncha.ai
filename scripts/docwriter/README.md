@@ -31,15 +31,21 @@ From the repo root, with the venv active (`uv sync`):
 python -m scripts.docwriter list --kind title,intro,hint
 python -m scripts.docwriter list --path docs --kind md --json
 python -m scripts.docwriter rewrite \
-  --path packages/router/src/llm_router/templates/servers.html --line 150 --kind title \
+  --path packages/router/src/llm_router/templates/servers.html --line 151 --kind title \
   --context "Status badge on the servers table. Says why a degraded server is excluded from routing." \
   --max-words 30
 python -m scripts.docwriter rewrite --text "One sentence of docs prose about queueing." \
-  --context "deployment.md §5, read by an operator tuning queue_wait_timeout_s."
-python -m scripts.docwriter rewrite --document docs/deployment.md --heading "Tunnel agent" \
-  --context "How an operator starts the tunnel container." --context-file notes/tunnel-facts.md
+  --context "deployment.md §2, read by an operator tuning queue_wait_timeout_s."
+python -m scripts.docwriter rewrite --document docs/deployment.md --heading "agent image" \
+  --context "How an operator starts the tunnel container." --context-file docs/api.md
 python -m scripts.docwriter rewrite --document docs/api.md --context "Proxy reference for client authors."
 ```
+
+Targets are what `list` reports: `--line` is the line `list` prints, and `--heading` matches any heading
+*containing* that text (case-insensitive) — `deployment.md` has no heading called "Tunnel agent", so
+"agent image" is what selects §5. A `--context-file` that does not exist discards the whole context,
+including the `--context` you passed alongside it, so the command stops with `--context is required`
+rather than rewriting on half a note.
 
 The model is a Gemma the router serves, reached through the proxy with a client key — so the rewrite path
 exercises the same `/v1` surface an inference client uses. Default model
@@ -55,7 +61,7 @@ Reads UI strings out of templates and prose blocks out of markdown, and reports 
 length, and how much of it is markup rather than prose:
 
 ```
-packages/router/src/llm_router/templates/servers.html:150  title  words=18  spans=2  The health monitor …
+packages/router/src/llm_router/templates/servers.html:50  title words=11  spans=0  Roll a different generated name. Nothing is registered until you submit.
 ```
 
 | flag | meaning |

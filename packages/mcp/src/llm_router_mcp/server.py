@@ -120,9 +120,11 @@ def build_server(client: RouterClient) -> MCPServer:
         Wire protocols (#192): protocols replaces the server's protocol pin — the client API
         dialects it may be routed under, chosen from ["openai", "anthropic"] (routing is
         same-protocol pass-through, so a /v1/messages client only reaches an anthropic
-        server). The pin survives ordinary discovery cycles; refresh_server (or an
-        engine_url change) re-derives it from the engine's own answers. get_server reports
-        the effective set.
+        server). The pin survives ordinary discovery cycles. Two things re-derive it from the
+        engine's own answers: an engine_url change on a direct server (it re-probes
+        immediately), and a forced model refresh — POST /admin/api/v1/servers/{id}/refresh,
+        which has no MCP tool and re-fingerprints the engine, replacing this pin (#239).
+        get_server reports the effective set.
 
         Display name (#207): display_name sets a free-text label shown in the UI and analytics
         ("Studio Mac"). It is never an id, never unique, and never slug-checked — clients keep
