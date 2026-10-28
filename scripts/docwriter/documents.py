@@ -135,7 +135,12 @@ def guard_document(text: str) -> Guarded:
 
 
 def _structure_failures(original: str, revised: str) -> list[str]:
-    """Fenced blocks and the heading spine, compared in order — the layout rules, shared by both checks."""
+    """Fenced blocks and the heading spine, compared in order — the layout rules, shared by both checks.
+
+    The spine is compared by *level* only, exactly as the refusal says: a rewrite that renames a heading
+    keeps the document's shape, and one that adds, drops or re-levels a heading does not. Comparing the
+    titles too would reject the first, which is a normal clarity edit on a section title.
+    """
     failures: list[str] = []
     before_fences = _FENCE_RE.findall(original)
     after_fences = _FENCE_RE.findall(revised)
@@ -145,8 +150,8 @@ def _structure_failures(original: str, revised: str) -> list[str]:
             "(every fenced example must come back byte-for-byte, in the same place)"
         )
 
-    before = [(level, _) for _, level, _ in headings(original)]
-    after = [(level, _) for _, level, _ in headings(revised)]
+    before = [level for _, level, _ in headings(original)]
+    after = [level for _, level, _ in headings(revised)]
     if before != after:
         failures.append(
             "heading spine changed: a rewrite may reword a heading but not add, drop or re-level one "

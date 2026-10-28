@@ -517,6 +517,26 @@ def test_a_rewrite_that_adds_a_heading_is_rejected(tmp_path, capsys):
     assert path.read_text(encoding="utf-8") == ARTICLE
 
 
+def test_a_reworded_heading_passes_and_a_re_leveled_one_does_not(tmp_path, capsys):
+    """The spine check compares levels, not heading titles (#109).
+
+    The refusal promises that "a rewrite may reword a heading but not add, drop or re-level one". A
+    renamed section title is a normal clarity edit; comparing titles as well rejected it, so a faithful
+    rewrite came back as a layout fault and the block was never offered for use.
+    """
+    path = _write(tmp_path, "queue.md", ARTICLE)
+    assert main(_document_args(path, ["--apply"]),
+                completer=_reword({"## Tuning": "## Tuning the queue"})) == 0
+    updated = path.read_text(encoding="utf-8")
+    assert "## Tuning the queue" in updated and "# Queue behaviour" in updated
+
+    path = _write(tmp_path, "relevel.md", ARTICLE)
+    assert main(_document_args(path, ["--apply"]),
+                completer=_reword({"## Tuning": "### Tuning"})) == 1
+    assert "heading spine" in capsys.readouterr().err
+    assert path.read_text(encoding="utf-8") == ARTICLE, "a re-leveled heading is not written"
+
+
 def test_an_unknown_heading_lists_the_ones_the_file_has(tmp_path, capsys):
     path = _write(tmp_path, "queue.md", ARTICLE)
     assert main(_document_args(path, ["--heading", "No such section"])) == 2
