@@ -114,7 +114,9 @@ tables, links, inline code and HTML comments are lifted the same way. The checks
 back — every fenced block byte-for-byte in the same place, the heading spine unchanged in count and level —
 before the name and number rules. A `# comment` inside a fenced `bash` block is not a heading and a `|`
 inside an example is not a table row: every scan is fence-aware, because rejecting a faithful rewrite is
-worse than not having the check.
+worse than not having the check. An inline code span may wrap across one line break but never across a
+blank line: an unmatched backtick in scratch prose would otherwise pair with the next span and lift whole
+paragraphs out of the model's view while every check still passed.
 
 `auto` chooses between them, and `--guard` overrides it. A documentation sentence containing
 `` `queue_wait_timeout_s` `` is markdown: under the template guard its backtick would be refused as invented

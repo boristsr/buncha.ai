@@ -31,10 +31,11 @@ _FENCE_RE = re.compile(r"```[^\n]*\n[\s\S]*?^```[ \t]*$", re.MULTILINE)
 _COMMENT_RE = re.compile(r"<!--[\s\S]*?-->")
 _TABLE_RE = re.compile(r"(?:^[ \t]*\|[^\n]*(?:\n|$))+", re.MULTILINE)
 _LINK_RE = re.compile(r"\[[^\]\n]*\]\([^)\n]+\)")
-# A code span may wrap across lines — markdown turns those newlines into spaces — so the content class
-# allows a single line break but never a blank line: a stray backtick in prose must not reach across a
-# paragraph and lift half the file as one "span".
-_INLINE_CODE_RE = re.compile(r"``[^`\n]*(?:\n[^`\n]*)*``|`[^`\n]*(?:\n[^`\n]*)*`")
+# A code span may wrap across lines — markdown turns those newlines into spaces — but only across one
+# line break and never across a blank line. Without that bound an orphan backtick in scratch prose pairs
+# with the next span's opening backtick and lifts whole paragraphs as one "span": the prose silently
+# stops reaching the model while every check still passes.
+_INLINE_CODE_RE = re.compile(r"``[^`\n]*(?:\n[^`\n]+)?``|`[^`\n]*(?:\n[^`\n]+)?`")
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.*\S)\s*$", re.MULTILINE)
 _PLACEHOLDER_RE = re.compile(r"\[\[P(\d+)\]\]")
 

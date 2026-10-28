@@ -593,6 +593,20 @@ def test_a_table_does_not_swallow_the_prose_after_it():
     assert "`" not in guarded.prose, "every backtick belongs to a protected span"
 
 
+def test_an_orphan_backtick_cannot_lift_paragraphs_as_a_single_span():
+    """A code span may wrap once, but never over a blank line or a second line break.
+
+    Scratch prose with an unmatched backtick pairs with the *next* span's opening backtick. Left
+    unbounded, that lifts paragraphs and the heading between them as one "span": the prose silently
+    stops reaching the model and every check still passes, which is the failure a guard must not have.
+    """
+    text = "Notes: `orphan and then\n\n---\n\n## Section\n\n- Run `llm-router` here.\n"
+    guarded = guard_document(text)
+    assert guarded.spans == ("`llm-router`",), "the orphan backtick is prose, not the start of a span"
+    assert "## Section" in guarded.prose and "Run" in guarded.prose
+    assert all("\n\n" not in span for span in guarded.spans), "no code span crosses a blank line"
+
+
 def test_a_code_span_that_wraps_across_two_lines_is_lifted_whole():
     text = (
         "The router records `response_id to (server, key,\nmodel)` only — it stores no body.\n\n"
