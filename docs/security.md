@@ -139,8 +139,11 @@ Log in immediately after first boot and change the password.
 
 ## 4. Authentication and authorization
 
-* `/v1` requires a client key (`Authorization: Bearer sk-lr-…`). Missing or invalid keys get
-  a `401` OpenAI-shaped error.
+* `/v1` requires a client key: `Authorization: Bearer sk-lr-…` or, on either door,
+  `x-api-key: sk-lr-…` (#163) — Bearer keeps precedence when both are present. A missing
+  credential is `401` `missing_key`, an unknown/revoked/disabled one is `401` `invalid_api_key`;
+  the shape of that answer depends on the door (§9). The realtime socket re-checks the key on each
+  turn, so revoking a key closes a socket that was already upgraded.
 * The admin **REST** API (`/admin/api/v1/…`) authenticates with a session cookie or an
   `lr-admin-…` Bearer token. It is state-changing-by-verb (POST/PUT/DELETE), so it does not
   rely on CSRF.
@@ -166,9 +169,11 @@ Log in immediately after first boot and change the password.
 
 Structured logs (structlog JSON) never carry request bodies, Authorization/Cookie headers,
 client keys, admin tokens, tunnel tokens, or upstream API keys. The helper
-`logging_config.redact_headers()` masks the sensitive header set (`authorization`,
-`x-api-key`, `api-key`, `cookie`, `x-tunnel-token`, `proxy-authorization`, …) to `***` and is
-available for any code path that needs to log a header map.
+`logging_config.redact_headers()` masks the sensitive header set to `***` — exactly
+`authorization`, `x-api-key`, `proxy-authorization`, `cookie`, `set-cookie` and `x-tunnel-token`
+(`logging_config.py:10-17`) — and is available for any code path that needs to log a header map.
+An engine credential sent under a name outside that set is not masked, so a new credential header
+belongs in `REDACTED_HEADERS` when it is introduced.
 
 If you add a log call, pass counts, ids, model names, and status codes — not raw headers or
 payloads.
@@ -199,9 +204,13 @@ LLM_ROUTER_ALLOW_PRIVATE_ENGINE_URLS=true
 LLM_ROUTER_ALLOW_PRIVATE_ENGINE_URLS=false
 ```
 
-This flag is **boot-only** (env / `config.yaml`), not runtime-editable, so the security
-posture cannot be loosened through the admin UI. A rejected URL returns `422` on the REST API,
-flashes an error on the SSR page, and is skipped (with a warning) during config import.
+This flag is **runtime-editable**: it appears on the admin Settings page and can be set through
+`PUT /admin/api/v1/settings`, so changing the posture does not need a restart. The protection is
+that settings are **admin-only** — `PUT /settings` requires an admin principal, and a dedicated
+operator token (the least-privilege pattern in `AGENTS.md`) is blocked from users, settings and
+invite-codes — so loosening it is an admin action, recorded like any other settings change, not
+something a server owner can do. A rejected URL returns `422` on the REST API, flashes an error on
+the SSR page, and is skipped (with a warning) during config import.
 
 > Set `LLM_ROUTER_ALLOW_PRIVATE_ENGINE_URLS=false` if untrusted users can register servers.
 
@@ -210,9 +219,11 @@ flashes an error on the SSR page, and is skipped (with a warning) during config 
 ## 7. Optional per-key rate cap
 
 `rate_limit_per_key_per_min` is a token bucket per authenticated client key, enforced in the
-`/v1` auth dependency (so it covers every OpenAI-compatible endpoint). `0` (the default)
-disables it. On excess the router returns a `429` with the OpenAI error envelope and a
-`Retry-After` header.
+`/v1` auth dependency (`proxy/ratelimit.py`, called from `auth/keys.py:111`), so it covers every
+HTTP door — the OpenAI routes and the Anthropic Messages door alike — and realtime turns are
+metered through the same bucket (`proxy/realtime.py:64`). `0` (the default) disables it. On excess
+the router returns a `429` with the door's own error envelope and a `Retry-After` header; a realtime
+turn that exceeds it is rejected, not the session closed.
 
 It is **runtime-editable** (admin Settings page or config import), so you can raise or lower
 it without a restart. State is process-local; with a single router process it is exact, and
@@ -231,10 +242,12 @@ of single addresses or CIDR ranges — `203.0.113.7`, `192.168.0.0/16`, `2001:db
 configured on the admin Settings page (one entry per line) or via config import. An **empty
 list (the default) accepts every address**, so enabling it is purely additive.
 
-Enforcement runs in the `/v1` auth dependency, before any routing work, so it covers every
-OpenAI-compatible endpoint. A disallowed address gets a `403` with the OpenAI error envelope
-and code `ip_not_allowed`. Matching **fails closed**: once a list is configured, a request
-whose address cannot be determined is rejected rather than waved through.
+Enforcement runs in the `/v1` auth dependency (`auth/keys.py:102-110`), before any routing work, so
+it covers every HTTP door — OpenAI-shaped and Anthropic-shaped. The realtime socket applies the same
+check when it upgrades (`proxy/realtime.py:190`), before any turn is accepted. A disallowed address
+gets a `403` with the OpenAI error envelope and code `ip_not_allowed`. Matching **fails closed**:
+once a list is configured, a request whose address cannot be determined is rejected rather than
+waved through.
 
 `trust_forwarded_for` decides where the client address is read from:
 
@@ -257,12 +270,19 @@ LLM_ROUTER_TRUST_FORWARDED_FOR=true
 
 ## 9. Error envelope
 
-Every router-generated `/v1` error uses the OpenAI error shape
-(`{"error": {"message", "type", "param", "code"}}`) so OpenAI SDKs work unchanged. Router
-errors cover `400` (bad request), `401` (auth), `403` (`ip_not_allowed`), `404` (`model_not_found`), `429` (rate limit),
-`502`/`503`/`504` (upstream unavailable). Upstream engine errors are forwarded **unchanged**
-— the router does not rewrite or re-serialize an engine's own error body, and it does not
-inject internal detail into client responses.
+Router-generated `/v1` errors answer in the shape of the **door they happened at** (#163 Phase 7),
+so each SDK sees its own wire's error vocabulary. The OpenAI door uses
+`{"error": {"message", "type", "param", "code"}}`, which is what OpenAI SDKs expect; the Messages
+door renders the same condition as `{"type": "error", "error": {"type", "message"}}` — the
+Anthropic envelope has no slot for `code`/`param`, so the message text carries the detail — mapping
+status to status, the router's "busy now, retry later" 503s to Anthropic's `529 overloaded_error`
+with `Retry-After` preserved, any other 5xx to `500 api_error`, and an unmapped 4xx to
+`400 invalid_request_error` (`proxy/errors.py:29-70`). The conditions cover `400` (bad request),
+`401` (`missing_key`, `invalid_api_key`), `403` (`ip_not_allowed`), `404` (`model_not_found`,
+`endpoint_not_supported`), `413` (`request_too_large`), `429` (rate limit), `502`/`503`/`504`
+(upstream and admission pressure). `docs/api.md` §7 is the full code list. Upstream engine errors
+are forwarded **unchanged** on both doors — the router does not rewrite or re-serialize an engine's
+own error body, and it does not inject internal detail into client responses.
 
 Admin settings failures (`422`) name the parameter that was rejected — `Invalid value for
 queue_per_server_factor: …`, `Unknown setting: secret_key` — and never a value the router holds,
