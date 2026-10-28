@@ -341,10 +341,21 @@ What that means in practice, from this door:
    ✅ snippets rewritten (env-var pins, no install step; `litellm` now appears nowhere in the
    repo outside the pinning test), `docs/api.md` §10 added — door, protocol visibility,
    credentials, alias echo, dual listing incl. the deliberate retrieve-shape gap,
-   `count_tokens`, per-door envelopes — with §1 table rows and a §7 pointer. ⏳ live fleet
-   validation deferred: the 5700xt LM Studio engine is down pending the #190 restart (needs
-   LM Studio ≥ 0.4.1), and box-anon's native-Anthropic check awaits — validation evidence only,
-   no code rides on it.
+   `count_tokens`, per-door envelopes — with §1 table rows and a §7 pointer.
+   ✅ live validation on the maintainer fleet, own servers only. `box-anon` (server 12, LM Studio) is
+   protocol-discovered as `[anthropic, openai]` and the mounted door relays it: a non-streaming
+   `POST /v1/messages` answered 200 with a proper Anthropic envelope (`stop_reason: "max_tokens"`,
+   `usage.input_tokens` 7 / `output_tokens` 16 / `cache_read_input_tokens` 0) and echoed the qualified name
+   the client asked for. The requestlog row carries prompt 7 / completion 16 / cached 0 on server 12, so
+   §8's usage fold is confirmed against a real engine rather than only the mock. `box-anon` (server 11,
+   oMLX 0.7.2) is likewise discovered as `[anthropic, openai]`; no round-trip was run there because the
+   host is single-model and the request would have loaded a 26B model — the protocol verdict is the
+   evidence. ⏳ still open: the 5700xt LM Studio engine remains down pending the #190 restart.
+   ⚠️ one gap the validation exposed, filed as **#231** for a policy call rather than fixed here: LM
+   Studio's shim answers `POST /v1/messages/count_tokens` with **HTTP 200 and an error body**
+   (`{"error": "Unexpected endpoint or method. (POST /v1/messages/count_tokens)"}`), so §9's
+   endpoint-missing rule (404/405/406/501) never fires — the estimate is not returned, the client gets a
+   body with no `input_tokens` to read, and the requestlog keeps a usage-less 200 row crediting the server.
 
 Push gate: a full `make check` before each push of a phase group (the ticket's "full `make check` gate
 before the series pushes").
