@@ -289,7 +289,7 @@ def test_dashboard_lists_shared_servers_for_granted_user():
     assert "dash-shared" in html
     assert "shared · admin" not in html
     assert "Shared with you by another user" in html
-    assert "owner-only" in html  # its capacity and live load are withheld from the grantee
+    assert "not shown to you" in html  # its capacity and live load are withheld from the grantee
 
     # The outsider (not granted) does not see it at all.
     with TestClient(app) as c:

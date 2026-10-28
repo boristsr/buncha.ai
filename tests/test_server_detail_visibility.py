@@ -215,7 +215,7 @@ def _stats_row(html: str, sid: int) -> list[str]:
 
 
 # --------------------------------------------------------------------------- the read-side rule
-def test_grantee_gets_no_owner_only_field_and_no_owner_username():
+def test_grantee_gets_no_owner_field_and_no_owner_username():
     info = _seed(uuid.uuid4().hex[:8])
     row = _status_rows(info["grant_id"], False, info["sid"])
     assert row["owned"] is False
@@ -285,13 +285,13 @@ def test_dashboard_page_gives_a_grantee_no_capacity_load_model_or_owner_name():
 
     cells = _stats_row(html, info["sid"])
     assert cells[1] == "online"                      # health is shared: you route to it, you may know it is up
-    assert cells[2] == "owner-only"                  # 3 / 7 of 8 are not the grantee's to read
-    assert cells[3] == "owner-only"                  # nor which model it is batching
+    assert cells[2] == "not shown to you"            # 3 / 7 of 8 are not the grantee's to read
+    assert cells[3] == "not shown to you"            # nor which model it is batching
     assert cells[4:12] == ["—"] * 8                  # no windowed figure either, and no zero claim
     assert SECRET_MODEL not in html
     assert "shared · " not in html                   # the owner's username is theirs to know
     assert "Shared with you by another user" in html and "not shown here" in html
-    assert "owner-only" in html and "On a server shared with you" in html
+    assert "not shown to you" in html and "On a server shared with you" in html
     # #120: the status cell keeps its id so the live poll still refreshes it; the load cells have
     # no ids to refresh, so dashboard.js cannot paint a number into them.
     assert f'id="live-status-{info["sid"]}"' in html
@@ -309,8 +309,8 @@ def test_the_owner_and_admin_pages_read_the_same_row_in_full():
     assert owner[2] == "3 / 7 of 8"
     assert SECRET_MODEL in owner[3] and "single-model" in owner[3]
     assert owner[4] == "3" and owner[5].startswith("0 ")
-    # Nothing in the owner's row is withheld — the only "owner-only" on the page is the legend.
-    assert all("owner-only" not in cell for cell in owner)
+    # Nothing in the owner's row is withheld — the only "not shown to you" is the legend.
+    assert all("not shown to you" not in cell for cell in owner)
 
     with TestClient(app) as c:
         _login_as(c, ADMIN_USER, ADMIN_PASS)

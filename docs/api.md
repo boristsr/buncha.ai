@@ -266,11 +266,13 @@ the queue slot frees for connected waiters and the requestlog records `499 clien
 request that already holds a slot dispatches normally. `cancel_queued_on_disconnect` (default
 on) is the kill switch; `client_disconnect_poll_s` sets how often queued waiters check their client.
 
-What sustained saturation actually looks like on **owner-only shared servers** (live read for #135,
+What sustained saturation actually looks like on **servers shared with nobody but their owner**
+(live read for #135,
 soak B4 on the maintainer's 5700xt + box-anon): waiter queues pin near capacity and queued
 requests **wait rather than error** — across the overload phase queues held at ~20/~10 slots with
 **zero 504s** while family-affinity waits ran 21–30.5 s under `family_affinity_max_wait_s = 30` — and
-an owner-only server under load stays listed and routable to its owner throughout. Run logs on #156.
+a server shared only with its owner, under load, stays listed and routable to that owner
+throughout. Run logs on #156.
 
 ---
 

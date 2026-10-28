@@ -50,7 +50,7 @@ are stated in the column labels. `analytics.PER_SERVER_STATS` is the matching fi
         {% for s in server_rows %}
           {% if only is none or s.id in only %}
             {# #206: `owned` is False for a server the viewer only has shared with them, and its
-               owner-only and windowed fields arrive as None. A withheld cell says so; a zero
+               capacity, load and windowed fields arrive as None. A withheld cell says so; a zero
                would read as an idle engine, which is a claim about someone else's machine. #}
             {% set detail = s.owned %}
             <tr>
@@ -71,13 +71,13 @@ are stated in the column labels. `analytics.PER_SERVER_STATS` is the matching fi
               </td>
               {# #115: "unreachable" is what a degraded engine reads as; the ids are what the live
                  dashboard poll (#120) refreshes without a reload. Health status is deliberately
-                 NOT owner-only — a grantee must know whether a server they route to is reachable. #}
+                 never withheld — a grantee must know whether a server they route to is reachable. #}
               <td><span class="status status-{{ s.status }}"{% if s.status == 'degraded' %} title="degraded: the health monitor cannot reach this engine, so it is excluded from routing"{% endif %} id="live-status-{{ s.id }}">{{ s.status | status_label }}</span></td>
               <td>
                 {% if detail %}
                   <span id="live-active-{{ s.id }}">{{ s.active }}</span> / <span id="live-queued-{{ s.id }}">{{ s.queued }}</span> <span class="muted">of {{ s.max_concurrent }}</span>
                 {% else %}
-                  <span class="muted" title="Owner-only (#206): how loaded someone else's engine is, and how many slots it allows, is its owner's operating picture.">owner-only</span>
+                  <span class="muted" title="Not shown to you (#206): how loaded someone else's engine is, and how many slots it allows, is its owner's operating picture.">not shown to you</span>
                 {% endif %}
               </td>
               <td>
@@ -85,7 +85,7 @@ are stated in the column labels. `analytics.PER_SERVER_STATS` is the matching fi
                   {{ s.serving_model or '—' }}
                   {% if s.single_model_mode %}<span class="tag" title="Single-model mode (#98): only one model's requests run concurrently; other models queue until it drains. This is why a server can show queued requests while slots are free.">single-model</span>{% endif %}
                 {% else %}
-                  <span class="muted" title="Owner-only (#206): which model someone else's engine is batching right now, and whether its queue is gated (#98).">owner-only</span>
+                  <span class="muted" title="Not shown to you (#206): which model someone else's engine is batching right now, and whether its queue is gated (#98).">not shown to you</span>
                 {% endif %}
               </td>
               <td class="num">{{ '—' if not detail else s.requests | nsep }}</td>
@@ -96,7 +96,7 @@ are stated in the column labels. `analytics.PER_SERVER_STATS` is the matching fi
               <td class="num">{% if not detail %}—{% else %}{{ s.prompt_tokens | nsep }} / {{ s.completion_tokens | nsep }}{% endif %}</td>
               <td class="num">{% if not detail %}—{% else %}{{ s.avg_queue_wait_ms | nsep }} / {{ s.avg_ttft_ms | nsep }} / {{ s.avg_latency_ms | nsep }}{% endif %}</td>
               {#- #216: the triple names its missing gate instead of printing three dashes; the
-                  owner-only case keeps an em dash, which is a different statement (#206). -#}
+                  withheld case keeps an em dash, which is a different statement (#206). -#}
               <td class="num">{% if not detail %}—{% else %}{{ speed_entry(s.prefill_tps, s.decode_tps, s.output_tps, s.speed_samples, s.speed_decode_samples, s.speed_output_samples, min_samples, min_text_tokens, window_hours) }}{% endif %}</td>
               <td class="num">{% if not detail %}—{% else %}{{ s.ewma_ttfb_ms | nsep }} / {{ s.ewma_latency_ms | nsep }}{% endif %}</td>
               <td class="num">{{ '—' if not detail else s.ewma_tps | nsep }}</td>
@@ -128,7 +128,7 @@ are stated in the column labels. `analytics.PER_SERVER_STATS` is the matching fi
     one-token reply measures scheduling rather than generation (#216). Neither is a zero: a measured
     rate of 0.0 prints as a number. Out-of-queue refusals are counted fleet-wide, never
     against a server. On a server shared with you (#206), its owner's capacity, load and windowed
-    numbers are withheld: the live cells read <em>owner-only</em> and the measured columns read an
-    em dash — never a zero that would claim an idle engine.
+    numbers are withheld: the live cells read <em>not shown to you</em> and the measured columns read
+    an em dash — a figure kept from you, never a zero that would claim an idle engine.
   </p>
 {% endmacro %}

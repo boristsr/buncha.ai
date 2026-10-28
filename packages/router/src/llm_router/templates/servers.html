@@ -150,7 +150,7 @@
           {% if not s.enabled %}<span class="status status-offline" title="disabled by its owner: no new requests are routed here, but requests already running or queued finish on their own — drain, not cut (#114, #124)">disabled</span>{% endif %}
           {# #98: mode badge — visible without expanding the settings form. #206: it is part of how
              the owner runs the engine, so a grantee does not get it (their stats row reads
-             owner-only for the same reason). #}
+             "not shown to you" for the same reason). #}
           {% if owned and s.single_model_mode %}<span class="tag" title="Single-model mode (#98): this server only runs concurrent requests for one model; requests for other models queue until the served model drains.">single-model</span>{% endif %}
           {# #engine: the family + version fingerprinted from the endpoint's native API. #91: the generic floor renders as "OpenAI-compatible", not "openai". #}
           {% if s.engine_type %}<span class="tag" title="Engine family detected {{ s.engine_detected_at | iso_utc }}{% if s.engine_version %} · version {{ s.engine_version }}{% endif %}">engine: {{ s.engine_type | engine_label }}{% if s.engine_version %} {{ s.engine_version }}{% endif %}</span>{% endif %}

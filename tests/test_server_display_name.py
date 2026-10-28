@@ -14,7 +14,7 @@ The rules pinned here:
 * `PATCH` semantics like the other partial fields: omit = unchanged, `""` = cleared, value = set;
 * None everywhere means "no label", so every surface falls back to the slug — an upgraded instance
   displays exactly what it displayed before;
-* not owner-only (#206): a grantee who can see the server can see its label, exactly as they can
+* not withheld (#206): a grantee who can see the server can see its label, exactly as they can
   see its name.
 """
 from __future__ import annotations
@@ -335,7 +335,7 @@ def _log_server_id(log_id: int) -> int | None:
 
 
 def test_live_rows_carry_the_label_and_a_grantee_still_sees_it():
-    """#206 trims owner-only figures from a shared server; a label is not one of them (#207)."""
+    """#206 trims the owner's own figures from a shared server; a label is not one of them (#207)."""
     admin = _admin_id()
     tag = uuid.uuid4().hex[:8]
     viewer = _seed_user(f"viewer-{tag}")

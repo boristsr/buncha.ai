@@ -195,7 +195,7 @@ readable server without retyping a slug. It is deliberately weak:
   bare-id prefix match, share scopes and `RequestLog.server_id` all keep using `name`. A label that
   contains a `/` cannot break the namespace, because nothing splits on it;
 - **never privacy-keyed** — like `name` it is visible to anyone who can see the server, and it is
-  not one of the owner-only analytics fields (#206).
+  not one of the analytics fields kept from a grantee (#206).
 
 Surfaces render it *beside* the slug, never in place of it (`ServerOut.display_name`, the Servers
 page cards, the per-server stats tables, `GET /admin/api/v1/live` rows). `null` means "no label", so
@@ -457,7 +457,7 @@ the grantee. It does not make it theirs to inspect. One rule, `analytics.sees_se
   /admin/api/v1/servers/{foreign_id}` keeps its `404` (`_get_owned`), so a grantee cannot read a
   foreign server's settings, engine URL, key state or model list through the API at all.
 - **Web pages:** the dashboard, Servers and Analytics render a non-owned row's live cells as
-  `owner-only` and its measured columns as an em dash, tag it `shared` **without the owner's
+  `not shown to you` and its measured columns as an em dash, tag it `shared` **without the owner's
   username**, and drop its `single-model` badge. A foreign server's model list is reduced to the
   ids plus `routable` / `hidden` — no load state, context length, capabilities, cost or
   tokens/sec — and its *Recent errors (24h)* table is not rendered. An **admin** sees all of it,
@@ -757,7 +757,7 @@ Both are scoped like the server CRUD surface: an admin sees every server, a norm
   `refusals_streamed` splits that half by transport (#215): how many refusals arrived on a streaming
   request (SSE or realtime), with `refusals - refusals_streamed` the plain-HTTP half.
   In `/live` and `/dashboard`, a server merely shared with the viewer (#206) reports `owned: false`
-  and `null` for every owner-only field, and the in-flight / queued tiles sum only the servers the
+  and `null` for every withheld field, and the in-flight / queued tiles sum only the servers the
   caller owns. See §4.4e for the rule (`analytics.sees_server_detail()`, owner-or-admin), the
   withheld field list, and what a grantee keeps.
 - `GET /analytics/users`, `/keys`, `/requests` scope a non-admin to "their own requests + the

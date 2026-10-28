@@ -71,8 +71,8 @@
     if (el) el.textContent = data.totals.queued;
     (data.servers || []).forEach(function (s) {
       // #206: a server merely shared with this viewer carries no live figures. The SSR cell has
-      // no id to find, and if one ever arrives as null we leave "owner-only" standing rather than
-      // painting "null" over it.
+      // no id to find, so it keeps the page's own withheld-figure text; if a figure ever arrives
+      // as null we leave that text standing rather than painting "null" over it.
       var cell = document.getElementById("live-active-" + s.id);
       if (cell && s.active != null) cell.textContent = s.active;
       cell = document.getElementById("live-queued-" + s.id);

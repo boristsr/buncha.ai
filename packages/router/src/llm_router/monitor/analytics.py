@@ -508,7 +508,7 @@ async def server_status(db: AsyncSession, *, user_id: int | None, is_admin: bool
     """Live per-server view: DB status + in-memory active/queued + EWMA metrics.
 
     Each row says whether the viewer *owns* it (`owned`), and for a server merely shared with
-    them the owner-only fields (#206) come back as ``None`` rather than a value or a zero —
+    them the owner's own fields (#206) come back as ``None`` rather than a value or a zero —
     `GET /admin/api/v1/servers` already refuses a foreign server outright, so the analytics
     surfaces must not answer "how is someone else's engine configured and how loaded is it".
     Rows carry both `name` (the addressing slug) and `display_name` (#207, may be None); renderers
@@ -543,7 +543,7 @@ async def server_status(db: AsyncSession, *, user_id: int | None, is_admin: bool
             "id": s.id,
             "name": s.name,
             # #207: the operator's label beside the slug — the stats tables render it so a
-            # dashboard reads "Studio Mac" instead of a generated slug. Not owner-only (#206):
+            # dashboard reads "Studio Mac" instead of a generated slug. Not withheld (#206):
             # `name` is already visible to a grantee, and a label is no more revealing than it.
             "display_name": s.display_name,
             "connect_mode": s.connect_mode.value,
@@ -944,7 +944,7 @@ async def server_rollup(
     `speed_samples` plus `speed_decode_samples`/`speed_output_samples` (#216) travel with the rates
     so a surface can say whether a missing figure means too little traffic or traffic that never
     generated text worth measuring.
-    For a server merely shared with the viewer, `server_status` already nulls the owner-only live
+    For a server merely shared with the viewer, `server_status` already nulls the owner's own live
     fields and this nulls `WINDOWED_SERVER_FIELDS` too (#206), leaving name, id, connect mode and
     health status — enough to route to it, not enough to profile it.
     A server with no traffic in the window still gets a row with zeroes and Nones: silence is a
