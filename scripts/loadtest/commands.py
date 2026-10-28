@@ -14,7 +14,16 @@ from collections import Counter, deque
 from dataclasses import dataclass, field
 from typing import Any
 
-from .client import ModelSpec, Outcome, RouterClient, bare_spec, fault_bucket, percentile, qualified_spec
+from .client import (
+    ModelSpec,
+    Outcome,
+    RouterClient,
+    bare_spec,
+    fault_bucket,
+    is_route_shape_failure,
+    percentile,
+    qualified_spec,
+)
 
 CHAT_PROMPT = "Reply with exactly one word."
 
@@ -372,7 +381,8 @@ async def cmd_probe(
          "embeddings route (POST /v1/embeddings) — vector payload validated (count x dimension), "
          "not just a 200", "routing to each model's home server"],
         [f"sent exactly 1 request to each of {len(models)} models, choosing chat vs embeddings per model",
-         "a failing classified route is retried on the other route before it is marked failed",
+         "a route-shape rejection is retried on the other route before the model is marked failed; an "
+         "availability refusal is terminal (#214: re-offering load to a full server is not a probe)",
          "embeddings responses are checked structurally: empty data, ragged or non-numeric vectors, "
          "or a count that doesn't match the input all land as failures, not passes"],
     )
@@ -403,6 +413,13 @@ async def cmd_probe(
 async def _probe_one(client: RouterClient, spec: ModelSpec, prompt: str, stream: bool) -> Outcome:
     primary = await client.send(spec, prompt=prompt, stream=stream)
     if primary.ok:
+        return primary
+    # #214: the flip is a misclassification guard, not a retry. It fires only when the first route
+    # rejected the payload's *shape* — the case the unadvertised capability flags make unavoidable.
+    # An availability refusal is terminal: re-issuing it doubles the offered load on the server that
+    # just refused, invents a request-shape fault when the flipped route answers 400, and records the
+    # flip's transport instead of the one the run sent (#126's split, #133's row-for-row rule).
+    if not is_route_shape_failure(primary):
         return primary
     # Retried on the opposite route before giving up (the /v1/models list carries no capability flags).
     # The id form survives the flip (#200): re-qualifying a bare request would silently test the
@@ -465,8 +482,9 @@ async def cmd_stress(
           else "namespaced model-id resolution only (advertised ids)")],
         [f"{requests} total requests dispatched as asyncio tasks, capped to {concurrency} concurrent in-flight "
          f"requests over a single shared {concurrency}-connection client (so keep-alive reuse is exercised); "
-         "a misclassified model is retried on the alternate route, so throughput reflects engine behaviour "
-         "rather than probe mismatches",
+         "a route-shape rejection is retried on the alternate route, so throughput reflects engine "
+         "behaviour rather than probe mismatches; an availability refusal is booked as-is and never "
+         "re-offered, so the run measures the router's admission decisions and not its own retry loop (#214)",
          mix.note(),  # #126: --stream-pct runs attribute faults per transport
          forms.note(),  # #200: --bare-pct runs attribute faults per id form
     ])
@@ -532,8 +550,10 @@ async def cmd_soak(
           else "namespaced model-id resolution only (advertised ids)"),
          "engine-outage resilience: the run reaches its duration even when part of the fleet dies"],
         [f"{concurrency} concurrent workers send request-after-request on random models until the time limit",
-         "each pick uses the chat/embeddings route-flip fallback, so a misclassified model is retried and "
-         "4xx probe mismatches are separated from 5xx router faults in the final attribution",
+         "each pick uses the chat/embeddings route-flip fallback, so a route-shape mismatch is retried "
+         "and 4xx probe mismatches are separated from 5xx router faults in the final attribution; "
+         "availability refusals are booked once and never re-offered (#214), so the run's refusal count "
+         "reconciles row-for-row with the requestlog",
          f"print a stability summary every {report_interval:.0f}s, then a final cumulative summary",
          f"outage hardening (#94, #134): after {failfast_after} consecutive failures every attempt is "
          f"capped at {failfast_timeout:.0f}s — above the router's 60s queue timeout, so a legitimate queue "

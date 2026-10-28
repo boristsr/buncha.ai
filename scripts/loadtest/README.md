@@ -75,7 +75,15 @@ already has `RequestLog` rows cannot be hard-deleted without a foreign-key viola
 
 `probe`, `random`, `stress`, and `soak` all use a **route-flip fallback**: the `/v1/models` *list*
 carries no capability flags, so the tool guesses chat-vs-embedding from the model id (and the owning
-server) and, if that route errors, retries once on the other route before marking the model failed.
+server) and, if that route rejects the payload's **shape**, retries once on the other route before
+marking the model failed (#113's bad-vector-shape case is the reason it exists).
+An **availability refusal is terminal and never re-routed** (#214): `queue_full`, `queue_timeout`,
+`model_warming`, `model_unavailable`, `server_offline`, `sticky_target_unavailable` and `client_cancelled`
+are the router's capacity answer, not a route signal. Re-booking them doubled the offered load on the
+server that had just refused, turned a queue refusal into a fabricated request-shape 400 on the flipped
+route, and recorded the flip's transport instead of the one the run sent — run D measured 2.01 refusal
+rows per client refusal against a router that had only ever said `queue_full`. Transport failures are
+terminal for the same reason: the request never reached a route to misclassify.
 
 ## Common flags
 

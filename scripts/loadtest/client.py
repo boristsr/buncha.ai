@@ -175,6 +175,40 @@ AVAILABILITY_CLASSES = {
 _ENGINE_CLASSES = {"engine_error", "upstream_error"}
 
 
+# #214: which failures are worth re-issuing on the *other* route. The flip exists because the
+# advertised model list carries no capability flags — a model that answers on the other route is a
+# probe mismatch, and that is a route-shape 4xx (this route rejected this payload). An admission
+# refusal is not: the router has already said it has no capacity, so re-booking the request doubles
+# the offered load on the server that just refused, can turn a queue refusal into a fabricated
+# request-shape 4xx on the flipped route, and books only the flip's transport — run D measured 2.01
+# refusal rows per client refusal for exactly this reason, on a fleet whose only real fault was
+# `queue_full`.
+_FLIP_NEVER = frozenset(AVAILABILITY_CLASSES | {"client_cancelled", "capability_not_supported"})
+_ROUTE_SHAPE_ERRORS = ("invalid_request_error", "invalid_value", "unsupported_", "endpoint_not_supported",
+                       "stream_not_supported_for_embeddings")
+_TRANSPORT_ERRORS = ("transport_error", "stream_error", "stream_stall", "stall_guard", "worker_error")
+
+
+def is_route_shape_failure(outcome: Outcome) -> bool:
+    """True when a failed answer says this *route* was wrong, so retrying the other one is a test.
+
+    Availability refusals (the #133 null-server family) and `client_cancelled` are terminal — they are
+    the router's capacity answer, not a route signal. So is the #64 capability denial: every candidate
+    already said `false`, so the other route has the same answer. A transport failure is terminal too —
+    the request never reached a route to misclassify. Anything else that arrives as a 400 (with or
+    without a router error code) is this route rejecting the payload, which is the case #113's
+    bad-vector-shape retry needs.
+    """
+    if outcome.ok:
+        return False
+    base = (outcome.error or "").split("|", 1)[0]
+    if base in _FLIP_NEVER or base.startswith(_TRANSPORT_ERRORS):
+        return False
+    if base.startswith(_ROUTE_SHAPE_ERRORS) or base == "http_400":
+        return True
+    return outcome.status_code == 400
+
+
 def fault_bucket(outcome: Outcome) -> str:
     """Classify one failed outcome: "availability" | "engine" | "transport" | "request" | "other".
 

@@ -37,7 +37,14 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 from scripts.loadtest.client import ModelSpec, RouterClient  # noqa: E402
-from scripts.loadtest.commands import _probe_one, _select, cmd_list, cmd_probe, cmd_random  # noqa: E402
+from scripts.loadtest.commands import (  # noqa: E402
+    Stats,
+    _probe_one,
+    _select,
+    cmd_list,
+    cmd_probe,
+    cmd_random,
+)
 
 CHAT = ModelSpec(id="box-anon/gemma-3-4b", owned_by="box-anon")
 # The embedding flag is set by list_models() parsing; direct fixtures spell it out.
@@ -174,6 +181,84 @@ async def test_probe_stays_failed_when_both_routes_fail():
 
     outcome = await _probe_one(_mock_client(handler), CHAT, "x", False)
     assert not outcome.ok and outcome.status_code == 502
+
+
+async def test_queue_full_refusal_is_terminal_and_sends_exactly_once():
+    """#214: an admission refusal is not a route misclassification, so it must not be re-issued.
+
+    Run D retried every 503 `queue_full` on the opposite route, so the router saw 178 attempts where
+    the client made 100 (2.01 refusal rows per client refusal), and the flipped chat request answered
+    400 on `/v1/embeddings` — a request-shape fault invented by the retry on a fleet whose only real
+    problem was queue capacity. One attempt per client request is what #133's row-for-row rule needs.
+    """
+    attempts: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        attempts.append(request.url.path)
+        return httpx.Response(503, json={"error": {"code": "queue_full", "message": "queue is full"}})
+
+    outcome = await _probe_one(_mock_client(handler), CHAT, "x", False)
+    assert not outcome.ok and outcome.error == "queue_full"
+    assert attempts == ["/v1/chat/completions"], attempts  # exactly one send — no flip, no doubled load
+
+    # The refusal books as availability only: the `request` bucket stays empty (#134's doctrine that
+    # fleet pressure is not a fault).
+    stats = Stats()
+    stats.record(outcome)
+    assert dict(stats.fault_hist) == {"availability": 1}
+    assert stats.status_hist[503] == 1 and stats.total == 1
+
+
+async def test_streamed_refusal_counts_as_the_stream_transport_and_is_not_flipped():
+    """#214 + #126: a stream refused before its first delta still rode the SSE path.
+
+    The answer arrives as a plain 503 before any delta, so the client names it by status
+    (`http_503` — #134's classifier maps that to availability), but the request *was* a stream.
+    Booking these behind the JSON flip is what made run D claim 11% SSE while ~60 of its requests
+    rode SSE. The flip is also off here, so nothing re-rides the JSON route behind it."""
+    seen: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        return httpx.Response(503, json={"error": {"code": "queue_full", "message": "queue is full"}})
+
+    outcome = await _probe_one(_mock_client(handler), CHAT, "x", True)
+    assert not outcome.ok and outcome.streamed is True
+    assert seen == [{"model": CHAT.id, "messages": [{"role": "user", "content": "x"}],
+                     "max_tokens": 1, "stream": True}], seen
+    stats = Stats()
+    stats.record(outcome)
+    assert stats.buckets["stream"].total == 1 and stats.buckets["json"].total == 0
+    assert stats.buckets["stream"].error_hist["http_503"] == 1
+    assert dict(stats.buckets["stream"].fault_hist) == {"availability": 1}  # named by status, still capacity
+
+
+async def test_capability_denial_is_terminal_while_a_route_shape_400_still_flips():
+    """The flip keeps its purpose (#113: a payload this route cannot serve) while the router's own
+    refusals stay terminal (#64's capability denial — every candidate already answered `false`, so the
+    other route has the same answer and a retry only adds load)."""
+    attempts: list[str] = []
+
+    def deny(request: httpx.Request) -> httpx.Response:
+        attempts.append(request.url.path)
+        return httpx.Response(400, json={"error": {"code": "capability_not_supported", "message": "no"}})
+
+    outcome = await _probe_one(_mock_client(deny), CHAT, "x", False)
+    assert outcome.error == "capability_not_supported"
+    assert attempts == ["/v1/chat/completions"], attempts
+
+    flipped: list[str] = []
+
+    def wrong_route(request: httpx.Request) -> httpx.Response:
+        flipped.append(request.url.path)
+        if request.url.path == "/v1/chat/completions":
+            return httpx.Response(400, json={"error": {"code": "invalid_request_error",
+                                                       "message": "unknown field"}})
+        return _embed_ok(request)
+
+    outcome = await _probe_one(_mock_client(wrong_route), CHAT, "x", False)
+    assert outcome.ok and outcome.endpoint == "/v1/embeddings"
+    assert flipped == ["/v1/chat/completions", "/v1/embeddings"], flipped  # the guard still works
 
 
 # --------------------------------------------------------------------------- commands (SSR of reports)
