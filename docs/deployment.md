@@ -39,22 +39,56 @@ cp .env.example .env
 python -c "import secrets; print(secrets.token_urlsafe(48))"   # -> LLM_ROUTER_SECRET_KEY
 ```
 
-Key variables (all prefixed `LLM_ROUTER_`):
+Every `Settings` field is read from an environment variable named `LLM_ROUTER_` plus the field name in
+upper case — `queue_wait_timeout_s` is `LLM_ROUTER_QUEUE_WAIT_TIMEOUT_S` — and `.env` is read as a file
+source with **unknown names ignored** (`config.py:20-29`). A misspelled variable therefore never fails a
+boot: it silently does nothing, so check `GET /admin/api/v1/settings` after setting one. `.env.example`
+is the annotated list of the variables an operator normally touches.
+
+Of the 86 settings fields, 67 are runtime-editable — settable on the Settings page or through
+`PUT /admin/api/v1/settings` with no restart — and a key outside that set is refused with
+`422 Unknown setting: <key>` (`admin/api.py:208-217`, whitelist `settings_runtime.py:27-120`).
+`GET /admin/api/v1/settings` returns exactly the runtime-editable set, so it is also how you tell the
+two apart. Everything else below is boot-only: change it in the environment and restart.
+
+Key variables:
 
 | Variable | Default | Notes |
 | --- | --- | --- |
-| `LLM_ROUTER_SECRET_KEY` | — | **Required.** Signs session/CSRF cookies and encrypts upstream keys. Generate once, keep stable. |
+| `LLM_ROUTER_SECRET_KEY` | — | **Required.** Signs session/CSRF cookies and encrypts upstream keys. Generate once, keep stable. Unset, the router generates an ephemeral secret for this process and logs `ephemeral_secret` at startup, saying plainly that sessions will not survive a restart (`config.py:290-297`, `main.py:59-62`). It also derives the Fernet key that encrypts every upstream API key from this secret (`security.py:73`), so a key saved under one secret cannot be decrypted after the next boot. Never leave it unset in production. |
 | `LLM_ROUTER_DATA_DIR` | `./data` | SQLite + `config.yaml` live here. Compose maps it to `/data`. |
 | `LLM_ROUTER_HOST` / `LLM_ROUTER_PORT` | `0.0.0.0` / `8000` | The app always serves plain HTTP; TLS is terminated in front of it. |
 | `LLM_ROUTER_PUBLIC_URL` | (derived from request) | **Set this behind TLS** so generated agent commands advertise `wss://…/tunnel` instead of `ws://`. |
 | `LLM_ROUTER_COOKIE_SECURE` | `false` | Set `true` behind TLS so session/CSRF cookies carry the `Secure` flag. |
 | `LLM_ROUTER_AGENT_IMAGE` | `boristsr/llm-router-agent:latest` | Image reference used in the generated agent `docker run` command. Point it at your registry (see §5). |
 | `LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME` / `_PASSWORD` | — | Optional first-boot admin account (alternative to `data/config.yaml` seeding). |
-| `LLM_ROUTER_NOTIFY_GOTIFY_URL` / `LLM_ROUTER_NOTIFY_GOTIFY_TOKEN` | unset | Gotify provider (#111): app URL + app token, **env-only** — the provider registers at boot only when both are set, and the token never becomes a runtime setting or page/REST-visible value. Everything else about notifications is a `notify_*` runtime setting (admin-api.md §5). |
+| `LLM_ROUTER_BOOTSTRAP_PRINT_PASSWORD` | `true` | Prints a generated first-boot password **once, to the console only** — never into the structured JSON logs. Set `false` for headless deploys that seed instead. |
+| `LLM_ROUTER_APP_NAME` | `llm-router` | Boot-only product name. The instance's display name is the separate runtime setting `server_name`, which the header and landing page show ahead of it. |
+| `LLM_ROUTER_ALLOW_PRIVATE_ENGINE_URLS` | `true` | Direct-mode SSRF guard (§11, `docs/security.md`). **Runtime-editable**, and the Settings page carries it: setting it `false` closes private/loopback engine URLs without a restart. Link-local, cloud-metadata, multicast and unspecified ranges are blocked regardless. |
+| `LLM_ROUTER_ALLOW_PUBLIC_SIGNUP` | `true` | Runtime-editable. `true` lets visitors submit a signup with no invite code; `false` gates every account behind an invite code. |
+| `LLM_ROUTER_SIGNUP_AUTO_APPROVE` | `false` | Runtime-editable (#39). `true` makes a codeless signup an active account immediately instead of a pending request an admin approves. Invite codes always pre-approve either way. |
+| `LLM_ROUTER_EMAIL_CHECK_DELIVERABILITY` | `true` | Boot-only. A signup email's domain must resolve (MX, or an A/AAAA per RFC 5321 §5); fails *open* on a transient DNS error so a resolver outage never blocks a genuine signup. `false` validates syntax only — the right setting for an offline deploy with no DNS. |
+| `LLM_ROUTER_CORS_ALLOW_ORIGINS` | unset | Boot-only (#118): the middleware is built at startup, so the Settings page cannot change it. Empty mounts no CORS middleware at all. See `docs/api.md` §9 for what a non-empty list grants, and `.env.example` for the JSON shape. |
+| `LLM_ROUTER_MAX_REQUEST_BODY_BYTES` | `67108864` (64 MiB) | Runtime-editable. Oversized bodies are refused with `413` before buffering; interacts with the tunnel (§5, `docs/api.md`). |
+| `LLM_ROUTER_BACKOFF_BASE_S` / `_MAX_S` | `1.0` / `300.0` | Boot-only offline backoff (#32): a request for a model cached only on an unavailable server gets `503` + `Retry-After`, starting at the base and doubling per consecutive failed health probe up to the cap (~5 minutes), until the server is healthy again. |
+| `LLM_ROUTER_NOTIFY_QUEUE_MAX` | `1000` | Boot-only by design (#110): the notification bus queue is sized once at construction, so `PUT /settings` refuses it. Everything else about notifications is a runtime `notify_*` setting (§5 of `docs/admin-api.md`). |
+| `LLM_ROUTER_NOTIFY_GOTIFY_URL` / `LLM_ROUTER_NOTIFY_GOTIFY_TOKEN` | unset | Gotify provider (#111): app URL + app token, **env-only** — the provider registers at boot only when both are set, and the token never becomes a runtime setting or page/REST-visible value. |
+| `LLM_ROUTER_LAST_USED_MODEL_TTL_S` | `300` | Boot-only: how long a "last used model" preference for a key survives (#34). |
 
-Runtime-tunable settings (queue depths, timeouts, health thresholds, retention windows, …)
-are edited on the **Settings** page or `PUT /admin/api/v1/settings` and take effect without
-a restart — see `TechnicalPlan.md` §6.2.
+### Names that look like settings but are not
+
+Three `LLM_ROUTER_*` variables are read by things *other than* `Settings`, and a bare `llm-router`
+launch ignores them:
+
+- `LLM_ROUTER_RUN_MIGRATIONS` — read only by the container entrypoint (`docker-entrypoint.sh:6-9`,
+  default `1`), which runs `alembic upgrade head` before the app starts. It is not a `Settings` field,
+  so `uv run llm-router` does not consult it at all — see §9 for why a bare restart must migrate by hand.
+- `LLM_ROUTER_DOMAIN` and `LLM_ROUTER_CERT_EMAIL` — inputs to the nginx and certbot templates in the
+  `tls` compose profile (§3). No settings field reads them; outside that profile they do nothing.
+- The landing page's repository link is the source-level constant `REPO_URL` (`config.py:15`),
+  deliberately **not** an environment variable: it describes the codebase, so a fork repoints it in
+  source and a running instance cannot be talked into pointing somewhere else.
+
 
 ### Volume permissions (non-root container)
 
@@ -241,9 +275,10 @@ redeploy (old task stops, new task starts) never has concurrent-migration exposu
   Used by the Docker `HEALTHCHECK` and Coolify health checks.
 - `GET /readyz` — readiness: `503` once shutdown has begun, so front proxies stop sending
   new traffic while the app drains.
-- On `SIGTERM`/`SIGINT` the lifespan sets a draining flag, stops the background loops
-  (health checks, retention), flushes buffered request logs to SQLite, and disposes the
-  engine pool. Give orchestrators a **≥ 30s** stop grace period so in-flight inference and
+- On `SIGTERM`/`SIGINT` the lifespan sets a draining flag, stops the five background loops started at
+  `main.py:96-103` (health checks + model discovery, the metrics snapshot, the request-log writer,
+  retention pruning, and the notification bus), flushes buffered request logs to SQLite, and disposes
+  the engine pool. Give orchestrators a **≥ 30s** stop grace period so in-flight inference and
   SSE streams can complete.
 
 ---
