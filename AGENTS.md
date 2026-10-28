@@ -27,10 +27,14 @@ development guide: [`docs/development.md`](docs/development.md).
    routable inference server. OpenCode auto-discovers it from `.opencode/skills/` for any
    agent working in this repo; load it explicitly with the `skill` tool (id
    `llm-router-configure`) or `@llm-router-configure`.
-7. **Load-test tooling:** [`scripts/loadtest/README.md`](scripts/loadtest/README.md) — probe / stress /
-   soak / batchsoak / features / reasoning / realtime against a live router: recommended load
-   profiles, the full flag reference, how to read the reports and reconcile them with the
-   requestlog, safe kill patterns, and a worked queue-stress example. Put load only on fleets you own.
+7. **Load-test tooling:** [`scripts/loadtest/README.md`](scripts/loadtest/README.md) — `list` / `probe` /
+   `random` / `stress` / `soak` / `batchsoak` / `features` / `reasoning` / `realtime` against a live
+   router, plus `fake_engine` (a fixed-latency echo engine, so throughput and priority can be measured
+   without a real backend): recommended load profiles, the full flag reference, how to read the reports
+   and reconcile them with the requestlog, safe kill patterns, and a worked queue-stress example. The
+   tool speaks the **client-key proxy** surface; `mint_key` mints one only on the machine holding the
+   router's database, so against a remote router mint with `POST /admin/api/v1/keys` instead. Put load
+   only on fleets you own.
 
 ## Two different APIs — do not confuse them
 
