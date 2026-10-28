@@ -22,7 +22,12 @@ The MCP server needs two environment variables:
 export LLM_ROUTER_ADMIN_TOKEN=lr-admin-…      # mint one per admin-api.md
 uv run llm-router-mcp                          # stdio (default)
 uv run llm-router-mcp --transport streamable-http --port 8081   # HTTP; endpoint /mcp
+uv run llm-router-mcp --transport sse --host 0.0.0.0 --port 8081  # SSE transport
 ```
+
+`--transport` takes `stdio` (default), `streamable-http` or `sse`; the two HTTP transports also
+accept `--host` (default `127.0.0.1`) and `--port` (default `8081`, deliberately not the router's
+`8000`). HTTP binds loopback unless you ask for otherwise (`server.py:214-223`).
 
 > **Least privilege.** Mint the token for a dedicated **operator** account
 > (`POST /tokens` with `user_id` + `expires_in_days`, admin-only — see
@@ -94,7 +99,7 @@ runbook for the full flow lives at
 
 | Tool | What it does |
 |---|---|
-| `list_servers(deleted="active")` | Servers this token can manage (`active` \| `all` \| `deleted`). |
+| `list_servers(deleted="active")` | Servers this token can manage (`active` \| `all` \| `deleted`). The tool defaults to `active`; the REST endpoint it calls defaults to `all`, so `curl` on the same URL returns a superset — pass `?deleted=active` to compare like for like. |
 | `get_server(server_id)` | One server, including `online`, `model_count` (#99: the **available** model count), `model_access_mode` + `model_selection`, the `single_model_mode` flag (#98), the detected `engine_type`/`engine_version` and the `allow_nested_router` override — together they say whether a nesting is being refused (#139) — the effective wire `protocols` the server routes under (#192), and the `routable` signal. |
 | `create_server(name=None, display_name=None, connect_mode="tunnel", engine_url, max_concurrent, node_type, share_scope, enabled, single_model_mode=false, allow_nested_router=false, protocols=[])` | Register a server. **Tunnel** mode returns a shown-once `tunnel_token` + `docker_command`. Omit `name` to register with a generated `<Verb>-<Creature>` slug like `Galloping-Goliath` (#207) — it is unique among live servers and usernames, and is the server's public-id prefix, so pass a deliberate name when client configs must stay stable. `display_name` is an optional free-text label shown in the UI and analytics (#207): not a slug, not unique, never used for addressing — clients keep sending `<name>/<model>`. `single_model_mode=true` restricts concurrent requests to one model at a time (#98). `allow_nested_router=true` accepts an `engine_url` that is another LLM Router; by default a detected nesting is refused (#139). `protocols` is an initial wire-protocol pin (#192) — the first fingerprint cycle re-derives it; use `update_server` after the first probe for a lasting pin. |
 | `update_server(server_id, …)` | Edit settings; only the fields you pass change — including the `display_name` label (#207: a value replaces it, `""` clears it back to no label, omitting it leaves it alone — relabelling never changes a public id or existing log attribution) — the #99 availability control: `model_access_mode` (`blocklist` \| `allowlist` \| `disabled`) and `model_selection` (bare engine ids; a present list **replaces** the stored one, `[]` clears it) — the #98 `single_model_mode` flag (true: other-model requests queue until the served model drains) — the #139 `allow_nested_router` override (opening it lets a detected nested router route; closing it reinstates the refusal; a flip re-probes a **direct** server immediately) — and the #192 `protocols` pin (replaces the wire protocols the server may route under, from `["openai", "anthropic"]`; the pin survives ordinary discovery cycles, `refresh_server` or an `engine_url` change re-derives it). Non-owner admins may only **narrow** sharing (`share_scope`/`share_user_ids`, #141): a widening edit returns 403. |
@@ -120,7 +125,7 @@ one (that invalidates the previous token).
 
 ## Supporting REST endpoints
 
-Two admin endpoints back the tools and are also usable directly by scripts:
+Four admin endpoints sit under the tools and are also usable directly by scripts:
 
 - `GET /admin/api/v1/model-catalog` — the discovered-model catalog scoped to the caller
   (own servers, or all for an admin): `public_id`, `server`, `model_id`, `status`,
