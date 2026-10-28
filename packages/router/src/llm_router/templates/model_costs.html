@@ -3,16 +3,18 @@
 {% block content %}
   <h1>Model Costs</h1>
   <p class="muted">
-    Optional per-model prices (USD per million tokens) used as a tie-breaker by the
-    <code>any</code> and <code>fastest</code> virtual strategies. <em>Cost in</em> bills the
-    whole prompt; <em>cost cached in</em> is the discounted price the cached prompt tokens are
-    billed at, so the uncached premium is <code>in − cached in</code> (#162). Leave a field
-    blank, or press <em>Clear</em>, to unprice it.
+    Optional per-model prices, USD per million tokens. The router does not bill with them — they are
+    routing metadata, a tie-breaker between equally ranked candidates under the <code>any</code> and
+    <code>fastest</code> virtual strategies, and that score sums input and output prices only.
+    <em>Cost in</em> is what you charge for the whole prompt, <em>cost cached in</em> the discounted rate
+    for cached prompt tokens, so the uncached premium is <code>in − cached in</code> (#162). Leave a field
+    blank, or press <em>Clear</em>, to unprice a model.
   </p>
   <p class="muted">
-    Prices are listed as money — an em dash means the model is unpriced, which is not the same as
-    free. Press <em>Edit prices</em> on a row to change it; the field holds the exact stored value,
-    so a sub-cent price stays exact (#217).
+    Prices print as money, with the exact stored value on hover; an em dash means the model is unpriced,
+    not free. Beside a cached price the row says what it saves, or 'no discount' when the two input prices
+    match, and says nothing where no cached price is set. Press <em>Edit prices</em> to change a row: the
+    field holds the stored value verbatim, so a sub-cent price stays exact (#217).
   </p>
 
   {# #217: the wall becomes a workable list. One link builder so a filter never drops the other

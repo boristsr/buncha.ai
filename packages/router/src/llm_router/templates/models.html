@@ -4,9 +4,10 @@
 {% block content %}
   <h1>Model Browser</h1>
   <p class="muted">
-    Models the router currently advertises through <code>/v1/models</code> for your keys.
-    Copy the exact <strong>id</strong> into your code as the request's <code>model</code> field.
-    Concrete ids are namespaced <code>server/model</code>; virtual ids are <code>username/profile</code>.
+    Models the router currently advertises to your keys through <code>/v1/models</code>. Copy the exact
+    <strong>id</strong> into your code as the request's <code>model</code> field. Concrete ids are
+    namespaced <code>server/model</code>, virtual profiles <code>username/profile</code>. A key in private
+    mode sees only the models on servers its owner owns.
   </p>
 
   <h2>Concrete models</h2>
@@ -53,10 +54,10 @@
 
   <h2>Bare model ids</h2>
   <p class="muted">
-    Each engine's own model id, without the <code>server/</code> prefix. The same bare id hosted by
-    several servers is grouped into a single row; the <em>Servers</em> column lists every server that
-    offers it. A bare id is itself requestable — the router resolves it across your authorized
-    servers and picks among them. Virtual profiles are not listed here. <em>Tok/s avg</em> pools
+    Each engine's own model id, without the <code>server/</code> prefix. One bare id hosted by several
+    servers becomes a single row, with every server offering it named under <em>Servers</em>. A bare id is
+    requestable on its own: the router resolves it across the servers your key may use and picks one, so
+    which machine answers is its choice. Virtual profiles are not listed here. <em>Tok/s avg</em> pools
     every server offering that id (prefill / decode / output over the last {{ speed_hours }} h).
   </p>
   {% if bare %}

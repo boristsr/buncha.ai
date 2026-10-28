@@ -56,12 +56,12 @@
 {% block content %}
   <h1>Settings</h1>
   <p class="muted">
-    Runtime system configuration, grouped by what the knobs govern. Changes take effect immediately
-    and persist across restarts. Each field shows the value from the environment file as its
-    default; an edited field is an override and can be reset back to that default individually, or
-    all at once below. The <strong>?</strong> on every setting names its settings key and the
-    <code>LLM_ROUTER_*</code> variable that seeds it. Secrets and boot-only options (secret key,
-    data dir, host/port, bootstrap credentials) are not editable here.
+    Runtime system configuration, grouped by what the knobs govern. An edit applies immediately, without a
+    restart, and is stored so it survives the next start. Each field shows its value from the environment
+    file as the default; an edited field is an override and can be reset to that default individually, or
+    all at once below. The <strong>?</strong> beside every setting names its settings key and the
+    <code>LLM_ROUTER_*</code> variable that seeds it. Secrets and boot-only options (secret key, data dir,
+    host and port, bootstrap credentials) are not editable here.
   </p>
 
   <form method="post" action="/settings" class="settings-form">
@@ -74,10 +74,10 @@
         {{ tip(ip_allowlist_field) }}
       </div>
       <p class="muted">
-        One address or CIDR range per line — e.g. <code>203.0.113.7</code>,
-        <code>192.168.0.0/16</code>, <code>2001:db8::/32</code>. Leave empty to accept
-        every client address. Applies to <code>/v1</code> inference requests only; the
-        admin panel stays reachable so a bad list cannot lock you out.
+        One address or CIDR range per line — e.g. <code>203.0.113.7</code>, <code>192.168.0.0/16</code>,
+        <code>2001:db8::/32</code>. An empty list accepts every client address. The list gates
+        <code>/v1</code> inference only: the admin panel is never checked against it, so a wrong entry cannot
+        lock you out of the settings page.
       </p>
       <textarea id="ip_allowlist" name="ip_allowlist" rows="4"
                 placeholder="192.168.0.0/16&#10;203.0.113.7">{{ allowlist | join('\n') }}</textarea>
@@ -86,9 +86,9 @@
     <section class="settings-section">
       <h2>Branding</h2>
       <p class="muted">
-        How this instance presents itself. The name appears before the project name in the header
-        and on the public landing page. The project repository link on the landing page is fixed
-        in the source (a fork edits it there), so it is not editable here.
+        How this instance presents itself. The name you set here appears before the project name in the page
+        header and on the public landing page. The landing page's repository link is not a setting: it is a
+        fixed constant in the source, so a fork changes it there.
       </p>
       <div class="deployment-grid">
         {% for f in branding %}
@@ -116,8 +116,11 @@
     <section class="settings-section">
       <h2>Tunnel command &amp; deployment</h2>
       <p class="muted">
-        These shape the Docker command shown when you register a tunnel server. Editing them
-        affects newly generated commands immediately — no restart needed.
+        The agent image and its container-name base shape the Docker command generated for a tunnel server.
+        The public URL is that command's callback address, and the base the client-config page advertises.
+        Neither needs a restart: a command generated after an edit carries the new values.
+        'Allow private engine URLs' is a separate question — whether a direct-mode server may point at a
+        private or loopback engine address.
       </p>
       <div class="deployment-grid">
         {% for f in deployment %}
@@ -179,10 +182,11 @@
     <section class="settings-section">
       <h2>Notifications</h2>
       <p class="muted">
-        The notification bus fans events out to configured providers (built-in <code>log</code>,
-        Gotify when its env-only credentials are set). Choose what you hear about with the
-        checkboxes; cadence, the storm guard, spike tuning and provider wiring sit in the
-        collapsed Advanced block below.
+        The notification bus delivers events to whichever providers are configured: the built-in
+        <code>log</code> one, and Gotify once its URL and token are set in the environment — those two
+        credentials are not editable here. The checkboxes below choose which events you hear about; how often
+        the bus runs, the storm guard, spike tuning and provider settings are in the collapsed Advanced block
+        underneath.
       </p>
       <div class="settings-group">
         {% for f in notify_toggles %}
@@ -226,8 +230,9 @@
       <section class="settings-section">
         <h2>Other</h2>
         <p class="muted">
-          Runtime settings that no group covers yet. They are editable here like any other;
-          grouping them with their peers keeps this card empty.
+          Runtime settings no card claims yet — a knob added to the registry without a group lands here rather
+          than vanishing from the page. They are edited like any other setting; giving each one its own card is
+          what removes this card from the page.
         </p>
         {{ settings_table(ungrouped) }}
       </section>

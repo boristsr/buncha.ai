@@ -3,9 +3,10 @@
 {% block content %}
   <h1>Virtual Models</h1>
   <p class="muted">
-    A virtual model is an ordered pool of concrete model ids. You own the profiles you create;
-    request one by its namespaced id <code>{{ user.username }}/name</code>. Share a profile
-    (scope <code>all</code> or <code>specific</code>) to let other users request it too.
+    A virtual model is a pool of concrete model ids plus a strategy that picks which entry a request gets.
+    Request your own profiles by their namespaced id <code>{{ user.username }}/name</code>. Sharing one
+    (scope <code>all</code>, or <code>specific</code> for named users) lets other users request it — over
+    the pool entries hosted on servers they are allowed to use.
   </p>
   {# #102: no-JS user search. Page-level (never nested in a profile form — nested forms are
      invalid), it re-renders the ≤5 candidate shortlists for share_q. #}
@@ -40,7 +41,7 @@
     <div class="pool">
       <ol class="pool-list" data-pool-list></ol>
       <textarea name="entries" class="pool-data" hidden></textarea>
-      <small class="hint">Top of the list is the first routing choice. Add models below, then drag to reorder.</small>
+      <small class="hint">Add models below, then drag to reorder — that order is the routing ranking only for the best and custom strategies.</small>
       <div class="model-picker">
         <select class="model-add" aria-label="Add a known model to the pool">
           <option value="">Add a known model…</option>
@@ -140,7 +141,7 @@
                 {% endfor %}
               </ol>
               <textarea name="entries" class="pool-data" hidden>{{ entries[p.id] | join('\n') }}</textarea>
-              <small class="hint">Top of the list is the first routing choice. Drag (or use ↑ / ↓ on touch) to reorder, ✕ to remove just that model.</small>
+              <small class="hint">Pool order decides the first choice only for the best and custom strategies. any and fastest re-rank the pool: both prefer a warm model, then free slots for any and live tokens per second for fastest. Drag to reorder, or use ↑ / ↓ where dragging is awkward; ✕ removes just that model.</small>
               <div class="model-picker">
                 <select class="model-add" aria-label="Add a known model to the pool">
                   <option value="">Add a known model…</option>

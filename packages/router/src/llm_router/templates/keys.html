@@ -3,8 +3,8 @@
 {% block content %}
   <h1>Client Keys</h1>
   <p class="muted">
-    Keys authenticate OpenAI-compatible requests to <code>/v1</code>. A key's full value is
-    shown once at creation — store it now; only its prefix is kept afterward.
+    Keys authenticate the OpenAI-compatible requests your clients send to <code>/v1</code>. A key's full
+    value is shown once, at creation, and never again — store it now; afterward only its prefix is kept.
   </p>
 
   {% if new_key %}
@@ -30,7 +30,7 @@
         </select>
       </label>
       <label class="checkbox"><input type="checkbox" name="privacy_mode"> Private — own servers only</label>
-      <small class="hint">A private key only routes to servers you own — it never uses servers shared with you. Request logs never contain prompt or completion text, for any key.</small>
+      <small class="hint">A private key routes only to servers its owner owns — never to a server shared with it, and never to another user's server. No key's requests ever record prompt or completion text, private or not.</small>
       <button type="submit">Create key</button>
     </form>
   </details>

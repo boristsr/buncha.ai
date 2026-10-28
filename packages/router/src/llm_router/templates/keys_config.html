@@ -3,12 +3,12 @@
 {% block content %}
   <h1>Client config — {{ key.name }}</h1>
   <p class="muted">
-    Ready-to-paste configs for common tools, pointed at <code>{{ base_url }}/v1</code>
-    {% if model %}with model <code>{{ model }}</code>{% if params_injected %}
-    and its pinned generation params{% endif %}{% else %}with a model placeholder{% endif %}.
-    Every snippet authenticates through <code>LLM_ROUTER_API_KEY</code>: paste the
-    <code>export</code> line once with this key's secret — it was shown when the key was created
-    and cannot be retrieved later (prefix <code>{{ key.key_prefix }}…</code>).
+    Copy-paste configs for common tools, pointed at <code>{{ base_url }}/v1</code>{% if model %} using
+    model <code>{{ model }}</code>{% if params_injected %} and its pinned generation params{% endif %}
+    {% else %} with a model placeholder to replace{% endif %}. Every snippet reads its secret from
+    <code>LLM_ROUTER_API_KEY</code>, so paste the <code>export</code> line once with this key's value —
+    shown when the key was created and never retrievable afterward (prefix
+    <code>{{ key.key_prefix }}…</code>).
   </p>
 
   {% if key.revoked_at %}
@@ -37,14 +37,12 @@
     <button type="submit">Apply</button>
   </form>
   <p class="muted">
-    Snippets use <code>{{ base_url }}</code>
-    (the <code>public_url</code> setting when set, otherwise the host you are browsing as —
-    same derivation as the tunnel agent's <code>ROUTER_URL</code>).
-    Pinned generation params are the per-model defaults stored on the
-    <a href="/model-params">Params</a> page (#150); injecting them shows clients what the router
-    will fill in, so they can be adjusted locally too. Off by default — and a model without
-    pinned params renders the same snippets either way, since the router applies defaults at
-    request time regardless.
+    Snippets use <code>{{ base_url }}</code> — the <code>public_url</code> setting when set, otherwise
+    the host you are browsing as, the same rule behind the tunnel agent's <code>ROUTER_URL</code>.
+    Pinned params are the per-model defaults kept on the <a href="/model-params">Params</a> page
+    (#150); injecting them writes into the snippet what the router would fill in anyway, so a client can
+    change it locally. Off by default, and a model with no pinned params renders identical snippets
+    either way — the router applies its defaults at request time regardless.
   </p>
 
   <p><a href="/keys">&larr; Client Keys</a></p>

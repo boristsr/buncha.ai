@@ -83,7 +83,7 @@
   </p>
 
   <h2>Servers</h2>
-  <p class="muted">Servers you can access — your own plus any shared with you{% if not user.is_admin %} (servers you don't own are managed by their owner){% endif %}.</p>
+  <p class="muted">Servers your keys can route to: ones you own, plus ones shared with you{% if not user.is_admin %} — a server you don't own is configured by its owner{% endif %}.</p>
   {% if servers %}
     {# #204: the shared per-server component, so this table, the Servers page and Analytics
        report the same fields over the same window instead of three vocabularies. #}

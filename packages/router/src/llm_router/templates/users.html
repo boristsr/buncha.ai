@@ -133,9 +133,9 @@
 
   <h2>Invite codes</h2>
   <p class="muted">
-    An invite code pre-approves sign-up: whoever enters it gets an account immediately,
-    valid for the code's remaining uses until it expires. Codes work whether or not public
-    sign-up is open. Used and expired codes stay listed, so a campaign's history is kept.
+    An invite code pre-approves sign-up: whoever enters a valid one gets an account immediately, with no
+    admin review. Each code serves its configured number of uses until its expiry date, and works whether
+    or not public sign-up is open. Used and expired codes stay listed, so a campaign's history is kept.
   </p>
   <form method="post" action="/users/invites" class="card">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
