@@ -52,6 +52,9 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     "rate_limit_per_key_per_min": (int, 0, 1_000_000),
     "health_check_interval_s": (float, 1.0, 3600.0),
     "health_failure_threshold": (int, 1, 100),
+    # Slow-response guard (#221): read per request, so the threshold can be tightened to hunt a
+    # regression and quieted again without a restart. 0 = guard off.
+    "slow_response_log_ms": (float, 0.0, 60_000.0),
     # Warm-handoff guard (#103) + failover backoff (#104): all read per request / per
     # admission, so edits take effect immediately.
     "warm_guard_enabled": (bool, None, None),
@@ -153,6 +156,7 @@ SETTING_LABELS: dict[str, str] = {
     "rate_limit_per_key_per_min": "Rate limit per key",
     "health_check_interval_s": "Health check interval",
     "health_failure_threshold": "Health failure threshold",
+    "slow_response_log_ms": "Slow response log threshold",
     "warm_guard_enabled": "Warm-handoff guard",
     "warm_state_cache_s": "Load-state cache age",
     "warm_valid_s": "Warm verdict validity",

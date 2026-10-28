@@ -112,7 +112,7 @@ docs/                          # api.md, admin-api.md, mcp.md, deployment.md, se
 | Tunnel | `tunnel/{endpoint,protocol,registry,transport}.py` | WebSocket protocol (`hello`, `ping`/`pong`, `req`/`res`), connection registry |
 | Admin REST API | `admin/{api,servers,keys,users,virtual,models_catalog,model_costs,analytics,cascade,config_io}.py` | `/admin/api/v1/...` JSON endpoints (bearer token) |
 | Admin UI (SSR) | `admin/web.py` + `templates/*.html` + `static/` | Server-rendered pages under `/`, Jinja2 templates, `style.css` + `share-picker.js` |
-| Monitoring | `monitor/{analytics,health,retention}.py` | Dashboard/analytics queries, health checks, log retention |
+| Monitoring | `monitor/{analytics,health,retention,slow_log}.py` | Dashboard/analytics queries, health checks, log retention, slow-response guard (#221) |
 | Auth | `auth/{deps,sessions,keys,csrf,tokens,serializers,flash}.py` | Session + bearer auth, client keys, CSRF, token hashing, flash messages |
 | Cross-cutting | `logging_config.py`, `names.py`, `net.py`, `security.py`, `settings_runtime.py` | structlog, slug/name rules, IP/CIDR helpers, password hashing, runtime settings overrides |
 

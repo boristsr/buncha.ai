@@ -738,6 +738,11 @@ Both are scoped like the server CRUD surface: an admin sees every server, a norm
   server) and `notify_gotify_priority` (0 quiet .. 10 loud). Notification **secrets** are env-only
   by design — Gotify's `LLM_ROUTER_NOTIFY_GOTIFY_URL` / `_TOKEN` never become Setting rows and are
   never readable through the admin API or pages (deployment.md's variable table).
+- Also runtime-editable: the health loop (`health_check_interval_s`, `health_failure_threshold`) and the
+  slow-response guard (#221) — `slow_response_log_ms`, default **300 ms**, `0` turns the guard off. The
+  guard logs one `slow_response` line (method, path, status, time-to-first-byte) for any response over the
+  threshold, on the admin pages and REST endpoints; `/v1` is out of scope because the request log already
+  records those durations. deployment.md §9 says where to read it.
 
 ### Analytics (`/analytics`)
 - `GET /analytics/summary`, `/timeseries`, `/servers`, `/models`, `/users`, `/keys`, `/live`,

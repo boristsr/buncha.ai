@@ -178,6 +178,11 @@ class Settings(BaseSettings):
     health_check_interval_s: float = 60.0
     health_failure_threshold: int = 3
     discovery_interval_s: float = 300.0
+    # Slow-response guard (#221): an HTTP response whose first byte takes longer than this is logged
+    # as `slow_response` with the path, status and duration. The admin pages and REST endpoints have no
+    # per-request log of their own, so without it a handler regression is only ever a pause someone
+    # feels. 0 turns the guard off.
+    slow_response_log_ms: float = 300.0
     # Offline backoff (#32): a request for a model cached only on an unavailable (offline /
     # degraded / disabled) server returns 503 + Retry-After. The wait starts at backoff_base_s and
     # doubles per consecutive failed health probe, capped at backoff_max_s (~5 minutes), until the

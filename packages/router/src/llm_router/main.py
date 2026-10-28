@@ -31,6 +31,7 @@ from .db import dispose_engine, get_engine
 from .logging_config import configure_logging, get_logger
 from .monitor.health import health_check_loop
 from .monitor.retention import retention_loop
+from .monitor.slow_log import SlowResponseLog
 from .notify.manager import get_manager, notification_loop
 from .notify.providers import maybe_register_gotify
 from .proxy import realtime as proxy_realtime
@@ -140,6 +141,11 @@ def create_app() -> FastAPI:
             allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
             allow_headers=["Authorization", "Content-Type", "X-Priority"],
         )
+
+    # Slow-response guard (#221): mounted outside everything so the measured duration covers auth,
+    # the handler and the template render — the whole wait a browser sees before anything paints.
+    # Pure ASGI rather than BaseHTTPMiddleware, so streaming responses are left alone (monitor/slow_log.py).
+    app.add_middleware(SlowResponseLog)
 
     @app.get("/healthz")
     async def healthz():

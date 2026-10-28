@@ -298,3 +298,11 @@ uv run llm-router
 
 Then confirm the first health cycle (it probes one `health_check_interval_s` after boot) logs clean —
 `health_recovered` / `discovery_ok` per online server, no schema errors.
+
+Anything that answers an HTTP response slower than `slow_response_log_ms` (default **300 ms**) logs one
+`slow_response` line with method, path, status and time-to-first-byte (#221). That is where an admin page
+or REST handler regression shows up — those surfaces have no per-request log otherwise — and
+`PUT /admin/api/v1/settings {"slow_response_log_ms": 50}` tightens the guard while hunting one without a
+restart. `0` turns it off. Two surfaces are deliberately out of scope: a long-lived streaming response
+(the guard measures the first byte, not the stream) and the `/v1` proxy, whose durations the request log
+already records and whose first byte is engine prefill rather than router overhead.
