@@ -258,7 +258,10 @@ curl -s "$BASE/admin/api/v1/servers/7" -H "Authorization: Bearer $ADMIN_TOKEN"
 its `status` is `degraded`. `routable` already folds both modes in, so it is the single field
 an agent should poll.
 
-`GET /admin/api/v1/servers` lists everything (query `?deleted=active|deleted|all`).
+`GET /admin/api/v1/servers` lists everything (query `?deleted=active|deleted|all`). **The default is
+`all`** (`admin/servers.py:237`), so tombstoned servers are in the response unless you ask for `active`;
+`GET /keys` and `GET /users` use the same parameter with the same default. Count rows only after you have
+picked the filter, or a deleted row reads as a server that went missing.
 
 ### 4.4 Change, gate, and remove a server
 
@@ -267,6 +270,7 @@ an agent should poll.
 | Edit fields | `PATCH /servers/{id}` | `ServerUpdate`: `name`, `display_name` (#207, see 4.1a; `null` leaves it, `""` clears it), `engine_url`, `max_concurrent`, `node_type`, `share_scope`, `enabled`, `share_user_ids`, `model_access_mode`, `model_selection`, `single_model_mode`, `allow_nested_router` (#139, see 4.4c), `protocols` (#192, see 4.4d), `upstream_api_key` (partial; `null` leaves unchanged) |
 | List models with availability | `GET /servers/{id}/models` | each discovered model as `{model_id, public_id, status, available}` (#99) |
 | Gate routing off/on | `POST /servers/{id}/disable` · `/enable` | operator switch (#33), independent of health. Disable gates admission, it does not cut (#124): in-flight requests finish and already-queued requests keep their place and drain as slots free. Only `regenerate-token` / `revoke` / `DELETE` (and a tunnel dropping) fail queued waiters, with 503 |
+| Read the connect command again | `GET /servers/{id}/connect-instructions` | the same `docker_command` create returned, with the token replaced by `<PASTE_TUNNEL_TOKEN_FROM_CREATE>` (added with the MCP runbook, #62, `admin/servers.py:289-330`). **Non-destructive**: a lost or copy-pasted-out command is recoverable without rotating the live token, because the `tunnel_token` itself is shown only by create and rotate |
 | Rotate tunnel token | `POST /servers/{id}/regenerate-token` | returns a new `ServerCreated` with a fresh `tunnel_token` + `docker_command` |
 | Take offline now | `POST /servers/{id}/revoke` | drops the live tunnel connection |
 | Soft-delete | `DELETE /servers/{id}` (204) | tombstone: anonymizes the server but keeps its analytics |
@@ -556,7 +560,11 @@ schema (`ServerCreate`, `KeyCreate`, `VirtualProfileCreate`, `UserCreate`, …).
 ### Client keys (`/keys`) — authenticate the `/v1` proxy
 - `POST /keys` `{name, priority(low|medium|high), privacy_mode}` → `KeyCreated` (includes the
   full `sk-lr-…` secret, shown once).
-- `GET /keys` → list (with derived `last_used_at`). `DELETE /keys/{id}` (204).
+- `GET /keys` → list (with derived `last_used_at`); `?deleted=active|deleted|all`, default `all`.
+- `DELETE /keys/{id}` (204) **revokes**: it sets `revoked_at` instead of deleting the row, and clears
+  the process-local key cache so the key stops authenticating on the acting worker at once
+  (`admin/keys.py:131-145`). `RequestLog` rows keep their attribution, which is why per-key analytics
+  survive — the same FK is why `scripts/loadtest/mint_key` revokes rather than deletes.
 - `GET /keys/{id}/snippets` → ready-to-paste client configs for OpenCode, Codex, Claude Code,
   Open WebUI and a generic OpenAI-compatible block (`?base_url=`, `?model=` optional); the
   snippets reference the key only as `$LLM_ROUTER_API_KEY`, never the secret. `?include_params=1`
@@ -700,7 +708,8 @@ your word in place.
 Both are scoped like the server CRUD surface: an admin sees every server, a normal user only their own.
 
 ### Users (`/users`) — admin only
-- `GET /users`, `POST /users` `{username, password, email, is_admin}`, `GET/PATCH /users/{id}`.
+- `GET /users` (add `?deleted=active|deleted|all`; the default `all` includes tombstones),
+  `POST /users` `{username, password, email, is_admin}`, `GET/PATCH /users/{id}`.
 - Pending signups: `GET /users/pending`, `POST /users/pending/{id}/approve`, `DELETE /users/pending/{id}`.
 - **Account disable / delete semantics — answer of record (#142, revisited 2026-10-26).**
   *Disable* is a credential **and** fleet kill-switch: sessions die immediately (cookies re-check
@@ -717,14 +726,21 @@ Both are scoped like the server CRUD surface: an admin sees every server, a norm
   running the account's fleet while the owner is locked out of their own administration.
   Reactivating the user does *not* auto-restore servers; an explicit per-server enable (by owner
   or admin) is required, and is unblocked only once the owner is active. *Delete* anonymizes the
-  user into a tombstone, revokes their keys (cache cleared), tombstones their servers
-  (`status=offline`, tunnel token/engine key wiped, analytics preserved, tunnel **reconnects**
-  refused) and deletes grants *to* them — but it does **not** close a live tunnel socket (the
-  agent keeps its WS until its next handshake; re-`DELETE /servers/{id}` on the tombstone closes
-  it) and does not touch virtual profiles. "Admin claims orphaned servers" remains an explicitly
-  *not* adopted semantics. The remaining actionable gaps this audit found (socket close on
-  tombstone, profile cascade, grant-target validation, cache clear on disable) are tracked as
-  hardening ticket #168.
+  user into a tombstone, revokes their keys (cache cleared), tombstones their servers and their
+  virtual profiles, and deletes grants *to* them. All four gaps that audit found are now implemented
+  (#168), in one cascade (`admin/cascade.py`):
+  - **the live tunnel socket is closed on tombstone** (`cascade.py:43-71`, called from
+    `admin/servers.py:548`), so the agent's WebSocket drops at once instead of surviving until its next
+    handshake, and reconnects are refused because the token hash is wiped;
+  - **virtual profiles are tombstoned with their grant rows wiped** (`cascade.py:176-183`), so a shared
+    pool cannot outlive its owner and keep routing their servers;
+  - **the key cache is flushed on disable** (`cascade.py:165`, `admin/users.py:178-182`) — see the
+    disable paragraph above, where the same note about other workers' ≤60 s TTL still holds;
+  - **share targets are validated before any grant row is written** (`admin/sharing.py:67-82`, called
+    from `admin/servers.py:349-356`): a REST body naming an unknown, tombstoned or inactive user is
+    refused with `422` and the existing grants are left untouched, so ghost grants cannot be created.
+  "Admin claims orphaned servers" remains an explicitly *not* adopted semantics: the tombstone keeps the
+  row so analytics stay attributed.
 
 ### Invite codes (`/invite-codes`) — admin only
 - `POST /invite-codes` `{name, max_uses, expires_in_days}`, `GET /invite-codes`, `DELETE /invite-codes/{code}`.
@@ -735,10 +751,25 @@ Both are scoped like the server CRUD surface: an admin sees every server, a norm
   PUT **merges** key-by-key; only the keys in the body are touched. A key sent as `null` drops its
   override and reverts to the env/startup default — the REST counterpart of the settings page's
   per-field Reset (#121).
-  Unknown keys are rejected with `422`.
-  Runtime-editable keys include the notification bus (#110/#111): the `notify_enabled` master
+  Unknown keys are rejected with `422` (`admin/api.py:208-217`). The whitelist is
+  `RUNTIME_SETTINGS` (`settings_runtime.py:27-120`): **67 of the 86 settings fields**, and
+  `GET /settings` returns exactly that set, so it is also how you tell a runtime-editable key from a
+  boot-only one. The families are: the notification bus below, the queue and admission guards
+  (`queue_max`, `queue_wait_timeout_s`, `queue_full_policy`, `cancel_queued_on_disconnect`,
+  `client_disconnect_poll_s`), affinity and stickiness (`family_affinity_max_wait_s`, `pin_ttl_s`),
+  conversation residency (`conv_*`, #165), the warm-handoff gate (`warm_*`, #103/#180/#181), failover
+  and scoring (`failover_backoff_s`, `score_w_*`, `node_fast_tps_threshold`), access and sharing
+  (`allow_public_signup`, `signup_auto_approve`, `ip_allowlist`, `trust_forwarded_for`,
+  `allow_private_engine_urls` — security-relevant and deliberately editable without a restart),
+  body size (`max_request_body_bytes`), retention and response state, and the instance `server_name`.
+  Boot-only by design, refused as unknown keys: `secret_key`, `data_dir`, `host`, `port`, `app_name`,
+  `cors_allow_origins` (middleware built at startup, #118), `email_check_deliverability`, the
+  bootstrap admin trio, `last_used_model_ttl_s`, the #32 backoff pair, `notify_queue_max`, and the
+  Gotify URL/token pair.
+  Runtime-editable notification keys (#110/#111): the `notify_enabled` master
   switch, `notify_disabled_providers` (providers off by name), bus cadence + storm guards
-  (`notify_check_interval_s`, `notify_rate_limit_per_min`, `notify_queue_max`), traffic-spike
+  (`notify_check_interval_s`, `notify_rate_limit_per_min` — `notify_queue_max` is **not** among them:
+  the bus queue is sized once at construction, so it is boot-only and a PUT naming it is refused), traffic-spike
   detection (`notify_spike_window_s` / `_factor` / `_min_rpm` / `_cooldown_s`), event gating
   (`notify_status_enabled`, `notify_signup_enabled`, `notify_servers` allow-list — empty = every
   server) and `notify_gotify_priority` (0 quiet .. 10 loud). Notification **secrets** are env-only
@@ -785,10 +816,12 @@ Both are scoped like the server CRUD surface: an admin sees every server, a norm
   is measured on the prompt. Both gates are echoed in the response
   (`min_samples`, `min_text_tokens`), so a caller can tell "too little traffic" apart from "traffic
   that generated nothing measurable".
-- `GET /analytics/dashboard?window=…` — the composite payload the live dashboard page polls every
-  5 s (#120): the last-hour per-minute series (throughput bars, red error slice, latency line) plus
+- `GET /analytics/dashboard?minutes=60` — the composite payload the live dashboard page polls every
+  5 s (#120): the window's per-minute series (throughput bars, red error slice, latency line) plus
   the current in-flight / queued tiles. The SSR page renders it once without JS (first-paint
-  snapshot); `dashboard.js` re-polls this endpoint for the live view.
+  snapshot); `dashboard.js` re-polls this endpoint for the live view. `minutes` defaults to 60 and
+  is clamped to 10-360 (`admin/analytics.py:117-121`) — there is no `window=` parameter on this route,
+  unlike the `window=24h` the other analytics endpoints take.
 - `GET /analytics/thrash?window=24h` — conversation-thrash economics (#165 Phase 2a), mined from
   the conversation-identity telemetry: `pairs` reports cold vs warm turn latency per
   (server, model) plus each **interruption event** with its estimated re-prefill waste
@@ -825,7 +858,19 @@ Bulk, idempotent, **additive** configuration — ideal for declarative agent wor
 
 - `GET /config?format=json|yaml` — export the config surface (never secrets or ephemeral state).
 - `POST /config?format=json|yaml` — apply a config document. Creates missing entries and updates
-  mutable fields; **never deletes**. Tunnel tokens are regenerated on import.
+  mutable fields; **never deletes**. Three behaviours an agent has to know before it trusts an import:
+  - **tunnel tokens are minted only when a server row is created** (`admin/config_io.py:329-331`). An
+    import that matches an existing server updates fields and leaves its token alone — the opposite of
+    "regenerated on import", which would silently cut a connected agent. Exports never carry a token
+    (secrets are excluded), so a migrated instance must connect with `connect-instructions` plus a
+    `regenerate-token` call.
+  - **a profile's `owner` and `share_scope` are export-only.** The export writes both
+    (`config_io.py:194-196`); the import creates the profile under the account doing the import and
+    applies only `strategy` and `entries` (`config_io.py:391-414`). Re-importing someone else's export
+    into a multi-user instance does not recreate their ownership or their sharing.
+  - **an import-created server defaults `max_concurrent` to 8** (`config_io.py:310`) while
+    `POST /servers` defaults it to 1 (`schemas/admin.py:140`). Pass the field explicitly when a fleet
+    is being declared.
 
 Document shape (`version: 1`):
 
@@ -853,6 +898,12 @@ Document shape (`version: 1`):
   ]
 }
 ```
+
+Profile entries are only partly declarative. `strategy` and `entries` are applied (a present
+`entries` list replaces the pool); `owner` and `share_scope` are **export-only** — a created
+profile belongs to the account running the import with the default scope, and an updated one
+keeps the sharing it already has (`config_io.py:391-414`). Set sharing through
+`PATCH /virtual/{id}` or the page, which enforce the ownership and narrowing rules (#141).
 
 Server entries carry the #99 availability control: `model_access_mode` (`blocklist` |
 `allowlist` | `disabled`) and `model_selection` (bare engine ids). Present keys are applied
