@@ -1,11 +1,17 @@
 # Anthropic Messages API front door — design record (#163, Phase 1)
 
-> **Status: design pass output — no code changes in this document.** This is the written design the
-> #163 landing order demands before code ("endpoints / auth headers / alias-mapping surface written up
-> before code"). It binds Phases 2–8. Prerequisite **#192** has landed in full (engine-adapter registry,
-> protocol discovery + `Server.protocols_json`, wire adapters + protocol-filtered eligibility); this
-> document mounts a client-facing door on top of that machinery. Related: **#90** (assessment, closed),
-> **#50** (superseded), **#57** (hosted upstreams, out of scope).
+> **Status: shipped. Phases 1–7 landed; Phase 8 landed its code and docs, with live-engine validation
+> evidence still outstanding.** This document was the written design #163's landing order demanded before
+> code ("endpoints / auth headers / alias-mapping surface written up before code"), and it stayed the record
+> each phase was written against — §12 is the phase-by-phase map of what each commit actually changed. The
+> door is mounted: `POST /v1/messages` and `POST /v1/messages/count_tokens` (`proxy/router.py:1336-1362`),
+> on the same client-facing `/v1` origin as the OpenAI routes. What is *not* shipped is what §13 rules out
+> for v1 — above all cross-protocol body translation, which the code states as deliberately absent
+> (`proxy/wire.py:33-35`) rather than merely unimplemented. Prerequisite **#192** has landed in full
+> (engine-adapter registry, protocol discovery + `Server.protocols_json`, wire adapters +
+> protocol-filtered eligibility). Related: **#90** (assessment, closed), **#50** (closed as a future idea,
+> superseded by this), **#57** (hosted upstreams, out of scope), **#231** (an engine-side `count_tokens`
+> shape found during Phase 8 validation, awaiting a policy call).
 
 ## 0. Ground rules (from the maintainer decision, 2026-10-25)
 
