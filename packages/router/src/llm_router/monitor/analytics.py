@@ -118,6 +118,14 @@ async def summary(db: AsyncSession, *, since: datetime, user_id: int | None = No
             *_failed(list(conds)), RequestLog.server_id.is_(None),
         )
     ) or 0
+    # #215: refusals are now countable per transport. A 503 on the SSE path and a JSON refusal
+    # are different faults (#126), so the headline split is `refusals_streamed` vs the remainder;
+    # a window whose refusals are all plain HTTP reads 0, which is a measurement, not a gap.
+    refusals_streamed = await db.scalar(
+        select(func.count()).select_from(RequestLog).where(
+            *_failed(list(conds)), RequestLog.server_id.is_(None), RequestLog.streamed.is_(True),
+        )
+    ) or 0
     avg_lat = await db.scalar(select(func.avg(RequestLog.latency_ms)).where(*conds))
     avg_ttft = await db.scalar(select(func.avg(RequestLog.ttft_ms)).where(*conds))
     in_tok = await db.scalar(select(func.coalesce(func.sum(RequestLog.prompt_tokens), 0)).where(*conds)) or 0
@@ -129,6 +137,9 @@ async def summary(db: AsyncSession, *, since: datetime, user_id: int | None = No
         "total": int(total),
         "errors": int(errors),
         "refusals": int(refusals),
+        # #215: of those refusals, how many arrived on a streaming request (SSE or realtime).
+        # `refusals - refusals_streamed` is the plain-HTTP half.
+        "refusals_streamed": int(refusals_streamed),
         "error_rate": (errors / total) if total else 0.0,
         "avg_latency_ms": round(avg_lat, 1) if avg_lat is not None else None,
         "avg_ttft_ms": round(avg_ttft, 1) if avg_ttft is not None else None,
@@ -438,10 +449,13 @@ async def refusals_by_model(
     """
     conds = _failed(_window([], since, user_id))
     conds.append(RequestLog.server_id.is_(None))  # #133 rows carry no server (see `_failed`)
+    # #215: the transport half of each group, so a stream-only refusal family cannot hide inside a
+    # blended count — `streamed` is how many of the group arrived on a streaming request.
+    streamed = case((RequestLog.streamed.is_(True), 1), else_=0)
     stmt = (
         select(
             RequestLog.model_requested, RequestLog.error_class, func.count(),
-            func.max(RequestLog.ts),
+            func.max(RequestLog.ts), func.sum(streamed),
         )
         .where(*conds)
         .group_by(RequestLog.model_requested, RequestLog.error_class)
@@ -449,9 +463,10 @@ async def refusals_by_model(
         .limit(limit)
     )
     out: list[dict] = []
-    for model, cls, n, last in (await db.exec(stmt)).all():
+    for model, cls, n, last, n_streamed in (await db.exec(stmt)).all():
         out.append({
             "model": model or "—", "error_class": cls or "other", "count": int(n),
+            "streamed": int(n_streamed or 0),
             "last_ts": last,
         })
     return out

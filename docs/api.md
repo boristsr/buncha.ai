@@ -256,6 +256,10 @@ time: a request for a different model waits in that server's admission queue unt
 being served has fully drained, then freed slots follow the usual request-order priority.
 Waiting is normal queue admission — `503 queue_full` at queue capacity, `504 queue_timeout`
 after `queue_wait_timeout_s` — and scoring prefers other eligible servers while one is busy.
+Each refusal row records the request's own transport (#215): `streamed = 1` when the refusal was
+answered on a streaming request, SSE or a realtime turn, so a refusal family that only fires on
+the streaming path stays visible to a `streamed = 1` ledger query instead of collapsing into the
+plain-HTTP half.
 A request whose **client disconnects while it is still queued** is cancelled at once (#169):
 the queue slot frees for connected waiters and the requestlog records `499 client_cancelled`
 (null-server refusal row, no engine attempt). Cancellation applies only while queued — a

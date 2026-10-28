@@ -742,7 +742,9 @@ Both are scoped like the server CRUD surface: an admin sees every server, a norm
 ### Analytics (`/analytics`)
 - `GET /analytics/summary`, `/timeseries`, `/servers`, `/models`, `/users`, `/keys`, `/live`,
   `/routing`, `/routing/servers`, `/routing/models`, `/requests`. Non-admins see only their own
-  scope; admins see everything. `summary` reports `refusals` separately from `errors` (#133).
+  scope; admins see everything. `summary` reports `refusals` separately from `errors` (#133), and
+  `refusals_streamed` splits that half by transport (#215): how many refusals arrived on a streaming
+  request (SSE or realtime), with `refusals - refusals_streamed` the plain-HTTP half.
   In `/live` and `/dashboard`, a server merely shared with the viewer (#206) reports `owned: false`
   and `null` for every owner-only field, and the in-flight / queued tiles sum only the servers the
   caller owns. See §4.4e for the rule (`analytics.sees_server_detail()`, owner-or-admin), the
@@ -756,7 +758,9 @@ Both are scoped like the server CRUD surface: an admin sees every server, a norm
   `requests`, each foreign row keeps its timings, tokens and `client_ip` and loses its
   `username`, `key_name` and `key_id`. See §4.4e.
 - `GET /analytics/refusals?window=24h` — out-of-queue refusals per model/profile (#133): count
-  per refusal class and last occurrence. These RequestLog rows carry `server_id = NULL` — the
+  per refusal class and last occurrence, plus `streamed` (#215) — how many of that group arrived on
+  a streaming request, so a refusal family that only fires on the SSE path cannot hide inside a
+  blended count. These RequestLog rows carry `server_id = NULL` — the
   router refused before selecting a server — so per-server views never show them; this query
   and the analytics page's *Refusals by model* table own them.
 - `GET /analytics/speed?window=24h&min_samples=3` — tokens-per-second at three granularities

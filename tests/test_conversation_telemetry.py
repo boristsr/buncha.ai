@@ -298,9 +298,11 @@ async def test_refusal_rows_carry_conversation_identity():
     )
     conv = ConvIdentity(conversation_id="abc123def4567890", turn_no=4, prefix_blocks=2, chain_chars=52000)
     _record_refusal(principal, "some-model", None, status=504, error_class="queue_timeout",
-                    request_priority=KeyPriority.medium, queue_wait_ms=700, conv=conv)
+                    request_priority=KeyPriority.medium, queue_wait_ms=700, conv=conv,
+                    streamed=False)  # #215: every refusal names its transport; this one is JSON
     _record_refusal(principal, "some-model", None, status=504, error_class="queue_timeout",
-                    request_priority=KeyPriority.medium, queue_wait_ms=100)  # instrument-off analogue
+                    request_priority=KeyPriority.medium, queue_wait_ms=100,
+                    streamed=False)  # instrument-off analogue
     await flush_logs()
     factory = get_session_factory()
     async with factory() as session:

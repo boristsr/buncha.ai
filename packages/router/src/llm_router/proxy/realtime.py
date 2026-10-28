@@ -213,6 +213,9 @@ async def realtime_ws(websocket: WebSocket) -> None:
                     replace(principal, client_ip=peer_ip), requested, None,
                     status=exc.status, error_class=exc.code or "server_error",
                     request_priority=parse_request_priority(websocket.headers.get("x-priority")),
+                    # A realtime turn is a streamed turn (#215), so refusals on this path sit
+                    # beside the served rows in the per-transport split rather than reading as HTTP.
+                    streamed=True,
                 )
             await deny(exc)
             return
@@ -375,7 +378,7 @@ async def _run_turn(session: _Session, msg: dict[str, Any]) -> bool:
                 _record_refusal(
                     principal, named, None, status=exc.status,
                     error_class=exc.code or "server_error",
-                    request_priority=session.request_priority,
+                    request_priority=session.request_priority, streamed=True,
                 )
             await _send_error(session, exc)
             return True
@@ -412,6 +415,7 @@ async def _run_turn(session: _Session, msg: dict[str, Any]) -> bool:
                 error_class=exc.code or "server_error", model_resolved=resolved,
                 request_priority=ctx.request_priority,
                 queue_wait_ms=int((time.monotonic() - enqueue_at) * 1000),
+                streamed=True,
             )
             await _send_error(session, exc)
             return True

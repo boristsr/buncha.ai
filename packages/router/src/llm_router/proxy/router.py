@@ -391,7 +391,7 @@ def _record_refusal(
     principal: KeyPrincipal, requested: str, virtual_profile: str | None,
     *, status: int, error_class: str, model_resolved: str | None = None,
     request_priority: KeyPriority | None = None, queue_wait_ms: int | None = None,
-    conv: ConvIdentity | None = None,
+    conv: ConvIdentity | None = None, streamed: bool,
 ) -> None:
     """One RequestLog row for an out-of-queue refusal (#133).
 
@@ -405,7 +405,9 @@ def _record_refusal(
     `ts` is stamped here, at the refusal itself, so outage windows are honest even between
     log flushes. Attribution follows the request: key, user, IP, priority, and the model or
     profile name the client asked for — which is what makes capacity loss queryable after
-    the fact instead of only through live queue snapshots.
+    the fact instead of only through live queue snapshots. `streamed` (#215) is the request's
+    own transport, not a constant: a 503 on the SSE path and a JSON refusal are different
+    faults (#126 scores transports separately), and a realtime turn is a streamed turn.
     """
     enqueue_log({
         "ts": utcnow(),
@@ -414,7 +416,7 @@ def _record_refusal(
         "virtual_profile": virtual_profile,
         "status": status, "error_class": error_class,
         "key_priority": principal.priority, "request_priority": request_priority,
-        "streamed": False, "client_ip": principal.client_ip,
+        "streamed": streamed, "client_ip": principal.client_ip,
         "queue_wait_ms": queue_wait_ms,
         # #165 Phase 1: refusals carry the conversation identity too — a conversation that
         # *waited* (queue_full/queue_timeout/client_cancelled) is exactly what Phase 2's thrash
@@ -957,7 +959,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                     _record_refusal(
                         principal, logged_model, None, status=exc.status,
                         error_class=exc.code or "server_error", model_resolved=state.model,
-                        request_priority=request_priority, conv=conv,
+                        request_priority=request_priority, conv=conv, streamed=stream,
                     )
                 raise
             sticky_route = True
@@ -985,7 +987,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                         _record_refusal(
                             principal, logged_model, None, status=exc.status,
                             error_class=exc.code or "server_error",
-                            request_priority=request_priority, conv=conv,
+                            request_priority=request_priority, conv=conv, streamed=stream,
                         )
                     raise
         if cands is None:
@@ -1125,7 +1127,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 model_resolved=ch.model if requested is not None else None,
                 request_priority=ctx.request_priority,
                 queue_wait_ms=int((time.monotonic() - enqueue_at) * 1000),
-                conv=conv,
+                conv=conv, streamed=stream,
             )
             raise
 
@@ -1288,7 +1290,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             ctx.principal, ctx.requested, ctx.virtual_profile, status=503,
             error_class="model_warming",
             model_resolved=resolved if requested is not None else None,
-            request_priority=ctx.request_priority,
+            request_priority=ctx.request_priority, streamed=stream,
         )
         raise OpenAIAPIError(
             503, "The model is warming up on its only server; retry shortly",

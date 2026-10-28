@@ -9,7 +9,8 @@ client asked for, and (for the queue family) the queue wait the refusal ended. A
 Each test asserts the client-visible answer and its row together, so a loadtest report's
 `by_status` histogram reconciles row-for-row with the requestlog; the last two tests pin the
 analytics split: refusals count in window aggregates, in `errors_by_class` (unscoped), and in
-the new per-model refusal views — and never in a per-server breakdown.
+the new per-model refusal views — and never in a per-server breakdown. #215 adds the transport
+half: a refusal row carries the request's own `streamed` flag, HTTP and realtime alike.
 """
 from __future__ import annotations
 
@@ -24,7 +25,7 @@ from datetime import timedelta
 import httpx
 import uvicorn
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.testclient import TestClient
 from sqlmodel import select
 from websockets.asyncio.client import connect
@@ -171,9 +172,12 @@ async def _set_status(server_id: int, status: ServerStatus) -> None:
 
 
 def _make_engine(model: str, *, slow_s: float = 0.0, always_500: bool = False,
-                 responses: bool = False) -> FastAPI:
+                 responses: bool = False, stream_sse: bool = False) -> FastAPI:
     """Mock engine advertising one model: JSON chat completions, optionally slow,
-    permanently 500 (a wedged warm probe), or with a /v1/responses route (chain tests)."""
+    permanently 500 (a wedged warm probe), or with a /v1/responses route (chain tests).
+
+    `stream_sse` makes a `stream: true` request answer as an SSE body whose first chunk arrives
+    after `slow_s` — enough for a second request to find the server's slot still held (#215)."""
     app = FastAPI(openapi_version=None)
 
     @app.get("/v1/models")
@@ -187,6 +191,14 @@ def _make_engine(model: str, *, slow_s: float = 0.0, always_500: bool = False,
             return JSONResponse(
                 {"error": {"message": "engine wedged", "type": "server_error",
                            "code": "internal_error", "param": None}}, status_code=500)
+        if body.get("stream") and stream_sse:
+            async def _chunks():
+                await asyncio.sleep(slow_s)
+                yield (b'data: {"id":"chatcmpl-1","object":"chat.completion.chunk","model":"'
+                       + str(body.get("model")).encode() + b'","choices":[{"index":0,'
+                       b'"delta":{"content":"ok"}}]}\n\n')
+                yield b"data: [DONE]\n\n"
+            return StreamingResponse(_chunks(), media_type="text/event-stream")
         if slow_s:
             await asyncio.sleep(slow_s)
         return {
@@ -330,6 +342,46 @@ async def test_queue_full_refusal_row_with_queue_wait():
     refusal = next(r for r in rows if r.server_id is None)
     assert refusal.model_resolved == model and refusal.user_id == await _admin_id()
     assert refusal.queue_wait_ms is not None and refusal.queue_wait_ms >= 0
+
+
+async def test_refusal_rows_carry_the_requests_transport():
+    """#215: a refusal row records the transport that hit it, not a constant. One wave on SSE and
+    one on plain JSON, each with a second request refused by `queue_full`: the two refusal rows
+    differ in `streamed`, so #126's per-transport scoring can be answered from the ledger — a
+    stream-only fault must not hide inside a blended count."""
+    uid = uuid.uuid4().hex[:8]
+    model = f"transport215-{uid}"
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(_make_engine(model, slow_s=0.8, stream_sse=True), engine_port)
+    router = await _start(router_app, router_port)
+    try:
+        admin_id = await _admin_id()
+        key = await _create_key(admin_id)
+        headers = {"Authorization": f"Bearer {key}"}
+        await _create_server(admin_id, engine_port, name=f"transport215-srv-{uid}", max_concurrent=1)
+        with _settings(queue_per_server_factor=0):
+            async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}") as client:
+                for stream in (True, False):
+                    payload = {"model": model, "stream": stream,
+                               "messages": [{"role": "user", "content": "hello"}]}
+                    served_task = asyncio.create_task(
+                        client.post("/v1/chat/completions", headers=headers, json=payload))
+                    await asyncio.sleep(0.15)  # arrive while the first request holds the slot
+                    refused = await client.post("/v1/chat/completions", headers=headers, json=payload)
+                    served = await served_task
+                    assert served.status_code == 200, served.text
+                    assert refused.status_code == 503, refused.text
+                    assert refused.json()["error"]["code"] == "queue_full"
+    finally:
+        await _shutdown(engine, router)
+
+    rows = await _log_rows(model)
+    refusals = [r for r in rows if r.server_id is None]
+    served_rows = [r for r in rows if r.server_id is not None]
+    assert len(refusals) == 2 and len(served_rows) == 2, _shape(rows)
+    assert sorted(r.streamed for r in refusals) == [False, True]  # one refusal per transport
+    assert sorted(r.streamed for r in served_rows) == [False, True]
+    assert all(r.error_class == "queue_full" for r in refusals)
 
 
 async def test_queue_timeout_refusal_row_and_queue_drains():
@@ -540,6 +592,11 @@ async def test_realtime_turn_refusal_logs_null_server_row():
     ), _shape(rows)  # A's turn: served, server-attributed as always; B's refusal: null server
     refusal = next(r for r in rows if r.server_id is None)
     assert refusal.model_resolved == model and refusal.queue_wait_ms is not None
+    # #215: a realtime turn is a streamed turn — the refusal sits beside its served siblings in
+    # the per-transport split rather than reading as plain HTTP traffic.
+    assert refusal.streamed is True
+    served_row = next(r for r in rows if r.server_id is not None)
+    assert served_row.streamed is True
 
 
 # --------------------------------------------------------------------------- analytics split
@@ -575,17 +632,20 @@ def _seed_unit() -> dict:
             await session.commit()
             await session.refresh(server)
             rows = [
-                (None, 503, "queue_full", None),
-                (None, 504, "queue_timeout", None),
-                (server.id, 200, None, 120),
-                (server.id, 502, "warm_probe_failed", 80),
+                # (server, status, error_class, latency, streamed) — the refusals deliberately
+                # differ in transport (#215) so the split is exercised, not just the total.
+                (None, 503, "queue_full", None, True),
+                (None, 504, "queue_timeout", None, False),
+                (server.id, 200, None, 120, False),
+                (server.id, 502, "warm_probe_failed", 80, True),
             ]
-            for i, (sid, status, cls, latency) in enumerate(rows):
+            for i, (sid, status, cls, latency, streamed) in enumerate(rows):
                 session.add(RequestLog(
                     ts=since + timedelta(seconds=i + 1),
                     server_id=sid, model_requested=model,
                     model_resolved=model if sid is not None else None,
                     user_id=admin.id, status=status, error_class=cls, latency_ms=latency,
+                    streamed=streamed,
                 ))
             await session.commit()
             info.update(since=since, model=model, user_id=admin.id, server_id=server.id)
@@ -607,6 +667,7 @@ def test_analytics_splits_refusals_from_server_attempts():
             assert summary["total"] == 4          # refusals count in the window total
             assert summary["errors"] == 3         # both refusals + the failed attempt
             assert summary["refusals"] == 2       # ... and are reported separately
+            assert summary["refusals_streamed"] == 1  # #215: one of them arrived on a stream
 
             by_server = await analytics.usage_by_server(session, **kw)
             mine = [g for g in by_server if g["server_id"] == seed["server_id"]]
@@ -630,6 +691,8 @@ def test_analytics_splits_refusals_from_server_attempts():
             refusals = await analytics.refusals_by_model(session, **kw)
             mine = {r["error_class"]: r for r in refusals if r["model"] == seed["model"]}
             assert mine["queue_full"]["count"] == 1 and mine["queue_timeout"]["count"] == 1
+            # #215: the transport half of each group, so a stream-only refusal is queryable
+            assert mine["queue_full"]["streamed"] == 1 and mine["queue_timeout"]["streamed"] == 0
             assert all(r["last_ts"] is not None for r in mine.values())
 
     asyncio.run(_go())
