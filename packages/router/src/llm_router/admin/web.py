@@ -2570,10 +2570,10 @@ async def models_page(
 # --------------------------------------------------------------------------- settings (§10.1, §6.2)
 # Settings surfaced as a dedicated "Tunnel command & deployment" card, with help text.
 _DEPLOYMENT_SETTINGS: dict[str, str] = {
-    "agent_container_name": "Base container name in the generated agent command; the server's name and unique id are appended (docker run --name …).",
+    "agent_container_name": "Base container name in the generated agent command. The server's name and its unique id are appended to it, so two servers sharing a friendly name still get different names, and characters docker would not accept in a container name are replaced with dashes.",
     "agent_image": "Docker image the tunnel agent runs (docker run … <image>).",
-    "public_url": "Public base URL advertised in generated agent commands (wss://…/tunnel). Leave blank to derive it from the request.",
-    "allow_private_engine_urls": "Allow direct-mode engine URLs that resolve to private / loopback addresses. Turn off to harden a multi-tenant deployment.",
+    "public_url": "This router's public address, used for two generated things: the wss://…/tunnel URL a tunnel agent dials back to, and the base URL the copy-paste client snippets tell a client to call. Leave blank to use the address you browsed the page as; a local address is used when there is no request to read it from.",
+    "allow_private_engine_urls": "Allow a direct-mode server's engine URL to point at a private or loopback address. On by default, because this router exists to dial your own engines — turning it off means an engine on the same machine or on your network can no longer be added. Addresses that are never a legitimate engine target, such as a cloud instance's metadata address, are refused either way. Checked whenever an engine URL is saved.",
 }
 
 # Account signup gate, surfaced as its own card so it is easy to find.
