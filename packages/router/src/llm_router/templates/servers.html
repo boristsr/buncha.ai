@@ -472,7 +472,7 @@
             <h3>{{ 'Models' if owned else 'Models you can route to' }}</h3>
           </div>
           {% if owned %}
-            <p class="muted models-cadence">Auto-refreshed each health cycle; new models are enriched on first sight. Refresh forces a full re-probe. <em>Tok/s avg</em> is the mean of per-request rates over the last {{ speed_hours }} h (prefill / decode / output); <em>cold</em> means fewer than {{ speed_min_samples }} served requests for that model here, and <em>no text</em> that its replies generated fewer than {{ speed_min_text_tokens }} tokens, which measures scheduling rather than generation (#216). Neither is a zero.</p>
+            <p class="muted models-cadence">Auto-refreshed each health cycle; new models are enriched on first sight. Refresh forces a full re-probe. <em>Tok/s avg</em> is the mean of per-request rates over the last {{ speed_hours }} h (prefill / decode / output); <em>cold</em> means fewer than {{ speed_min_samples }} served requests for that model here, and <em>no text</em> means fewer than that many of them generated at least {{ speed_min_text_tokens }} tokens — a shorter reply measures scheduling rather than generation (#216). Neither is a zero.</p>
             {% if server_models %}
               <table class="data">
                 <thead>

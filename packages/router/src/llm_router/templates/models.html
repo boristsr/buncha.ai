@@ -13,10 +13,10 @@
   <p class="muted">
     <em>Tok/s avg</em> is this model's mean per-request rate on that server over the last
     {{ speed_hours }} h, as prefill / decode / output{% if not user.is_admin %} — from your own
-    requests{% endif %}. <em>Cold</em> means fewer than {{ speed_min_samples }} served requests, so a
-    cold model is not ranked on one sample; <em>no text</em> means its replies generated fewer than
-    {{ speed_min_text_tokens }} tokens each, which measures scheduling rather than generation (#216).
-    Neither is a zero — a measured rate prints as a number.
+    requests{% endif %}. <em>Cold</em> means fewer than {{ speed_min_samples }} served requests, so
+    a cold model is never ranked on one sample; <em>no text</em> means fewer than that many of its
+    replies generated at least {{ speed_min_text_tokens }} tokens, which measures scheduling rather
+    than generation (#216). Neither is a zero — a measured rate prints as a number.
   </p>
   {% if concrete %}
     <div class="table-scroll">

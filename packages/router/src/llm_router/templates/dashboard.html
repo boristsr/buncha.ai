@@ -100,11 +100,12 @@
   <h2>Model speeds</h2>
   <p class="muted">
     <em>Tok/s avg</em> is this model's mean per-request rate on that server over the last
-    {{ speed_hours }} h, written prefill / decode / output — the same figures the Servers and Models
-    pages quote. <em>Served</em> is the requests it answered in that window: a model with fewer than
-    {{ speed_min_samples }} of them reads <em>cold</em> instead of a speed, and one whose replies
-    generated fewer than {{ speed_min_text_tokens }} tokens each reads <em>no text</em>, because such
-    a reply measures scheduling rather than generation (#216). Neither is a zero.
+    {{ speed_hours }} h, written prefill / decode / output — the same figures the Servers and
+    Models pages quote. <em>Served</em> counts the requests it answered in that window: with
+    fewer than {{ speed_min_samples }} of them the row reads <em>cold</em> instead of a speed, and
+    <em>no text</em> when fewer than that many of those replies generated at least
+    {{ speed_min_text_tokens }} tokens — a shorter reply measures scheduling, not generation
+    (#216). Neither is a zero: a measured rate prints as a number.
   </p>
   {% if model_speeds %}
     <div class="table-scroll">
