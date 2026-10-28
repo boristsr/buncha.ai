@@ -70,6 +70,7 @@ at. Nodes whose prose is too short once the markup is lifted out — a tooltip t
 | `--context` | **required.** What the text is for: which page or feature, who reads it, what must not change |
 | `--max-words` | length limit, enforced before the rewrite is shown |
 | `--feedback` | why the last attempt was rejected, sent to the model on the next try |
+| `--candidate` | verify the text in this file instead of asking the model — no key, no call |
 | `--apply` | write the file. Without it the tool only prints |
 | `--model`, `--base-url`, `--api-key`, `--key-file`, `--timeout` | the model call |
 

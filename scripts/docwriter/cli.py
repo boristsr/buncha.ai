@@ -23,7 +23,7 @@ from pathlib import Path
 
 from .gemma import DEFAULT_MODEL, DEFAULT_TIMEOUT_S, RewriteError, complete
 from .nodes import KINDS, Node, extract, find, rel_path
-from .spans import check, guard, word_count
+from .spans import check, check_plain, guard, word_count
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_UI_TARGET = Path("packages/router/src/llm_router/templates")
@@ -117,31 +117,52 @@ def _cmd_rewrite(args: argparse.Namespace, completer: Completer) -> int:
     if node is not None:
         print(f"node    {_describe(node)}")
     print(f"text    {' '.join(original.split())}")
-    print(f"model   {args.model}")
     print(f"context {context}")
 
-    try:
-        rewrite = completer(
-            guarded.prose, base_url=args.base_url, api_key=args.api_key, model=args.model,
-            context=context, max_words=args.max_words, feedback=args.feedback, timeout=args.timeout,
-        )
-    except RewriteError as exc:
-        print(f"model call failed: {exc}", file=sys.stderr)
-        return 1
+    if args.candidate:
+        # A candidate written by hand or by the agent, markup and all: checked the same way, without
+        # a model call and without a key. This is how a fix that the model could not get right —
+        # a paragraph with fourteen repeated placeholders, a phrase a test quotes — still gets verified.
+        candidate_file = Path(args.candidate)
+        if not candidate_file.is_file():
+            print(f"no such --candidate file: {args.candidate}", file=sys.stderr)
+            return 2
+        restored = candidate_file.read_text(encoding="utf-8").strip()
+        print(f"candidate {args.candidate}")
+        failures = check_plain(original, restored, max_words=args.max_words)
+    else:
+        print(f"model   {args.model}")
+        try:
+            rewrite = completer(
+                guarded.prose, base_url=args.base_url, api_key=args.api_key, model=args.model,
+                context=context, max_words=args.max_words, feedback=args.feedback, timeout=args.timeout,
+            )
+        except RewriteError as exc:
+            print(f"model call failed: {exc}", file=sys.stderr)
+            return 1
 
-    failures = check(original, rewrite, max_words=args.max_words)
+        failures = check(original, rewrite, max_words=args.max_words)
+        if failures:
+            print("\nrejected, not offered for use:", file=sys.stderr)
+            for failure in failures:
+                print(f"  - {failure}", file=sys.stderr)
+            print("\nre-run with --feedback saying what to change, or keep the original text.",
+                  file=sys.stderr)
+            return 1
+
+        try:
+            restored = guarded.restore(rewrite)
+        except ValueError as exc:
+            print(f"rejected: protected spans: {exc}", file=sys.stderr)
+            return 1
+
     if failures:
         print("\nrejected, not offered for use:", file=sys.stderr)
         for failure in failures:
             print(f"  - {failure}", file=sys.stderr)
-        print("\nre-run with --feedback saying what to change, or keep the original text.",
-              file=sys.stderr)
-        return 1
-
-    try:
-        restored = guarded.restore(rewrite)
-    except ValueError as exc:
-        print(f"rejected: protected spans: {exc}", file=sys.stderr)
+        if args.candidate:
+            print("\nthe candidate keeps the original's names, numbers and markup; the facts are the "
+                  "reader's question — read it against the code before applying.", file=sys.stderr)
         return 1
 
     print(f"\nrewrite ({word_count(restored)} words)")
@@ -185,6 +206,7 @@ def build_parser() -> argparse.ArgumentParser:
                          help="what the text is for: page or feature, who reads it, what must not change")
     rewrite.add_argument("--max-words", type=int, help="length limit enforced before the rewrite is shown")
     rewrite.add_argument("--feedback", help="why the last attempt was rejected, sent to the model")
+    rewrite.add_argument("--candidate", help="verify this file's text instead of asking the model")
     rewrite.add_argument("--apply", action="store_true", help="write the file; without it nothing changes")
     rewrite.add_argument("--model", default=os.environ.get("LLM_ROUTER_DOCWRITER_MODEL", DEFAULT_MODEL))
     rewrite.add_argument("--base-url", default=os.environ.get("LLM_ROUTER_BASE_URL", "http://127.0.0.1:8000"))
@@ -199,6 +221,9 @@ def main(argv: list[str] | None = None, completer: Completer | None = None) -> i
     args = parser.parse_args(argv)
     if args.command == "list":
         return _cmd_list(args)
+    if args.candidate:
+        # A hand-written candidate is checked without a model, so it needs no key.
+        return _cmd_rewrite(args, completer or complete)
     args.api_key = _resolve_api_key(args)
     if args.api_key is None:
         parser.error("no client key: pass --api-key, --key-file, or set LLM_ROUTER_API_KEY")

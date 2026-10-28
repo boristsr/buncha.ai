@@ -33,7 +33,9 @@ _MIN_WORDS = {"title": 4, "intro": 8, "hint": 4, "md": 8}
 # Markdown block starts that are structure, not prose.
 _SKIP_MD_PREFIXES = ("#", "|", "```", "> ", "<!--", "[![")
 _HEADING_RE = re.compile(r"^#{1,6}\s+(.*)$")
-_MD_WRAP_WIDTH = 100
+# Long nodes are re-wrapped at this width — the width the docs and templates are written at — minus the
+# indent the node sits at. Only happens when the original spanned several lines.
+_WRAP_WIDTH = 118
 _SKIP_DIRS = {".venv", "__pycache__", "node_modules", "data", ".git"}
 
 
@@ -75,18 +77,28 @@ class Node:
     def replace(self, source: str, new_text: str) -> str:
         """``source`` with this node's slice swapped for ``new_text``; everything else untouched.
 
-        A markdown paragraph that was wrapped across lines is wrapped again at the width the repo
-        writes docs at, keeping the first line's indent so a list item stays a list item. Template
-        nodes go back on one line: HTML does not care, and a diff that keeps the surrounding markup
-        intact is worth more than preserving the old manual line breaks.
+        Long text is re-wrapped at the width the repo writes at, keeping the original first line's
+        indent, so a paragraph stays readable in the file and a markdown list item stays a list item.
+        Wrapping happens at spaces, and a protected span (``<code>…</code>``, ``{{ x }}``) contains no
+        space inside it, so no span can be broken across lines. A phrase a test quotes as one substring
+        must still not be wrapped — that is the caller's judgment, and it is why the diff is printed
+        before anything is written.
         """
         old = source[self.start:self.end]
         flat = " ".join(new_text.split())
-        if self.kind == "md" and "\n" in old:
-            indent = old[: len(old) - len(old.lstrip())]
-            replacement = "\n".join(textwrap.wrap(flat, width=_MD_WRAP_WIDTH, subsequent_indent=indent))
-        else:
+        if "\n" not in old:
             replacement = flat
+        else:
+            # A node may begin on the line after its opening tag: keep that break, and keep the
+            # whitespace of its first text line as the indent for every wrapped line.
+            body = old.lstrip("\n")
+            lead = "\n" if old.startswith("\n") else ""
+            indent = body[: len(body) - len(body.lstrip())]
+            trailing = "\n" if old.endswith("\n") else ""  # keep the break before a closing </p>
+            wrapped = textwrap.wrap(
+                flat, width=_WRAP_WIDTH - len(indent), initial_indent=indent, subsequent_indent=indent
+            )
+            replacement = lead + "\n".join(wrapped) + trailing
         return source[:self.start] + replacement + source[self.end:]
 
 

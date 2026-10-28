@@ -15,6 +15,7 @@ candidate; the tool reports what failed so the next attempt can be told what was
 from __future__ import annotations
 
 import re
+from collections import Counter
 from dataclasses import dataclass
 
 # The placeholder shape. Plain ASCII on purpose: a exotic bracket is exactly the kind of character a
@@ -161,6 +162,49 @@ def check(original: str, rewrite: str, *, max_words: int | None = None) -> list[
         failures.append(f"markup characters added: {' '.join(added_markup)}")
 
     if _CJK_RE.search(restored):
+        failures.append("non-English text: rewrite English first, then translate it separately")
+
+    return failures
+
+
+def check_plain(original: str, candidate: str, *, max_words: int | None = None) -> list[str]:
+    """Same verdict on a candidate that is complete text, with markup already in place.
+
+    :func:`check` is for a model's answer, which carries ``[[Pn]]`` markers where the markup was lifted
+    out. A text written or edited by hand has the markup in it, so there is nothing to restore: the two
+    texts are compared as they stand. The protected spans are compared as a multiset rather than in
+    order, because moving ``<strong>cold</strong>`` into a shorter sentence is a legitimate edit while
+    losing a ``{{ … }}`` never is.
+    """
+    failures: list[str] = []
+    before, after = guard(original), guard(candidate)
+
+    lost = Counter(before.spans) - Counter(after.spans)
+    invented = Counter(after.spans) - Counter(before.spans)
+    if lost:
+        failures.append(f"protected spans dropped: {', '.join(sorted(lost))}")
+    if invented:
+        failures.append(f"protected spans added: {', '.join(sorted(invented))}")
+
+    missing_names = identifiers(original) - identifiers(candidate)
+    extra_names = identifiers(candidate) - identifiers(original)
+    if missing_names:
+        failures.append(f"identifiers dropped: {', '.join(sorted(missing_names))}")
+    if extra_names:
+        failures.append(f"identifiers added: {', '.join(sorted(extra_names))}")
+
+    lost_numbers = numbers(original) - numbers(candidate)
+    if lost_numbers:
+        failures.append(f"numbers dropped: {', '.join(sorted(lost_numbers))}")
+
+    if max_words is not None and word_count(candidate) > max_words:
+        failures.append(f"too long: {word_count(candidate)} words, limit {max_words}")
+
+    added_markup = [char for char in _FORBIDDEN_CHARS if char in after.prose]
+    if added_markup:
+        failures.append(f"markup characters added outside a protected span: {' '.join(added_markup)}")
+
+    if _CJK_RE.search(candidate):
         failures.append("non-English text: rewrite English first, then translate it separately")
 
     return failures

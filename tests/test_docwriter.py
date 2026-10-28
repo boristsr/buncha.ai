@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 from scripts.docwriter import gemma, nodes
 from scripts.docwriter.cli import main
-from scripts.docwriter.spans import check, guard, identifiers, word_count
+from scripts.docwriter.spans import check, check_plain, guard, identifiers, word_count
 
 TEMPLATE = """<h1>Servers</h1>
 <p class="muted">
@@ -133,6 +133,80 @@ def test_a_dropped_number_is_a_finding():
 
 def test_a_protected_span_counts_as_one_word():
     assert word_count("<code>queue_wait_timeout_s</code> bounds the queue") == 4
+
+
+def test_a_hand_written_candidate_is_checked_with_the_same_rules():
+    original = ("Excludes a <code>degraded</code> server from routing (#143) and retried after 3 failures.")
+    # Moving the markup earlier in the sentence is a legitimate edit.
+    assert check_plain(original, "A <code>degraded</code> server is excluded from routing (#143), "
+                                  "retried after 3 failures.") == []
+    assert any("protected spans dropped" in f
+               for f in check_plain(original, "Excludes a degraded server from routing (#143), "
+                                              "retried after 3 failures."))
+    assert any("identifiers dropped" in f
+               for f in check_plain(original, "Excludes a <code>degraded</code> server, retried "
+                                              "after 3 failures."))
+    assert any("numbers dropped" in f
+               for f in check_plain(original, "Excludes a <code>degraded</code> server from routing "
+                                              "(#143), retried after a few failures."))
+    assert any("too long" in f for f in check_plain(original, " ".join(["word"] * 25), max_words=20))
+    # Markup outside a protected span is still refused, even though the candidate has markup already.
+    assert any("markup characters added outside" in f
+               for f in check_plain(original, 'Excludes a <code>degraded</code> server <b>(#143)</b>, '
+                                              "retried after 3 failures."))
+
+
+def test_a_candidate_written_by_the_agent_is_verified_without_a_model(tmp_path, capsys):
+    path = _write(tmp_path, "servers.html", TEMPLATE)
+    candidate = _write(tmp_path, "candidate.txt",
+                       "Probe the engine again: re-detect its engine family and re-read context and "
+                       "capabilities for every advertised model.")
+    assert main(["rewrite", "--path", str(path), "--line", "8", "--kind", "title",
+                 "--context", "Admin tooltip.", "--candidate", str(candidate)],
+                completer=_fake_completer("must not be called")) == 0
+    assert path.read_text(encoding="utf-8") == TEMPLATE, "--candidate still does not write without --apply"
+    out = capsys.readouterr().out
+    assert "candidate " in out and "Probe the engine again" in out and "not written" in out
+    assert "--- a/" in out and "+++ b/" in out
+
+
+def test_a_rejected_candidate_is_not_written(tmp_path, capsys):
+    path = _write(tmp_path, "servers.html", TEMPLATE)
+    candidate = _write(tmp_path, "candidate.txt",
+                       "Probe the engine again, per #99, and re-read its advertised models list now.")
+    assert main(["rewrite", "--path", str(path), "--line", "8", "--kind", "title", "--context", "Tip.",
+                 "--candidate", str(candidate), "--apply"]) == 1
+    assert path.read_text(encoding="utf-8") == TEMPLATE
+    assert "identifiers added" in capsys.readouterr().err
+
+
+def test_a_candidate_needs_no_client_key(tmp_path):
+    path = _write(tmp_path, "servers.html", TEMPLATE)
+    candidate = _write(tmp_path, "candidate.txt",
+                       "Probe the engine again and re-read its advertised model list.")
+    assert main(["rewrite", "--path", str(path), "--line", "8", "--kind", "title", "--context", "Tip.",
+                 "--candidate", str(candidate), "--apply"]) == 0
+    assert "Probe the engine again" in path.read_text(encoding="utf-8")
+
+
+def test_a_missing_candidate_file_is_reported(tmp_path, capsys):
+    path = _write(tmp_path, "servers.html", TEMPLATE)
+    assert main(["rewrite", "--path", str(path), "--line", "8", "--kind", "title", "--context", "Tip.",
+                 "--candidate", str(tmp_path / "absent.txt")]) == 2
+    assert "no such --candidate file" in capsys.readouterr().err
+
+
+def test_a_multi_line_node_is_wrapped_back_so_the_file_stays_readable(tmp_path):
+    body = " ".join(["sentence"] * 40)
+    path = _write(tmp_path, "long.html", f'<p class="muted">\n  {body}\n</p>\n')
+    source = path.read_text(encoding="utf-8")
+    node = next(n for n in nodes.extract(path, tmp_path) if n.kind == "intro")
+    updated = node.replace(source, " ".join(["word"] * 40))
+    assert updated.startswith('<p class="muted">\n')
+    assert all(len(line) <= nodes._WRAP_WIDTH for line in updated.splitlines())
+    assert all(line.startswith("  ") for line in updated.splitlines()[1:-1]), "the indent is kept"
+    assert updated.endswith("\n</p>\n")
+    assert updated.splitlines()[1].startswith("  word word")
 
 
 # --- extraction --------------------------------------------------------------------------------
