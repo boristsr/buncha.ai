@@ -90,7 +90,8 @@ static datacenter behind it.
 - Signup is **open by default**: a visitor with no invite code creates a pending request an
   admin approves on the Users page (`allow_public_signup = true`, `signup_auto_approve = false`).
   Set `signup_auto_approve` to approve codeless signups immediately, or `allow_public_signup`
-  to `false` to gate every account behind a single-use invite code.
+  to `false` to gate every account behind an invite code. A code is single-use by default
+  (`max_uses = 1`); an admin can mint one with more uses and a name for a campaign.
 - Full REST admin API (`/admin/api/v1`) plus JSON/YAML config export/import and first-boot
   seeding from `config.yaml` — the whole system is **configurable by an AI agent**, including a
   bundled **MCP server** that exposes the admin API as agent tools (see [`docs/mcp.md`](docs/mcp.md)).
@@ -138,7 +139,7 @@ the `Secure` flag. A standalone TLS stack (nginx + certbot) is available with
 Register the server in the admin panel (tunnel mode) and the UI prints a copy-paste command:
 
 ```bash
-# The generated name is <agent_container_name>-<server name>-<id> (command.py:41-55),
+# The generated name is <agent_container_name>-<server name>-<id> (command.py:38-55),
 # so two servers reusing a friendly name still get distinct containers.
 docker run -d --name llm-router-agent-gpu1-7 --restart unless-stopped \
   --network host \

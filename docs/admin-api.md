@@ -729,7 +729,7 @@ Both are scoped like the server CRUD surface: an admin sees every server, a norm
   user into a tombstone, revokes their keys (cache cleared), tombstones their servers and their
   virtual profiles, and deletes grants *to* them. All four gaps that audit found are now implemented
   (#168), in one cascade (`admin/cascade.py`):
-  - **the live tunnel socket is closed on tombstone** (`cascade.py:43-71`, called from
+  - **the live tunnel socket is closed on tombstone** (`cascade.py:43-73`, called from
     `admin/servers.py:548`), so the agent's WebSocket drops at once instead of surviving until its next
     handshake, and reconnects are refused because the token hash is wiped;
   - **virtual profiles are tombstoned with their grant rows wiped** (`cascade.py:176-183`), so a shared
