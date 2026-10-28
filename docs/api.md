@@ -454,7 +454,12 @@ without making such a request serveable here. Per-door capability shapes:
 (its probe rides the `/v1/messages` route, so a count never loads a JIT model). If no eligible
 engine implements the route, the router answers a heuristic
 `{"input_tokens": N, "estimated": true}` instead of failing. `max_tokens` is not required; only
-`model` and `messages` are.
+`model` and `messages` are. That fallback keys on an engine answering *no such route* — 404, 405, 406
+or 501. An engine that answers the path but reports the failure *inside a success status* is relayed as
+plain pass-through instead: LM Studio's shim, for example, replies `200 {"error": "Unexpected endpoint or
+method. (POST /v1/messages/count_tokens)"}`, so the client receives a body with no `input_tokens` to read
+and the requestlog keeps a 200 row with no usage that still credits the server. Whether the count route
+should treat that shape as a missing endpoint and fall back to the estimate is open, tracked as **#231**.
 
 **Errors.** Router-generated errors render in the envelope of the door they happened at. The
 §7 OpenAI table above describes the OpenAI door unchanged; at the Messages door the same
