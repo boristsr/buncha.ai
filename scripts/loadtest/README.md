@@ -57,7 +57,14 @@ uv run python -m scripts.loadtest.mint_key revoke --id 7   # soft revoke: sets r
 ```
 
 `revoke` sets `revoked_at` (exactly like the admin API) rather than deleting the row: a key that
-already has `RequestLog` rows cannot be hard-deleted without a foreign-key violation.
+already has `RequestLog` rows cannot be hard-deleted without a foreign-key violation. It also defaults
+the new key's `priority` to `high` — deliberate for a load client, so its traffic is not queued behind
+background keys.
+
+`mint_key` opens the router's **own database** (`llm_router.db`, i.e. its `data_dir`), so it works only
+where that DB lives — the machine running the router. Against a remote router, mint through the admin
+API instead: `POST /admin/api/v1/keys` (`{"name": …, "priority": "high"}`, key shown once) and
+`DELETE /admin/api/v1/keys/{id}` to revoke it (`admin/keys.py:50,131`).
 
 ## Subcommands
 
@@ -82,8 +89,10 @@ An **availability refusal is terminal and never re-routed** (#214): `queue_full`
 are the router's capacity answer, not a route signal. Re-booking them doubled the offered load on the
 server that had just refused, turned a queue refusal into a fabricated request-shape 400 on the flipped
 route, and recorded the flip's transport instead of the one the run sent — run D measured 2.01 refusal
-rows per client refusal against a router that had only ever said `queue_full`. Transport failures are
-terminal for the same reason: the request never reached a route to misclassify.
+rows per client refusal against a router that had only ever said `queue_full`. The #64 capability denial
+(`capability_not_supported`) is terminal for the same reason: every candidate had already answered
+*false*, so the other route holds the same answer (`client.py:170-186` is the never-flip set). Transport
+failures are terminal too: the request never reached a route to misclassify.
 
 ## Common flags
 
@@ -119,10 +128,12 @@ Batchsoak: `--duration SECONDS` (default 3600 = 1h)  `--concurrency N` (default 
           `--sticky-min/--sticky-max N` (default 15..28 requests per model phase)  `--max-tokens N` (default 24)
           `--no-warmup`  `--burst-every SECONDS` (default 300; 0 disables)  `--burst-k N` (default 4)
           `--quiet SECONDS` (default 30)  `--drain-grace SECONDS` (default 120)  `--no-weight`
+          `--report-interval SECONDS` (default 30, same as Soak)
           `--cool-off`/`--cool-off-after`/`--cool-off-max`/`--failfast-after`/`--failfast-timeout`/
           `--stream-stall-timeout` as for Soak
           `--retry-after-max SECONDS` (default 30; 0 disables — #182, see "Batch-affinity soak")
-          `--admin-token TOKEN` (opt-in read-only per-server attribution)  `--json-out PATH`
+          `--admin-token TOKEN` (opt-in read-only per-server attribution; or LLM_ROUTER_ADMIN_TOKEN)
+          `--json-out PATH` (opened truncated at run start, then one line appended per checkpoint)
           `--stream-pct PCT` (#126): mix transports per request — see "Batch-affinity soak" below
           `--bare-pct PCT` (#200): mix model-id forms per request — see "Batch-affinity soak" below
           `--per-server-concurrency N` / `--fair-server` (#200): one fairness lane per server with N
@@ -155,7 +166,7 @@ latency_ms: mean=… min=… p50=… p95=… p99=… max=…
 reconnects(transport): N  max_consecutive_failures: N
 attribution: 4xx_probe_or_request=N  5xx_upstream=N  transport=N
 fault buckets: availability=N  engine=N  transport=N      # #134 — every failure, exactly one bucket
-queue_events(503+504)=N                     # stress / soak only
+queue_events(503+504)=N                     # stress, soak, batchsoak final lines + features' queue report
 transport mix: N/M requests rode the SSE path (P%)      # only when a run genuinely mixed transports
 [json] requests=… ok=… rate=…%  status: …  errors: …  latency_ms p50=… p95=…
 [stream] requests=… ok=… rate=…%  status: …  errors: …  latency_ms p50=… p95=…  ttfb_ms p50=… p95=…
@@ -243,11 +254,17 @@ uv run python -m scripts.loadtest features --key-file /tmp/lr_key.txt --filter a
 
 ## Reasoning-effort comparison (`reasoning`, #97)
 
-The knob under test is the OpenAI-compatible **`reasoning_effort`** request field. The router
-forwards client bodies to the engine **verbatim** (only `model` is rewritten), so the field reaches
-the engine untouched and a rejection comes back as the engine's own 4xx — which the mode attributes
-as *knob rejection*, separately from a model fault. `--knob` renames the field for engines that
-spell the equivalent differently (thinking budgets etc.).
+The knob under test is the OpenAI-compatible **`reasoning_effort`** request field. The router rewrites
+`model` on the chat routes and otherwise relays the client's body — so the knob reaches the engine
+untouched and a rejection comes back as the engine's own 4xx, which the mode attributes as *knob
+rejection*, separately from a model fault. `--knob` renames the field for engines that spell the
+equivalent differently (thinking budgets etc.). Two router behaviours do touch that body, and neither
+can rewrite the knob: it fills a **missing** field from the candidate's stored generation defaults
+(#150, fill-missing only — a field the client sent is never overwritten, `proxy/router.py:1041`), and on
+SSE streams it adds `stream_options.include_usage` for the live-verified families (`lmstudio`, `omlx`)
+when the client did not set it, then strips the extra usage chunk from the relay (#159,
+`proxy/router.py:229-232`). Read `IGNORED` with the first of those in mind: a model row carrying stored
+defaults is a confounder, so compare against the knob-less baseline row the mode always sends first.
 
 Per model, one **fixed question** is asked repeatedly — the *only* thing varied is the effort value:
 
@@ -331,7 +348,7 @@ uv run python -m scripts.loadtest realtime --key-file /tmp/lr_key.txt --filter a
 ## Choosing load shape (engines are small)
 
 The advertised model surface is usually **much larger** than the fleet can serve at once: each server
-has a low `max_concurrent` (real hosts are tuned to 1–2, not the schema default of 8), and LM
+has a low `max_concurrent` (the schema default is **1**, #145, and real hosts are tuned to 1–2), and LM
 Studio / oMLX **load and evict** models between requests. Two consequences matter for a meaningful run:
 
 - A probe/soak over the **entire** advertised surface forces the engines to cold-load many models —
@@ -365,9 +382,10 @@ fleet can actually serve concurrently.
 **Medium churn is the maintainer's default real-engine soak shape (B5 direction, 2026-10-22).**
 The two extremes have both been measured: switch every request (uniform soak — B4a's thrash) and
 never switch (B5's single-model pin — clean queue/priority signal, but the engines never swap).
-For realistic engine load go between them: `--sticky-min 1 --sticky-max 100` — each worker stays
-on one model for a random 1–100 requests, then switches to a *different* model (the re-pick
-excludes the current one, so every phase end is a real swap). Start chat-only (`--filter <chat
+For realistic engine load go between them **on `batchsoak`, which owns the sticky flags**:
+`--sticky-min 1 --sticky-max 100` — each worker stays on one model for a random 1–100 requests, then
+switches to a *different* model (the re-pick excludes the current one, `batchsoak.py:400`, so every
+phase end is a real swap). Start chat-only (`--filter <chat
 family>`) before adding embeddings to the churn pool, and calibrate prompt/`--max-tokens` so the
 engines actually generate — B5's hello prompt made oMLX answer in ~1.4 completion tokens, which
 measures dispatch, not the engine.
@@ -397,10 +415,10 @@ and then read the transport line accordingly. The same rule governs `--failfast-
 its default 70 s sits **above** the 60 s queue timeout, so an armed fail-fast cuts genuinely wedged
 attempts without miscounting a legitimate queue drain as a stall.
 
-**One fresh key per run.** Mint a throwaway key per run (`mint_key create --name <ticket>-<date>`,
-see "Authentication") so the run's `RequestLog` rows are tagged with that key: post-run
-reconciliation isolates one run at a time (see "Reconciling with the requestlog" below), and
-revoking it afterwards makes the run self-cleaning.
+**One fresh key per run.** Mint a throwaway key per run (`mint_key create --name <ticket>-<date>` on the
+router's own machine, or `POST /admin/api/v1/keys` against a remote one — see "Authentication") so the
+run's `RequestLog` rows are tagged with that key: post-run reconciliation isolates one run at a time
+(see "Reconciling with the requestlog" below), and revoking it afterwards makes the run self-cleaning.
 
 ## Reconciling client numbers with the server-side requestlog
 
@@ -465,17 +483,21 @@ kind* of outage it was:
   legitimately draining a queue and tallied them as transport stalls — inflating the fault ledger and
   abandoning slots the drain had already paid for.
 - **Per-model cool-off, escalating:** a model failing `--cool-off-after` (default 3) requests in a row
-  is skipped from the pick pool, printed as a `[cool-off] <model>` checkpoint. The window *escalates*:
+  is skipped from the pick pool. `batchsoak` prints the event as a `[cool-off] <model> for Ns …` line
+  (`batchsoak.py:390`); plain `soak` reports it as the `cooling_off=N` count in each checkpoint and
+  totals `cool_off_events` in the final summary. The window *escalates*:
   each successive cool-off of the same model doubles it (`--cool-off` base, default 60 s, growing
   60 → 120 → 240 … up to `--cool-off-max`, default 900 s), and the model's own next success resets
   the ladder to zero. Run B2's flat 60 s windows re-probed a dead 2080ti host **5,503 times in 4 h**
   while its reload churn degraded the healthy half of the fleet; escalation backs the probe rate off
   geometrically instead, without ever stopping the measurement — when *every* model cools off, picks
   continue anyway, and `cool_off_events` counts how often cooling fired.
-- **Retry-After deferral (`--retry-after-max`, default 30 s; 0 disables, #182):** the router's warm-gate
-  refusals (503 `model_warming` and friends) carry a `Retry-After` telling the client when the candidate
-  becomes re-checkable. A refusal hinting within the cap is treated as a *scheduled deferral*, not a
-  verdict: batchsoak sleeps the hint (plus ≤1 s jitter), then re-issues the same request **once**. The
+- **Retry-After deferral (`--retry-after-max`, default 30 s; 0 disables, #182 — batchsoak only):** several
+  of the router's refusals carry a `Retry-After` telling the client when to come back — the warm gate's
+  `503 model_warming` (`proxy/router.py:1298`), `503 queue_full` which hints 1 s (`routing/scheduler.py:442`),
+  a rate-cap `429` (`proxy/ratelimit.py:62`), and a relayed engine 503 that keeps its own hint
+  (`proxy/router.py:1183,1234`). A refusal hinting within the cap is treated as a *scheduled deferral*,
+  not a verdict: batchsoak sleeps the hint (plus ≤1 s jitter), then re-issues the same request **once**. The
   re-issued request never starts past the issue deadline (deferrals are never issued into the quiet
   drain), only the final outcome books cool-off/stats — a deferral the client honored does not advance
   the outage ladder and `requests` counts the logical request once. Hints above the cap, transport
@@ -615,11 +637,14 @@ mode replaces that pool with **one lane per server, `N` sticky workers each** (`
 - **Virtual profiles are spread round-robin across lanes.** A profile is served by whichever of its
   member servers the router picks, not by one lane's server, so a lane's numbers are the load it
   *offered*, not the server that *served* — say so in a report rather than implying otherwise.
-- The report adds per-lane requests/latency/faults (`[server] requests=…`), checkpoints add a
+- The report adds a `fairness lanes: N server(s) x N worker(s) = … workers, ids per lane: <server>=N`
+  header followed by one `[<server>] requests=… ok=… …` line per lane, checkpoints add a
   `[lanes]` line, and `--json-out` adds `lanes`. The header always states the active lane pin, so a
   report cannot present lane numbers whose placement meaning is ambiguous. With `--admin-token` the
-  final summary also prints each lane as `workers/max_concurrent=ratio` — equal workers is what the mode guarantees, the ratio
-  is what says which server is actually **saturated** rather than which one the tool loaded hardest.
+  final summary also prints each lane's offered load as `<server>=workers/max_concurrent=ratio x`
+  (`batchsoak.py:176-191`) — equal workers is what the mode guarantees, the ratio is what says which
+  server is actually **saturated** rather than which one the tool loaded hardest. Without the token
+  that line says `capacity unknown` per lane, because `max_concurrent` comes from the admin snapshot.
 - `--concurrency` is unused in this mode; the run prints `workers=lane_count × N`. 0 (the default)
   keeps the shared pool, so existing run scripts are unchanged.
 
