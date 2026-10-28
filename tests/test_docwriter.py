@@ -1,0 +1,352 @@
+"""#109: the docwriter tool's own behaviour — guarding, checking, extracting, and never writing early.
+
+The tool's job is the fourth step of a four-step workflow (copy -> rewrite with context -> the agent
+verifies -> replace), and the parts a model cannot be trusted with are the ones tested here: the markup
+and template expressions inside a UI string must survive a rewrite untouched, a rewrite that renames or
+invents an identifier must be refused rather than shown as a candidate, and the file must not change
+until ``--apply`` says so.
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+from scripts.docwriter import gemma, nodes
+from scripts.docwriter.cli import main
+from scripts.docwriter.spans import check, guard, identifiers, word_count
+
+TEMPLATE = """<h1>Servers</h1>
+<p class="muted">
+  Engines the router knows about. A <code>degraded</code> server is excluded from routing and retried
+  automatically; see the health section (#143) for the threshold.
+</p>
+{% for s in servers %}
+  <span class="status" title="{% if s.status.value == 'degraded' %}The health monitor cannot reach {{ s.name }}; requests skip it and the probe retries.{% endif %}">{{ s.status.value }}</span>
+  <button class="btn-secondary" title="Re-probe the engine now: re-detect its engine family and re-read context and capabilities for every advertised model.">Refresh models</button>
+{% endfor %}
+<small class="hint">{{ SLUG_HINT }}</small>
+<small class="hint">Stored encrypted in the router and sent to the engine as <code>Authorization: Bearer …</code>.</small>
+"""
+
+DOC = """# Deployment
+
+Headings are not prose.
+
+| col | col |
+|---|---|
+| a | b |
+
+```
+code fence content
+```
+
+The router reads its configuration from environment variables prefixed ``LLM_ROUTER_``, and every
+value has a default so a bare ``llm-router`` start works. ``queue_wait_timeout_s`` bounds how long a
+request waits for a free slot before the router answers 504.
+
+- A list item that is long enough prose to be worth rewriting on its own for the review.
+"""
+
+
+def _write(root: Path, name: str, content: str) -> Path:
+    path = root / name
+    path.write_text(content, encoding="utf-8")
+    return path
+
+
+# --- protected spans ---------------------------------------------------------------------------
+
+def test_the_markup_and_template_inside_a_string_is_protected():
+    text = 'The health monitor cannot reach {{ s.name }}; it uses <code>degraded</code> and retries.'
+    guarded = guard(text)
+    assert guarded.spans == ("{{ s.name }}", "<code>degraded</code>")
+    assert "{{" not in guarded.prose and "<code>" not in guarded.prose
+    assert "[[P0]]" in guarded.prose and "[[P1]]" in guarded.prose
+
+
+def test_restore_puts_every_span_back_in_place():
+    text = 'Read <code>queue_wait_timeout_s</code> before the 504.'
+    guarded = guard(text)
+    assert guarded.restore('Check [[P0]] first; the router answers 504.') == \
+        'Check <code>queue_wait_timeout_s</code> first; the router answers 504.'
+
+
+def test_a_lost_duplicated_or_invented_placeholder_is_refused():
+    guarded = guard("A <code>x</code> and {{ y }}")
+    with pytest.raises(ValueError, match="missing"):
+        guarded.restore("A [[P0]] and nothing else")
+    with pytest.raises(ValueError, match="duplicated"):
+        guarded.restore("[[P0]] [[P0]] [[P1]]")
+    with pytest.raises(ValueError, match="invented"):
+        guarded.restore("[[P0]] [[P1]] [[P2]]")
+
+
+def test_text_that_already_holds_a_placeholder_is_not_guessed_at():
+    with pytest.raises(ValueError, match="already contains"):
+        guard("literal [[P0]] in the source")
+
+
+# --- deterministic checks ----------------------------------------------------------------------
+
+def test_a_rewrite_that_keeps_the_facts_passes():
+    original = "The health monitor excludes a degraded server from routing (#143)."
+    assert check(original, "A degraded server is excluded from routing (#143).") == []
+
+
+def test_a_renamed_setting_or_path_is_rejected():
+    original = "The router answers 504 when queue_wait_timeout_s expires, per docs/deployment.md."
+    failures = check(original, "The router answers 504 when the queue timeout expires.")
+    assert any("queue_wait_timeout_s" in f for f in failures)
+    assert any("docs/deployment.md" in f for f in failures)
+
+
+def test_an_invented_identifier_is_rejected_even_when_the_prose_is_clean():
+    failures = check("Requests queue until a slot frees.", "Requests queue until a slot frees "
+                                                          "under max_concurrent per #99.")
+    assert any("identifiers added" in f for f in failures)
+
+
+def test_ordinary_abbreviations_are_not_identifiers():
+    assert check("The engine, e.g. vLLM, streams SSE.", "For example an engine such as vLLM streams SSE.") == []
+
+
+def test_prose_that_happens_to_use_a_slash_is_not_a_path():
+    assert identifiers("and/or a token") == set()
+
+
+def test_the_length_limit_is_enforced_before_a_rewrite_is_shown():
+    original = "Re-probe the engine now and re-read the advertised model list."
+    assert check(original, "Probe the engine again and re-read its models.", max_words=20) == []
+    assert any("too long" in f for f in check(original, " ".join(["word"] * 25), max_words=20))
+
+
+def test_markup_characters_and_cjk_are_both_refused():
+    original = "The router reads LLM_ROUTER_PORT."
+    assert any("markup characters" in f for f in check(original, 'The router reads LLM_ROUTER_PORT as <b>text</b>.'))
+    assert any("non-English" in f for f in check(original, "路由器读取 LLM_ROUTER_PORT."))
+
+
+def test_a_dropped_number_is_a_finding():
+    assert any("numbers dropped" in f for f in check("Retried after 3 failures.", "Retried after a few failures."))
+
+
+def test_a_protected_span_counts_as_one_word():
+    assert word_count("<code>queue_wait_timeout_s</code> bounds the queue") == 4
+
+
+# --- extraction --------------------------------------------------------------------------------
+
+def test_list_finds_tooltips_intros_and_hints(tmp_path):
+    _write(tmp_path, "servers.html", TEMPLATE)
+    found = nodes.extract(tmp_path / "servers.html", tmp_path)
+    kinds = [(n.kind, n.line) for n in found]
+    assert ("intro", 2) in kinds
+    assert ("hint", 11) in kinds
+    titles = [n for n in found if n.kind == "title"]
+    assert len(titles) == 2, "the Jinja-condoled tooltip and the Refresh models tooltip"
+    assert any(n.line == 7 for n in titles)
+    refresh = next(n for n in titles if "Refresh models" in n.text or "Re-probe" in n.text)
+    assert refresh.prose_words >= 4
+    assert refresh.protected_spans == 0
+
+
+def test_a_node_that_is_only_a_template_expression_is_not_offered(tmp_path):
+    _write(tmp_path, "servers.html", TEMPLATE)
+    found = nodes.extract(tmp_path / "servers.html", tmp_path)
+    assert all("SLUG_HINT" not in n.text for n in found)
+
+
+def test_a_node_carries_its_surrounding_markup_as_protected_spans(tmp_path):
+    _write(tmp_path, "servers.html", TEMPLATE)
+    intro = next(n for n in nodes.extract(tmp_path / "servers.html", tmp_path) if n.kind == "intro")
+    assert intro.protected_spans == 1
+    assert intro.prose_words > 10
+
+
+def test_markdown_paragraphs_carry_their_heading(tmp_path):
+    _write(tmp_path, "deployment.md", DOC)
+    found = nodes.extract(tmp_path / "deployment.md", tmp_path)
+    texts = [n.text for n in found]
+    assert any("LLM_ROUTER_" in t for t in texts)
+    assert any("queue_wait_timeout_s" in t for t in texts)
+    assert all(n.note == "Deployment" for n in found)
+    assert all("code fence content" not in n.text for n in found), "fenced code is not prose"
+    assert all(n.kind == "md" for n in found)
+    assert all("| col |" not in n.text for n in found), "a table is not prose"
+
+
+def test_replace_touches_only_the_node_and_rewraps_markdown(tmp_path):
+    path = _write(tmp_path, "deployment.md", DOC)
+    source = path.read_text(encoding="utf-8")
+    node = next(n for n in nodes.extract(path, tmp_path) if "queue_wait_timeout_s" in n.text)
+    updated = node.replace(source, "Set ``LLM_ROUTER_*`` variables to configure the router. Every value "
+                                    "has a default, so a bare ``llm-router`` start works. A request "
+                                    "waiting for a slot gets 504 after ``queue_wait_timeout_s``.")
+    assert updated != source
+    assert "# Deployment" in updated and "```" in updated and "| col |" in updated
+    assert node.text not in updated
+    changed = [a for a, b in zip(source.splitlines(), updated.splitlines(), strict=False) if a != b]
+    assert changed, "the swap is visible as changed lines"
+
+
+# --- the CLI: nothing is written silently ------------------------------------------------------
+
+def _fake_completer(reply: str):
+    calls: list[dict] = []
+
+    def _complete(prose, **kwargs):
+        calls.append({"prose": prose, **kwargs})
+        return reply
+
+    _complete.calls = calls  # type: ignore[attr-defined]
+    return _complete
+
+
+def _rewrite_args(path: Path, line: int, extra: list[str] | None = None) -> list[str]:
+    return ["rewrite", "--path", str(path), "--line", str(line), "--context", "Admin tooltip.",
+            "--api-key", "sk-lr-test", *(extra or [])]
+
+
+def test_rewrite_prints_a_diff_and_writes_nothing_without_apply(tmp_path, capsys):
+    path = _write(tmp_path, "servers.html", TEMPLATE)
+    completer = _fake_completer("Probe the engine again and re-read its advertised models.")
+    assert main([*_rewrite_args(path, 8), "--kind", "title"], completer=completer) == 0
+    written = path.read_text(encoding="utf-8")
+    assert written == TEMPLATE, "without --apply the file is untouched"
+    out = capsys.readouterr().out
+    assert "not written" in out
+    assert "--- a/" in out and "+++ b/" in out
+    assert "Probe the engine again" in out
+    # The model saw the prose with placeholders, never the markup.
+    assert "<code>" not in completer.calls[0]["prose"]
+    assert completer.calls[0]["context"] == "Admin tooltip."
+
+
+def test_rewrite_writes_only_when_asked(tmp_path):
+    path = _write(tmp_path, "servers.html", TEMPLATE)
+    assert main(_rewrite_args(path, 8, ["--apply"]),
+                completer=_fake_completer("Probe the engine again and re-read its advertised models.")) == 0
+    assert "Probe the engine again" in path.read_text(encoding="utf-8")
+    assert "Re-probe the engine now" not in path.read_text(encoding="utf-8")
+
+
+def test_a_failed_check_means_no_diff_and_no_write(tmp_path, capsys):
+    path = _write(tmp_path, "servers.html", TEMPLATE)
+    assert main(_rewrite_args(path, 8, ["--apply", "--max-words", "5"]),
+                completer=_fake_completer("Probe again and re-read the advertised models list now.")) == 1
+    assert path.read_text(encoding="utf-8") == TEMPLATE
+    assert "rejected" in capsys.readouterr().err
+
+
+def test_a_model_failure_is_reported_rather_than_falling_back_to_the_original(tmp_path, capsys):
+    path = _write(tmp_path, "servers.html", TEMPLATE)
+
+    def _broken(prose, **kwargs):
+        raise gemma.RewriteError("gemma answered 503")
+
+    assert main(_rewrite_args(path, 8), completer=_broken) == 1
+    assert path.read_text(encoding="utf-8") == TEMPLATE
+    assert "503" in capsys.readouterr().err
+
+
+def test_a_bare_string_is_rewritten_without_a_file(tmp_path, capsys):
+    assert main(["rewrite", "--text", "The router answers 504 when queue_wait_timeout_s expires.",
+                 "--context", "Docs sentence about queueing.", "--api-key", "sk-lr-test"],
+                completer=_fake_completer("A request that waits too long gets 504 from the router "
+                                          "(queue_wait_timeout_s).")) == 0
+    out = capsys.readouterr().out
+    assert "no --path" in out and "queue_wait_timeout_s" in out
+
+
+def test_an_unknown_node_line_is_not_guessed_at(tmp_path, capsys):
+    path = _write(tmp_path, "servers.html", TEMPLATE)
+    assert main(_rewrite_args(path, 999), completer=_fake_completer("whatever")) == 2
+    assert "no rewriteable node" in capsys.readouterr().err
+
+
+def test_context_is_required_because_it_is_what_stops_invention(tmp_path, capsys):
+    assert main(["rewrite", "--text", "Some text about #143.", "--context", "   ",
+                 "--api-key", "sk-lr-test"], completer=_fake_completer("x")) == 2
+    assert "--context is required" in capsys.readouterr().err
+
+
+def test_list_is_script_ready(tmp_path, capsys):
+    _write(tmp_path, "servers.html", TEMPLATE)
+    assert main(["list", "--path", str(tmp_path), "--kind", "title,hint", "--json"]) == 0
+    rows = json.loads(capsys.readouterr().out)
+    assert rows and all(r["kind"] in ("title", "hint") for r in rows)
+    assert all(r["words"] >= 4 for r in rows)
+    assert {"kind", "path", "line", "words", "spans", "text"} <= set(rows[0])
+
+
+def test_list_rejects_an_unknown_kind(tmp_path, capsys):
+    assert main(["list", "--path", str(tmp_path), "--kind", "tooltip"]) == 2
+    assert "unknown --kind" in capsys.readouterr().err
+
+
+# --- the model call ----------------------------------------------------------------------------
+
+def test_the_prompt_carries_the_context_the_limit_and_the_last_rejection():
+    prompt = gemma.build_user_prompt("Some [[P0]] prose.", "Settings label for admins.", 30,
+                                     "It added a claim about retries.")
+    assert "Settings label for admins." in prompt
+    assert "at most 30 words" in prompt
+    assert "retries" in prompt
+    assert "[[P0]]" in prompt
+    assert "ticket numbers like #140" in gemma.SYSTEM_PROMPT
+
+
+class _Response:
+    def __init__(self, status_code: int, payload: dict | None = None, text: str = "") -> None:
+        self.status_code = status_code
+        self._payload = payload or {}
+        self.text = text
+
+    def json(self) -> dict:
+        return self._payload
+
+
+class _Client:
+    def __init__(self, response: _Response) -> None:
+        self.response = response
+        self.request: dict = {}
+        self.closed = False
+
+    def post(self, url, headers=None, json=None):
+        self.request = {"url": url, "headers": headers, "json": json}
+        return self.response
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def test_the_call_is_one_completion_request_through_the_proxy():
+    client = _Client(_Response(200, {"choices": [{"message": {"content": "  The new text.  "}}]}))
+    text = gemma.complete("Old [[P0]] text", base_url="http://router", api_key="sk-lr-x",
+                          model="box-anon/gemma-4-26B-A4B-it-MLX-8bit", context="A hint.",
+                          client=client)
+    assert text == "The new text."
+    assert client.request["url"] == "/v1/chat/completions"
+    assert client.request["headers"]["Authorization"] == "Bearer sk-lr-x"
+    assert client.request["json"]["model"] == "box-anon/gemma-4-26B-A4B-it-MLX-8bit"
+    assert client.closed is False, "an injected client is the caller's; the tool closes only its own"
+
+
+def test_a_fenced_or_quoted_answer_is_stripped_to_the_text():
+    for reply in ('```\nThe new text.\n```', '"The new text."', "```text\nThe new text.\n```"):
+        client = _Client(_Response(200, {"choices": [{"message": {"content": reply}}]}))
+        assert gemma.complete("x", base_url="u", api_key="k", model="m", context="c",
+                              client=client) == "The new text."
+
+
+def test_an_error_or_an_empty_answer_is_a_failure_not_an_empty_rewrite():
+    with pytest.raises(gemma.RewriteError, match="404"):
+        gemma.complete("x", base_url="u", api_key="k", model="gemma-missing", context="c",
+                       client=_Client(_Response(404, text="model not found")))
+    with pytest.raises(gemma.RewriteError, match="empty"):
+        gemma.complete("x", base_url="u", api_key="k", model="m", context="c",
+                       client=_Client(_Response(200, {"choices": [{"message": {"content": "   "}}]})))
+    with pytest.raises(gemma.RewriteError, match="shape"):
+        gemma.complete("x", base_url="u", api_key="k", model="m", context="c",
+                       client=_Client(_Response(200, {})))

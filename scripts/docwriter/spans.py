@@ -1,0 +1,166 @@
+"""Protected spans and the deterministic checks — the half of #109 a model must not be trusted with.
+
+A UI string in a Jinja template is prose with markup and template expressions inside it
+(``title="… {{ s.id }} …"``, ``<p class="muted">… <code>x</code> …</p>``), and a model asked to "make
+this clearer" will re-punctuate a ``{{ … }}`` or drop a ``<code>`` without noticing. So every span that
+is not prose is lifted out before the model sees the text, replaced by a ``[[Pn]]`` placeholder, and put
+back afterwards.
+
+What comes back is then checked without a model: every placeholder present exactly once, every
+technical identifier of the original still there, no identifier that was not in the original, the word
+limit respected, no markup characters added, and no CJK text (English is the source text and
+translations are produced separately, #184/#185). A rewrite that fails any of these is not shown as a
+candidate; the tool reports what failed so the next attempt can be told what was wrong.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+# The placeholder shape. Plain ASCII on purpose: a exotic bracket is exactly the kind of character a
+# model "tidies" away, and the check has to be able to count occurrences reliably.
+PLACEHOLDER = "[[P{index}]]"
+_PLACEHOLDER_RE = re.compile(r"\[\[P(\d+)\]\]")
+
+# Spans that are not prose and must survive byte-for-byte. Ordered; matching is non-greedy so a node
+# with several inline code spans protects each of them separately.
+_SPAN_PATTERNS: tuple[str, ...] = (
+    r"\{#.*?#\}",  # Jinja comment
+    r"\{%.*?%\}",  # Jinja statement (an {% if %} inside an intro paragraph is structure)
+    r"\{\{.*?\}\}",  # Jinja expression (the value the page fills in)
+    r"<code[^>]*>.*?</code>",
+    r"<em[^>]*>.*?</em>",
+    r"<strong[^>]*>.*?</strong>",
+    r"<a[^>]*>.*?</a>",
+    r"&[a-z]+;|&#\d+;",  # HTML entities: &lt;model&gt; is part of the sentence, not markup to clean
+)
+_SPAN_RE = re.compile("|".join(_SPAN_PATTERNS), re.DOTALL)
+
+# Technical names the rewrite may not rename, add or drop. Deliberately narrow: a name-shaped token,
+# not ordinary words. Ticket numbers, paths, env vars, snake_case setting keys, dotted module paths,
+# CamelCase classes, and numbers (reported apart, because "2-4 decimals" becoming "four decimals" is a
+# real violation but needs different wording in the report than a renamed key does).
+_TICKET_RE = re.compile(r"#\d+")
+# A path only counts when it starts a token: `and/or` is prose, `/v1/models` is a route.
+_PATH_RE = re.compile(r"(?<![\w])/[A-Za-z0-9_.{}/-]+")
+# A repo-relative file path (`docs/deployment.md`, `proxy/router.py`). The extension is required, so
+# an ordinary slash in prose is not mistaken for a path, and the dotted pattern alone would only
+# have caught the last segment.
+_REL_FILE_RE = re.compile(r"(?<![\w./])[A-Za-z0-9_]+(?:/[A-Za-z0-9_.-]+)*/[A-Za-z0-9_.-]+\.[A-Za-z]{1,5}\b")
+_ENV_RE = re.compile(r"\bLLM_ROUTER_[A-Z][A-Z0-9_]*\b")
+_SNAKE_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+\b")
+_DOTTED_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*\b)+")
+_CAMEL_RE = re.compile(r"\b[A-Z][a-z]+(?:[A-Z][A-Za-z0-9]*)+\b")
+_NUMBER_RE = re.compile(r"\b\d+(?:\.\d+)?\b")
+# Latin abbreviations read as dotted module paths to the regex above; they are prose, and replacing
+# `e.g.` with `for example` is exactly the kind of clarity the tool is for.
+_ABBREVIATIONS = frozenset({"e.g", "i.e", "e.g.", "i.e."})
+
+# Characters a rewritten prose node must never introduce: they would break a title="…" attribute or
+# add markup to a text node. Apostrophes are allowed (valid in an attribute, and prose needs them).
+_FORBIDDEN_CHARS = ('<', ">", '"', "{", "}", "`")
+_CJK_RE = re.compile(r"[\u3000-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
+
+
+@dataclass(frozen=True)
+class Guarded:
+    """A node's text with its non-prose spans replaced by placeholders.
+
+    ``prose`` is what the model sees; ``spans`` is the protected text, indexed by placeholder number.
+    Restoring is exact: ``restore(rewrite)`` puts each span back where the rewrite put its placeholder.
+    """
+
+    prose: str
+    spans: tuple[str, ...]
+
+    def restore(self, rewrite: str) -> str:
+        """Put every protected span back. Raises if the rewrite lost, duplicated or invented one."""
+
+        seen: list[int] = []
+
+        def _sub(match: re.Match[str]) -> str:
+            index = int(match.group(1))
+            seen.append(index)
+            if index >= len(self.spans):
+                raise ValueError(f"rewrite invented a placeholder: [[P{index}]]")
+            return self.spans[index]
+
+        restored = _PLACEHOLDER_RE.sub(_sub, rewrite)
+        expected = list(range(len(self.spans)))
+        if sorted(seen) != expected:
+            missing = [i for i in expected if i not in seen]
+            duplicates = [i for i in set(seen) if seen.count(i) > 1]
+            detail = ", ".join(
+                [f"missing [[P{i}]]" for i in missing] + [f"duplicated [[P{i}]]" for i in duplicates]
+            )
+            raise ValueError(detail or "no placeholders restored")
+        return restored
+
+
+def guard(text: str) -> Guarded:
+    """Lift every non-prose span out of ``text``, leaving ``[[Pn]]`` markers behind."""
+    if _PLACEHOLDER_RE.search(text):
+        raise ValueError("text already contains a [[Pn]] placeholder")
+    spans: list[str] = []
+
+    def _sub(match: re.Match[str]) -> str:
+        spans.append(match.group(0))
+        return PLACEHOLDER.format(index=len(spans) - 1)
+
+    return Guarded(prose=_SPAN_RE.sub(_sub, text), spans=tuple(spans))
+
+
+def identifiers(text: str) -> set[str]:
+    """Every name-shaped token in ``text`` — the things a rewrite may not rename or invent."""
+    found: set[str] = set()
+    for pattern in (_TICKET_RE, _PATH_RE, _REL_FILE_RE, _ENV_RE, _SNAKE_RE, _DOTTED_RE, _CAMEL_RE):
+        found.update(pattern.findall(text))
+    return found - _ABBREVIATIONS
+
+
+def numbers(text: str) -> set[str]:
+    """Numeric tokens, reported separately from names (#109: keep numbers exactly)."""
+    return set(_NUMBER_RE.findall(text))
+
+
+def word_count(text: str) -> int:
+    """Words in the prose, with protected spans counted as one token each."""
+    return len(guard(text).prose.split())
+
+
+def check(original: str, rewrite: str, *, max_words: int | None = None) -> list[str]:
+    """Deterministic verdict on a rewrite: an empty list means every check passed.
+
+    The restore happens here too, so a caller that only wants the failures does not have to know how
+    the placeholders work.
+    """
+    failures: list[str] = []
+    guarded = guard(original)
+
+    try:
+        restored = guarded.restore(rewrite)
+    except ValueError as exc:
+        return [f"protected spans: {exc}"]
+
+    lost = identifiers(original) - identifiers(restored)
+    invented = identifiers(restored) - identifiers(original)
+    if lost:
+        failures.append(f"identifiers dropped: {', '.join(sorted(lost))}")
+    if invented:
+        failures.append(f"identifiers added: {', '.join(sorted(invented))}")
+
+    lost_numbers = numbers(original) - numbers(restored)
+    if lost_numbers:
+        failures.append(f"numbers dropped: {', '.join(sorted(lost_numbers))}")
+
+    if max_words is not None and word_count(restored) > max_words:
+        failures.append(f"too long: {word_count(restored)} words, limit {max_words}")
+
+    added_markup = [char for char in _FORBIDDEN_CHARS if char in rewrite]
+    if added_markup:
+        failures.append(f"markup characters added: {' '.join(added_markup)}")
+
+    if _CJK_RE.search(restored):
+        failures.append("non-English text: rewrite English first, then translate it separately")
+
+    return failures
