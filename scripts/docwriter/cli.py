@@ -95,6 +95,13 @@ class Target:
     def splice(self, restored: str) -> str:
         """The whole file with this block replaced, keeping the parts the tool never touched."""
         assert self.source is not None
+        if self.node is not None:
+            # A node is a slice of a template, not the template. Swapping the whole file for the node's
+            # own text would delete every macro, tag and attribute around it — the tool's `--apply` is
+            # allowed to change one string and nothing else, so the slice replacement is what writes back.
+            # `Node.replace` keeps the surrounding bytes and re-wraps the new text at the repo's width,
+            # preserving the node's original indent.
+            return self.node.replace(self.source, restored)
         if self.section is None:
             ending = "\n" if self.source.endswith("\n") else ""
             return restored.rstrip("\n") + ending

@@ -311,6 +311,39 @@ def test_rewrite_writes_only_when_asked(tmp_path):
     assert "Re-probe the engine now" not in path.read_text(encoding="utf-8")
 
 
+def test_a_node_apply_rewrites_that_string_and_not_the_file(tmp_path):
+    """`--apply` on a node swaps the node's slice, leaving the rest of the template byte-for-byte (#109).
+
+    A node is a slice of a template, not a file. Splicing the answer in place of the whole source wrote
+    the rewritten tooltip back as the *entire* file — every macro, loop, tag and attribute around it gone,
+    with the tool still exiting 0 and printing a diff that read like a one-paragraph edit. The page tests
+    caught it as "template does not export stats_table"; the tool must never be able to do this.
+    """
+    path = _write(tmp_path, "servers.html", TEMPLATE)
+    assert main(_rewrite_args(path, 8, ["--kind", "title", "--apply"]),
+                completer=_fake_completer("Probe the engine again and re-read its advertised models.")) == 0
+    written = path.read_text(encoding="utf-8")
+    assert "Probe the engine again" in written
+    assert "<h1>Servers</h1>" in written, "the file's own markup survives"
+    assert "{% for s in servers %}" in written and "{% endfor %}" in written
+    assert "{{ SLUG_HINT }}" in written, "another node on another line is untouched"
+    assert "Engines the router knows about" in written, "the intro paragraph is not the node under rewrite"
+
+
+def test_a_multiline_node_is_spliced_back_inside_its_tags(tmp_path):
+    path = _write(tmp_path, "intro.html", TEMPLATE)
+    candidate = _write(tmp_path, "cand.txt",
+                       "Servers the router routes to. A <code>degraded</code> server is excluded from "
+                       "routing and retried automatically; see the health section (#143) for the "
+                       "threshold.\n")
+    assert main(_rewrite_args(path, 2, ["--kind", "intro", "--candidate", str(candidate), "--apply"])) == 0
+    written = path.read_text(encoding="utf-8")
+    assert written.startswith('<h1>Servers</h1>\n<p class="muted">\n'), "the opening tag is still there"
+    assert "Servers the router routes to" in written
+    assert "</p>\n{% for s in servers %}" in written, "the closing tag and the loop after it survive"
+    assert "Re-probe the engine now" in written and "<code>degraded</code>" in written
+
+
 def test_a_failed_check_means_no_diff_and_no_write(tmp_path, capsys):
     path = _write(tmp_path, "servers.html", TEMPLATE)
     assert main(_rewrite_args(path, 8, ["--apply", "--max-words", "5"]),
