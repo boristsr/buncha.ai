@@ -379,6 +379,11 @@ button.switch:hover .switch-track { filter: brightness(1.2); }
   letter-spacing: 0.04em; text-transform: uppercase;
 }
 .settings-group .span-all { grid-column: 1 / -1; }
+/* #220: the Regenerate dice beside a name box and the public-id warning it reveals. Both arrive
+   `hidden` from the template — the dice because only ui.js can answer its click, the warning
+   because it describes a change that has not been made yet — so `hidden` wins over the grid. */
+.roll-name[hidden], .roll-name-warning[hidden] { display: none; }
+.roll-name-error { color: var(--error); }
 .user-candidates-more { font-size: 0.8rem; padding: 0.2rem 0; }
 
 /* #140: Connection / Sharing / Model availability collapse behind their own summaries, so the

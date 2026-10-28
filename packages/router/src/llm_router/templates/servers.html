@@ -28,16 +28,24 @@
     </p>
     <form method="post" action="/servers" class="card">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <label>Name
+      <label for="register-server-name">Name
         {# #207: pre-filled with a generated `<Verb>-<Creature>` name and optional — leaving it
            blank registers with a generated name (a fresh one if this suggestion got taken). #}
-        <input name="name" value="{{ suggested_name }}" placeholder="{{ suggested_name }}"
-               pattern="[A-Za-z0-9_.\-]+" title="{{ SLUG_HINT }}">
+        <input id="register-server-name" name="name" value="{{ suggested_name }}"
+               placeholder="{{ suggested_name }}" pattern="[A-Za-z0-9_.\-]+" title="{{ SLUG_HINT }}">
         <small class="hint">{{ SLUG_HINT }} Leave it blank to register with a generated name.
           The name is this server's <strong>public-id prefix</strong>: every model it serves is
           advertised as <code>{{ suggested_name }}/&lt;model&gt;</code>, so it appears in client
           configs and request-log rows. Rename the server later if you want a steadier name.</small>
       </label>
+      {# #220: the dice re-rolls the pre-filled suggestion before anything is committed. It starts
+         `hidden` because it is a JavaScript control: without JS this box already has the #207
+         fallback (blank submits a freshly generated name), so a dead button would be worse than no
+         button. ui.js reveals it once a click has an answer to give. #}
+      <button type="button" class="btn-secondary roll-name" hidden
+              data-roll-name data-target="register-server-name"
+              data-endpoint="/servers/name-suggestion"
+              title="Roll a different generated name. Nothing is registered until you submit.">🎲 Regenerate name</button>
       <label>Display name (optional)
         {# #207: a free-text label — spaces allowed, not unique, never an id. It changes only what
            the UI shows; the Name field above stays the public-id prefix. #}
@@ -197,7 +205,28 @@
 
               <fieldset class="settings-group">
                 <legend>Identity</legend>
-                <label>Name <input name="name" value="{{ s.name }}" title="{{ SLUG_HINT }}"></label>
+                <label for="server-name-{{ s.id }}">Name
+                  <input id="server-name-{{ s.id }}" name="name" value="{{ s.name }}"
+                         title="{{ SLUG_HINT }}" data-current-name="{{ s.name }}">
+                </label>
+                {% if is_generated_name(s.name) %}
+                  {# #220: only a generated name is offered for re-rolling — a name the operator
+                     typed is theirs to choose, and replacing it silently is worse than refusing
+                     (#207's collision rule). `hidden` until ui.js can answer the click, and the
+                     action row below carries the same action as a plain POST for browsers without
+                     JavaScript (ui.js removes that form when the dice works). #}
+                  <button type="button" class="btn-secondary roll-name" hidden
+                          data-roll-name data-target="server-name-{{ s.id }}"
+                          data-warning="server-name-warning-{{ s.id }}"
+                          data-endpoint="/servers/name-suggestion"
+                          title="Roll a fresh generated name. This box is the server's public-id prefix, so saving a new one changes every model id clients address.">🎲 Regenerate name</button>
+                  <p class="hint span-all roll-name-warning" id="server-name-warning-{{ s.id }}" hidden>
+                    This box is the server's <strong>public-id prefix</strong>. Renaming it changes
+                    every model id clients already have: <code>{{ s.name }}/&lt;model&gt;</code>
+                    becomes <code><span data-new-name>the new name</span>/&lt;model&gt;</code>.
+                    Request-log history keeps the id each request was made with. Save to apply it.
+                  </p>
+                {% endif %}
                 {# #207: the label is decoration, so it is editable without the slug rule and
                    without a uniqueness check — and changing it never re-numbers a public id. #}
                 <label>Display name
@@ -412,6 +441,18 @@
                 <form method="post" action="/servers/{{ s.id }}/regenerate" class="inline">
                   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                   <button type="submit" class="btn-secondary">Regenerate token</button>
+                </form>
+              {% endif %}
+              {% if is_generated_name(s.name) %}
+                {# #220: Regenerate without JavaScript. The dice above fills the Name box so the
+                   public-id change is visible before saving; that needs JS, so this posts the
+                   rename itself and the flash says what moved. ui.js removes this form once the
+                   dice can answer a click, leaving one control per card. #}
+                <form method="post" action="/servers/{{ s.id }}/roll-name" class="inline roll-name-fallback"
+                      onsubmit="return confirm('Rename {{ s.name }} to a new generated name? Clients that address {{ s.name }}/<model> must change it.');">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                  <button type="submit" class="btn-secondary"
+                          title="Rename this server to a fresh generated name. Its models are advertised as <name>/<model>, so clients must update their config.">New generated name</button>
                 </form>
               {% endif %}
               {# #150: params are edited on their own page, but the way there is this card's action row. #}

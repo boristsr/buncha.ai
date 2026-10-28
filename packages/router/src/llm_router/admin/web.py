@@ -94,6 +94,10 @@ TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates"
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 # Exposed to every template so name/username inputs can show the same validation hint.
 templates.env.globals["SLUG_HINT"] = SLUG_HINT
+# #220: templates must know whether a server's name is a generated one before offering to roll it.
+# The same predicate the submit paths use, so the control and the rule cannot disagree about what
+# counts as "generated" (a hand-chosen name is never silently replaced).
+templates.env.globals["is_generated_name"] = is_generated_name
 
 
 def _iso_utc(dt: datetime | None) -> str:
@@ -1023,6 +1027,30 @@ async def servers_page(
     )
 
 
+@router.get("/servers/name-suggestion")
+async def server_name_suggestion(
+    request: Request,
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    """#220: one fresh, free `<Verb>-<Creature>` server name as JSON.
+
+    The Regenerate control asks the router for a name instead of inventing one in the browser: the
+    word list lives in `names.py` and "is it free?" is a database question — `name_checks.
+    free_server_name` checks both halves of the shared `<prefix>/<rest>` namespace (an active
+    server's name *and* a live username) and walks the `-2` counter. Duplicating either client-side
+    would drift from the rules the submit paths enforce.
+
+    Session cookie or Bearer admin token, like every handler here, so an agent can pick a free name
+    before it PATCHes a rename. Nothing is written: the name is not reserved, so it can still be
+    claimed between this answer and the submit — which is why register and rename re-check rather
+    than trusting it.
+    """
+    if user is None:
+        return JSONResponse({"detail": "login required"}, status_code=401)
+    return JSONResponse({"name": await free_server_name(db)})
+
+
 @router.get("/users/search")
 async def users_search(
     request: Request,
@@ -1297,6 +1325,50 @@ async def servers_regenerate(
         await conn.close(1000, "token regenerated")
     command = generate_docker_command(get_settings(), token, server.engine_url, request, server.name, server.id)
     return await _render_servers(request, user, db, command=command, created_name=server.name)
+
+
+@router.post("/servers/{server_id}/roll-name")
+async def servers_roll_name(
+    request: Request,
+    server_id: int,
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    """#220: the no-JavaScript path for Regenerate — rename to a fresh generated name now.
+
+    With JS the dice button only *fills* the Name box, so the operator reads the public-id
+    consequence and confirms before anything is written. That control cannot exist without JS, so
+    the action row posts here instead: rename immediately and state in the flash what just changed,
+    the same way Delete server and Regenerate token report themselves.
+
+    A name the operator typed is never replaced (the #207 rule that a chosen name is theirs to
+    resolve): only a name of the generated shape is rollable, and anything else is an error that
+    points at the Name box.
+    """
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    validate_csrf(request, csrf_token)
+    server = await _owned_server(server_id, user, db)
+    if server is None:
+        return await _redirect(request, "/servers", category="error", message="Server not found.")
+    if not is_generated_name(server.name):
+        return await _redirect(
+            request, "/servers", category="error",
+            message=f"'{server.name}' is a name you chose, not a generated one. Type the new name "
+                    "in the Name box instead — Regenerate only rolls generated names.",
+        )
+    old = server.name
+    server.name = await free_server_name(db)
+    db.add(server)
+    await db.commit()
+    # The name is the `<server>/` half of every public model id, so the flash has to say what broke
+    # for clients rather than just reporting a successful write.
+    return await _redirect(
+        request, "/servers", category="success",
+        message=f"Renamed '{old}' to '{server.name}'. Its models are now advertised as "
+                f"{server.name}/<model>, so clients that address {old}/<model> must change it.",
+    )
 
 
 @router.post("/servers/{server_id}/enabled")
