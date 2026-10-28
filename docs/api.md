@@ -237,19 +237,29 @@ the same conditions in the Anthropic envelope — §10.)
 
 | `code` | Status | Meaning |
 |---|---|---|
+| `missing_key` | 401 | No credential at all: neither an `Authorization: Bearer` header nor `x-api-key`. A realtime socket that opens without a key is denied with the same code (`auth/keys.py:95`, `proxy/realtime.py:172`). |
+| `invalid_api_key` | 401 | The key is unknown, revoked or disabled. A socket already upgraded when the key is revoked later is closed with this code, because the key is re-checked on the turn (`auth/keys.py:98`, `proxy/realtime.py:187,291`). |
+| `ip_not_allowed` | 403 | The source address is outside `ip_allowlist`. An empty list allows every address; a configured list fails closed, including an address it cannot resolve (`auth/keys.py:104-109`). |
 | `endpoint_not_supported` | 404 | Path outside the API surface, or no authorized server implements it. |
 | `model_not_found` | 404 | No authorized server hosts that model — or its host blocks it under the #99 availability control (§4), or a sticky chain's model was blocked after the chain was created. |
 | `model_unavailable` | 503 | Model is cached on a server the key may use, but that server is currently offline / degraded / disabled; `Retry-After` gives the next retry time (#32). |
 | `capability_not_supported` | 400 | Every authorized server answers `false` for a capability this request needs (#64, §4). `param` is `model`, the message names the capability and why the request needed it, and no engine was contacted — an engine's own opaque "unsupported task type" never tells the client which capability it lacked. |
-| `response_not_found` | 404 | Unknown (or another key's) `response_id`. |
-| `previous_response_id_not_found` | 400 | Chain expired, never recorded, or owned by another key. |
+| `model_warming` | 503 | The warm gate (#103) refuses a request aimed at a model that is cold or mid-swap on the only server that can serve it. `Retry-After` says when to retry, and the refusal is recorded with the warming model even when the client named a virtual profile (`proxy/router.py:1289-1299`). |
 | `request_too_large` | 413 | Body over `max_request_body_bytes`. |
+| `previous_response_id_not_found` | 400 | Chain expired, never recorded, or owned by another key. |
+| `response_not_found` | 404 | Unknown (or another key's) `response_id`. |
 | `sticky_target_unavailable` | 503 | The server that owns the response chain is offline. |
+| `queue_full` | 503 | The chosen server's queue is at `queue_per_server_factor × max_concurrent`, or the fleet-wide queue is at `queue_global_depth`. `Retry-After: 1` — this is admission pressure, not a failure (`routing/scheduler.py:439-443`). |
+| `queue_timeout` | 504 | A waiter still queued after `queue_wait_timeout_s` gives up. The same code covers both waits, plain and family-affinity-held (`routing/scheduler.py:478-490`). |
+| `server_offline` | 503 | The server went offline or degraded *while the request was queued*, so a waiter never dispatches into an engine that vanished mid-queue (`routing/scheduler.py:496-497`). |
+| `client_cancelled` | 499 | The client disconnected while the request was still queued (#169). Nothing is delivered — there is no client left to receive it — but the requestlog records the refusal with a null server and no engine attempt (`routing/scheduler.py:471-473`). |
 | `upstream_error` | 502 | Every candidate failed at the transport level. |
-| `rate_limit_exceeded` | 429 | Per-key cap (`LLM_ROUTER_RATE_LIMIT_PER_KEY_PER_MIN`). |
+| `stream_error` | 502 | A realtime turn whose upstream stream failed after the response had been created, so there is no status line left to change; the session is closed with this code and the turn ends as `response.failed` (`proxy/realtime.py:577-582`). |
+| `rate_limit_exceeded` | 429 | Per-key cap reached (`rate_limit_per_key_per_min`, default `0` = no cap); `Retry-After` gives the seconds to wait. |
 
 In a streaming response, a mid-stream upstream failure is delivered as a terminal SSE `error`
-event rather than a status code, because the status line has already been sent.
+event rather than a status code, because the status line has already been sent. A realtime turn
+reports the same condition as `stream_error` above, for the same reason.
 
 Servers registered with **single-model mode** (#98, admin guide §4.4b) run one model at a
 time: a request for a different model waits in that server's admission queue until the model
