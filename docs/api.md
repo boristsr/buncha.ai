@@ -150,8 +150,9 @@ WebSocket, killing every other request multiplexed on it.
 `POST /v1/moderations` is the one endpoint that does not need a resolvable model. If the
 body names a model the router can resolve, it is routed normally. Otherwise the router routes
 on the **endpoint** instead: every authorized live server becomes a candidate, ordered by the
-same scoring as a model request, and the body's own `model` value is forwarded untouched. In
-the request log such a request is recorded against the endpoint path with no resolved model.
+same scoring as a model request, and the body's own `model` value is forwarded untouched. Up to
+four candidates are tried before giving up (§5). In the request log such a request is recorded
+against the endpoint path with no resolved model.
 
 ---
 
@@ -194,9 +195,15 @@ Retrieve-style calls (`GET`/`DELETE /v1/responses/{id}`, `GET /v1/models/{model}
 exception: there a 404 is a legitimate answer — that response or model does not exist — so it
 is answered directly instead of being failed over.
 
-Model requests try at most two candidates (first choice + one failover, §7). Capability
-endpoints may walk up to four, because they are searching for a server that implements the
-route rather than load-balancing between two that both do.
+Model requests try at most two candidates (first choice + one failover, §7). That cap also bounds a
+model-named request whose first server lacks the route, so two authorized servers that answer 404 on
+`/v1/audio/speech` end the search and the client gets `endpoint_not_supported` even if a third server
+implements it (`proxy/router.py:105,1011`). The longer four-attempt search belongs to the one case that
+needs it: a request with **no resolvable model**, where candidates are picked by which servers implement
+the endpoint rather than by a model, so the loop keeps walking until something answers
+(`_FANOUT_MAX_ATTEMPTS`, `proxy/router.py:112-114,1011`) — in practice `POST /v1/moderations` without a
+model field (§4). Whether a model-named request that hits an endpoint gap should search as far is open,
+tracked as **#233**.
 
 ---
 
@@ -402,17 +409,24 @@ the app): change it in the environment and restart, not on the Settings page.
 
 The router speaks **two client wires on the same `/v1` origin**. Everything in §1 above is
 OpenAI-shaped; `POST /v1/messages` and `POST /v1/messages/count_tokens` speak Anthropic's
-Messages API. v1 is **same-protocol pass-through**: an Anthropic client reaches only servers
-that speak that wire, request and response bodies (including SSE streams) relay byte-for-byte,
-and the router never translates between wires. Cross-protocol translation is a separate, open
-decision. The full design record is [`docs/anthropic.md`](anthropic.md); acceptance tests are
-`tests/test_anthropic_passthrough.py`.
+Messages API. v1 is **same-protocol pass-through**: an Anthropic client reaches only servers that
+speak that wire, bodies (including SSE streams) relay unchanged, and the router never translates
+between wires. The only edits are routing's own: the request's `model` is rewritten to the concrete id
+the pool picked when that differs from the name the client asked for, and a JSON answer's `model` is
+re-rendered to the name the client sent ("Model names" below); an engine's own status and body relay as
+they arrived. Cross-protocol translation is a separate, open decision. The full design record is
+[`docs/anthropic.md`](anthropic.md); acceptance tests are `tests/test_anthropic_passthrough.py`.
 
-**Which models are visible.** Candidates at this door are protocol-filtered (#192): only
-servers whose protocol set includes `anthropic` — those where the discovery probe battery
-found a same-origin `/v1/messages` (LM Studio ≥ 0.4.1, llama.cpp, vLLM, Ollama, …). A model
-that exists only on OpenAI-only servers is *invisible* here and answers 404 exactly like a
-genuinely unknown model; the same model routes normally at the OpenAI door.
+**Which models are visible.** Candidates at this door are protocol-filtered (#192): only servers whose
+protocol set includes `anthropic`, and that set is decided by asking the engine rather than guessing its
+family. The discovery probe battery looks for a same-origin `/v1/messages`. LM Studio, llama.cpp, Ollama,
+vLLM and OpenAI-compatible gateways all gained Anthropic compatibility at different versions and behind
+different deployment flags, so a fingerprinted family name cannot say whether *this* deployment answers the
+route — the battery asks the origin itself (`proxy/protocols.py:10-19`). A server whose answers stay
+undecidable (an auth-gated Messages route, one lone signal) is pinned by `PATCH /admin/api/v1/servers/{id}`
+with `protocols`, and that pin survives ordinary discovery cycles. A model that exists only on OpenAI-only
+servers is *invisible* here and answers 404 exactly like a genuinely unknown model; the same model routes
+normally at the OpenAI door.
 
 **Auth.** The same client keys work on both doors: `Authorization: Bearer sk-lr-…` or,
 Anthropic-SDK style, `x-api-key: sk-lr-…` — Bearer keeps precedence when both are present, so
