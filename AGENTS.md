@@ -91,6 +91,30 @@ check that also discovers models. Tunnel mode needs the agent container to conne
   (`pkill -f 'llm-router'`) / PID instead. Same discipline applies to any port OpenCode is
   testing in this machine.
 
+## Writing back to the maintainer
+
+The reader of a reply is the project's maintainer, not another agent. They know the product well, but
+they do not carry every ticket number in their head, and they often read replies on a tablet.
+
+- **Say what a ticket is.** A ticket referenced in a reply that has not come up in this conversation
+  gets one sentence of context: what it asks for, and where it stands (open, approved, worked, shipped
+  in which commit). The same applies to a ticket comment or a commit you quote — say what it was about,
+  not only its number. Never write `like #144's semantics (comment 5212, c49537d)` with no explanation.
+- **Plain words before jargon.** Lead with what happened in ordinary sentences. Internal vocabulary —
+  EWMA, warm gate, refusal row, door, overlay, eligibility — either stays out of the reply or is
+  explained once on first use. Precise technical wording belongs in the ticket body and the code
+  comments, not in the chat summary.
+- **One idea per line.** Give the outcome and the consequence first, then what is blocked and who has
+  to decide what. A dense paragraph that compresses five ideas into one line is worse than five lines.
+- **Report state, not history.** Answer "what is done, what is blocked, what needs a decision" rather
+  than giving a chronological account of how you got there.
+
+```text
+Don't write:  the round-trip mis-attributed to #144 (origin #207 comment 5212, landed c49537d)
+Do write:     I filed #213 for this. #144 was a different change — it added the Notifications
+              section to the Settings page — so the config export gap needed its own ticket.
+```
+
 ## Tickets and commits
 
 - **At most 1 ticket per commit.** A commit implements or advances exactly one ticket and names
