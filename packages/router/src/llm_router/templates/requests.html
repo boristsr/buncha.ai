@@ -14,8 +14,9 @@
     View:
     <a class="{{ 'active' if not errors_only else '' }}" href="/requests?window={{ window }}">All requests</a> ·
     <a class="{{ 'active' if errors_only else '' }}" href="/requests?window={{ window }}&errors_only=1">Errors only</a>
-    — errors include upstream 4xx/5xx and engine transport failures (#125); admission refusals
-    (queue full / timeout / model warming) are answered before dispatch and leave no row.
+    — every row the router counts as failed (#125): an engine 4xx or 5xx, a transport failure, and
+    the router's own admission refusals. A refusal row names no server, because the router answered
+    it before choosing one.
   </p>
   <p class="muted">
     Request logs record metadata only (model, status, latency, token counts) — never prompt or completion text.

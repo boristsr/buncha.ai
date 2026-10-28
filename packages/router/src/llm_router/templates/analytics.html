@@ -121,15 +121,15 @@
 
   <h2>Errors by class</h2>
   <p class="muted">
-    Failed attempts grouped by <em>why</em> they failed, not just how often —
-    <code>upstream_5xx</code> (engine answered 5xx), <code>upstream_4xx</code> (engine rejected
-    the request), <code>transport_error</code> (engine never answered), <code>warm_probe_failed</code>
-    (warm-up probe aborted, #103). Admission refusals (#133) appear here too —
+    Failed attempts grouped by <em>why</em> they failed, not just how often: <code>upstream_5xx</code>
+    (engine answered 5xx), <code>upstream_4xx</code> (engine rejected the request),
+    <code>transport_error</code> (engine never answered), <code>warm_probe_failed</code> (the warm-up
+    probe reached that engine and failed, #103). Admission refusals (#133) appear here too —
     <code>queue_full</code>, <code>queue_timeout</code>, <code>server_offline</code>,
-    <code>model_unavailable</code>, <code>model_warming</code>: rows with no server, because
-    the router refused them before selecting one. They count in the window totals, this
-    table, and the hour chart above — but never in a per-server breakdown: a refusal is the
-    router's admission decision, not the server's failure.
+    <code>model_unavailable</code>, <code>model_warming</code> — as rows with no server: the router
+    refused them before selecting one, so they count in the window totals, this table and the hour
+    chart above, but never in a per-server breakdown. Any other class the router logs appears here as
+    it is logged, and a row with no class groups under 'other'.
   </p>
   {% if error_classes %}
     <table class="data">
@@ -176,9 +176,11 @@
 
   <h2>Routing effectiveness</h2>
   <p class="muted">
-    Pinning effectiveness — how often a returning key + model lands on its already-warm
-    pinned server — and warm-model effectiveness — how often the chosen server already had
-    the model loaded. Measured over served requests.
+    Two rates, both over served requests, so a failed attempt cannot read as a hit. Pin hit rate — of
+    the requests that already had a pin, how many went back to that same server; a first request has
+    none to hit. Warm (ready) rate — of the requests that recorded a model state, how many found the
+    model loaded, the other side of the Cold dispatches card. A pinned server may still have evicted
+    it, so the two cards answer different questions.
   </p>
   <section class="stats">
     <div class="stat"><span class="stat-value">{{ '%.0f%%' % (routing.pin_hit_rate * 100) if routing.pin_hit_rate is not none else '—' }}</span><span class="stat-label">Pin hit rate</span></div>
