@@ -87,8 +87,10 @@ static datacenter behind it.
 - Every user — not just admins — can register client keys and servers, and see their own usage
   analytics: request volume over time, per-key / per-server / per-model usage, latency and error
   breakdowns, pin and warm-model effectiveness.
-- Gated signup by default (invite codes or admin approval), with an optional setting to
-  auto-approve new accounts.
+- Signup is **open by default**: a visitor with no invite code creates a pending request an
+  admin approves on the Users page (`allow_public_signup = true`, `signup_auto_approve = false`).
+  Set `signup_auto_approve` to approve codeless signups immediately, or `allow_public_signup`
+  to `false` to gate every account behind a single-use invite code.
 - Full REST admin API (`/admin/api/v1`) plus JSON/YAML config export/import and first-boot
   seeding from `config.yaml` — the whole system is **configurable by an AI agent**, including a
   bundled **MCP server** that exposes the admin API as agent tools (see [`docs/mcp.md`](docs/mcp.md)).
@@ -136,7 +138,9 @@ the `Secure` flag. A standalone TLS stack (nginx + certbot) is available with
 Register the server in the admin panel (tunnel mode) and the UI prints a copy-paste command:
 
 ```bash
-docker run -d --name llm-router-agent --restart unless-stopped \
+# The generated name is <agent_container_name>-<server name>-<id> (command.py:41-55),
+# so two servers reusing a friendly name still get distinct containers.
+docker run -d --name llm-router-agent-gpu1-7 --restart unless-stopped \
   --network host \
   -e ROUTER_URL="wss://router.example.com/tunnel" \
   -e TUNNEL_TOKEN="tun-…" \
@@ -172,7 +176,7 @@ discovered automatically, and nothing on that machine is exposed to the internet
 Python 3.14 · FastAPI · SQLModel + Pydantic · SQLite (WAL) + Alembic · Jinja2 SSR · uv workspace.
 
 ```
-pyproject.toml            # uv workspace root (members: packages/router, packages/agent)
+pyproject.toml            # uv workspace root (members: packages/router, packages/agent, packages/mcp)
 Dockerfile.router         # router image (multi-stage uv build, non-root, healthcheck)
 Dockerfile.agent          # tunnel agent image
 docker-compose.yml        # router service + optional `tls` profile (nginx + certbot)
@@ -181,6 +185,8 @@ packages/
     src/llm_router/       #   config, db, models, admin, proxy, routing, tunnel, monitor, auth
     alembic/              #   migrations
   agent/                  # inference-server agent (importable as llm_agent)
+  mcp/                    # MCP server wrapping the admin API as agent tools
+    src/llm_router_mcp/   #   12 agent tools + a REST client for the admin API
 tests/
 data/                     # SQLite (WAL) + config.yaml (gitignored)
 ```
@@ -193,9 +199,12 @@ data/                     # SQLite (WAL) + config.yaml (gitignored)
 - Admin REST API (configure the router, incl. from an AI agent): [`docs/admin-api.md`](docs/admin-api.md)
 - MCP server (configure the router via agent tools): [`docs/mcp.md`](docs/mcp.md)
 - Agent entry point: [`AGENTS.md`](AGENTS.md)
+- Anthropic Messages API (`/v1/messages`): [`docs/anthropic.md`](docs/anthropic.md)
+- Adding engines, protocols and strategies: [`docs/extensibility.md`](docs/extensibility.md)
 - Development guide (contributing to the code): [`docs/development.md`](docs/development.md)
 - Deployment runbook: [`docs/deployment.md`](docs/deployment.md)
 - Security & hardening: [`docs/security.md`](docs/security.md)
+- Load-testing a live router: [`scripts/loadtest/README.md`](scripts/loadtest/README.md)
 
 ## Status
 
@@ -217,13 +226,17 @@ Active and planned work, tracked as Gitea issues:
 - Longer-term: smart complexity-based routing — send each request to the smallest model that can
   handle it, keeping the big models free — and the fine-tuning & files control plane (#43).
 
-Recently landed: a client-facing realtime session API — `GET /v1/realtime` WebSocket turns
-routed and load-balanced like streaming chat (#100), per-server model availability control
-(#99), offline-server model caching with exponential `Retry-After` backoff (#32),
-per-model virtual-profile management — remove / drag-reorder / offline highlight (#36), bare model
-ids in the catalog (#34), aggregate usage analytics by user and key (#30), manual server
-enable/disable (#33), signup auto-approval setting (#39), local-time timestamps in the UI (#40),
-and the Python 3.14 upgrade (#41).
+Recently landed (a sample, not a changelog — the Gitea issue tracker is the record): the
+Anthropic Messages front door with same-protocol pass-through and shape-selected listings
+(#163, #192), conversation residency so a chat keeps returning to the server holding it (#165),
+the warm-handoff gate that refuses requests aimed at a cold or mid-swap model on a single-model
+server (#103, #180, #181), per-model capability declarations feeding a routing overlay (#64),
+single-model batching affinity with a queue gate (#92-#98), nested-router admission (#139),
+refusal analytics split by transport (#133, #215), a model price list (#217), server labels
+and shared-prefix name checks (#200, #207), a client-facing realtime session API —
+`GET /v1/realtime` WebSocket routed and load-balanced like streaming chat (#100), per-server
+model availability control (#99), offline-server model caching with exponential `Retry-After`
+backoff (#32), aggregate usage analytics by user and key (#30), and the Python 3.14 upgrade (#41).
 
 ## References
 
