@@ -57,7 +57,9 @@ AUTH=(-H "Authorization: Bearer $ADMIN_TOKEN")
    `/admin/api/v1/...` configures the router (admin token); `/v1/...` runs inference (client key).
 5. **Bulk setup is additive/idempotent.** `POST /admin/api/v1/config` creates missing entries and
    updates mutable fields but **never deletes**. Prefer it over many single calls for declarative
-   setup. (It regenerates tunnel tokens on import.)
+   setup. It mints a tunnel token only when it *creates* a tunnel server: an entry matching an
+   existing server leaves that server's token alone, so applying a config export never breaks a
+   running agent. Rotate deliberately with `POST /servers/{id}/regenerate-token`.
 
 ## The core flow (tunnel mode — the common case)
 
@@ -171,16 +173,20 @@ If your harness has the router's MCP tools registered (`uv run llm-router-mcp`, 
 3. Poll `get_server(id)` until **`routable: true`**.
 4. `list_models()` → the exact `<server>/<model_id>` ids clients send to `/v1`.
 
-Other tools: `list_servers`, `update_server`, `enable_server`/`disable_server`,
+The remaining nine: `list_servers`, `update_server`, `enable_server`/`disable_server`,
 `revoke_server`, `regenerate_token`, `delete_server`, `connect_instructions` (command without
-rotating the token). Client keys are not an MCP tool — mint them via `POST /admin/api/v1/keys`.
+rotating the token) and `model_capacity(model)` — how much of a model is serveable right now,
+excluding offline and tombstoned contributors. Client keys are not an MCP tool — mint them via
+`POST /admin/api/v1/keys`. One default bites: `list_servers` defaults to `deleted="active"` while
+the REST endpoint behind it defaults to `all`, so a tool call and a `curl` of the same URL disagree
+unless you pass `?deleted=all` (`docs/mcp.md`).
 
 ## Common server operations
 
 | Action | Endpoint |
 |---|---|
 | List servers | `GET /admin/api/v1/servers?deleted=active\|deleted\|all` |
-| Edit fields (partial) | `PATCH /admin/api/v1/servers/{id}` — `name`, `engine_url`, `max_concurrent`, `node_type`, `share_scope`, `enabled`, `share_user_ids`, `upstream_api_key` (`null` leaves unchanged) |
+| Edit fields (partial) | `PATCH /admin/api/v1/servers/{id}` — `name`, `engine_url`, `max_concurrent`, `node_type`, `share_scope`, `enabled`, `share_user_ids`, `model_access_mode` / `model_selection` (#99), `single_model_mode` (#98), `allow_nested_router` (#139), `protocols` (#192), `upstream_api_key`, `display_name` (#207). Omitted means unchanged; `protocols: []` clears a pin back to OpenAI-only; `upstream_api_key: ""` clears the key. On a server you do not own, sharing fields may only **narrow** (#141) |
 | Gate routing off/on | `POST /admin/api/v1/servers/{id}/disable` · `/enable` (operator switch, independent of health) |
 | Rotate tunnel token | `POST /admin/api/v1/servers/{id}/regenerate-token` → new `tunnel_token` + `docker_command` |
 | Drop the live tunnel now | `POST /admin/api/v1/servers/{id}/revoke` |
