@@ -37,6 +37,11 @@ uv run mypy                                                   # type-check (mypy
 uv run ty check                                               # type-check (ty)
 ```
 
+The same commands are wrapped by the root **Makefile**, so a full gate is one line: `make sync`
+(`uv sync`), `make lint`, `make fix`, `make typecheck` (mypy), `make tycheck` (ty), `make test`, and
+`make check` — lint → mypy → ty → tests, in that order. Bare `make` prints the target list. Run it
+from the repo root. **`make check` is the gate to pass before committing.**
+
 The router entry point is `llm_router.main:run` (`[project.scripts] llm-router`); the app object
 is `llm_router.main:app` (what `TestClient` imports).
 
@@ -47,10 +52,16 @@ is `llm_router.main:app` (what `TestClient` imports).
 `pyproject.toml` (`[tool.ruff]`, `[tool.mypy]`, `[tool.ty]`) and live in the `dev` group. All three
 are green across all three packages; keep them green before committing.
 
-- **Ruff** runs a curated rule set (`E`,`F`,`I`,`UP`,`B`,`C4`,`SIM`,`ASYNC`,`RET`,`RUF`) aimed at
-  real bugs and import hygiene, not formatting churn — `ruff format` is deliberately *not* wired in
-  so the repo's hand-wrapped ~120-col style is preserved. `E501` and `B008` (FastAPI `Depends`/`Query`
-  in argument defaults) are ignored; see the comments in `pyproject.toml` for the full rationale.
+- **Ruff** runs a curated rule set aimed at real bugs and import hygiene, not formatting churn —
+  `select = ["E4","E7","E9","F","I","UP","B","C4","SIM","ASYNC","RET","RUF"]` (`pyproject.toml:47`);
+  `ruff format` is deliberately *not* wired in so the repo's hand-wrapped ~120-col style is
+  preserved. Ignored, each with a written reason in the file: `E501` (wrapping is done by hand),
+  `B008` (FastAPI `Depends`/`Query` in argument defaults is the DI idiom here), `RUF001`/`RUF002`
+  (intentional `→`/`×` typography in strings and docstrings), `SIM105` (an explicit `try/except`
+  kept over `contextlib.suppress`), `UP042` (SQLModel enums need `str, Enum`, not `StrEnum`).
+  Under `tests/**` it also allows `B017`, `B018`, `RET504`, `SIM117`, `RUF012`. Note what is *not*
+  ignored: `RUF003` stays live, so a comment or docstring may not use a typographic minus (`−`) —
+  write ASCII `-` there.
 - **mypy** runs in pragmatic mode (`check_untyped_defs`, `warn_return_any`, `warn_unreachable`,
   `strict_optional`, the official `pydantic.mypy` plugin) rather than `--strict`, so it validates
   function bodies without demanding a full annotation on every FastAPI/SQLModel handler. A scoped
@@ -98,7 +109,8 @@ packages/
   mcp/     src/llm_router_mcp/ # MCP server wrapping the admin API as agent tools
 tests/                         # pytest suite (asyncio_mode = "auto")
 data/                          # SQLite (WAL) + config.yaml (gitignored)
-docs/                          # api.md, admin-api.md, mcp.md, deployment.md, security.md, this file
+docs/                          # api.md, admin-api.md, anthropic.md, extensibility.md, mcp.md,
+                             # deployment.md, security.md, this file
 ```
 
 ### Where each concern lives inside `llm_router`
@@ -107,14 +119,14 @@ docs/                          # api.md, admin-api.md, mcp.md, deployment.md, se
 |---|---|---|
 | App / wiring | `main.py`, `config.py`, `db.py`, `bootstrap.py` | FastAPI factory, lifespan, settings, engine/session factory, admin bootstrap |
 | Schema | `models.py` | All SQLModel tables (`Server`, `User`, `ClientKey`, `VirtualProfile`, `RequestLog`, …) + enums |
-| Proxy (client `/v1`) | `proxy/router.py` + `proxy/{eligibility,transport,discovery,backoff,errors,multipart,ratelimit,ssrf}.py` | OpenAI-compatible endpoints, candidate selection, SSE/streaming, upstream transport, engine errors |
-| Routing decisions | `routing/{scheduler,priority,scoring,pins,sticky,virtual,metrics,log_writer}.py` | Queues, priority ranking, server scoring, model pins, virtual pools, EWMA metrics, background log writer |
+| Proxy (client `/v1`) | `proxy/router.py` + `proxy/{eligibility,transport,discovery,backoff,errors,multipart,ratelimit,ssrf,wire,protocols,realtime,requirements,engine_state,engine_fingerprint,engine_enrich}.py` + `proxy/engines/` | OpenAI-compatible endpoints and the Anthropic Messages door, protocol-selected wire adapters (#163/#192), realtime sessions (#100), candidate selection, SSE/streaming, upstream transport, engine-family fingerprinting and capability enrichment, per-family adapters (llama.cpp, LMStudio, Ollama, oMLX, Strata, vLLM) |
+| Routing decisions | `routing/{scheduler,priority,scoring,pins,sticky,virtual,metrics,log_writer,conversation,residency,warmth,last_used}.py` | Queues, priority ranking, server scoring, model pins, virtual pools, conversation identity and residency (#165), the warm-handoff gate (#103), last-used-model stickiness (#34), EWMA metrics, background log writer |
 | Tunnel | `tunnel/{endpoint,protocol,registry,transport}.py` | WebSocket protocol (`hello`, `ping`/`pong`, `req`/`res`), connection registry |
-| Admin REST API | `admin/{api,servers,keys,users,virtual,models_catalog,model_costs,analytics,cascade,config_io}.py` | `/admin/api/v1/...` JSON endpoints (bearer token) |
+| Admin REST API | `admin/{api,servers,keys,users,virtual,models_catalog,model_costs,model_params,model_capabilities,model_capacity,sharing,name_checks,snippets,analytics,cascade,config_io}.py` | `/admin/api/v1/...` JSON endpoints (bearer token): model params and capability declarations, per-model capacity, share grants and the admin-narrowing rule (#141), slug/name checks (#200), shared code snippets |
 | Admin UI (SSR) | `admin/web.py` + `templates/*.html` + `static/` | Server-rendered pages under `/`, Jinja2 templates, `style.css` + `share-picker.js` |
-| Monitoring | `monitor/{analytics,health,retention,slow_log}.py` | Dashboard/analytics queries, health checks, log retention, slow-response guard (#221) |
+| Monitoring | `monitor/{analytics,health,retention,slow_log,thrash}.py` + `notify/{manager,providers,events,detector}.py` | Dashboard/analytics queries, health checks, log retention, slow-response guard (#221), model-churn thrash report (#190), notification bus with Gotify provider and spike detection (#110/#111) |
 | Auth | `auth/{deps,sessions,keys,csrf,tokens,serializers,flash}.py` | Session + bearer auth, client keys, CSRF, token hashing, flash messages |
-| Cross-cutting | `logging_config.py`, `names.py`, `net.py`, `security.py`, `settings_runtime.py` | structlog, slug/name rules, IP/CIDR helpers, password hashing, runtime settings overrides |
+| Cross-cutting | `logging_config.py`, `names.py`, `net.py`, `security.py`, `settings_runtime.py`, `capabilities.py`, `genparams.py`, `command.py`, `email_validation.py` | structlog, slug/name rules, IP/CIDR helpers, password hashing + Fernet encryption of upstream keys, runtime settings overrides, capability precedence (declared > observed door > engine floor, #64), generation-parameter plumbing, the generated agent `docker run` command, signup email deliverability checks |
 
 ## Conventions the codebase already enforces
 
@@ -160,9 +172,23 @@ The suite lives in `tests/` and runs with `asyncio_mode = "auto"` (async test fu
 
 - **`conftest.py` sets the environment before the app is imported**: an isolated temp data dir
   (`/tmp/opencode/llm_router_tests`), a deterministic bootstrap admin (`admin` / `admin-pass-123`),
-  a fixed secret key, disabled email deliverability, and a short keep-alive. It also tombstones
-  leftover active servers after each test so reused fixed names never collide. Tests read the
-  bootstrap creds from `os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_*"]`.
+  a fixed secret key, disabled email deliverability, a short keep-alive, and `env_file` disabled so a
+  developer's real `.env` cannot leak in. It also tombstones leftover active servers after each test
+  so reused fixed names never collide. Tests read the bootstrap creds from
+  `os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_*"]`.
+- **One pytest session at a time (#148).** conftest takes an exclusive `flock` on
+  `.pytest.lock` inside that data dir and holds it for the process lifetime; a second concurrent run
+  exits immediately with `another pytest session is using /tmp/opencode/llm_router_tests`. Run test
+  batches sequentially, and do **not** wrap `pytest` in an outer `flock` on the same file — the lock
+  is already held, so the wrapper conflicts with itself.
+- **A fresh world per test module (#148).** Before each module the schema is dropped and recreated
+  and every in-memory structure keyed by server id is cleared — scheduler, metrics, last-used,
+  conversation, residency, pins, warmth (including its event-loop-bound locks), health failure state —
+  then the bootstrap admin is re-seeded through the app's own `bootstrap_admin()`, and the log
+  writer's buffer is reset first so an unflushed row from the previous module cannot land in this
+  module's counts. A module therefore behaves exactly as it would when run alone: that is why a test
+  that passes alone must also pass in the full run, and why an order-dependent failure is a bug in
+  the test rather than an artefact of the suite.
 - **SSR / admin-UI tests** use `TestClient(app)` and the CSRF login pattern:
 
   ```python
@@ -196,6 +222,34 @@ get verified against a real fleet. Load profiles, the full flag reference, metri
 requestlog reconciliation, and a worked queue-stress example live in
 [`scripts/loadtest/README.md`](../scripts/loadtest/README.md); AGENTS.md links it too.
 
+### Rewriting interface prose and docs copy (`scripts/docwriter`)
+
+The wording half of the work has its own tool (#109): it reads a UI string or a markdown paragraph,
+sends it to a Gemma served by the router with a note about what the text is for, runs deterministic
+checks on the answer, and replaces the original only when you pass `--apply`.
+
+```bash
+python -m scripts.docwriter list --kind title,intro,hint --json      # the #223 work list
+python -m scripts.docwriter rewrite --path <template> --line <n> --kind title \
+  --context "what this text is for, and what must not change" --max-words 30
+python -m scripts.docwriter rewrite --path <template> --line <n> --kind title \
+  --context "…" --candidate my-text.txt --apply                      # your own wording, no model call
+```
+
+The checks are what make a template safe to hand to a model: a `{{ … }}` or `<code>` span must come
+back exactly once, ticket numbers / route paths / `LLM_ROUTER_*` names / plain numbers must survive, a
+`title="…"` rewrite may not add markup, and CJK is refused because translations are produced *from* the
+English source, never in place of it. `--context` is required — it is the only thing that separates
+"make this clearer" from a rewrite that invents behaviour. `--candidate` runs the same checks on text
+you wrote yourself, which is the honest path when a node carries too many placeholders for a model to
+hold (a 198-word legend with 14 spans).
+
+Step 3 is still your judgment: read the printed diff against the code the text describes before
+`--apply`, and put the before/after wording in the ticket comment. Page tests quote exact phrases from
+templates, so run the UI tests after applying (`tests/test_server_detail_visibility.py`,
+`tests/test_speed_surfaces.py`, …). Details in
+[`scripts/docwriter/README.md`](../scripts/docwriter/README.md).
+
 ## Adding a feature end-to-end
 
 The shortest path, using **cached vs uncached input tokens (#66)** as the worked example:
@@ -226,7 +280,15 @@ Work is tracked as Gitea issues on `boristsr/buncha.ai`. The lifecycle an agent 
   **`future-idea`**.
 - Add **`in-progress`** when you start, **remove it** when you close (keep `development-approved` on
   closed tickets).
-- Area labels describe where the change lands: `area:ui`, `area:api`, `area:monitor`, `area:infra`,
-  `area:deploy`.
+- Area labels describe where the change lands: `area:ui`, `area:api`, `area:admin`, `area:routing`,
+  `area:monitor`, `area:tunnel`, `area:security`, `area:infra`, `area:deploy`. `phase` groups the
+  milestone's build phases; `decision` marks a ticket waiting on a design call.
+- **One ticket per commit.** A commit implements or advances exactly one ticket and names it in the
+  message; a large fix is a *series* of self-contained commits that all reference the same ticket.
+  Never bundle two tickets into one commit, even when they touch the same file.
 - Commit messages are Conventional-Commits style (`feat(ui): …`, `feat(analytics): …`) and reference
-  the issue number. Comment on the ticket with the commit hash and close it.
+  the issue number. Comment on the ticket with the commit hash.
+- **Finished work stays open for review.** When the change is committed, add **`done`** and
+  **`awaiting-review`** and leave the ticket open — the maintainer closes it. If the fix is
+  complete but you think it needs more coverage, add **`needs-more-testing`** as well and leave it
+  open. `awaiting-action` marks a ticket blocked on someone else's answer.
