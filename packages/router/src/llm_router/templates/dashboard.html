@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {# #204: the per-server table is the shared component, imported with context so it can name the
    viewer's own vs shared servers like the page does. The three stat pages import the same partial. #}
-{% from "_server_stats.html" import stats_table, stats_legend with context %}
+{% from "_server_stats.html" import stats_table, stats_legend, speed_cell with context %}
 {% block title %}Dashboard — LLM Router{% endblock %}
 {% block content %}
   <h1>Dashboard</h1>
@@ -87,10 +87,45 @@
   {% if servers %}
     {# #204: the shared per-server component, so this table, the Servers page and Analytics
        report the same fields over the same window instead of three vocabularies. #}
-    {{ stats_table(servers, speed_hours, speed_min_samples) }}
-    {{ stats_legend(speed_hours, speed_min_samples) }}
+    {{ stats_table(servers, speed_hours, speed_min_samples, speed_min_text_tokens) }}
+    {{ stats_legend(speed_hours, speed_min_samples, speed_min_text_tokens) }}
   {% else %}
     <p class="muted">No servers yet. <a href="/servers">Register one</a>.</p>
+  {% endif %}
+
+  {# #216: the same averages per advertised model, on the page you are already on. The server table
+     above says how a machine is doing; this says what a model is doing, so answering it no longer
+     needs the Models page. Rows come from the advertised catalog, so a model with no traffic is
+     listed as cold rather than missing. #}
+  <h2>Model speeds</h2>
+  <p class="muted">
+    <em>Tok/s avg</em> is this model's mean per-request rate on that server over the last
+    {{ speed_hours }} h, written prefill / decode / output — the same figures the Servers and Models
+    pages quote. <em>Served</em> is the requests it answered in that window: a model with fewer than
+    {{ speed_min_samples }} of them reads <em>cold</em> instead of a speed, and one whose replies
+    generated fewer than {{ speed_min_text_tokens }} tokens each reads <em>no text</em>, because such
+    a reply measures scheduling rather than generation (#216). Neither is a zero.
+  </p>
+  {% if model_speeds %}
+    <div class="table-scroll">
+    <table class="data model-speeds">
+      <thead>
+        <tr><th>Model</th><th>Server</th><th class="num">Served ({{ speed_hours }} h)</th><th class="num">Tok/s avg ({{ speed_hours }} h)</th></tr>
+      </thead>
+      <tbody>
+        {% for m in model_speeds %}
+          <tr>
+            <td><code class="copyable">{{ m.public_id }}</code></td>
+            <td>{{ m.server }}</td>
+            <td class="num">{{ m.samples | nsep }}</td>
+            <td class="num">{{ speed_cell(m, speed_min_samples, speed_min_text_tokens, speed_hours) }}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    </div>
+  {% else %}
+    <p class="muted">No models are advertised yet. Register a server and its models will appear here.</p>
   {% endif %}
 
   <h2>Recent activity</h2>

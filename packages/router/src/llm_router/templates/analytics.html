@@ -51,8 +51,8 @@
      numbers and never showed its tokens. One table, one vocabulary, window in every label. #}
   <h2>Per-server stats <span class="muted">· last {{ window }} hour{{ 's' if window != 1 else '' }}</span></h2>
   {% if server_rows %}
-    {{ stats_table(server_rows, window, speed_min_samples) }}
-    {{ stats_legend(window, speed_min_samples) }}
+    {{ stats_table(server_rows, window, speed_min_samples, speed_min_text_tokens) }}
+    {{ stats_legend(window, speed_min_samples, speed_min_text_tokens) }}
   {% else %}
     <p class="muted">No servers you can access.</p>
   {% endif %}
@@ -195,9 +195,9 @@
     <div class="stat"><span class="stat-value">{{ routing.avg_ttft_ms | nsep }}</span><span class="stat-label">Avg prefill / TTFT (ms)</span></div>
     <div class="stat"><span class="stat-value">{{ routing.avg_decode_ms | nsep }}</span><span class="stat-label">Avg decode (ms)</span></div>
     <div class="stat"><span class="stat-value">{{ routing.avg_latency_ms | nsep }}</span><span class="stat-label">Avg total (ms)</span></div>
-    <div class="stat"><span class="stat-value">{{ routing.avg_prefill_tps | nsep }}</span><span class="stat-label">Prefill tok/s</span></div>
-    <div class="stat"><span class="stat-value">{{ routing.avg_decode_tps | nsep }}</span><span class="stat-label">Decode tok/s</span></div>
-    <div class="stat"><span class="stat-value">{{ routing.avg_output_tps | nsep }}</span><span class="stat-label">Output tok/s</span></div>
+    <div class="stat"><span class="stat-value" title="Mean of per-request prefill rates over served requests. Measured on the prompt, so reply length does not affect it.">{{ routing.avg_prefill_tps | nsep }}</span><span class="stat-label">Prefill tok/s</span></div>
+    <div class="stat"><span class="stat-value" title="Mean of per-request decode rates. Requests whose reply generated fewer than {{ speed_min_text_tokens }} tokens are excluded — a one-token answer measures scheduling, not generation (#216).">{{ routing.avg_decode_tps | nsep }}</span><span class="stat-label">Decode tok/s</span></div>
+    <div class="stat"><span class="stat-value" title="Mean of per-request output rates, with the same {{ speed_min_text_tokens }}-token floor as decode (#216).">{{ routing.avg_output_tps | nsep }}</span><span class="stat-label">Output tok/s</span></div>
   </section>
 
   {# #204: the per-server routing detail this table used to show (requests, pin hit, warm rate,
@@ -207,7 +207,7 @@
   <h2>Routing by model <span class="muted">· last {{ window }} hour{{ 's' if window != 1 else '' }}</span></h2>
   {% if routing_models %}
     <table class="data">
-      <thead><tr><th>Model</th><th>Requests</th><th>Pin hit</th><th>Warm rate</th><th>TTFT (ms)</th><th class="num">Prefill tok/s (avg)</th><th class="num">Decode tok/s (avg)</th><th class="num">Output tok/s (avg)</th></tr></thead>
+      <thead><tr><th>Model</th><th>Requests</th><th>Pin hit</th><th>Warm rate</th><th>TTFT (ms)</th><th class="num" title="Mean of per-request prefill rates over the served requests in the window. Measured on the prompt, so a short reply does not affect it.">Prefill tok/s (avg)</th><th class="num" title="Mean of per-request decode rates. A request whose reply generated fewer than {{ speed_min_text_tokens }} tokens is excluded: a one-token answer measures scheduling, not generation (#216). A dash means no request here generated enough text to measure.">Decode tok/s (avg)</th><th class="num" title="Mean of per-request output rates (completion tokens over total latency), with the same {{ speed_min_text_tokens }}-token floor as decode (#216).">Output tok/s (avg)</th></tr></thead>
       <tbody>
         {% for row in routing_models %}
           <tr>

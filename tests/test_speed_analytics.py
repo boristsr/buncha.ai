@@ -5,6 +5,11 @@ computes prefill / decode / output tokens-per-second — each gated on a minimum
 lone request never ranks a model. The same numbers ride on the model catalog (and therefore the MCP
 `list_models` tool) and on `GET /admin/api/v1/analytics/speed`. This suite checks the arithmetic,
 the sample gate, the per-(server,model) breakdown, and both API surfaces.
+
+The second gate is on the *content* of a sample (#216): a reply that generated almost nothing —
+the shape a probe or a load-test request answers with — measures scheduling rather than generation,
+so it is excluded from the decode and output rates and from their sample counts. That is what lets
+a surface distinguish "not enough traffic yet" from "traffic that never generated anything".
 """
 from __future__ import annotations
 
@@ -168,3 +173,123 @@ def test_model_catalog_surfaces_speed():
         single = by_model[seed["single"]]
         assert single["samples"] == 1
         assert single["decode_tps"] is None
+
+
+# --------------------------------------------------------------------------- content gate (#216)
+async def _seed_generated(*, short: int, long_: int) -> dict:
+    """A server with two models whose served requests differ only in how much they generated.
+
+    Both groups clear the *request* gate of three, so only the content gate can explain a missing
+    generation rate — the distinction #216 asks the surfaces to make. "probe" answers one token
+    three times (the shape a load-test or warm-up probe sends); "mixed" answers two short replies
+    and three real ones, which is what proves a short sample is excluded rather than poisoning the
+    group's other samples.
+
+    Long replies reuse the primitives above: 1,000 prompt tokens in 1 s TTFT → 1,000 prefill tok/s,
+    500 completion tokens in the 1 s after it → 500 decode, 250 output. A short reply is a 1-token
+    answer in a 10 ms decode window, which would read as 100 tok/s if it counted.
+    """
+    await _ensure_tables()
+    suffix = uuid.uuid4().hex[:8]
+    admin_name, admin_pass = f"gated-admin-{suffix}", "gatepass123"
+    probe, mixed = f"probe-{suffix}", f"mixed-{suffix}"
+    factory = get_session_factory()
+    async with factory() as s:
+        admin = User(username=admin_name, password_hash=hash_password(admin_pass),
+                     is_admin=True, is_active=True)
+        s.add(admin)
+        await s.commit()
+        await s.refresh(admin)
+        srv = Server(owner_id=admin.id, name=f"gated-{suffix}", connect_mode=ConnectMode.direct,
+                     engine_url=DEAD_ENGINE, share_scope=ShareScope.owner)
+        s.add(srv)
+        await s.commit()
+        await s.refresh(srv)
+        s.add_all([
+            ServerModel(server_id=srv.id, model_id=probe, status=ModelStatus.ready),
+            ServerModel(server_id=srv.id, model_id=mixed, status=ModelStatus.ready),
+        ])
+
+        def log(model, *, completion, latency):
+            return RequestLog(
+                user_id=admin.id, server_id=srv.id, model_requested=model, model_resolved=model,
+                status=200, prompt_tokens=1000, ttft_ms=1000, completion_tokens=completion,
+                latency_ms=latency, streamed=True,
+            )
+
+        for _ in range(short):
+            s.add(log(probe, completion=1, latency=1010))
+        for _ in range(short):
+            s.add(log(mixed, completion=1, latency=1010))
+        for _ in range(long_):
+            s.add(log(mixed, completion=500, latency=2000))
+        await s.commit()
+        sid = srv.id
+    return {"admin_name": admin_name, "admin_pass": admin_pass, "server_id": sid,
+            "probe": probe, "mixed": mixed}
+
+
+def _report(**over) -> dict:
+    async def _go() -> dict:
+        await _ensure_tables()
+        async with get_session_factory()() as s:
+            return await analytics.speed_report(
+                s, since=utcnow() - timedelta(hours=24), user_id=None, min_samples=3,
+                limit=None, **over,
+            )
+
+    return asyncio.run(_go())
+
+
+def test_a_reply_that_generated_nothing_is_not_a_generation_sample():
+    """#216: three probe-shaped 1-token answers clear the request gate and still measure nothing."""
+    seed = asyncio.run(_seed_generated(short=3, long_=0))
+    entry = {m["model"]: m for m in _report()["models"]}[seed["probe"]]
+
+    # Served requests are counted — the model did answer three times — and prefill is real, because
+    # a probe sends its whole prompt: excluding short replies from prefill would erase a valid rate.
+    assert entry["samples"] == 3
+    assert entry["prefill_tps"] == 1000.0
+    # The generation rates have no samples at all, so they are not reported.
+    assert entry["decode_tps"] is None and entry["output_tps"] is None
+    assert entry["decode_samples"] == 0 and entry["output_samples"] == 0
+
+
+def test_a_short_sample_is_excluded_without_distorting_the_group():
+    """Mixed traffic: the short replies drop out, the measured ones still produce the rate."""
+    seed = asyncio.run(_seed_generated(short=2, long_=3))
+    entry = {m["model"]: m for m in _report()["models"]}[seed["mixed"]]
+
+    assert entry["samples"] == 5                      # every served request counts
+    assert entry["decode_samples"] == 3 and entry["output_samples"] == 3
+    assert (entry["prefill_tps"], entry["decode_tps"], entry["output_tps"]) == (1000.0, 500.0, 250.0)
+
+
+def test_the_text_floor_is_a_parameter_not_a_hardcoded_state():
+    """Lowering the gate to 1 token brings the probe-only model's rates back, so the floor is a
+    measurement choice the caller can inspect — and the report states it either way."""
+    seed = asyncio.run(_seed_generated(short=3, long_=0))
+    default = {m["model"]: m for m in _report()["models"]}[seed["probe"]]
+    assert default["decode_tps"] is None
+
+    relaxed = {m["model"]: m for m in _report(min_text_tokens=1)["models"]}[seed["probe"]]
+    assert relaxed["decode_samples"] == 3 and relaxed["decode_tps"] == 100.0
+    assert relaxed["output_tps"] == 1.0
+
+
+def test_speed_endpoint_reports_and_accepts_both_gates():
+    seed = asyncio.run(_seed_generated(short=3, long_=0))
+    with TestClient(app) as c:
+        _login(c, seed["admin_name"], seed["admin_pass"])
+        body = c.get("/admin/api/v1/analytics/speed?window=24h").json()
+        assert {"min_samples", "min_text_tokens"} <= set(body)
+        assert body["min_samples"] == 3
+        assert body["min_text_tokens"] == analytics.SPEED_MIN_TEXT_TOKENS
+        probe = next(m for m in body["models"] if m["model"] == seed["probe"])
+        assert probe["samples"] == 3 and probe["decode_tps"] is None
+        assert probe["decode_samples"] == 0
+
+        lowered = c.get("/admin/api/v1/analytics/speed?window=24h&min_text_tokens=1&"
+                        "min_samples=3").json()
+        again = next(m for m in lowered["models"] if m["model"] == seed["probe"])
+        assert again["decode_tps"] == 100.0

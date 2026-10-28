@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {# #204: the Servers page had no runtime stats at all — the dashboard had live ones, Analytics had
    windowed ones, and neither page agreed. The shared per-server component goes on this page too. #}
-{% from "_server_stats.html" import stats_table, stats_legend with context %}
+{% from "_server_stats.html" import stats_table, stats_legend, speed_cell with context %}
 {% block title %}Servers — LLM Router{% endblock %}
 {% block content %}
   <h1>Servers</h1>
@@ -118,9 +118,9 @@
      always describe the same set of servers. #}
   {% if live_servers and server_rows %}
     <h2>Per-server stats <span class="muted">· last {{ speed_hours }} hours</span></h2>
-    {{ stats_table(server_rows, speed_hours, speed_min_samples,
+    {{ stats_table(server_rows, speed_hours, speed_min_samples, speed_min_text_tokens,
                    only=live_servers | map(attribute='id') | list) }}
-    {{ stats_legend(speed_hours, speed_min_samples) }}
+    {{ stats_legend(speed_hours, speed_min_samples, speed_min_text_tokens) }}
   {% endif %}
 
   {% if live_servers %}
@@ -431,7 +431,7 @@
             <h3>{{ 'Models' if owned else 'Models you can route to' }}</h3>
           </div>
           {% if owned %}
-            <p class="muted models-cadence">Auto-refreshed each health cycle; new models are enriched on first sight. Refresh forces a full re-probe. <em>Tok/s avg</em> is the mean of per-request rates over the last {{ speed_hours }} h (prefill / decode / output); an em dash means fewer than {{ speed_min_samples }} served requests for that model here.</p>
+            <p class="muted models-cadence">Auto-refreshed each health cycle; new models are enriched on first sight. Refresh forces a full re-probe. <em>Tok/s avg</em> is the mean of per-request rates over the last {{ speed_hours }} h (prefill / decode / output); <em>cold</em> means fewer than {{ speed_min_samples }} served requests for that model here, and <em>no text</em> that its replies generated fewer than {{ speed_min_text_tokens }} tokens, which measures scheduling rather than generation (#216). Neither is a zero.</p>
             {% if server_models %}
               <table class="data">
                 <thead>
@@ -465,12 +465,10 @@
                       {# #203: the same separator rule as every other token/price surface (#112);
                          unpriced stays an em dash rather than a raw float or a fake 0. #}
                       <td class="num">{{ m.cost_in_per_mtok | nsep }} / {{ m.cost_out_per_mtok | nsep }}</td>
-                      {# #202: this model's average tokens/sec on THIS server, gated on a minimum
-                         sample count so a cold model is not ranked on one request. #}
+                      {# #202: this model's average tokens/sec on THIS server, gated so a cold model
+                         is not ranked on one request; #216 names which gate is missing. #}
                       {% set sp = model_speeds.get((s.id, m.model_id)) %}
-                      <td class="num">
-                        {% if sp %}{{ sp.prefill_tps | nsep }} / {{ sp.decode_tps | nsep }} / {{ sp.output_tps | nsep }}{% else %}—{% endif %}
-                      </td>
+                      <td class="num">{{ speed_cell(sp, speed_min_samples, speed_min_text_tokens, speed_hours) }}</td>
                     </tr>
                   {% endfor %}
                 </tbody>

@@ -184,6 +184,7 @@ async def get_routing_models(
 async def get_speed(
     window: str = Query(default="24h"),
     min_samples: int = Query(default=3, ge=1, le=100),
+    min_text_tokens: int = Query(default=analytics.SPEED_MIN_TEXT_TOKENS, ge=1, le=1000),
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> dict:
@@ -192,9 +193,16 @@ async def get_speed(
     Each rate is gated on at least `min_samples` served requests that produced one, so a lone sample
     never ranks a model; every entry carries its sample counts and the window so an agent can judge
     confidence. Per-model-on-server groups by the concrete model actually served (`model_resolved`).
+
+    `min_text_tokens` (#216) is the completion-token floor a request must clear to count towards the
+    decode or output rate at all: a probe reply of one token measures scheduling, not generation.
+    Prefill is unaffected — it is measured on the prompt, which even a probe sends in full. Every
+    response reports both gates plus `decode_samples`/`output_samples` per group, so a caller can
+    tell "too little traffic" apart from "traffic that generated nothing measurable".
     """
     return await analytics.speed_report(
-        db, since=_since(window), user_id=_scope(user), min_samples=min_samples
+        db, since=_since(window), user_id=_scope(user), min_samples=min_samples,
+        min_text_tokens=min_text_tokens,
     )
 
 

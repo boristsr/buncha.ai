@@ -158,6 +158,22 @@ def _row(html: str, sid: int) -> list[str]:
     return [re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", c)).strip() for c in cells]
 
 
+def _raw_cells(html: str, sid: int) -> list[str]:
+    """The same cells without the tag-stripping — for wording only visible inside an attribute.
+
+    #216 puts the explanation of a missing rate in the cell's `title`, which `_row` would erase.
+    """
+    start = html.index('<table class="data server-stats">')
+    segment = html[start:html.index("</table>", start)]
+    i = segment.index(f'<span class="muted">#{sid}</span>')
+    row = segment[segment.rfind("<tr>", 0, i):segment.index("</tr>", i)]
+    return re.findall(r"<td[^>]*>(.*?)</td>", row, re.S)
+
+
+# What an unmeasured speed cell states, in the tooltip the dashes used to leave unsaid (#216).
+COLD_TOOLTIP_0 = "Needs 3 served requests in the last 24 h before an average is worth showing"
+
+
 def _pages(info: dict, servers_query: str = "") -> dict[str, str]:
     """Dashboard, Servers and Analytics (24 h window — the window the other two quote)."""
     with TestClient(app) as c:
@@ -233,7 +249,11 @@ def test_a_server_with_no_traffic_shows_zeroes_and_stays_visible():
     assert cells[COLS.index("Requests")] == "0"
     assert cells[COLS.index("Errors")] == "0 —"          # no attempts → no rate to claim
     assert cells[COLS.index("In / Out tok")] == "0 / 0"
-    assert cells[COLS.index("Tok/s avg")] == "— / — / —"
+    # #216: an unmeasured speed says so instead of printing three dashes that could be read as
+    # "this engine is slow" — and the tooltip states the gate it is short of.
+    assert cells[COLS.index("Tok/s avg")] == "cold"
+    for name, html in pages.items():
+        assert COLD_TOOLTIP_0 in _raw_cells(html, info["b"])[COLS.index("Tok/s avg")], name
     # The single-model gate is the thing that explains a queue, so it has to be on the row.
     assert "single-model" in cells[COLS.index("Serving")]
 
@@ -246,9 +266,11 @@ def test_a_failed_probe_or_transport_failure_counts_even_at_status_zero():
     cells = rows["dashboard"]
     assert cells[COLS.index("Requests")] == "1"
     assert cells[COLS.index("Errors")] == "1 100.0%"
-    # A failed attempt is not served work, so nothing is averaged over it.
+    # A failed attempt is not served work, so nothing is averaged over it. Latencies keep their
+    # dashes (there is no served dispatch to average); the speed column names the gate (#216).
     assert cells[COLS.index("Queue / TTFT / Latency avg")] == "— / — / —"
-    assert cells[COLS.index("Tok/s avg")] == "— / — / —"
+    assert cells[COLS.index("Tok/s avg")] == "cold"
+    assert COLD_TOOLTIP_0 in _raw_cells(pages["analytics"], info["c"])[COLS.index("Tok/s avg")]
     assert cells[COLS.index("In / Out tok")] == "0 / 0"
 
 
@@ -312,6 +334,9 @@ def test_rollup_carries_every_documented_stat():
     assert (a["avg_queue_wait_ms"], a["avg_ttft_ms"], a["avg_latency_ms"]) == (250.0, 500.0, 5500.0)
     assert (a["prefill_tps"], a["decode_tps"], a["output_tps"]) == (2000.0, 20.0, 18.2)
     assert a["speed_samples"] == 3
+    # #216: the counts each rate was measured over, so a page can say whether a missing figure is
+    # short of served requests or short of served requests that generated text.
+    assert a["speed_decode_samples"] == 3 and a["speed_output_samples"] == 3
     # The dashboard's window must keep the EWMA fields it used to render on its own (#120).
     assert "ewma_ttfb_ms" in a and "ewma_tps" in a and "error_rate_1h" in a
     b = by_id[info["b"]]

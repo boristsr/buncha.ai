@@ -763,11 +763,17 @@ Both are scoped like the server CRUD surface: an admin sees every server, a norm
   blended count. These RequestLog rows carry `server_id = NULL` — the
   router refused before selecting a server — so per-server views never show them; this query
   and the analytics page's *Refusals by model* table own them.
-- `GET /analytics/speed?window=24h&min_samples=3` — tokens-per-second at three granularities
-  (#86): `models` (per model), `servers` (per server), and `server_models` (per model-on-server,
-  grouped by the concrete model actually served). Each entry carries `prefill_tps`, `decode_tps`,
-  `output_tps` and the sample counts behind them. A rate is `null` until `min_samples` served
-  requests produced one, so a lone request never ranks a model.
+- `GET /analytics/speed?window=24h&min_samples=3&min_text_tokens=8` — tokens-per-second at three
+  granularities (#86): `models` (per model), `servers` (per server), and `server_models` (per
+  model-on-server, grouped by the concrete model actually served). Each entry carries `prefill_tps`,
+  `decode_tps`, `output_tps` and the sample counts behind them (`samples`, `decode_samples`,
+  `output_samples`). A rate is `null` until `min_samples` served requests produced one, so a lone
+  request never ranks a model. `min_text_tokens` (#216) is the second gate, on the *content* of a
+  sample: a reply below it is excluded from the decode and output rates and from their counts,
+  because a one-token answer measures scheduling rather than generation. Prefill is unaffected — it
+  is measured on the prompt. Both gates are echoed in the response
+  (`min_samples`, `min_text_tokens`), so a caller can tell "too little traffic" apart from "traffic
+  that generated nothing measurable".
 - `GET /analytics/dashboard?window=…` — the composite payload the live dashboard page polls every
   5 s (#120): the last-hour per-minute series (throughput bars, red error slice, latency line) plus
   the current in-flight / queued tiles. The SSR page renders it once without JS (first-paint

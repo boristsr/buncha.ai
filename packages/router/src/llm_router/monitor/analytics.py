@@ -593,6 +593,20 @@ def _mean(values: list[float]) -> float | None:
     return round(sum(vals) / len(vals), 1) if vals else None
 
 
+# #216: a generation rate only means something when the sample actually produced text.
+# A one-token reply measures scheduling, not generation — 1 token in a 40 ms decode window reads
+# as 25 tok/s — and a load-test or probe run answers with exactly such replies, so a freshly probed
+# server could be ranked on noise. Samples under this completion-token floor are excluded from the
+# decode and output rates *and* from their sample counts, which is what lets a page say which of the
+# two reasons a rate is missing: not enough served requests, or nothing that generated.
+#
+# It applies to every averaged generation rate (`speed_report` and `_routing_metrics` alike) so two
+# surfaces cannot call the same name two different measurements — the drift #204 exists to prevent.
+# Per-request rates are the exception: a ledger row's own decode rate is a fact about that request,
+# however short its reply was, so `_derived` stays ungated.
+SPEED_MIN_TEXT_TOKENS = 8
+
+
 def _derived(*, latency_ms, ttft_ms, queue_wait_ms, prompt_tokens, completion_tokens) -> dict:
     """Derived per-request timings and rates from the primitives we reliably capture.
 
@@ -673,13 +687,18 @@ def _routing_metrics(rows: list[tuple]) -> dict:
             (r[_PROMPT] / (r[_TTFT] / 1000.0)) if (r[_PROMPT] and r[_TTFT] and r[_TTFT] > 0) else None
             for r in served
         ]),
+        # Generation rates honour the text floor (#216): a served request that answered with one
+        # token contributes nothing here, so a fleet of probe-shaped replies reports no rate rather
+        # than a scheduling number dressed up as throughput.
         "avg_decode_tps": _mean([
             (r[_COMPL] / ((r[_LAT] - r[_TTFT]) / 1000.0))
-            if (r[_COMPL] and r[_LAT] is not None and r[_TTFT] is not None and r[_LAT] > r[_TTFT]) else None
+            if (r[_COMPL] and r[_COMPL] >= SPEED_MIN_TEXT_TOKENS
+                and r[_LAT] is not None and r[_TTFT] is not None and r[_LAT] > r[_TTFT]) else None
             for r in served
         ]),
         "avg_output_tps": _mean([
-            (r[_COMPL] / (r[_LAT] / 1000.0)) if (r[_COMPL] and r[_LAT] and r[_LAT] > 0) else None
+            (r[_COMPL] / (r[_LAT] / 1000.0))
+            if (r[_COMPL] and r[_COMPL] >= SPEED_MIN_TEXT_TOKENS and r[_LAT] and r[_LAT] > 0) else None
             for r in served
         ]),
     }
@@ -753,7 +772,9 @@ _SPEED_COLS = (
 _SP_ST, _SP_LAT, _SP_TTFT, _SP_PROMPT, _SP_COMPL = range(5)
 
 
-def _speed_metrics(rows: list[tuple], min_samples: int) -> dict:
+def _speed_metrics(
+    rows: list[tuple], min_samples: int, *, min_text_tokens: int = SPEED_MIN_TEXT_TOKENS
+) -> dict:
     """Prefill / decode / output tokens-per-second over served requests, with confidence.
 
     Each rate is the mean of the per-request rates (same formulas as `_derived`). A rate is only
@@ -763,7 +784,9 @@ def _speed_metrics(rows: list[tuple], min_samples: int) -> dict:
 
     decode_tps is only meaningful for streamed requests that report usage: a non-streamed request has
     ``ttft ≈ latency`` so its decode window collapses to ~0 and is excluded here (and by the
-    ``latency > ttft`` guard).
+    ``latency > ttft`` guard). Both generation rates additionally require a reply of at least
+    ``min_text_tokens`` completion tokens (#216, see `SPEED_MIN_TEXT_TOKENS`); prefill is unaffected
+    because it is measured on the prompt, which a probe request sends in full.
     """
     served = [r for r in rows if r[_SP_ST] < 400]
     prefill_vals: list[float] = []
@@ -773,9 +796,9 @@ def _speed_metrics(rows: list[tuple], min_samples: int) -> dict:
         lat, ttft, ptok, ctok = r[_SP_LAT], r[_SP_TTFT], r[_SP_PROMPT], r[_SP_COMPL]
         if ptok and ttft and ttft > 0:
             prefill_vals.append(ptok / (ttft / 1000.0))
-        if ctok and lat is not None and ttft is not None and lat > ttft:
+        if ctok and ctok >= min_text_tokens and lat is not None and ttft is not None and lat > ttft:
             decode_vals.append(ctok / ((lat - ttft) / 1000.0))
-        if ctok and lat and lat > 0:
+        if ctok and ctok >= min_text_tokens and lat and lat > 0:
             output_vals.append(ctok / (lat / 1000.0))
 
     def rate(vals: list[float]) -> float | None:
@@ -801,12 +824,16 @@ async def speed_report(
     user_id: int | None = None,
     min_samples: int = 3,
     limit: int | None = 50,
+    min_text_tokens: int = SPEED_MIN_TEXT_TOKENS,
 ) -> dict:
     """Tokens-per-second at three granularities: per model, per server, per (server, model).
 
     Per-model-on-server groups by ``model_resolved`` — the concrete model actually served — not
     ``model_requested`` (which may name a virtual profile). Returns the three lists plus the
     ``window`` start and the ``min_samples`` gate so callers can reason about confidence.
+    ``min_text_tokens`` (#216) is the completion-token floor a sample must clear to count towards a
+    generation rate, reported back alongside ``min_samples`` so a surface can say *why* a rate is
+    missing instead of showing a bare dash.
     Each list is ranked by samples and cut at ``limit`` (the speed board's top-N); ``limit=None``
     returns every group — the model catalog needs the full table, not a leaderboard, or a
     low-rank model's row would silently report zero samples (#86, found by the #100 suite).
@@ -833,14 +860,16 @@ async def speed_report(
             by_model[mres].append(metrics_row)
             by_server_model[(sid, mres)].append(metrics_row)
 
-    models = [{"model": m, **_speed_metrics(v, min_samples)} for m, v in by_model.items()]
+    models = [{"model": m, **_speed_metrics(v, min_samples, min_text_tokens=min_text_tokens)}
+              for m, v in by_model.items()]
     servers = [
-        {"server_id": sid, "server_name": server_names.get(sid), **_speed_metrics(v, min_samples)}
+        {"server_id": sid, "server_name": server_names.get(sid),
+         **_speed_metrics(v, min_samples, min_text_tokens=min_text_tokens)}
         for sid, v in by_server.items()
     ]
     server_models = [
         {"server_id": sid, "server_name": server_names.get(sid), "model": mres,
-         **_speed_metrics(v, min_samples)}
+         **_speed_metrics(v, min_samples, min_text_tokens=min_text_tokens)}
         for (sid, mres), v in by_server_model.items()
     ]
     for lst in (models, servers, server_models):
@@ -849,6 +878,7 @@ async def speed_report(
     return {
         "window_start": since.isoformat(),
         "min_samples": min_samples,
+        "min_text_tokens": min_text_tokens,
         "models": models[:limit],
         "servers": servers[:limit],
         "server_models": server_models[:limit],
@@ -877,8 +907,13 @@ PER_SERVER_STATS: tuple[str, ...] = (
     "requests", "errors", "error_rate", "prompt_tokens", "completion_tokens",
     # windowed averages over served dispatches
     "avg_ttft_ms", "avg_latency_ms", "avg_queue_wait_ms", "pin_hit_rate", "warm_ready_rate",
-    # windowed average tokens/sec, gated on a minimum sample count (speed_report, #86)
+    # windowed average tokens/sec, gated on a minimum sample count (speed_report, #86). The
+    # per-rate sample counts (#216) say *why* a rate is missing: `speed_samples` is the served
+    # requests in the window, the two `speed_*_samples` count only the requests that actually
+    # generated text, so a page can distinguish "not enough traffic yet" from "traffic that never
+    # generated anything worth measuring".
     "prefill_tps", "decode_tps", "output_tps", "speed_samples",
+    "speed_decode_samples", "speed_output_samples",
     # live EWMA, kept distinct
     "ewma_ttfb_ms", "ewma_latency_ms", "ewma_tps",
 )
@@ -894,6 +929,7 @@ WINDOWED_SERVER_FIELDS: tuple[str, ...] = (
     "requests", "served", "errors", "error_rate", "prompt_tokens", "completion_tokens",
     "avg_queue_wait_ms", "avg_ttft_ms", "avg_latency_ms", "pin_hit_rate", "warm_ready_rate",
     "prefill_tps", "decode_tps", "output_tps", "speed_samples",
+    "speed_decode_samples", "speed_output_samples",
 )
 
 
@@ -905,6 +941,9 @@ async def server_rollup(
     The live half comes from `server_status` (scheduler/metrics registries — no window), the
     windowed half from `routing_by_server` (counts, tokens, served-only averages, pin/warm rates)
     and `speed_report` (average tokens/sec, gated so a cold server is not ranked on one request).
+    `speed_samples` plus `speed_decode_samples`/`speed_output_samples` (#216) travel with the rates
+    so a surface can say whether a missing figure means too little traffic or traffic that never
+    generated text worth measuring.
     For a server merely shared with the viewer, `server_status` already nulls the owner-only live
     fields and this nulls `WINDOWED_SERVER_FIELDS` too (#206), leaving name, id, connect mode and
     health status — enough to route to it, not enough to profile it.
@@ -946,6 +985,11 @@ async def server_rollup(
             "decode_tps": sp.get("decode_tps"),
             "output_tps": sp.get("output_tps"),
             "speed_samples": sp.get("samples", 0),
+            # #216: the served requests that actually generated measurable text. A page names the
+            # missing gate with these instead of leaving a bare dash to be read as "this engine is
+            # slow".
+            "speed_decode_samples": sp.get("decode_samples", 0),
+            "speed_output_samples": sp.get("output_samples", 0),
         }
         if not s["owned"]:
             # Zeroes would read as "this engine served nothing", which is a claim about someone

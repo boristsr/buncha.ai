@@ -7,7 +7,25 @@ place that set is rendered, so the three pages cannot drift apart again; a page 
 the window it measured (`window_hours`) and the sample gate it used (`min_samples`), both of which
 are stated in the column labels. `analytics.PER_SERVER_STATS` is the matching field list. #}
 
-{% macro stats_table(server_rows, window_hours, min_samples, only=None) %}
+{# #216: a speed cell that names the gate it is missing.
+
+   Before this, every unmeasured rate was a bare em dash — the same glyph as a withheld cell and
+   indistinguishable from "this engine is slow". Three states now read differently:
+
+     * `cold`     — fewer than `min_samples` served requests in the window, so no average is
+                    claimed at all. The tooltip says how many it needs and how many it has.
+     * `no text`  — enough served requests, but fewer than `min_samples` of them generated
+                    `min_text_tokens`+ tokens. A one-token reply measures scheduling, not
+                    generation, so it is excluded from the decode and output rates (#216).
+     * a number   — measured, written prefill / decode / output with `nsep`. A measured 0.0 prints
+                    as `0.0`, so a genuine zero stays distinct from an unmeasured rate.
+
+   Bodies are single lines with no stray whitespace: the pages match these triples as substrings. #}
+{% macro rate_or_reason(rate, rate_samples, min_samples, min_text_tokens, window_hours) %}{% if rate is not none %}{{ rate | nsep }}{% elif rate_samples < min_samples %}<span class="muted" title="Needs {{ min_samples }} served requests that generated at least {{ min_text_tokens }} tokens in the last {{ window_hours }} h — this group has {{ rate_samples }}. Nothing is measured yet, which is not the same as being slow (#216).">no text</span>{% else %}—{% endif %}{% endmacro %}
+{% macro speed_entry(prefill, decode, output, samples, decode_samples, output_samples, min_samples, min_text_tokens, window_hours) %}{% if samples < min_samples %}<span class="muted" title="Needs {{ min_samples }} served requests in the last {{ window_hours }} h before an average is worth showing — this group has {{ samples }}. A cold engine is not a slow one (#216).">cold</span>{% else %}{{ prefill | nsep }} / {{ rate_or_reason(decode, decode_samples, min_samples, min_text_tokens, window_hours) }} / {{ rate_or_reason(output, output_samples, min_samples, min_text_tokens, window_hours) }}{% endif %}{% endmacro %}
+{% macro speed_cell(sp, min_samples, min_text_tokens, window_hours) %}{{ speed_entry(sp.prefill_tps if sp else none, sp.decode_tps if sp else none, sp.output_tps if sp else none, sp.samples if sp else 0, sp.decode_samples if sp else 0, sp.output_samples if sp else 0, min_samples, min_text_tokens, window_hours) }}{% endmacro %}
+
+{% macro stats_table(server_rows, window_hours, min_samples, min_text_tokens, only=None) %}
   {# `only` restricts the table to a set of server ids (the Servers page renders the stats of the
      servers its filters actually left visible, so the table and the cards below it always agree). #}
   <div class="table-scroll">
@@ -22,7 +40,7 @@ are stated in the column labels. `analytics.PER_SERVER_STATS` is the matching fi
           <th class="num" title="Failed attempts over the same window: an upstream 4xx/5xx, a transport failure where the engine never answered, or a failed warm-up probe.">Errors ({{ window_hours }} h)</th>
           <th class="num" title="Prompt and completion tokens served in the window.">In / Out tok ({{ window_hours }} h)</th>
           <th class="num" title="Means over served dispatches only — a failed attempt's partial latency is not averaged in. Written queue wait / TTFT / total.">Queue / TTFT / Latency avg (ms)</th>
-          <th class="num" title="Mean of per-request rates over the window, written prefill / decode / output. An em dash means fewer than {{ min_samples }} served requests produced that rate.">Tok/s avg ({{ window_hours }} h)</th>
+          <th class="num" title="Mean of per-request rates over the window, written prefill / decode / output. Fewer than {{ min_samples }} served requests reads as cold, and served requests that generated fewer than {{ min_text_tokens }} tokens each do not measure generation at all (#216).">Tok/s avg ({{ window_hours }} h)</th>
           <th class="num" title="Live EWMA estimates over the last few requests, written TTFT / total latency. Not an average.">TTFT / Latency (EWMA ms)</th>
           <th class="num" title="Live estimate over the last few requests — what the `fastest` strategy routes on, deliberately kept separate from the windowed average.">Tok/s (EWMA)</th>
           <th class="num" title="Pin hit rate over the dispatches that already had a pin (hit / hit+renewed — a first request has nothing to hit) · warm-ready dispatch rate over all served requests.">Pin · Warm</th>
@@ -77,7 +95,9 @@ are stated in the column labels. `analytics.PER_SERVER_STATS` is the matching fi
               </td>
               <td class="num">{% if not detail %}—{% else %}{{ s.prompt_tokens | nsep }} / {{ s.completion_tokens | nsep }}{% endif %}</td>
               <td class="num">{% if not detail %}—{% else %}{{ s.avg_queue_wait_ms | nsep }} / {{ s.avg_ttft_ms | nsep }} / {{ s.avg_latency_ms | nsep }}{% endif %}</td>
-              <td class="num">{% if not detail %}—{% else %}{{ s.prefill_tps | nsep }} / {{ s.decode_tps | nsep }} / {{ s.output_tps | nsep }}{% endif %}</td>
+              {#- #216: the triple names its missing gate instead of printing three dashes; the
+                  owner-only case keeps an em dash, which is a different statement (#206). -#}
+              <td class="num">{% if not detail %}—{% else %}{{ speed_entry(s.prefill_tps, s.decode_tps, s.output_tps, s.speed_samples, s.speed_decode_samples, s.speed_output_samples, min_samples, min_text_tokens, window_hours) }}{% endif %}</td>
               <td class="num">{% if not detail %}—{% else %}{{ s.ewma_ttfb_ms | nsep }} / {{ s.ewma_latency_ms | nsep }}{% endif %}</td>
               <td class="num">{{ '—' if not detail else s.ewma_tps | nsep }}</td>
               <td class="num">
@@ -92,7 +112,7 @@ are stated in the column labels. `analytics.PER_SERVER_STATS` is the matching fi
   </div>
 {% endmacro %}
 
-{% macro stats_legend(window_hours, min_samples) %}
+{% macro stats_legend(window_hours, min_samples, min_text_tokens) %}
   {# The vocabulary, stated once per page so a header cannot be read two ways. The phrases the
      tests quote stay on one line each — a wrapped phrase is not a substring. #}
   <p class="muted">
@@ -101,7 +121,12 @@ are stated in the column labels. `analytics.PER_SERVER_STATS` is the matching fi
     beside — not instead of — <strong>Tok/s (EWMA)</strong>, the live estimate over the last few requests
     that <code>fastest</code> routes on. A latency or rate column shows an em dash when fewer than {{ min_samples }} served requests
     produced it, and a server with no traffic in the window shows zeroes rather than
-    disappearing: silence is a fact about it. Out-of-queue refusals are counted fleet-wide, never
+    disappearing: silence is a fact about it. A speed column says <strong>cold</strong> when it has
+    fewer than {{ min_samples }} served requests in the last {{ window_hours }} h — it needs {{ min_samples }} served requests
+    before an average is worth showing — and <strong>no text</strong> when it has served requests but
+    fewer than {{ min_samples }} of them generated at least {{ min_text_tokens }} tokens, because a
+    one-token reply measures scheduling rather than generation (#216). Neither is a zero: a measured
+    rate of 0.0 prints as a number. Out-of-queue refusals are counted fleet-wide, never
     against a server. On a server shared with you (#206), its owner's capacity, load and windowed
     numbers are withheld: the live cells read <em>owner-only</em> and the measured columns read an
     em dash — never a zero that would claim an idle engine.

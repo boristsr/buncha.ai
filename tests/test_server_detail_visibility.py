@@ -63,6 +63,9 @@ WINDOWED = (
     "requests", "served", "errors", "error_rate", "prompt_tokens", "completion_tokens",
     "avg_queue_wait_ms", "avg_ttft_ms", "avg_latency_ms", "pin_hit_rate", "warm_ready_rate",
     "prefill_tps", "decode_tps", "output_tps", "speed_samples",
+    # #216: the sample counts behind each rate are an aggregate of the owner's traffic too, so
+    # they are withheld with the rates rather than leaking how much someone else has served.
+    "speed_decode_samples", "speed_output_samples",
 )
 # The live scheduler/metrics state planted on the shared server: what a grantee must not read.
 SECRET_MODEL = "peer-secret-model"

@@ -5,7 +5,9 @@
 column was the live EWMA — a different measurement that looks identical in a header. These tests
 seed two servers whose request timings make the arithmetic unambiguous, then check that each page
 renders the windowed average, keeps the EWMA distinct, states the window, and honours the
-`min_samples` gate so a one-sample model shows an em dash rather than a speed.
+`min_samples` gate — where a below-gate group now reads `cold` and explains itself instead of
+printing a bare em dash (#216), and a warm server whose replies generated too little reads
+`no text`. #216 also puts the per-model averages on the Dashboard itself.
 
 Timings: 1,000 prompt tokens in 500 ms of TTFT → 2,000 prefill tok/s; 100 completion tokens in the
 5.0 s after it → 20 decode tok/s; 100 tokens in 5.5 s total → 18.2 output tok/s.
@@ -128,12 +130,67 @@ def test_dashboard_shows_average_tps_beside_the_ewma_and_labels_both():
     assert PREFILL_CELL in _row(html, f"{info['name_a']} <span class=\"muted\">#{info['a']}</span>",
                                 "<h2>Servers</h2>")
     cold = _row(html, f"{info['name_b']} <span class=\"muted\">#{info['b']}</span>", "<h2>Servers</h2>")
-    assert "—" in cold and PREFILL_CELL not in cold
+    assert "cold" in cold and PREFILL_CELL not in cold
+    # #216: the state names itself, in the cell rather than only in a header.
+    assert "Needs 3 served requests in the last 24 h" in cold
     # The window and the gate are stated, not implied by a bare header.
     legend = html[html.index("</table>", html.index("<h2>Servers</h2>")):][:1500]
     assert "live estimate over the last few requests" in legend
     assert "last 24 h" in legend
     assert "fewer than 3 served requests" in legend
+
+
+# --------------------------------------------------------------------------- dashboard per model (#216)
+def test_dashboard_has_a_per_model_speed_table_quoting_the_same_numbers():
+    """The ticket: "what is this model doing" used to need the Models page.
+
+    Ranked by traffic, with the served count beside the rate so the reader can see for themselves
+    why a row has no speed. The figures are the same `speed_report` groups the other pages quote.
+    """
+    tag = uuid.uuid4().hex[:8]
+    info = _seed(tag)
+    with TestClient(app) as c:
+        _login(c)
+        html = c.get("/").text
+    assert "<h2>Model speeds</h2>" in html
+    warm = _row(html, f'<code class="copyable">{info["name_a"]}/{info["model_a"]}</code>',
+                "<h2>Model speeds</h2>")
+    assert PREFILL_CELL in warm and ">3</td>" in warm          # 3 served requests behind it
+    cold = _row(html, f'<code class="copyable">{info["name_b"]}/{info["model_b"]}</code>',
+                "<h2>Model speeds</h2>")
+    assert "cold" in cold and PREFILL_CELL not in cold and ">1</td>" in cold
+    assert "Needs 3 served requests in the last 24 h" in cold  # the state explains itself
+    # Busiest first, so the ranking answers "what is carrying this fleet" without a second page.
+    section = html[html.index("<h2>Model speeds</h2>"):]
+    assert section.index(f'{info["name_a"]}/{info["model_a"]}') < section.index(f'{info["name_b"]}/{info["model_b"]}')
+    # The prose says what each state means — a reader should not have to hover to learn it (#216).
+    prose = html[html.index("<h2>Model speeds</h2>"):html.index('<table class="data model-speeds">')]
+    for phrase in ("mean per-request rate", "cold", "no text", "8 tokens", "Neither is a zero"):
+        assert phrase in prose, phrase
+
+
+def test_dashboard_lists_a_model_that_has_served_nothing_as_cold():
+    """A model with no logged request must appear, not vanish.
+
+    Building the table from the advertised catalog rather than from the speed report alone is what
+    makes "nothing measured yet" visible; a missing row is exactly the silence the ticket is about.
+    """
+    tag = uuid.uuid4().hex[:8]
+    info = _seed(tag)
+    idle = f"idle-{tag}"
+
+    async def _add() -> None:
+        factory = get_session_factory()
+        async with factory() as session:
+            session.add(ServerModel(server_id=info["a"], model_id=idle))
+            await session.commit()
+
+    asyncio.run(_add())
+    with TestClient(app) as c:
+        _login(c)
+        html = c.get("/").text
+    row = _row(html, f'<code class="copyable">{info["name_a"]}/{idle}</code>', "<h2>Model speeds</h2>")
+    assert "cold" in row and ">0</td>" in row and PREFILL_CELL not in row
 
 
 # --------------------------------------------------------------------------- servers page
@@ -146,7 +203,7 @@ def test_server_card_model_table_shows_per_server_model_speeds():
     assert '<th class="num">Tok/s avg (24 h)</th>' in html
     assert PREFILL_CELL in _row(html, f"<td>{info['model_a']}</td>")
     cold = _row(html, f"<td>{info['model_b']}</td>")
-    assert "—" in cold and PREFILL_CELL not in cold
+    assert "cold" in cold and PREFILL_CELL not in cold
     assert "fewer than 3 served requests for that model here" in html
 
 
@@ -162,7 +219,7 @@ def test_model_browser_has_speed_columns_for_concrete_and_bare_ids():
     assert PREFILL_CELL in _row(html, f'<code class="copyable">{info["name_a"]}/{info["model_a"]}</code>')
     assert PREFILL_CELL in _row(html, f'<code class="copyable">{info["model_a"]}</code>')
     cold = _row(html, f'<code class="copyable">{info["model_b"]}</code>')
-    assert "—" in cold and PREFILL_CELL not in cold
+    assert "cold" in cold and PREFILL_CELL not in cold
     assert "Tok/s avg</em> is this model's mean per-request rate" in html
 
 
@@ -177,10 +234,10 @@ def test_analytics_reports_prefill_and_output_averages_per_server_and_model():
     # its own three rate columns, and the per-server table carries the same averages.
     assert "Routing by model <span class=\"muted\">· last 24 hours</span>" in html
     assert "Per-server stats <span class=\"muted\">· last 24 hours</span>" in html
-    for header in ('<th class="num">Prefill tok/s (avg)</th>',
-                   '<th class="num">Decode tok/s (avg)</th>',
-                   '<th class="num">Output tok/s (avg)</th>'):
+    for header in ("Prefill tok/s (avg)</th>", "Decode tok/s (avg)</th>", "Output tok/s (avg)</th>"):
         assert html.count(header) == 1  # the by-model table
+    # #216: the generation columns say what a dash means instead of leaving it ambiguous.
+    assert "generated fewer than 8 tokens is excluded" in html
     assert PREFILL_CELL in _row(html, f"#{info['a']}</span>", "Per-server stats")
     model_row = _row(html, f"<td>{info['model_a']}</td>", "Routing by model")
     assert "2,000" in model_row and "18.2" in model_row
@@ -201,3 +258,47 @@ def test_pages_agree_with_the_speed_endpoint():
                                 "<h2>Servers</h2>")
     cold = next(s for s in speed["servers"] if s["server_id"] == info["b"])
     assert cold["samples"] == 1 and cold["decode_tps"] is None
+
+
+# --------------------------------------------------------------------------- content gate on the pages (#216)
+def test_a_warm_server_whose_replies_generated_too_little_reads_no_text():
+    """The second cold state: enough served requests to measure, none of them worth measuring.
+
+    Three served requests clear the request gate, so an unexplained dash here would read as a slow
+    engine. Each answered 5 tokens — under the 8-token text floor — so prefill is still a real
+    number (the prompt was real) while decode and output state that nothing generated.
+    """
+    tag = uuid.uuid4().hex[:8]
+    name, model = f"short-{tag}", f"short-m-{tag}"
+    admin_id = _ensure_admin()
+
+    async def _go() -> int:
+        factory = get_session_factory()
+        async with factory() as session:
+            srv = Server(owner_id=admin_id, name=name, connect_mode=ConnectMode.direct,
+                         engine_url="http://127.0.0.1:9/")
+            session.add(srv)
+            await session.commit()
+            await session.refresh(srv)
+            session.add(ServerModel(server_id=srv.id, model_id=model))
+            now = utcnow()
+            for i in range(3):
+                session.add(RequestLog(
+                    ts=now - timedelta(minutes=i), model_requested=model, model_resolved=model,
+                    user_id=admin_id, server_id=srv.id, status=200, latency_ms=6000.0,
+                    ttft_ms=TTFT, prompt_tokens=PROMPT, completion_tokens=5, streamed=True,
+                ))
+            await session.commit()
+            return srv.id
+
+    sid = asyncio.run(_go())
+    with TestClient(app) as c:
+        _login(c)
+        html = c.get("/").text
+
+    server_row = _row(html, f"{name} <span class=\"muted\">#{sid}</span>", "<h2>Servers</h2>")
+    assert "2,000" in server_row                       # prefill: measured on the prompt
+    assert "no text" in server_row and "18.2" not in server_row
+    assert "generated at least 8 tokens" in server_row  # the gate, named in the cell
+    model_row = _row(html, f'<code class="copyable">{name}/{model}</code>', "<h2>Model speeds</h2>")
+    assert "no text" in model_row and ">3</td>" in model_row  # 3 served, none measurable
