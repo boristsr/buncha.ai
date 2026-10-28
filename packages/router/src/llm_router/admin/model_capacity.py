@@ -84,7 +84,14 @@ async def list_capacity(
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> list[ModelCapacityOut]:
-    """Capacity for every model offered by the caller's live servers, sorted by model id."""
+    """Capacity for every model offered by the servers the caller owns and can serve right now,
+    sorted by model id. A server counts only if it is enabled and reachable (#33: manually off or
+    offline contributes nothing), and a model its server's availability mode blocks contributes
+    nothing and is not listed at all (#99). `capacity` is the sum of those servers' admission limits
+    (`max_concurrent`), so it is how many requests they could admit at once in principle — free slots
+    right now are lower, and this route does not read the queue. A server shared to the caller is not
+    counted: capacity belongs to the owner, unlike the routing view, which admits shared servers.
+    """
     servers = await _contributing_servers(user, db)
     offerings = await _offerings(db, list(servers))
     out = [_to_out(mid, contrib) for mid, contrib in _group_by_model(servers, offerings).items()]
@@ -98,7 +105,12 @@ async def get_capacity(
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> ModelCapacityOut:
-    """Capacity for one model. 404 when no live server currently offers it."""
+    """Capacity for one model, under the same rules as the listing: the caller's own enabled and
+    reachable servers, blocked models excluded (#99). Address it by the **bare engine id** — the
+    catalog's namespaced `public_id` (`server/model`) is not a key here and answers 404 even though
+    the model exists. 404 also means no server you own offers it, rather than that the model is
+    someone else's, and covers a model that is tombstoned (#88) or blocked by its server.
+    """
     servers = await _contributing_servers(user, db)
     offerings = await _offerings(db, list(servers))
     contributors = _group_by_model(servers, offerings).get(model_id)

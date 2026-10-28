@@ -70,7 +70,17 @@ async def list_profiles(
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> list[VirtualProfileOut]:
-    """Profiles this user may use: their own first, then those shared to them."""
+    """Profiles this user may use: their own first, then those shared to them, alphabetical inside
+    each half. "Shared to them" covers both kinds — a profile whose `share_scope` is all is shared to
+    every account — and each row's `share_scope` says which kind it is. Tombstoned profiles are never
+    listed, to anyone, because every routing and listing path funnels through the same accessibility
+    check (#168).
+
+    There is no admin branch here, unlike `PATCH` and `DELETE`: an admin sees only its own profiles and
+    those shared to it, so another user's unshared profile is not in this list and 404s on `GET` by id
+    even though an admin may edit or delete it. Those two write routes answer 403 to a stranger rather
+    than 404.
+    """
     rows = await accessible_profiles(db, user.id)
     rows.sort(key=lambda p: (p.owner_id != user.id, p.name))
     return [_to_out(p, await _owner_username(db, p)) for p in rows]

@@ -1341,10 +1341,17 @@ async def messages(
 ) -> Response:
     """Anthropic Messages API pass-through (#163). Same lifecycle, same machinery — the
     wire adapter (``proxy.wire.wire_for(anthropic)``) decides the engine-side path and the
-    usage scan, and candidate resolution sees only anthropic-eligible servers. Bodies are
-    relayed unchanged in both directions; the client authenticates with a Bearer router key
-    or, Anthropic-style, carries the same key in ``x-api-key`` (#163 Phase 7), and
-    router-generated errors on this door answer in the Anthropic envelope (§7).
+    usage scan, and candidate resolution sees only anthropic-eligible servers. Validation is
+    thin (§2): the presence of ``messages`` and ``max_tokens``, everything else rides through
+    unparsed. The only field the router itself changes is ``model`` — it becomes the concrete
+    engine id on the hop to the server, and the response reports back the name the client asked
+    for, so a profile alias round-trips. Stored generation defaults are not applied on this door:
+    #150's defaults are OpenAI-shaped and there is no mapping onto Anthropic's names (#163 §13).
+    The client authenticates with a Bearer router key or, Anthropic-style, carries the same key in
+    ``x-api-key`` (#163 Phase 7), and neither is forwarded to the engine. An engine's own error
+    answer is relayed verbatim; a condition the router raises is rendered in the Anthropic
+    envelope (§7), where the status is mapped to Anthropic's vocabulary — a router 503 arrives as
+    529 ``overloaded_error`` with ``Retry-After``, and unmapped 5xx become 500 ``api_error``.
     Design record: ``docs/anthropic.md``."""
     return await _handle(request, principal, db, "/v1/messages")
 
@@ -1355,10 +1362,16 @@ async def messages_count_tokens(
     principal: KeyPrincipal = Depends(require_client_key),
     db: AsyncSession = Depends(session_scope),
 ) -> Response:
-    """Anthropic ``POST /v1/messages/count_tokens`` (#163 Phase 5, docs/anthropic.md §9):
-    routed like a Messages request through eligibility, warm gate, queue, and failover; when
-    no authorized engine serves the route the router answers its documented heuristic
-    estimate (``estimated: true``, token columns NULL) instead of a 404."""
+    """Anthropic ``POST /v1/messages/count_tokens`` (#163 Phase 5, docs/anthropic.md §9): routed
+    like a Messages request through eligibility, warm gate, queue and failover, requiring ``model``
+    and ``messages`` — ``max_tokens`` is not required, matching Anthropic's own count route. The
+    warm gate probes the Messages generation path rather than this one, because residency is what
+    makes a count exact. When every candidate that could serve the model answers that it has no
+    such route (404/405/406/501), the router answers its documented heuristic estimate
+    (``estimated: true``, token columns NULL) instead of a 404; a candidate that failed with a 5xx
+    keeps its own answer, and candidates only held out by the warm gate answer 503
+    ``model_warming``. An engine that implements the route but reports its failure inside a 200 body
+    is relayed exactly as it answered — no estimate (#231)."""
     return await _handle(request, principal, db, _COUNT_TOKENS)
 
 
@@ -1386,8 +1399,15 @@ async def responses_compact(
     principal: KeyPrincipal = Depends(require_client_key),
     db: AsyncSession = Depends(session_scope),
 ) -> Response:
-    """Responses-API compaction. Routed like a create: a `previous_response_id` in the body
-    pins the request to the server that owns the chain (§6.8)."""
+    """Responses-API compaction. Routed like a create: a `previous_response_id` in the body pins
+    the turn to the server that owns the chain (§6.8) — as long as the request agrees with that
+    chain. A request naming a different model, or a server prefix that is not the chain's own
+    server, is answered on the model the client asked for and the chain is dropped: the router
+    strips `previous_response_id` from the forwarded body rather than send an id the target engine
+    never produced. An unknown id, or one recorded by a different key, is 400
+    ``previous_response_id_not_found``; a chain whose server is offline or disabled is 503
+    ``sticky_target_unavailable``; a chain whose model has since been blocked on that server (#99)
+    is 404."""
     return await _handle(request, principal, db, "/v1/responses/compact")
 
 
@@ -1452,8 +1472,15 @@ async def moderations(
     principal: KeyPrincipal = Depends(require_client_key),
     db: AsyncSession = Depends(session_scope),
 ) -> Response:
-    """No moderation model in the catalog: routed to whichever authorized server implements
-    the endpoint, with the body's own `model` left untouched (§7)."""
+    """Endpoint-search route (§7): the catalog lists no moderation model, so a request whose
+    ``model`` resolves to nothing routes on the endpoint itself — every authorized live server that
+    speaks the OpenAI wire, scored as a model request would be, with a server answering that it has
+    no such route (404/405/406/501) routed around rather than reported. That path may walk four
+    candidates instead of two, and the body's own ``model`` is left exactly as sent. If none of
+    them implements the route the answer is 404 ``endpoint_not_supported``, and if no server is
+    authorized to this key at all it is 404 ``model_not_found``. A ``model`` that does resolve in
+    the catalog takes the ordinary path instead: it routes as a model request and its body is
+    rewritten to the resolved concrete id, as on every other endpoint."""
     return await _handle(request, principal, db, "/v1/moderations")
 
 
@@ -1495,10 +1522,14 @@ async def list_models(
     Every entry in either shape carries ``capabilities`` and ``context_length`` (#64 step 4): the
     row's own effective view **for the door being served** (declared > that door's observation >
     the engine's floor), so an Anthropic client sees what the Messages wire can do rather than what
-    the OpenAI body claims — the Messages door always says ``embedding: false``, because that wire
-    has no embeddings endpoint. A virtual profile's entry describes its pool — see ``_advertised``.
-    Both keys are present even when nothing is known: ``{}`` and ``null`` mean "not advertised",
-    never "cannot".
+    the OpenAI body claims. On a server a fingerprint cycle has probed, the Messages door answers
+    ``embedding: false`` because that wire has no embeddings endpoint — unless the operator declares
+    the opposite in ``declared``, which outranks the door's observation, and a door the probe never
+    detected inherits the engine's floor instead of answering false. A virtual profile's entry
+    describes its pool — see ``_advertised``. Both keys are present even when nothing is known:
+    ``{}`` and ``null`` mean "not advertised", never "cannot". Neither shape lists a row the router
+    would not route: a tombstoned model (#88) and one blocked by its server's availability mode (#99)
+    are absent from both.
     """
     protocol = ANTHROPIC if request.headers.get("anthropic-version") else OPENAI
     servers = [
@@ -1582,8 +1613,11 @@ async def retrieve_model(
     a model only an OpenAI-only engine hosts is not retrievable on the Messages door, exactly as it
     is not listed there, and a virtual profile — which the Anthropic listing deliberately omits — is
     not retrievable there either. ``capabilities``/``context_length`` follow the listing's rule: a
-    qualified id reports its own server's values, a bare id the agreement across its hosts, with
-    ``owned_by`` naming the server a request would reach first.
+    qualified id reports its own server's values, a bare id the agreement across its hosts.
+    ``owned_by`` names the first candidate under eligibility's ordering — a server that answers the
+    request's capabilities, then a warm model, then the lowest server id — which is not the server a
+    request would be dispatched to: dispatch scores live throughput, latency, error rate and
+    headroom, and a conversation pin jumps to the front.
     """
     protocol = ANTHROPIC if request.headers.get("anthropic-version") else OPENAI
     cands, profile = await resolve_candidates_full(db, principal, model_id, protocol)

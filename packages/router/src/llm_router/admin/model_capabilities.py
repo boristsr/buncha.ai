@@ -44,8 +44,11 @@ router = APIRouter(prefix="/admin/api/v1/model-capabilities", tags=["admin-model
 
 
 async def _visible_row(db: AsyncSession, user: User, row_id: int) -> tuple[ServerModel, Server]:
-    """The row and its server if the row exists, is not tombstoned, sits on a live server, and is
-    owned-or-admin; otherwise 404 — the same "not yours, not here" answer the servers surface gives."""
+    """The row and its server if the row exists, is not tombstoned, sits on a server that is not
+    deleted, and is owned-or-admin; otherwise 404 — the same "not yours, not here" answer the servers
+    surface gives. A disabled or currently unreachable server's rows are included: an overlay is a
+    claim about a row, so only deletion removes it from view here.
+    """
     row = await db.get(ServerModel, row_id)
     if row is None or row.deleted_at is not None:
         raise HTTPException(404, "Model row not found")
@@ -106,9 +109,20 @@ async def update_model_capabilities(
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ):
-    """Replace one overlay scope (#64): a present key replaces it, ``{}`` or ``null`` clears it back
-    to "inherit the engine's answer", an omitted key leaves that scope alone. Values must be real
-    booleans and keys must be flags in ``GET /fields``."""
+    """Replace one overlay scope (#64): a present key replaces that scope in full — it is not
+    merged, so writing one door of ``protocols`` drops the other — ``{}`` clears it back to "inherit
+    the engine's answer", and an omitted key leaves that scope alone. A key sent as ``null`` counts
+    as omitted, not as a clear: ``{}`` is the only way to clear.
+
+    Values must be real booleans and keys must be flags from ``GET /fields``, lowercased before the
+    check; ``protocols`` door names are validated as well (``openai``, ``anthropic``). An unknown
+    name, a non-boolean value or an overlay above 4096 characters is refused with 400 rather than
+    dropped, and a refused write stores nothing. A row the caller cannot see answers 404. Precedence
+    when routing reads this row is ``declared`` > that door's observation > the engine's answer, and
+    a flag missing from all three means unknown, not unsupported. The engine's own answer
+    (``reported``) is never written here, and a fingerprint cycle still owns the ``embedding`` flag
+    inside a door — a durable claim belongs in ``declared``, which outranks it.
+    """
     row, server = await _visible_row(db, user, row_id)
     overlay = parse_overlay(row.capability_overlay_json)
     declared = overlay.declared

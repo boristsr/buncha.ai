@@ -264,9 +264,15 @@ async def server_models(
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> list[ServerModelAvailabilityOut]:
-    """#99: the server's discovered models, each flagged available / blocked under the
-    server's mode + selection. The bare `model_id` is what `model_selection` must list;
-    `public_id` is the exact id a client sends to /v1."""
+    """#99: the server's discovered models, each flagged available / blocked under the server's
+    mode + selection, ordered by model id, with the row's warm-model `status` alongside. Tombstoned
+    models (#88) are not listed, so this is what the engine currently offers, not every model ever
+    seen. The bare `model_id` is what `model_selection` must list; `public_id` is the exact id a
+    client sends to /v1 — but a blocked row still prints one, and sending it 404s like an unknown
+    model, so read `available` rather than assuming presence means routable. Owner-or-admin only: a
+    grantee of a shared server gets 404 here (#206 keeps a shared engine's inventory from its
+    users), and a deleted server 410.
+    """
     server = await _get_owned(server_id, user, db)
     rows = (
         await db.exec(
@@ -296,8 +302,14 @@ async def connect_instructions(
     """How to connect this server's agent, without rotating its shown-once token (#62).
 
     For a tunnel server this returns a copy-pasteable Docker command with the tunnel token
-    left as a placeholder, so an agent that has lost the original secret is told to paste it
-    (or call ``regenerate-token``) rather than this read silently minting a new one.
+    left as a placeholder — ``<PASTE_TUNNEL_TOKEN_FROM_CREATE>`` — so an agent that has lost the
+    original secret is told to paste it (or call ``regenerate-token``) rather than this read
+    silently minting a new one. `router_url` is the ``ws(s)://…/tunnel`` address the agent points
+    at, derived from `public_url` or this request's host, and `container_name` is the name the
+    command gives the container. A direct server needs no agent: `needs_agent` is false,
+    `docker_command` is null, and the note says the router connects to the engine itself — the
+    `router_url` it returns is then not something direct mode uses. Owner-or-admin only (404),
+    and a deleted server answers 410.
     """
     server = await _get_owned(server_id, user, db)
     settings = get_settings()
@@ -528,8 +540,20 @@ async def refresh_server(
     Discovery normally rides the health-check cadence and only enriches models it has not seen
     before. This forces a complete re-probe: re-detect the engine family (#87) and re-read context
     length and capabilities for **every** advertised model (#84, #85). Use it after loading or
-    unloading a model on the engine rather than waiting for the next cycle. Returns the refreshed
-    server with its updated `model_count`; 502 if the engine is unreachable.
+    unloading a model on the engine rather than waiting for the next cycle. The same cycle tombstones
+    models the engine stopped advertising (#88), revives ones that reappeared, re-records the
+    observed protocol set — which replaces a protocol set pinned by hand, a question **#239**
+    raises — and re-derives each row's door-level ``embedding`` observation while leaving the
+    operator's ``declared`` tags alone.
+
+    Returns the refreshed server with its updated `model_count`: that count is what the server's
+    availability mode makes routable (#99), so a disabled server reports 0. A 502
+    ``Engine unreachable; refresh failed`` covers three different causes — a transport failure, a
+    non-200 answer from ``/v1/models`` (a wrong engine key answers 401 there), and the nested-router
+    refusal (#139), where the engine is reachable but was rejected. Only that last one moves the
+    server here: it is set degraded and its cached models are tombstoned. A transport failure leaves
+    the status untouched, because the health loop owns the degraded transition after enough
+    consecutive failures (§11) and one blip must not flap a server out of routing.
     """
     server = await _get_owned(server_id, user, db)
     if not await discover_server(server_id, force_reprobe=True):

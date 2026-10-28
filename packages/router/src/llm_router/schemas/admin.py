@@ -585,13 +585,15 @@ class ModelCapabilitiesOut(BaseModel):
 
 
 class ModelCapabilitiesUpdate(BaseModel):
-    """Overlay scopes to write (#64). A present key **replaces** that scope; ``{}`` (or ``null``)
-    clears it, so the row falls back to the engine's answer; an omitted key leaves it alone.
+    """Overlay scopes to write (#64). A present key **replaces** that scope in full; ``{}`` clears
+    it, so the row falls back to the engine's answer; an omitted key — or a key sent as ``null`` —
+    leaves it alone. Only ``{}`` clears.
 
-    Keys are the capability vocabulary from ``GET /fields`` and values must be real booleans — a
-    declared ``false`` is a deliberate exclusion, while dropping a key is the weaker "we do not
-    know". Unknown flag or protocol names are refused with 400 rather than dropped: a typo would
-    store a fact nobody can read back.
+    Keys are the capability vocabulary from ``GET /fields`` (matched case-insensitively) and values
+    must be real booleans — a declared ``false`` is a deliberate exclusion, while dropping a key is
+    the weaker "we do not know". ``protocols`` is keyed by door name, which must also be one the
+    router knows. Unknown flag or protocol names are refused with 400 rather than dropped: a typo
+    would store a fact nobody can read back, as would an overlay over 4096 characters.
     """
 
     declared: dict[str, Any] | None = None

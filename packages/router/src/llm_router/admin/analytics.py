@@ -1,8 +1,13 @@
 """Analytics REST API (§10.2): JSON mirrors of the dashboard/analytics page queries.
 
-Scoping matches the SSR pages — admins see everything; a non-admin sees their own requests plus
-every request that landed on a server they own. A ``window`` query parameter selects the
-look-back (1h/24h/7d/30d or a raw number of hours, clamped to 1 hour .. 30 days).
+Scoping matches the SSR pages: admins see everything, while a non-admin sees their own requests
+plus every request that landed on a server they own (``monitor.analytics._window``), so a server
+owner gets the whole load picture for their engines. Where a view carries an account identity
+(``/users``, ``/keys``, ``/requests``), a row belonging to somebody else inside that set is
+masked rather than hidden (#206) — the figures stay, the account and key behind them do not.
+
+A ``window`` query parameter selects the look-back: 1h/24h/7d/30d, or a raw number of hours
+clamped to 1 hour .. 30 days. An unrecognised value is not an error — it falls back to 24 hours.
 """
 from __future__ import annotations
 
@@ -78,9 +83,15 @@ async def get_refusals(
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> list[dict]:
-    """Out-of-queue refusals per model/profile (#133): refusal count per class and when a
-    model was last refused. These rows carry no server — the router refused before
-    selecting one — so this is the queryable record of capacity loss (#133)."""
+    """Out-of-queue refusals per requested name (#133): count per error class, how many of them
+    arrived on a streaming request (#215), and when that name was last refused. These rows carry
+    no server — the router refused before selecting one — so this is the queryable record of
+    capacity loss, and a refused virtual profile is keyed by the profile name, which is what
+    "which profile is capacity-starved?" needs. Rows are ranked by count and cut at 12 names.
+
+    The #206 scope applies, but a refusal has no server to be owned, so the owned-server half of
+    the scope can never match these rows: a non-admin sees only their own refusals.
+    """
     return await analytics.refusals_by_model(db, since=_since(window), user_id=_scope(user))
 
 
@@ -91,7 +102,14 @@ async def get_users(
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> list[dict]:
-    """Requests + tokens grouped by account (admins see all users, others only their own)."""
+    """Requests + tokens grouped by account, ranked by request count and cut at ``limit`` rows.
+
+    Admins see every account. A non-admin sees their own requests plus the traffic that landed on
+    servers they own, and #206 folds every account that is not the viewer into ONE masked row:
+    ``username`` becomes "another user", ``user_id`` becomes null, ``masked`` is true, and
+    ``account_count`` says how many accounts that bucket covers. The owner keeps the requests,
+    errors, tokens and mean latency — who those accounts are is not theirs to read.
+    """
     return await analytics.usage_by_user(db, since=_since(window), user_id=_scope(user), limit=limit)
 
 
@@ -102,7 +120,14 @@ async def get_keys(
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> list[dict]:
-    """Requests + tokens grouped by API key (admins see all keys, others only their own)."""
+    """Requests + tokens grouped by API key, ranked by request count and cut at ``limit`` rows.
+
+    Scoped like ``/users``: admins see every key, a non-admin sees their own keys plus the traffic
+    other accounts put on servers they own, and #206 folds that foreign traffic into ONE masked row
+    — ``key_name`` becomes "another user's key", ``key_id`` becomes null, ``masked`` is true, and
+    ``key_count`` says how many keys it covers. A server owner keeps the load numbers; another
+    tenant's key label is not theirs to read.
+    """
     return await analytics.usage_by_key(db, since=_since(window), user_id=_scope(user), limit=limit)
 
 
@@ -158,7 +183,19 @@ async def get_routing(
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> dict:
-    """Pinning effectiveness, warm-model effectiveness, latency/throughput breakdown."""
+    """Fleet routing effectiveness for one window: request and error counts with the error rate,
+    token totals, pinning effectiveness (hits, renewals, creations, sticky, hit rate), warm-model
+    effectiveness (ready, loading, unloaded, ready rate), and the latency and throughput averages
+    (queue wait, time to first token, generation span, total latency, prefill/decode/output tok/s).
+
+    Two denominators coexist on purpose. Counts, rates and token totals cover every attributed row,
+    including out-of-queue refusals — a refusal is a failure of the router's own, not an engine
+    fault, so it belongs in the error total (#125, #133). The pin and warm rates and every average
+    are measured over *served* rows only (status below 400), so a failed pinned attempt cannot
+    masquerade as a warm hit. The generation averages honour the text floor (#216): a reply under
+    8 completion tokens contributes nothing, so a fleet of probe-shaped replies reports no rate
+    rather than a scheduling number dressed up as throughput.
+    """
     return await analytics.routing_report(db, since=_since(window), user_id=_scope(user))
 
 
@@ -190,15 +227,23 @@ async def get_speed(
 ) -> dict:
     """Tokens/sec per model, per server, and per (server, model) — prefill + decode + output (#86).
 
-    Each rate is gated on at least `min_samples` served requests that produced one, so a lone sample
-    never ranks a model; every entry carries its sample counts and the window so an agent can judge
-    confidence. Per-model-on-server groups by the concrete model actually served (`model_resolved`).
+    Each rate is the mean of the per-request rates, gated on at least `min_samples` served requests
+    that produced one, so a lone sample never ranks a model. Every group reports its own confidence
+    (`samples`, `prefill_samples`, `decode_samples`, `output_samples`), and the payload reports the
+    window's start (`window_start`) and both gates, so a caller can tell "too little traffic" apart
+    from "traffic that generated nothing measurable". The three lists are ranked by sample count and
+    cut at the top 50 groups.
 
     `min_text_tokens` (#216) is the completion-token floor a request must clear to count towards the
     decode or output rate at all: a probe reply of one token measures scheduling, not generation.
-    Prefill is unaffected — it is measured on the prompt, which even a probe sends in full. Every
-    response reports both gates plus `decode_samples`/`output_samples` per group, so a caller can
-    tell "too little traffic" apart from "traffic that generated nothing measurable".
+    Prefill is unaffected — it is measured on the prompt, which even a probe sends in full. Decode
+    additionally needs a real generation window (latency beyond time to first token), which only a
+    streamed request that reports usage provides; a non-streamed request leaves the decode rate
+    unmeasured rather than reporting the whole request as generation time.
+
+    Per-model-on-server groups by the concrete model actually served (`model_resolved`), while
+    `/routing/models` groups by the name the client asked for — a virtual profile appears there and
+    not here.
     """
     return await analytics.speed_report(
         db, since=_since(window), user_id=_scope(user), min_samples=min_samples,
@@ -216,9 +261,21 @@ async def get_thrash(
     interruption events with estimated re-prefill waste, the residency-floor calibration sweep,
     the cached-ratio regime view per server, and a per-server enforce/do-not-enforce verdict.
 
+    The top-level `verdict` is a sentence for the whole window and names which case it is: no
+    conversation-identity rows at all, conversations that never contended (the negative proved),
+    contention with no floor that pays for the hold, or thrash with waste and a recommended floor.
+    It then says what shadow mode measured, because enforcement is only recommended where mined
+    history and the shadow replay agree. Per server, `verdict` is `enforce-candidate` (at least a
+    second of re-prefill avoided and at least `enforce_ratio` times the wait it added),
+    `do-not-enforce` or `no-contention`, and `recommendation` is one of `enforce-ready`,
+    `shadow-candidate-history-quiet`, `do-not-enforce`, `no-eligible-conversations` or
+    `shadow-not-evaluated`. The payload also carries `window_start`, the `overview` row counts and
+    the `enforce_ratio` these verdicts were priced at.
+
     The numbers are mined from the Phase-1 conversation-identity columns, so the instrument
     must be on (and chat traffic must have run) for the window to say anything; an empty
-    window reports that explicitly rather than inventing a verdict.
+    window reports that explicitly rather than inventing a verdict. Scoped like the other views:
+    a non-admin sees their own requests plus traffic on servers they own.
     """
     return await thrash.thrash_report(db, since=_since(window), user_id=_scope(user))
 
@@ -230,5 +287,19 @@ async def get_requests(
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> list[dict]:
-    """Per-request detail: IP, key name, user, model, server, queue wait, total, rates."""
+    """Per-request detail, newest first and cut at ``limit`` rows: client IP, key and account, the
+    name the client asked for and the model actually served, server, status and error class, queue
+    wait, time to first token, total time, tokens (prompt, completion, cached, and uncached when
+    the engine reported a cached count), pin and warm-model state, whether it streamed, and the
+    derived per-request figures (prefill/decode ms and prefill/decode/output tok/s — null when the
+    engine reported no usage). Key and server names are joined, so tombstoned ones survive and
+    history stays readable after a delete. This route lists every attempt in the window; the
+    failed-attempt filter the Requests page offers (``errors_only``, #125) is not exposed here.
+
+    A row belonging to another account that landed on a server the viewer owns keeps its timings
+    and token counts — that is the owner's load picture — and loses its identities (#206):
+    ``key_name`` and ``username`` become the masked labels, ``key_id`` becomes null, and ``masked``
+    marks the row. ``client_ip`` stays, because it is what an owner diagnoses an outage or an IP
+    allow list against.
+    """
     return await analytics.recent_requests(db, since=_since(window), user_id=_scope(user), limit=limit)

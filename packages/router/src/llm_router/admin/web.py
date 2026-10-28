@@ -1086,10 +1086,15 @@ async def users_search(
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
 ):
-    """Share-picker search source (#102): the CANDIDATE_LIMIT active users whose names closest
-    match q, as JSON, so sharing cards never preload the user table. exclude (the card's owner
-    and the picker's current selection) drops out of the results and the remaining count. The
-    picker supplies these ids from data it already renders; visibility matches the page today."""
+    """Share-picker search source (#102): up to CANDIDATE_LIMIT active users whose names closest
+    match q, as JSON, so sharing cards never preload the user table. An empty q lists nobody and
+    reports only `remaining` (#140). Ranking sees a bounded window — the first 200 matches in
+    alphabetical order — so on a larger user table the closest name may be absent while `remaining`
+    still counts every match. exclude (the card's owner and the picker's current selection) drops out
+    of the results and the remaining count. Only active users appear, which is why a deleted account
+    never surfaces here: deletion clears `is_active` (`admin/cascade.deactivate_user`). Any signed-in user
+    may call it, because a share picker has to work for a normal server owner.
+    """
     if user is None:
         return JSONResponse({"detail": "login required"}, status_code=401)
     exclude_rows = (
@@ -1442,7 +1447,13 @@ async def servers_refresh(
     back online). This is the manual override: it forces a full re-probe — re-fingerprinting the
     engine family (#87) and re-reading context/capabilities for every advertised model (#84, #85) —
     rather than only the models that changed. Use it after loading/unloading a model on the engine
-    without waiting for the next cycle.
+    without waiting for the next cycle. A model the engine stopped advertising is tombstoned by the
+    same cycle (#88) and one that reappeared is revived.
+
+    Because it re-fingerprints, it also re-records what the engine was observed to speak: a protocol
+    set pinned by hand on this server's card is replaced by the probed set, and each row's
+    door-level ``embedding`` observation is re-derived — the operator's ``declared`` tags survive
+    every cycle. Whether a manual pin should outlive a forced re-probe is **#239**.
     """
     if user is None:
         return RedirectResponse("/login", status_code=303)
@@ -1868,7 +1879,11 @@ async def users_expire_invite(
     db: AsyncSession = Depends(session_scope),
 ):
     """Expire a code early instead of deleting it. The row stays in the list (shown as
-    expired) so a campaign's redemption history is never lost."""
+    expired) so a campaign's redemption history is never lost, and uses left over are simply
+    not redeemable once the timestamp passes. A code that is not in the table is answered the
+    same as one that was expired — nothing is written and the flash still says it expired,
+    which is **#240**.
+    """
     if (resp := await _require_admin_page(request, user)) is not None:
         return resp
     validate_csrf(request, csrf_token)
@@ -2333,9 +2348,13 @@ async def model_params_page(
     """Per-model generation defaults, grouped by server, edited as a structured field array
     (#152): every known sampling knob is a labelled input — blank shows the grey *Default*
     placeholder and injects nothing, a typed value becomes that model's default where the
-    request left the field unset (#150). Engine-specific extras stay JSON in the collapsed
-    custom-fields section. ``?server=`` narrows the page to one server — the link from that
-    server's card."""
+    request left the field unset (#150). Those defaults are injected on the OpenAI generation
+    endpoints only — chat completions, completions, responses and compaction — never into an
+    Anthropic Messages body, where there is no translation layer for the names (#163 §13), and
+    never into a multipart upload. Engine-specific extras stay JSON in the collapsed
+    custom-fields section; a knob written in both places fails the save rather than guessing.
+    ``?server=`` narrows the page to one server — the link from that server's card.
+    """
     if user is None:
         return RedirectResponse("/login", status_code=303)
     pairs = await _visible_model_rows(db, user)
@@ -2424,7 +2443,11 @@ async def model_params_copy(
     db: AsyncSession = Depends(session_scope),
 ):
     """Copy another visible model's stored params into this row — the easy-copy affordance
-    the picker list on each server's group feeds."""
+    the picker list on each server's group feeds. ``copy_from`` is that source row's numeric id,
+    not a model name, and it must be a row this viewer can see as well. The stored text moves
+    verbatim, so a source that keeps no defaults clears this row's; copying a row onto itself is
+    refused with an error flash.
+    """
     if user is None:
         return RedirectResponse("/login", status_code=303)
     validate_csrf(request, csrf_token)
@@ -2455,7 +2478,12 @@ async def model_params_apply(
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
 ):
-    """Write this row's stored params into every other live model on the same server."""
+    """Write this row's stored params into every other non-tombstoned model on the same server.
+    The blob is written as it stands, so a row that stores nothing overwrites every other model on
+    that server with an empty object — that is how defaults are cleared fleet-wide, and it is why the
+    button is not a no-op on an unfilled form. Models the server's availability mode blocks still
+    receive it. The success flash reports how many rows were written.
+    """
     if user is None:
         return RedirectResponse("/login", status_code=303)
     validate_csrf(request, csrf_token)
@@ -2489,8 +2517,14 @@ async def models_page(
 ):
     """Browse the models the router advertises via /v1/models, to copy exact ids into code.
 
-    Mirrors what a key sees: concrete models on the live servers this user may route to,
-    plus every virtual profile they can request by name.
+    Scoped to the viewer: concrete models on the live servers they may route to, plus every virtual
+    profile they can request by name. It is a browsing aid rather than a guarantee that a copied id
+    will route, and it is deliberately not the same read as ``GET /v1/models``: the availability mode
+    filter (#99) is applied here as it is there, but no door filter is, so a model only reachable on
+    the other wire is listed too; the principal is synthesized with `privacy_mode=False`, so a
+    privacy-mode key sees fewer servers than this page does; and a model the engine stopped
+    advertising is still listed until its row is tombstoned (#88), while the listing hides it and
+    routing refuses it. That last case is **#238**.
     """
     if user is None:
         return RedirectResponse("/login", status_code=303)

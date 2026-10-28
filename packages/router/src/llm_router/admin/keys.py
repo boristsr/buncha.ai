@@ -104,11 +104,21 @@ async def key_snippets(
                     "per-model options (OpenCode/Codex/generic example); off by default.",
     ),
 ) -> KeySnippetsOut:
-    """Ready-to-paste client configs for this key (#123): OpenCode, Codex, Claude Code,
+    """Ready-to-paste client configs for this key (#123): OpenCode, Codex CLI, Claude Code,
     Open WebUI and a generic OpenAI-compatible block. Snippets reference the key only through
-    ``LLM_ROUTER_API_KEY`` — the secret was shown once at creation and is never re-read here.
-    ``include_params`` additionally embeds the baked model's pinned generation params (#150)
-    where the tool carries per-model options; models without pinned params render unchanged."""
+    ``LLM_ROUTER_API_KEY`` — the secret was shown once at creation and is never re-read here, so a
+    revoked key still renders its snippets (with ``revoked`` set) and they will not authenticate.
+    ``?base_url=`` replaces the base clients call /v1 on; otherwise it is the ``public_url``
+    setting, this request's own host, or a localhost fallback, and a value that is not an absolute
+    http(s) URL is 422 rather than used as typed. ``?model=`` bakes a concrete ``server/model`` id
+    into the snippets — with no model the config prints the ``MODEL_ID`` placeholder.
+    ``include_params`` additionally embeds that model's pinned generation params (#150) in the three
+    renderings that carry per-model options: OpenCode's ``models.<id>.options``, Codex's two keys it
+    understands with the rest as a comment, and the generic curl body. That lookup needs the
+    qualified id, a server this caller owns (an admin sees all) and un-tombstoned rows — a bare model
+    id, or a model on a server merely shared to the caller, renders plain snippets with no note that
+    nothing was injected. A key that is not the caller's is 404.
+    """
     record = await db.get(ClientKey, key_id)
     if record is None or (record.user_id != user.id and not user.is_admin):
         raise HTTPException(status_code=404, detail="Key not found")
