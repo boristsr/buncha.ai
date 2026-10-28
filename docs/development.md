@@ -224,14 +224,18 @@ requestlog reconciliation, and a worked queue-stress example live in
 
 ### Rewriting interface prose and docs copy (`scripts/docwriter`)
 
-The wording half of the work has its own tool (#109): it reads a UI string or a markdown paragraph,
-sends it to a Gemma served by the router with a note about what the text is for, runs deterministic
-checks on the answer, and replaces the original only when you pass `--apply`.
+The wording half of the work has its own tool (#109): it takes a block of writing — a UI string, a
+markdown paragraph, a section, a whole article — sends it to a Gemma served by the router with a note
+about what the text is for, runs deterministic checks on the answer, and replaces the original only when
+you pass `--apply`. Choose the block yourself, the way you would hand a paragraph to a sub-agent; `list`
+is a starting point, not a limit.
 
 ```bash
 python -m scripts.docwriter list --kind title,intro,hint --json      # the #223 work list
 python -m scripts.docwriter rewrite --path <template> --line <n> --kind title \
   --context "what this text is for, and what must not change" --max-words 30
+python -m scripts.docwriter rewrite --document docs/deployment.md --heading "Tunnel agent" \
+  --context "how an operator starts the tunnel container" --context-file facts.md
 python -m scripts.docwriter rewrite --path <template> --line <n> --kind title \
   --context "…" --candidate my-text.txt --apply                      # your own wording, no model call
 ```
@@ -239,10 +243,13 @@ python -m scripts.docwriter rewrite --path <template> --line <n> --kind title \
 The checks are what make a template safe to hand to a model: a `{{ … }}` or `<code>` span must come
 back exactly once, ticket numbers / route paths / `LLM_ROUTER_*` names / plain numbers must survive, a
 `title="…"` rewrite may not add markup, and CJK is refused because translations are produced *from* the
-English source, never in place of it. `--context` is required — it is the only thing that separates
-"make this clearer" from a rewrite that invents behaviour. `--candidate` runs the same checks on text
-you wrote yourself, which is the honest path when a node carries too many placeholders for a model to
-hold (a 198-word legend with 14 spans).
+English source, never in place of it. A document adds layout: every fenced example comes back
+byte-for-byte in the same place and the heading spine keeps its count and levels, so a rewrite cannot
+drop a section or invent a code block. `--context` is required — it is the only thing that separates
+"make this clearer" from a rewrite that invents behaviour — and `--context-file` is where the verified
+code facts go. `--candidate` runs the same checks on text you wrote yourself, which is the honest path
+when a node carries too many placeholders for a model to hold (a 198-word legend with 14 spans) or when
+the change is to a word the model is told to keep.
 
 Step 3 is still your judgment: read the printed diff against the code the text describes before
 `--apply`, and put the before/after wording in the ticket comment. Page tests quote exact phrases from

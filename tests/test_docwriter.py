@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 from scripts.docwriter import gemma, nodes
 from scripts.docwriter.cli import main
+from scripts.docwriter.documents import guard_document
 from scripts.docwriter.spans import check, check_plain, guard, identifiers, word_count
 
 TEMPLATE = """<h1>Servers</h1>
@@ -150,10 +151,15 @@ def test_a_hand_written_candidate_is_checked_with_the_same_rules():
                for f in check_plain(original, "Excludes a <code>degraded</code> server from routing "
                                               "(#143), retried after a few failures."))
     assert any("too long" in f for f in check_plain(original, " ".join(["word"] * 25), max_words=20))
-    # Markup outside a protected span is still refused, even though the candidate has markup already.
-    assert any("markup characters added outside" in f
-               for f in check_plain(original, 'Excludes a <code>degraded</code> server <b>(#143)</b>, '
-                                              "retried after 3 failures."))
+    # Invented markup is refused even when the candidate already carries markup: a new element is
+    # reported as a protected span that was added, and a bare comparison sign in the sentence is
+    # reported as a markup character, because neither belongs in a node the page renders as text.
+    invented = check_plain(original, 'Excludes a <code>degraded</code> server <b>(#143)</b>, '
+                                     "retried after 3 failures.")
+    assert any("protected spans added" in f for f in invented)
+    stray = check_plain(original, "Excludes a degraded server from routing (#143) when n < m > 3, "
+                                  "retried after 3 failures.")
+    assert any("markup characters added" in f for f in stray)
 
 
 def test_a_candidate_written_by_the_agent_is_verified_without_a_model(tmp_path, capsys):
@@ -330,7 +336,7 @@ def test_a_bare_string_is_rewritten_without_a_file(tmp_path, capsys):
                 completer=_fake_completer("A request that waits too long gets 504 from the router "
                                           "(queue_wait_timeout_s).")) == 0
     out = capsys.readouterr().out
-    assert "no --path" in out and "queue_wait_timeout_s" in out
+    assert "no file behind this text" in out and "queue_wait_timeout_s" in out
 
 
 def test_an_unknown_node_line_is_not_guessed_at(tmp_path, capsys):
@@ -424,3 +430,176 @@ def test_an_error_or_an_empty_answer_is_a_failure_not_an_empty_rewrite():
     with pytest.raises(gemma.RewriteError, match="shape"):
         gemma.complete("x", base_url="u", api_key="k", model="m", context="c",
                        client=_Client(_Response(200, {})))
+
+
+# --- whole blocks: one call for a section, an article, or a template chunk --------------------
+
+ARTICLE = """# Queue behaviour
+
+The router puts a request in the server's own queue. A full queue answers 503 `queue_full`, and a
+waiter still queued after `queue_wait_timeout_s` answers 504.
+
+```bash
+curl -s localhost:8000/v1/chat/completions
+```
+
+| Code | Status | When it fires |
+|---|---|---|
+| `queue_full` | 503 | the queue is at its depth |
+| `queue_timeout` | 504 | the waiter gave up |
+
+## Tuning
+
+Lower `queue_wait_timeout_s` to 30 to fail sooner, and raise `queue_max` to deepen the queue.
+"""
+
+
+def _reword(replacements: dict[str, str]):
+    """A stand-in model: rewords the guarded prose and leaves every ``[[Pn]]`` exactly where it was."""
+    calls: list[dict] = []
+
+    def _complete(prose, **kwargs):
+        calls.append({"prose": prose, **kwargs})
+        text = prose
+        for old, new in replacements.items():
+            assert old in text, f"the block sent to the model does not contain {old!r}"
+            text = text.replace(old, new)
+        return text
+
+    _complete.calls = calls  # type: ignore[attr-defined]
+    return _complete
+
+
+def _document_args(path: Path, extra: list[str] | None = None) -> list[str]:
+    return ["rewrite", "--document", str(path), "--context", "Queue docs for an operator.",
+            "--api-key", "sk-lr-test", *(extra or [])]
+
+
+def test_a_whole_document_is_one_call_and_its_layout_is_held_aside(tmp_path, capsys):
+    path = _write(tmp_path, "queue.md", ARTICLE)
+    completer = _reword({"The router puts a request in the server's own queue.":
+                         "A request waits in the queue of the server it landed on."})
+    assert main(_document_args(path), completer=completer) == 0
+    out = capsys.readouterr().out
+    assert len(completer.calls) == 1, "the whole block is one request, not one per paragraph"
+    assert completer.calls[0]["block"] is True, "a block gets the block-level brief"
+    assert "Queue docs for an operator." in completer.calls[0]["context"]
+    assert "protected blocks" in out and "not written" in out
+    assert "```bash" in out and "| `queue_full` |" in out, "the held-aside blocks come back in the rewrite"
+    assert path.read_text(encoding="utf-8") == ARTICLE
+
+
+def test_a_named_section_is_rewritten_and_the_rest_of_the_file_is_untouched(tmp_path):
+    path = _write(tmp_path, "queue.md", ARTICLE)
+    before = path.read_text(encoding="utf-8")
+    head, _, _ = before.partition("## Tuning")
+    assert head.endswith("\n\n")
+    completer = _reword({"Lower": "Set", "fail sooner": "give up sooner", "raise": "increase"})
+    assert main(_document_args(path, ["--heading", "Tuning", "--apply"]), completer=completer) == 0
+    updated = path.read_text(encoding="utf-8")
+    assert updated[:len(head)] == head, "everything above the section is byte-for-byte the same"
+    assert "Set `queue_wait_timeout_s` to 30 to give up sooner, and increase `queue_max`" in updated
+    assert "```bash" in updated and "| `queue_full` |" in updated, "the section's blocks survived"
+
+
+def test_a_rewrite_that_drops_a_code_block_is_rejected(tmp_path, capsys):
+    path = _write(tmp_path, "queue.md", ARTICLE)
+    assert main(_document_args(path, ["--apply"]), completer=_reword({"[[P0]]": ""})) == 1
+    assert "protected blocks" in capsys.readouterr().err
+    assert path.read_text(encoding="utf-8") == ARTICLE, "a rejected layout is not written"
+
+
+def test_a_rewrite_that_adds_a_heading_is_rejected(tmp_path, capsys):
+    path = _write(tmp_path, "queue.md", ARTICLE)
+    assert main(_document_args(path, ["--apply"]),
+                completer=_reword({"## Tuning": "## Tuning\n\n## Extra"})) == 1
+    assert "heading spine" in capsys.readouterr().err
+    assert path.read_text(encoding="utf-8") == ARTICLE
+
+
+def test_an_unknown_heading_lists_the_ones_the_file_has(tmp_path, capsys):
+    path = _write(tmp_path, "queue.md", ARTICLE)
+    assert main(_document_args(path, ["--heading", "No such section"])) == 2
+    err = capsys.readouterr().err
+    assert "Queue behaviour" in err and "Tuning" in err
+
+
+def test_a_context_document_is_sent_with_the_text(tmp_path, capsys):
+    path = _write(tmp_path, "queue.md", ARTICLE)
+    context = _write(tmp_path, "context.md", "The queue code is in routing/scheduler.py:436-500.")
+    completer = _reword({"Lower": "Set"})
+    assert main(["rewrite", "--document", str(path), "--heading", "Tuning", "--context", "Tuning help.",
+                 "--context-file", str(context), "--api-key", "sk-lr-test"],
+                completer=completer) == 0
+    sent = completer.calls[0]["context"]
+    assert "routing/scheduler.py:436-500" in sent and "Tuning help." in sent
+
+
+def test_a_block_lifted_into_a_file_is_rewritten_to_a_new_file(tmp_path, capsys):
+    block = _write(tmp_path, "block.md", "Lower `queue_max` only when the fleet is small.\n")
+    out = tmp_path / "rewritten.md"
+    assert main(["rewrite", "--text-file", str(block), "--context", "A settings hint.",
+                 "--api-key", "sk-lr-test", "--out", str(out)],
+                completer=_reword({"only when the fleet is small": "when the fleet is small"})
+                ) == 0
+    assert out.read_text(encoding="utf-8") == "Lower `queue_max` when the fleet is small.\n"
+    assert block.read_text(encoding="utf-8") == "Lower `queue_max` only when the fleet is small.\n"
+    assert "written to" in capsys.readouterr().out
+
+
+def test_a_template_block_is_guarded_as_markup_and_keeps_every_attribute(tmp_path):
+    """A chunk of markup is guarded as markup: what the model may reword is the text between the tags.
+
+    Attribute values are held aside whole, so a block of template markup cannot have an attribute
+    re-quoted, a class renamed or a tooltip rewritten by the block path — the tooltip is rewritten with
+    the node path (`--kind title`), which extracts the attribute's own text.
+    """
+    row = ('<td><span class="muted" title="Owner-only (#206): how loaded someone else\'s engine is, '
+           'and how many slots it allows, is its owner\'s operating picture.">owner-only</span></td>\n')
+    block = _write(tmp_path, "row.html", row)
+    out = tmp_path / "row-new.html"
+    assert main(["rewrite", "--text-file", str(block), "--context", "One stats cell, shown as a word.",
+                 "--api-key", "sk-lr-test", "--out", str(out)],
+                completer=_reword({"owner-only": "not shown to you"})) == 0
+    written = out.read_text(encoding="utf-8")
+    assert written == row.replace("owner-only", "not shown to you")
+    assert 'class="muted"' in written and 'title="Owner-only (#206)' in written, "held aside, come back intact"
+
+
+def test_a_truncated_answer_is_refused_rather_than_half_applied():
+    client = _Client(_Response(200, {"choices": [{"message": {"content": "half a document"},
+                                                 "finish_reason": "length"}]}))
+    with pytest.raises(gemma.RewriteError, match="ran out of room"):
+        gemma.complete_block("[[P0]] text", base_url="u", api_key="k", model="m", context="c",
+                             client=client, max_tokens=10)
+
+
+def test_a_block_call_asks_for_room_to_answer_in_full():
+    client = _Client(_Response(200, {"choices": [{"message": {"content": "text"}}]}))
+    gemma.complete_block("text", base_url="u", api_key="k", model="m", context="c", client=client)
+    assert client.request["json"]["max_tokens"] == gemma.DOCUMENT_MAX_TOKENS
+    assert "friendlier English" in client.request["json"]["messages"][0]["content"]
+
+def test_a_table_does_not_swallow_the_prose_after_it():
+    """The combined span pattern must not run a table to the end of the file.
+
+    A greedy "." in the table branch, compiled with re.DOTALL, reads "| ... \n" and then keeps going;
+    every heading and sentence after the first table disappears, and the model rewrites a document with
+    large parts missing while every check still passes.
+    """
+    guarded = guard_document(ARTICLE)
+    assert "Lower" in guarded.prose, "the sentence after the table must reach the model"
+    assert "## Tuning" in guarded.prose, "a heading after a table is still a heading"
+    assert "`" not in guarded.prose, "every backtick belongs to a protected span"
+
+
+def test_a_code_span_that_wraps_across_two_lines_is_lifted_whole():
+    text = (
+        "The router records `response_id to (server, key,\nmodel)` only — it stores no body.\n\n"
+        "Next paragraph.\n"
+    )
+    guarded = guard_document(text)
+    assert guarded.spans[0].startswith("`response_id"), "a wrapped code span is one span"
+    assert guarded.prose.count("[[P") == 1, "the second paragraph is not part of it"
+    assert "Next paragraph." in guarded.prose
+

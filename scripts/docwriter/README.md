@@ -3,15 +3,20 @@
 A model writes the words, the code keeps them honest.
 
 The tool is the machinery behind ticket **#109**'s ask: take text as it stands, send it to a Gemma model
-served by the router with a note about what it is for, check the answer, and only then let it replace
-what it came from. It works on **documentation prose and UI text alike**, because #223 needs the same
-tool for tooltips, page intros and hints.
+served by the router with a note about what it is for, check the answer, and only then let it replace what
+it came from. It works on **documentation prose and UI text alike**, because #223 needs the same tool for
+tooltips, page intros and hints.
+
+Think of a call as handing a piece of writing to a sub-agent: you choose the block, you say what it is for
+and what must stay true, it comes back rewritten, and you read it against the code before substituting it.
+The block is whatever you judge worth rewriting — one tooltip, one settings-page field description, one
+section of a doc, one whole article — not whatever a regex happens to isolate.
 
 The four steps, and where each one happens:
 
 | step | who does it | what happens |
 |---|---|---|
-| 1. copy | the tool | reads the node (or `--text`) and works on a copy; the file is untouched |
+| 1. copy | the tool | reads the block and works on a copy; the file is untouched |
 | 2. rewrite with context | the model | one `/v1/chat/completions` call with the copy plus a note about the text |
 | 3. verify | the agent | reads the rewrite against the code; the tool prints the deterministic checks and refuses on any failure |
 | 4. replace | the tool, only with `--apply` | prints a unified diff, writes the file when told |
@@ -31,15 +36,18 @@ python -m scripts.docwriter rewrite \
   --max-words 30
 python -m scripts.docwriter rewrite --text "One sentence of docs prose about queueing." \
   --context "deployment.md §5, read by an operator tuning queue_wait_timeout_s."
+python -m scripts.docwriter rewrite --document docs/deployment.md --heading "Tunnel agent" \
+  --context "How an operator starts the tunnel container." --context-file notes/tunnel-facts.md
+python -m scripts.docwriter rewrite --document docs/api.md --context "Proxy reference for client authors."
 ```
 
-The model is a Gemma the router serves, reached through the proxy with a client key — so the rewrite
-path exercises the same `/v1` surface an inference client uses. Default model
-`box-anon/gemma-4-26B-A4B-it-MLX-8bit` (maintainer's choice for the #223 pass, comment 5516);
-override with `--model`, or `LLM_ROUTER_DOCWRITER_MODEL`.
+The model is a Gemma the router serves, reached through the proxy with a client key — so the rewrite path
+exercises the same `/v1` surface an inference client uses. Default model
+`box-anon/gemma-4-26B-A4B-it-MLX-8bit` (maintainer's choice for the #223 pass, comment 5516); override
+with `--model`, or `LLM_ROUTER_DOCWRITER_MODEL`.
 
-Auth and connection settings follow `scripts.loadtest`: `--base-url` / `LLM_ROUTER_BASE_URL`,
-`--api-key` / `LLM_ROUTER_API_KEY`, or `--key-file` so a key stays out of shell history.
+Auth and connection settings follow `scripts.loadtest`: `--base-url` / `LLM_ROUTER_BASE_URL`, `--api-key` /
+`LLM_ROUTER_API_KEY`, or `--key-file` so a key stays out of shell history.
 
 ## `list` — what can be rewritten
 
@@ -57,48 +65,77 @@ packages/router/src/llm_router/templates/servers.html:150  title  words=18  span
 | `--json` | machine-readable output, for scripted passes (#223 works off this list) |
 | `--limit` | cap the number of nodes |
 
-Extraction is regex-based, so a node the patterns cannot match cleanly is skipped rather than guessed
-at. Nodes whose prose is too short once the markup is lifted out — a tooltip that is only
-`{{ SLUG_HINT }}` — are not offered: there is nothing there to rewrite.
+Extraction is regex-based, so a node the patterns cannot match cleanly is skipped rather than guessed at.
+Nodes whose prose is too short once the markup is lifted out — a tooltip that is only `{{ SLUG_HINT }}` —
+are not offered: there is nothing there to rewrite. `list` is a starting point, not a limit: anything it
+cannot report can still be rewritten as a block.
 
-## `rewrite` — one node, or one bare string
+## `rewrite` — a node, a string, or a whole block
 
 | flag | meaning |
 |---|---|
 | `--path`, `--line`, `--kind` | select a node as `list` reports it (`--kind` when several share a line) |
 | `--text` | rewrite this string instead of a node from a file |
+| `--document` | rewrite this markdown file, or one section of it with `--heading` |
+| `--heading` | within `--document`, the section whose heading contains this text; the section keeps its own heading line and the rest of the file is untouched |
+| `--text-file` | rewrite the block in this file and write the answer to `--out` — the way to feed in text you lifted out of a template yourself |
+| `--out` | where a `--text-file` rewrite goes |
+| `--guard` | `markdown` or `ui`; `auto` (default) picks by what the text contains |
 | `--context` | **required.** What the text is for: which page or feature, who reads it, what must not change |
+| `--context-file` | a file of facts to send *with* the text — the code references, the rules the text must not contradict |
 | `--max-words` | length limit, enforced before the rewrite is shown |
+| `--max-tokens` | answer budget; defaults to 4000 for a block and 800 for a node |
 | `--feedback` | why the last attempt was rejected, sent to the model on the next try |
 | `--candidate` | verify the text in this file instead of asking the model — no key, no call |
 | `--apply` | write the file. Without it the tool only prints |
 | `--model`, `--base-url`, `--api-key`, `--key-file`, `--timeout` | the model call |
 
-`--context` is required on purpose. The difference between "make this clearer" and a rewrite that
-invents behaviour is knowing that the sentence is a tooltip on a status badge and not a feature
-description.
+`--context` is required on purpose. The difference between "make this clearer" and a rewrite that invents
+behaviour is knowing that the sentence is a tooltip on a status badge and not a feature description. For a
+block, `--context-file` is where the verified facts go: the function and line the text describes, what the
+code actually nulls or withholds, what a page test quotes verbatim.
 
 The instructions to the model are: keep every fact, keep technical names, ids, paths, numbers and ticket
-numbers exactly, keep every placeholder exactly once, write plain English, be shorter and clearer, and
-return the text alone. If it cannot improve the text, it returns it unchanged.
+numbers exactly, keep every placeholder exactly once, keep the layout, write plain English, and return the
+text alone. If it cannot improve the text, it returns it unchanged. A block gets its own brief, worded for
+whole pieces of writing; a truncated answer is refused rather than half-applied, because a document that
+comes back shorter is not a document that was improved.
+
+## The two guards
+
+**`ui`** (a node, or any text with template markup): Jinja expressions, `<code>`, `<a>`, entities and every
+other tag are lifted out as `[[Pn]]` markers and put back, so a rewrite cannot re-punctuate a `{{ … }}`,
+re-quote an attribute or drop a `<code>`. Attribute values are lifted whole, which is why a tooltip is
+rewritten through the node path — `--kind title` hands the model the attribute's own text — while a block of
+markup rewrites the words *between* its tags and returns every attribute byte-for-byte.
+
+**`markdown`** (`--document`, or text with a fence, table, heading, inline code or link): fenced examples,
+tables, links, inline code and HTML comments are lifted the same way. The checks then verify the layout came
+back — every fenced block byte-for-byte in the same place, the heading spine unchanged in count and level —
+before the name and number rules. A `# comment` inside a fenced `bash` block is not a heading and a `|`
+inside an example is not a table row: every scan is fence-aware, because rejecting a faithful rewrite is
+worse than not having the check.
+
+`auto` chooses between them, and `--guard` overrides it. A documentation sentence containing
+`` `queue_wait_timeout_s` `` is markdown: under the template guard its backtick would be refused as invented
+markup.
 
 ## What the checks catch
 
-Markup and template expressions inside a UI string are lifted out before the model sees it and put back
-afterwards, so a rewrite cannot re-punctuate a `{{ … }}` or drop a `<code>`. Then, with no model involved:
+With no model involved, on every answer and on every `--candidate`:
 
 - every placeholder restored exactly once — a lost, duplicated or invented one is a rejection;
-- no technical identifier lost or added: ticket numbers, route paths, repo file paths, `LLM_ROUTER_*`
-  names, `snake_case` keys, dotted module paths, CamelCase names;
+- no technical identifier lost or added: ticket numbers, route paths, repo file paths, `LLM_ROUTER_*` names,
+  `snake_case` keys, dotted module paths, CamelCase names;
 - no number dropped ("retried after 3 failures" must not become "after a few failures");
 - the `--max-words` limit respected;
-- no markup characters added — a rewrite goes inside a `title="…"` attribute or a text node, so `<`, `>`,
-  `"`, `{`, `}` and backticks are refused;
+- no markup added — for a UI node that means no `<`, `>`, `"`, `{`, `}` or backtick; for a document it means
+  no backtick and no new protected block, so a rewrite cannot smuggle in a code span or a table;
 - no CJK text: English is the source of truth and a translation is produced from the rewritten English,
   never in place of it.
 
-A rejection prints what failed and exits non-zero, so the retry is informed rather than silent: re-run
-with `--feedback "it added a claim about retries"`, or leave the original text alone.
+A rejection prints what failed and exits non-zero, so the retry is informed rather than silent: re-run with
+`--feedback "it added a claim about retries"`, or leave the original text alone.
 
 ## The part the tool cannot do
 
@@ -106,3 +143,9 @@ Step 3 is judgment: read the rewrite against the code it describes and decide wh
 things and is genuinely clearer. The checks guard structure, not meaning. When a rewrite is accepted, the
 before/after text and the diff go in the ticket comment and the commit message, so the decision can be
 spot-checked later without anyone being asked to fact-check prose.
+
+Two limits worth knowing. A model told to keep technical names keeps a word that is *both* a setting name and
+a label — handing it the pre-#230 cells keeps `owner-only`, which is the collision #230 removed — so changing
+a marker word is an agent decision applied with `--candidate`, not something to ask for. And prose inside a
+markdown table cell is a protected block: an article whose prose is mostly one big table has little left for
+the model to rewrite, which is why `docs/api.md` is worked section by section rather than as a file.

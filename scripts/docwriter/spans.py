@@ -34,6 +34,11 @@ _SPAN_PATTERNS: tuple[str, ...] = (
     r"<strong[^>]*>.*?</strong>",
     r"<a[^>]*>.*?</a>",
     r"&[a-z]+;|&#\d+;",  # HTML entities: &lt;model&gt; is part of the sentence, not markup to clean
+    # Any other tag, opening (with its attributes) or closing. Listed last so the specific patterns above
+    # keep matching their whole element, and so a block of markup handed to the tool as one piece — a
+    # table row, a group of cells — arrives as prose with its tags held aside rather than as text the
+    # markup check would refuse.
+    r"</?[A-Za-z][A-Za-z0-9-]*(?:\s[^<>]*)?>",
 )
 _SPAN_RE = re.compile("|".join(_SPAN_PATTERNS), re.DOTALL)
 
@@ -111,6 +116,11 @@ def guard(text: str) -> Guarded:
     return Guarded(prose=_SPAN_RE.sub(_sub, text), spans=tuple(spans))
 
 
+def contains_cjk(text: str) -> bool:
+    """English is the source text; a translation is produced from it, never in place of it (#184/#185)."""
+    return bool(_CJK_RE.search(text))
+
+
 def identifiers(text: str) -> set[str]:
     """Every name-shaped token in ``text`` — the things a rewrite may not rename or invent."""
     found: set[str] = set()
@@ -161,7 +171,7 @@ def check(original: str, rewrite: str, *, max_words: int | None = None) -> list[
     if added_markup:
         failures.append(f"markup characters added: {' '.join(added_markup)}")
 
-    if _CJK_RE.search(restored):
+    if contains_cjk(restored):
         failures.append("non-English text: rewrite English first, then translate it separately")
 
     return failures
@@ -204,7 +214,7 @@ def check_plain(original: str, candidate: str, *, max_words: int | None = None) 
     if added_markup:
         failures.append(f"markup characters added outside a protected span: {' '.join(added_markup)}")
 
-    if _CJK_RE.search(candidate):
+    if contains_cjk(candidate):
         failures.append("non-English text: rewrite English first, then translate it separately")
 
     return failures

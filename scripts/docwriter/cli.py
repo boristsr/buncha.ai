@@ -1,11 +1,18 @@
-"""The command line for #109: list what can be rewritten, rewrite one node, apply nothing by default.
+"""The command line for #109: list what can be rewritten, rewrite a block, apply nothing by default.
 
 Two commands:
 
 ``list``    every rewriteable node under a path, with its location, length and how much of it is
             markup rather than prose. ``--json`` is for scripted passes (#223 works off this list).
-``rewrite`` one node, or one bare string, through the model: it prints the rewrite, the deterministic
-            checks, and a unified diff. It writes the file only when ``--apply`` is passed.
+``rewrite`` one piece of text through the model — a template node, a bare string, a block lifted into a
+            file, a section of a document, or a whole document — with the surrounding context attached.
+            It prints the rewrite, the deterministic checks, and a unified diff. It writes a file only
+            when ``--apply`` (or ``--out``) is passed.
+
+The unit of work is whatever block the agent judged worth rewriting, not whatever a regex can isolate.
+A tooltip is one call; a settings-page field description is one call; a section of `docs/api.md` is one
+call; a whole article is one call. The checks are the same in every mode: markup that is not prose comes
+back unchanged, names and numbers survive, the layout holds, and nothing is written before it is read.
 
 Auth and connection settings follow the same convention as ``scripts.loadtest``: ``--base-url``,
 ``--api-key``, ``--key-file``, or the ``LLM_ROUTER_BASE_URL`` / ``LLM_ROUTER_API_KEY`` environment
@@ -19,9 +26,18 @@ import json
 import os
 import sys
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
-from .gemma import DEFAULT_MODEL, DEFAULT_TIMEOUT_S, RewriteError, complete
+from .documents import (
+    check_document,
+    check_document_plain,
+    find_section,
+    guard_document,
+    headings,
+    looks_like_markdown,
+)
+from .gemma import DEFAULT_MODEL, DEFAULT_TIMEOUT_S, DOCUMENT_MAX_TOKENS, RewriteError, complete
 from .nodes import KINDS, Node, extract, find, rel_path
 from .spans import check, check_plain, guard, word_count
 
@@ -37,6 +53,63 @@ def _resolve_api_key(args: argparse.Namespace) -> str | None:
     if args.api_key:
         return args.api_key.strip()
     return None
+
+
+GUARDS = ("auto", "ui", "markdown")
+
+
+@dataclass
+class Target:
+    """What is being rewritten, how it is protected, and where the answer would be written back to.
+
+    ``guard`` selects the protection and the checks: ``markdown`` lifts fences, tables, links and inline
+    code and verifies the heading spine; ``ui`` lifts Jinja expressions and markup and refuses any
+    character that would break an attribute. ``mode`` is ``node`` for one template string — the only case
+    that uses the short prompt — and ``block`` for everything the agent hands over as a whole piece.
+    ``section`` is the line range of a selected section inside ``source``; ``None`` means the whole file.
+    """
+
+    original: str
+    mode: str = "block"
+    guard: str = "ui"
+    source: str | None = None
+    path: str | None = None
+    node: Node | None = None
+    section: tuple[int, int] | None = None
+    out: str | None = None
+
+    @property
+    def block(self) -> bool:
+        return self.mode != "node"
+
+    def described(self) -> str:
+        if self.node is not None:
+            return (f"{self.node.ref}  {self.node.kind}  {self.node.prose_words} words  "
+                    f"{self.node.protected_spans} protected spans")
+        where = f"  {self.path}" if self.path else ""
+        if self.section is not None:
+            start, end = self.section
+            return f"section {start + 1}-{end}{where}  {word_count(self.original)} words  {self.guard}"
+        return f"{self.mode}{where}  {word_count(self.original)} words  {self.guard} guard"
+
+    def splice(self, restored: str) -> str:
+        """The whole file with this block replaced, keeping the parts the tool never touched."""
+        assert self.source is not None
+        if self.section is None:
+            ending = "\n" if self.source.endswith("\n") else ""
+            return restored.rstrip("\n") + ending
+        lines = self.source.splitlines(keepends=True)
+        start, end = self.section
+        return "".join(lines[:start]) + restored.rstrip("\n") + "\n" + "".join(lines[end:])
+
+
+def _pick_guard(text: str, requested: str) -> str:
+    """Which protection applies — markdown structure or template markup — unless the caller said."""
+    if requested != "auto":
+        return requested
+    if looks_like_markdown(text):
+        return "markdown"
+    return "ui"
 
 
 def _cmd_list(args: argparse.Namespace) -> int:
@@ -69,10 +142,6 @@ def _cmd_list(args: argparse.Namespace) -> int:
     return 0
 
 
-def _describe(node: Node) -> str:
-    return f"{node.ref}  {node.kind}  {node.prose_words} words  {node.protected_spans} protected spans"
-
-
 def _diff(path: str, before: str, after: str) -> str:
     lines = list(difflib.unified_diff(
         before.splitlines(keepends=True), after.splitlines(keepends=True),
@@ -81,67 +150,131 @@ def _diff(path: str, before: str, after: str) -> str:
     return "".join(lines)
 
 
-def _cmd_rewrite(args: argparse.Namespace, completer: Completer) -> int:
+def _load_target(args: argparse.Namespace) -> Target | None:
+    """Resolve the four input shapes into one Target, or print why the selection was unusable."""
+    if args.document:
+        target = Path(args.document)
+        if not target.is_file():
+            print(f"no such file: {args.document}", file=sys.stderr)
+            return None
+        source = target.read_text(encoding="utf-8")
+        path = rel_path(target, REPO_ROOT)
+        if args.heading:
+            section = find_section(source, args.heading)
+            if section is None:
+                print(f"no heading matching {args.heading!r} in {path}. Headlines are:", file=sys.stderr)
+                for _, _, title in headings(source):
+                    print(f"  {title}", file=sys.stderr)
+                return None
+            start, end, _, _ = section
+            lines = source.splitlines(keepends=True)
+            original = "".join(lines[start:end])
+            return Target(original=original, mode="block", guard=_pick_guard(original, args.guard),
+                          source=source, path=path, section=(start, end))
+        return Target(original=source, mode="block", guard=_pick_guard(source, args.guard),
+                      source=source, path=path)
+
+    if args.heading:
+        print("--heading selects a section of --document", file=sys.stderr)
+        return None
+
+    if args.text_file:
+        target = Path(args.text_file)
+        if not target.is_file():
+            print(f"no such --text-file: {args.text_file}", file=sys.stderr)
+            return None
+        original = target.read_text(encoding="utf-8")
+        return Target(original=original, mode="block", guard=_pick_guard(original, args.guard),
+                      path=str(target), out=args.out)
+
+    if args.text:
+        return Target(original=args.text, mode="text", guard=_pick_guard(args.text, args.guard))
+
+    if not args.path or args.line is None:
+        print("pass --document, --text-file, --text, or --path and --line (from `list`)", file=sys.stderr)
+        return None
+    target = Path(args.path)
+    if not target.is_file():
+        print(f"no such file: {args.path}", file=sys.stderr)
+        return None
+    source = target.read_text(encoding="utf-8")
+    path = rel_path(target, REPO_ROOT)
+    node = find(extract(target, REPO_ROOT), path, args.line, args.kind)
+    if node is None:
+        print(f"no rewriteable node at {path}:{args.line}"
+              f"{'' if args.kind is None else f' of kind {args.kind}'} — run `list` for the nodes",
+              file=sys.stderr)
+        return None
+    return Target(original=node.text, mode="node", guard="ui", source=source, path=path, node=node)
+
+
+def _context_of(args: argparse.Namespace) -> str:
+    """The caller's note, plus any context document: the model is told what the text is *for*."""
     context = args.context.strip()
+    if args.context_file:
+        document = Path(args.context_file)
+        if not document.is_file():
+            return ""
+        context += f"\n\nContext document ({document}):\n" + document.read_text(encoding="utf-8").strip()
+    return context
+
+
+def _cmd_rewrite(args: argparse.Namespace, completer: Completer) -> int:
+    context = _context_of(args)
     if not context:
         print("--context is required: say what the text is for and who reads it", file=sys.stderr)
         return 2
 
-    if args.text:
-        original, node = args.text, None
-        source = path = None
-    else:
-        if not args.path or args.line is None:
-            print("pass --path and --line (from `list`), or --text for a bare string", file=sys.stderr)
-            return 2
-        target = Path(args.path)
-        if not target.is_file():
-            print(f"no such file: {args.path}", file=sys.stderr)
-            return 2
-        source = target.read_text(encoding="utf-8")
-        path = rel_path(target, REPO_ROOT)
-        node = find(extract(target, REPO_ROOT), path, args.line, args.kind)
-        if node is None:
-            print(f"no rewriteable node at {path}:{args.line}"
-                  f"{'' if args.kind is None else f' of kind {args.kind}'} — run `list` for the nodes",
-                  file=sys.stderr)
-            return 2
-        original = node.text
+    target = _load_target(args)
+    if target is None:
+        return 2
 
-    guarded = guard(original)
+    guard_fn = guard_document if target.guard == "markdown" else guard
+    try:
+        guarded = guard_fn(target.original)
+    except ValueError as exc:
+        print(f"cannot guard this text: {exc}", file=sys.stderr)
+        return 2
     if not guarded.prose.strip():
-        print("this node is all markup or template expression: there is no prose to rewrite",
+        print("this text is all markup or template expression: there is no prose to rewrite",
               file=sys.stderr)
         return 2
 
-    if node is not None:
-        print(f"node    {_describe(node)}")
-    print(f"text    {' '.join(original.split())}")
-    print(f"context {context}")
+    print(f"block   {target.described()}")
+    if target.guard == "markdown":
+        lifted = len(guard_document(target.original).spans)
+        prose_words = len(guard_document(target.original).prose.split())
+        print(f"layout  {lifted} protected blocks · {prose_words} words of prose reach the model "
+              f"(code, tables, links and inline code are held aside)")
+    print(f"text    {' '.join(target.original.split())[:400]}")
+    print(f"context {' '.join(context.split())[:200]}")
 
     if args.candidate:
-        # A candidate written by hand or by the agent, markup and all: checked the same way, without
-        # a model call and without a key. This is how a fix that the model could not get right —
-        # a paragraph with fourteen repeated placeholders, a phrase a test quotes — still gets verified.
+        # A candidate written by the agent, markup and all: checked the same way, without a model call
+        # and without a key. This is how a block the model could not get right — fourteen repeated
+        # placeholders, a phrase a test quotes — still gets verified before it is put in.
         candidate_file = Path(args.candidate)
         if not candidate_file.is_file():
             print(f"no such --candidate file: {args.candidate}", file=sys.stderr)
             return 2
-        restored = candidate_file.read_text(encoding="utf-8").strip()
+        restored = candidate_file.read_text(encoding="utf-8")
         print(f"candidate {args.candidate}")
-        failures = check_plain(original, restored, max_words=args.max_words)
+        plain = check_document_plain if target.guard == "markdown" else check_plain
+        failures = plain(target.original, restored, max_words=args.max_words)
     else:
         print(f"model   {args.model}")
         try:
             rewrite = completer(
                 guarded.prose, base_url=args.base_url, api_key=args.api_key, model=args.model,
                 context=context, max_words=args.max_words, feedback=args.feedback, timeout=args.timeout,
+                max_tokens=args.max_tokens, block=target.block,
             )
         except RewriteError as exc:
             print(f"model call failed: {exc}", file=sys.stderr)
             return 1
 
-        failures = check(original, rewrite, max_words=args.max_words)
+        checker = check_document if target.guard == "markdown" else check
+        failures = checker(target.original, rewrite, max_words=args.max_words)
         if failures:
             print("\nrejected, not offered for use:", file=sys.stderr)
             for failure in failures:
@@ -166,18 +299,25 @@ def _cmd_rewrite(args: argparse.Namespace, completer: Completer) -> int:
         return 1
 
     print(f"\nrewrite ({word_count(restored)} words)")
-    print(restored)
+    print(restored.rstrip("\n"))
 
-    if node is None or source is None:
-        print("\nno --path: nothing to diff or apply. Verify this against the code, then put it in.")
+    if target.out:
+        Path(target.out).write_text(restored, encoding="utf-8")
+        print(f"\nwritten to {target.out}")
         return 0
 
-    updated = node.replace(source, restored)
+    if target.source is None:
+        print("\nno file behind this text: nothing to diff or apply. Verify it against the code, "
+              "then put it in.")
+        return 0
+
+    updated = target.splice(restored)
     print()
-    print(_diff(path, source, updated))
+    print(_diff(target.path or target.original[:12], target.source, updated))
     if args.apply:
-        Path(args.path).write_text(updated, encoding="utf-8")
-        print(f"applied to {path}")
+        destination = Path(args.document) if args.document else Path(args.path)
+        destination.write_text(updated, encoding="utf-8")
+        print(f"applied to {target.path}")
     else:
         print("not written: re-run with --apply once you have read this against the code")
     return 0
@@ -197,13 +337,22 @@ def build_parser() -> argparse.ArgumentParser:
     listing.add_argument("--json", action="store_true", help="machine-readable output")
     listing.add_argument("--limit", type=int, help="show at most this many nodes")
 
-    rewrite = sub.add_parser("rewrite", help="rewrite one node or one bare string")
-    rewrite.add_argument("--path", help="file containing the node")
+    rewrite = sub.add_parser("rewrite", help="rewrite one block of text: a node, a string, a file, "
+                                            "a section, or a whole document")
+    rewrite.add_argument("--document", help="rewrite this markdown file (or one section with --heading)")
+    rewrite.add_argument("--heading", help="within --document, the section whose heading contains this text")
+    rewrite.add_argument("--text-file", help="rewrite the block in this file; write the answer with --out")
+    rewrite.add_argument("--out", help="where a --text-file rewrite goes")
+    rewrite.add_argument("--path", help="template file containing the node")
     rewrite.add_argument("--line", type=int, help="the node's line, as reported by `list`")
     rewrite.add_argument("--kind", choices=KINDS, help="when several nodes share a line")
-    rewrite.add_argument("--text", help="rewrite this string instead of a node from a file")
+    rewrite.add_argument("--text", help="rewrite this string instead of a block from a file")
+    rewrite.add_argument("--guard", choices=GUARDS, default="auto",
+                         help="protection to use: markdown (fences, tables, links, headings) or "
+                              "ui (Jinja expressions and markup); auto picks by what the text contains")
     rewrite.add_argument("--context", required=True,
                          help="what the text is for: page or feature, who reads it, what must not change")
+    rewrite.add_argument("--context-file", help="a file of context to send with the text, not instead of it")
     rewrite.add_argument("--max-words", type=int, help="length limit enforced before the rewrite is shown")
     rewrite.add_argument("--feedback", help="why the last attempt was rejected, sent to the model")
     rewrite.add_argument("--candidate", help="verify this file's text instead of asking the model")
@@ -213,6 +362,9 @@ def build_parser() -> argparse.ArgumentParser:
     rewrite.add_argument("--api-key", default=os.environ.get("LLM_ROUTER_API_KEY"))
     rewrite.add_argument("--key-file", help="read the client key from this file (avoids shell history)")
     rewrite.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_S)
+    rewrite.add_argument("--max-tokens", type=int, default=None,
+                         help=f"answer budget (default {DOCUMENT_MAX_TOKENS} for a document, "
+                              f"800 for a node)")
     return parser
 
 
