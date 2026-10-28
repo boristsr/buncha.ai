@@ -1,14 +1,16 @@
 # Extensibility audit — engines, detection, capability discovery, and Anthropic
 
-> **Status: both proposed seams have landed (#192).** This document began as an assessment and a
-> proposal (approved and closed as completed in issue **#90**). Seam A — the pluggable engine-adapter
-> registry, `proxy/engines/` — and Seam B — the protocol vocabulary `proxy/protocols.py`, the wire
-> adapter seam `proxy/wire.py`, and protocol-filtered eligibility — landed on `devnext` as the three
-> #192 commits. What landed is **same-protocol pass-through**: OpenAI traffic is unchanged
-> byte-for-byte, Anthropic-speaking engines are discovered, pin-able, and routable for Anthropic
-> requests, and a cross-protocol request resolves as "no route" (404). Cross-protocol *body
-> translation* remains a deliberately deferred, separate decision (the #163 review), and the
-> client-facing `/v1/messages` front door is **#163** itself.
+> **Status: both proposed seams have landed (#192), and #163's front door is mounted.** This document
+> began as an assessment and a proposal (approved and closed as completed in issue **#90**). Seam A — the
+> pluggable engine-adapter registry, `proxy/engines/` — and Seam B — the protocol vocabulary
+> `proxy/protocols.py`, the wire adapter seam `proxy/wire.py`, and protocol-filtered eligibility — landed
+> on `devnext` as the three #192 commits. What landed is **same-protocol pass-through**: OpenAI traffic is
+> unchanged byte-for-byte, Anthropic-speaking engines are discovered, pin-able, and routable for Anthropic
+> requests, and a cross-protocol request resolves as "no route" (404). Cross-protocol *body translation*
+> remains a deliberately deferred, separate decision (`proxy/wire.py:33-34` says so in the code, not only
+> in this document). The client-facing door #163 was written for is now live: `POST /v1/messages` and
+> `POST /v1/messages/count_tokens` are mounted routes (`proxy/router.py:1336-1362`), so §4 and §5 below
+> describe the friction as it stood at assessment time and each item says what replaced it.
 
 Written against the code on `devnext` after #84 / #85 / #87 / #89 (engine fingerprinting, capability
 enrichment, engine surfacing, Strata / LM Studio / oMLX discovery); §6 records what has since landed
@@ -23,37 +25,44 @@ upstream servers), which this analysis informs.
 |---|---|
 | Are engines modular today? | **Yes.** Seam A landed: `proxy/engines/` is a one-file-per-family adapter registry, and the proxy has a protocol dimension (Seam B) — OpenAI stays verbatim, and a different protocol reaches the hot path only through its adapter. |
 | How hard to add a new **OpenAI-compatible** engine family? | **Small, as designed.** One new `proxy/engines/<family>.py` registering an `EngineAdapter`; no core-loop edits, no proxy change, no DB migration. Its protocol support (does the engine also speak Anthropic natively?) comes from the protocol probe battery (`proxy/protocols.py`) or an admin pin. |
-| How well would someone add **Anthropic as a server** (the router calls an Anthropic Messages-API endpoint as an upstream)? | **Landed as same-protocol pass-through (#192).** Clients speaking Anthropic `/v1/messages` are forwarded unchanged to Anthropic-speaking engines (LM Studio ≥0.4.1, llama.cpp, vLLM, Ollama 0.14+ expose it natively; oMLX on a per-build check). An OpenAI client → Anthropic-speaking engine pair is a 404 "no route" until the separate translation decision (#163 review). |
-| How well would someone add **Anthropic as a client API** (clients call the router using Anthropic `/v1/messages`)? | **The machinery already landed (#192):** protocol-filtered eligibility, warm gate, queue/slots, failover, Anthropic-shaped usage accounting, and a dark `/v1/messages` entry in `_ENDPOINTS`. The client-facing route registration is #163's front door. |
-| Is the architecture *ready* for this, or a *lot* of work? | **Ready.** Both seams from §6 landed. Adding another API standard = a protocol name in `proxy/protocols.py` + probe-battery signals + a `WireAdapter` in `proxy/wire.py` + engine-adapter knowledge; cross-protocol *translation* is the one open design question. |
+| How well would someone add **Anthropic as a server** (the router calls an Anthropic Messages-API endpoint as an upstream)? | **Landed as same-protocol pass-through (#192).** Clients speaking Anthropic `/v1/messages` are forwarded unchanged to engines whose *origin* answers that route — decided by the inference-free probe battery (`proxy/protocols.py:10-13`), not by the fingerprinted family name, because LM Studio, llama.cpp, Ollama and vLLM each gained the Messages route at different versions and behind deployment flags. An OpenAI client → Anthropic-speaking engine pair is a 404 "no route": cross-protocol *translation* is the separately deferred decision, and nothing in the tree does it. |
+| How well would someone add **Anthropic as a client API** (clients call the router using Anthropic `/v1/messages`)? | **Landed (#163).** `POST /v1/messages` and `POST /v1/messages/count_tokens` are mounted on the same `/v1` origin and ride the same lifecycle as the OpenAI routes — protocol-filtered eligibility, warm gate, queue/slots, failover, Anthropic-shaped usage accounting, `x-api-key` as a client credential, and Anthropic-shaped router-raised errors. Design record: `docs/anthropic.md`; client surface: `docs/api.md` §10. |
+| Is the architecture *ready* for this, or a *lot* of work? | **Ready — and one protocol beyond OpenAI has already been added this way.** Both seams from §6 landed. Adding another API standard = a protocol name in `proxy/protocols.py` + probe-battery signals + a `WireAdapter` in `proxy/wire.py` + engine-adapter knowledge + a mounted route (that is exactly the shape #192 + #163 took for Anthropic). Cross-protocol *translation* is the one open design question. |
 
 ---
 
 ## 2. The engine-handling map (what touches what)
 
 ```
-Server.engine_type (plain str column)  ── set once by discovery, cached
+Server.engine_type (plain str column)          ── set once by discovery, cached
+Server.protocols_json (empty = OpenAI floor)   ── same-origin probe battery, cached
         │
-        ├─ proxy/engine_fingerprint.py  ── probes native endpoints → (engine_type, version)
+        ├─ proxy/engines/               ── one adapter per family: detect() + optional enrich/load_state
+        ├─ proxy/engine_fingerprint.py  ── priority-ordered loop over the registry → (engine_type, version)
         ├─ proxy/engine_enrich.py       ── per-family native read → context window + capability flags
         │        └─ normalize_capabilities / _map_cap  (shared capability vocabulary)
-        ├─ proxy/discovery.py           ── _context_length (generic /v1/models scan), _ENRICH_ENGINES gate
+        ├─ proxy/discovery.py           ── _context_length (generic /v1/models scan); enrich set derived
+        ├─ proxy/protocols.py           ── inference-free battery: which wires this origin answers
         ├─ models.py:EngineType         ── the family enum (no migration needed to add a value)
-        └─ proxy/router.py, proxy/transport.py   ── the request hot path (OpenAI-only, engine-agnostic
-                                                    at the *transport* level, OpenAI-coupled at the *wire* level)
+        └─ proxy/router.py, proxy/transport.py, proxy/wire.py ── the request hot path: engine-agnostic
+                                            at the *transport* level, protocol-aware at the *wire* level
 ```
 
 The two halves are cleanly separated:
 
-- **Discovery half** (fingerprint + enrich + context scan) decides *what a server is* and *what its
-  models can do*. It is where every engine-family-specific behaviour lives.
-- **Proxy half** (`_handle`, `transport.build_client`, the queue/slot machinery) decides *how a request
-  is routed and forwarded*. Today it is engine-agnostic **only because every engine it speaks to already
-  looks like OpenAI**. It never branches on `engine_type` — it just `POST`s the same OpenAI path/body to
-  whichever server the router chose.
+- **Discovery half** (adapter registry + enrich + context scan + protocol battery) decides *what a server
+  is*, *what its models can do* and *which client wires it answers*. It is where every engine-family- and
+  protocol-specific detection behaviour lives.
+- **Proxy half** (`_handle`, `transport.build_client`, the queue/slot machinery) decides *how a request is
+  routed and forwarded*. It still never branches on `engine_type`. What changed is that it no longer
+  assumes OpenAI: `_handle` picks `wire_for(endpoint.protocol)` from the endpoint descriptor
+  (`proxy/router.py:165-196`) and the wire adapter supplies the engine-side path, the engine credential
+  headers, the usage scan and the model-name echo (`proxy/wire.py:368`); candidate resolution filters to
+  servers speaking the request's protocol (`proxy/eligibility.py:165`).
 
-That fact is the whole story for Anthropic: the discovery half can already learn *about* many engines;
-the proxy half can only *talk to* OpenAI-shaped ones.
+That is the whole story for Anthropic, and it is why the door needed no routing work: a second client wire
+is a protocol name, a probe battery, a wire adapter and a mounted route — not a hot-path rewrite. Cross-
+protocol *translation* is still absent, deliberately (`proxy/wire.py:33-34`).
 
 ---
 
@@ -62,12 +71,15 @@ the proxy half can only *talk to* OpenAI-shaped ones.
 1. **`EngineType` is a plain string column.** `Server.engine_type: str | None` stores the enum *value*
    (`"llama.cpp"`, `"strata"`, …). Adding a family is one `EngineType` member; there is **no Alembic
    migration** and no schema change. (`models.py`)
-2. **Detection is isolated to one function.** `fingerprint_engine(client, model_entries) -> (value,
+2. **Detection has a single entry point.** `fingerprint_engine(client, model_entries) -> (value,
    version, router_signals)` is self-contained, best-effort, and cached: `discovery` re-probes only while
-   the cached value is `None`/`unknown` or on a forced refresh. A new family adds probes without touching
-   routing. The chain begins with the #139 router gate: when the endpoint is another LLM Router the value
-   is `llm_router` and `router_signals` names the signals that decided it — and discovery acts on that
-   verdict (the server is refused unless `Server.allow_nested_router` explicitly allows the nesting).
+   the cached value is `None`/`unknown` or on a forced refresh. Since Seam A its body is the #139 router
+   gate first — when the endpoint is another LLM Router the value is `llm_router` and `router_signals`
+   names the signals that decided it, and discovery acts on that verdict (the server is refused unless
+   `Server.allow_nested_router` explicitly allows the nesting) — then a priority-ordered loop over
+   registered adapters (`engine_fingerprint.py:133-136`), then the `/v1/models` `owned_by` hints in the
+   old chain's order through each adapter's `fallback_priority`, then the `openai` floor. A new family
+   contributes a module, not a branch inside this function.
 3. **Enrichment is isolated and optional.** `enrich_models(client, engine_value, ids)` returns
    `{id: {context_length, capabilities}}`; a family that exposes nothing returns `{}` and discovery
    keeps whatever `/v1/models` already carried. Absent capability ≠ reported `False`.
@@ -83,32 +95,50 @@ the proxy half can only *talk to* OpenAI-shaped ones.
 5. **A generic context fallback.** `_context_length` scans many spellings/nestings on the `/v1/models`
    entry itself, so a context window is captured even for a family with no dedicated enricher (this is
    how oMLX's `max_model_len` is captured without an oMLX enricher).
-6. **Transport is engine-agnostic.** `build_client` just yields an `httpx.AsyncClient` at the server's
-   base URL + optional engine key header. It knows nothing about engines.
+6. **Transport is engine-agnostic.** `build_client(server, protocol=OPENAI)` yields an
+   `httpx.AsyncClient` at the server's base URL over the chosen transport and knows nothing about engine
+   families. Its one protocol input (#163 Phase 2) is the *credential shape*: the wire adapter's
+   `engine_auth_headers` picks the header names, so a stored engine key reaches an Anthropic-speaking
+   engine as `x-api-key` as well as `Authorization` (`proxy/transport.py:29-36`).
 
-**Net:** an outside contributor can already add an OpenAI-compatible engine with a handful of edits, and
-the tests (`test_engine_fingerprint.py`, `test_discovery_enrichment.py`) are a strong safety net for
-detection/enrichment changes.
+**Net:** an outside contributor can already add an OpenAI-compatible engine as one new adapter module, and
+the tests are a strong safety net around detection, enrichment and protocol detection
+(`test_engine_fingerprint.py`, `test_engine_adapters.py`, `test_discovery_enrichment.py`,
+`test_protocol_discovery.py`).
 
 ---
 
 ## 4. Where it is *not* modular (the friction points)
 
-1. **Detection is a chain, not a registry.** `fingerprint_engine` is one ordered sequence of `if`
+These were the four friction points at assessment time. Seam A and Seam B (§6) removed the first three;
+the fourth is still open. Each item says what replaced it, because the replacement is the part a
+contributor needs to know.
+
+1. **Was: detection was a chain, not a registry.** `fingerprint_engine` was one ordered sequence of `if`
    blocks (the #139 LLM-Router gate → Ollama → LM Studio → combined `/health` (Strata/oMLX) → llama.cpp
-   → vLLM `owned_by` fallback → `openai` floor). The **order is load-bearing** (the router gate must
-   answer first — a router upstream's namespaced ids and `owned_by` server names would otherwise be
-   misread as engine hints; Strata's `/metrics` must be tested before vLLM's, the `/health` probe serves
-   two families at once), so a contributor must insert into the middle of the chain and reason about
-   ordering — not add an independent unit.
-2. **Enrichment dispatch is a second chain.** `enrich_models` is `if engine == lmstudio / llama_cpp /
-   ollama / strata`, and `discovery` keeps a **separate, hand-maintained** `_ENRICH_ENGINES` set that
-   must stay in sync with `enrich_models`. Adding a family means editing **both**.
-3. **No wire-adapter seam.** There is nothing that says "engine X's chat request looks like this and its
-   response parses like that." `_handle` assumes the engine's OpenAI path + OpenAI JSON. This is the
-   blocker for any non-OpenAI upstream.
-4. **`EngineType` is closed.** Families are a fixed enum. A truly open third-party engine ecosystem
-   would want engine families discoverable/registered without editing the core enum (minor, but relevant
+   → vLLM `owned_by` fallback → `openai` floor), so a contributor had to insert into the middle of the
+   chain and reason about ordering. The **order is still load-bearing** — the router gate must answer
+   first, a router upstream's namespaced ids and `owned_by` server names would otherwise be misread as
+   engine hints; Strata's `/metrics` must be tested before vLLM's; the `/health` probe serves two families
+   at once — but it is now declared, not implied: adapters carry an explicit `priority` and
+   `fallback_priority`, and the ordering reason is written next to the priority that needs it
+   (`engines/strata.py:15`, `engines/llamacpp.py:13`, `engines/vllm.py:15`) instead of living inside one
+   long function.
+2. **Was: enrichment dispatch was a second chain.** `enrich_models` branched `if engine == lmstudio /
+   llama_cpp / ollama / strata`, and `discovery` kept a separate, hand-maintained `_ENRICH_ENGINES` set
+   that had to stay in sync. Both sets are now **derived** from which adapters define `enrich` and
+   `load_state` (`engines/base.py:233,238`), so a family with no enricher (vLLM, oMLX) falls out
+   automatically and adding one means editing a single module.
+3. **Was: no wire-adapter seam.** Nothing said "engine X's chat request looks like this and its response
+   parses like that", and `_handle` assumed the engine's OpenAI path and OpenAI JSON — the blocker for any
+   non-OpenAI upstream. `proxy/wire.py` is that seam now: `wire_for(protocol)` answers `upstream_path()`,
+   `engine_auth_headers`, `scan_stream_usage()`, `usage()`, `echo_model()` and `stream_error_event()`, and
+   a protocol mismatch is resolved as *no route* before an adapter is ever consulted
+   (`proxy/wire.py:28-35`). What it deliberately does **not** do is translate bodies between protocols —
+   that is still the deferred decision, so an OpenAI client still cannot reach an Anthropic-only engine.
+4. **Still open: `EngineType` is closed.** Families are a fixed enum (eight members, including
+   `llm_router` from #139). A truly open third-party engine ecosystem would want engine families
+   discoverable/registered without editing the core enum (minor, but relevant
    to "outside contributions").
 
 ---
@@ -117,48 +147,71 @@ detection/enrichment changes.
 
 ### 5a. Add a new OpenAI-compatible engine family — **Small**
 
-Recipe today (all additive, no migration, no proxy change):
+Recipe today (additive; no migration, no proxy change, no `discovery` edit):
 
 1. `models.py` — add an `EngineType` member (e.g. `tabbyapi = "tabbyapi"`).
-2. `engine_fingerprint.py` — add a distinctive probe branch (native endpoint → match + version).
-3. `engine_enrich.py` — optionally add an enrich branch (native endpoint → context + capabilities);
-   if the engine's context is already on `/v1/models`, skip it (the generic `_context_length` scan wins).
-4. `discovery.py` — add the family to `_ENRICH_ENGINES` **iff** step 3 added an enrich branch.
-5. Tests — a mock FastAPI app exposing the native endpoint, mirroring `test_engine_fingerprint.py`.
+2. `proxy/engines/tabbyapi.py` — one module: a `@register`-ed `TabbyapiAdapter(EngineAdapter)` with
+   `engine`, a `priority` clear of the existing claims, `owned_by` plus a `fallback_priority` if the
+   family labels `/v1/models` entries, `detect()` returning `Match(version=...)` or `None`, and optional
+   `enrich()` / `load_state()`.
+3. Nothing else. `fingerprint_engine` loops the registry, and the derived enrich / load-state sets follow
+   from what the adapter defines (`engines/base.py:233,238`), so the old step of editing
+   `_ENRICH_ENGINES` is gone.
+4. Tests — a mock FastAPI app exposing the native endpoint, mirroring `test_engine_adapters.py`. If the
+   origin also answers another client wire, protocol discovery finds it (`proxy/protocols.py`); an admin
+   pins `protocols` when the battery's answers stay undecidable.
 
-This is genuinely small. The only real skill required is placing the detection branch in the correct
-order relative to existing probes.
+This is genuinely small. The only real skill required is choosing a `priority` that does not steal a probe
+from an existing family — and the two probe claims that are load-bearing (Strata before llama.cpp, the
+combined `/health` shared by Strata and oMLX) are commented at the priority that needs them.
 
-### 5b. Add Anthropic **as an upstream server** — **Large**
+### 5b. Add Anthropic **as an upstream server** — **Small for a dual-wire engine, Large for a Messages-only host**
 
-An Anthropic Messages-API server does **not** answer `/v1/models` or `/v1/chat/completions`; it answers
-`GET /v1/models`? (Anthropic actually has `GET /v1/models`, but with a different shape) and `POST
-/v1/messages` with a different request body (`max_tokens` required, `system` as a top-level string, no
-`messages[].role == "system"`) and a different response/SSE schema.
+The assessment used one label for two different kinds of server:
 
-Today `_handle` would:
-- resolve candidates fine (routing/eligibility are model/server-based, not protocol-based);
-- **fail to forward correctly**, because it posts the OpenAI body to the engine and expects an OpenAI
-  response — there is no OpenAI→Anthropic request translation and no Anthropic→OpenAI response/SSE
-  translation.
+- **An engine that answers `/v1/chat/completions` and `/v1/messages` on one origin.** That is the shape LM
+  Studio, llama.cpp, vLLM and Ollama arrived at, and it is a routable Anthropic upstream *today* with no
+  engine work at all: the family is already fingerprinted, the protocol battery records what the origin
+  answers in `Server.protocols_json`, protocol-filtered eligibility admits the server only to Messages
+  requests, and the wire adapter relays the body unchanged in both directions while reading usage from
+  Anthropic's own events. Nothing on this path translates anything.
+- **A Messages-only host with no OpenAI surface** — the hosted Anthropic API, which is **#57** and still
+  out of scope. It cannot be registered as a server today: discovery enumerates models from `/v1/models`,
+  so a host that answers only Messages has nothing to discover, and serving it to an OpenAI-shaped client
+  would require the translation that is deliberately unwritten (`proxy/wire.py:33-35`).
 
-To support it you must add a **per-engine wire translation** in the hot path: request-body translation,
-path mapping, non-streaming response translation, and streaming (SSE event-name + delta shape)
-translation. That is the bulk of Anthropic-server support and is the single biggest extensibility gap.
+What this section called "the single biggest extensibility gap" — request-body translation, path mapping,
+non-streaming response translation, SSE event-name and delta-shape translation — is therefore still open,
+but open *behind a decision* rather than behind missing plumbing: the wire seam already leaves
+request/response hooks empty for a translating adapter to grow, and no hot-path rewrite is needed to add
+one.
 
-### 5c. Add Anthropic **as a client-facing API** — **Moderate**
+### 5c. Add Anthropic **as a client-facing API** — **Landed (#163)**
 
-Expose Anthropic shape to clients (client calls the router at `/v1/messages` in Anthropic format):
+`POST /v1/messages` and `POST /v1/messages/count_tokens` are mounted on the same `/v1` origin
+(`proxy/router.py:1336-1362`), with the design record in `docs/anthropic.md` and the client-facing
+contract in `docs/api.md` §10. Where the prediction and the implementation differ is worth recording:
 
-- New routes outside the OpenAI `_ENDPOINTS` (e.g. a `/v1/messages` router) with Anthropic request
-  parsing.
-- Reuse the whole routing core (`resolve_candidates_full`, `_order_choices`, `acquire_slot`, sticky
-  Responses chain) — none of that is OpenAI-specific.
-- Serialize the chosen engine's result back as an Anthropic response/SSE.
+- The routes did **not** need a router outside the OpenAI endpoint table. `_ENDPOINTS` gained a `protocol`
+  dimension and `required_fields` on the descriptor (`proxy/router.py:189,195`), so one table still owns
+  every door — and because it owns them, the same lookup decides which error envelope a router-raised
+  failure answers in.
+- The routing core was reused exactly as predicted: `resolve_candidates_full`, `_order_choices`,
+  `acquire_slot` and the sticky Responses chain needed no change, because none of them is OpenAI-specific.
+- The front door itself needed less than the section expected. Validation is thin (`messages` +
+  `max_tokens` present; system blocks, tool schemas, thinking history and sampling params ride through
+  unparsed and byte-identical), `x-api-key` is accepted as a client credential with Bearer keeping
+  precedence (`auth/keys.py:89-98`), router-raised errors answer in the Anthropic envelope
+  (`proxy/errors.py:29,58`), the response echoes the model name the client asked for so a virtual profile
+  answers `claude-*` names with zero renaming, and `count_tokens` falls back to a documented
+  `max(1, ceil(chars / 4))` estimate marked `estimated: true` with a token-NULL log row when no authorized
+  engine serves the route (`proxy/router.py:830-841`).
 
-The routing machinery transfers directly; the new work is the Anthropic wire codec at the front door and
-the response serializer. If the *upstream* is OpenAI-shaped, translation happens once at the edge; if the
-upstream is also Anthropic, you reuse the §5b translation.
+For the next client wire, that is the recipe: a protocol name and probe signals in `proxy/protocols.py`, a
+`WireAdapter` in `proxy/wire.py`, an `_ENDPOINTS` descriptor carrying the protocol and its required fields,
+a mounted route that calls `_handle` with that path, and an error-envelope mapping. Translation of an OpenAI
+client onto an engine that does not speak the client's wire is still the separately deferred decision, and
+a cross-protocol pair still answers 404 "no route".
 
 ---
 
@@ -251,12 +304,15 @@ tests (the repo already has `test_proxy.py`, `test_streaming.py`, `test_api_surf
   candidacy, so it 404s like a genuinely unknown model; pair selection collapses to the endpoint's
   protocol because eligibility guarantees the pair matches.
 
-Deliberately **not** landed: request/response *body translation* (the #163 deferral — the first
-translating adapter will grow those hooks), and mounting `/v1/messages` for clients — the
-`_ENDPOINTS` entry stays dark behind the catch-all until #163's front door. Acceptance:
-`tests/test_anthropic_passthrough.py` drives `_handle` against mock Anthropic engines (byte-identical
-relay, usage rows in the canonical columns, bidirectional protocol filtering, failover, queue/slot
-admission).
+Deliberately **not** landed: request/response *body translation* — translation was deferred as a separate
+decision, so the first translating adapter will grow those hooks (`proxy/wire.py:33-35`). Mounting
+`/v1/messages` for clients was Seam B's unfinished half at the time of writing and #163 landed it, so the
+`_ENDPOINTS` entry is no longer dark: that descriptor now also drives the thin required-field check, the
+warm gate (`_WARM_GATE_PATHS`, `proxy/router.py:135-136`), and the chat-family classification
+(`proxy/router.py:252`). Acceptance: `tests/test_anthropic_passthrough.py` drives `_handle` against mock
+Anthropic engines (byte-identical relay, usage rows in the canonical columns, bidirectional protocol
+filtering, failover, queue/slot admission) and its mounted-route cases drive the door over HTTP against the
+running router app.
 
 ### Sequencing recommendation
 
@@ -265,22 +321,29 @@ admission).
 2. **Seam B later** (wire adapters), scoped separately, only after A, and gated on proxy/streaming test
    coverage. → **Landed** (#192 commits 2–3) scoped to same-protocol pass-through, gated by the untouched
    proxy/streaming suite plus `tests/test_anthropic_passthrough.py`.
-3. **Remaining:** #163's front door (mounting the client `/v1/messages` route, `count_tokens`,
-   tools/thinking acceptance, alias mapping) — and, only if OpenAI ⇄ Anthropic pairing is ever wanted,
-   the separately deferred translation decision. #57's hosted providers build on the same vocabulary.
+3. **Then #163's front door** → **Landed.** `POST /v1/messages` and `POST /v1/messages/count_tokens`
+   mounted, tool/thinking frames relayed byte-for-byte (the acceptance is that a full envelope,
+   `tool_use`/`tool_result` history and a signed thinking block reach the engine unchanged), alias mapping
+   taken as the profile-as-alias recipe rather than new schema, the Anthropic error envelope added, and the
+   Claude Code snippets switched to the router-direct path. `docs/anthropic.md` §12 is the phase-by-phase
+   record; its only unfinished line is live-engine validation evidence, on which no code rides.
+4. **Still open:** the cross-protocol translation decision — wanted only if OpenAI ⇄ Anthropic pairing is
+   ever wanted — and **#57**, hosted cloud providers as upstream servers (an open `future-idea`, out of v1
+   scope). It builds on the same protocol vocabulary, but discovery today fetches the OpenAI `/v1/models`
+   list only (`proxy/discovery.py:203`), so a host that answers that path in Anthropic's shape has no
+   protocol-aware discovery route to be cached through.
 
 ---
 
 ## 7. Verdict
 
-- The **discovery half is genuinely extensible**: Seam A landed it — a one-file-per-engine
-  contribution with no core edits, now joined by protocol discovery for engines that speak more than
-  one client wire.
-- The **proxy half is no longer the constraint**: the Seam B wire-adapter seam landed and the hot path
-  is protocol-pluggable. Anthropic *pass-through* is implemented machinery awaiting only its #163
-  front door; Anthropic *translation* (OpenAI clients ⇄ Anthropic engines) remains a deliberately
-  deferred, separate decision.
-- Concretely: *adding engines* stayed easy, and *adding protocols* now has a home — a protocol name in
-  `proxy/protocols.py`, probe-battery signals, a `WireAdapter` in `proxy/wire.py`, and engine-adapter
-  knowledge, fronted per protocol by a #163-shaped door. Cross-protocol translation semantics are the
-  open question that stays behind an explicit decision.
+- The **discovery half is genuinely extensible**: Seam A landed it — a one-file-per-engine contribution
+  with no core edits, now joined by protocol discovery for engines that speak more than one client wire.
+- The **proxy half is no longer the constraint**: the Seam B wire-adapter seam landed and the hot path is
+  protocol-pluggable, and #163 proved it by adding a second client wire without touching routing.
+  Anthropic *pass-through* is shipped end to end; Anthropic *translation* (OpenAI clients ⇄ Anthropic
+  engines) remains a deliberately deferred, separate decision, and a cross-protocol pair answers 404.
+- Concretely: *adding engines* stayed easy, and *adding protocols* now has a proven shape — a protocol name
+  and probe signals in `proxy/protocols.py`, a `WireAdapter` in `proxy/wire.py`, an `_ENDPOINTS` descriptor
+  with its protocol and required fields, a mounted route, and an error-envelope mapping. Cross-protocol
+  translation semantics are the open question that stays behind an explicit decision.

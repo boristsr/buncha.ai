@@ -176,13 +176,13 @@ _ENDPOINTS: dict[str, _Endpoint] = {
         _Endpoint("/v1/audio/transcriptions", multipart=True),
         _Endpoint("/v1/audio/translations", multipart=True),
         _Endpoint("/v1/moderations", requires_model=False, fanout=True),
-        # #192 (Seam B): the Anthropic Messages route. Dark for now — the client-facing
-        # route registration is #163's front door — but the full machinery already applies:
-        # protocol-filtered eligibility, warm gate, queue/slots, failover, and
-        # Anthropic-shaped usage accounting. gen_params stays off: #150 stored defaults are
-        # OpenAI-shaped and must not leak into a Messages body (#163 decides their mapping);
-        # #159 usage injection is OpenAI-chat-only anyway — an Anthropic stream carries
-        # usage in its own events.
+        # #192 (Seam B): the Anthropic Messages route, mounted by #163's front door
+        # (`@router.post("/messages")` below). The full machinery applies to it: protocol-filtered
+        # eligibility, warm gate, queue/slots, failover, and Anthropic-shaped usage accounting.
+        # gen_params stays off: #150 stored defaults are OpenAI-shaped and must not leak into a
+        # Messages body — there is no translation layer to map them onto Anthropic's names, and
+        # adding one is the separately deferred decision (#163 §13). #159 usage injection is
+        # OpenAI-chat-only anyway — an Anthropic stream carries usage in its own events.
         # #163 §2: thin validation only — presence of the three required fields is checked,
         # everything else (system blocks, tools, thinking history, sampling params…) rides
         # through unparsed and byte-identical; a body that fails here never reaches an engine.
