@@ -225,7 +225,9 @@ async def update_settings(
             else:
                 await set_runtime_setting(key, value)
         except (ValueError, TypeError) as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+            # #195: the envelope names the parameter the caller sent, never a value the router
+            # holds — `exc` text carries only what was submitted, so no secret can ride out of it.
+            raise HTTPException(status_code=422, detail=f"Invalid value for {key}: {exc}") from exc
 
     settings = get_settings()
     overrides = await get_runtime_overrides()

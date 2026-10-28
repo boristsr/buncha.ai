@@ -52,6 +52,20 @@ If it is not set, the router generates an **ephemeral** key for the process and 
 warning (`secret_is_ephemeral`). Sessions and encrypted upstream keys will not survive a
 restart, so always set it in production.
 
+### The env file is never a file surface (#195)
+
+The router reads `LLM_ROUTER_*` values from a `.env` in its working directory at startup
+(pydantic-settings `env_file=".env"`), and scrapers hunt for exactly that file on self-hosted
+sites. The app exposes exactly one static surface — `/static`, confined to its own directory
+(`main.py`) — and no route reads the working tree, so `.env`, `data/llm_router.db`, `.git/` and
+config files are not reachable over HTTP: they answer the generic `404`.
+`tests/test_env_probe_hardening.py` pins that permanently — a scraper's path battery, the
+percent-encoded `/static` traversal forms a scraper actually puts on the wire, the public
+`/openapi.json` / `/docs` / `/redoc` surfaces, and rejected-credential and settings-validation
+envelopes — each response searched for a sentinel value planted in the app's working directory.
+A later change that mounts the working tree therefore fails on leaked **content**, not on a status
+code that happens to have changed.
+
 ### Wiping secrets on deletion
 
 Deleting a server, user, or (since #168 gap 2) virtual profile is a **soft tombstone** (§16.8),
@@ -250,6 +264,12 @@ errors cover `400` (bad request), `401` (auth), `403` (`ip_not_allowed`), `404` 
 — the router does not rewrite or re-serialize an engine's own error body, and it does not
 inject internal detail into client responses.
 
+Admin settings failures (`422`) name the parameter that was rejected — `Invalid value for
+queue_per_server_factor: …`, `Unknown setting: secret_key` — and never a value the router holds,
+so a validation error cannot carry a secret out (#195). Secrets are env-only and deliberately
+absent from the runtime-editable setting set, which is why they cannot even be named as a
+settable key.
+
 ---
 
 ## 10. Transport security and cookies
@@ -286,3 +306,7 @@ For a hostile-admin or multi-tenant deployment:
 6. Configure `ip_allowlist` to restrict `/v1` to known client ranges (and set
    `trust_forwarded_for=true` when behind a reverse proxy).
 7. Run the router as the non-root container user (uid/gid `10001`) with a dedicated data volume.
+8. Probe the live deployment for a served env file — `curl -s -o /dev/null -w '%{http_code}\n'
+   "$BASE/.env"` must print `404`, as must `/.git/config` and `/data/llm_router.db`. The same
+   battery runs in the test suite (#195); a proxy or static handler in front of the router is the
+   thing that can break it.
