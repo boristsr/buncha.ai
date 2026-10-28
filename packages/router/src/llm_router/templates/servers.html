@@ -23,8 +23,9 @@
   <details class="register-server">
     <summary>Register a server</summary>
     <p class="muted">
-      Tunnel mode needs no port forwarding: the agent connects outbound to
-      <code>/tunnel</code>. Direct mode makes the router call the engine URL directly.
+      Tunnel mode needs no port forwarding: an agent container on the engine's machine connects outbound
+      to <code>/tunnel</code>, and the router reaches the engine through it. Direct mode runs no agent —
+      the router calls the engine URL itself, so that address must be reachable from here.
     </p>
     <form method="post" action="/servers" class="card">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -33,10 +34,11 @@
            blank registers with a generated name (a fresh one if this suggestion got taken). #}
         <input id="register-server-name" name="name" value="{{ suggested_name }}"
                placeholder="{{ suggested_name }}" pattern="[A-Za-z0-9_.\-]+" title="{{ SLUG_HINT }}">
-        <small class="hint">{{ SLUG_HINT }} Leave it blank to register with a generated name.
-          The name is this server's <strong>public-id prefix</strong>: every model it serves is
-          advertised as <code>{{ suggested_name }}/&lt;model&gt;</code>, so it appears in client
-          configs and request-log rows. Rename the server later if you want a steadier name.</small>
+        <small class="hint">{{ SLUG_HINT }} Leave it blank to register with a generated name. This name is the server's
+        <strong>public-id prefix</strong>: every model it serves is advertised as
+        <code>{{ suggested_name }}/&lt;model&gt;</code>, so it appears in client configs and in request-log
+        rows. You may rename it later, but that prefix is what clients address — renaming changes every
+        model id they already point at here.</small>
       </label>
       {# #220: the dice re-rolls the pre-filled suggestion before anything is committed. It starts
          `hidden` because it is a JavaScript control: without JS this box already has the #207
@@ -50,10 +52,10 @@
         {# #207: a free-text label — spaces allowed, not unique, never an id. It changes only what
            the UI shows; the Name field above stays the public-id prefix. #}
         <input name="display_name" value="" placeholder="{{ suggested_name }}" maxlength="120">
-        <small class="hint">A human-readable label for this server, e.g. <code>Studio Mac</code>.
-          It is <strong>not</strong> the name clients address — models stay
-          <code>{{ suggested_name }}/&lt;model&gt;</code>, and request-log attribution keys on the
-          server row — so relabelling later never breaks a client config.</small>
+        <small class="hint">A human-readable label, e.g. <code>Studio Mac</code>: spaces are fine, uniqueness is not required.
+        It is <strong>not</strong> the name clients address — models stay
+        <code>{{ suggested_name }}/&lt;model&gt;</code>, and request-log rows key on the server row rather
+        than on this text — so relabelling never breaks a client config.</small>
       </label>
       <label>Engine URL
         <input name="engine_url" value="http://127.0.0.1:8000" required>
@@ -66,10 +68,10 @@
       </label>
       <label>Engine API key (optional)
         <input type="password" name="upstream_api_key" autocomplete="off" placeholder="sk-…">
-        <small class="hint">Stored encrypted in the router and sent to the engine as <code>Authorization: Bearer …</code>. Direct mode: the router sends it directly. Tunnel mode: the router attaches it to each request and the agent relays it — so you can rotate it here without redeploying the agent.</small>
+        <small class="hint">Stored encrypted in the router and decrypted per request, then sent to the engine as <code>Authorization: Bearer …</code>; an Anthropic-style engine gets the same key in the header that API expects too. Direct mode: the router sends it itself. Tunnel mode: it travels with the request and the agent relays it, so the agent never stores it — rotate the key here without redeploying the agent.</small>
       </label>
       <label class="checkbox"><input type="checkbox" name="allow_nested_router" value="true"> Allow nested router
-        <small class="hint">Accept an engine URL that is another LLM Router (#139). Left unchecked — the default — discovery detects the nesting and refuses it: the server is registered modelless and held unreachable until the URL points at a real engine.</small>
+        <small class="hint">Accept an engine URL that is another LLM Router (#139). Off by default, and that is the safe side: discovery recognises the nesting and refuses the server — no advertised models, no traffic — until the URL points at a real engine, and each failed check pushes the next one further back.</small>
       </label>
       <button type="submit">Register</button>
     </form>
@@ -147,7 +149,7 @@
           {# #115: a degraded engine is an engine the health monitor cannot reach — the badge
              says "unreachable" (the title keeps the technical term + when the retry happens). #}
           <span class="status status-{{ s.status.value }}" title="{% if s.status.value == 'degraded' %}degraded: the health monitor cannot reach this engine, so it is excluded from routing and retried automatically{% if s.backoff_until %} (next probe after {{ s.backoff_until | iso_utc }}){% endif %}{% endif %}">{{ s.status.value | status_label }}</span>
-          {% if not s.enabled %}<span class="status status-offline" title="disabled by its owner: no new requests are routed here, but requests already running or queued finish on their own — drain, not cut (#114, #124)">disabled</span>{% endif %}
+          {% if not s.enabled %}<span class="status status-offline" title="disabled by its owner: nothing new is routed here, while requests already running or already waiting in this server's queue finish on their own — disabling drains it rather than cutting it off (#114, #124)">disabled</span>{% endif %}
           {# #98: mode badge — visible without expanding the settings form. #206: it is part of how
              the owner runs the engine, so a grantee does not get it (their stats row reads
              "not shown to you" for the same reason). #}
@@ -156,11 +158,11 @@
           {% if s.engine_type %}<span class="tag" title="Engine family detected {{ s.engine_detected_at | iso_utc }}{% if s.engine_version %} · version {{ s.engine_version }}{% endif %}">engine: {{ s.engine_type | engine_label }}{% if s.engine_version %} {{ s.engine_version }}{% endif %}</span>{% endif %}
           {# #192: a protocol tag beyond the OpenAI floor — the server shows it once Anthropic
              Messages requests may route here (probe-confirmed or admin-pinned). #}
-          {% if 'anthropic' in protocols_map.get(s.id, []) %}<span class="tag" title="Wire protocols (#192): this engine answers the Anthropic Messages API on the same origin, so /v1/messages clients can route here too — routing is same-protocol pass-through.">anthropic</span>{% endif %}
+          {% if 'anthropic' in protocols_map.get(s.id, []) %}<span class="tag" title="Wire protocols (#192): this engine answers the Anthropic Messages API as well, on the same address, so a /v1/messages client can route here. Requests stay on the wire they arrived on — nothing is translated between the two.">anthropic</span>{% endif %}
           {# #139: a nesting verdict is a state, not just a family — the tag names which way the
              gate went, so a refused server's zero models is self-explaining. #}
           {% if s.engine_type == 'llm_router' %}
-            <span class="tag" title="{% if s.allow_nested_router %}nested router: allowed (#139) — the operator explicitly lets this server's engine be another LLM Router, and its advertised ids route as given{% else %}nested router: refused (#139) — engine_url points at another LLM Router, so its models are tombstoned and the server is held unreachable; point the URL at a real engine, or tick 'Allow nested router' in the Connection settings to route it anyway{% endif %}">nested router: {{ 'allowed' if s.allow_nested_router else 'refused' }}</span>
+            <span class="tag" title="{% if s.allow_nested_router %}nested router: allowed (#139) — you have told the router this server's engine may be another LLM Router, so the ids that router advertises are routed as they come{% else %}nested router: refused (#139) — engine_url points at another LLM Router, so its models are pulled from the catalogue and this server takes no traffic. Point the URL at a real engine, or tick 'Allow nested router' in the Connection settings to route it anyway{% endif %}">nested router: {{ 'allowed' if s.allow_nested_router else 'refused' }}</span>
           {% endif %}
           {% if owned %}
             <span class="muted">{{ s.connect_mode.value }} · {{ model_counts.get(s.id, 0) }}{% if model_counts.get(s.id, 0) != live_models | length %}/{{ live_models | length }}{% endif %} model(s)</span>
@@ -476,7 +478,7 @@
             {% if server_models %}
               <table class="data">
                 <thead>
-                  <tr><th>Model</th><th>Load state</th><th>Routing</th><th>Context</th><th>Capabilities</th><th title="The operator's declared tag and what a wire was seen to do (#64); both outrank the engine's own answer in the Capabilities column beside it. Only an explicit no excludes this model from a request that needs that capability.">Declared / observed</th><th class="num">Cost in / out ($/Mtok)</th><th class="num">Tok/s avg ({{ speed_hours }} h)</th></tr>
+                  <tr><th>Model</th><th>Load state</th><th>Routing</th><th>Context</th><th>Capabilities</th><th title="How this row answers a capability question (#64): what an operator declares here beats what a wire was observed doing, and both beat the engine's own answer in the Capabilities column beside it. An explicit no removes the model from a request that needs that capability; no answer yet only ranks it below one that says yes.">Declared / observed</th><th class="num">Cost in / out ($/Mtok)</th><th class="num">Tok/s avg ({{ speed_hours }} h)</th></tr>
                 </thead>
                 <tbody>
                   {% for m in server_models %}
