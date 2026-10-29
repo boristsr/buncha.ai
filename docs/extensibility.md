@@ -132,7 +132,8 @@ contributor needs to know.
 3. **Was: no wire-adapter seam.** Nothing said "engine X's chat request looks like this and its response
    parses like that", and `_handle` assumed the engine's OpenAI path and OpenAI JSON — the blocker for any
    non-OpenAI upstream. `proxy/wire.py` is that seam now: `wire_for(protocol)` answers `upstream_path()`,
-   `engine_auth_headers`, `scan_stream_usage()`, `usage()`, `echo_model()` and `stream_error_event()`, and
+   `engine_auth_headers`, `scan_stream_usage()`, `stream_usage_scanner(path)`, `usage()`, `echo_model()`
+   and `stream_error_event()`, and
    a protocol mismatch is resolved as *no route* before an adapter is ever consulted
    (`proxy/wire.py:28-35`). What it deliberately does **not** do is translate bodies between protocols —
    that is still the deferred decision, so an OpenAI client still cannot reach an Anthropic-only engine.
@@ -303,8 +304,11 @@ tests (the repo already has `test_proxy.py`, `test_streaming.py`, `test_api_surf
 - **The wire adapters** (`proxy/wire.py`, commit 3): one `WireAdapter` per protocol answering
   `upstream_path()` (pass-through: identity) and `scan_stream_usage()` — the shipped OpenAI scanners
   moved verbatim, and an Anthropic scanner reads `message_start`-nested usage plus `message_delta`
-  totals. `_handle` selects `wire_for(endpoint.protocol)` from the endpoint table and threads the engine
-  path and scan hook through forwarding, the warm gate, and `_sse_stream` (which now takes `scan`).
+  totals. A door *inside* a protocol can also report usage its own way: the Responses door relays on the
+  OpenAI wire but nests its counts inside `response.completed`, so `stream_usage_scanner(path)` hands
+  that path its own reader (#224). `_handle` selects `wire_for(endpoint.protocol)` from the endpoint table
+  and threads the engine path and scan hook through forwarding, the warm gate, and `_sse_stream` (which
+  now takes `scan`).
 - **Protocol-filtered eligibility** (`proxy/eligibility.py`, commit 3): one chokepoint —
   `candidates_for_model` keeps only servers speaking the request's protocol — threaded through
   profile, pinned-prefix, and unavailable-classification paths. A protocol mismatch is invisible

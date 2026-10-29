@@ -13,7 +13,9 @@ v1 implements **same-protocol pass-through** only:
 
 - ``openai`` is today's verbatim passthrough — the shipped helpers moved here unchanged,
   OpenAI request bodies are forwarded byte-for-byte, and non-stream usage was always parsed
-  by ``_usage_pair`` / ``_extract_cached_tokens``.
+  by ``_usage_pair`` / ``_extract_cached_tokens``. The Responses door inside this protocol
+  relays on it too, but it reports stream usage nested inside its ``response.completed``
+  event, so that path gets a family-scoped stream reader instead of the chat scanner (#224).
 - ``anthropic`` forwards ``/v1/messages`` bodies and responses unchanged; its scanner reads
   Anthropic's own usage events (``message_start`` / ``message_delta``), which the engine
   emits natively — the router injects nothing and strips nothing on a Messages stream
@@ -117,6 +119,93 @@ def _scan_sse_usage(chunk: bytes) -> tuple[int | None, int | None, int | None]:
             if cached_tokens is not None:
                 cached = cached_tokens
     return prompt, completion, cached
+
+
+# The Responses family's generation paths. Which family a client path belongs to is wire
+# knowledge, so it lives here: this is the seam that decides how that door's stream is read (#224).
+RESPONSES_FAMILY = frozenset({"/v1/responses", "/v1/responses/compact"})
+
+# The one Responses event that carries token counts: the terminal event's `response` object holds
+# the whole completed response, `usage` included.
+_RESPONSES_COMPLETED = "response.completed"
+
+# Upper bound on one `data:` line the Responses reader will reassemble from split TCP chunks. That
+# frame carries the entire response object, so on a long output it is far bigger than a chunk; past
+# this bound the reader abandons the line rather than buffering a stream without limit.
+_MAX_RESPONSES_LINE = 4 * 1024 * 1024
+
+
+def _responses_usage_line(line: bytes) -> dict | None:
+    """The usage object inside a `response.completed` data line, or None when the line has none.
+
+    Only that event answers. `response.failed` and `response.incomplete` carry a response whose
+    usage is not final, and deriving counts from a half-finished response is exactly what #66
+    forbids: an unreported field must stay NULL, not become a number nobody measured.
+    """
+    line = line.strip()
+    if not line.startswith(b"data:"):
+        return None
+    payload = line[len(b"data:"):].strip()
+    if not payload or payload == b"[DONE]":
+        return None
+    try:
+        obj = json.loads(payload)
+    except (ValueError, json.JSONDecodeError):
+        return None
+    if not isinstance(obj, dict) or obj.get("type") != _RESPONSES_COMPLETED:
+        return None
+    response = obj.get("response")
+    if not isinstance(response, dict):
+        return None
+    usage = response.get("usage")
+    return usage if isinstance(usage, dict) else None
+
+
+class ResponsesStreamScanner:
+    """One in-flight stream's usage read for the Responses API (#224).
+
+    The Responses door relays on the OpenAI wire (#163), but it reports token counts differently:
+    there is no top-level ``usage`` event, the counts arrive once at the end inside
+    ``event["response"]["usage"]``, spelled ``input_tokens`` / ``output_tokens`` with
+    ``input_tokens_details.cached_tokens`` for the cached part. Reading them through
+    ``_usage_pair`` / ``_extract_cached_tokens`` keeps both spellings in one place — that shared
+    read is what makes the JSON body of the same request and its stream land on the same numbers.
+
+    A stateful reader because the frame that carries the counts is big: `response.completed` holds
+    the entire response object, so its single ``data:`` line routinely spans several TCP chunks. A
+    chunk-split line is held as a tail and finished on the next chunk, which is how the same stream
+    stays readable on a real engine instead of only in a test that hands the event over in one piece.
+
+    Last reported value wins per field, like the ledger's usage hook, and a field the engine never
+    sent stays None (#66). The relay is untouched: this reads the bytes, it does not edit them, so
+    the client receives the engine's stream byte-for-byte with the completed event intact.
+    """
+
+    def __init__(self) -> None:
+        self._tail = b""
+        self._usage: tuple[int | None, int | None, int | None] = (None, None, None)
+
+    def __call__(self, chunk: bytes) -> tuple[int | None, int | None, int | None]:
+        data = self._tail + chunk
+        lines = data.split(b"\n")
+        # The last piece is a whole line only when the chunk ended on a newline; otherwise it is
+        # the start of a line the next chunk finishes.
+        self._tail = b"" if data.endswith(b"\n") else lines.pop()
+        if len(self._tail) > _MAX_RESPONSES_LINE:
+            self._tail = b""
+        for line in lines:
+            usage = _responses_usage_line(line)
+            if usage is None:
+                continue
+            prompt, completion = _usage_pair(usage)
+            cached = _extract_cached_tokens(usage)
+            seen_prompt, seen_completion, seen_cached = self._usage
+            self._usage = (
+                prompt if prompt is not None else seen_prompt,
+                completion if completion is not None else seen_completion,
+                cached if cached is not None else seen_cached,
+            )
+        return self._usage
 
 
 def _anthropic_usage(usage: dict) -> tuple[int | None, int | None, int | None]:
@@ -257,12 +346,15 @@ class WireAdapter:
         """
         return _scan_sse_usage(chunk)
 
-    def stream_usage_scanner(self) -> Callable[[bytes], tuple[int | None, int | None, int | None]]:
+    def stream_usage_scanner(self, path: str = "") -> Callable[[bytes], tuple[int | None, int | None, int | None]]:
         """A scanner bound to ONE in-flight stream (#198), so concurrent requests never share usage.
 
-        The OpenAI wire needs no running view: its usage object arrives complete in a single
-        chunk (#159's ``stream_options.include_usage``), and the ledger hook already keeps the
-        last reported value per field. A wire that splits usage across events overrides this.
+        ``path`` is the client's request path: a door inside a protocol can report usage in its own
+        shape, and the Responses family within the OpenAI protocol is exactly that case (#224).
+        The OpenAI wire needs no running view for chat and completions: its usage object arrives
+        complete in a single chunk (#159's ``stream_options.include_usage``), and the ledger hook
+        already keeps the last reported value per field. A wire or door that splits usage across
+        events overrides this.
         """
         return self.scan_stream_usage
 
@@ -308,9 +400,19 @@ class WireAdapter:
 
 
 class OpenAIWireAdapter(WireAdapter):
-    """Today's OpenAI passthrough, unchanged: every hook is the shipped behavior."""
+    """Today's OpenAI passthrough, unchanged: every hook is the shipped behavior.
+
+    One door inside this protocol reports usage in its own shape: the Responses family has no
+    top-level usage event, so its stream gets the family-scoped reader (#224) while chat and
+    completions keep the shipped scanner, which is what #159's injected usage chunk is read by.
+    """
 
     protocol = OPENAI
+
+    def stream_usage_scanner(self, path: str = "") -> Callable[[bytes], tuple[int | None, int | None, int | None]]:
+        if path in RESPONSES_FAMILY:
+            return ResponsesStreamScanner()
+        return self.scan_stream_usage
 
 
 class AnthropicWireAdapter(WireAdapter):
@@ -324,7 +426,7 @@ class AnthropicWireAdapter(WireAdapter):
     def scan_stream_usage(self, chunk: bytes) -> tuple[int | None, int | None, int | None]:
         return _scan_anthropic_sse_usage(chunk)
 
-    def stream_usage_scanner(self) -> Callable[[bytes], tuple[int | None, int | None, int | None]]:
+    def stream_usage_scanner(self, path: str = "") -> Callable[[bytes], tuple[int | None, int | None, int | None]]:
         # Usage lands in two events *and* two chunks: message_start carries the input side (and
         # the only cache counters on a spec-following engine), message_delta the final output —
         # sometimes repeating input without the cache fields (#198: that partial view used to

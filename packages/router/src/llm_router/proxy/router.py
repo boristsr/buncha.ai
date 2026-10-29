@@ -78,6 +78,7 @@ from .requirements import Requirements, requirements_for
 from .route_gaps import route_gaps
 from .transport import build_client
 from .wire import (
+    RESPONSES_FAMILY,
     _extract_cached_tokens,  # noqa: F401 — re-export: tests import the usage-shape helpers from router
     _scan_sse_usage,
     _sse_error_event,
@@ -116,9 +117,9 @@ _UNSUPPORTED = frozenset({404, 405, 406, 501})
 # the client named. Never forwarded to an engine, and never used as a resolved model.
 _CAPABILITY_MODEL = "*"
 
-# Responses-family paths whose 2xx body carries a response_id worth recording for sticky
+# Responses-family paths, owned by the wire module (#224): the same set decides which stream
+# reader runs, and here it marks whose 2xx body carries a response_id worth recording for sticky
 # routing (§6.8).
-_RESPONSES_FAMILY = frozenset({"/v1/responses", "/v1/responses/compact"})
 
 # Paths the warm-handoff guard (#103) gates on single-model servers: chat-style requests
 # and embeddings (#154) — on both the engine must have the named model resident before it
@@ -499,7 +500,7 @@ async def _complete_success(ctx: _Ctx, ch: Choice, resolved: str | None, start: 
              prompt_tokens=prompt_tokens, completion_tokens=completion_tokens,
              cached_tokens=cached_tokens)
     await pin_table.set(ctx.principal.key_id, ctx.requested, ch.server.id, get_settings().pin_ttl_s)
-    if ctx.path in _RESPONSES_FAMILY and isinstance(data, dict):
+    if ctx.path in RESPONSES_FAMILY and isinstance(data, dict):
         rid = data.get("id")
         if isinstance(rid, str) and rid and resolved:
             await sticky.record(rid, ch.server.id, ctx.principal.key_id, resolved)
@@ -938,7 +939,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
     # server) than the client now requests: honor the model choice and drop the chain.
     ignore_prev = False
 
-    if path in _RESPONSES_FAMILY and prev_id:
+    if path in RESPONSES_FAMILY and prev_id:
         state = await sticky.lookup(db, str(prev_id))
         if state is None:
             raise OpenAIAPIError(
@@ -1270,7 +1271,8 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 # A gated engine answering a chat stream with a non-SSE body is a live-verified
                 # non-case (lmstudio/omlx stream SSE); _raw_stream stays byte-identical anyway.
                 gen = (_sse_stream(resp, client, on_complete, on_first_chunk, on_usage,
-                                   suppress_usage=inject_usage, scan=wire.stream_usage_scanner(),
+                                   suppress_usage=inject_usage,
+                                   scan=wire.stream_usage_scanner(path),  # #224: per-door stream reader
                                    error_event=wire.stream_error_event)
                        if is_sse else _raw_stream(resp, client, on_complete))
                 resp_headers = _response_headers(resp)

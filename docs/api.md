@@ -76,6 +76,17 @@ reaches the client, so the bytes a client sees are the engine's own minus that e
 sent its own `stream_options` is never touched. Neither edit reaches a multipart upload, which is
 not parsed as JSON at all (see below).
 
+**Streamed token counts** are read per door from whatever the engine actually put on the wire. The chat
+and completions doors read the usage chunk (#159's injection above); the Messages door reads its
+`message_start` / `message_delta` pair (§10); the **Responses** door reads the `usage` object nested
+inside its final `response.completed` event (#224). That door has no top-level usage event at all, which
+is why a streamed Responses request used to record no counts while the same request answered as JSON
+recorded every one of them. Nothing is invented: a stream that never sends `response.completed`, or that
+ends on `response.failed` or an incomplete response, leaves prompt, completion and cached NULL — the
+engine did not say (#66). The relay is untouched either way: `response.completed` reaches the client
+byte-for-byte and no usage event is stripped from a Responses stream, because nothing was injected into
+it.
+
 **Per-model generation defaults (#150)** are then filled in: when the routed model has defaults
 stored (the **Params** page, or `PATCH /admin/api/v1/model-params/{row_id}`), every field of that
 JSON object is added to the body — but only for fields the request did **not** set. A value your
