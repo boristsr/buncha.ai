@@ -67,7 +67,12 @@ are stated in the column labels. `analytics.PER_SERVER_STATS` is the matching fi
                   {% set admin_viewer = user is defined and user.is_admin %}
                   <span class="tag" title="{% if admin_viewer %}Owned by {{ s.owner }}. You are an admin, so the fleet view reads in full: this server's capacity, load, models and metrics are all shown to you (#206).{% else %}Shared with you by another user: its health status is shown, and its owner's capacity, load, models and metrics are not shown here (#206).{% endif %}">shared{% if admin_viewer %} · {{ s.owner }}{% endif %}</span>
                 {% endif %}
+                {#- #194: the connect mode is withheld from a viewer who does not own the server
+                    (the shared stats rows null it with the rest of the owner-only set), so the
+                    span is simply absent for them rather than an empty gap. -#}
+                {% if s.connect_mode %}
                 <span class="muted">{{ s.connect_mode }}{% if s.node_type %} · {{ s.node_type }}{% endif %}</span>
+                {% endif %}
               </td>
               {# #115: "unreachable" is what a degraded engine reads as; the ids are what the live
                  dashboard poll (#120) refreshes without a reload. Health status is deliberately

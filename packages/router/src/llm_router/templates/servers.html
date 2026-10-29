@@ -150,8 +150,11 @@
              exactly what it rendered before #207. #}
           <strong>{% if s.display_name %}{{ s.display_name }}{% else %}{{ s.name }}{% endif %}</strong>{% if s.display_name %} <span class="muted" title="Public-id prefix: clients address {{ s.name }}/&lt;model&gt;">{{ s.name }}</span>{% endif %} <span class="muted">#{{ s.id }}</span>
           {# #115: a degraded engine is an engine the health monitor cannot reach — the badge
-             says "unreachable" (the title keeps the technical term + when the retry happens). #}
-          <span class="status status-{{ s.status.value }}" title="{% if s.status.value == 'degraded' %}degraded: the health monitor cannot reach this engine, so it is excluded from routing and retried automatically{% if s.backoff_until %} (next probe after {{ s.backoff_until | iso_utc }}){% endif %}{% endif %}">{{ s.status.value | status_label }}</span>
+             says "unreachable" (the title keeps the technical term + when the retry happens).
+             #194: the retry time is when *their* machine gets probed again, so it stays with the
+             owner and admin; a grantee still sees the state itself, which is what they need to
+             know before sending a request here. #}
+          <span class="status status-{{ s.status.value }}" title="{% if s.status.value == 'degraded' %}degraded: the health monitor cannot reach this engine, so it is excluded from routing and retried automatically{% if owned and s.backoff_until %} (next probe after {{ s.backoff_until | iso_utc }}){% endif %}{% endif %}">{{ s.status.value | status_label }}</span>
           {% if not s.enabled %}<span class="status status-offline" title="disabled by its owner: nothing new is routed here, while requests already running or already waiting in this server's queue finish on their own — disabling drains it rather than cutting it off (#114, #124){% if not mine %} Only its owner can put it back in rotation: an admin may take a server off the cluster, never enable it (#194).{% endif %}">disabled</span>{% endif %}
           {# #98: mode badge — visible without expanding the settings form. #206: it is part of how
              the owner runs the engine, so a grantee does not get it (their stats row reads
@@ -174,8 +177,11 @@
             {# #206: "shared", not "shared by <username>". This branch is a non-admin's view of a
                server they do not own, and pairing an identity with a server the viewer has no
                rights on is exactly what the REST surface refuses. An admin never lands here: the
-               `owned` branch above already shows them the fleet, and admins can act on the owner. #}
-            <span class="muted">{{ s.connect_mode.value }} · shared</span>
+               `owned` branch above already shows them the fleet, and admins can act on the owner.
+               #194: it says "shared" and nothing about how the router reaches the engine —
+               direct or tunnel-agent is part of how someone else's machine is wired up, and
+               routing does not need it. #}
+            <span class="muted">shared</span>
           {% endif %}
           {% if owned and (mine or s.enabled) %}
             {# #140: the operator gate is now a slider switch — state at a glance (knob right +
@@ -602,7 +608,9 @@
                "Studio Mac" while the id a client sends stays visible. #88: a tombstone keeps both. #}
             <strong>{% if s.display_name %}{{ s.display_name }}{% else %}{{ s.name }}{% endif %}</strong>{% if s.display_name %} <span class="muted" title="Public-id prefix: clients address {{ s.name }}/&lt;model&gt;">{{ s.name }}</span>{% endif %} <span class="muted">#{{ s.id }}</span>
             <span class="status status-offline">deleted</span>
-            <span class="muted">anonymized · {{ s.connect_mode.value }}</span>
+            {# #194: a tombstone is still someone's former machine — how the router reached it is
+               the owner's detail, so a viewer who does not own it gets the anonymized note only. #}
+            <span class="muted">anonymized{% if user.is_admin or s.owner_id == user.id %} · {{ s.connect_mode.value }}{% endif %}</span>
           </div>
           <p class="muted">Deleted server — its metrics and request history are retained for analytics.</p>
         </div>

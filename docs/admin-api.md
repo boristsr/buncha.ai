@@ -460,13 +460,18 @@ Sharing a server (`share_scope = all`, or `specific` + `share_user_ids`) makes i
 the grantee. It does not make it theirs to inspect. One rule, `analytics.sees_server_detail()`
 (owner-or-admin), is the read-side of the #141 write rule, and it applies on every surface:
 
-- **Kept for a grantee:** the server exists, its id and name, `connect_mode`, and health `status`
+- **Kept for a grantee:** the server exists, its id and name, and health `status`
   (`#115`'s `unreachable` included). That is everything needed to send it a request.
-- **Withheld (arrives as `null`, never `0`)**: `node_type`, `max_concurrent`, `single_model_mode`,
-  `serving_model`, `owner_id`, `owner`, `active`, `queued`, `ewma_ttfb_ms`, `ewma_latency_ms`,
-  `ewma_tps`, `error_rate_1h` — plus every windowed aggregate (`requests`, `errors`, `error_rate`,
-  tokens, latency means, pin/warm rates, tokens/sec). `owned` on the row says which case applies.
+- **Withheld (arrives as `null`, never `0`)**: `connect_mode`, `node_type`, `max_concurrent`,
+  `single_model_mode`, `serving_model`, `owner_id`, `owner`, `active`, `queued`, `ewma_ttfb_ms`,
+  `ewma_latency_ms`, `ewma_tps`, `error_rate_1h` — plus every windowed aggregate (`requests`,
+  `errors`, `error_rate`, tokens, latency means, pin/warm rates, tokens/sec). `owned` on the row
+  says which case applies.
   `null` rather than `0` because an unknown load must not read as an idle engine.
+  `connect_mode` joined that list under #194: whether the router reaches an engine directly or
+  through a tunnel agent says how the machine is wired up, and routing does not need it. The
+  degraded **retry time** (`backoff_until`, "next probe after …") is withheld on the same rule —
+  a grantee sees that the engine is unreachable, not when its owner's next probe runs.
 - **REST:** `/analytics/live` and `/analytics/dashboard` return the trimmed rows, and the
   dashboard's in-flight / queued totals sum only servers the caller owns. `GET
   /admin/api/v1/servers/{foreign_id}` keeps its `404` (`_get_owned`), so a grantee cannot read a

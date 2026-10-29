@@ -9,8 +9,10 @@ the read side of the same rule.
 
 One rule — `analytics.sees_server_detail()` (owner-or-admin) — trims every row, and a withheld
 figure arrives as ``None`` rather than ``0`` so an unknown load cannot read as an idle engine.
-What a grantee keeps: that the server exists, its name and id, its connect mode, and whether the
-health monitor reaches it (#115) — everything needed to route to it, nothing needed to profile it.
+What a grantee keeps: that the server exists, its name and id, and whether the health monitor
+reaches it (#115) — everything needed to route to it, nothing needed to profile it. #194 moved
+its connect mode behind the same rule, and the degraded retry timestamp with it: how the router
+reaches someone's engine, and when their next probe runs, is host-side detail.
 
 Seeded state: `peer-srv` is owned by the non-admin `peer`, shared to `grant` only, with live
 scheduler/metrics state (3 active, 7 queued, batching `peer-secret-model`) and traffic from both
@@ -30,6 +32,7 @@ from fastapi.testclient import TestClient
 from sqlmodel import select
 
 from llm_router import models
+from llm_router.admin.web import _iso_utc
 from llm_router.auth.tokens import generate_client_key, hash_token
 from llm_router.db import get_engine, get_session_factory
 from llm_router.main import app
@@ -56,8 +59,9 @@ ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
 
 OWNER_ONLY = (
-    "node_type", "max_concurrent", "single_model_mode", "serving_model", "owner_id", "owner",
-    "active", "queued", "ewma_ttfb_ms", "ewma_latency_ms", "ewma_tps", "error_rate_1h",
+    "connect_mode", "node_type", "max_concurrent", "single_model_mode", "serving_model",
+    "owner_id", "owner", "active", "queued",
+    "ewma_ttfb_ms", "ewma_latency_ms", "ewma_tps", "error_rate_1h",
 )
 WINDOWED = (
     "requests", "served", "errors", "error_rate", "prompt_tokens", "completion_tokens",
@@ -224,8 +228,9 @@ def test_grantee_gets_no_owner_field_and_no_owner_username():
     # Withheld, not zeroed: 0 active would read as an idle engine, which is a claim about it.
     assert row["max_concurrent"] is None and row["active"] is None and row["queued"] is None
     # What a grantee keeps — enough to route to the server, not enough to profile it.
-    assert row["name"] == info["name"] and row["connect_mode"] == "direct"
-    assert row["status"] == "online"
+    assert row["name"] == info["name"] and row["status"] == "online"
+    # #194: how the router reaches the engine (direct vs a tunnel agent) is the owner's setup.
+    assert row["connect_mode"] is None
 
 
 def test_owner_and_admin_keep_every_figure():
@@ -236,10 +241,13 @@ def test_owner_and_admin_keep_every_figure():
     assert owner["max_concurrent"] == 8 and owner["single_model_mode"] is True
     assert owner["serving_model"] == SECRET_MODEL and owner["owner"] == info["peer"]
     assert owner["ewma_ttfb_ms"] is not None and owner["error_rate_1h"] is not None
+    # #194 withheld from a grantee, kept for the owner and for an admin who runs the fleet.
+    assert owner["connect_mode"] == "direct"
 
     admin = _status_rows(info["admin"], True, info["sid"])
     assert admin["owned"] is True  # an admin runs the fleet, so an admin owns every row's detail
     assert admin["serving_model"] == SECRET_MODEL and admin["owner"] == owner["owner"]
+    assert admin["connect_mode"] == "direct"
 
 
 def test_rollup_withholds_the_whole_windowed_set_from_a_grantee():
@@ -422,7 +430,10 @@ def test_a_grantees_servers_page_shows_ids_and_routability_only():
     assert VISIBLE_MODEL in card and HIDDEN_MODEL in card
     assert "routable" in card and "hidden" in card
     assert "Models you can route to" in card
-    assert "direct · shared" in card                      # shared, without saying by whom
+    assert '<span class="muted">shared</span>' in card   # shared, without saying by whom (#206)
+    # #194: not even how the router reaches that engine — direct or a tunnel agent is host-side
+    # detail, and routing needs neither.
+    assert "direct" not in card and "tunnel" not in card
     assert info["peer"] not in card
     # Everything that describes how the owner runs and prices the engine.
     for leak in (CTX, "8192", "<td>tools</td>", "$/Mtok", "Load state", "Capabilities",
@@ -450,6 +461,48 @@ def test_the_owner_keeps_the_full_model_table_and_error_log():
         admin_html = c.get("/servers").text
     admin_card = _card(admin_html, info["sid"])
     assert "Recent errors (24h)" in admin_card and CTX in admin_card
+
+
+# --------------------------------------------------------------------------- the retry schedule
+def _make_degraded(server_id: int) -> str:
+    """Hold the shared engine unreachable with a backoff time, and return the timestamp exactly
+    as the card renders it (`iso_utc`), so the assertion cannot be satisfied by a lucky guess."""
+
+    async def _go() -> str:
+        factory = get_session_factory()
+        async with factory() as session:
+            srv = await session.get(Server, server_id)
+            assert srv is not None
+            srv.status = ServerStatus.degraded
+            srv.backoff_until = utcnow() + timedelta(minutes=7)
+            session.add(srv)
+            await session.commit()
+            await session.refresh(srv)
+            return _iso_utc(srv.backoff_until)
+
+    return asyncio.run(_go())
+
+
+def test_when_a_degraded_foreign_engine_is_probed_again_is_the_owners_business():
+    """#194: a degraded badge is shared — a grantee has to know that a server they route to is
+    unreachable — but the retry time is the health monitor's schedule for someone else's machine."""
+    info = _seed(uuid.uuid4().hex[:8])
+    stamp = _make_degraded(info["sid"])
+
+    with TestClient(app) as c:
+        _login_viewer(c, info, "grant")
+        card = _card(c.get("/servers").text, info["sid"])
+    assert "unreachable" in card                       # the state itself stays shared (#115)
+    assert "the health monitor cannot reach this engine" in card
+    assert "next probe" not in card and stamp not in card
+
+    with TestClient(app) as c:
+        _login_viewer(c, info, "peer")
+        assert f"(next probe after {stamp})" in _card(c.get("/servers").text, info["sid"])
+
+    with TestClient(app) as c:
+        _login_as(c, ADMIN_USER, ADMIN_PASS)
+        assert f"(next probe after {stamp})" in _card(c.get("/servers").text, info["sid"])
 
 
 # --------------------------------------------------------------------------- the request log

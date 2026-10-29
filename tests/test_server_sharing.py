@@ -326,7 +326,7 @@ def test_servers_page_hides_management_for_shared_servers():
         _login_as(c, "gateviewer", "gateviewerpw")
         html = c.get("/servers").text
     assert "gate-srv" in html
-    assert "· shared</span>" in html
+    assert '<span class="muted">shared</span>' in html
     assert "shared by" not in html
     assert f'action="/servers/{sid}"' not in html       # no settings form
     assert f"/servers/{sid}/delete" not in html          # no delete

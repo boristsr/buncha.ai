@@ -36,7 +36,10 @@ def _owned_server_ids(user_id: int):
 # server shared with them — the read-side of #141, which refuses letting a non-owner *change*
 # any of it. `None`, never a zero: a withheld number must not read as an idle server.
 OWNER_ONLY_SERVER_FIELDS: tuple[str, ...] = (
-    "node_type", "max_concurrent", "single_model_mode", "serving_model",
+    # #194: `connect_mode` joined this list. Whether a server is reached directly by the router or
+    # through a tunnel agent says how someone's machine is wired up; a grantee needs the ids and
+    # the health status to route to it, not the topology behind it.
+    "connect_mode", "node_type", "max_concurrent", "single_model_mode", "serving_model",
     "owner_id", "owner", "active", "queued",
     "ewma_ttfb_ms", "ewma_latency_ms", "ewma_tps", "error_rate_1h",
 )
@@ -546,6 +549,8 @@ async def server_status(db: AsyncSession, *, user_id: int | None, is_admin: bool
             # dashboard reads "Studio Mac" instead of a generated slug. Not withheld (#206):
             # `name` is already visible to a grantee, and a label is no more revealing than it.
             "display_name": s.display_name,
+            # #194: nulled below with the rest of the owner-only set — how the router reaches this
+            # engine (direct vs tunnel agent) is part of how it is set up.
             "connect_mode": s.connect_mode.value,
             "status": s.status.value,
             # #206: what the viewer may inspect. `owned` is False exactly for a server they only
@@ -945,8 +950,9 @@ async def server_rollup(
     so a surface can say whether a missing figure means too little traffic or traffic that never
     generated text worth measuring.
     For a server merely shared with the viewer, `server_status` already nulls the owner's own live
-    fields and this nulls `WINDOWED_SERVER_FIELDS` too (#206), leaving name, id, connect mode and
-    health status — enough to route to it, not enough to profile it.
+    fields and this nulls `WINDOWED_SERVER_FIELDS` too (#206), leaving name, id and health status —
+    enough to route to it, not enough to profile it. `connect_mode` is nulled with the owner-only
+    set (#194), so a grantee cannot tell a directly-reached engine from one behind a tunnel agent.
     A server with no traffic in the window still gets a row with zeroes and Nones: silence is a
     fact about a server, and dropping the row would make the fleet table disagree with the
     Servers page. Out-of-queue refusals stay out of a server's numbers (#133) — they were the
