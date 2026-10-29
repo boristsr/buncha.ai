@@ -29,6 +29,7 @@ from .admin.config_io import seed_config_from_yaml
 from .bootstrap import bootstrap_admin
 from .config import Settings, get_settings
 from .db import dispose_engine, get_engine
+from .engine_key_migration import engine_key_migration_loop
 from .logging_config import configure_logging, get_logger
 from .monitor.health import health_check_loop
 from .monitor.retention import retention_loop
@@ -143,6 +144,10 @@ async def lifespan(app: FastAPI):
     retention_task = asyncio.create_task(retention_loop())
     # Notification bus (#110): delivers queued events to providers and ticks the spike detector.
     notify_task = asyncio.create_task(notification_loop())
+    # Upstream-key drain (#247): moves stored engine credentials onto the active engine key, and
+    # reports a key id this process cannot read. Its first pass runs at startup, which is what
+    # decouples rows written before the split from the session secret.
+    key_task = asyncio.create_task(engine_key_migration_loop())
 
     _state["ready"] = True
     log.info("startup_complete", data_dir=str(settings.data_dir))
@@ -154,7 +159,8 @@ async def lifespan(app: FastAPI):
     log_task.cancel()
     retention_task.cancel()
     notify_task.cancel()
-    for task in (health_task, metrics_task, log_task, retention_task, notify_task):
+    key_task.cancel()
+    for task in (health_task, metrics_task, log_task, retention_task, notify_task, key_task):
         try:
             await task
         except asyncio.CancelledError:

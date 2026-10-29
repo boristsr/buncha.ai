@@ -153,6 +153,57 @@
     </section>
 
     <section class="settings-section">
+      <h2>Upstream key encryption</h2>
+      <p class="muted">
+        Each server's engine API key is stored encrypted, and the table below says which key encrypted it.
+        The two secrets are environment-only and are never shown or edited on this page:
+        <code>LLM_ROUTER_SESSION_SECRET</code> signs browser sessions, <code>LLM_ROUTER_ENGINE_SECRET</code>
+        encrypts those stored keys, and <code>LLM_ROUTER_ENGINE_SECRET_PREVIOUS</code> lists retired engine
+        keys that are still accepted for decryption. Rotating the engine secret is therefore a procedure:
+        put the new value in the environment, keep the old one in that list, restart, then re-encrypt below.
+        Drop a retired key only once its row count reaches zero — a row on a dropped key cannot be read, and
+        its server answers <code>server_misconfigured</code> until the key is re-entered.
+      </p>
+      <div class="table-scroll">
+        <table class="data">
+          <thead>
+            <tr><th>Key id</th><th>Stored keys</th><th>Status</th></tr>
+          </thead>
+          <tbody>
+            {% for k in engine_keys.rows %}
+              <tr>
+                <td><code>{{ k.key_id }}</code></td>
+                <td>{{ k.rows }}</td>
+                <td>
+                  {% if not k.accepted %}
+                    <span class="tag tag-danger">unreadable</span> re-enter that server's engine key, or restore
+                    this key in <code>LLM_ROUTER_ENGINE_SECRET_PREVIOUS</code>
+                  {% elif k.active %}
+                    <span class="tag">active</span> the key new servers are encrypted under
+                  {% else %}
+                    due to move onto the active key
+                  {% endif %}
+                </td>
+              </tr>
+            {% else %}
+              <tr><td colspan="3" class="muted">No server stores an engine API key yet.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <p class="muted">
+        Active key: <code>{{ engine_keys.active_key_id }}</code>.
+        {% if engine_keys.pending %}
+          {{ engine_keys.pending }} stored key(s) are readable but not on it.
+        {% else %}
+          Every stored key is already on the active key.
+        {% endif %}
+        A background pass moves them on its own; this button does the same thing now.
+      </p>
+      <button type="submit" class="btn" form="reencrypt-form">Re-encrypt stored keys now</button>
+    </section>
+
+    <section class="settings-section">
       <h2>Account signup</h2>
       <div class="deployment-grid">
         {% for f in account %}
@@ -254,6 +305,12 @@
 
   <form method="post" id="reset-all-form" action="/settings/reset" class="inline"
         onsubmit="return confirm('Reset all settings to their environment defaults?');">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  </form>
+
+  {# #247: the same drain the background pass runs, on demand. Kept outside the settings form for
+     the same reason reset-all-form is — a nested <form> is invalid HTML. #}
+  <form method="post" id="reencrypt-form" action="/settings/engine-keys/re-encrypt" class="inline">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   </form>
 

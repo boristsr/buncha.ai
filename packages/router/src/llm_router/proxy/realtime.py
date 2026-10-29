@@ -54,6 +54,7 @@ from starlette.websockets import WebSocketDisconnected
 from ..auth.keys import KeyPrincipal, authenticate_client_key, cached_client_key
 from ..config import get_settings
 from ..db import get_session_factory
+from ..engine_keys import EngineKeyUnreadable, misconfigured_error
 from ..logging_config import get_logger
 from ..models import KeyPriority
 from ..net import client_ip, ip_in_allowlist
@@ -425,6 +426,8 @@ async def _run_turn(session: _Session, msg: dict[str, Any]) -> bool:
     last_error: httpx.HTTPError | None = None
     last_failure_status: int | None = None
     missing_endpoint = False
+    # #247: candidates whose stored engine credential this router cannot read (see router.py).
+    unreadable_servers: list[str] = []
     attempts = 0
 
     for ch in choices:
@@ -458,7 +461,16 @@ async def _run_turn(session: _Session, msg: dict[str, Any]) -> bool:
         payload.setdefault("stream_options", {"include_usage": True})
 
         start = time.monotonic()
-        client = build_client(ch.server)
+        try:
+            client = build_client(ch.server)
+        except EngineKeyUnreadable:
+            # #247: this router cannot read this server's stored key, so the engine is never
+            # reached. Skip the candidate (retrying it cannot help) and let the turn fall through
+            # to the named answer below if nothing else can serve it.
+            _record_failure(ctx, ch, resolved, 500, "decrypt_failed", start)
+            slot.release()
+            unreadable_servers.append(ch.server.name)
+            continue
         resp: httpx.Response | None = None
         hooks: tuple[Any, Any, Any] | None = None  # (on_complete, on_first_chunk, on_usage)
         response_id = ""
@@ -637,6 +649,11 @@ async def _run_turn(session: _Session, msg: dict[str, Any]) -> bool:
         await _send_error(session, OpenAIAPIError(
             last_failure_status, "Upstream failed before the turn could start",
             "upstream_error", code="upstream_error"))
+        return True
+    if unreadable_servers and last_error is None:
+        # Nothing reached an engine and the only fault was #247's: name the server and say what
+        # to fix, instead of reporting a transport failure that never happened.
+        await _send_error(session, misconfigured_error(unreadable_servers))
         return True
     await _send_error(session, OpenAIAPIError(
         502, f"Upstream request failed: {last_error}", "upstream_error", code="upstream_error"))

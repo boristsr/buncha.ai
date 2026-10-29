@@ -61,6 +61,10 @@ class Settings(BaseSettings):
     max_request_body_bytes: int = 64 * 1024 * 1024
     # Model discovery cadence (§6.6): on connect/reconnect + every N seconds.
     discovery_interval_seconds: int = 300
+    # Upstream-key drain cadence (#247): how often the background pass rewrites stored engine
+    # credentials onto the active engine key. Boot-only — the loop reads it once at startup, and
+    # the Settings page's "re-encrypt now" action does not wait for it.
+    engine_key_migrate_interval_s: int = 30
 
     # Security — two secrets, each doing exactly one job (#247). Before this ticket one secret
     # signed browser sessions *and* encrypted every server's upstream API key, so rotating it was

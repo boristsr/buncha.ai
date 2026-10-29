@@ -48,6 +48,7 @@ from ..auth.keys import KeyPrincipal, require_client_key
 from ..capabilities import merge_views
 from ..config import get_settings
 from ..db import session_scope
+from ..engine_keys import EngineKeyUnreadable, misconfigured_error
 from ..genparams import stored_params
 from ..models import KeyPriority, ModelStatus, ResponseState, Server, ServerModel, User, utcnow
 from ..names import public_id, split_prefixed
@@ -1018,6 +1019,9 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
     # an engine 500 it would misread as a broken request.
     warm_skipped = False
     warm_retry_after = 0
+    # #247: candidates whose stored engine credential this router cannot read. They are skipped,
+    # not retried, and if nothing else answers the client is told which server is misconfigured.
+    unreadable_servers: list[str] = []
 
     async def failover_pause() -> None:
         # #104: a transparent retry must not hammer an engine that is mid-swap or wedged.
@@ -1156,6 +1160,15 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 endpoint.protocol,  # #163: the probe speaks the same wire as the request
             )
             if not warm_ok:
+                if warm_reason == "key_unreadable":
+                    # #247: not a warmth verdict — this router cannot read the server's stored
+                    # credential, so the probe never touched the engine. Record it as that server's
+                    # fault and leave it out of the warming story below, which would tell the
+                    # client to retry when the fault is config.
+                    _record_failure(ctx, ch, resolved, 500, "decrypt_failed", start)
+                    slot.release()
+                    unreadable_servers.append(ch.server.name)
+                    continue
                 warm_skipped = True
                 warm_retry_after = max(
                     warm_retry_after, warmth.retry_after(ch.server.id, resolved, warm_reason)
@@ -1175,7 +1188,20 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             # starts this clock after acquire_slot).
             start = time.monotonic()
 
-        client = build_client(ch.server, endpoint.protocol)
+        # Reading the credential is part of building the client, so an unreadable one fails here
+        # rather than mid-request (#247). Retrying this server cannot help — nothing about the
+        # engine or its load is wrong, the router cannot read its own stored key — so move to the
+        # next candidate instead of burning an attempt on it. The row is server-attributed on
+        # purpose: a server whose credential is unreadable is failing, and per-server failure
+        # views should say so. If no candidate answers, `misconfigured_error` below is the reply.
+        try:
+            client = build_client(ch.server, endpoint.protocol)
+        except EngineKeyUnreadable:
+            _record_failure(ctx, ch, resolved, 500, "decrypt_failed", start)
+            slot.release()
+            unreadable_servers.append(ch.server.name)
+            continue
+
         try:
             if stream:
                 req = client.build_request("POST", engine_path, headers=headers, content=forward_body)
@@ -1311,6 +1337,10 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             404, f"No authorized server implements {named}", "invalid_request_error",
             code="endpoint_not_supported",
         )
+    if unreadable_servers and last_error is None:
+        # Nothing reached an engine and the only fault was #247's: say which server's stored key
+        # cannot be read and what to do, instead of `Upstream request failed: None`.
+        raise misconfigured_error(unreadable_servers)
     raise OpenAIAPIError(502, f"Upstream request failed: {last_error}", "upstream_error")
 
 
@@ -1700,7 +1730,12 @@ async def _relay(request: Request, principal: KeyPrincipal, server: Server, meth
     """
     start = time.monotonic()
     body = await request.body()
-    client = build_client(server)
+    try:
+        client = build_client(server)
+    except EngineKeyUnreadable as exc:
+        # #247: the sticky target's stored credential is unreadable, so the engine is unreachable
+        # regardless of the request. Named, not a bare 500 from a Fernet InvalidToken.
+        raise exc.as_openai_error() from exc
     try:
         resp = await client.request(method, path, headers=_forward_headers(request), content=body or None)
     except httpx.HTTPError as exc:

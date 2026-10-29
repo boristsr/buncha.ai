@@ -20,6 +20,7 @@ from __future__ import annotations
 from sqlmodel import select
 
 from ..db import get_session_factory
+from ..engine_keys import EngineKeyUnreadable
 from ..logging_config import get_logger
 from ..models import Server, ServerModel
 from .engines import LOADED, LOADING, NOT_LOADED, ProbeCache, state_adapter_for
@@ -51,7 +52,13 @@ async def load_state_map(server: Server) -> dict[str, str] | None:
     adapter = state_adapter_for(server.engine_type)
     if adapter is None:
         return None
-    client = build_client(server)
+    try:
+        client = build_client(server)
+    except EngineKeyUnreadable:
+        # #247: the credential is unreadable, so no load-state read can reach the engine and the
+        # engine stays opaque this cycle. `decrypt_failed` is already logged naming the server —
+        # the generic transport line below would have called a config fault "engine unresponsive".
+        return None
     try:
         probe = ProbeCache(client)
         # The advertised-id read is lazy: Ollama needs the advertised set to mark unlisted

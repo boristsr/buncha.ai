@@ -445,6 +445,37 @@ class SettingsOut(BaseModel):
     defaults: dict[str, Any]  # env/default values (what a reset restores)
 
 
+# --------------------------------------------------------------------------- engine keys (#247)
+class EngineKeyUsage(BaseModel):
+    """One encryption key id with the stored upstream credentials sitting on it.
+
+    `key_id` is a non-secret fingerprint, never a secret. `accepted` says this router can still
+    read those rows; `active` says they are already on the key new servers are written under.
+    Together they answer "can I drop the old secret from the environment yet?" — only when the
+    row count on that id is zero.
+    """
+
+    key_id: str
+    rows: int
+    active: bool
+    accepted: bool
+
+
+class EngineKeyStatus(BaseModel):
+    active_key_id: str
+    keys: list[EngineKeyUsage]
+    pending: int  # readable rows not on the active key
+    unreadable_rows: int  # rows naming a key this router no longer accepts
+
+
+class EngineKeyReencrypt(BaseModel):
+    active_key_id: str
+    rewritten: int
+    remaining: int
+    unreadable_rows: int
+    unreadable_key_ids: list[str]
+
+
 # --------------------------------------------------------------------------- users (§10.1)
 class UserCreate(BaseModel):
     # #237 put the two minimums in single constants; #246 moved the *check* into one shared

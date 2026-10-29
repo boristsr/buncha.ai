@@ -39,6 +39,7 @@ import time
 import httpx
 
 from ..config import get_settings
+from ..engine_keys import EngineKeyUnreadable
 from ..logging_config import get_logger
 from ..models import Server
 from ..proxy.engine_state import LOADED, LOADING, load_state_map
@@ -185,6 +186,7 @@ async def _probe_under_gate(
     sched.begin_probe(model)
     start = time.monotonic()
     status: int | None = None
+    key_unreadable = False
     try:
         client = build_client(server, protocol)
         try:
@@ -201,6 +203,12 @@ async def _probe_under_gate(
             status = resp.status_code
         finally:
             await client.aclose()
+    except EngineKeyUnreadable:
+        # #247: the probe never reached the engine because this router cannot read the server's
+        # stored credential (`decrypt_failed` is already logged naming the server). Keep it apart
+        # from a load failure so neither the cooldown nor the client's 503 says "warming".
+        key_unreadable = True
+        status = None
     except Exception:
         status = None
     latency_ms = int((time.monotonic() - start) * 1000)
@@ -225,6 +233,11 @@ async def _probe_under_gate(
         # 5xx / transport failure: the load itself failed (or the engine is swapping).
     finally:
         sched.end_probe(model)
+    if key_unreadable:
+        # Nothing was learned about the model and nothing is cooled down: the engine was never
+        # touched. The caller records the attempt as `decrypt_failed` and answers config, not
+        # "warming" (#247).
+        return False, "key_unreadable"
     _warm.pop((server.id, model), None)
     # #181: classify the failure. An instant 5xx is the swap-window signature — the same
     # `warm_instant_failure_ms` rule Tier 3 applies to dispatch answers: the engine said
@@ -247,8 +260,10 @@ async def ensure_warm(
     Returns ``(ok, reason)``. When ok is False the caller must skip this candidate
     (failover semantics, no client-visible attempt happened); the reason drives the
     client-facing 503 `model_warming` fallback and its Retry-After when no candidate
-    could serve. ``protocol`` (#163 Phase 2) shapes the probe's credentials: a Messages
-    probe reaches a keyed Anthropic engine the way that engine expects to be authenticated.
+    could serve — except `key_unreadable` (#247), which is not a warmth verdict at all and
+    is answered as a named configuration fault. ``protocol`` (#163 Phase 2) shapes the
+    probe's credentials: a Messages probe reaches a keyed Anthropic engine the way that
+    engine expects to be authenticated.
     """
     settings = get_settings()
     if not settings.warm_guard_enabled:

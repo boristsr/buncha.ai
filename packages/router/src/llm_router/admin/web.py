@@ -26,7 +26,8 @@ from ..capabilities import parse_flags, parse_overlay
 from ..command import generate_docker_command
 from ..config import REPO_URL, get_settings
 from ..db import session_scope
-from ..engine_keys import encrypt_engine_key
+from ..engine_key_migration import drain_stored_keys, key_usage, pending_count
+from ..engine_keys import active_key_id, encrypt_engine_key
 from ..genparams import (
     KNOWN_PARAM_FIELDS,
     ParamsError,
@@ -2996,6 +2997,13 @@ async def settings_page(
     ungrouped = [_field(key) for key in RUNTIME_SETTINGS if key not in claimed]
     notify_toggles = [{**_field(key), "label": label} for key, label in _NOTIFY_TOGGLES.items()]
     notify_advanced = [_field(key) for key in _NOTIFY_ADVANCED]
+    # #247: the key distribution behind every stored engine credential. Counts only — the secrets
+    # themselves are environment-only and are never rendered, echoed or edited here.
+    engine_keys = {
+        "active_key_id": active_key_id(),
+        "rows": await key_usage(),
+        "pending": await pending_count(),
+    }
     return render(
         request, "settings.html", user=user,
         branding=branding, deployment=deployment, account=account, groups=groups,
@@ -3003,6 +3011,7 @@ async def settings_page(
         notify_toggles=notify_toggles, notify_advanced=notify_advanced,
         ip_allowlist_field=_field("ip_allowlist"),
         allowlist=list(getattr(settings, "ip_allowlist", [])),
+        engine_keys=engine_keys,
     )
 
 
@@ -3067,3 +3076,36 @@ async def settings_reset_one(
     return await _redirect(
         request, "/settings", category="success", message=f"{key} reset to its env default."
     )
+
+
+@router.post("/settings/engine-keys/re-encrypt")
+async def settings_engine_keys_reencrypt(
+    request: Request,
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+):
+    """Move every stored engine credential onto the active engine key (#247).
+
+    The same drain the background pass runs, on demand: an operator standing in front of the page
+    right after a rotation wants the counts at zero now rather than on the next cadence. Rows on a
+    key this router cannot read are reported as unreadable, never guessed at — re-encrypting needs
+    the plaintext, and dropping a key is what destroyed it. The flash carries only row counts and
+    key-id fingerprints, so no secret can ride out of it.
+    """
+    if (resp := await _require_admin_page(request, user)) is not None:
+        return resp
+    validate_csrf(request, csrf_token)
+    summary = await drain_stored_keys()
+    parts = []
+    if summary["rewritten"]:
+        parts.append(f"re-encrypted {summary['rewritten']} stored key(s)")
+    if summary["remaining"]:
+        parts.append(f"{summary['remaining']} still due to move")
+    if summary["unreadable_rows"]:
+        parts.append(
+            f"{summary['unreadable_rows']} could not be read, on key id(s) "
+            + ", ".join(summary["unreadable_key_ids"])
+        )
+    message = "; ".join(parts) if parts else "Every stored engine key is already on the active key."
+    category = "error" if summary["unreadable_rows"] else "success"
+    return await _redirect(request, "/settings", category=category, message=message)

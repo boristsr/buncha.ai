@@ -15,8 +15,15 @@ Two secrets now, one job each:
 Stored values say which key produced them (`security.wrap_key`: `lrk1:<key-id>:<token>`), and
 `engine_secret_previous` lists keys still accepted for decryption. That is what makes rotation a
 procedure instead of an incident: put the new secret in the environment *and* keep the old one in
-the accepted list, restart, then re-encrypt the stored rows — either lazily as they are used or in
-one action. An accepted key is only dropped once no row still uses it.
+the accepted list, restart, then re-encrypt the stored rows — `engine_key_migration.py` drains them
+in bounded batches, and the Settings page runs the same drain on demand. An accepted key is dropped
+only once those counts show no row left on it; dropping it early leaves those servers' rows
+unreadable, which startup and the migration loop report as `engine_keys_unreadable` instead of
+refusing to boot (a router that will not start cannot be fixed from its own UI).
+
+Every reader of a stored credential names the failure: `report_decrypt_failure` logs one
+`decrypt_failed` line naming the server and the key id, and `EngineKeyUnreadable.as_openai_error`
+answers a proxied request with `500 server_misconfigured` saying which server and what to do.
 
 Compatibility: rows written before this change have no key-id prefix, and key version 0 is
 defined as the derivation from the **session** secret — the same value `secret_key` used to hold —
@@ -29,8 +36,32 @@ a restart of an instance whose session secret is itself ephemeral.
 """
 from __future__ import annotations
 
+import time
+from collections.abc import Iterable
+from typing import TYPE_CHECKING
+
 from .config import get_settings
+from .logging_config import get_logger
 from .security import InvalidToken, decrypt_secret, encrypt_secret, key_id, unwrap_key
+
+if TYPE_CHECKING:
+    from .proxy.errors import OpenAIAPIError
+
+log = get_logger("engine_keys")
+
+# How often one broken credential may speak up in the log (#247). A busy fleet re-reads the same
+# unreadable key on every request; the requestlog records every attempt, so the log only needs to
+# say the condition exists, once per window.
+DECRYPT_FAILURE_LOG_COOLDOWN_S = 60.0
+_decrypt_failure_at: dict[tuple[object, str], float] = {}
+
+# The one sentence every named failure gives an operator. Kept here so the proxy answer, the
+# health/discovery log line and the Settings page cannot drift into three different remedies
+# (#247: the whole complaint was that the failure named nothing and pointed at nothing).
+REMEDY = (
+    "Re-enter this server's engine API key on its settings page, or add the previous "
+    "LLM_ROUTER_ENGINE_SECRET to LLM_ROUTER_ENGINE_SECRET_PREVIOUS and restart the router."
+)
 
 
 class EngineKeyUnreadable(Exception):
@@ -49,6 +80,58 @@ class EngineKeyUnreadable(Exception):
             f"upstream API key for server '{server_name or server_id or 'unknown'}' is encrypted "
             f"under key {key}, which this router does not accept"
         )
+
+    def as_openai_error(self) -> OpenAIAPIError:
+        """The client-facing answer for a request that cannot reach its engine (#247)."""
+        return misconfigured_error([str(self.server_name or self.server_id or "unknown")])
+
+
+def misconfigured_error(server_names: Iterable[str]) -> OpenAIAPIError:
+    """`500 server_misconfigured` naming the server(s) whose stored key cannot be read (#247).
+
+    500, not 502/503: the router is not busy and the engine was never touched — this instance
+    cannot read its own stored credential, so `Retry-After` would be a lie and retrying cannot
+    help. The server is named because the operator has to know which one to re-enter a key on,
+    and no secret is ever echoed.
+    """
+    from .proxy.errors import OpenAIAPIError  # local: engine_keys sits below the proxy layer
+
+    named = ", ".join(sorted(server_names)) or "an unknown server"
+    return OpenAIAPIError(
+        500,
+        f"The stored engine API key of server '{named}' cannot be decrypted with any key this "
+        f"router accepts, so the request cannot reach that engine. {REMEDY}",
+        "server_error",
+        code="server_misconfigured",
+    )
+
+
+def report_decrypt_failure(exc: EngineKeyUnreadable) -> bool:
+    """Log one `decrypt_failed` line per (server, key) per cooldown window (#247).
+
+    Deduplicated because a busy fleet re-reads the same broken credential on every request: the
+    requestlog row already records every attempt, so the *log* only needs to say the condition
+    exists, loudly, once. The key id is public and is the thing an operator greps for.
+    """
+    fingerprint = (exc.server_id or exc.server_name, exc.key)
+    now = time.monotonic()
+    last = _decrypt_failure_at.get(fingerprint)
+    if last is not None and now - last < DECRYPT_FAILURE_LOG_COOLDOWN_S:
+        return False
+    _decrypt_failure_at[fingerprint] = now
+    log.error(
+        "decrypt_failed",
+        server_id=exc.server_id,
+        server_name=exc.server_name,
+        key_id=exc.key,
+        note=REMEDY,
+    )
+    return True
+
+
+def reset_decrypt_failure_log() -> None:
+    """Forget the dedup state — for tests, and for a rotation that fixes the key mid-process."""
+    _decrypt_failure_at.clear()
 
 
 def _active_secret() -> str:
@@ -95,16 +178,26 @@ def decrypt_engine_key(stored: str, *, server_id: int | None = None,
     """Recover an engine credential, choosing the key the stored value names.
 
     A key id outside the accepted set raises `EngineKeyUnreadable` rather than trying every key:
-    guessing secrets against a ciphertext buys nothing and only blurs the diagnosis.
+    guessing secrets against a ciphertext buys nothing and only blurs the diagnosis. The failure is
+    logged here — at the one place a credential is read — so every caller (proxy, discovery,
+    health, warmth, realtime, the migration pass) reports it without repeating the wording.
     """
     key = stored_key_id(stored)
     secret = accepted_keys().get(key)
     if secret is None:
-        raise EngineKeyUnreadable(key, server_id, server_name)
+        raise _unreadable(key, server_id, server_name)
     try:
         return decrypt_secret(secret, stored)
     except InvalidToken as exc:  # the id matched but the ciphertext does not: corrupt or truncated
-        raise EngineKeyUnreadable(key, server_id, server_name) from exc
+        error = _unreadable(key, server_id, server_name)
+        raise error from exc
+
+
+def _unreadable(key: str, server_id: int | None,
+                server_name: str | None) -> EngineKeyUnreadable:
+    exc = EngineKeyUnreadable(key, server_id, server_name)
+    report_decrypt_failure(exc)
+    return exc
 
 
 def needs_reencrypt(stored: str) -> bool:

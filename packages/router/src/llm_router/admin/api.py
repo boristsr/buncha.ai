@@ -17,8 +17,12 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from ..auth.deps import require_admin, require_user
 from ..auth.tokens import generate_admin_token, hash_token
 from ..db import session_scope
+from ..engine_key_migration import drain_stored_keys, key_usage, pending_count
+from ..engine_keys import active_key_id
 from ..models import AdminApiToken, InviteCode, InviteUse, User, utcnow
 from ..schemas.admin import (
+    EngineKeyReencrypt,
+    EngineKeyStatus,
     InviteCreate,
     InviteOut,
     MeOut,
@@ -233,6 +237,34 @@ async def update_settings(
     overrides = await get_runtime_overrides()
     effective = {key: getattr(settings, key) for key in RUNTIME_SETTINGS}
     return SettingsOut(effective=effective, overrides=overrides, defaults=defaults())
+
+
+# --------------------------------------------------------------------------- engine keys (#247)
+@router.get("/engine-keys", response_model=EngineKeyStatus)
+async def engine_keys_status(admin: User = Depends(require_admin)) -> EngineKeyStatus:
+    """Where every stored upstream engine credential sits, and whether it can still be read.
+
+    Fingerprints and counts only. This is the read that tells an operator when a retired
+    `LLM_ROUTER_ENGINE_SECRET` may leave the environment: not before its row count is zero.
+    """
+    rows = await key_usage()
+    return EngineKeyStatus(
+        active_key_id=active_key_id(),
+        keys=rows,
+        pending=await pending_count(),
+        unreadable_rows=sum(row["rows"] for row in rows if not row["accepted"]),
+    )
+
+
+@router.post("/engine-keys/re-encrypt", response_model=EngineKeyReencrypt)
+async def engine_keys_reencrypt(admin: User = Depends(require_admin)) -> EngineKeyReencrypt:
+    """Rewrite every stored upstream credential onto the active engine key (#247).
+
+    The recovery step of a rotation, and the way to decouple rows written before the split from
+    the session secret. Rows naming a key this process cannot read are left exactly as they are:
+    there is no plaintext to re-encrypt, so the fix is re-entering the key or restoring the secret.
+    """
+    return EngineKeyReencrypt(**await drain_stored_keys())
 
 
 # --------------------------------------------------------------------------- config import/export (§10.2)

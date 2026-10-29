@@ -16,6 +16,7 @@ from sqlmodel import select
 
 from ..capabilities import merge_probe_observations
 from ..db import get_session_factory
+from ..engine_keys import EngineKeyUnreadable
 from ..logging_config import get_logger
 from ..models import ConnectMode, EngineType, ModelStatus, Server, ServerModel, ServerStatus, utcnow
 from ..notify import ServerStatusChanged, emit
@@ -189,7 +190,15 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
         # #139: the explicit nested-router override, read together with the other gates.
         allow_nested = server.allow_nested_router
 
-    client = build_client(server)
+    try:
+        client = build_client(server)
+    except EngineKeyUnreadable:
+        # #247: this router cannot read the server's stored credential, so no probe can reach the
+        # engine. `decrypt_failed` is already logged naming the server; answering False is the
+        # honest probe result and hands the server to the health loop's degraded path, which is
+        # how it stops being a routing candidate. Before this the exception escaped into the
+        # health cycle's broad `except`, so discovery died without saying why.
+        return False
     engine_type: str | None = None
     engine_version: str | None = None
     router_signals: list[str] = []
