@@ -173,6 +173,15 @@ class Settings(BaseSettings):
     # Optional per-client-key request-rate cap (§11). Token-bucket capacity per minute;
     # 0 disables. Enforced in the /v1 auth dependency; excess → 429 + Retry-After.
     rate_limit_per_key_per_min: int = 0
+    # Per-source-address caps (#212). Two buckets, because credentialed traffic must not be
+    # punished for the address it arrives from. The unauthenticated one charges requests with
+    # no credential or one that does not resolve, before the database lookup a bad key
+    # triggers; a request whose key turns out valid is refunded. On by default — a guard that
+    # ships off protects nobody. The authenticated one is opt-in: one address is often a whole
+    # office behind one NAT or proxy exit, so capping credentialed traffic by address is an
+    # explicit operator choice. Address resolution follows `trust_forwarded_for`.
+    rate_limit_per_ip_unauth_per_min: int = 60
+    rate_limit_per_ip_per_min: int = 0
     # Health checks (§11): probe GET /v1/models every interval; this many consecutive
     # probe failures marks a server degraded (excluded from routing) until it recovers.
     health_check_interval_s: float = 60.0

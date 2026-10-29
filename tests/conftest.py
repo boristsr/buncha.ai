@@ -21,6 +21,12 @@ os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"] = "admin-pass-123"
 os.environ["LLM_ROUTER_EMAIL_CHECK_DELIVERABILITY"] = "false"
 # Short SSE keep-alive interval so streaming tests can observe injection quickly.
 os.environ["LLM_ROUTER_KEEPALIVE_INTERVAL_S"] = "1"
+# Keep the suite hermetic (#212): the per-address buckets are process-local and the test client
+# presents one address, so a default-on cap would throttle the suite itself. The limiter's own
+# tests set their limits explicitly, and the shipped default is asserted from the field default
+# rather than from the process settings.
+os.environ["LLM_ROUTER_RATE_LIMIT_PER_IP_UNAUTH_PER_MIN"] = "0"
+os.environ["LLM_ROUTER_RATE_LIMIT_PER_IP_PER_MIN"] = "0"
 
 os.makedirs(DATA_DIR, exist_ok=True)
 # One pytest session at a time (#148): the wipe below and the per-module re-creation target a
@@ -105,6 +111,7 @@ async def _fresh_world() -> None:
     from llm_router.bootstrap import bootstrap_admin
     from llm_router.db import get_engine
     from llm_router.monitor.health import clear_health_state
+    from llm_router.proxy import ratelimit
     from llm_router.routing import warmth
     from llm_router.routing.conversation import conversation_registry
     from llm_router.routing.last_used import last_used_registry
@@ -126,5 +133,6 @@ async def _fresh_world() -> None:
     residency_planner.clear()  # #165 Phase 2b: shadow residency state is per-file too
     warmth.reset()  # also drops asyncio.Locks bound to a previous module's event loop
     clear_health_state()
+    ratelimit.reset_rate_limiter()  # #212: token buckets are process-local and per-file state
     await pin_table.load()  # reload from the just-wiped DB → empties the in-memory pin cache
     await bootstrap_admin()  # deterministic admin, same shape as the startup call

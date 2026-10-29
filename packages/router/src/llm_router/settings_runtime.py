@@ -50,6 +50,10 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     "conv_prefill_ms_per_kchar": (float, 1.0, 100_000.0),  # #165 price of a lost prefix
     "keepalive_interval_s": (float, 0.5, 300.0),
     "rate_limit_per_key_per_min": (int, 0, 1_000_000),
+    # #212: two address buckets — keyless/bad-credential traffic (on by default) and
+    # authenticated traffic (opt-in, since one address may be a whole office).
+    "rate_limit_per_ip_unauth_per_min": (int, 0, 1_000_000),
+    "rate_limit_per_ip_per_min": (int, 0, 1_000_000),
     "health_check_interval_s": (float, 1.0, 3600.0),
     "health_failure_threshold": (int, 1, 100),
     # Slow-response guard (#221): read per request, so the threshold can be tightened to hunt a
@@ -154,6 +158,8 @@ SETTING_LABELS: dict[str, str] = {
     "conv_prefill_ms_per_kchar": "Cold prefill cost",
     "keepalive_interval_s": "Tunnel keepalive interval",
     "rate_limit_per_key_per_min": "Rate limit per key",
+    "rate_limit_per_ip_unauth_per_min": "Rate limit per address, unauthenticated",
+    "rate_limit_per_ip_per_min": "Rate limit per address",
     "health_check_interval_s": "Health check interval",
     "health_failure_threshold": "Health failure threshold",
     "slow_response_log_ms": "Slow response log threshold",

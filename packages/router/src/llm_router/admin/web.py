@@ -2700,6 +2700,8 @@ _ROUTING_HELP: dict[str, str] = {
     "conv_prefill_ms_per_kchar": "Residency scheduling (#165): how many milliseconds a cold prefill takes per 1,000 fingerprint characters, used to price a lost prefix against the wait a protection window adds. Calibrate it from the thrash report's measured cold-prefill rate for your engines.",
     "keepalive_interval_s": "How often the router pings each tunnel WebSocket to detect dead connections quickly.",
     "rate_limit_per_key_per_min": "Optional cap on each client key's request rate, counted as a token bucket that refills to this many requests per minute. 0 turns the limit off. A key past the cap is answered 429 + Retry-After. The check runs where the key is authenticated, so it covers every inference endpoint, and it counts per router process.",
+    "rate_limit_per_ip_unauth_per_min": "Per-source-address cap on requests that carry no API key, or a key that does not resolve (#212). The address is charged before the database lookup a bad credential triggers, and gets the request back when a key turns out to be valid — so a working key is never throttled for the address it arrives from, while guessing and keyless flooding cost something. 0 turns it off; the default is deliberately generous so only a flood is capped. A capped address is answered 429 + Retry-After. Counted per router process, and the address follows the existing trust rule: X-Forwarded-For is believed only when `trust_forwarded_for` is on.",
+    "rate_limit_per_ip_per_min": "Optional cap on requests from one source address once the key has authenticated. Off by default, because one address is frequently a whole office behind a NAT or a single proxy exit and everyone there shares the bucket. While it is off, an address using many keys is limited only by each key's own bucket. Checked after the per-key cap, so a legitimate client's rejection still names its key's limit. 0 turns it off; counted per router process.",
     "health_check_interval_s": "How often the router probes each server's GET /v1/models to check it is alive.",
     "health_failure_threshold": "Consecutive failed health probes before a server is marked degraded and excluded from routing until it recovers.",
     "warm_guard_enabled": "On a single-model server, hold the first request for a model until the engine has it loaded: read the engine's own load state where it publishes one, otherwise send a tiny warm-up request first. Client traffic never lands in the window where the engine rejects everything, so a model still warming is refused with 503 model_warming + Retry-After instead of reaching those instant errors. Turn off to route exactly as before #103.",
@@ -2796,7 +2798,8 @@ _ROUTING_GROUPS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
         "How many requests the router holds, where they wait, and when it refuses instead of queueing.",
         (
             "queue_global_depth", "queue_per_server_factor", "queue_wait_timeout_s",
-            "rate_limit_per_key_per_min", "family_affinity_max_wait_s",
+            "rate_limit_per_key_per_min", "rate_limit_per_ip_unauth_per_min",
+            "rate_limit_per_ip_per_min", "family_affinity_max_wait_s",
             "cancel_queued_on_disconnect", "client_disconnect_poll_s",
         ),
     ),

@@ -19,7 +19,12 @@ from ..logging_config import get_logger
 from ..models import ClientKey, KeyPriority, User
 from ..net import client_ip, ip_in_allowlist
 from ..proxy.errors import OpenAIAPIError
-from ..proxy.ratelimit import check_key_rate
+from ..proxy.ratelimit import (
+    check_authenticated_ip_rate,
+    check_key_rate,
+    check_unauthenticated_ip_rate,
+    refund_unauthenticated_ip_rate,
+)
 from ..security import sha256_hex
 
 _CACHE_TTL = 60.0
@@ -41,6 +46,20 @@ class KeyPrincipal:
 
 def clear_key_cache() -> None:
     _cache.clear()
+
+
+def cached_client_key(raw: str) -> KeyPrincipal | None:
+    """Look the credential up in the in-memory cache only — no database read (#212).
+
+    This is what makes "a request carrying a valid key is never charged to its address" true
+    without peeking at the answer first. A cached credential is a dict hit, so there is no cost
+    to bound and no reason to consult the unauthenticated bucket; the bucket exists to price the
+    lookup that an absent or unresolvable credential triggers.
+    """
+    hit = _cache.get(sha256_hex(raw))
+    if hit is not None and hit[0] > time.monotonic():
+        return hit[1]
+    return None
 
 
 async def authenticate_client_key(raw: str, db: AsyncSession) -> KeyPrincipal | None:
@@ -81,26 +100,57 @@ async def require_client_key(
     request: Request,
     db: AsyncSession = Depends(session_scope),
 ) -> KeyPrincipal:
+    """Resolve the caller's key, then apply the source-address and per-key caps (§11, #212).
+
+    Order is the contract, because it decides which cap a client is told about:
+
+    1. the credential is looked up **in the cache only**. A hit costs nothing, so it is never
+       charged to the address bucket at all — that is what keeps a key-holder from being
+       throttled for the address they arrive from;
+    2. a cache miss means a database read, which is the cost the **unauthenticated address
+       bucket** bounds, so it is charged *before* the read. If the credential turns out valid the
+       token is refunded;
+    3. the **allow list** gates the address (§11, unchanged);
+    4. the **key's own cap** — a legitimate client's rejection names its entitlement;
+    5. the **authenticated address bucket**, off by default (`rate_limit_per_ip_per_min`).
+
+    Precedence at 4/5 means a shared key cannot multiply its cap by arriving from many addresses,
+    and one address cannot multiply a key's cap. The one thing this shape cannot promise: an
+    address whose unauthenticated bucket is already empty answers `429` for a credential that is
+    not yet cached, so a flood has to come from that same address to disturb a key-holder, and it
+    can only reach the first request per key per cache TTL. The default cap is generous for that
+    reason.
+    """
     # #163 Phase 7 (docs/anthropic.md §7): Anthropic-style clients carry the credential in
     # `x-api-key`, so a router key is accepted there too and Claude Code needs zero client-side
     # reconfiguration. Bearer keeps precedence when present (shipped behavior, empty-token edge
-    # case included); the credential is client-side only either way — _DROP_REQUEST_HEADERS
-    # keeps it off the engine hop, where protocol-aware injection supplies the engine's own key.
+    # case included: a `Bearer ` header with nothing after it is a credential that does not
+    # resolve, not an absent one); the credential is client-side only either way —
+    # _DROP_REQUEST_HEADERS keeps it off the engine hop, where protocol-aware injection supplies
+    # the engine's own key.
     auth = request.headers.get("authorization", "")
-    if auth.lower().startswith("bearer "):
-        raw = auth[len("bearer ") :].strip()
-    else:
-        raw = request.headers.get("x-api-key", "").strip()
-        if not raw:
-            raise OpenAIAPIError(401, "Missing API key", "authentication_error", code="missing_key")
-    principal = await authenticate_client_key(raw, db)
+    bearer = auth.lower().startswith("bearer ")
+    raw = auth[len("bearer ") :].strip() if bearer else request.headers.get("x-api-key", "").strip()
+
+    settings = get_settings()
+    # Resolved once and reused by the allow list, both address buckets and the RequestLog row.
+    ip = client_ip(request, trust_forwarded_for=settings.trust_forwarded_for)
+
+    principal = cached_client_key(raw)
     if principal is None:
-        raise OpenAIAPIError(401, "Invalid API key", "authentication_error", code="invalid_api_key")
+        check_unauthenticated_ip_rate(ip)
+        if not bearer and not raw:
+            raise OpenAIAPIError(401, "Missing API key", "authentication_error", code="missing_key")
+        principal = await authenticate_client_key(raw, db)
+        if principal is None:
+            # Charged, not refunded: the lookup it triggered is the cost this bucket bounds.
+            raise OpenAIAPIError(
+                401, "Invalid API key", "authentication_error", code="invalid_api_key"
+            )
+        refund_unauthenticated_ip_rate(ip)
 
     # IP allow list (§11): gate the client address before any routing work. An empty list
     # allows every address; a configured list fails closed on an unknown/unmatchable one.
-    settings = get_settings()
-    ip = client_ip(request, trust_forwarded_for=settings.trust_forwarded_for)
     if not ip_in_allowlist(ip, settings.ip_allowlist):
         get_logger("auth").warning("client_ip_blocked", ip=ip, key_id=principal.key_id)
         raise OpenAIAPIError(
@@ -109,4 +159,5 @@ async def require_client_key(
         )
 
     check_key_rate(principal.key_id)  # optional per-key cap (§11); no-op when disabled
+    check_authenticated_ip_rate(ip)  # optional per-address cap (#212); no-op when disabled
     return replace(principal, client_ip=ip)

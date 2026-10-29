@@ -230,22 +230,54 @@ the SSR page, and is skipped (with a warning) during config import.
 
 ---
 
-## 7. Optional per-key rate cap
+## 7. Optional rate caps: per key, and per source address
 
 `rate_limit_per_key_per_min` is a token bucket per authenticated client key, enforced in the
-`/v1` auth dependency (`proxy/ratelimit.py`, called from `auth/keys.py:111`), so it covers every
+`/v1` auth dependency (`proxy/ratelimit.py`, called from `auth/keys.py`), so it covers every
 HTTP door — the OpenAI routes and the Anthropic Messages door alike — and realtime turns are
-metered through the same bucket (`proxy/realtime.py:196,338` — handshake and per-turn). `0`
-(the default) disables it. On excess the router returns a `429` with the door's own error
-envelope and a `Retry-After` header; a realtime turn that exceeds it is rejected, not the
-session closed.
+metered through the same buckets (handshake and per-turn). `0` (the default) disables it. On
+excess the router returns a `429` with the door's own error envelope and a `Retry-After`
+header; a realtime turn that exceeds it is rejected, not the session closed.
 
-It is **runtime-editable** (admin Settings page or config import), so you can raise or lower
-it without a restart. State is process-local; with a single router process it is exact, and
-with several it is a per-process cap.
+**Per source address (#212)** there are two more buckets, because credentialed traffic must not
+be punished for the address it arrives from:
+
+| Setting | Charges | Default |
+|---|---|---|
+| `rate_limit_per_ip_unauth_per_min` | requests with **no credential or one that does not resolve** | on (`60`/min) |
+| `rate_limit_per_ip_per_min` | requests **after** the key authenticated | off (`0`) |
+
+The unauthenticated bucket is charged *before* the credential lookup — the database read a bad
+key triggers is the cost being bounded — and the token is refunded when the key turns out valid.
+A credential that is already in the router's 60-second key cache is never charged at all, since a
+cache hit costs nothing to serve. So a key-holder cannot be throttled by address while someone
+else floods that address with keyless or bad-key traffic, and guessing costs something. It ships
+on, since a guard that ships off protects nobody.
+
+One residual worth knowing: an address whose unauthenticated bucket is already empty answers
+`429` even for a credential that is not yet cached, so disturbing a key-holder requires the flood
+to come from that same address, and it can only reach the first request per key per cache window.
+That is why the shipped default is generous rather than tight.
+
+The authenticated bucket is opt-in because one source address is often a whole office behind a
+NAT or one proxy exit, and everyone there shares the bucket. While it is off, an address using
+many keys is limited by each key's own bucket and nothing else.
+
+Both address buckets key on what `client_ip()` resolves, so they follow the existing trust rule:
+`X-Forwarded-For` is believed only when `trust_forwarded_for` is on. Their state is bounded — an
+LRU cap plus pruning of buckets idle beyond one refill window — so the limiter cannot itself
+become a memory-exhaustion surface. Rejections are logged (`ip_rate_limited`) but not written to
+the request ledger: auth-surface refusals never reach the router's refusal-row path, which needs
+a model name from a body these requests are not parsed for.
+
+All three are **runtime-editable** (admin Settings page or config import), so you can raise or
+lower them without a restart. State is process-local; with a single router process it is exact,
+and with several it is a per-process cap.
 
 ```bash
-LLM_ROUTER_RATE_LIMIT_PER_KEY_PER_MIN=120   # or set it live on the Settings page
+LLM_ROUTER_RATE_LIMIT_PER_KEY_PER_MIN=120        # per key; 0 = off
+LLM_ROUTER_RATE_LIMIT_PER_IP_UNAUTH_PER_MIN=60   # keyless / bad-key traffic per address
+LLM_ROUTER_RATE_LIMIT_PER_IP_PER_MIN=0           # credentialed traffic per address; opt-in
 ```
 
 ---

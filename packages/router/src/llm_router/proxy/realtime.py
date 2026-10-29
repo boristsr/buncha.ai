@@ -51,7 +51,7 @@ import httpx
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, status
 from starlette.websockets import WebSocketDisconnected
 
-from ..auth.keys import KeyPrincipal, authenticate_client_key
+from ..auth.keys import KeyPrincipal, authenticate_client_key, cached_client_key
 from ..config import get_settings
 from ..db import get_session_factory
 from ..logging_config import get_logger
@@ -61,7 +61,12 @@ from ..routing.priority import parse_request_priority, priority_rank
 from ..routing.scheduler import acquire_slot
 from .eligibility import resolve_candidates_full
 from .errors import OpenAIAPIError
-from .ratelimit import check_key_rate
+from .ratelimit import (
+    check_authenticated_ip_rate,
+    check_key_rate,
+    check_unauthenticated_ip_rate,
+    refund_unauthenticated_ip_rate,
+)
 from .router import (
     _MAX_ATTEMPTS,
     _UNSUPPORTED,
@@ -161,6 +166,10 @@ async def realtime_ws(websocket: WebSocket) -> None:
         # handshake never upgrades when the session cannot exist.
         await websocket.send_denial_response(exc.to_response())
 
+    # Resolved once for the whole handshake and the session: a WebSocket's peer address cannot
+    # change mid-session, and both address buckets (#212) plus the allow list read this value.
+    peer_ip = client_ip(websocket, trust_forwarded_for=settings.trust_forwarded_for)
+
     auth = websocket.headers.get("authorization", "")
     if auth.lower().startswith("bearer "):
         raw_key = auth[len("bearer "):].strip()
@@ -169,6 +178,8 @@ async def realtime_ws(websocket: WebSocket) -> None:
         # accepts a query credential for exactly this reason. The header is preferred.
         raw_key = (websocket.query_params.get("access_token") or "").strip()
     if not raw_key:
+        # No credential at all, so this is unauthenticated traffic by definition (#212).
+        check_unauthenticated_ip_rate(peer_ip)
         await deny(OpenAIAPIError(401, "Missing API key", "authentication_error", code="missing_key"))
         return
 
@@ -181,12 +192,17 @@ async def realtime_ws(websocket: WebSocket) -> None:
         return
 
     factory = get_session_factory()
+    principal = cached_client_key(raw_key)
     async with factory() as db:
-        principal = await authenticate_client_key(raw_key, db)
         if principal is None:
-            await deny(OpenAIAPIError(401, "Invalid API key", "authentication_error", code="invalid_api_key"))
-            return
-        peer_ip = client_ip(websocket, trust_forwarded_for=settings.trust_forwarded_for)
+            # Charged before the lookup a bad or unseen credential costs, and refunded when the
+            # key turns out valid — a key-holder is never throttled for their address (#212).
+            check_unauthenticated_ip_rate(peer_ip)
+            principal = await authenticate_client_key(raw_key, db)
+            if principal is None:
+                await deny(OpenAIAPIError(401, "Invalid API key", "authentication_error", code="invalid_api_key"))
+                return
+            refund_unauthenticated_ip_rate(peer_ip)
         if not ip_in_allowlist(peer_ip, settings.ip_allowlist):
             log.warning("client_ip_blocked", ip=peer_ip, key_id=principal.key_id)
             await deny(OpenAIAPIError(403, "Source address is not in the allow list",
@@ -194,6 +210,7 @@ async def realtime_ws(websocket: WebSocket) -> None:
             return
         try:
             check_key_rate(principal.key_id)
+            check_authenticated_ip_rate(peer_ip)  # #212: off by default; opt-in per-address cap
         except OpenAIAPIError as exc:
             await deny(exc)
             return
@@ -280,10 +297,23 @@ async def realtime_ws(websocket: WebSocket) -> None:
 # --------------------------------------------------------------------------- session
 async def _reauthenticate(session: _Session) -> KeyPrincipal | None:
     """Re-run key auth at the start of every operation: the cached lookup is cheap, and a key
-    revoked mid-session ends the session at its next turn rather than riding the handshake."""
+    revoked mid-session ends the session at its next turn rather than riding the handshake.
+
+    #212: a credential already in the cache is free, so it is not charged to the peer address at
+    all; a cache miss is charged before the lookup and refunded when the key still resolves, so a
+    session whose key was revoked mid-flight costs that address something instead of re-trying
+    forever for free.
+    """
+    principal = cached_client_key(session.raw_key)
+    if principal is not None:
+        return principal
+    check_unauthenticated_ip_rate(session.peer_ip)
     factory = get_session_factory()
     async with factory() as db:
-        return await authenticate_client_key(session.raw_key, db)
+        principal = await authenticate_client_key(session.raw_key, db)
+    if principal is not None:
+        refund_unauthenticated_ip_rate(session.peer_ip)
+    return principal
 
 
 async def _close_invalid(session: _Session) -> None:
@@ -336,6 +366,7 @@ async def _run_turn(session: _Session, msg: dict[str, Any]) -> bool:
         return False
     try:
         check_key_rate(principal.key_id)
+        check_authenticated_ip_rate(session.peer_ip)  # #212: off by default
     except OpenAIAPIError as exc:
         await _send_error(session, exc)  # rate_limit_exceeded: the turn is rejected, not the session
         return True

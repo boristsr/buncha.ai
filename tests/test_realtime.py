@@ -44,6 +44,7 @@ from llm_router.models import (
     User,
     utcnow,
 )
+from llm_router.proxy import ratelimit
 from llm_router.proxy.discovery import discover_server
 from llm_router.routing.log_writer import flush_logs
 from llm_router.routing.scheduler import scheduler_registry
@@ -372,6 +373,46 @@ async def test_realtime_handshake_denials():
             await ws.close()
             raise AssertionError("expected a model-less handshake to be denied")
     finally:
+        await _shutdown(engine, router)
+
+
+async def test_realtime_handshake_respects_the_address_cap():
+    """#212: the unauthenticated cap applies at the upgrade, so a keyless flood cannot keep
+    opening denied handshakes for free — and the flooded address still gets a session with a key
+    the router already knows, because a cached credential costs no lookup and is never charged."""
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(engine_app, engine_port)
+    router = await _start(router_app, router_port)
+    settings = get_settings()
+    prev = settings.rate_limit_per_ip_unauth_per_min
+    settings.rate_limit_per_ip_unauth_per_min = 2
+    try:
+        admin_id = await _admin_id()
+        key, _ = await _create_key(admin_id)
+        await _create_direct_server(admin_id, engine_port, "rt-addr")
+        model = f"rt-{engine_port}"
+
+        # First session pays for the lookup and gets the token back; the key is cached now.
+        ws = await _connect(router_port, model, key)
+        async with ws:
+            assert (await _recv(ws))["type"] == "session.created"
+
+        for _ in range(2):
+            status, err, _headers = await _denial(router_port, model)
+            assert (status, err["code"]) == (401, "missing_key")
+
+        status, err, headers = await _denial(router_port, model)
+        assert (status, err["code"]) == (429, "rate_limit_exceeded_unauth_ip")
+        assert "retry-after" in headers  # the denial carries it like every other pre-upgrade denial
+
+        # The same address, same exhausted bucket: a cached credential is free, so it connects.
+        ws = await _connect(router_port, model, key)
+        async with ws:
+            assert (await _recv(ws))["type"] == "session.created"
+    finally:
+        settings.rate_limit_per_ip_unauth_per_min = prev
+        ratelimit.reset_rate_limiter()
+        clear_key_cache()
         await _shutdown(engine, router)
 
 

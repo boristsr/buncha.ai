@@ -4,8 +4,10 @@ envelope across /v1, the optional per-key rate cap, and drain-aware readiness.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import tempfile
+import time
 
 import pytest
 from fastapi.testclient import TestClient
@@ -17,7 +19,7 @@ from llm_router import main, models
 from llm_router.auth.keys import clear_key_cache
 from llm_router.auth.tokens import generate_client_key, hash_token
 from llm_router.bootstrap import bootstrap_admin
-from llm_router.config import get_settings
+from llm_router.config import Settings, get_settings
 from llm_router.db import get_engine, get_session_factory
 from llm_router.logging_config import REDACTED, redact_headers
 from llm_router.main import app
@@ -310,6 +312,271 @@ def test_rate_limit_returns_429_envelope_on_v1():
         settings.rate_limit_per_key_per_min = prev
         ratelimit.reset_rate_limiter()
         clear_key_cache()
+
+
+# --------------------------------------------------------------------------- per-address caps (#212)
+def test_address_caps_ship_on_for_unauthenticated_traffic_only():
+    """The decided defaults (#212): keyless and bad-credential traffic is capped per address out
+    of the box, while credentialed traffic is not — one address is often a whole office behind a
+    NAT, so that cap is an operator's choice.
+
+    Asserted from the field defaults rather than this process's settings: conftest zeroes both
+    knobs so the suite, which presents a single address, cannot throttle itself.
+    """
+    fields = Settings.model_fields
+    assert fields["rate_limit_per_ip_unauth_per_min"].default > 0
+    assert fields["rate_limit_per_ip_per_min"].default == 0
+
+
+def test_unauthenticated_ip_bucket_is_per_address():
+    ratelimit.reset_rate_limiter()
+    settings = get_settings()
+    prev = settings.rate_limit_per_ip_unauth_per_min
+    settings.rate_limit_per_ip_unauth_per_min = 2
+    try:
+        for _ in range(2):
+            ratelimit.check_unauthenticated_ip_rate("203.0.113.1")  # within capacity
+        with pytest.raises(OpenAIAPIError) as exc:
+            ratelimit.check_unauthenticated_ip_rate("203.0.113.1")
+        assert exc.value.status == 429
+        assert exc.value.code == "rate_limit_exceeded_unauth_ip"
+        # A second address has its own bucket and is unaffected by the first one being empty.
+        ratelimit.check_unauthenticated_ip_rate("203.0.113.2")
+    finally:
+        settings.rate_limit_per_ip_unauth_per_min = prev
+        ratelimit.reset_rate_limiter()
+
+
+def test_refund_returns_the_token_a_valid_credential_paid_for():
+    """Charged before the credential lookup, refunded when the key resolves — and the refund
+    cannot overfill the bucket, so a valid key cannot be used to bank credit against a flood."""
+    ratelimit.reset_rate_limiter()
+    settings = get_settings()
+    prev = settings.rate_limit_per_ip_unauth_per_min
+    settings.rate_limit_per_ip_unauth_per_min = 1
+    ip = "203.0.113.7"
+    try:
+        ratelimit.check_unauthenticated_ip_rate(ip)
+        with pytest.raises(OpenAIAPIError):
+            ratelimit.check_unauthenticated_ip_rate(ip)
+        ratelimit.refund_unauthenticated_ip_rate(ip)
+        ratelimit.check_unauthenticated_ip_rate(ip)  # the refund restored exactly one token
+        ratelimit.refund_unauthenticated_ip_rate(ip)
+        ratelimit.refund_unauthenticated_ip_rate(ip)  # ignored beyond capacity
+        ratelimit.check_unauthenticated_ip_rate(ip)
+        with pytest.raises(OpenAIAPIError):
+            ratelimit.check_unauthenticated_ip_rate(ip)
+    finally:
+        settings.rate_limit_per_ip_unauth_per_min = prev
+        ratelimit.reset_rate_limiter()
+
+
+def test_keyless_traffic_is_capped_per_address_on_v1():
+    _ensure_admin()
+    clear_key_cache()
+    ratelimit.reset_rate_limiter()
+    settings = get_settings()
+    prev = settings.rate_limit_per_ip_unauth_per_min
+    settings.rate_limit_per_ip_unauth_per_min = 2
+    try:
+        with TestClient(app) as c:
+            # Keyless requests are charged and still answered 401: the cap bounds the flood, it
+            # does not change the answer a single bad request gets.
+            for _ in range(2):
+                _assert_envelope(c.get("/v1/models"), 401, code="missing_key")
+            third = c.get("/v1/models")
+            _assert_envelope(third, 429, code="rate_limit_exceeded_unauth_ip")
+            assert "retry-after" in third.headers
+    finally:
+        settings.rate_limit_per_ip_unauth_per_min = prev
+        ratelimit.reset_rate_limiter()
+        clear_key_cache()
+
+
+def test_a_valid_key_is_never_capped_by_its_address():
+    """The constraint the maintainer added: key-holders must not be throttled for their address.
+
+    With the unauthenticated bucket at capacity 1, repeated credentialed requests still succeed —
+    each pays a token before the lookup and gets it back — and the address's bucket is only spent
+    once keyless traffic arrives.
+    """
+    _ensure_admin()
+    clear_key_cache()
+    ratelimit.reset_rate_limiter()
+    key = _create_key(_admin_id())
+    settings = get_settings()
+    prev = settings.rate_limit_per_ip_unauth_per_min
+    settings.rate_limit_per_ip_unauth_per_min = 1
+    try:
+        with TestClient(app) as c:
+            headers = {"Authorization": f"Bearer {key}"}
+            for _ in range(4):
+                assert c.get("/v1/models", headers=headers).status_code == 200
+            _assert_envelope(c.get("/v1/models"), 401, code="missing_key")  # spends the one token
+            _assert_envelope(c.get("/v1/models"), 429, code="rate_limit_exceeded_unauth_ip")
+            assert c.get("/v1/models", headers=headers).status_code == 200  # still never charged
+    finally:
+        settings.rate_limit_per_ip_unauth_per_min = prev
+        ratelimit.reset_rate_limiter()
+        clear_key_cache()
+
+
+def test_the_key_cap_is_reported_before_the_address_cap():
+    """Precedence is a contract (#212): a legitimate client's rejection names its own key's cap."""
+    _ensure_admin()
+    clear_key_cache()
+    ratelimit.reset_rate_limiter()
+    key = _create_key(_admin_id())
+    settings = get_settings()
+    prev_key = settings.rate_limit_per_key_per_min
+    prev_ip = settings.rate_limit_per_ip_per_min
+    settings.rate_limit_per_key_per_min = 1
+    settings.rate_limit_per_ip_per_min = 1
+    try:
+        with TestClient(app) as c:
+            headers = {"Authorization": f"Bearer {key}"}
+            assert c.get("/v1/models", headers=headers).status_code == 200
+            _assert_envelope(c.get("/v1/models", headers=headers), 429, code="rate_limit_exceeded")
+    finally:
+        settings.rate_limit_per_key_per_min = prev_key
+        settings.rate_limit_per_ip_per_min = prev_ip
+        ratelimit.reset_rate_limiter()
+        clear_key_cache()
+
+
+def test_authenticated_address_cap_rejects_with_its_own_code():
+    """The opt-in knob has a distinct code, so the log can tell a per-IP refusal from a per-key one."""
+    _ensure_admin()
+    clear_key_cache()
+    ratelimit.reset_rate_limiter()
+    key = _create_key(_admin_id())
+    settings = get_settings()
+    prev = settings.rate_limit_per_ip_per_min
+    settings.rate_limit_per_ip_per_min = 1
+    try:
+        with TestClient(app) as c:
+            headers = {"Authorization": f"Bearer {key}"}
+            assert c.get("/v1/models", headers=headers).status_code == 200
+            second = c.get("/v1/models", headers=headers)
+            _assert_envelope(second, 429, code="rate_limit_exceeded_ip")
+            assert "retry-after" in second.headers
+    finally:
+        settings.rate_limit_per_ip_per_min = prev
+        ratelimit.reset_rate_limiter()
+        clear_key_cache()
+
+
+def test_forwarded_for_creates_a_bucket_only_when_trusted():
+    """A forged `X-Forwarded-For` must not buy a fresh bucket (#212's granularity decision).
+
+    With `trust_forwarded_for` off the socket address is the bucket, so changing the header does
+    not escape the cap. With it on the header is honoured, and two addresses are two buckets.
+    """
+    _ensure_admin()
+    clear_key_cache()
+    ratelimit.reset_rate_limiter()
+    settings = get_settings()
+    prev_unauth = settings.rate_limit_per_ip_unauth_per_min
+    prev_trust = settings.trust_forwarded_for
+    settings.rate_limit_per_ip_unauth_per_min = 2
+    try:
+        settings.trust_forwarded_for = False
+        with TestClient(app) as c:
+            for _ in range(2):
+                _assert_envelope(
+                    c.get("/v1/models", headers={"X-Forwarded-For": "203.0.113.1"}),
+                    401, code="missing_key",
+                )
+            # A different forged header is the same socket address, so it is already capped.
+            _assert_envelope(
+                c.get("/v1/models", headers={"X-Forwarded-For": "198.51.100.9"}),
+                429, code="rate_limit_exceeded_unauth_ip",
+            )
+
+        settings.trust_forwarded_for = True
+        ratelimit.reset_rate_limiter()
+        with TestClient(app) as c:
+            for _ in range(2):
+                _assert_envelope(
+                    c.get("/v1/models", headers={"X-Forwarded-For": "203.0.113.1"}),
+                    401, code="missing_key",
+                )
+            _assert_envelope(
+                c.get("/v1/models", headers={"X-Forwarded-For": "203.0.113.1"}),
+                429, code="rate_limit_exceeded_unauth_ip",
+            )
+            # Behind a real proxy the next client's address is genuinely its own bucket.
+            _assert_envelope(
+                c.get("/v1/models", headers={"X-Forwarded-For": "198.51.100.9"}),
+                401, code="missing_key",
+            )
+    finally:
+        settings.rate_limit_per_ip_unauth_per_min = prev_unauth
+        settings.trust_forwarded_for = prev_trust
+        ratelimit.reset_rate_limiter()
+        clear_key_cache()
+
+
+def test_address_cap_renders_the_anthropic_envelope_on_its_door():
+    """The cap lives in the shared auth dependency, so the Messages door gets its own shape (#163)."""
+    _ensure_admin()
+    clear_key_cache()
+    ratelimit.reset_rate_limiter()
+    settings = get_settings()
+    prev = settings.rate_limit_per_ip_unauth_per_min
+    settings.rate_limit_per_ip_unauth_per_min = 1
+    try:
+        with TestClient(app) as c:
+            headers = {"anthropic-version": "2023-06-01"}
+            # That header selects the Anthropic door on this path, so even the 401 is rendered
+            # there — the OpenAI envelope assertion would be the wrong shape to expect.
+            first = c.get("/v1/models", headers=headers)
+            assert first.status_code == 401, first.text  # charged
+            assert first.json()["type"] == "error", first.json()
+            resp = c.get("/v1/models", headers=headers)
+            assert resp.status_code == 429, resp.text
+            body = resp.json()
+            assert body["type"] == "error", body
+            assert body["error"]["type"] == "rate_limit_error", body
+            assert "retry-after" in resp.headers
+    finally:
+        settings.rate_limit_per_ip_unauth_per_min = prev
+        ratelimit.reset_rate_limiter()
+        clear_key_cache()
+
+
+def test_address_bucket_store_is_bounded_and_pruned():
+    """The limiter must not become the memory DoS it exists to prevent (#212's memory bound)."""
+    ratelimit.reset_rate_limiter()
+    settings = get_settings()
+    prev = settings.rate_limit_per_ip_unauth_per_min
+    settings.rate_limit_per_ip_unauth_per_min = 5
+    try:
+        monkey_bound = 16
+        original = ratelimit._MAX_IP_BUCKETS
+        ratelimit._MAX_IP_BUCKETS = monkey_bound
+        try:
+            # Every distinct address gets a bucket; the store must not grow with them. The
+            # 429s from re-visiting an exhausted address are expected, not part of the claim.
+            for i in range(200):
+                with contextlib.suppress(OpenAIAPIError):
+                    ratelimit.check_unauthenticated_ip_rate(f"203.0.113.{i % 251}")
+            assert ratelimit.ip_bucket_count() <= monkey_bound
+        finally:
+            ratelimit._MAX_IP_BUCKETS = original
+
+        # A bucket idle past one refill window is full again, so keeping it proves nothing: the
+        # prune runs on the way in and bounds the store as addresses churn.
+        ratelimit.reset_rate_limiter()
+        stale_key = "203.0.113.200"
+        ratelimit._unauth_ip_buckets[stale_key] = ratelimit._Bucket(
+            tokens=0.0, updated=time.monotonic() - 120.0
+        )
+        ratelimit.check_unauthenticated_ip_rate("203.0.113.201")
+        assert stale_key not in ratelimit._unauth_ip_buckets
+    finally:
+        settings.rate_limit_per_ip_unauth_per_min = prev
+        ratelimit.reset_rate_limiter()
 
 
 # --------------------------------------------------------------------------- readiness / drain (§13)
