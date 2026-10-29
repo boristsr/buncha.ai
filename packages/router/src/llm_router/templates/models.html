@@ -3,105 +3,200 @@
 {% block title %}Model Browser — LLM Router{% endblock %}
 {% block content %}
   <h1>Model Browser</h1>
+  {# One link builder, so switching view or door keeps the identity and privacy filters, and every
+     control here is a page-level GET — never nested in another form (#102). #}
+  {% macro href(view_now, door_now) -%}
+    /models?view={{ view_now }}&protocol={{ door_now }}
+    {%- if as_user %}&as_user={{ as_user | urlencode }}{% endif %}
+    {%- if privacy %}&privacy=on{% endif %}
+  {%- endmacro %}
+
   <p class="muted">
-    Models the router currently advertises to your keys through <code>/v1/models</code>. Copy the exact
-    <strong>id</strong> into your code as the request's <code>model</code> field. Concrete ids are
-    namespaced <code>server/model</code>, virtual profiles <code>username/profile</code>. A key in private
-    mode sees only the models on servers its owner owns.
+    Two questions, one catalog (#238). <em>Requestable now</em> answers what a caller can paste into a
+    client: it is the same read as <code>/v1/models</code> for the door and the account chosen below, so
+    an id copied here is an id the router accepts. <em>All known rows</em> answers what the fleet holds —
+    every model row this account can see, including the ones no request can reach, each labelled with the
+    reason rather than hidden.
   </p>
 
-  <h2>Concrete models</h2>
-  <p class="muted">
-    <em>Tok/s avg</em> is this model's mean per-request rate on that server over the last
-    {{ speed_hours }} h, as prefill / decode / output{% if not user.is_admin %} — from your own
-    requests{% endif %}. <em>Cold</em> means fewer than {{ speed_min_samples }} served requests, so
-    a cold model is never ranked on one sample; <em>no text</em> means fewer than that many of its
-    replies generated at least {{ speed_min_text_tokens }} tokens, which measures scheduling rather
-    than generation (#216). Neither is a zero — a measured rate prints as a number.
+  <p class="filterbar">
+    Show:
+    <a class="chip {% if view == 'key' %}chip-active{% endif %}" href="{{ href('key', protocol) }}">Requestable now</a>
+    <a class="chip {% if view == 'all' %}chip-active{% endif %}" href="{{ href('all', protocol) }}">All known rows</a>
+    · Door:
+    <a class="chip {% if protocol == 'openai' %}chip-active{% endif %}" href="{{ href(view, 'openai') }}">OpenAI /v1</a>
+    <a class="chip {% if protocol == 'anthropic' %}chip-active{% endif %}" href="{{ href(view, 'anthropic') }}">Anthropic Messages</a>
+    <span class="muted">({% if viewing_as_other %}as {{ identity_label }}{% else %}as you{% endif %}{% if privacy %}, as a privacy-mode key{% endif %})</span>
   </p>
-  {% if concrete %}
-    <div class="table-scroll">
-    <table class="data model-browser">
-      <thead>
-        <tr><th>Model id</th><th>Server</th><th>Engine</th><th>Status</th><th>Context</th><th>Capabilities</th><th title="How this row answers a capability question (#64): what an operator declares here beats what a wire was observed doing, and both beat the engine's own answer in the Capabilities column beside it. An explicit no removes the model from a request that needs that capability; no answer yet only ranks it below one that says yes.">Declared / observed</th><th class="num">Tok/s avg ({{ speed_hours }} h)</th><th></th></tr>
-      </thead>
-      <tbody>
-        {% for m in concrete %}
-          <tr>
-            <td><code class="copyable">{{ m.public_id }}</code></td>
-            <td>{{ m.server }}</td>
-            <td>{{ (m.engine_type | engine_label) or '—' }}</td>
-            <td>{{ m.status }}</td>
-            <td>{{ m.context_length if m.context_length is not none else '—' }}</td>
-            <td>{{ (m.capabilities_json | cap_list) or '—' }}</td>
-            <td>{{ (m.capability_overlay_json | cap_overlay_notes) or '—' }}</td>
-            {# #202: the per-(server, model) average the model catalog already reports (#86),
-               #216: with the missing gate named rather than three dashes. #}
-            {% set sp = model_speeds.get((m.server_id, m.model_id)) %}
-            <td class="num">{{ speed_cell(sp, speed_min_samples, speed_min_text_tokens, speed_hours) }}</td>
-            <td><button type="button" class="link copy-btn" data-copy="{{ m.public_id }}">Copy</button></td>
-          </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-    </div>
-  {% else %}
+
+  <form method="get" action="/models" class="cost-filter">
+    <input type="hidden" name="view" value="{{ view }}">
+    <input type="hidden" name="protocol" value="{{ protocol }}">
+    {% if user.is_admin %}
+      {# An admin diagnostic: render another account's requestable list to answer "why can't this
+         user request this id?". Read-only — it changes no share state (#141, #243) and shows no
+         secret material. #241's rule: the picker names an account, it never lists anyone else's keys. #}
+      <label>View as
+        <input type="search" name="as_user" value="{{ as_user }}" placeholder="username, blank means you">
+      </label>
+    {% endif %}
+    <label title="Privacy mode is the only thing that ever distinguishes a key from the account that owns it: such a key routes only to servers its owner owns. Sharing and profile access are per account, never per key (#238).">
+      <input type="checkbox" name="privacy" value="on" {% if privacy %}checked{% endif %}>
+      As a privacy-mode key
+    </label>
+    <button type="submit">Apply</button>
+    {% if as_user or privacy %}
+      <a href="/models?view={{ view }}&protocol={{ protocol }}">reset filters</a>
+    {% endif %}
+  </form>
+
+  {% if notice %}
+    <p class="muted">{{ notice }}</p>
+  {% endif %}
+
+  {% if view == 'all' %}
+    <h2>All known model rows</h2>
     <p class="muted">
-      No live models are advertised yet. Register a server (or wait for a health probe) and
-      its advertised models will appear here.
+      Every model row on the servers this account can see — offline and switched-off servers included,
+      and rows the engine has stopped advertising (#88). A row that cannot be requested at the selected
+      door keeps its place and states the reason, because "why can't I request this one" is what this
+      view is for. Rows belonging to a removed server are not listed here; the Servers page keeps those.
     </p>
-  {% endif %}
-
-  <h2>Bare model ids</h2>
-  <p class="muted">
-    Each engine's own model id, without the <code>server/</code> prefix. One bare id hosted by several
-    servers becomes a single row, with every server offering it named under <em>Servers</em>. A bare id is
-    requestable on its own: the router resolves it across the servers your key may use and picks one, so
-    which machine answers is its choice. Virtual profiles are not listed here. <em>Tok/s avg</em> pools
-    every server offering that id (prefill / decode / output over the last {{ speed_hours }} h).
-  </p>
-  {% if bare %}
-    <div class="table-scroll">
-    <table class="data model-browser">
-      <thead><tr><th>Bare model id</th><th>Servers offering it</th><th class="num">Tok/s avg ({{ speed_hours }} h)</th><th></th></tr></thead>
-      <tbody>
-        {% for b in bare %}
-          <tr>
-            <td><code class="copyable">{{ b.model_id }}</code></td>
-            <td>{{ b.servers | join(', ') }}</td>
-            {# #202: per-model averages across every authorized server hosting this id. #}
-            {% set sp = model_speeds_bare.get(b.model_id) %}
-            <td class="num">{{ speed_cell(sp, speed_min_samples, speed_min_text_tokens, speed_hours) }}</td>
-            <td><button type="button" class="link copy-btn" data-copy="{{ b.model_id }}">Copy</button></td>
-          </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-    </div>
+    {% if fleet %}
+      <div class="table-scroll">
+      <table class="data model-browser">
+        <thead>
+          <tr><th>Model id</th><th>Server</th><th>Engine</th><th>Row status</th><th>At this door</th><th>Why not</th><th>Capabilities</th><th title="How this row answers a capability question (#64): what an operator declares here beats what a wire was observed doing, and both beat the engine's own answer in the Capabilities column beside it. An explicit no removes the model from a request that needs that capability; no answer yet only ranks it below one that says yes.">Declared / observed</th><th></th></tr>
+        </thead>
+        <tbody>
+          {% for m in fleet %}
+            <tr>
+              {# A row that cannot be requested is not a copyable id: presenting one is the bug (#238). #}
+              <td>{% if m.requestable %}<code class="copyable">{{ m.public_id }}</code>{% else %}<code class="muted">{{ m.public_id }}</code>{% endif %}</td>
+              <td>{{ m.server }}</td>
+              <td>{{ (m.engine_type | engine_label) or '—' }}</td>
+              <td>{{ m.status }}</td>
+              <td>{% if m.requestable %}<span class="tag">requestable</span>{% else %}<span class="muted">not here</span>{% endif %}</td>
+              <td>{% if m.reasons %}{{ m.reasons | join('; ') }}{% else %}—{% endif %}</td>
+              <td>{{ (m.capabilities_json | cap_list) or '—' }}</td>
+              <td>{{ (m.capability_overlay_json | cap_overlay_notes) or '—' }}</td>
+              {# Only a requestable id gets a copy control: handing out an id that 404s is the bug (#238). #}
+              <td>{% if m.requestable %}<button type="button" class="link copy-btn" data-copy="{{ m.public_id }}">Copy</button>{% endif %}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      </div>
+    {% else %}
+      <p class="muted">No model rows are known on the servers this account can see.</p>
+    {% endif %}
   {% else %}
-    <p class="muted">No concrete models are advertised yet.</p>
-  {% endif %}
+    <h2>Requestable now</h2>
+    <p class="muted">
+      These ids are what <code>/v1/models</code> answers for the selected door and account, so a copied
+      id routes: a model the engine stopped advertising (#88), one the server's access control hides
+      (#99), and one on a server that does not speak this door (#192) are absent here exactly as they are
+      absent from the wire. Look at <em>All known rows</em> for those.
+    </p>
+    <p class="muted">
+      <em>Tok/s avg</em> is this model's mean per-request rate on that server over the last
+      {{ speed_hours }} h, as prefill / decode / output{% if not user.is_admin %} — from your own
+      requests{% endif %}. <em>Cold</em> means fewer than {{ speed_min_samples }} served requests, so
+      a cold model is never ranked on one sample; <em>no text</em> means fewer than that many of its
+      replies generated at least {{ speed_min_text_tokens }} tokens, which measures scheduling rather
+      than generation (#216). Neither is a zero — a measured rate prints as a number.
+    </p>
+    {% if concrete %}
+      <div class="table-scroll">
+      <table class="data model-browser">
+        <thead>
+          <tr><th>Model id</th><th>Server</th><th>Engine</th><th>Status</th><th>Context</th><th>Capabilities</th><th title="How this row answers a capability question (#64): what an operator declares here beats what a wire was observed doing, and both beat the engine's own answer in the Capabilities column beside it. An explicit no removes the model from a request that needs that capability; no answer yet only ranks it below one that says yes.">Declared / observed</th><th class="num">Tok/s avg ({{ speed_hours }} h)</th><th></th></tr>
+        </thead>
+        <tbody>
+          {% for m in concrete %}
+            <tr>
+              <td><code class="copyable">{{ m.public_id }}</code></td>
+              <td>{{ m.server }}</td>
+              <td>{{ (m.engine_type | engine_label) or '—' }}</td>
+              <td>{{ m.status }}</td>
+              <td>{{ m.context_length if m.context_length is not none else '—' }}</td>
+              <td>{{ (m.capabilities_json | cap_list) or '—' }}</td>
+              <td>{{ (m.capability_overlay_json | cap_overlay_notes) or '—' }}</td>
+              {# #202: the per-(server, model) average the model catalog already reports (#86),
+                 #216: with the missing gate named rather than three dashes. #}
+              {% set sp = model_speeds.get((m.server_id, m.model_id)) %}
+              <td class="num">{{ speed_cell(sp, speed_min_samples, speed_min_text_tokens, speed_hours) }}</td>
+              <td><button type="button" class="link copy-btn" data-copy="{{ m.public_id }}">Copy</button></td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      </div>
+    {% else %}
+      <p class="muted">
+        Nothing is requestable on this door for this account. A server that is offline, switched off,
+        or missing from this account's access contributes nothing here — <em>All known rows</em> says
+        which of those it is.
+      </p>
+    {% endif %}
 
-  <h2>Virtual profiles</h2>
-  {% if profiles %}
-    <p class="muted">Request these as <code>username/profile</code>; the router picks a concrete model from the pool.</p>
-    <div class="table-scroll">
-    <table class="data model-browser">
-      <thead><tr><th>Profile id</th><th>Strategy</th><th>Owner</th><th></th></tr></thead>
-      <tbody>
-        {% for p in profiles %}
-          <tr>
-            <td><code class="copyable">{{ p.public_id }}</code></td>
-            <td>{{ p.strategy }}</td>
-            <td>{{ 'you' if p.own else p.owner }}</td>
-            <td><button type="button" class="link copy-btn" data-copy="{{ p.public_id }}">Copy</button></td>
-          </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-    </div>
-  {% else %}
-    <p class="muted">No virtual profiles yet.</p>
+    <h2>Bare model ids</h2>
+    <p class="muted">
+      Each engine's own model id, without the <code>server/</code> prefix. One bare id hosted by several
+      servers becomes a single row, with every server offering it named under <em>Servers</em>. A bare id is
+      requestable on its own: the router resolves it across the servers your key may use and picks one, so
+      which machine answers is its choice. Virtual profiles are not listed here. <em>Tok/s avg</em> pools
+      every server offering that id (prefill / decode / output over the last {{ speed_hours }} h).
+    </p>
+    {% if bare %}
+      <div class="table-scroll">
+      <table class="data model-browser">
+        <thead><tr><th>Bare model id</th><th>Servers offering it</th><th class="num">Tok/s avg ({{ speed_hours }} h)</th><th></th></tr></thead>
+        <tbody>
+          {% for b in bare %}
+            <tr>
+              <td><code class="copyable">{{ b.model_id }}</code></td>
+              <td>{{ b.servers | join(', ') }}</td>
+              {# #202: per-model averages across every authorized server hosting this id. #}
+              {% set sp = model_speeds_bare.get(b.model_id) %}
+              <td class="num">{{ speed_cell(sp, speed_min_samples, speed_min_text_tokens, speed_hours) }}</td>
+              <td><button type="button" class="link copy-btn" data-copy="{{ b.model_id }}">Copy</button></td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      </div>
+    {% else %}
+      <p class="muted">No concrete models are advertised yet.</p>
+    {% endif %}
+
+    <h2>Virtual profiles</h2>
+    {% if protocol == 'anthropic' %}
+      <p class="muted">
+        The Anthropic Messages door lists concrete engine models only: a pool id is a router construct,
+        not a model an engine hosts, so the wire never presents one here (#163). Switch the door back to
+        OpenAI to see the pools this account may request.
+      </p>
+    {% elif profiles %}
+      <p class="muted">Request these as <code>username/profile</code>; the router picks a concrete model from the pool.</p>
+      <div class="table-scroll">
+      <table class="data model-browser">
+        <thead><tr><th>Profile id</th><th>Strategy</th><th>Owner</th><th></th></tr></thead>
+        <tbody>
+          {% for p in profiles %}
+            <tr>
+              <td><code class="copyable">{{ p.public_id }}</code></td>
+              <td>{{ p.strategy }}</td>
+              <td>{{ 'this account' if p.own else p.owner }}</td>
+              <td><button type="button" class="link copy-btn" data-copy="{{ p.public_id }}">Copy</button></td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      </div>
+    {% else %}
+      <p class="muted">No virtual profiles yet.</p>
+    {% endif %}
   {% endif %}
 
   <script>

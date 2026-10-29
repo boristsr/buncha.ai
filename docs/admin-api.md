@@ -822,6 +822,34 @@ your word in place.
 
 Both are scoped like the server CRUD surface: an admin sees every server, a normal user only their own.
 
+### Model Browser (`GET /models`, web page) — two questions, one catalog (#238)
+
+The page used to answer both questions with one wider read, so it listed ids that `GET /v1/models`
+hides and routing refuses: an id copied off it 404'd. It now answers them separately.
+
+- **Requestable now** (default) — the ids a caller can paste into a client. It walks the same read as
+  the wire's `GET /v1/models` for the door and the account being viewed (`proxy/advertised.py`), so a
+  tombstoned row (#88), a model hidden by the server's access control (#99), and a model on a server
+  that does not speak the selected door (#192) are absent exactly as they are absent from the listing.
+  `tests/test_model_browser.py` compares the page's ids with that account's `/v1/models` output on both
+  doors; the equality is a test, not a claim.
+- **All known rows** — the inventory: every model row on every server this account may see at all
+  (an operator sees the fleet, a normal account sees its own plus what is shared to it), including
+  offline and switched-off servers and tombstoned rows. A row that cannot be requested keeps its place
+  and states the reason — "the engine no longer advertises it (#88)", "not shared with this account",
+  "switched off by its operator (#33)", "offline right now…", "reachable only over the Anthropic
+  door…", "hidden by the model access control on this server (#99)" — and gets no copy control.
+- **Door** (`?protocol=openai|anthropic`, OpenAI by default) mirrors the wire's rule, where the
+  `anthropic-version` header decides it: the Messages view lists concrete engine models only and omits
+  profile ids, because that is what a client on that wire actually gets (#163).
+- **Identity** (`?as_user=<username>`) renders another account's view, for an admin only: a read-only
+  diagnostic for "why can't this user request `server/model`?" that changes no share state (#141, #243)
+  and exposes no secret material. A non-admin passing it is ignored.
+- **Privacy preview** (`?privacy=on`) narrows to servers the identity owns. Privacy mode is the only
+  thing that ever distinguishes a key from the account owning it — sharing and profile access are per
+  account, never per key — so this one toggle reproduces any privacy-mode key's narrower list without
+  enumerating anyone's keys (#241).
+
 ### Users (`/users`) — admin only
 - `GET /users` (add `?deleted=active|deleted|all`; the default `all` includes tombstones),
   `POST /users` `{username, password, email, is_admin}`, `GET/PATCH /users/{id}`.

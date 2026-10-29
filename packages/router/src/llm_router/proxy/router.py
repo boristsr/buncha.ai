@@ -45,7 +45,6 @@ from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..auth.keys import KeyPrincipal, require_client_key
-from ..capabilities import merge_views
 from ..config import get_settings
 from ..db import session_scope
 from ..engine_keys import EngineKeyUnreadable, misconfigured_error
@@ -64,14 +63,13 @@ from ..routing.scheduler import Slot, acquire_slot, scheduler_registry
 from ..routing.scoring import rank_candidates
 from ..routing.virtual import order_pool
 from . import multipart
+from .advertised import advertised_entries, advertised_view, servers_at_door
 from .eligibility import (
-    accessible_profiles,
     authorized_servers,
     capability_denied,
     capability_view,
     is_live,
     model_is_available,
-    profile_candidates,
     resolve_candidates_full,
 )
 from .errors import OpenAIAPIError
@@ -1514,24 +1512,6 @@ async def moderations(
     return await _handle(request, principal, db, "/v1/moderations")
 
 
-def _advertised(rows: list[ServerModel], protocol: str) -> tuple[dict[str, bool], int | None]:
-    """What one advertised id may claim on ``protocol``: its capabilities and its context window.
-
-    A single row answers for itself. Several — a bare id hosted on more than one server, or a
-    virtual profile's pool — answer the way the router would actually behave for that id: a
-    capability counts as available when any host claims it (a request needing it reaches that host)
-    and as unavailable only when every host denies it (the router refuses), while the window is the
-    smallest across hosts, because routing does not narrow by context and anything larger is a lie
-    (#64 comment 5018). An unknown window is ``None`` rather than ``0``, or one engine that
-    publishes nothing would drag every bare id's advertised minimum to zero; an unanswered
-    capability stays absent rather than ``false``, which is also how the hot path reads it.
-    """
-    views = [capability_view(sm, protocol) for sm in rows]
-    caps = merge_views(views) if len(rows) > 1 else (views[0] if views else {})
-    windows = [sm.context_length for sm in rows if sm.context_length is not None]
-    return caps, min(windows) if windows else None
-
-
 @router.get("/models")
 async def list_models(
     request: Request,
@@ -1556,73 +1536,47 @@ async def list_models(
     ``embedding: false`` because that wire has no embeddings endpoint — unless the operator declares
     the opposite in ``declared``, which outranks the door's observation, and a door the probe never
     detected inherits the engine's floor instead of answering false. A virtual profile's entry
-    describes its pool — see ``_advertised``. Both keys are present even when nothing is known:
-    ``{}`` and ``null`` mean "not advertised", never "cannot". Neither shape lists a row the router
-    would not route: a tombstoned model (#88) and one blocked by its server's availability mode (#99)
-    are absent from both.
+    describes its pool — see ``advertised.advertised_view``. Both keys are present even when nothing
+    is known: ``{}`` and ``null`` mean "not advertised", never "cannot". Neither shape lists a row the
+    router would not route: a tombstoned model (#88) and one blocked by its server's availability
+    mode (#99) are absent from both.
+
+    The read itself lives in ``proxy/advertised.py``, shared with the admin Model Browser (#238): the
+    page's "Requestable now" list is this listing, so an id copied off that page routes here.
     """
     protocol = ANTHROPIC if request.headers.get("anthropic-version") else OPENAI
-    servers = [
-        s for s in await authorized_servers(db, principal)
-        if protocol in parse_protocols(s.protocols_json)
-    ]
-    data: dict[str, dict] = {}
-    if servers:
-        server_names = {s.id: s.name for s in servers}
-        server_by_id = {s.id: s for s in servers}
-        rows = (
-            await db.exec(
-                select(ServerModel).where(
-                    ServerModel.server_id.in_(list(server_names)),
-                    ServerModel.deleted_at.is_(None),  # tombstoned models are not presented (#88)
-                )
-            )
-        ).all()
-        for sm in rows:
-            name = server_names.get(sm.server_id)
-            if not name:
-                continue
-            # #99: a model blocked by its server's availability mode is not advertised.
-            if not model_is_available(server_by_id[sm.server_id], sm.model_id):
-                continue
-            public = public_id(name, sm.model_id)
-            caps, ctx = _advertised([sm], protocol)
-            if protocol == ANTHROPIC:
-                data.setdefault(public, {
-                    "type": "model", "id": public, "display_name": sm.model_id,
-                    "created_at": sm.updated_at.isoformat(),
-                    "capabilities": caps, "context_length": ctx,
-                })
-            else:
-                data.setdefault(public, {
-                    "id": public, "object": "model", "owned_by": name,
-                    "created": int(sm.updated_at.timestamp()),
-                    "capabilities": caps, "context_length": ctx,
-                })
+    servers = servers_at_door(await authorized_servers(db, principal), protocol)
+    entries = await advertised_entries(db, servers, principal.user_id, protocol)
+
+    items: list[dict] = []
+    data: list[dict] = []
+    for entry in entries:
+        caps, ctx = advertised_view(entry.rows, protocol)
+        if protocol == ANTHROPIC:
+            if entry.is_profile or entry.updated_at is None:
+                continue  # the Messages door lists engine models only (#163)
+            items.append({
+                "type": "model", "id": entry.public_id, "display_name": entry.model_id,
+                "created_at": entry.updated_at.isoformat(),
+                "capabilities": caps, "context_length": ctx,
+            })
+        else:
+            data.append({
+                "id": entry.public_id, "object": "model", "owned_by": entry.owner,
+                # A pool has no engine-side revision of its own, so it reports epoch 0, as before.
+                "created": int(entry.updated_at.timestamp()) if entry.updated_at else 0,
+                "capabilities": caps, "context_length": ctx,
+            })
     if protocol == ANTHROPIC:
         # Sorted by id so first_id/last_id are stable across calls (no pagination in v1).
-        items = sorted(data.values(), key=lambda e: e["id"])
+        items.sort(key=lambda e: e["id"])
         return {
             "data": items,
             "has_more": False,
             "first_id": items[0]["id"] if items else None,
             "last_id": items[-1]["id"] if items else None,
         }
-    # The call wants the *user id*: passing the principal object made owner-scope profiles
-    # fail the equality check and vanish from the list (latent bug, found by the #99 tests —
-    # only share_scope==all profiles ever appeared here).
-    for profile in await accessible_profiles(db, principal.user_id):
-        owner = await db.get(User, profile.owner_id)
-        if not owner:
-            continue
-        public = public_id(owner.username, profile.name)
-        # What the pool may claim is what its dispatchable members have in common (#64 comment
-        # 5018's never-a-lie rule); a pool with nothing resolvable on this door says nothing.
-        members = await profile_candidates(db, servers, profile, protocol) if servers else []
-        caps, ctx = _advertised([sm for _, sm in members], protocol)
-        data[public] = {"id": public, "object": "model", "owned_by": owner.username, "created": 0,
-                        "capabilities": caps, "context_length": ctx}
-    return {"object": "list", "data": list(data.values())}
+    return {"object": "list", "data": data}
 
 
 @router.get("/models/{model_id:path}")
@@ -1658,7 +1612,7 @@ async def retrieve_model(
                 "invalid_request_error", code="model_not_found", param="model",
             )
         owner = await db.get(User, profile.owner_id)
-        caps, ctx = _advertised([sm for _, sm in cands], protocol)
+        caps, ctx = advertised_view([sm for _, sm in cands], protocol)
         return {
             "id": public_id(owner.username, profile.name) if owner else model_id,
             "object": "model", "created": 0,
@@ -1666,7 +1620,7 @@ async def retrieve_model(
             "capabilities": caps, "context_length": ctx,
         }
     server, sm = cands[0]
-    caps, ctx = _advertised([sm for _, sm in cands], protocol)
+    caps, ctx = advertised_view([sm for _, sm in cands], protocol)
     public = public_id(server.name, sm.model_id)
     if protocol == ANTHROPIC:
         return {

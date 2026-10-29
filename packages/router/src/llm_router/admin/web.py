@@ -67,17 +67,19 @@ from ..names import (
 )
 from ..net import client_ip
 from ..notify import UserRegistrationPending, emit
+from ..proxy.advertised import advertised_entries, servers_at_door
 from ..proxy.discovery import discover_server
 from ..proxy.eligibility import (
     accessible_profiles,
     authorized_servers,
+    is_live,
     model_is_available,
     resolve_candidates_full,
     selected_model_ids,
 )
 from ..proxy.engines import CAP_KEYS
 from ..proxy.errors import OpenAIAPIError
-from ..proxy.protocols import ANTHROPIC, OPENAI, stored_protocols
+from ..proxy.protocols import ANTHROPIC, OPENAI, parse_protocols, stored_protocols
 from ..proxy.ssrf import validate_engine_url
 from ..security import (
     MIN_PASSWORD_LEN,
@@ -2754,93 +2756,210 @@ async def model_params_apply(
 
 
 # --------------------------------------------------------------------------- model browser (§6.5)
+def _unrequestable_reasons(
+    server: Server, row: ServerModel, door: str, *, routable: set[int]
+) -> list[str]:
+    """Why this row is not requestable at ``door``, in the order the router would refuse it (#238).
+
+    Each entry is a rule the wire already enforces, restated for the fleet view rather than invented:
+    the question an operator brings to *All known rows* is "why can't I request this one", and the
+    answer is nearly always one of these facts. A row is never silently dropped there, so the reason
+    is the whole point of the column. ``routable`` is the set of servers a request from this account
+    could actually reach — the inventory deliberately shows servers outside it, which is why access
+    needs naming here rather than being enforced by the query.
+    """
+    reasons: list[str] = []
+    if row.deleted_at is not None:
+        reasons.append("the engine no longer advertises it (#88)")
+    if server.id not in routable:
+        reasons.append("not shared with this account")
+    if not server.enabled:
+        reasons.append("switched off by its operator (#33)")
+    elif not is_live(server):
+        reasons.append("offline right now, so there is no route to it")
+    if door not in parse_protocols(server.protocols_json):
+        # #239: an empty probe result is *unknown*, not "OpenAI only", so it is reported as such —
+        # routing still sends such a server OpenAI traffic, which is why it is requestable there.
+        spoken = ", ".join(sorted(stored_protocols(server.protocols_json))) or "no protocol probe yet"
+        other = "Anthropic Messages" if door == OPENAI else "OpenAI"
+        reasons.append(f"reachable only over the {other} door; this server reports {spoken}")
+    if not model_is_available(server, row.model_id):
+        reasons.append("hidden by the model access control on this server (#99)")
+    return reasons
+
+
+async def _inventory_servers(db: AsyncSession, identity: User, *, privacy: bool) -> list[Server]:
+    """Every server this account may see at all, reachable or not — the fleet view's scope (#238).
+
+    The routing rule is deliberately *not* used for this: it drops the servers a request cannot reach,
+    and the inventory exists to show those rows and say why. So the scope is the Servers page's own
+    rule — an operator's whole fleet, a normal account's own servers plus what is shared to it — with
+    tombstoned servers left out (their models stay on the Servers page, not here). ``privacy`` narrows
+    to servers this account owns, exactly as a privacy-mode key does.
+    """
+    stmt = select(Server).where(Server.deleted_at.is_(None)).order_by(Server.id)
+    if not identity.is_admin:
+        granted = (
+            select(ServerUser.server_id)
+            .where(ServerUser.server_id == Server.id, ServerUser.user_id == identity.id)
+            .exists()
+        )
+        stmt = stmt.where(or_(
+            Server.owner_id == identity.id,
+            Server.share_scope == ShareScope.all,
+            granted,
+        ))
+    servers = list((await db.exec(stmt)).all())
+    if privacy:
+        servers = [s for s in servers if s.owner_id == identity.id]
+    return servers
+
+
 @router.get("/models")
 async def models_page(
     request: Request,
+    view: str = Query("key"),
+    protocol: str = Query(OPENAI),
+    as_user: str = Query(""),
+    privacy: bool = Query(False),
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
 ):
-    """Browse the models the router advertises via /v1/models, to copy exact ids into code.
+    """Model Browser — two questions over one catalog (#238).
 
-    Scoped to the viewer: concrete models on the live servers they may route to, plus every virtual
-    profile they can request by name. It is a browsing aid rather than a guarantee that a copied id
-    will route, and it is deliberately not the same read as ``GET /v1/models``: the availability mode
-    filter (#99) is applied here as it is there, but no door filter is, so a model only reachable on
-    the other wire is listed too; the principal is synthesized with `privacy_mode=False`, so a
-    privacy-mode key sees fewer servers than this page does; and a model the engine stopped
-    advertising is still listed until its row is tombstoned (#88), while the listing hides it and
-    routing refuses it. That last case is **#238**.
+    ``view=key`` (the default) answers *which ids can this caller paste into a client right now*. It
+    walks the same read as the client wire's ``GET /v1/models`` (``proxy/advertised.py``), for the
+    selected door and identity, so the list **is** that listing: a tombstoned row (#88), a model its
+    server's availability mode hides (#99) and a model on a server that does not speak the selected
+    door (#192) are absent here exactly as they are absent on the wire. The page used to be a wider
+    read than the wire — that gap is this ticket, and a test compares the two id sets.
+
+    ``view=all`` answers the other question, *what does the fleet have*: every model row on every
+    server this account may see at all — offline or switched-off servers included, tombstoned rows
+    included, and for an operator a server that is not shared with them — each non-requestable row
+    labelled with its reason instead of vanishing. Speeds, bare ids and profile ids are answers to the
+    first question, so this view does not carry them.
+
+    Filters: ``protocol`` picks the door, OpenAI by default — the same rule the wire applies from the
+    ``anthropic-version`` header, so the Messages view lists concrete engine models only and omits
+    virtual profiles (#163). ``privacy`` previews the identity as a privacy-mode key: that flag is the
+    only thing that ever distinguishes a key from its owner, because sharing and profile access are
+    per user and never per key. ``as_user`` renders another account's view, for an admin only; it is a
+    read-only diagnostic that changes no share state (#141, #243), and a non-admin passing it is
+    ignored.
     """
     if user is None:
         return RedirectResponse("/login", status_code=303)
+    door = ANTHROPIC if protocol == ANTHROPIC else OPENAI
+    show_all = view == "all"
+
+    identity = user
+    notice: str | None = None
+    wanted = as_user.strip()
+    if wanted and user.is_admin:
+        found = (await db.exec(select(User).where(User.username == wanted))).first()
+        if found is None or found.deleted_at is not None:
+            notice = f"No active account named \"{wanted}\" — showing your own view instead."
+        else:
+            identity = found
+
     principal = KeyPrincipal(
-        key_id=0, user_id=user.id, priority=KeyPriority.medium,
-        privacy_mode=False, is_admin=user.is_admin,
+        key_id=0, user_id=identity.id, priority=KeyPriority.medium,
+        privacy_mode=privacy, is_admin=identity.is_admin,
     )
-    servers = await authorized_servers(db, principal)
-    server_names = {s.id: s.name for s in servers}
-    server_engine = {s.id: s.engine_type for s in servers}
+    # Key mode shows only what a request could reach, which is exactly what the wire lists. The fleet
+    # view is the account's inventory instead — offline, switched-off and unshared servers included —
+    # with the routable set kept beside it so a row's reason can name the access rule as well.
+    live = await authorized_servers(db, principal)
+    routable = {s.id for s in live}
+    servers = (
+        await _inventory_servers(db, identity, privacy=privacy)
+        if show_all else servers_at_door(live, door)
+    )
     server_by_id = {s.id: s for s in servers}
+
     concrete: list[dict] = []
-    if servers:
-        rows = (await db.exec(select(ServerModel).where(ServerModel.server_id.in_(list(server_names))))).all()
-        for sm in rows:
-            name = server_names.get(sm.server_id)
-            if not name:
-                continue
-            # #99: a model blocked by its server's availability mode is not advertised —
-            # hidden here exactly as /v1/models and the resolver hide it (this page exists to
-            # copy requestable ids, so a blocked id must not appear requestable).
-            if not model_is_available(server_by_id[sm.server_id], sm.model_id):
-                continue
-            concrete.append({
-                "public_id": public_id(name, sm.model_id),
-                "server": name,
+    bare: list[dict] = []
+    profiles: list[dict] = []
+    fleet: list[dict] = []
+
+    if show_all:
+        rows = (
+            await db.exec(
+                select(ServerModel).where(ServerModel.server_id.in_(list(server_by_id)))
+            )
+        ).all() if server_by_id else []
+        for sm in sorted(rows, key=lambda r: (server_by_id[r.server_id].name, r.model_id)):
+            server = server_by_id[sm.server_id]
+            reasons = _unrequestable_reasons(server, sm, door, routable=routable)
+            fleet.append({
+                "public_id": public_id(server.name, sm.model_id),
+                "server": server.name,
                 "server_id": sm.server_id,
                 "model_id": sm.model_id,
-                # #engine: the hosting server's detected family + this model's capability flags.
-                "engine_type": server_engine.get(sm.server_id),
+                "engine_type": server.engine_type,
                 "capabilities_json": sm.capabilities_json,
-                # #64: the operator's declared tags and each door's observation, shown apart from
-                # the engine's answer above — they outrank it, and a declared `false` is why a
-                # request needing that flag is refused rather than routed.
                 "capability_overlay_json": sm.capability_overlay_json,
                 "status": sm.status.value,
                 "context_length": sm.context_length,
+                "requestable": not reasons,
+                "reasons": reasons,
             })
-    concrete.sort(key=lambda c: c["public_id"])
+    else:
+        entries = await advertised_entries(db, servers_at_door(servers, door), identity.id, door)
+        for entry in entries:
+            if entry.is_profile:
+                profiles.append({
+                    "public_id": entry.public_id,
+                    "owner": entry.owner,
+                    "strategy": entry.strategy,
+                    "own": entry.owner == identity.username,
+                })
+                continue
+            host = server_by_id.get(entry.server_id) if entry.server_id is not None else None
+            if host is None:  # defensive: entries are built from this server set
+                continue
+            row = entry.rows[0]  # a concrete entry always carries exactly its own row (#238)
+            concrete.append({
+                "public_id": entry.public_id,
+                "server": host.name,
+                "server_id": host.id,
+                "model_id": entry.model_id,
+                # #engine: the hosting server's detected family + this model's capability flags.
+                "engine_type": host.engine_type,
+                "capabilities_json": row.capabilities_json,
+                # #64: the operator's declared tags and each door's observation, shown apart from
+                # the engine's answer above — they outrank it, and a declared `false` is why a
+                # request needing that flag is refused rather than routed.
+                "capability_overlay_json": row.capability_overlay_json,
+                "status": row.status.value,
+                "context_length": row.context_length,
+            })
+        concrete.sort(key=lambda c: c["public_id"])
 
-    # Bare engine ids (#34): the model id without the `server/` prefix. The same bare id hosted by
-    # several authorized servers is grouped into one row listing every server that offers it, so a
-    # repeated id is not duplicated. Virtual profiles are excluded — this is concrete engine ids
-    # only. A bare id is itself requestable: resolve_candidates_full matches it against concrete
-    # models across the viewer's authorized servers (and lets the router choose among them).
-    bare_map: dict[str, list[str]] = {}
-    for c in concrete:
-        bare_map.setdefault(c["model_id"], []).append(c["server"])
-    bare = [
-        {"model_id": mid, "servers": sorted(set(names))}
-        for mid, names in bare_map.items()
-    ]
-    bare.sort(key=lambda b: str(b["model_id"]))
+        # Bare engine ids (#34): the model id without the `server/` prefix. The same bare id hosted by
+        # several authorized servers is grouped into one row listing every server that offers it, so a
+        # repeated id is not duplicated. Virtual profiles are excluded — this is concrete engine ids
+        # only. A bare id is itself requestable: resolve_candidates_full matches it against concrete
+        # models across the viewer's authorized servers (and lets the router choose among them).
+        bare_map: dict[str, list[str]] = {}
+        for c in concrete:
+            if c["model_id"]:
+                bare_map.setdefault(str(c["model_id"]), []).append(str(c["server"]))
+        bare = [
+            {"model_id": mid, "servers": sorted(set(names))}
+            for mid, names in bare_map.items()
+        ]
+        bare.sort(key=lambda b: str(b["model_id"]))
+        profiles.sort(key=lambda p: str(p["public_id"]))
 
-    profiles: list[dict] = []
-    for p in await accessible_profiles(db, user.id):
-        owner = await db.get(User, p.owner_id)
-        if not owner:
-            continue
-        profiles.append({
-            "public_id": public_id(owner.username, p.name),
-            "owner": owner.username,
-            "name": p.name,
-            "strategy": p.strategy.value,
-            "own": p.owner_id == user.id,
-        })
-    profiles.sort(key=lambda p: p["public_id"])
     # #202: average tokens/sec for each concrete model on its own server, and for each bare id
     # across the servers offering it — the page used to have no speed columns at all.
     model_speeds, model_speeds_bare, speed_report = await _speed_maps(db, user)
     return render(request, "models.html", user=user, concrete=concrete, bare=bare, profiles=profiles,
+                  fleet=fleet, view="all" if show_all else "key", protocol=door,
+                  as_user=wanted, privacy=privacy, notice=notice,
+                  identity_label=identity.username, viewing_as_other=identity.id != user.id,
                   model_speeds=model_speeds, model_speeds_bare=model_speeds_bare,
                   speed_hours=_SPEED_WINDOW_HOURS, speed_min_samples=speed_report["min_samples"],
                   speed_min_text_tokens=speed_report["min_text_tokens"])

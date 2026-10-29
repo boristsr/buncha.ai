@@ -231,8 +231,8 @@ def merge_views(views: list[dict[str, bool]]) -> dict[str, bool]:
     host denies it, which is precisely when the router refuses the request with
     `capability_not_supported`; and absent when nobody has answered, because the router tries
     anyway and the engine's own answer is the client's. Context is aggregated the other way (the
-    ``min`` in `router._advertised`), because routing does not narrow by window — there the smallest
-    number is the only one that is never a lie (#64 comment 5018).
+    ``min`` in `advertised.advertised_view`), because routing does not narrow by window — there the
+    smallest number is the only one that is never a lie (#64 comment 5018).
     """
     out: dict[str, bool] = {}
     for flag in CAP_KEYS:
