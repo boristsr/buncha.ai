@@ -26,8 +26,10 @@ general answer; an absent key means *unknown*, never *unsupported* — that dist
 point of the column, and the eligibility policy built on it (#64) excludes a candidate only on an
 explicit ``false`` and merely ranks an unknown one last.
 
-Discovery never writes the overlay, so an operator's tag survives every health cycle exactly like
-the model params (#150) and the cost columns (#162) do.
+Discovery writes only the probe-owned keys of the ``protocols`` scope, and only on a fingerprint
+cycle — an ordinary health cycle leaves the overlay alone, so an operator's tag survives it exactly
+like the model params (#150) and the cost columns (#162) do. What does *not* survive is a door the
+re-probe can no longer answer for: see ``merge_probe_observations``.
 """
 from __future__ import annotations
 
@@ -170,7 +172,9 @@ def overlay_json(declared: dict[str, bool], protocols: dict[str, dict[str, bool]
 
 
 # Inside one door's observation map, the keys a discovery probe owns. Everything else in that scope
-# is the operator's word — the admin PATCH writes the same map — so a probe cycle must not erase it.
+# is the operator's word — `PATCH /admin/api/v1/model-capabilities/{row}` writes the same map — so a
+# probe cycle must not erase it. #239's decision is about the *server's* dialect list, which nobody
+# may write; this scope is per-model and stays the operator's to declare.
 PROBE_OWNED_KEYS: frozenset[str] = frozenset({"embedding"})
 
 
@@ -181,7 +185,9 @@ def merge_probe_observations(raw: str | None, doors: dict[str, dict[str, bool]])
     as stored: a probe may only write the keys it owns (``PROBE_OWNED_KEYS``). For a door the cycle
     did not probe, its own key is *dropped* rather than kept — a verdict from an earlier deployment
     must not survive the cycle that could no longer check it, and a stale ``false`` would go on
-    excluding a door the server regained, or would reappear if an admin pinned that door back.
+    excluding a door the server regained. That withdrawal is what a forced refresh does to a door it
+    can no longer answer for (#239's wording fix: the button promises model re-detection, and this
+    is the part of it nobody sees on the card).
 
     A probe's own key may overwrite an operator's claim about the same door, because an origin that
     does not mount the route is evidence rather than opinion. An operator who wants the last word

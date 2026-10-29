@@ -46,7 +46,6 @@ from ..models import (
     VirtualStrategy,
 )
 from ..names import SLUG_HINT, is_slug
-from ..proxy.protocols import KNOWN_PROTOCOLS, parse_protocols
 from ..proxy.ssrf import validate_engine_url
 from ..settings_runtime import set_runtime_setting
 from .name_checks import server_name_taken
@@ -131,24 +130,22 @@ def _display_name_entry(entry: dict) -> str | None:
     return str(raw).strip() or None
 
 
-def _protocols_entry(entry: dict, name: str, log) -> str:
-    """Stored protocols_json for a config entry (#192): an absent key stays "[]" (never
-    probed = OpenAI-only). Unknown protocol names are dropped with a warning — a typo in a
-    config document must not silently make a server unroutable on the protocol filter."""
-    raw = entry.get("protocols")
-    if raw is None:
-        return "[]"
-    if not isinstance(raw, list):
-        log.warning("config_server_protocols_skipped", name=name, reason="protocols is not a list")
-        return "[]"
-    names = {str(x).strip().lower() for x in raw if str(x).strip()}
-    unknown = sorted(names - set(KNOWN_PROTOCOLS))
-    if unknown:
+def note_stale_protocols(entry: dict, name: str, log) -> None:
+    """Ignore a `protocols` key on a server entry (#239), but say so in the import log.
+
+    Exports written before #239 carry `protocols`, and a config document is meant to stay
+    re-importable, so the key is not an error — it is dropped. It cannot be honoured either: what a
+    server speaks is what its engine's probe answered, and an import that pinned a dialect would put
+    words on someone's hardware that nothing verified, and would then be quietly rewritten by that
+    server's next fingerprint cycle. The warning is the whole point: an operator reading the log
+    learns the field is gone rather than assuming the fleet came back as declared.
+    """
+    if entry.get("protocols") is not None:
         log.warning(
-            "config_server_protocols_unknown", name=name, unknown=unknown,
-            known=list(KNOWN_PROTOCOLS),
+            "config_server_protocols_ignored",
+            name=name,
+            reason="wire protocols are reported by the engine probe, not configured (#239)",
         )
-    return json.dumps(sorted(names & set(KNOWN_PROTOCOLS)))
 
 
 async def build_config(db: AsyncSession) -> dict[str, Any]:
@@ -177,9 +174,10 @@ async def build_config(db: AsyncSession) -> dict[str, Any]:
             # #99: model availability control round-trips through the config document.
             "model_access_mode": s.model_access_mode.value,
             "model_selection": _selection_of(s),
-            # #192: the *effective* wire-protocol set (never-probed servers export as
-            # ["openai"], matching what routing honors).
-            "protocols": sorted(parse_protocols(s.protocols_json)),
+            # There is no `protocols` key (#239): what the engine speaks is a probe finding, not
+            # configuration, so it is not exported and an import cannot restate it. Exports written
+            # before #239 still carry it; `note_stale_protocols` ignores such a key with a warning
+            # so an old document stays re-importable instead of erroring.
         }
         for s in servers
     ]
@@ -274,11 +272,10 @@ def _entry_changes(entry: dict[str, Any], name: str, log) -> ServerChanges:
     Only keys the entry actually carries become proposals: the import is additive (§10.2), so an
     absent key must leave the server's field alone rather than propose a value for it — and a
     proposal is what the authority rule has to judge. The server's name is never a proposal here,
-    because entries are matched *by* name: this path cannot rename.
+    because entries are matched *by* name: this path cannot rename. A `protocols` key is not a
+    proposal at all (#239) — see ``note_stale_protocols``.
     """
-    protocols = None
-    if entry.get("protocols") is not None:
-        protocols = json.loads(_protocols_entry(entry, name, log))
+    note_stale_protocols(entry, name, log)
     selection = None
     if "model_selection" in entry and isinstance(entry["model_selection"], list):
         selection = [str(x) for x in entry["model_selection"] if str(x).strip()]
@@ -292,7 +289,6 @@ def _entry_changes(entry: dict[str, Any], name: str, log) -> ServerChanges:
         allow_nested_router=(
             bool(entry["allow_nested_router"]) if entry.get("allow_nested_router") is not None else None
         ),
-        protocols=protocols,
         model_access_mode=(
             ModelAccessMode(str(entry["model_access_mode"])) if entry.get("model_access_mode") else None
         ),
@@ -366,11 +362,11 @@ async def _apply_servers(db: AsyncSession, section: Any, admin_id: int, result: 
                 model_selection_json=json.dumps(
                     [str(x) for x in entry.get("model_selection") or [] if str(x).strip()]
                 ),
-                # #192 (additive): absent in exports predating #192 → never probed. An
-                # entry's protocols seed the server; its first fingerprint cycle re-derives
-                # the set from the engine's own answers.
-                protocols_json=_protocols_entry(entry, name, log),
+                # #239: protocols_json keeps the column's own default ("[]" = never probed). A stale
+                # `protocols` key in an older export is ignored with a warning rather than seeding a
+                # dialect the engine was never asked about.
             )
+            note_stale_protocols(entry, name, log)
             if connect_mode == ConnectMode.tunnel:
                 server.tunnel_token_hash = hash_token(generate_tunnel_token())
             db.add(server)
@@ -429,12 +425,9 @@ async def _apply_servers(db: AsyncSession, section: Any, admin_id: int, result: 
             # keeps on a foreign server too (#243 B2), so the label and name stay applicable.
             if entry.get("display_name") is not None:
                 existing.display_name = _display_name_entry(entry)
-            # #192: a present protocols key REPLACES the pin (declarative, like the model
-            # selection); absent leaves it untouched. Re-derivation by a fingerprint cycle
-            # works the same as on the REST path. #243: the pin is the owner's, so an entry naming
-            # protocols on a foreign server is skipped above.
-            if allowed.protocols is not None:
-                existing.protocols_json = json.dumps(allowed.protocols)
+            # #239: nothing writes protocols_json here. A stale `protocols` key on the entry was
+            # already reported by `_entry_changes` and dropped — the engine's probe is the only
+            # writer, so an import can neither seed nor replace what a server reports it speaks.
             # #99: mode and selection are declarative — present keys are applied, absent
             # ones leave the server's control untouched (an explicit empty selection clears).
             if allowed.model_access_mode is not None:
@@ -521,9 +514,8 @@ async def _apply_capabilities(
     fleet: the server is not in this instance yet, or the model has not been discovered onto it yet.
     Both are logged (`config_model_capabilities_skipped`) and counted, so re-importing once the
     server is online applies the declaration; silently creating a `ServerModel` row would invent a
-    model the engine has never advertised. A value outside the vocabulary is skipped the same way —
-    the same reasoning as an unknown protocol name on a server entry, and it leaves the row's stored
-    overlay untouched rather than half-written.
+    model the engine has never advertised. A value outside the vocabulary is skipped the same way,
+    leaving the row's stored overlay untouched rather than half-written.
     """
     log = get_logger("config")
     for entry in section or []:

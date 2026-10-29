@@ -56,7 +56,6 @@ def build_server(client: RouterClient) -> MCPServer:
         enabled: bool = True,
         single_model_mode: bool = False,
         allow_nested_router: bool = False,
-        protocols: list[str] | None = None,
     ) -> dict[str, Any]:
         """Register a server. Tunnel mode returns a shown-once tunnel_token + docker_command.
 
@@ -74,17 +73,16 @@ def build_server(client: RouterClient) -> MCPServer:
         a time (#98) — use it for engines that keep only one model resident.
         allow_nested_router=true accepts an engine_url that is another LLM Router; by default
         discovery detects the nesting and refuses the server (#139).
-        protocols is an initial wire-protocol pin (#192), e.g. ["anthropic"]; omitted (the
-        default []) means "never probed". The server's first fingerprint cycle re-derives the
-        set from the engine's own answers — for a lasting pin use update_server after the
-        server has been probed once.
+        There is no wire-protocol parameter (#239): what an engine speaks is what its probe
+        answers, nobody pins it, and a new server reports its protocols as unknown until the
+        first fingerprint cycle runs. get_server reports the probed set.
         """
         return await client.create_server(
             name=name, display_name=display_name, connect_mode=connect_mode,
             engine_url=engine_url,
             max_concurrent=max_concurrent, node_type=node_type, share_scope=share_scope,
             enabled=enabled, single_model_mode=single_model_mode,
-            allow_nested_router=allow_nested_router, protocols=protocols or [],
+            allow_nested_router=allow_nested_router,
         )
 
     @mcp.tool()
@@ -101,7 +99,6 @@ def build_server(client: RouterClient) -> MCPServer:
         model_selection: list[str] | None = None,
         single_model_mode: bool | None = None,
         allow_nested_router: bool | None = None,
-        protocols: list[str] | None = None,
     ) -> dict[str, Any]:
         """Edit a server's settings. Only the fields you pass are changed.
 
@@ -122,14 +119,14 @@ def build_server(client: RouterClient) -> MCPServer:
         engine_url is another LLM Router; false (the default) makes discovery refuse it.
         A flip takes effect on the next discovery pass.
 
-        Wire protocols (#192): protocols replaces the server's protocol pin — the client API
-        dialects it may be routed under, chosen from ["openai", "anthropic"] (routing is
-        same-protocol pass-through, so a /v1/messages client only reaches an anthropic
-        server). The pin survives ordinary discovery cycles. Two things re-derive it from the
-        engine's own answers: an engine_url change on a direct server (it re-probes
-        immediately), and a forced model refresh — POST /admin/api/v1/servers/{id}/refresh,
-        which has no MCP tool and re-fingerprints the engine, replacing this pin (#239).
-        get_server reports the effective set.
+        Wire protocols (#192) are not editable (#239): they are what the engine's own probe
+        answered, so there is no parameter to pin them and a PATCH naming `protocols` answers 422
+        rather than silently doing nothing. get_server reports the probed set, and an empty list
+        means nobody has asked this engine yet — it is unknown, not "OpenAI-only". The one way to
+        change the answer is to ask the engine again: POST /admin/api/v1/servers/{id}/refresh,
+        which has no MCP tool and also re-fingerprints the engine family and re-reads every
+        model's context length and capabilities. Routing still sends an unprobed server OpenAI /v1
+        traffic, since that is the surface discovery validated.
 
         Display name (#207): display_name sets a free-text label shown in the UI and analytics
         ("Studio Mac"). It is never an id, never unique, and never slug-checked — clients keep
@@ -142,7 +139,6 @@ def build_server(client: RouterClient) -> MCPServer:
             node_type=node_type, share_scope=share_scope, enabled=enabled,
             model_access_mode=model_access_mode, model_selection=model_selection,
             single_model_mode=single_model_mode, allow_nested_router=allow_nested_router,
-            protocols=protocols,
         )
 
     @mcp.tool()

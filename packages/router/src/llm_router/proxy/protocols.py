@@ -2,10 +2,10 @@
 
 Routing is same-protocol pass-through (#163, #192): a client's request may only reach servers
 that speak that client's protocol. This module owns the vocabulary (the names stored in
-``Server.protocols_json`` and validated on the admin surface), the interpretation of the stored
-JSON, and the *inference-free* probe battery that decides whether an endpoint mounts the
-Anthropic Messages API same-origin with its OpenAI surface. Seam B (proxy/wire.py) consumes
-these names when it filters candidates and translates request handling per protocol.
+``Server.protocols_json``), the interpretation of the stored JSON, and the *inference-free* probe
+battery that decides whether an endpoint mounts the Anthropic Messages API same-origin with its
+OpenAI surface. Seam B (proxy/wire.py) consumes these names when it filters candidates and
+translates request handling per protocol.
 
 Why probes and not engine-family assumptions: LM Studio, llama.cpp, Ollama, vLLM and hosted
 OpenAI-compatible gateways all gained Anthropic compatibility on the *same origin* as their
@@ -14,9 +14,16 @@ family name therefore cannot say whether *this* deployment answers ``/v1/message
 battery asks the origin itself. Every probe reads an answer that costs no inference and loads
 no model: a method or validation reply that a routed path gives before it ever resolves a
 model. The claim rule mirrors the #139 nested-router gate — one conclusive signal or a
-corroborating pair — and an engine whose answers stay undecidable (an auth-gated Messages
-route, a single quirky signal) is pinned by the admin override (PATCH ``protocols``), which
-survives ordinary discovery cycles exactly like the cached engine verdict does.
+corroborating pair.
+
+This module is the *only* writer of ``Server.protocols_json``: discovery's fingerprint cycle, and
+nothing else (#239). There used to be an admin override — a ``protocols`` field on the server edit
+surface — and it was removed rather than fixed, because the conflict it created *was* the bug: a
+forced refresh re-fingerprints, and a re-probe that quietly replaces a hand-set dialect is somebody
+changing an engine they do not own without saying so. An origin whose answers stay undecidable
+(an auth-gated Messages route, a single quirky signal) is re-probed until it decides itself —
+``POST /servers/{id}/refresh`` — and until a probe has run it reports *unknown* rather than an
+assumed dialect, which is what :func:`stored_protocols` is for.
 """
 from __future__ import annotations
 
@@ -26,34 +33,55 @@ import httpx
 
 from .engines import ProbeCache
 
-# Protocol names the wire layer understands. ``Server.protocols_json``, the admin override
-# and the eligibility filter all speak these plain strings (Seam B keys its adapters by them).
+# Protocol names the wire layer understands. ``Server.protocols_json`` and the eligibility filter
+# speak these plain strings (Seam B keys its adapters by them). Names only ever arrive from a probe.
 OPENAI = "openai"
 ANTHROPIC = "anthropic"
 
 KNOWN_PROTOCOLS: tuple[str, ...] = (OPENAI, ANTHROPIC)
 
-# What "not yet protocol-probed" means on the wire: today's behavior — the OpenAI-compatible
-# /v1 surface only. A server whose protocols_json is empty behaves exactly as it did pre-#192.
+# What "not yet protocol-probed" means *on the wire*: the OpenAI-compatible /v1 surface only, which
+# is exactly how such a server behaved before #192 and how it behaves today. This is a routing
+# fallback, not a claim about the engine — see :func:`stored_protocols` for what the server reports.
 DEFAULT_PROTOCOLS: frozenset[str] = frozenset({OPENAI})
 
 
-def parse_protocols(raw: str | None) -> frozenset[str]:
-    """Interpret ``Server.protocols_json`` as the effective protocol set.
-
-    A missing, empty or corrupt value means "never probed": ``{openai}`` — the pre-#192
-    behavior, so existing rows need no data migration. A probed or overridden value is taken
-    literally, which makes an anthropic-only server expressible for a future engine that
-    speaks nothing else.
-    """
+def _stored_names(raw: str | None) -> set[str]:
+    """The names a probe actually recorded: a missing, empty, corrupt or non-list value is `set()`."""
     try:
         data = json.loads(raw or "[]")
     except json.JSONDecodeError:
-        return DEFAULT_PROTOCOLS
+        return set()
     if not isinstance(data, list):
-        return DEFAULT_PROTOCOLS
-    names = {str(x).strip().lower() for x in data if isinstance(x, str) and str(x).strip()}
-    return frozenset(names) or DEFAULT_PROTOCOLS
+        return set()
+    return {str(x).strip().lower() for x in data if isinstance(x, str) and str(x).strip()}
+
+
+def stored_protocols(raw: str | None) -> frozenset[str]:
+    """What is *known* about a server's wires, with no fallback: an empty set means never probed.
+
+    #239's honest-reporting half. A read surface must not present ``{openai}`` for a server nobody
+    has asked: that reads as "we know it cannot speak Anthropic" when the truth is "we have not
+    looked". Routing still needs a working answer for such a server, and that is
+    :func:`parse_protocols`'s job; a card, a REST response or a report uses this function so the
+    unknown stays visible.
+    """
+    return frozenset(_stored_names(raw))
+
+
+def parse_protocols(raw: str | None) -> frozenset[str]:
+    """The protocol set **routing** honours for ``Server.protocols_json``.
+
+    A missing, empty or corrupt value means "never probed" and routes as ``{openai}`` — the pre-#192
+    behaviour, so existing rows need no data migration and a server whose battery has not run yet
+    keeps serving the dialect discovery proved it has (a fingerprint cycle only runs after
+    ``GET /v1/models`` answered). A probed value is taken literally, which makes an anthropic-only
+    server expressible for a future engine that speaks nothing else.
+
+    Do not use this to *report* a server: the fallback is a routing decision, and reading it back as
+    knowledge is the lie #239 removes. Use :func:`stored_protocols`.
+    """
+    return frozenset(_stored_names(raw)) or DEFAULT_PROTOCOLS
 
 
 async def detect_protocols(client: httpx.AsyncClient) -> tuple[frozenset[str], list[str]]:
@@ -61,9 +89,9 @@ async def detect_protocols(client: httpx.AsyncClient) -> tuple[frozenset[str], l
 
     The OpenAI floor is safe by construction: discovery runs this only on a cycle whose
     ``GET /v1/models`` answered. The Anthropic claim comes from ``_anthropic_signals``; the
-    signal names are returned too so discovery can log *why* a server was or was not claimed
-    — the operator (or an agent reading the log) sees the same evidence the admin override
-    decision should be based on.
+    signal names are returned too so discovery can log *why* a server was or was not claimed —
+    the ``discovery_protocols`` log event is where an operator (or an agent) reads the evidence a
+    verdict rests on, and re-probing is the only way to change that verdict (#239).
     """
     probe = ProbeCache(client)
     signals = await _anthropic_signals(probe)

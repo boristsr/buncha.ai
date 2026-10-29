@@ -185,8 +185,12 @@ when a live **account** owns it (#207). A server registered without a name gets 
 | `model_selection` | list of bare engine ids | `[]` | the ids the mode acts on (#99); `blocklist` + `[]` = everything available |
 | `single_model_mode` | bool | `false` | this engine runs concurrent requests for only one model at a time (#98, see 4.4b) |
 | `allow_nested_router` | bool | `false` | accept an engine URL that is another LLM Router instead of refusing it (#139, see 4.4c) |
-| `protocols` | list of protocol names | `[]` | initial wire-protocol pin (#192, see 4.4d); the first fingerprint cycle re-derives the set from the engine's own answers |
 | `upstream_api_key` | string \| null | `null` | engine API key, encrypted at rest |
+
+There is no `protocols` field on create (#239): what an engine speaks is a probe finding, not
+configuration, and a body naming it is rejected with 422 rather than accepted and ignored. A new
+server therefore reports `protocols: []` — unknown — until discovery's first fingerprint cycle
+probes it (see 4.4d).
 
 ```bash
 curl -s -X POST "$BASE/admin/api/v1/servers" \
@@ -244,7 +248,7 @@ The response is a `ServerCreated` — the server plus two **shown-once** secrets
   "model_access_mode": "blocklist", "model_selection": [],
   "single_model_mode": false,
   "allow_nested_router": false,
-  "protocols": ["openai"],
+  "protocols": [],
   "created_at": "2026-10-16T18:40:00Z", "last_seen_at": null,
   "tunnel_token": "tun-…",
   "docker_command": "docker run -d --name llm-router-agent-gpu1-7 --restart unless-stopped \\\n  --network host \\\n  -e ROUTER_URL=\"wss://router.example.com/tunnel\" \\\n  -e TUNNEL_TOKEN=\"tun-…\" \\\n  -e ENGINE_URL=\"http://127.0.0.1:8000\" \\\n  <registry>/llm-router-agent:latest"
@@ -289,7 +293,7 @@ picked the filter, or a deleted row reads as a server that went missing.
 
 | Action | Endpoint | Body / effect |
 |---|---|---|
-| Edit fields | `PATCH /servers/{id}` | `ServerUpdate`: `name`, `display_name` (#207, see 4.1a; `null` leaves it, `""` clears it), `engine_url`, `max_concurrent`, `node_type`, `share_scope`, `enabled`, `share_user_ids`, `model_access_mode`, `model_selection`, `single_model_mode`, `allow_nested_router` (#139, see 4.4c), `protocols` (#192, see 4.4d), `upstream_api_key` (partial; `null` leaves unchanged) |
+| Edit fields | `PATCH /servers/{id}` | `ServerUpdate`: `name`, `display_name` (#207, see 4.1a; `null` leaves it, `""` clears it), `engine_url`, `max_concurrent`, `node_type`, `share_scope`, `enabled`, `share_user_ids`, `model_access_mode`, `model_selection`, `single_model_mode`, `allow_nested_router` (#139, see 4.4c), `upstream_api_key` (partial; `null` leaves unchanged). `protocols` is not editable (#239, see 4.4d) — sending it is a 422, not a silent no-op |
 | List models with availability | `GET /servers/{id}/models` | each discovered model as `{model_id, public_id, status, available}` (#99) |
 | Gate routing off/on | `POST /servers/{id}/disable` · `/enable` | operator switch (#33), independent of health. Disable gates admission, it does not cut (#124): in-flight requests finish and already-queued requests keep their place and drain as slots free. It is also not a connection cut (#245, by design): a tunnel server's agent stays connected, keeps reporting health, and keeps refreshing its model rows, so the card reads online while disabled and re-enabling needs no agent restart and no forced re-probe. Only `regenerate-token` / `revoke` / `DELETE` (and a tunnel dropping) fail queued waiters, with 503. `/enable` is the **owner's** action: on a server the caller does not own it answers 403 (#194 — see the authority rule below), while `/disable` stays allowed to an admin |
 | Read the connect command again | `GET /servers/{id}/connect-instructions` | the same `docker_command` create returned, with the token replaced by `<PASTE_TUNNEL_TOKEN_FROM_CREATE>` (added with the MCP runbook, #62, `admin/servers.py:295-344`). **Non-destructive**: a lost or copy-pasted-out command is recoverable without rotating the live token, because the `tunnel_token` itself is shown only by create and rotate |
@@ -346,9 +350,9 @@ settings form, and a `POST /admin/api/v1/config` entry:
   moved down the `fast → auto → slow` preference scale, `single_model_mode` on, `allow_nested_router`
   closed (#139), `enabled: false`, and an availability change (#99) that hides models. Refused with
   `403`, each offending field named, and nothing written: a higher cap, a more preferred node,
-  `single_model_mode` off, the nesting gate opened, or a hidden model made routable. `protocols`
-  (#192) is refused outright — a pin is what the engine's own probe reports, and putting unspoken
-  dialects on someone's engine produces errors blamed on its owner.
+  `single_model_mode` off, the nesting gate opened, or a hidden model made routable. Wire
+  protocols are not on either list: they are what the engine's own probe reports and nobody can
+  set them (#239), so there is nothing for this rule to judge — see 4.4d.
 - **An accepted foreign edit is recorded and announced.** One `serveredit` row per change carries who
   did it, when, and what (`"max concurrent 8 to 3"`, `"hid 2 model(s): …"`), read back through
   `GET /servers/{id}/edits` and printed as the newest line on the owner's server card. Revocation,
@@ -362,7 +366,7 @@ settings form, and a `POST /admin/api/v1/config` entry:
   values is a no-op for those fields and still applies whatever else it carries — the read-modify-write
   allowance #141 and #194 depend on.
 - **The settings form gives an admin only what they may do.** On a server they do not own it renders no
-  engine URL, no protocol pin, no engine key field (the key is reported as *stored* or *none set*), no
+  engine URL, no engine key field (the key is reported as *stored* or *none set*), no
   single-model or nesting box, and no Regenerate token; `max_concurrent` is clamped to the current
   value and node types that would draw more traffic are disabled. Those fields are inert rather than
   merely hidden — a hand-crafted POST naming them, even with the owner form's `full_settings` marker,
@@ -488,36 +492,48 @@ If an allowed-then-registered nested router still shows `discovery_nested_router
 check `engine_api_key` first: a nested router is an API surface, so its engine API key must be a
 **client key** (`sk-lr-…`) of the inner router, not an admin token.
 
-#### 4.4d Wire protocols — which API dialects a server routes (`protocols`, #192)
+#### 4.4d Wire protocols — which API dialects a server routes (`protocols`, #192, #239)
 
 Routing is same-protocol pass-through: a client's request only reaches servers whose engine
-speaks that client's protocol. Every server response carries `protocols` — the **effective**
-set, chosen from `openai` (the OpenAI-compatible `/v1` surface, the floor) and `anthropic`
-(the Messages API, `/v1/messages`, when the engine mounts it same-origin). A never-probed
-server reports `["openai"]`: exactly the pre-#192 behavior, so existing fleets need no data
-migration.
+speaks that client's protocol. Every server response carries `protocols`, chosen from `openai`
+(the OpenAI-compatible `/v1` surface, the floor) and `anthropic` (the Messages API,
+`/v1/messages`, when the engine mounts it same-origin).
 
-Discovery records the set on the **engine-fingerprint cadence only** (first probe, engine
-still unknown, or an explicit re-probe — engine URL change, nested-flag flip, *Refresh
-models*), by asking the origin itself with inference-free answers: `OPTIONS /v1/messages`
-(405 = the path is routed) and `POST /v1/messages` with an empty body (400/422 = a routed
-route that fails validation **before resolving any model** — nothing is generated; an
-Anthropic-shaped `{"type":"error","error":{…}}` body is conclusive on its own). Ordinary
-health cycles never rewrite it. The `discovery_protocols` log event names the signals seen,
-so a claim (or a miss) is auditable.
+**`[]` means nobody has asked, not "OpenAI only".** An empty list is the never-probed state:
+the engine has not been protocol-probed yet, so the server reports *unknown*. Routing still
+sends it OpenAI `/v1` traffic — that floor is an assumption carried over from pre-#192
+behaviour, which is why existing fleets need no data migration — but a read surface must not
+present the routing fallback as knowledge, or "we have not looked" reads as "we know it cannot
+speak Anthropic". An explicit `["openai"]` is therefore a different fact: a probe ran and found
+no second dialect.
 
-`PATCH protocols` is the **manual pin** for engines whose answers the probes cannot decide
-(an auth-gated Messages route, a single quirky signal): a present list **replaces** the set
-(`["openai","anthropic"]` both, `["anthropic"]` anthropic-only, `[]` back to the default),
-`null` leaves it unchanged, and unknown protocol names are rejected with 422. The pin
-survives ordinary cycles; an explicit re-derive re-probes the engine and replaces it, which
-is the point of those actions.
+Discovery's fingerprint cycle is the **only** writer of that answer (#239), and it asks the
+origin itself with inference-free replies: `OPTIONS /v1/messages` (405 = the path is routed)
+and `POST /v1/messages` with an empty body (400/422 = a routed route that fails validation
+**before resolving any model** — nothing is generated; an Anthropic-shaped
+`{"type":"error","error":{…}}` body is conclusive on its own). It runs on the engine-fingerprint
+cadence only: first probe, engine still unknown, or an explicit re-probe (engine URL change,
+nested-flag flip, *Refresh models*). Ordinary health cycles never touch it. The
+`discovery_protocols` log event names the signals seen, so a claim — or a miss — is auditable.
+
+There is no way to set the set. `protocols` is absent from create, from `PATCH`, from the
+settings form, and from the config document, and a request body naming it is rejected with 422
+rather than accepted and dropped: Pydantic would otherwise answer 200 for a write that never
+happened, which is the reporting lie #240 refuses.
+
+The answer this replaces was a manual pin for engines whose probes could not decide (an
+auth-gated Messages route, a single quirky signal). It was removed instead of adjudicated
+(#239): the pin and a re-probe were guaranteed to conflict, "Refresh models" replaced the pin
+without saying so, and saving the settings form stored whatever was ticked — including nothing
+ticked, which wiped a probed answer back to unknown. Recovering from a mis-probe is now a
+re-probe:
 
 ```bash
-curl -s -X PATCH "$BASE/admin/api/v1/servers/7" \
-  -H "Authorization: Bearer $ADMIN_TOKEN" -H "Content-Type: application/json" \
-  -d '{"protocols":["openai","anthropic"]}'
+curl -s -X POST "$BASE/admin/api/v1/servers/7/refresh" -H "Authorization: Bearer $ADMIN_TOKEN"
 ```
+
+If an escape hatch is ever genuinely needed, it belongs in operator or deployment configuration,
+not the admin UI; none is built until somebody asks for one.
 
 ### 4.4e What a shared server reveals to its grantees (#206)
 
@@ -589,8 +605,26 @@ up **now** instead of on the next cycle, force a full re-probe:
 curl -s -X POST "$BASE/admin/api/v1/servers/7/refresh" -H "Authorization: Bearer $ADMIN_TOKEN"
 ```
 
-This re-detects the engine family and re-reads context + capabilities for **every** advertised model.
-The same action is the **"Refresh models"** button on the servers page.
+This re-detects the engine family and re-reads context length and capabilities for **every**
+advertised model. The same action is the **"Refresh models"** button on the servers page.
+
+What it rewrites, in full — the button used to promise less than it did (#239):
+
+- the engine family and version (#87), and context length and the engine-reported capability flags
+  for every advertised model (#84, #85), so a window the engine published once cannot stay blank;
+- the server's **wire protocols** (#192): the inference-free probe battery re-runs and its answer
+  replaces what is stored. Since #239 this is the *only* writer of that answer, so a refresh cannot
+  overwrite a setting nobody can set any more — a forced refresh is also the only recovery from a
+  mis-probe;
+- each model row's per-door `embedding` observation, re-derived from the origin's answers. A door
+  this cycle cannot decide is **withdrawn** rather than kept, so a stale `false` stops excluding a
+  door the engine regained.
+
+What it leaves alone: the operator's `declared` capability tags (#64), model params (#150), cost
+columns (#162), the availability mode (#99), and share scope. A re-probe asks the engine; it never
+resets what a person set. On a server you do not own, a forced `refresh` is allowed to an
+administrator and is written into the edit record and announced to the owner (#243 D), because it
+changes what the router believes about someone's machine.
 
 ### 4.6 Health marking: when the UI calls a server offline or "unreachable" (#121)
 
@@ -1021,8 +1055,7 @@ Document shape (`version: 1`):
      "engine_url": "http://127.0.0.1:8000",
      "max_concurrent": 4, "node_type": "auto", "share_scope": "owner",
      "model_access_mode": "blocklist", "model_selection": ["llama-3.1-8b"],
-     "single_model_mode": true, "allow_nested_router": false,
-     "protocols": ["openai"]}
+     "single_model_mode": true, "allow_nested_router": false}
   ],
   "virtual_profiles": [
     {"name": "fast-pool", "owner": "admin", "strategy": "fastest",
@@ -1051,10 +1084,12 @@ the same rule: a present key is applied, an absent key leaves the server's flag 
 export always includes it. The nested-router override (`allow_nested_router`, #139) round-trips
 the same way — an exported fleet that deliberately routes through another router restores with
 the gate open, and one that was refused restores refused (it is re-fingerprinted, and re-refused,
-on its next discovery pass). The wire-protocol pin (`protocols`, #192) round-trips too: export
-carries the **effective** set (a never-probed server exports `["openai"]`), a present key
-**replaces** the stored pin, an absent key leaves it untouched, and unknown protocol names are
-dropped with a warning rather than silently unrouting a server. The label (`display_name`, #207)
+on its next discovery pass). There is no wire-protocol field (#239): what a server speaks is a
+probe finding, not configuration, so exports stop carrying `protocols` and an import cannot
+restate it. An export written before #239 still carries the key and stays re-importable — the
+entry's `protocols` is ignored and logged as `config_server_protocols_ignored`, so the operator
+reading the log learns the field is gone instead of assuming the fleet came back as declared.
+The label (`display_name`, #207)
 round-trips as free text — export always includes it (`null` when the server has no label), a
 present key applies it (`""` clears it), an absent key leaves the server's label alone, so an
 import of an older export never strips a label the instance has since acquired.

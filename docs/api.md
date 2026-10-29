@@ -433,11 +433,13 @@ protocol set includes `anthropic`, and that set is decided by asking the engine 
 family. The discovery probe battery looks for a same-origin `/v1/messages`. LM Studio, llama.cpp, Ollama,
 vLLM and OpenAI-compatible gateways all gained Anthropic compatibility at different versions and behind
 different deployment flags, so a fingerprinted family name cannot say whether *this* deployment answers the
-route — the battery asks the origin itself (`proxy/protocols.py:10-19`). A server whose answers stay
-undecidable (an auth-gated Messages route, one lone signal) is pinned by `PATCH /admin/api/v1/servers/{id}`
-with `protocols`, and that pin survives ordinary discovery cycles. A model that exists only on OpenAI-only
-servers is *invisible* here and answers 404 exactly like a genuinely unknown model; the same model routes
-normally at the OpenAI door.
+route — the battery asks the origin itself (`proxy/protocols.py:10-19`). Nothing pins the answer (#239):
+`protocols` is not editable on any surface, so a server whose replies stay undecidable (an auth-gated
+Messages route, one lone signal) is simply not a candidate at this door until a re-probe decides —
+`POST /admin/api/v1/servers/{id}/refresh`, or the next fingerprint cycle. Such a server still routes
+OpenAI `/v1` traffic, since that is the surface discovery validated. A model that exists only on servers
+without a probed `anthropic` answer is *invisible* here and answers 404 exactly like a genuinely unknown
+model; the same model routes normally at the OpenAI door.
 
 **Auth.** The same client keys work on both doors: `Authorization: Bearer sk-lr-…` or,
 Anthropic-SDK style, `x-api-key: sk-lr-…` — Bearer keeps precedence when both are present, so

@@ -200,7 +200,7 @@ unless you pass `?deleted=all` (`docs/mcp.md`).
 | Action | Endpoint |
 |---|---|
 | List servers | `GET /admin/api/v1/servers?deleted=active\|deleted\|all` |
-| Edit fields (partial) | `PATCH /admin/api/v1/servers/{id}` — `name`, `engine_url`, `max_concurrent`, `node_type`, `share_scope`, `enabled`, `share_user_ids`, `model_access_mode` / `model_selection` (#99), `single_model_mode` (#98), `allow_nested_router` (#139), `protocols` (#192), `upstream_api_key`, `display_name` (#207). Omitted means unchanged; `protocols: []` clears a pin back to OpenAI-only; `upstream_api_key: ""` clears the key. On a server you do not own, sharing fields may only **narrow** (#141) |
+| Edit fields (partial) | `PATCH /admin/api/v1/servers/{id}` — `name`, `engine_url`, `max_concurrent`, `node_type`, `share_scope`, `enabled`, `share_user_ids`, `model_access_mode` / `model_selection` (#99), `single_model_mode` (#98), `allow_nested_router` (#139), `upstream_api_key`, `display_name` (#207). Omitted means unchanged; `upstream_api_key: ""` clears the key. `protocols` is not editable (#239) — sending it answers 422, since what an engine speaks is reported by its probe and nobody pins it; re-probe with `POST /servers/{id}/refresh`. On a server you do not own, sharing fields may only **narrow** (#141) |
 | Gate routing off/on | `POST /admin/api/v1/servers/{id}/disable` · `/enable` (operator switch, independent of health) |
 | Rotate tunnel token | `POST /admin/api/v1/servers/{id}/regenerate-token` → new `tunnel_token` + `docker_command` |
 | Drop the live tunnel now | `POST /admin/api/v1/servers/{id}/revoke` |

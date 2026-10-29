@@ -77,7 +77,7 @@ from ..proxy.eligibility import (
 )
 from ..proxy.engines import CAP_KEYS
 from ..proxy.errors import OpenAIAPIError
-from ..proxy.protocols import ANTHROPIC, KNOWN_PROTOCOLS, OPENAI, parse_protocols
+from ..proxy.protocols import ANTHROPIC, OPENAI, stored_protocols
 from ..proxy.ssrf import validate_engine_url
 from ..security import (
     MIN_PASSWORD_LEN,
@@ -1044,9 +1044,10 @@ async def _render_servers(
     # #99: the selection (for the picker's checkboxes) and the resulting availability flags
     # (for the models table) are computed from mode+selection, exactly like routing does.
     selections = {s.id: selected_model_ids(s) for s in servers}
-    # #192: the effective wire-protocol set per server (exactly what routing honors), for
-    # the card tags and the settings-form checkboxes.
-    protocols_map = {s.id: sorted(parse_protocols(s.protocols_json)) for s in servers}
+    # #192/#239: what a probe has reported per server, with no fallback — an empty list is
+    # "never protocol-probed", which the card and the settings section say out loud. Nothing here is
+    # editable: discovery's fingerprint cycle is the only writer of that column.
+    protocols_map = {s.id: sorted(stored_protocols(s.protocols_json)) for s in servers}
     availabilities = {
         s.id: {m.model_id: model_is_available(s, m.model_id) for m in models.get(s.id, [])}
         for s in servers
@@ -1126,7 +1127,7 @@ async def _render_servers(
         model_selections=selections, model_availabilities=availabilities, model_counts=model_counts,
         model_speeds=model_speeds, speed_hours=_SPEED_WINDOW_HOURS,
         speed_min_samples=speed_min_samples, speed_min_text_tokens=speed_min_text_tokens,
-        protocols_map=protocols_map, known_protocols=KNOWN_PROTOCOLS,
+        protocols_map=protocols_map,
         node_preference=NODE_PREFERENCE,
         command=command, created_name=created_name, renamed_from=renamed_from,
         suggested_name=suggested_server_name(),
@@ -1332,13 +1333,10 @@ async def servers_update(
     # #139: nested-router override checkbox — replace semantics like the #98 box: checked →
     # True, absent (unchecked) → False.
     allow_nested_router: str | None = Form(default=None),
-    # #192: wire-protocol checkboxes — replace semantics like the model selection: the form
-    # always renders the known protocols, checked boxes become the stored pin, unchecked ones
-    # drop out. Unknown names in a crafted POST are filtered out; "all unchecked" stores [] =
-    # the never-probed default (OpenAI-only).
-    protocols: list[str] = Form(default=[]),
+    # There is no protocol field on this form (#239): what the engine speaks is reported, not set.
+    # A crafted POST naming `protocols` therefore binds to nothing and cannot write the column.
     # #243: the marker saying this POST came from the full settings form. An admin editing someone
-    # else's server gets the reduced form, which renders no engine URL, no protocol pin, no engine
+    # else's server gets the reduced form, which renders no engine URL, no engine
     # key and no single-model/nesting boxes — those are the owner's to set (answers A and C3). On a
     # foreign server an omitted field is *inert*, so a hand-crafted POST naming it cannot write it;
     # naming it *with* the marker is refused by the authority rule below. The owner's own form is the
@@ -1370,7 +1368,7 @@ async def servers_update(
         return await _redirect(request, "/servers", category="error", message=error)
 
     # #243: the reduced form an admin gets for someone else's server renders no engine URL, no
-    # protocol pin, no engine key and no single-model/nesting boxes, and posts `full_settings` as the
+    # engine key and no single-model/nesting boxes, and posts `full_settings` as the
     # marker that those fields are present. For an owner the full form is the only form there is, so
     # its fields are always live — the marker is what stops a hand-crafted POST against a *foreign*
     # server from writing fields its card never rendered. The authority rule below is then checked on
@@ -1394,9 +1392,6 @@ async def servers_update(
     name_form = name.strip() or server.name
     max_form = max(1, min(int(max_concurrent), 64))
     selection_form = sorted({m.strip() for m in model_selected if m.strip()})
-    protocols_form = sorted(
-        {str(p).strip().lower() for p in protocols if str(p).strip()} & set(KNOWN_PROTOCOLS)
-    )
     # The credential: the clear checkbox wipes it, a non-empty field replaces it, and neither is a
     # no-op for the authority check — an admin who cannot read a server's key may not wipe it either.
     key_form: str | None = None
@@ -1414,7 +1409,6 @@ async def servers_update(
         node_type=node_form,
         single_model_mode=single_form,
         allow_nested_router=nested_wanted,
-        protocols=protocols_form if full else None,
         model_access_mode=mode_form,
         model_selection=selection_form,
         share_scope=scope_form,
@@ -1464,13 +1458,11 @@ async def servers_update(
     # discovery decision — it drives the same forced re-probe the URL change below triggers.
     override_changed = nested_wanted != server.allow_nested_router
     server.allow_nested_router = nested_wanted
-    # #192: store the protocol pin — checked names (filtered to the known set, deduped,
-    # lowercased) replace the column; [] stores the never-probed default. Not a re-probe
-    # trigger: the pin survives ordinary cycles, and a URL/override change below re-derives
-    # it by design (mirrors the REST PATCH semantics in admin/servers.py). #243 keeps the pin
-    # owner-only, so the reduced form neither renders these boxes nor sends the marker.
-    if full:
-        server.protocols_json = json.dumps(protocols_form)
+    # #192/#239: nothing here writes `protocols_json` any more. The owner's form used to store what
+    # was ticked on every save — which meant that pressing Save wiped a probed set back to
+    # "never probed", and that "Refresh models" quietly replaced a pin nobody could see. The column
+    # now belongs to discovery's fingerprint cycle alone, so saving settings leaves the probe's
+    # answer exactly where it was.
     # Engine key: the "clear" checkbox wipes it; a non-empty field replaces it; a blank
     # field (with no clear) leaves the stored key unchanged.
     if key_form is not None:
@@ -1646,15 +1638,19 @@ async def servers_refresh(
 
     Discovery already runs on a cadence (health-check interval + a fresh probe when a server comes
     back online). This is the manual override: it forces a full re-probe — re-fingerprinting the
-    engine family (#87) and re-reading context/capabilities for every advertised model (#84, #85) —
-    rather than only the models that changed. Use it after loading/unloading a model on the engine
-    without waiting for the next cycle. A model the engine stopped advertising is tombstoned by the
-    same cycle (#88) and one that reappeared is revived.
+    engine family (#87) and re-reading context and capabilities for every advertised model (#84,
+    #85) — rather than only the models that changed. Use it after loading/unloading a model on the
+    engine without waiting for the next cycle. A model the engine stopped advertising is tombstoned
+    by the same cycle (#88) and one that reappeared is revived.
 
-    Because it re-fingerprints, it also re-records what the engine was observed to speak: a protocol
-    set pinned by hand on this server's card is replaced by the probed set, and each row's
-    door-level ``embedding`` observation is re-derived — the operator's ``declared`` tags survive
-    every cycle. Whether a manual pin should outlive a forced re-probe is **#239**.
+    What it rewrites, stated in full because the button used to promise less than it did (#239):
+    the server's wire protocols are re-probed and the answer replaces what is stored — that is now
+    the *only* writer of that column, since the manual pin has been removed, so a refresh cannot
+    overwrite an operator's setting. Each model row's per-door ``embedding`` observation is
+    re-derived too, and for a door this cycle cannot decide it is withdrawn rather than kept, so a
+    stale ``false`` stops excluding a door the engine regained. The operator's ``declared`` tags,
+    the model params (#150) and the cost columns (#162) all survive: a re-probe asks the engine,
+    it never resets what a person set.
     """
     if user is None:
         return RedirectResponse("/login", status_code=303)

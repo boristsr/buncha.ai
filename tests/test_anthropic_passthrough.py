@@ -403,10 +403,12 @@ async def _seed_server(owner_id: int, port: int, *, name: str, protocols: list[s
                        models: list[str], max_concurrent: int = 4,
                        single_model: bool = False,
                        engine_key: str | None = None) -> int:
-    """Direct-mode server pinned to ``protocols`` with seeded ready model rows — no discovery,
-    so the pin is exactly what the admin override would write. ``engine_key`` stores an
-    encrypted engine credential exactly as the admin form does (#163 Phase 2); ``single_model``
-    arms the warm gate for the server."""
+    """Direct-mode server whose ``protocols_json`` says which wires it speaks, with seeded ready
+    model rows and no discovery run. The column is written directly because that is now the only
+    way a value gets there: discovery's probe battery is the sole writer (#239), and a test engine
+    that really mounts /v1/messages would be claimed by the battery exactly as this seeds it.
+    ``engine_key`` stores an encrypted engine credential exactly as the admin form does (#163
+    Phase 2); ``single_model`` arms the warm gate for the server."""
     factory = get_session_factory()
     async with factory() as session:
         server = Server(

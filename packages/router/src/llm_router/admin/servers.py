@@ -30,7 +30,7 @@ from ..models import ConnectMode, ModelAccessMode, Server, ServerModel, ServerSt
 from ..names import SLUG_HINT, is_slug, public_id
 from ..proxy.discovery import discover_server
 from ..proxy.eligibility import model_is_available
-from ..proxy.protocols import parse_protocols
+from ..proxy.protocols import stored_protocols
 from ..proxy.ssrf import validate_engine_url
 from ..schemas.admin import (
     ServerConnectOut,
@@ -107,9 +107,11 @@ def _to_out(server: Server, model_count: int) -> ServerOut:
         model_access_mode=server.model_access_mode,
         model_selection=_selection_list(server),
         single_model_mode=server.single_model_mode,
-        # #192: the *effective* protocol set (stored "[]" / corrupt resolves to the OpenAI
-        # floor), so the API reports what routing actually honors, not the raw column.
-        protocols=sorted(parse_protocols(server.protocols_json)),
+        # #192/#239: the *reported* protocol set — what a probe has recorded, with [] meaning the
+        # engine has never been protocol-probed. Deliberately not `parse_protocols`: that adds the
+        # OpenAI routing fallback, and reporting a fallback as knowledge is how "nobody has asked"
+        # reads as "we know it cannot speak Anthropic".
+        protocols=sorted(stored_protocols(server.protocols_json)),
     )
 
 
@@ -186,9 +188,10 @@ async def create_server(
     name must be a slug that no active server and no live account username claims — a collision is 409,
     never a second row nobody can address as `<name>/<model>`. `display_name` is free-text decoration
     that changes nothing about addressing or attribution. `max_concurrent` defaults to **1** (#145),
-    `enabled` to true (pass false to stage a server before its agent connects, #61), and #98, #99, #139
-    and #192 shape single-model admission, model availability, the nested-router gate and the
-    wire-protocol pin.
+    `enabled` to true (pass false to stage a server before its agent connects, #61), and #98, #99,
+    #139 shape single-model admission, model availability and the nested-router gate. What the engine
+    speaks is not a creation field: `protocols` was removed (#239) and asking for it is a 422, so the
+    new server reports its wire protocols as unknown until discovery probes it.
 
     Every secret in this response is shown once: capture `tunnel_token` and `docker_command` now, they
     cannot be re-read. `upstream_api_key` is stored encrypted and never returned by any read. A lost
@@ -228,11 +231,9 @@ async def create_server(
         single_model_mode=payload.single_model_mode,
         # #139: nested-router opt-in (default False = a detected router upstream is refused).
         allow_nested_router=payload.allow_nested_router,
-        # #192: optional initial protocol pin (usually [] = "never probed"). The server's
-        # first fingerprint cycle re-derives the set from the origin's own answers, so a
-        # create-time pin only truly survives for engines that were unreachable at creation
-        # or connect later through a tunnel (see ServerCreate.protocols).
-        protocols_json=json.dumps(payload.protocols),
+        # #192/#239: left at the column's own default ("[]" = never protocol-probed). Nothing here
+        # may seed a dialect: the engine's probe is the only writer, and an unprobed server reports
+        # unknown rather than an assumed answer.
         status=ServerStatus.offline,
     )
     token: str | None = None
@@ -283,9 +284,11 @@ async def list_servers(
     picture rather than just the stored columns: `online` is an agent socket connected (tunnel) or the
     server not degraded (direct), `routable` is the confirm signal an agent polls — enabled **and**
     live **and** at least one *available* model (#99) — and `model_count` is counted through the
-    server's availability mode, not by row count. `protocols` is the effective set routing honours
-    (#192), `allow_nested_router` makes a #139 refusal self-explaining, and
-    `engine_url`/`status`/`node_type`/`max_concurrent`/`share_scope` are the settings. No secret is
+    server's availability mode, not by row count. `protocols` is what a probe has reported (#192) and
+    an empty list says the engine has never been protocol-probed (#239) — it is not the routing rule,
+    which falls back to OpenAI for an unprobed server. `allow_nested_router` makes a #139 refusal
+    self-explaining, and `engine_url`/`status`/`node_type`/`max_concurrent`/`share_scope` are the
+    settings. No secret is
     ever included: a tunnel token, an engine key and a client key are shown once at their own routes.
     """
     stmt = select(Server).order_by(Server.id)
@@ -441,12 +444,12 @@ async def update_server(
     Owner-or-admin (404 for anything else), 410 on a tombstone. Only the fields in the body are
     touched, and each follows replace semantics: `model_selection` replaces the list (`[]` clears it),
     `share_user_ids` replaces the grant set, `upstream_api_key` replaces the stored key and `""` clears
-    it, `display_name` `""` clears the label, `protocols` replaces the pin (`[]` = the OpenAI-only
-    never-probed default, #192).
+    it, `display_name` `""` clears the label. Sending `protocols` is a 422, not a no-op: the wire a
+    server speaks is what its engine's probe reports and nobody pins it (#239).
 
     **On a server you do not own, #243 bounds what an administrator may do, and the check runs before
     any column is written.** Refused 403, with every offending field named: `engine_url`,
-    `upstream_api_key`, the protocol pin, and anything that asks more of someone else's machine — a
+    `upstream_api_key`, and anything that asks more of someone else's machine — a
     higher `max_concurrent`, a node moved up `fast → auto → slow`, single-model mode off (#98), the
     nested-router gate open (#139), a hidden model made routable (#99), `enabled` going 0→1 (#194).
     Accepted: `name` and `display_name` (#243 B2 — a fleet is identified by its names), a lower cap, a
@@ -473,7 +476,6 @@ async def update_server(
         node_type=payload.node_type,
         single_model_mode=payload.single_model_mode,
         allow_nested_router=payload.allow_nested_router,
-        protocols=payload.protocols,
         model_access_mode=payload.model_access_mode,
         model_selection=payload.model_selection,
         share_scope=payload.share_scope,
@@ -540,13 +542,10 @@ async def update_server(
         server.model_selection_json = json.dumps(payload.model_selection)
     if payload.single_model_mode is not None:
         server.single_model_mode = payload.single_model_mode  # #98 admission flag
-    # #192: manual protocol pin. Written straight to the column and deliberately NOT a
-    # re-probe trigger: writing [] clears back to the never-probed OpenAI default. Discovery
-    # rewrites the set only on a fingerprint cycle, so this pin survives ordinary health
-    # cycles; the forced re-probe below (URL change / override flip) re-derives it, which is
-    # by design — those actions ask the engine again.
-    if payload.protocols is not None:
-        server.protocols_json = json.dumps(payload.protocols)
+    # #192/#239: there is no protocol write here any more. `protocols` is refused by the request
+    # schema before this handler runs, because a hand-set dialect could only ever be overwritten by
+    # the next re-probe — and a forced refresh that quietly replaces it was the bug #239 removed.
+    # Discovery's fingerprint cycle is the only writer of the column.
     # #139: flipping the nested-router override is a discovery decision, not just a row flag:
     # remember the flip so the trigger below re-runs the probe in either direction.
     if payload.allow_nested_router is not None and payload.allow_nested_router != server.allow_nested_router:
@@ -761,13 +760,23 @@ async def refresh_server(
     """Force a full model re-probe now, on demand (#81).
 
     Discovery normally rides the health-check cadence and only enriches models it has not seen
-    before. This forces a complete re-probe: re-detect the engine family (#87) and re-read context
-    length and capabilities for **every** advertised model (#84, #85). Use it after loading or
-    unloading a model on the engine rather than waiting for the next cycle. The same cycle tombstones
-    models the engine stopped advertising (#88), revives ones that reappeared, re-records the
-    observed protocol set — which replaces a protocol set pinned by hand, a question **#239**
-    raises — and re-derives each row's door-level ``embedding`` observation while leaving the
-    operator's ``declared`` tags alone.
+    before. This forces a complete re-probe. What that rewrites, in full — the button used to promise
+    less than it did (#239):
+
+    - the engine family and version (#87), and context length and the engine-reported capabilities for
+      **every** advertised model (#84, #85), so a window the engine published once cannot stay blank;
+    - the server's **wire protocols** (#192): the probe battery re-runs and its answer replaces what
+      is stored. This is now the only writer of that column — a hand-set protocol pin has been
+      removed, so there is nothing here to overwrite (#239);
+    - each model row's per-door ``embedding`` observation, re-derived from the origin's answers. A
+      door this cycle cannot decide is **withdrawn** rather than kept, so a stale ``false`` stops
+      excluding a door the engine regained. The operator's ``declared`` tags are untouched and still
+      outrank the observation;
+    - models the engine stopped advertising are tombstoned (#88), and ones that reappeared revive.
+
+    What it deliberately leaves alone: model params (#150), cost columns (#162), the availability
+    mode (#99), share scope, and the operator's declared capabilities — a re-probe asks the engine,
+    it does not reset what a person set.
 
     Returns the refreshed server with its updated `model_count`: that count is what the server's
     availability mode makes routable (#99), so a disabled server reports 0. A 502

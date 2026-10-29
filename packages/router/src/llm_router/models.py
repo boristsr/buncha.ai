@@ -178,11 +178,11 @@ class Server(SQLModel, table=True):
     # behind engine_url actually speaks — "openai" (the /v1 surface discovery validated) and
     # "anthropic" (the Messages API mounted same-origin, probed without inference; claimed by
     # LM Studio, llama.cpp, Ollama, vLLM and other deployments that route /v1/messages).
-    # A plain JSON string list. Empty means *never protocol-probed*: OpenAI only — exactly the
-    # pre-#192 behavior — so existing rows need no data migration. Discovery writes the probed
-    # set only on a fingerprint cycle (first probe, unknown engine, or an explicit re-probe:
-    # URL change / override flip / Refresh models), so an admin's manual pin written through
-    # PATCH survives ordinary health cycles exactly like the cached engine verdict above.
+    # A plain JSON string list, written **only** by discovery's fingerprint cycle — there is no
+    # admin pin (#239), so a forced refresh cannot overwrite a setting nobody can re-set.
+    # Empty means *never protocol-probed*: reads report it as unknown (#239), while routing treats
+    # it as OpenAI-only — the pre-#192 behaviour, so existing rows need no data migration. An
+    # explicit `["openai"]` is a different fact: a probe ran and found no second dialect.
     protocols_json: str = Field(default="[]", sa_column=Column(Text, nullable=False, server_default="[]"))
     # Manual on/off switch (#33): independent of health. A disabled server is never a routing
     # candidate even while its tunnel is connected or a probe reports it online.

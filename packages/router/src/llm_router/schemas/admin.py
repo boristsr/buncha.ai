@@ -4,7 +4,15 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Any
 
-from pydantic import AfterValidator, BaseModel, BeforeValidator, EmailStr, Field, field_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    EmailStr,
+    Field,
+    field_validator,
+    model_validator,
+)
 
 from ..account_rules import password_error, username_error
 from ..models import (
@@ -18,7 +26,6 @@ from ..models import (
     VirtualStrategy,
 )
 from ..names import SLUG_HINT, is_slug
-from ..proxy.protocols import KNOWN_PROTOCOLS
 from ..security import MIN_PASSWORD_LEN
 
 
@@ -44,17 +51,32 @@ def _selection_field(v: list[str]) -> list[str]:
     return seen
 
 
-def _protocols_field(v: list[str]) -> list[str]:
-    """Normalize a wire-protocols list (#192): lowercase, strip, dedupe, sort — and reject
-    unknown names, so a typo can never silently unroute a server. The accepted set is the
-    wire layer's own vocabulary (``proxy/protocols.KNOWN_PROTOCOLS``): registering a future
-    protocol extends this validation automatically.
-    """
-    names = {str(x).strip().lower() for x in v if str(x).strip()}
-    unknown = sorted(names - set(KNOWN_PROTOCOLS))
-    if unknown:
-        raise ValueError(f"Unknown protocol(s) {unknown}; known protocols: {', '.join(KNOWN_PROTOCOLS)}")
-    return sorted(names)
+# Fields the server edit surface no longer accepts (#239). `protocols` used to be an operator/admin
+# pin over what the engine speaks; the decision was to remove the pin rather than decide who wins
+# between it and a re-probe, because the conflict *was* the bug — "Refresh models" silently replaced
+# a hand-set dialect. Discovery's fingerprint cycle is now the only writer.
+#
+# A body that still names the field is refused, not ignored: Pydantic drops unexpected keys, so
+# `PATCH {"protocols": [...]}` would answer 200 with the server unchanged — reporting success for a
+# write that did not happen, which is the shape #240 refuses. The message says what replaced it.
+REMOVED_SERVER_FIELDS: dict[str, str] = {
+    "protocols": (
+        "wire protocols are what the engine's own probe reports (#192); nobody can set them (#239). "
+        "Re-probe the engine with POST /admin/api/v1/servers/{server_id}/refresh, and read the "
+        "`discovery_protocols` log line for the signals behind the answer"
+    ),
+}
+
+
+def reject_removed_server_fields(values: Any) -> Any:
+    """`mode="before"` guard for the server create/update bodies — see ``REMOVED_SERVER_FIELDS``."""
+    if isinstance(values, dict):
+        named = sorted(field for field in REMOVED_SERVER_FIELDS if field in values)
+        if named:
+            raise ValueError(
+                "; ".join(f"'{field}' is not editable: {REMOVED_SERVER_FIELDS[field]}" for field in named)
+            )
+    return values
 
 
 def _email_blank_to_none(v: Any) -> Any:
@@ -157,16 +179,18 @@ class ServerCreate(BaseModel):
     # status held degraded, health backoff growing); True is the explicit opt-in that makes the
     # nesting a deliberate, routed configuration instead (see ServerUpdate for the flip trigger).
     allow_nested_router: bool = False
-    # Wire protocols (#192) at creation: an optional initial pin, e.g. ["anthropic"] for an
-    # endpoint whose Messages-API answers the probes cannot decide. It survives only until
-    # this server's first fingerprint cycle, which re-derives the set from the origin's own
-    # answers; for a lasting pin, PATCH the server after its first discovery.
-    protocols: list[str] = Field(default_factory=list)
     # Direct mode only: the upstream engine's API key, encrypted at rest (§11).
     upstream_api_key: str | None = None
     # A human-readable label (#207): free text, never a slug, never unique, never an id. `name`
     # above stays the public-id prefix. Blank means no label.
     display_name: str | None = Field(default=None, max_length=120)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _no_removed_fields(cls, values: Any) -> Any:
+        # #239: `protocols` used to be settable here as an initial pin; it is refused now rather
+        # than accepted and ignored, so a client cannot be told a dialect was pinned.
+        return reject_removed_server_fields(values)
 
     @field_validator("display_name")
     @classmethod
@@ -191,11 +215,6 @@ class ServerCreate(BaseModel):
     @classmethod
     def _clean_selection(cls, v: list[str]) -> list[str]:
         return _selection_field(v)
-
-    @field_validator("protocols")
-    @classmethod
-    def _clean_protocols(cls, v: list[str]) -> list[str]:
-        return _protocols_field(v)
 
 
 class ServerOut(BaseModel):
@@ -235,12 +254,14 @@ class ServerOut(BaseModel):
     # discovery is *refusing* the server (model_count 0, status held degraded); True is the
     # explicit opt-in, and the nested ids are recorded and routed exactly as advertised.
     allow_nested_router: bool = False
-    # Wire protocols this server answers (#192): the effective routing set. Routing is
-    # same-protocol pass-through, so a client reaches this server only under these names.
-    # "openai" is implied until discovery or a manual pin records more (a never-probed
-    # server — stored "[]" — is OpenAI-only, exactly the pre-#192 behavior); "anthropic"
-    # appears once /v1/messages is confirmed mounted on the same origin.
-    protocols: list[str] = Field(default_factory=lambda: ["openai"])
+    # Wire protocols this server answers (#192), as *reported* — what a probe has recorded, and
+    # nothing more. An empty list means the engine has never been protocol-probed (#239): a reader
+    # must be able to tell "nobody has asked" from "we asked and it only speaks OpenAI". Routing is
+    # same-protocol pass-through and does fall back to OpenAI for such a server, so this field is
+    # not the routing rule; "anthropic" appears once /v1/messages is confirmed mounted on the same
+    # origin. Discovery is the only writer (`POST /servers/{id}/refresh` forces one) — there is no
+    # pin to set here (#239).
+    protocols: list[str] = Field(default_factory=list)
 
 
 class ServerCreated(ServerOut):
@@ -278,12 +299,6 @@ class ServerUpdate(BaseModel):
     # (models tombstoned, failed-probe backoff resumes). Tunnel servers re-evaluate on their
     # next discovery cycle (§4.5).
     allow_nested_router: bool | None = None
-    # Wire protocols (#192): None leaves the server's set unchanged; a list REPLACES it
-    # (["anthropic"] = anthropic-only, ["openai", "anthropic"] = both, [] = clear back to
-    # the never-probed default, i.e. OpenAI-only). A pin written here survives ordinary
-    # discovery cycles — only an explicit re-derive (engine URL change, nested-flag flip,
-    # Refresh models) probes the engine again and overwrites it.
-    protocols: list[str] | None = None
     # Upstream engine API key: None leaves it unchanged, "" clears it, a non-empty
     # value replaces it (encrypted at rest). Applies to direct and tunnel servers.
     upstream_api_key: str | None = None
@@ -292,6 +307,12 @@ class ServerUpdate(BaseModel):
     # never unique, and never part of a public model id: renaming the label changes nothing about
     # how this server's models are addressed or how its existing log rows resolve.
     display_name: str | None = Field(default=None, max_length=120)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _no_removed_fields(cls, values: Any) -> Any:
+        # #239: `protocols` is refused rather than quietly ignored — see REMOVED_SERVER_FIELDS.
+        return reject_removed_server_fields(values)
 
     @field_validator("display_name")
     @classmethod
@@ -304,11 +325,6 @@ class ServerUpdate(BaseModel):
     @classmethod
     def _clean_selection(cls, v: list[str] | None) -> list[str] | None:
         return None if v is None else _selection_field(v)
-
-    @field_validator("protocols")
-    @classmethod
-    def _clean_protocols(cls, v: list[str] | None) -> list[str] | None:
-        return None if v is None else _protocols_field(v)
 
 
 class ServerEditOut(BaseModel):

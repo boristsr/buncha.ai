@@ -167,9 +167,10 @@
           {% if owned and s.single_model_mode %}<span class="tag" title="Single-model mode (#98): this server only runs concurrent requests for one model; requests for other models queue until the served model drains.">single-model</span>{% endif %}
           {# #engine: the family + version fingerprinted from the endpoint's native API. #91: the generic floor renders as "OpenAI-compatible", not "openai". #}
           {% if s.engine_type %}<span class="tag" title="Engine family detected {{ s.engine_detected_at | iso_utc }}{% if s.engine_version %} · version {{ s.engine_version }}{% endif %}">engine: {{ s.engine_type | engine_label }}{% if s.engine_version %} {{ s.engine_version }}{% endif %}</span>{% endif %}
-          {# #192: a protocol tag beyond the OpenAI floor — the server shows it once Anthropic
-             Messages requests may route here (probe-confirmed or admin-pinned). #}
-          {% if 'anthropic' in protocols_map.get(s.id, []) %}<span class="tag" title="Wire protocols (#192): this engine answers the Anthropic Messages API as well, on the same address, so a /v1/messages client can route here. Requests stay on the wire they arrived on — nothing is translated between the two.">anthropic</span>{% endif %}
+          {# #192: a protocol tag beyond the OpenAI floor — the server shows it once a probe has
+             confirmed the engine answers Anthropic Messages here (#239: a probe is the only source,
+             so the tag never means "somebody ticked it"). #}
+          {% if 'anthropic' in protocols_map.get(s.id, []) %}<span class="tag" title="Wire protocols (#192): a probe found this engine answers the Anthropic Messages API as well, on the same address, so a /v1/messages client can route here. Requests stay on the wire they arrived on — nothing is translated between the two, and nothing pins this (#239).">anthropic</span>{% endif %}
           {# #139: a nesting verdict is a state, not just a family — the tag names which way the
              gate went, so a refused server's zero models is self-explaining. #}
           {% if s.engine_type == 'llm_router' %}
@@ -351,28 +352,14 @@
                   {% else %}
                     <p class="hint">Nested-router gate: <strong>{{ 'open' if s.allow_nested_router else 'closed' }}</strong> — its owner's setting (#243).</p>
                   {% endif %}
-                  {# #192: wire-protocol pin. The boxes show the effective set; saving stores what
-                     is ticked as a manual pin that survives ordinary discovery cycles, while
-                     'Refresh models' or an engine URL change re-derives it from the engine's own
-                     inference-free /v1/messages answers. Ticking nothing restores the never-probed
-                     default (OpenAI /v1 only). #243: a pin nobody owns would put unspoken dialects
-                     on someone's engine, so this stays the owner's control. #}
-                  {% if mine %}
-                    <div class="subcheck-row">
-                    {% for proto in known_protocols %}
-                    <label class="checkbox">
-                      <input type="checkbox" name="protocols" value="{{ proto }}"
-                             {% if proto in protocols_map.get(s.id, []) %}checked{% endif %}>
-                      {{ proto | protocol_label }}
-                    </label>
-                    {% endfor %}
-                    <button type="button" class="tip"
-                            data-tip="Which client API dialects this engine really speaks (#192): requests only route here under a ticked protocol. Discovery reads the engine's own method/validation answers on /v1/messages without ever generating; your ticks override that verdict until 'Refresh models' or an engine URL change asks again."
-                            title="Routing is same-protocol pass-through (#192): clients reach this server only under the ticked protocols.">?</button>
-                  </div>
-                  {% else %}
-                    <p class="hint">Protocols: <strong>{{ protocols_map.get(s.id, []) | map('protocol_label') | join(', ') }}</strong> — what the engine's own probe reports; only its owner may pin them (#192, #243).</p>
-                  {% endif %}
+                  {# #192/#239: the wire protocols are reported here, never set. The boxes used to be
+                     tickable, and that was the bug this ticket removed: a ticked dialect was a pin
+                     that 'Refresh models' replaced without saying so, and pressing Save stored the
+                     ticked set — including "nothing ticked", which wiped a probed answer back to
+                     unknown. Discovery's fingerprint cycle is the only writer now, so a server says
+                     what its engine was actually observed to answer, and an engine nobody has asked
+                     yet says *not probed* rather than implying it cannot speak the Anthropic door. #}
+                  <p class="hint">Wire protocols: <strong>{% if protocols_map.get(s.id) %}{{ protocols_map.get(s.id, []) | map('protocol_label') | join(', ') }}{% else %}not probed yet{% endif %}</strong> — {% if protocols_map.get(s.id) %}what the engine's own probe answered the last time it ran; 'Refresh models' asks it again. Nothing pins this (#192, #239).{% else %}the protocol probe has never run on this engine, so nothing is known about what it speaks. Routing still sends it OpenAI /v1 traffic — that floor is an assumption, not a finding — and 'Refresh models' is what asks the engine, inference-free, whether it also answers /v1/messages (#192, #239).{% endif %}</p>
                   {# #149: the engine key is part of *how the router reaches the engine* (sent
                      to the engine URL, direct or relayed by the tunnel agent), so it lives in
                      this section as plain fields — the standalone Engine API key group is gone.
@@ -522,7 +509,7 @@
             <div class="server-actions">
               <form method="post" action="/servers/{{ s.id }}/refresh" class="inline">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                <button type="submit" class="btn-secondary" title="Re-probe the engine now: re-detect its engine family and re-read context and capabilities for every advertised model.">Refresh models</button>
+                <button type="submit" class="btn-secondary" title="Re-probe the engine now: re-detect its engine family, re-read context and capabilities for every advertised model, and re-run the protocol probe — its answer replaces the wire protocols this card reports (#239). Each model's probed 'embeddings' observation is re-derived too, and withdrawn for a door the probe cannot decide. Your declared tags, model params and prices are left alone.">Refresh models</button>
               </form>
               {% if s.connect_mode.value == 'tunnel' and mine %}
                 {# #243 A: minting a token is the owner's lever — it re-credentials the machine and

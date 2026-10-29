@@ -1,25 +1,29 @@
 """Protocol dimension (#192): discovery records which wire-protocols the origin answers.
 
 Routing is same-protocol pass-through: a client's request may only reach servers whose engine
-speaks that client's dialect. ``Server.protocols_json`` stores the set; an empty value is the
-OpenAI floor — the pre-#192 behavior, so existing fleets need no data migration. These tests
-pin the three parts of the commit:
+speaks that client's dialect. ``Server.protocols_json`` stores the *probed* set, and an empty
+value means nobody has probed it yet. That state is reported as unknown, while routing keeps the
+OpenAI floor — the pre-#192 behavior, so existing fleets need no data migration. **#239 removed
+the manual pin**: discovery's fingerprint cycle is the column's only writer, so a forced refresh
+has nothing to overwrite and saving the settings form cannot wipe a probed answer. These tests
+pin the four parts:
 
 * the probe battery (``proxy/protocols.py``) — the claim rule (one conclusive Anthropic error
   envelope, or the OPTIONS-405 + validation-error corroborating pair), with every probe
   answered at the app's routing/validation layer, never a model run;
-* the discovery wiring — the battery runs only on the engine-fingerprint cadence, records the
-  probed set, and never touches the column on an ordinary health cycle: an admin's manual pin
-  survives the cadence, and an explicit re-probe re-derives it;
-* the admin surface — ``protocols`` on create / PATCH / ``ServerOut``, the 422 guard against
-  unknown protocol names, and the web settings-form checkboxes (replace semantics).
+* the cadence — the battery runs only on the engine-fingerprint cycle, an ordinary health cycle
+  leaves the stored answer alone, and a forced re-probe is the only thing that re-derives it;
+* the two readings of the stored value — ``stored_protocols`` (what a probe recorded; empty means
+  unknown) for read surfaces, ``parse_protocols`` (the OpenAI routing fallback) for the wire;
+* the admin surface — ``protocols`` is *reported* on ``ServerOut`` and refused everywhere it used
+  to be writable (create, PATCH, the web form, the config document), with a stale key in an older
+  config export ignored with a warning rather than failing the import.
 """
 from __future__ import annotations
 
 import asyncio
 import json
 import os
-import re
 import socket
 import uuid
 
@@ -38,6 +42,7 @@ from llm_router.proxy.protocols import (
     OPENAI,
     detect_protocols,
     parse_protocols,
+    stored_protocols,
 )
 
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
@@ -189,10 +194,11 @@ def test_single_validation_signal_does_not_claim():
 
 
 def test_parse_protocols_semantics():
-    """Missing / empty / corrupt stored JSON is the OpenAI floor (pre-#192 behavior, no data
-    migration); a stored list is taken literally — anthropic-only expressible, names normalized,
-    unknown stored names kept (inert for routing; the admin validators reject them on the way
-    in)."""
+    """The **routing** reading of the stored column: missing / empty / corrupt JSON is the OpenAI
+    floor (pre-#192 behavior, no data migration), so a server whose battery has not run keeps
+    serving the dialect discovery proved it has. A stored list is taken literally — anthropic-only
+    expressible, names normalized, unknown stored names kept (inert for routing; nothing writes
+    unknown names any more, since the probe vocabulary is the only source)."""
     assert parse_protocols(None) == {OPENAI}
     assert parse_protocols("") == {OPENAI}
     assert parse_protocols("[]") == {OPENAI}
@@ -201,6 +207,21 @@ def test_parse_protocols_semantics():
     assert parse_protocols('["anthropic"]') == {ANTHROPIC}
     assert parse_protocols('["OpenAI ", "anthropic", "openai"]') == {OPENAI, ANTHROPIC}
     assert parse_protocols('["gemini"]') == {"gemini"}
+
+
+def test_stored_protocols_reports_unknown_without_the_routing_fallback():
+    """#239's honest half: what a *read* surface reports must not borrow routing's fallback. An
+    empty column means nobody has asked, so it reports the empty set — presenting `{openai}` there
+    would read as "we know it cannot speak Anthropic". A probed value is reported literally, so
+    `["openai"]` (a probe that found no second dialect) stays distinguishable from unknown."""
+    assert stored_protocols(None) == frozenset()
+    assert stored_protocols("") == frozenset()
+    assert stored_protocols("[]") == frozenset()
+    assert stored_protocols("not json") == frozenset()
+    assert stored_protocols('{"openai": true}') == frozenset()
+    assert stored_protocols('["openai"]') == {OPENAI}
+    assert stored_protocols('["anthropic"]') == {ANTHROPIC}
+    assert stored_protocols('["OpenAI ", "anthropic", "openai"]') == {OPENAI, ANTHROPIC}
 
 
 # --------------------------------------------------------------------------- discovery wiring
@@ -319,11 +340,13 @@ def test_discovery_without_a_messages_route_stores_the_floor():
     asyncio.run(_run())
 
 
-def test_protocol_pin_survives_ordinary_cycles_and_a_reprobe_rederives():
-    """The cadence contract the admin override depends on: an ordinary health cycle never
-    re-probes protocols, so a manual pin (what PATCH protocols writes) survives it; a forced
-    re-probe — what an engine URL change or Refresh models triggers — re-derives the set from
-    the engine's own answers, replacing the pin by design."""
+def test_protocols_are_rewritten_only_on_the_fingerprint_cadence():
+    """The cadence contract #239 leaves behind: an ordinary health cycle never runs the battery,
+    so the answer a probe recorded survives it; a forced re-probe — what an engine URL change or
+    Refresh models triggers — is the only thing that re-derives it from the engine's own answers.
+    The stored value is written directly here because that is what a probe cycle writes: there is
+    no admin pin left to write it with, which is exactly why nothing can be overwritten silently.
+    """
 
     async def _run():
         server, task, sid, calls = await _serve(_plain_openai_app())
@@ -332,7 +355,7 @@ def test_protocol_pin_survives_ordinary_cycles_and_a_reprobe_rederives():
             _, stored = await _stored(sid)
             assert json.loads(stored) == [OPENAI]
 
-            # The exact write the REST PATCH performs (admin/servers.py): a manual anthropic pin.
+            # Stand in for an earlier cycle that found a second dialect on this origin.
             factory = get_session_factory()
             async with factory() as session:
                 s = await session.get(Server, sid)
@@ -344,12 +367,12 @@ def test_protocol_pin_survives_ordinary_cycles_and_a_reprobe_rederives():
             assert await discover_server(sid)  # ordinary cycle: engine known → no battery
             assert calls.get("OPTIONS /v1/messages", 0) == before  # the probes did not re-run
             _, stored = await _stored(sid)
-            assert json.loads(stored) == [ANTHROPIC]  # the pin survived the cadence
+            assert json.loads(stored) == [ANTHROPIC]  # the recorded answer survived the cadence
 
-            assert await discover_server(sid, force_reprobe=True)  # re-derive from the engine
+            assert await discover_server(sid, force_reprobe=True)  # ask the engine again
             assert calls.get("OPTIONS /v1/messages", 0) == before + 1  # the battery ran again
             _, stored = await _stored(sid)
-            assert json.loads(stored) == [OPENAI]  # the engine's answer replaces the pin
+            assert json.loads(stored) == [OPENAI]  # the engine's answer replaces it
         finally:
             await _shutdown((server, task))
 
@@ -367,11 +390,13 @@ def _login(client, username: str, password: str) -> None:
     assert r.status_code == 303
 
 
-def test_rest_api_exposes_and_pins_protocols():
-    """ServerOut.protocols reports the *effective* set (stored "[]" → ["openai"]); PATCH
-    protocols writes the pin (replace semantics, [] clears back to the default, unknown names
-    are rejected with 422 so a typo cannot silently unroute a server). Seeded with a dead engine
-    URL: a protocols-only PATCH is deliberately NOT a re-probe trigger, so nothing probes here."""
+def test_rest_api_reports_protocols_and_refuses_to_set_them():
+    """`ServerOut.protocols` is what a probe has reported, so a never-probed server reports `[]`
+    — not `["openai"]`, which would present routing's fallback as a finding (#239). `protocols` is
+    refused on create and on PATCH with 422 rather than accepted and dropped: Pydantic discards
+    unknown keys, so a 200 there would report success for a write that never happened. The refusal
+    message says what replaced it. Other fields still edit normally, and the stored answer is
+    untouched by any of it."""
     from fastapi.testclient import TestClient
 
     from llm_router.main import app
@@ -405,42 +430,42 @@ def test_rest_api_exposes_and_pins_protocols():
         _login(c, owner_name, owner_pass)
 
         body = c.get(f"/admin/api/v1/servers/{sid}").json()
-        assert body["protocols"] == [OPENAI]  # never-probed default
+        assert body["protocols"] == []  # unknown: nobody has protocol-probed this engine
 
         r = c.patch(f"/admin/api/v1/servers/{sid}", json={"protocols": [ANTHROPIC, OPENAI]})
-        assert r.status_code == 200
-        assert r.json()["protocols"] == [ANTHROPIC, OPENAI]
-
-        # A bogus protocol name is a validation error, not a silently unrouted server.
-        r = c.patch(f"/admin/api/v1/servers/{sid}", json={"protocols": ["anthropics"]})
         assert r.status_code == 422
+        assert "protocols" in json.dumps(r.json())
 
-        # null leaves the pin unchanged; [] clears it back to the never-probed default.
-        r = c.patch(f"/admin/api/v1/servers/{sid}", json={"protocols": None})
-        assert r.json()["protocols"] == [ANTHROPIC, OPENAI]
-        r = c.patch(f"/admin/api/v1/servers/{sid}", json={"protocols": []})
-        assert r.json()["protocols"] == [OPENAI]
+        # The refused field is not written either: the row still reports unknown.
+        assert c.get(f"/admin/api/v1/servers/{sid}").json()["protocols"] == []
 
-        # Create with an initial pin on a dead engine: discovery cannot reach the engine, so the
-        # pin is what stands until a later successful fingerprint cycle re-derives it.
+        # A request naming no removed field still edits, and still leaves the probe's column alone.
+        r = c.patch(f"/admin/api/v1/servers/{sid}", json={"max_concurrent": 3})
+        assert r.status_code == 200
+        assert r.json()["max_concurrent"] == 3
+        assert r.json()["protocols"] == []
+
+        # Create-time pinning is refused the same way, so a new server starts out unknown.
         r = c.post(
             "/admin/api/v1/servers",
             json={"name": f"protoapi-pin-{uuid.uuid4().hex[:8]}", "connect_mode": "direct",
                   "engine_url": "http://127.0.0.1:59999", "protocols": [ANTHROPIC]},
         )
-        assert r.status_code == 201
-        assert r.json()["protocols"] == [ANTHROPIC]
+        assert r.status_code == 422
         r = c.post(
             "/admin/api/v1/servers",
-            json={"name": f"protoapi-bad-{uuid.uuid4().hex[:8]}", "connect_mode": "direct",
-                  "engine_url": "http://127.0.0.1:59999", "protocols": ["nope"]},
+            json={"name": f"protoapi-plain-{uuid.uuid4().hex[:8]}", "connect_mode": "direct",
+                  "engine_url": "http://127.0.0.1:59999"},
         )
-        assert r.status_code == 422
+        assert r.status_code == 201
+        assert r.json()["protocols"] == []
 
 
-def test_config_export_and_import_round_trip_protocols():
-    """Export carries the effective set; import applies a present key as a replacement and
-    drops unknown names with a warning instead of silently storing them."""
+def test_config_export_drops_protocols_and_a_stale_import_key_is_ignored(capfd):
+    """`protocols` leaves the config document (#239): export stops carrying it, and an import cannot
+    restate what a server speaks. A document written before the change must still import — the stale
+    key is dropped and logged (`config_server_protocols_ignored`) rather than erroring or silently
+    seeding a dialect the engine was never asked about."""
     from fastapi.testclient import TestClient
 
     from llm_router.main import app
@@ -456,7 +481,6 @@ def test_config_export_and_import_round_trip_protocols():
             srv = Server(
                 owner_id=admin.id, name=name, connect_mode=ConnectMode.tunnel,
                 engine_url="http://127.0.0.1:8000", share_scope=ShareScope.owner,
-                protocols_json=json.dumps([ANTHROPIC]),
             )
             session.add(srv)
             await session.commit()
@@ -469,12 +493,13 @@ def test_config_export_and_import_round_trip_protocols():
         _login(c, ADMIN_USER, os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"])
         doc = c.get("/admin/api/v1/config?format=json").json()
         entry = next(s for s in doc["servers"] if s["name"] == name)
-        assert entry["protocols"] == [ANTHROPIC]  # the stored pin exports verbatim
+        assert "protocols" not in entry  # a probe finding is not configuration
 
-        # Import replaces the pin; the unknown name is dropped, the known one applied.
-        entry["protocols"] = ["anthropic", "bogus"]
+        # An older export still carries the key: re-importing it succeeds and writes nothing.
+        entry["protocols"] = ["anthropic"]
         r = c.post("/admin/api/v1/config?format=json", json=doc)
         assert r.status_code == 200
+        assert r.json()["servers_updated"] >= 1
 
     async def _verify() -> str:
         factory = get_session_factory()
@@ -482,15 +507,24 @@ def test_config_export_and_import_round_trip_protocols():
             s = await session.get(Server, sid)
             return s.protocols_json
 
-    assert json.loads(asyncio.run(_verify())) == [ANTHROPIC]
+    assert json.loads(asyncio.run(_verify())) == []  # never probed, and the import did not change it
+    assert "config_server_protocols_ignored" in capfd.readouterr().out
 
 
 # --------------------------------------------------------------------------- web settings form
-def test_web_settings_form_protocols_roundtrip():
-    """The server settings form renders the known protocols as checkboxes; the submitted set
-    REPLACES the stored pin (replace semantics, like the model selection), unknown names in a
-    crafted POST are filtered out, and an unchecked-everything submit clears back to the
-    OpenAI default. The card gains an `anthropic` tag once the effective set includes it."""
+def _card(page: str, name: str) -> str:
+    """The card block for one server (cards are delimited by their container div, and a card is
+    identified by the `<strong>` slug in its head). Scoping an assertion to a card keeps it
+    independent of whatever other servers this session left behind on the page."""
+    cards = page.split('<div class="card server-card server-row">')[1:]
+    return next(card for card in cards if f"<strong>{name}</strong>" in card)
+
+
+def test_web_settings_form_reports_protocols_and_never_writes_them():
+    """The card says what a probe reported, or *not probed yet* when nobody has asked (#239). The
+    checkboxes are gone: saving the settings form used to store whatever was ticked, and nothing
+    ticked wiped a probed answer back to unknown. A crafted POST naming `protocols` binds to no
+    form parameter, so it cannot reach the column either — the probe's answer survives a save."""
     from fastapi.testclient import TestClient
 
     from llm_router.main import app
@@ -500,7 +534,7 @@ def test_web_settings_form_protocols_roundtrip():
     owner_pass = "ownerpass123"
     engine_url = "http://127.0.0.1:59999"
 
-    async def _seed() -> tuple[int, str]:
+    async def _seed() -> tuple[int, str, int, str]:
         engine = get_engine()
         async with engine.begin() as conn:
             await conn.run_sync(SQLModel.metadata.create_all)
@@ -510,20 +544,35 @@ def test_web_settings_form_protocols_roundtrip():
             session.add(owner)
             await session.commit()
             await session.refresh(owner)
-            srv = Server(
+            live = Server(
+                owner_id=owner.id, name=f"protoweb-{uuid.uuid4().hex[:8]}", connect_mode=ConnectMode.direct,
+                engine_url=engine_url, share_scope=ShareScope.owner,
+                protocols_json=json.dumps([ANTHROPIC]),
+            )
+            unseen = Server(
                 owner_id=owner.id, name=f"protoweb-{uuid.uuid4().hex[:8]}", connect_mode=ConnectMode.direct,
                 engine_url=engine_url, share_scope=ShareScope.owner,
             )
-            session.add(srv)
+            session.add(live)
+            session.add(unseen)
             await session.commit()
-            await session.refresh(srv)
-            return srv.id, srv.name
+            await session.refresh(live)
+            await session.refresh(unseen)
+            return live.id, live.name, unseen.id, unseen.name
 
-    sid, name = asyncio.run(_seed())
+    probed_id, probed_name, unprobed_id, unprobed_name = asyncio.run(_seed())
 
-    def _form(csrf: str, **extra):
-        data = {"name": name, "engine_url": engine_url, "max_concurrent": "4", "node_type": "auto",
-                "share_scope": "owner", "csrf_token": csrf}
+    def _stored(server_id: int) -> str:
+        async def _run() -> str:
+            factory = get_session_factory()
+            async with factory() as session:
+                return (await session.get(Server, server_id)).protocols_json
+
+        return asyncio.run(_run())
+
+    def _form(csrf: str, server_name: str, **extra):
+        data = {"name": server_name, "engine_url": engine_url, "max_concurrent": "4",
+                "node_type": "auto", "share_scope": "owner", "csrf_token": csrf}
         data.update(extra)
         return data
 
@@ -531,22 +580,24 @@ def test_web_settings_form_protocols_roundtrip():
         _login(c, owner_name, owner_pass)
         csrf = c.cookies.get("lr_csrf")
 
-        # A crafted POST ticking only anthropic (with a bogus name appended — httpx encodes the
-        # list as repeated form fields) stores the known set only.
-        r = c.post(f"/servers/{sid}", data=_form(csrf, protocols=["anthropic", "bogus"]),
+        page = c.get("/servers").text
+        assert _card(page, probed_name).count('name="protocols"') == 0  # no protocol input at all
+        assert "Anthropic Messages" in _card(page, probed_name)
+        assert ">anthropic</span>" in _card(page, probed_name)  # the card tag from a probe
+        assert "not probed yet" in _card(page, unprobed_name)
+
+        # A crafted POST naming protocols, plus a plain save: neither touches the column.
+        r = c.post(f"/servers/{probed_id}", data=_form(csrf, probed_name, protocols=["bogus"]),
                    follow_redirects=False)
         assert r.status_code == 303
-        body = c.get(f"/admin/api/v1/servers/{sid}").json()
-        assert body["protocols"] == [ANTHROPIC]
+        assert json.loads(_stored(probed_id)) == [ANTHROPIC]
 
-        # The card tag and the checked checkbox render for the pinned server.
-        page = c.get("/servers").text
-        assert ">anthropic</span>" in page
-        assert re.search(r'value="anthropic"\s+checked', page)
-
-        # An all-unchecked submit (no protocols in the form data) clears back to the default.
-        r = c.post(f"/servers/{sid}", data=_form(csrf), follow_redirects=False)
+        r = c.post(f"/servers/{probed_id}", data=_form(csrf, probed_name), follow_redirects=False)
         assert r.status_code == 303
-        body = c.get(f"/admin/api/v1/servers/{sid}").json()
-        assert body["protocols"] == [OPENAI]
-        assert ">anthropic</span>" not in c.get("/servers").text
+        assert json.loads(_stored(probed_id)) == [ANTHROPIC]
+
+        # The unprobed server stays unknown through a save, and its card still says so.
+        r = c.post(f"/servers/{unprobed_id}", data=_form(csrf, unprobed_name), follow_redirects=False)
+        assert r.status_code == 303
+        assert json.loads(_stored(unprobed_id)) == []
+        assert "not probed yet" in _card(c.get("/servers").text, unprobed_name)

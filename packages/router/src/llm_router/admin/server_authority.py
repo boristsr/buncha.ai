@@ -16,8 +16,9 @@ server row: the REST PATCH, the SSR settings form, and the bulk config import. T
 - **C3 — an admin may only reduce a foreign server.** Lowering `max_concurrent`, hiding models,
   making the node less preferred, enabling single-model mode, closing the nested-router gate, and
   disabling are accepted. Raising a limit, revealing models the owner hid, making it more preferred,
-  opening the nesting gate, or pinning a protocol are refused — an admin saying "more of this
-  machine is available" spends resources its owner never authorised.
+  or opening the nesting gate are refused — an admin saying "more of this machine is available"
+  spends resources its owner never authorised. Wire protocols are not part of either list: #239
+  took them off the edit surface entirely, so no actor can propose a dialect at all.
 - **D — an accepted foreign edit is recorded and announced.** `record_edit` writes who, when and
   what into the `serveredit` table and emits ``server_edited_by_admin`` on the notification bus, so
   an owner can see that somebody else changed their server. That is what makes C3's reductions
@@ -95,13 +96,6 @@ def token_mint_refusal(server: Server, actor_id: int) -> str | None:
         return None
     return _TOKEN_RULE
 
-_PROTOCOL_RULE = (
-    "A server's wire protocols are what the engine's own probe reports (#192): they cannot be "
-    "pinned by anyone, and certainly not by an admin who does not own the server — a protocol the "
-    "engine does not speak produces errors blamed on its owner's hardware (#243, #239)."
-)
-
-
 @dataclass(frozen=True)
 class ServerChanges:
     """A proposed edit to one server, in the shape all three write surfaces agree on.
@@ -119,7 +113,6 @@ class ServerChanges:
     node_type: NodeType | None = None
     single_model_mode: bool | None = None
     allow_nested_router: bool | None = None
-    protocols: list[str] | None = None
     model_access_mode: ModelAccessMode | None = None
     model_selection: list[str] | None = None
     share_scope: ShareScope | None = None
@@ -140,17 +133,6 @@ class ServerChanges:
         cannot read a server's key has no business wiping it.
         """
         return self.upstream_api_key is not None
-
-
-def _protocols_equal(server: Server, wanted: list[str] | None) -> bool:
-    """Whether a proposed protocol list is already the stored pin (an echo is not an edit)."""
-    if wanted is None:
-        return True
-    try:
-        stored = {str(x).strip().lower() for x in json.loads(server.protocols_json or "[]")}
-    except (json.JSONDecodeError, TypeError):
-        stored = set()
-    return stored == {str(x).strip().lower() for x in wanted}
 
 
 async def _available_ids(
@@ -191,21 +173,21 @@ def credential_refusal(
     actor_id: int,
     *,
     engine_url: str | None = None,
-    protocols: list[str] | None = None,
     touches_key: bool = False,
 ) -> str | None:
-    """A refusal when a non-owner touches the connection or the protocol pin (answer A).
+    """A refusal when a non-owner touches the engine's address or its credential (answer A).
 
     Each argument is the *proposed* value; ``None`` means the caller is not touching that field. An
     unchanged echo is not a touch — an agent that GETs a server and PATCHes the same body back must
     still get its narrowing edits through, which is #194's precedent on `enabled`.
+
+    Wire protocols are not here, because no caller can propose them: #239 took the pin off the edit
+    surface, so there is no value for this rule to judge.
     """
     if server.owner_id == actor_id:
         return None
     if (engine_url is not None and engine_url != server.engine_url) or touches_key:
         return _OWNER_ONLY_RULE
-    if not _protocols_equal(server, protocols):
-        return _PROTOCOL_RULE
     return None
 
 
@@ -301,7 +283,6 @@ async def split_import_changes(
         "share_user_ids": changes.share_user_ids,
         "enabled": changes.enabled,
         "engine_url": changes.engine_url,
-        "protocols": changes.protocols,
         "upstream_api_key": changes.upstream_api_key,
         "max_concurrent": changes.max_concurrent,
         "node_type": changes.node_type,
@@ -316,12 +297,11 @@ async def split_import_changes(
         server,
         actor_id,
         engine_url=changes.engine_url,
-        protocols=changes.protocols,
         touches_key=changes.touches_credential(),
     )
     if credential is not None:
         refused.append(credential)
-        for field in ("engine_url", "protocols", "upstream_api_key"):
+        for field in ("engine_url", "upstream_api_key"):
             keep[field] = None
 
     # Checked field by field, so one over-reach does not take the entry's other reductions with it.
@@ -362,7 +342,6 @@ async def foreign_edit_refusal(
                 server,
                 actor_id,
                 engine_url=changes.engine_url,
-                protocols=changes.protocols,
                 touches_key=changes.touches_credential(),
             ),
             reduction_refusal(

@@ -11,8 +11,9 @@ the SSR surface:
   slug and collision rules.
 - **C3 — an admin may only reduce.** Lowering concurrency, making the node less preferred, turning
   single-model mode on, closing the nested-router gate, hiding models and disabling are accepted;
-  anything that asks *more* of the machine — or pins protocols the engine was never asked to speak —
-  is refused with the reason, not silently clamped.
+  anything that asks *more* of the machine is refused with the reason, not silently clamped.
+  Wire protocols are not on this list: #239 took the field off the edit surface, so a request
+  naming one is a schema 422 before any ownership rule runs.
 - **D — an accepted foreign edit is recorded and announced.** A `serveredit` row plus a
   ``server_edited_by_admin`` notification, read back through ``GET /servers/{id}/edits`` and printed
   on the owner's card.
@@ -211,7 +212,6 @@ _FORM_KEYS = (
     "model_selected",
     "single_model_mode",
     "allow_nested_router",
-    "protocols",
 )
 
 
@@ -219,9 +219,9 @@ def _form(server: Server, client: TestClient, *, reduced: bool = False, **overri
     """The settings form as the card posts it: replace semantics on every field it renders.
 
     ``reduced`` drops the fields an admin's card for someone else's server does not render — engine
-    URL, the protocol pin, single-model/nesting boxes, the engine key and the `full_settings` marker —
-    so the same POST shape a foreign card produces can be compared with a hand-crafted one that adds
-    those fields back.
+    URL, single-model/nesting boxes, the engine key and the `full_settings` marker — so the same POST
+    shape a foreign card produces can be compared with a hand-crafted one that adds those fields
+    back. Wire protocols are not a form field at all (#239).
     """
     data: dict = {
         "csrf_token": _csrf(client),
@@ -237,11 +237,9 @@ def _form(server: Server, client: TestClient, *, reduced: bool = False, **overri
         "model_selected": json.loads(server.model_selection_json or "[]"),
         "single_model_mode": "true" if server.single_model_mode else None,
         "allow_nested_router": "true" if server.allow_nested_router else None,
-        "protocols": json.loads(server.protocols_json or "[]"),
     }
     if reduced:
-        for key in ("full_settings", "engine_url", "single_model_mode", "allow_nested_router",
-                    "protocols"):
+        for key in ("full_settings", "engine_url", "single_model_mode", "allow_nested_router"):
             data.pop(key, None)
     for key, value in overrides.items():
         assert key in _FORM_KEYS, key
@@ -338,9 +336,10 @@ def test_an_admin_cannot_re_point_or_re_credential_someone_elses_engine():
 
 
 def test_the_web_card_gives_an_admin_neither_the_connection_fields_nor_the_token_button():
-    """The reduced card omits engine URL, the protocol pin, the engine key and Regenerate token, and
-    says why; a hand-crafted POST naming those fields — even with the owner's form marker — is
-    refused before anything is written."""
+    """The reduced card omits engine URL, the engine key and Regenerate token, and says why; a
+    hand-crafted POST naming those fields — even with the owner's form marker — is refused before
+    anything is written. Wire protocols appear on every card as read-only text (#239), so no card
+    has a protocol control to name at all."""
     _ensure_tables()
     owner = f"own-web-{uuid.uuid4().hex[:8]}"
     with TestClient(app) as c:
@@ -353,6 +352,7 @@ def test_the_web_card_gives_an_admin_neither_the_connection_fields_nor_the_token
         assert 'name="engine_url"' not in card
         assert 'name="full_settings"' not in card
         assert 'name="upstream_api_key"' not in card
+        assert 'name="protocols"' not in card
         assert "Regenerate token" not in card
         assert "belongs to another user" in card
         # The credential is reported as state, never as a control.
@@ -453,7 +453,6 @@ def test_an_admin_may_only_ask_less_of_someone_elses_machine():
             {"max_concurrent": 12},  # more admission slots
             {"single_model_mode": False},  # admits more models at once
             {"max_concurrent": 9, "single_model_mode": False},  # two widenings named in one refusal
-            {"protocols": ["openai"]},  # a pin nobody owns (#192 stays the owner's)
             {"model_selection": ["alpha", "beta"]},  # un-hides `beta`
             {"model_access_mode": "blocklist"},  # allowlist → blocklist reveals everything else
         ]
@@ -461,6 +460,11 @@ def test_an_admin_may_only_ask_less_of_someone_elses_machine():
             r = c.patch(f"/admin/api/v1/servers/{sid}", json=body)
             assert r.status_code == 403, (body, r.text)
             assert "reduce" in r.json()["detail"].lower() or "owner" in r.json()["detail"].lower()
+
+        # A protocol is not a widening an authority rule has to weigh: #239 took the field off the
+        # request body, so the schema refuses it with 422 before any ownership check runs.
+        r = c.patch(f"/admin/api/v1/servers/{sid}", json={"protocols": ["openai"]})
+        assert r.status_code == 422
         row = _row(sid)
         assert (row.max_concurrent, row.node_type.value, row.single_model_mode) == (8, "fast", True)
         assert row.model_access_mode.value == "allowlist"
@@ -504,7 +508,6 @@ def test_an_admin_may_only_ask_less_of_someone_elses_machine():
                 "engine_url": out["engine_url"],
                 "max_concurrent": out["max_concurrent"],
                 "node_type": out["node_type"],
-                "protocols": out["protocols"],
                 "model_access_mode": out["model_access_mode"],
                 "model_selection": out["model_selection"],
                 "single_model_mode": out["single_model_mode"],

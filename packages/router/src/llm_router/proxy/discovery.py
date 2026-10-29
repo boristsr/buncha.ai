@@ -223,10 +223,11 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
             # Routing is same-protocol pass-through, so this set decides which clients may
             # use this server at all (the eligibility filter's protocol half). The probes are
             # inference-free (method and validation replies only), and gating them on the
-            # engine-fingerprint cadence is what makes an admin's protocol override survive
-            # ordinary health cycles — re-derivation happens exactly when the engine verdict
-            # itself is re-derived. Nested routers are skipped: their models route through the
-            # outer router's own OpenAI surface (#139).
+            # engine-fingerprint cadence is what makes an ordinary health cycle leave the answer
+            # alone: re-derivation happens exactly when the engine verdict itself is re-derived
+            # (#239 — this column has no other writer, so nothing can be quietly overwritten).
+            # Nested routers are skipped: their models route through the outer router's own
+            # OpenAI surface (#139).
             if engine_type != EngineType.llm_router.value:
                 # #163 Phase 2: the battery probes Anthropic-wire paths. When the server has a
                 # stored engine key, that probe must carry it the way a Messages-speaking engine
@@ -377,8 +378,10 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
                 if door_caps is not None:
                     # #64: only a fingerprint cycle rewrites the observation scope, and only the
                     # keys the probe owns — the operator's `declared` tags and their own door words
-                    # survive every cycle (the protocol-override precedent beside this line). The
-                    # serializer is key-stable, so an unchanged verdict does not churn the row.
+                    # survive every cycle (#239 says why the cadence, not the cycle, owns this: a
+                    # forced refresh is the one action that re-derives, so it is the one an operator
+                    # can be told about). The serializer is key-stable, so an unchanged verdict does
+                    # not churn the row.
                     row.capability_overlay_json = merge_probe_observations(
                         row.capability_overlay_json, door_caps)
                 row.deleted_at = None  # reappeared after a tombstone (#88): live again

@@ -5,7 +5,7 @@
 > pluggable engine-adapter registry, `proxy/engines/` — and Seam B — the protocol vocabulary
 > `proxy/protocols.py`, the wire adapter seam `proxy/wire.py`, and protocol-filtered eligibility — landed
 > on `devnext` as the three #192 commits. What landed is **same-protocol pass-through**: OpenAI traffic is
-> unchanged byte-for-byte, Anthropic-speaking engines are discovered, pin-able, and routable for Anthropic
+> unchanged byte-for-byte, Anthropic-speaking engines are discovered and routable for Anthropic
 > requests, and a cross-protocol request resolves as "no route" (404). Cross-protocol *body translation*
 > remains a deliberately deferred, separate decision (`proxy/wire.py:33-34` says so in the code, not only
 > in this document). The client-facing door #163 was written for is now live: `POST /v1/messages` and
@@ -24,7 +24,7 @@ upstream servers), which this analysis informs.
 | Question | Answer |
 |---|---|
 | Are engines modular today? | **Yes.** Seam A landed: `proxy/engines/` is a one-file-per-family adapter registry, and the proxy has a protocol dimension (Seam B) — OpenAI stays verbatim, and a different protocol reaches the hot path only through its adapter. |
-| How hard to add a new **OpenAI-compatible** engine family? | **Small, as designed.** One new `proxy/engines/<family>.py` registering an `EngineAdapter`, listed once in that package's bundled imports; no core-loop edits, no proxy change, no DB migration. Its protocol support (does the engine also speak Anthropic natively?) comes from the protocol probe battery (`proxy/protocols.py`) or an admin pin. |
+| How hard to add a new **OpenAI-compatible** engine family? | **Small, as designed.** One new `proxy/engines/<family>.py` registering an `EngineAdapter`, listed once in that package's bundled imports; no core-loop edits, no proxy change, no DB migration. Its protocol support (does the engine also speak Anthropic natively?) comes only from the protocol probe battery (`proxy/protocols.py`) — nobody pins it (#239). |
 | How well would someone add **Anthropic as a server** (the router calls an Anthropic Messages-API endpoint as an upstream)? | **Landed as same-protocol pass-through (#192).** Clients speaking Anthropic `/v1/messages` are forwarded unchanged to engines whose *origin* answers that route — decided by the inference-free probe battery (`proxy/protocols.py:10-13`), not by the fingerprinted family name, because LM Studio, llama.cpp, Ollama and vLLM each gained the Messages route at different versions and behind deployment flags. An OpenAI client → Anthropic-speaking engine pair is a 404 "no route": cross-protocol *translation* is the separately deferred decision, and nothing in the tree does it. |
 | How well would someone add **Anthropic as a client API** (clients call the router using Anthropic `/v1/messages`)? | **Landed (#163).** `POST /v1/messages` and `POST /v1/messages/count_tokens` are mounted on the same `/v1` origin and ride the same lifecycle as the OpenAI routes — protocol-filtered eligibility, warm gate, queue/slots, failover, Anthropic-shaped usage accounting, `x-api-key` as a client credential, and Anthropic-shaped router-raised errors. Design record: `docs/anthropic.md`; client surface: `docs/api.md` §10. |
 | Is the architecture *ready* for this, or a *lot* of work? | **Ready — and one protocol beyond OpenAI has already been added this way.** Both seams from §6 landed. Adding another API standard = a protocol name in `proxy/protocols.py` + probe-battery signals + a `WireAdapter` in `proxy/wire.py` + engine-adapter knowledge + a mounted route (that is exactly the shape #192 + #163 took for Anthropic). Cross-protocol *translation* is the one open design question. |
@@ -35,7 +35,7 @@ upstream servers), which this analysis informs.
 
 ```
 Server.engine_type (plain str column)          ── set once by discovery, cached
-Server.protocols_json (empty = OpenAI floor)   ── same-origin probe battery, cached
+Server.protocols_json (empty = never probed)   ── same-origin probe battery, its only writer (#239)
         │
         ├─ proxy/engines/               ── one adapter per family: detect() + optional enrich/load_state
         ├─ proxy/engine_fingerprint.py  ── priority-ordered loop over the registry → (engine_type, version)
@@ -161,8 +161,9 @@ Recipe today (additive; no migration, no proxy change, no `discovery` edit):
    enrich / load-state sets follow from what the adapter defines (`engines/base.py:233,238`), so the
    old step of editing `_ENRICH_ENGINES` is gone.
 4. Tests — a mock FastAPI app exposing the native endpoint, mirroring `test_engine_adapters.py`. If the
-   origin also answers another client wire, protocol discovery finds it (`proxy/protocols.py`); an admin
-   pins `protocols` when the battery's answers stay undecidable.
+   origin also answers another client wire, protocol discovery finds it (`proxy/protocols.py`); that probe
+   is the only thing that records what the origin speaks, so an origin whose answers stay undecidable is
+   re-probed (`POST /admin/api/v1/servers/{id}/refresh`) rather than pinned (#239).
 
 This is genuinely small. The only real skill required is choosing a `priority` that does not steal a probe
 from an existing family — and the two probe claims that are load-bearing (Strata before llama.cpp, the
@@ -295,8 +296,10 @@ tests (the repo already has `test_proxy.py`, `test_streaming.py`, `test_api_surf
   probe battery that answers which protocols an engine's base URL natively serves (a conclusive
   Anthropic error envelope, or the `405`-on-`OPTIONS` + validation-error signal pair — the routing
   signals never cost generation), stored as `Server.protocols_json` (empty = the OpenAI floor, so every
-  pre-existing server and behavior is untouched). Admins pin or override via REST/web/config-export;
-  discovery re-derives only inside the fingerprint-persist block, so a pin survives the health cadence.
+  pre-existing server and behavior is untouched). #192 also gave admins a pin on REST, the web form and
+  the config export; **that pin has since been removed (#239)** — the probe is now the only writer, so
+  there is nothing for a re-probe to overwrite and nothing for a settings save to wipe. Discovery still
+  writes only inside the fingerprint-persist block, so ordinary health cycles leave the answer alone.
 - **The wire adapters** (`proxy/wire.py`, commit 3): one `WireAdapter` per protocol answering
   `upstream_path()` (pass-through: identity) and `scan_stream_usage()` — the shipped OpenAI scanners
   moved verbatim, and an Anthropic scanner reads `message_start`-nested usage plus `message_delta`
