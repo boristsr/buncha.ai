@@ -17,6 +17,11 @@
       </label>
       <button type="submit">Search</button>
       {% if share_q %}
+        {% if share_q | length < MIN_SEARCH_LEN %}
+          {# #241: below MIN_SEARCH_LEN the search lists nobody on purpose — one or two characters
+             is a prefix drill, not a search — so say that instead of an empty result. #}
+          <span class="muted">A search needs at least {{ MIN_SEARCH_LEN }} characters.</span>
+        {% endif %}
         <a href="/virtual">clear user search</a>
       {% endif %}
     </form>
@@ -65,13 +70,15 @@
       </select>
     </label>
     <div class="share-users" data-share-picker hidden data-users-endpoint="/users/search"
-         data-owner-id="{{ user.id }}" data-remaining="{{ create_remaining }}">
+         data-owner-id="{{ user.id }}" data-remaining="{{ create_remaining if create_remaining is not none else '' }}"
+         data-more="{{ 'true' if create_more else 'false' }}">
       <span class="share-users-label">Share with
         <span class="muted">(used when scope = <code>specific</code>)</span>
       </span>
-      {% if create_candidates or create_remaining %}
+      {% if create_candidates or create_remaining or create_more %}
         {# #102: only a CANDIDATE_LIMIT shortlist is rendered; /users/search supplies further
-           matches, and the page-level no-JS search form re-renders ≤5 matches here. #}
+           matches, and the page-level no-JS search form re-renders ≤5 matches here. #241: a
+           search shorter than MIN_SEARCH_LEN lists nobody on purpose (see the noscript note). #}
         <div class="user-picker">
           <input type="search" class="user-search" autocomplete="off" value="{{ share_q }}"
                  placeholder="Search users to share with…" aria-label="Search users to share with">
@@ -88,6 +95,10 @@
           {% endfor %}
           {% if create_remaining %}
             <small class="muted picker-more">{% if share_q %}+{{ create_remaining }} more {{ 'user' if create_remaining == 1 else 'users' }} — search to list them{% else %}{{ create_remaining }} other {{ 'user' if create_remaining == 1 else 'users' }} available — search to list them{% endif %}</small>
+          {% elif create_more %}
+            {# #241: this viewer may not read the count, so the note says the shortlist is not the
+               whole answer without giving a number to count. #}
+            <small class="muted picker-more">{% if share_q %}More matching users — keep typing to narrow{% else %}Other users available — type a username to search{% endif %}</small>
           {% endif %}
         </div>
       {% else %}
@@ -162,16 +173,20 @@
               </select>
             </label>
             <div class="share-users" data-share-picker data-users-endpoint="/users/search"
-                 data-owner-id="{{ p.owner_id }}" data-remaining="{{ share_remaining.get(p.id, 0) }}">
+                 data-owner-id="{{ p.owner_id }}" data-remaining="{{ share_remaining.get(p.id) if share_remaining.get(p.id) is not none else '' }}"
+                 data-more="{{ 'true' if share_more.get(p.id, false) else 'false' }}">
               <span class="share-users-label">Share with
                 <span class="muted">(used when scope = <code>specific</code>)</span>
               </span>
               {# #102 scale fix: grantees always render (checked); candidates are a
-                 CANDIDATE_LIMIT shortlist matching share_q, more on demand. #}
+                 CANDIDATE_LIMIT shortlist matching share_q, more on demand. #241: the further-match
+                 count is an admin's number — everyone else gets `share_more`, a yes/no, so this
+                 card cannot be read for how many accounts the router has. #}
               {% set grant_users = share_selected.get(p.id) or [] %}
               {% set cand_users = share_candidates.get(p.id) or [] %}
-              {% set cand_more = share_remaining.get(p.id, 0) %}
-              {% if grant_users or cand_users or cand_more %}
+              {% set cand_more = share_remaining.get(p.id) %}
+              {% set cand_any = share_more.get(p.id, false) %}
+              {% if grant_users or cand_users or cand_more or cand_any %}
                 <div class="user-picker">
                   <input type="search" class="user-search" autocomplete="off" value="{{ share_q }}"
                          placeholder="Search users to share with…" aria-label="Search users to share with">
@@ -196,6 +211,10 @@
                   {% endfor %}
                   {% if cand_more %}
                     <small class="muted picker-more">{% if share_q %}+{{ cand_more }} more {{ 'user' if cand_more == 1 else 'users' }} — search to list them{% else %}{{ cand_more }} other {{ 'user' if cand_more == 1 else 'users' }} available — search to list them{% endif %}</small>
+                  {% elif cand_any %}
+                    {# #241: this viewer may not read the count, so the note says the shortlist is
+                       not the whole answer without giving a number to count. #}
+                    <small class="muted picker-more">{% if share_q %}More matching users — keep typing to narrow{% else %}Other users available — type a username to search{% endif %}</small>
                   {% endif %}
                 </div>
               {% else %}

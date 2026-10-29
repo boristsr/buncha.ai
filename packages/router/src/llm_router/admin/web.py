@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlencode
@@ -10,7 +9,7 @@ from urllib.parse import urlencode
 from fastapi import APIRouter, Depends, Form, Query, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
-from sqlalchemy import delete, func, or_
+from sqlalchemy import case, delete, func, or_
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -863,11 +862,15 @@ async def _shareable_users(db: AsyncSession) -> list[User]:
 
 
 # #102 scale fix, sharpened by #140: a sharing card never preloads the whole user table. With
-# no search query the card renders only its grantees (plus the count of users a search could
-# find); with a query it renders a CANDIDATE_LIMIT match shortlist. Further matches come from
-# GET /users/search on demand, so the page DOM stays proportional to grants + 5 *searched*.
+# no search query the card renders only its grantees; with a query it renders a CANDIDATE_LIMIT
+# match shortlist. Further matches come from GET /users/search on demand, so the page DOM stays
+# proportional to grants + 5 *searched*.
 CANDIDATE_LIMIT = 5
-_RANK_FETCH = 200  # bound on rows pulled for ranking when a query is given
+# #241: two characters is a prefix drill, not a search. Below this length the picker source
+# returns nobody and counts nothing, so an account cannot walk the user table out a letter at a
+# time. An admin who wants the whole table has the Users page, which is admin-only.
+MIN_SEARCH_LEN = 3
+templates.env.globals["MIN_SEARCH_LEN"] = MIN_SEARCH_LEN  # the no-JS search box states it too
 
 
 def _escape_like(term: str) -> str:
@@ -875,53 +878,51 @@ def _escape_like(term: str) -> str:
     return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
-def _user_matches(u: User, q: str) -> bool:
-    return not q or q.lower() in u.username.lower()
-
-
-def _rank_share_users(users: list[User], q: str, limit: int) -> list[User]:
-    """Closest first: starts-with → word-start → substring; alphabetical tie-break.
-    Mirrors share-picker.js so the server shortlist and endpoint rank identically."""
-    if not q:
-        return users[:limit]
-    ql = q.lower()
-
-    def rank(u: User) -> int:
-        name = u.username.lower()
-        i = name.find(ql)
-        if i == 0:
-            return 0
-        if not re.fullmatch(r"[a-z0-9]", name[i - 1]):
-            return 1
-        return 2
-
-    pool = [u for u in users if ql in u.username.lower()]
-    pool.sort(key=lambda u: (rank(u), u.username))
-    return pool[:limit]
-
-
 async def _share_candidates(
-    db: AsyncSession, *, q: str, exclude_rows: list[User]
-) -> tuple[list[User], int]:
-    """One sharing card's candidate list. With a query: up to CANDIDATE_LIMIT ranked matching
-    active users, plus a count of further matches. #140: with an *empty* query nothing is
-    listed at all — candidates are search-driven, so a card's DOM never scales with the user
-    table; the remaining count still tells the operator how many users a search could find.
-    exclude_rows (the card's owner and its current grantees) are dropped from both the list and
-    the count; grantee rows may be inactive (kept as chips)."""
-    exclude_ids = {u.id for u in exclude_rows}
-    conds = [User.is_active.is_(True)]
-    if q:
-        conds.append(User.username.like(f"%{_escape_like(q)}%", escape="\\"))
-    total = (await db.exec(select(func.count()).select_from(User).where(*conds))).one()
-    excluded_matching = sum(1 for u in exclude_rows if u.is_active and _user_matches(u, q))
+    db: AsyncSession, *, q: str, exclude_rows: list[User], is_admin: bool
+) -> tuple[list[User], int | None, bool]:
+    """One sharing card's candidate list: `(users, remaining, more)`.
+
+    #241's three rules, in the order the answer gave them: a query below MIN_SEARCH_LEN lists
+    nobody and counts nothing; ranking runs inside the query itself — exact match first, then
+    prefix, then substring, alphabetical within a tier — so the bound this ticket found (an
+    alphabetical 200-row window that could drop the closest name while the count still read true)
+    is gone, and no search pulls 200 rows; and the further-match **count** is an admin's number,
+    with every other viewer getting `remaining = None` plus `more`, which says only that the
+    shortlist is not the whole answer. The size of the user base is therefore no longer readable
+    from a sharing card.
+
+    #140: with an *empty* query nothing is listed at all, so a card's DOM never scales with the
+    user table. exclude_rows (the card's owner and its current grantees) drop out of both the list
+    and the count; only active users appear, which is why a deleted account never surfaces here —
+    deletion clears `is_active` (`admin/cascade.deactivate_user`).
+    """
+    exclude_ids = {u.id for u in exclude_rows if u.id is not None}
+    conds: list = [User.is_active.is_(True)]
+    if exclude_ids:
+        conds.append(User.id.notin_(exclude_ids))
+    q = q.strip()
+    if 0 < len(q) < MIN_SEARCH_LEN:
+        return [], None, False
     if not q:
-        return [], max(total - excluded_matching, 0)
-    rows = list(
-        (await db.exec(select(User).where(*conds).order_by(User.username).limit(_RANK_FETCH))).all()
+        total = (await db.exec(select(func.count()).select_from(User).where(*conds))).one()
+        return [], (total if is_admin else None), bool(total)
+    conds.append(User.username.like(f"%{_escape_like(q)}%", escape="\\"))
+    total = (await db.exec(select(func.count()).select_from(User).where(*conds))).one()
+    closest = case(
+        (func.lower(User.username) == q.lower(), 0),
+        (User.username.like(f"{_escape_like(q)}%", escape="\\"), 1),
+        else_=2,
     )
-    shown = _rank_share_users([u for u in rows if u.id not in exclude_ids], q, CANDIDATE_LIMIT)
-    return shown, max(total - excluded_matching - len(shown), 0)
+    rows = list(
+        (
+            await db.exec(
+                select(User).where(*conds).order_by(closest, User.username).limit(CANDIDATE_LIMIT)
+            )
+        ).all()
+    )
+    remaining = max(total - len(rows), 0)
+    return rows, (remaining if is_admin else None), remaining > 0
 
 
 async def _shared_users_map(db: AsyncSession, servers: list[Server]) -> dict[int, set[int]]:
@@ -985,9 +986,10 @@ async def _render_servers(
     # #206: the owner's username is no longer rendered for a server the viewer does not own, so
     # this only feeds the sharing editor's "exclude the owner" rule — no name map is built.
     owner_by_id = {u.id: u for u in owner_rows}
-    # #102/#140: candidates are search-driven per owned card (no share_q → grantees only plus a
-    # further-match count; share_q → a CANDIDATE_LIMIT shortlist); grantees always render so the
-    # no-JS submit preserves them.
+    # #102/#140: candidates are search-driven per owned card (no share_q → grantees only;
+    # share_q → a CANDIDATE_LIMIT shortlist); grantees always render so the no-JS submit preserves
+    # them. #241: the further-match count is an admin's number — a normal owner gets only `more`,
+    # so a card cannot be read for how many accounts the router has.
     grantee_ids = {uid for ids in shared.values() for uid in ids}
     grantee_rows = (
         list((await db.exec(select(User).where(User.id.in_(grantee_ids)))).all()) if grantee_ids else []
@@ -995,7 +997,8 @@ async def _render_servers(
     grantee_by_id = {u.id: u for u in grantee_rows}
     share_selected: dict[int, list[User]] = {}
     share_candidates: dict[int, list[User]] = {}
-    share_remaining: dict[int, int] = {}
+    share_remaining: dict[int, int | None] = {}
+    share_more: dict[int, bool] = {}
     for s in servers:
         if s.id is None or (s.owner_id != user.id and not user.is_admin):
             continue  # only owned cards render the sharing editor
@@ -1005,9 +1008,11 @@ async def _render_servers(
         if s.owner_id in owner_by_id:
             exclude_rows.append(owner_by_id[s.owner_id])
         exclude_rows += [grantee_by_id[uid] for uid in granted if uid in grantee_by_id]
-        share_candidates[s.id], share_remaining[s.id] = await _share_candidates(
-            db, q=share_q, exclude_rows=exclude_rows
-        )
+        (
+            share_candidates[s.id],
+            share_remaining[s.id],
+            share_more[s.id],
+        ) = await _share_candidates(db, q=share_q, exclude_rows=exclude_rows, is_admin=user.is_admin)
     # #202: average tokens/sec per (server, model) for the card model tables, over the same fixed
     # window the recent-error mini-tables use (a card answers "what does this model do here?").
     # The report's own gates travel with it, so the card prose states the same ones the numbers
@@ -1025,7 +1030,8 @@ async def _render_servers(
         request, "servers.html", user=user, servers=servers, models=models,
         server_rows=server_rows,
         share_selected=share_selected,
-        share_candidates=share_candidates, share_remaining=share_remaining, share_q=share_q,
+        share_candidates=share_candidates, share_remaining=share_remaining,
+        share_more=share_more, share_q=share_q,
         model_selections=selections, model_availabilities=availabilities, model_counts=model_counts,
         model_speeds=model_speeds, speed_hours=_SPEED_WINDOW_HOURS,
         speed_min_samples=speed_min_samples, speed_min_text_tokens=speed_min_text_tokens,
@@ -1087,23 +1093,40 @@ async def users_search(
     db: AsyncSession = Depends(session_scope),
 ):
     """Share-picker search source (#102): up to CANDIDATE_LIMIT active users whose names closest
-    match q, as JSON, so sharing cards never preload the user table. An empty q lists nobody and
-    reports only `remaining` (#140). Ranking sees a bounded window — the first 200 matches in
-    alphabetical order — so on a larger user table the closest name may be absent while `remaining`
-    still counts every match. exclude (the card's owner and the picker's current selection) drops out
-    of the results and the remaining count. Only active users appear, which is why a deleted account
-    never surfaces here: deletion clears `is_active` (`admin/cascade.deactivate_user`). Any signed-in user
+    match q, as JSON, so sharing cards never preload the user table.
+
+    #241 set the three rules this route follows. `q` must be at least MIN_SEARCH_LEN characters:
+    below that it answers no users and no count with `"reason": "too_short"`, because a one- or
+    two-character query is a prefix drill rather than a search and an account must not be able to
+    walk the user table out letter by letter (the admin's own Users page is where the whole table
+    is readable). Ranking is exact match first, then prefix, then substring, alphabetical within a
+    tier, and it runs in the query — there is no bounded window that can miss the closest name.
+    `remaining`, the count of further matches, is an admin's figure: a normal owner gets `null`
+    there plus `"truncated": true` when the shortlist is not the whole answer, so the size of the
+    user base is not readable from a sharing card. An empty q lists nobody and reports only that
+    count or truncation (#140). exclude (the card's owner and the picker's current selection) drops
+    out of the results and the count. Only active users appear, which is why a deleted account never
+    surfaces here: deletion clears `is_active` (`admin/cascade.deactivate_user`). Any signed-in user
     may call it, because a share picker has to work for a normal server owner.
     """
     if user is None:
         return JSONResponse({"detail": "login required"}, status_code=401)
+    q = q.strip()
+    if 0 < len(q) < MIN_SEARCH_LEN:
+        return JSONResponse(
+            {"users": [], "remaining": None, "truncated": False, "reason": "too_short"}
+        )
     exclude_rows = (
         list((await db.exec(select(User).where(User.id.in_(exclude)))).all()) if exclude else []
     )
-    users, remaining = await _share_candidates(db, q=q.strip(), exclude_rows=exclude_rows)
+    users, remaining, more = await _share_candidates(
+        db, q=q, exclude_rows=exclude_rows, is_admin=user.is_admin
+    )
     return JSONResponse({
         "users": [{"id": u.id, "name": u.username, "admin": u.is_admin} for u in users],
         "remaining": remaining,
+        "truncated": more,
+        "reason": None,
     })
 
 
@@ -1999,19 +2022,26 @@ async def virtual_page(
     user_by_id = {u.id: u for u in all_user_rows}
     # #102: sharing candidates narrowed like the servers page — shortlist + remaining count per
     # editable profile (shared profiles render no picker), and one shortlist for the create form.
-    create_candidates, create_remaining = await _share_candidates(db, q=share_q, exclude_rows=[user])
+    # #241: that count is an admin's number; a normal owner gets `more` (is there anything else?)
+    # rather than how many accounts exist.
+    create_candidates, create_remaining, create_more = await _share_candidates(
+        db, q=share_q, exclude_rows=[user], is_admin=user.is_admin
+    )
     share_selected: dict[int, list[User]] = {}
     share_candidates: dict[int, list[User]] = {}
-    share_remaining: dict[int, int] = {}
+    share_remaining: dict[int, int | None] = {}
+    share_more: dict[int, bool] = {}
     for p in profiles:
         if p.id is None or (p.owner_id != user.id and not user.is_admin):
             continue
         granted = set(grants.get(p.id) or [])
         share_selected[p.id] = [user_by_id[uid] for uid in sorted(granted) if uid in user_by_id]
         exclude_rows = [user_by_id[i] for i in ({p.owner_id} | granted) if i in user_by_id]
-        share_candidates[p.id], share_remaining[p.id] = await _share_candidates(
-            db, q=share_q, exclude_rows=exclude_rows
-        )
+        (
+            share_candidates[p.id],
+            share_remaining[p.id],
+            share_more[p.id],
+        ) = await _share_candidates(db, q=share_q, exclude_rows=exclude_rows, is_admin=user.is_admin)
     # Known model ids on servers this user can route to, offered as prefixed `server/model`
     # ids so a pool entry can pin a specific server (or stay bare to span servers).
     principal = KeyPrincipal(
@@ -2038,7 +2068,8 @@ async def virtual_page(
         request, "virtual.html", user=user, profiles=profiles, entries=entries,
         tombstones=tombstones,
         share_selected=share_selected, share_candidates=share_candidates,
-        share_remaining=share_remaining, share_q=share_q, create_candidates=create_candidates,
+        share_remaining=share_remaining, share_more=share_more, share_q=share_q,
+        create_candidates=create_candidates, create_more=create_more,
         create_remaining=create_remaining, owner_names=owner_names,
         available_models=available_models, entry_status=entry_status,
     )

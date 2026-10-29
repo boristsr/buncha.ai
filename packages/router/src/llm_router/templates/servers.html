@@ -119,6 +119,11 @@
       </label>
       <button type="submit">Search</button>
       {% if share_q %}
+        {% if share_q | length < MIN_SEARCH_LEN %}
+          {# #241: below MIN_SEARCH_LEN the search lists nobody on purpose — one or two characters
+             is a prefix drill, not a search — so say that instead of an empty result. #}
+          <span class="muted">A search needs at least {{ MIN_SEARCH_LEN }} characters.</span>
+        {% endif %}
         <a href="/servers?status={{ status }}{{ enq }}">clear user search</a>
       {% endif %}
     </form>
@@ -352,20 +357,25 @@
                     </select>
                   </label>
                   <div class="share-users span-all" data-share-picker data-users-endpoint="/users/search"
-                       data-owner-id="{{ s.owner_id }}" data-remaining="{{ share_remaining.get(s.id, 0) }}">
+                       data-owner-id="{{ s.owner_id }}" data-remaining="{{ share_remaining.get(s.id) if share_remaining.get(s.id) is not none else '' }}"
+                       data-more="{{ 'true' if share_more.get(s.id, false) else 'false' }}">
                     <span class="share-users-label">Share with
                       <span class="muted">(used when scope = <code>specific</code>)</span>
                     </span>
                     {# #140 scale fix: candidates are search-driven — with no share_q the fallback
                        renders only the grantees (always, checked — a submit must never silently
-                       drop them) plus a count of users a search could find; with share_q it also
-                       renders the ≤CANDIDATE_LIMIT match shortlist, and the picker's search box
-                       starts pre-filled so the shortlist stays visible after JS builds the chips.
-                       Further users come from /users/search via the JS picker; without JS the
-                       page-level search form re-renders a ≤5 match shortlist here. #}
+                       drop them), with or without share_q a count of users a search could find;
+                       with share_q it also renders the ≤CANDIDATE_LIMIT match shortlist, and the
+                       picker's search box starts pre-filled so the shortlist stays visible after
+                       JS builds the chips. Further users come from /users/search via the JS
+                       picker; without JS the page-level search form re-renders a ≤5 match
+                       shortlist here. #241: that count is an admin's number — everyone else gets
+                       `share_more`, a yes/no, so a card cannot be read for how many accounts the
+                       router has, and the note below says "more" without a figure. #}
                     {% set cand_users = share_candidates.get(s.id) or [] %}
-                    {% set cand_more = share_remaining.get(s.id, 0) %}
-                    {% if grant_users or cand_users or cand_more %}
+                    {% set cand_more = share_remaining.get(s.id) %}
+                    {% set cand_any = share_more.get(s.id, false) %}
+                    {% if grant_users or cand_users or cand_more or cand_any %}
                       <div class="user-picker">
                         <input type="search" class="user-search" autocomplete="off" value="{{ share_q }}"
                                placeholder="Search users to share with…" aria-label="Search users to share with">
@@ -390,6 +400,10 @@
                         {% endfor %}
                         {% if cand_more %}
                           <small class="muted picker-more">{% if share_q %}+{{ cand_more }} more {{ 'user' if cand_more == 1 else 'users' }} — search to list them{% else %}{{ cand_more }} other {{ 'user' if cand_more == 1 else 'users' }} available — search to list them{% endif %}</small>
+                        {% elif cand_any %}
+                          {# #241: this viewer may not read the count, so the note says the
+                             shortlist is not the whole answer without giving a number to count. #}
+                          <small class="muted picker-more">{% if share_q %}More matching users — keep typing to narrow{% else %}Other users available — type a username to search{% endif %}</small>
                         {% endif %}
                       </div>
                     {% else %}

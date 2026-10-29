@@ -1,11 +1,16 @@
 // Selective-sharing picker (#65): a searchable user picker that replaces the flat checkbox list.
 // #102 scale fix, sharpened by #140: candidates are search-driven and never preloaded. With the
-// search box empty the picker lists no candidates at all (only a "type to search" hint and the
-// server-counted remainder); typing fetches the closest matches from GET /users/search, capped
-// at MAX_CANDIDATES. Server-side, ?share_q= narrows the no-JS fallback to a ≤CANDIDATE_LIMIT
-// match shortlist, and the picker's search box starts pre-filled from share_q so a JS user who
-// searched via the URL keeps seeing those matches after the chips are built. A router with
-// hundreds of users costs the same DOM as one with ten.
+// search box empty the picker lists no candidates at all (only a "type to search" hint and, for a
+// viewer allowed to read it, the server-counted remainder); typing fetches the closest matches
+// from GET /users/search, capped at MAX_CANDIDATES. Server-side, ?share_q= narrows the no-JS
+// fallback to a ≤CANDIDATE_LIMIT match shortlist, and the picker's search box starts pre-filled
+// from share_q so a JS user who searched via the URL keeps seeing those matches after the chips
+// are built. A router with hundreds of users costs the same DOM as one with ten.
+//
+// #241 changed two things this client assumes. A query shorter than MIN_SEARCH is not a search —
+// the endpoint refuses it, so we never fetch and say what the minimum is. And the further-match
+// count is an admin's figure: `remaining` comes back null for anyone else, with `truncated` as a
+// yes/no, so the note below a shortlist stops quoting a number this viewer cannot read.
 //
 // Progressive enhancement. The server renders a plain checkbox list (`.user-picker-fallback`) so
 // the form works with no JavaScript at all: grantees (always checked — a submit must never drop
@@ -18,6 +23,7 @@
 // Used by both the Servers page (server sharing) and the Virtual Models page (profile sharing).
 (function () {
   var MAX_CANDIDATES = 5; // mirrors CANDIDATE_LIMIT in admin/web.py
+  var MIN_SEARCH = 3;     // mirrors MIN_SEARCH_LEN in admin/web.py (#241)
   var SEARCH_DEBOUNCE_MS = 150;
 
   function initSharePicker(root) {
@@ -26,8 +32,13 @@
 
     var endpoint = root.getAttribute("data-users-endpoint") || null;
     var ownerId = root.getAttribute("data-owner-id") || "";
-    // "N further users" for the empty-box shortlist, as counted server-side.
-    var remainingSeed = parseInt(root.getAttribute("data-remaining") || "0", 10) || 0;
+    // "N further users" for the empty-box shortlist, as counted server-side. #241: that count is
+    // an admin's figure, so an ordinary owner's card renders it empty — `null` here means "this
+    // viewer may not read it", which is not the same as zero, and `data-more` is the yes/no the
+    // server is still allowed to say.
+    var remainingAttr = root.getAttribute("data-remaining");
+    var remainingSeed = remainingAttr === null || remainingAttr === "" ? null : (parseInt(remainingAttr, 10) || 0);
+    var moreSeed = root.getAttribute("data-more") === "true";
 
     // Seed the user set from the no-JS checkboxes (grantees checked, shortlisted candidates not).
     var boxes = Array.prototype.slice.call(
@@ -97,18 +108,18 @@
     }
 
     function rankOf(u, q) {
-      // -1 = hidden; 0 = starts with the query; 1 = matches at a word start; 2 = substring match.
-      // Mirrors _rank_share_users() in admin/web.py, used for the optimistic/fallback rendering.
+      // -1 = hidden; 0 = the query *is* the name; 1 = the name starts with it; 2 = substring.
+      // Mirrors the ranking in _share_candidates() (#241), used for the optimistic/fallback
+      // rendering: the account whose username you typed exactly is the one you mean.
       if (!q) return 0;
       var name = u.name.toLowerCase();
-      var idx = name.indexOf(q);
-      if (idx === 0) return 0;
-      if (idx === -1) return -1;
-      if (!/[a-z0-9]/.test(name.charAt(idx - 1))) return 1;
-      return 2;
+      if (name === q) return 0;
+      if (name.indexOf(q) === 0) return 1;
+      if (name.indexOf(q) !== -1) return 2;
+      return -1;
     }
 
-    function renderCandidateList(cands, extra, note) {
+    function renderCandidateList(cands, extra, note, truncated) {
       candidateList.innerHTML = "";
       cands.slice(0, MAX_CANDIDATES).forEach(function (u) {
         var li = document.createElement("li");
@@ -137,6 +148,13 @@
         more.textContent = extra + " more " + (extra === 1 ? "user" : "users") +
           " available — keep typing to narrow";
         candidateList.appendChild(more);
+      } else if (truncated) {
+        // #241: this viewer may not read the count, so the note says the shortlist is not the
+        // whole answer without giving a number to count.
+        var unknown = document.createElement("li");
+        unknown.className = "user-candidates-more muted";
+        unknown.textContent = "More matching users — keep typing to narrow";
+        candidateList.appendChild(unknown);
       }
     }
 
@@ -146,13 +164,31 @@
     // #140: candidates are search-driven — an empty box lists NONE, even users the page already
     // seeded (an empty box listing everyone is exactly what a hundreds-of-users instance must
     // not do); the server-counted remainder tells the operator what a search could find.
+    // The empty-box hint. A viewer who may read the count gets it; a viewer who may not gets the
+    // same sentence without a number (#241), and nobody gets a candidate list from an empty box.
+    function emptyBoxHint() {
+      if (remainingSeed === null) {
+        return moreSeed
+          ? "Other users available — type a username to search"
+          : "Type a username to search for users to share with.";
+      }
+      return remainingSeed
+        ? remainingSeed + " other " + (remainingSeed === 1 ? "user" : "users") +
+          " available — type a username to search"
+        : "Type a username to search for users to share with.";
+    }
+
     function renderLocal(note) {
       var q = (search.value || "").trim().toLowerCase();
       if (!q) {
-        renderCandidateList([], 0, note || (remainingSeed
-          ? remainingSeed + " other " + (remainingSeed === 1 ? "user" : "users") +
-            " available — type a username to search"
-          : "Type a username to search for users to share with."));
+        renderCandidateList([], 0, note || emptyBoxHint());
+        return;
+      }
+      if (q.length < MIN_SEARCH) {
+        // #241: below the minimum the endpoint answers nobody, so the optimistic list must not
+        // offer matches the server will refuse either.
+        renderCandidateList([], 0, note ||
+          "A search needs at least " + MIN_SEARCH + " characters.");
         return;
       }
       var pool = users.filter(function (u) { return !u.selected && u.id !== ownerId; });
@@ -161,8 +197,10 @@
         .sort(function (a, b) {
           return rankOf(a, q) - rankOf(b, q) || a.name.localeCompare(b.name);
         });
-      var extra = remainingSeed + Math.max(pool.length - MAX_CANDIDATES, 0);
-      renderCandidateList(pool, extra, note);
+      var extra = remainingSeed === null
+        ? 0
+        : remainingSeed + Math.max(pool.length - MAX_CANDIDATES, 0);
+      renderCandidateList(pool, extra, note, pool.length > MAX_CANDIDATES);
     }
 
     var lastRemote = null; // { q, data } of the newest successful search, for chip-only re-renders
@@ -178,7 +216,16 @@
         }
         if (!u.selected) cands.push(u);
       });
-      renderCandidateList(cands, data.remaining);
+      // #241: `remaining` is null when this viewer may not read the count; `truncated` is the
+      // yes/no that replaces it, and `reason: "too_short"` says the query was below the minimum.
+      renderCandidateList(
+        cands,
+        typeof data.remaining === "number" ? data.remaining : 0,
+        data.reason === "too_short"
+          ? "A search needs at least " + MIN_SEARCH + " characters."
+          : undefined,
+        !!data.truncated
+      );
     }
 
     var requestToken = 0;
@@ -220,6 +267,13 @@
     search.addEventListener("input", function () {
       var q = (search.value || "").trim();
       if (!q) {
+        lastRemote = null;
+        renderLocal();
+        return;
+      }
+      if (q.length < MIN_SEARCH) {
+        // #241: don't spend a request on a query the endpoint refuses, and don't show the
+        // optimistic local matches either — the minimum is the rule, not a filter.
         lastRemote = null;
         renderLocal();
         return;
