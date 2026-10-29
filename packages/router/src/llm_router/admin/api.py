@@ -249,24 +249,40 @@ async def list_invites(
     ]
 
 
-@router.delete("/invite-codes/{code}", status_code=204)
-async def delete_invite(
+@router.post("/invite-codes/{code}/expire", response_model=InviteOut)
+async def expire_invite(
     code: str,
     admin: User = Depends(require_admin),
     db: AsyncSession = Depends(session_scope),
-) -> Response:
-    """Withdraw an invite code (admin only, 204).
+) -> InviteOut:
+    """Close an invite code now and keep the row (admin only) — the REST mirror of the page's Expire.
 
-    Keyed by the code string, not an id; an unknown code answers 404. Accounts that already signed up
-    with it are untouched — this closes the door, it does not undo what went through it, so a code
-    leaked in a channel is withdrawn rather than patched down with `max_uses`.
+    Keyed by the code string, not an id; an unknown code answers `404 Invite code not found` and nothing
+    is written (#240: a route must not report success about a code it did not find, as #229 now demands
+    of the price routes). Expire is the single off-switch here rather than one state beside `revoked`:
+    `expires_at` becomes the current time, so sign-up refuses the code from that moment by
+    ``expires_at < now``, and a code with uses left over simply stops being redeemable.
+
+    The row survives with its `use_count` and `used_by_usernames` because that is the campaign's
+    history — it is why this route replaced `DELETE /invite-codes/{code}`, which destroyed the
+    redemption trail the page deliberately keeps (#240). Accounts that already signed up through the
+    code are untouched: this closes the door, it does not undo what went through it. Reopening a closed
+    campaign means a future `expires_at`, and no surface writes one — `POST /invite-codes` mints a new
+    code instead, so a reopened campaign stays distinguishable from a code that was never closed.
     """
     record = await db.get(InviteCode, code)
     if record is None:
         raise HTTPException(status_code=404, detail="Invite code not found")
-    await db.delete(record)
+    record.expires_at = utcnow()
+    db.add(record)
     await db.commit()
-    return Response(status_code=204)
+    await db.refresh(record)
+    names = await _invite_usernames(db, [record.code])
+    return InviteOut(
+        code=record.code, name=record.name, max_uses=record.max_uses, use_count=record.use_count,
+        expires_at=record.expires_at, created_at=record.created_at, used_by=record.used_by,
+        used_by_usernames=names.get(record.code, []),
+    )
 
 
 # --------------------------------------------------------------------------- settings (§10.1, §6.2)

@@ -903,7 +903,17 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   row so analytics stay attributed.
 
 ### Invite codes (`/invite-codes`) — admin only
-- `POST /invite-codes` `{name, max_uses, expires_in_days}`, `GET /invite-codes`, `DELETE /invite-codes/{code}`.
+- `POST /invite-codes` `{name, max_uses, expires_in_days}`, `GET /invite-codes`,
+  `POST /invite-codes/{code}/expire`.
+- Expire is the only off-switch (#240). It sets `expires_at` to now, so sign-up refuses the code from
+  that moment by time, and the row stays listed as expired with its `use_count` and
+  `used_by_usernames` — that redemption trail is the campaign's history. `DELETE /invite-codes/{code}`
+  is **gone**: it destroyed that history and gave the API a destructive path the UI never offered, and
+  Expire already closes the door. Nothing reopens a closed code — no surface writes a future
+  `expires_at`, so mint a new code instead.
+- An unknown code answers `404 Invite code not found` on the API and flashes `Invite code not found.`
+  on the Users page; neither writes anything (#229's rule — no route here reports success about a row
+  it did not find).
 
 ### Runtime settings (`/settings`) — admin only
 - `GET /settings` → `{effective, overrides, defaults}`.

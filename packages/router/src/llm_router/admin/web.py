@@ -2089,18 +2089,25 @@ async def users_expire_invite(
 ):
     """Expire a code early instead of deleting it. The row stays in the list (shown as
     expired) so a campaign's redemption history is never lost, and uses left over are simply
-    not redeemable once the timestamp passes. A code that is not in the table is answered the
-    same as one that was expired — nothing is written and the flash still says it expired,
-    which is **#240**.
+    not redeemable once the timestamp passes.
+
+    A code that is not in the table is refused rather than reported as closed (#240): nothing is
+    written and the flash says ``Invite code not found.``, because Expire is the action an operator
+    takes when a code has been posted somewhere and they need it to stop admitting accounts — a
+    mistyped code reading as "expired" tells them a campaign stopped when it is still open. The REST
+    mirror is ``POST /admin/api/v1/invite-codes/{code}/expire``, which answers 404 for the same miss.
     """
     if (resp := await _require_admin_page(request, user)) is not None:
         return resp
     validate_csrf(request, csrf_token)
     record = await db.get(InviteCode, code)
-    if record is not None:
-        record.expires_at = utcnow()
-        db.add(record)
-        await db.commit()
+    if record is None:
+        return await _redirect(
+            request, "/users", category="error", message="Invite code not found."
+        )
+    record.expires_at = utcnow()
+    db.add(record)
+    await db.commit()
     return await _redirect(request, "/users", category="success", message="Invite code expired.")
 
 
