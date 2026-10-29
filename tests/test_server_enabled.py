@@ -22,24 +22,56 @@ the cluster (`disable`, un-share, revoke, delete) but every enable surface answe
 non-owner, and the card renders a switch to a non-owner only while the server is still enabled —
 the disable lever. The account guard above is now defence in depth behind it, so it is pinned
 against the owner's own inactive account rather than an admin.
+
+#245 answered what the switch means for a **tunnel** server: disabling is a routing switch, not a
+connection cut. The handshake consults only `deleted_at`, so a disabled server's agent still
+connects, still reads `online`, and discovery still refreshes its model rows — deliberately, so a
+server turned off for an hour comes back with an accurate model list instead of a stale row set
+needing a forced re-probe. The last test pins that decision from both ends: the connection half
+stays alive, the routing half goes quiet, and the operator's own edits to the row survive the
+cycles that keep running.
 """
 from __future__ import annotations
 
 import asyncio
+import inspect
 import os
+import socket
 import uuid
 
+import httpx
 import pytest
+import uvicorn
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
+from llm_agent.client import connect_and_run
 from llm_router.admin.servers import _set_enabled
 from llm_router.auth.keys import KeyPrincipal
+from llm_router.auth.tokens import (
+    generate_admin_token,
+    generate_client_key,
+    generate_tunnel_token,
+    hash_token,
+)
 from llm_router.db import get_session_factory
 from llm_router.main import app
-from llm_router.models import ConnectMode, KeyPriority, Server, ServerUser, ShareScope, User
+from llm_router.models import (
+    AdminApiToken,
+    ClientKey,
+    ConnectMode,
+    KeyPriority,
+    Server,
+    ServerModel,
+    ServerStatus,
+    ServerUser,
+    ShareScope,
+    User,
+)
 from llm_router.proxy.eligibility import authorized_servers
 from llm_router.routing.scheduler import acquire_slot, scheduler_registry
+from llm_router.tunnel.registry import registry
 
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
@@ -161,18 +193,22 @@ def _card(html: str, server_id: int) -> str:
     return html[start:end if end != -1 else len(html)]
 
 
-def _eligible_server_ids(user_id: int) -> list[int]:
-    """Server ids the given user's key may route to right now (live + authorized)."""
+async def _eligible_ids(user_id: int) -> list[int]:
+    """Server ids the given user's key may route to right now (live + authorized).
+
+    A coroutine, because the async tunnel test below cannot call `asyncio.run` from inside its own
+    running loop; the sync tests wrap it the way they always have.
+    """
     principal = KeyPrincipal(
         key_id=1, user_id=user_id, priority=KeyPriority.medium, privacy_mode=False, is_admin=False
     )
+    factory = get_session_factory()
+    async with factory() as session:
+        return [s.id for s in await authorized_servers(session, principal)]
 
-    async def _go() -> list[int]:
-        factory = get_session_factory()
-        async with factory() as session:
-            return [s.id for s in await authorized_servers(session, principal)]
 
-    return asyncio.run(_go())
+def _eligible_server_ids(user_id: int) -> list[int]:
+    return asyncio.run(_eligible_ids(user_id))
 
 
 # --------------------------------------------------------------------------- eligibility gate
@@ -476,3 +512,205 @@ def test_ssr_toggle_cascades_and_enable_is_the_owners_call_on_the_web_too():
                    follow_redirects=False)
         assert r.status_code == 303
         assert _enabled_flag(sid) is True  # explicit enable, by the owner
+
+# --------------------------------------------------------------------------- #245: disable is a routing switch, not a connection cut
+def _free_port() -> int:
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+async def _start(app_to_run: FastAPI, port: int):
+    """Same harness as `tests/test_tunnel.py`: real uvicorn servers for engine and router."""
+    config = uvicorn.Config(app_to_run, host="127.0.0.1", port=port, log_level="warning",
+                            lifespan="on")
+    server = uvicorn.Server(config)
+    task = asyncio.create_task(server.serve())
+    for _ in range(200):
+        if server.started:
+            return server, task
+        await asyncio.sleep(0.05)
+    raise RuntimeError(f"server on port {port} failed to start")
+
+
+async def _wait(predicate, message: str, timeout_s: float = 10.0) -> None:
+    """Poll until `predicate()` — sync or async — is true, or fail with the honest message.
+
+    These waits read database rows and the tunnel registry, so they must run **inside** the loop
+    this test is already in: `asyncio.run` from a running loop raises, which is why the helpers
+    here are coroutines while the module's sync tests use their own `asyncio.run` wrappers.
+    """
+    for _ in range(int(timeout_s / 0.05)):
+        verdict = predicate()
+        if inspect.isawaitable(verdict):
+            verdict = await verdict
+        if verdict:
+            return
+        await asyncio.sleep(0.05)
+    raise RuntimeError(message)
+
+
+async def _model_row(server_id: int, model_id: str) -> ServerModel | None:
+    """The discovered row for a model, as the routing layer sees it (tombstones excluded)."""
+    factory = get_session_factory()
+    async with factory() as session:
+        return (
+            await session.exec(
+                select(ServerModel).where(
+                    ServerModel.server_id == server_id,
+                    ServerModel.model_id == model_id,
+                    ServerModel.deleted_at.is_(None),
+                )
+            )
+        ).first()
+
+
+async def _set_context_length(server_id: int, model_id: str, value: int) -> None:
+    """An operator's edit to a discovered row (#84's context length), written out of band."""
+    factory = get_session_factory()
+    async with factory() as session:
+        row = (
+            await session.exec(
+                select(ServerModel).where(
+                    ServerModel.server_id == server_id, ServerModel.model_id == model_id
+                )
+            )
+        ).first()
+        assert row is not None
+        row.context_length = value
+        session.add(row)
+        await session.commit()
+
+
+async def _server_status(server_id: int) -> ServerStatus:
+    factory = get_session_factory()
+    async with factory() as session:
+        return (await session.get(Server, server_id)).status
+
+
+async def _client_key(user_id: int) -> str:
+    """A client key for the owner, minted out of band: `/v1` needs a client credential, and an
+    admin API token is a different credential that the proxy door refuses."""
+    raw = generate_client_key()
+    factory = get_session_factory()
+    async with factory() as session:
+        session.add(ClientKey(
+            user_id=user_id, name=f"gate-{uuid.uuid4().hex[:8]}", key_hash=hash_token(raw),
+            key_prefix="sk-lr-test", priority=KeyPriority.medium, privacy_mode=False,
+        ))
+        await session.commit()
+    return raw
+
+
+async def _listed_models(router_port: int, key: str) -> list[str]:
+    """What the proxy door presents to a client key — namespaced ids, `server/model` (#163)."""
+    async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}") as client:
+        resp = await client.get("/v1/models", headers={"authorization": f"Bearer {key}"})
+        assert resp.status_code == 200, resp.text
+        return [entry["id"] for entry in resp.json()["data"]]
+
+
+async def test_a_disabled_tunnel_server_keeps_its_agent_and_its_model_rows_but_routes_nothing():
+    """#245's adopted answer, pinned from both ends.
+
+    Disabling changes routing eligibility and nothing else: the handshake goes through, the socket
+    stays open, the row reads online, discovery keeps refreshing the model list — and the server is
+    neither a candidate nor listed. A plain restart of the switch then makes it routable again with
+    no agent restart and no forced re-probe, and the operator's own edit to the row is not churned
+    by the discovery cycles that keep running while it is off.
+    """
+    model = f"off-{uuid.uuid4().hex[:8]}"
+    engine_app = FastAPI()
+
+    @engine_app.get("/v1/models")
+    async def _models():  # a stand-in engine advertising one model
+        return {"object": "list", "data": [{"id": model, "object": "model", "owned_by": "test"}]}
+
+    engine_port = _free_port()
+    router_port = _free_port()
+    engine_server, engine_task = await _start(engine_app, engine_port)
+    router_server, router_task = await _start(app, router_port)
+    agent_task = None
+
+    try:
+        admin_raw = generate_admin_token()
+        tunnel_raw = generate_tunnel_token()
+        factory = get_session_factory()
+        async with factory() as session:
+            admin = (await session.exec(select(User).where(User.username == ADMIN_USER))).first()
+            assert admin is not None and admin.id is not None
+            session.add(AdminApiToken(
+                user_id=admin.id, created_by=admin.id, name=f"enabled-{uuid.uuid4().hex[:6]}",
+                token_hash=hash_token(admin_raw),
+            ))
+            server = Server(
+                owner_id=admin.id,
+                name=f"gate-{uuid.uuid4().hex[:8]}",
+                connect_mode=ConnectMode.tunnel,
+                engine_url=f"http://127.0.0.1:{engine_port}",
+                tunnel_token_hash=hash_token(tunnel_raw),
+                enabled=False,  # the switch is off before the agent ever dials
+            )
+            session.add(server)
+            await session.commit()
+            await session.refresh(server)
+            server_id, server_name = server.id, server.name
+
+        bearer = {"authorization": f"Bearer {admin_raw}"}
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}") as client:
+            # The handshake is unaffected by the switch: agent connects, is registered, reads online.
+            agent_task = asyncio.create_task(connect_and_run(
+                f"ws://127.0.0.1:{router_port}/tunnel", tunnel_raw,
+                f"http://127.0.0.1:{engine_port}",
+            ))
+            await _wait(lambda: registry.is_online(server_id), "disabled agent never connected")
+            assert await _server_status(server_id) is ServerStatus.online
+
+            # Discovery ran over that live tunnel and wrote the model row: information keeps flowing.
+            await _wait(lambda: _model_row(server_id, model),
+                        "a disabled server's discovery never wrote its model row")
+
+            # Routing is the only thing that changed — eligibility and the presented list agree.
+            key = await _client_key(admin.id)
+            advertised = f"{server_name}/{model}"  # the only entry this engine can produce
+            assert server_id not in await _eligible_ids(admin.id)
+            assert advertised not in await _listed_models(router_port, key)
+
+            # An operator's edit to the discovered row must survive the cycles that keep running
+            # while the server is off (discovery enriches unseen models; it does not rewrite this).
+            await _set_context_length(server_id, model, 6111)
+
+            # Re-enabling is the whole recovery: routable again, no agent restart, no re-probe.
+            r = await client.post(f"/admin/api/v1/servers/{server_id}/enable", headers=bearer)
+            assert r.status_code == 200, r.text
+            assert r.json()["enabled"] is True
+            assert server_id in await _eligible_ids(admin.id)
+            assert advertised in await _listed_models(router_port, key)
+            assert registry.is_online(server_id)  # one continuous connection the whole time
+
+            # Disabling a server whose agent is *already* connected does not drop the socket, and
+            # the switch answers through the real REST route.
+            r = await client.post(f"/admin/api/v1/servers/{server_id}/disable", headers=bearer)
+            assert r.status_code == 200, r.text
+            assert r.json()["enabled"] is False
+            await _wait(lambda: registry.get(server_id) is not None,
+                        "disabling dropped the live agent socket")
+            assert registry.is_online(server_id)
+            assert await _server_status(server_id) is ServerStatus.online
+            assert advertised not in await _listed_models(router_port, key)
+            row = await _model_row(server_id, model)
+            assert row is not None and row.context_length == 6111
+    finally:
+        if agent_task is not None:
+            agent_task.cancel()
+        router_server.should_exit = True
+        engine_server.should_exit = True
+        for task in (agent_task, router_task, engine_task):
+            if task is None:
+                continue
+            try:
+                await asyncio.wait_for(task, timeout=5)
+            except (TimeoutError, asyncio.CancelledError, Exception):
+                pass

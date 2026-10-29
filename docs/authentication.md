@@ -114,10 +114,13 @@ replacement and revoke the old row.
 - Regenerating a token (`POST /admin/api/v1/servers/{id}/regenerate-token`, owner-or-admin)
   invalidates the old one immediately, and a server tombstone wipes `tunnel_token_hash` **and**
   closes the live socket (#168 gap 1).
-- The handshake checks only that the server is not tombstoned. It does not check `enabled` or the
-  owner's `is_active`, so a disabled server's agent can still connect, read `online`, and re-write
-  its model rows; routing still refuses it (`proxy/eligibility.py:37-41`). That asymmetry is
-  #245.
+- The handshake checks only that the server is not tombstoned — it does not check `enabled` or the
+  owner's `is_active`. **That is the decision, not a gap** (#245): disabling is a routing switch, not
+  a connection cut. A disabled server's agent stays connected, keeps reporting the engine's health,
+  and keeps refreshing its model rows, so the card still reads `online` while disabled and re-enabling
+  needs no agent restart and no forced re-probe. Routing refuses it (`proxy/eligibility.py`), and that
+  is the whole effect. The controls that actually sever an inference host are `revoke`,
+  `regenerate-token` and delete (a tombstone closes the live socket, #168 gap 1).
 
 ## 6. Losing a credential
 
@@ -148,10 +151,15 @@ under attack:
   `docs/security.md` §4). Still open on that ticket is whether sign-up gets the same treatment, and
   whether username enumeration through the sign-up form is worth changing — the login error stays
   generic either way, so enumeration comes from sign-up rather than login.
-- **#245** — a disabled server's tunnel agent keeps a live connection and keeps updating its own
-  model rows.
-- **#247** — one secret serves sessions and engine-key encryption with no key id, so rotating it is
-  an incident rather than a procedure.
+- **Owner deactivation, a half still open on #142** — under #245's answer ("disabling is a routing
+  switch, not a connection cut"), disabling an account's *servers* leaves its agents connected and
+  discovery running, which is the intent. Whether a *deactivated account* should be the one case where
+  the fleet kill-switch does disconnect its hosts is unanswered: today a deactivated account's agents
+  keep connecting, probing and consuming discovery work, while its clients and admin access are gone.
+- **#247 — shipped.** Two secrets that each do one job (`session_secret` signs cookies,
+  `engine_secret` encrypts stored upstream keys), stored keys carry the key id that wrote them, an
+  accepted-previous list plus a re-encrypt drain make rotation a procedure, and a session epoch signs
+  every browser out without touching a credential. `docs/security.md` §2 and `docs/deployment.md`.
 - Two findings recorded on #107 without tickets: admin tokens have **no capability scope** (only
   user scoping and optional expiry), and there is **no supported password-recovery path** for the
   last admin.

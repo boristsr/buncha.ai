@@ -147,6 +147,20 @@ is wiped at tombstone time:
 There is no permanent-purge path in v1; tombstoned rows are hidden from routing and shown
 badged in the admin UI.
 
+### Disabling is a routing control, not an access revocation (#245)
+
+`enabled = False` — set per server (#33) or cascaded onto every live server of a disabled account
+(#142) — removes routing eligibility and drains in-flight and queued work (#124). It does **not**
+revoke anything: the server's tunnel agent keeps its connection, keeps reporting health, and keeps
+refreshing its model rows, so the card still reads online while disabled and re-enabling needs no
+agent restart or forced re-probe. That is the adopted answer, deliberately consistent with the drain
+semantics: a server turned off for an hour should come back with an accurate model list.
+
+The controls that actually sever an inference host are `revoke`, `regenerate-token` (the old token
+stops authenticating at the next handshake), and delete — a tombstone also closes the live socket
+(#168 gap 1). Reach for those, not the switch, when the point is to stop a host rather than stop
+traffic.
+
 ### Credential invalidation and the ≤60 s key-cache window (#168)
 
 Client-key authentication rides a process-local cache (`auth/keys.py`, TTL **60 s**) so

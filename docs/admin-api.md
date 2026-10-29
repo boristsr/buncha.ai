@@ -281,7 +281,7 @@ picked the filter, or a deleted row reads as a server that went missing.
 |---|---|---|
 | Edit fields | `PATCH /servers/{id}` | `ServerUpdate`: `name`, `display_name` (#207, see 4.1a; `null` leaves it, `""` clears it), `engine_url`, `max_concurrent`, `node_type`, `share_scope`, `enabled`, `share_user_ids`, `model_access_mode`, `model_selection`, `single_model_mode`, `allow_nested_router` (#139, see 4.4c), `protocols` (#192, see 4.4d), `upstream_api_key` (partial; `null` leaves unchanged) |
 | List models with availability | `GET /servers/{id}/models` | each discovered model as `{model_id, public_id, status, available}` (#99) |
-| Gate routing off/on | `POST /servers/{id}/disable` · `/enable` | operator switch (#33), independent of health. Disable gates admission, it does not cut (#124): in-flight requests finish and already-queued requests keep their place and drain as slots free. Only `regenerate-token` / `revoke` / `DELETE` (and a tunnel dropping) fail queued waiters, with 503. `/enable` is the **owner's** action: on a server the caller does not own it answers 403 (#194 — see the authority rule below), while `/disable` stays allowed to an admin |
+| Gate routing off/on | `POST /servers/{id}/disable` · `/enable` | operator switch (#33), independent of health. Disable gates admission, it does not cut (#124): in-flight requests finish and already-queued requests keep their place and drain as slots free. It is also not a connection cut (#245, by design): a tunnel server's agent stays connected, keeps reporting health, and keeps refreshing its model rows, so the card reads online while disabled and re-enabling needs no agent restart and no forced re-probe. Only `regenerate-token` / `revoke` / `DELETE` (and a tunnel dropping) fail queued waiters, with 503. `/enable` is the **owner's** action: on a server the caller does not own it answers 403 (#194 — see the authority rule below), while `/disable` stays allowed to an admin |
 | Read the connect command again | `GET /servers/{id}/connect-instructions` | the same `docker_command` create returned, with the token replaced by `<PASTE_TUNNEL_TOKEN_FROM_CREATE>` (added with the MCP runbook, #62, `admin/servers.py:295-344`). **Non-destructive**: a lost or copy-pasted-out command is recoverable without rotating the live token, because the `tunnel_token` itself is shown only by create and rotate |
 | Rotate tunnel token | `POST /servers/{id}/regenerate-token` | returns a new `ServerCreated` with a fresh `tunnel_token` + `docker_command` |
 | Take offline now | `POST /servers/{id}/revoke` | drops the live tunnel connection |
@@ -748,7 +748,12 @@ Both are scoped like the server CRUD surface: an admin sees every server, a norm
   server") — the same manual switch as
   #33, so the fleet drops out of routing eligibility at once. The drain semantics still hold:
   in-flight and queued work is not cut, and tunnel sockets stay connected (the #124
-  "drain, not cut" precedent, row above). **No path may re-enable a disabled owner's servers** —
+  "drain, not cut" precedent, row above). What a disable *does* end is the account's own access —
+  sessions, client keys, admin tokens. What it does not end is the inference hosts themselves: their
+  agents keep connecting, keep probing, and keep refreshing model rows, which is #245's adopted
+  answer (the host is not the user) rather than an oversight. Whether a **deactivated account** should
+  be the one case where the fleet kill-switch does disconnect its hosts is still an open question on
+  #142. **No path may re-enable a disabled owner's servers** —
   REST `/enable`, the PATCH `enabled` field, and the SSR Enable form all refuse (409 / error
   flash) while the owner's account is inactive, so whoever triggered the disable cannot keep
   running the account's fleet while the owner is locked out of their own administration.
