@@ -1,0 +1,146 @@
+# Authentication — the four mechanisms
+
+LLM Router authenticates four surfaces, and no two of them share a credential, a verification
+path, or a lifetime. This page states the **model**: what each credential is, how it is checked on
+every request, how it expires, how it is revoked, and what you do when one is lost. What is
+*stored* for each is in [`security.md`](security.md) §2; how you *drive* the admin API is in
+[`admin-api.md`](admin-api.md).
+
+| Surface | Credential | Presented as | Verified against | Lifetime | Revocation |
+| --- | --- | --- | --- | --- | --- |
+| Admin REST `/admin/api/v1/…` | `lr-admin-<43>` | `Authorization: Bearer` | SHA-256 hash → `admin_api_token` row → its `user_id` | only if `expires_in_days` was given | delete the row — owner or admin |
+| Admin web UI (same routes) | `lr_session` cookie | signed payload `{"uid": …}` | signature + age ≤ 12 h, then the `User` row | 12 h absolute, no sliding | not revocable; account state is re-checked per request |
+| Proxy `/v1/…` | `sk-lr-<43>` | `Authorization: Bearer`, or `x-api-key` (#163) | SHA-256 hash → a live `ClientKey` row → its owner | never expires | `revoked_at`, or the owner going inactive |
+| Tunnel agent `/tunnel` | `tun-<43>` | `Authorization: Bearer` on the WS handshake | SHA-256 hash → a live (`deleted_at IS NULL`) `Server` row | until regenerated or tombstoned | `POST /servers/{id}/regenerate-token`, or the server tombstone — which closes the live socket (#168) |
+
+Admin tokens, client keys and tunnel tokens are 32 random bytes encoded base64url
+(`security.new_token`), shown **once** and stored only as SHA-256 hashes. Nothing in the router can
+turn a stored value back into one of them, so "lost" and "leaked" are handled the same way: mint a
+replacement and revoke the old row.
+
+---
+
+## 1. Web sessions
+
+- The cookie is a signed, timestamped payload carrying **only the user id** —
+  `URLSafeTimedSerializer(secret_key, salt="llm-router.session")` (`auth/serializers.py`,
+  `auth/sessions.py`). It is not a JWT: no claims, nothing a third party can verify, and no
+  server-side session store.
+- Flags: `HttpOnly`, `SameSite=Lax`, `Secure` when `cookie_secure` is set (TLS behind a proxy),
+  `path=/`, `max_age` 12 h (`auth/sessions.py:34-49`).
+- Verification is signature + age, then a **fresh read of the user row** on every request
+  (`auth/deps.py:60-67`). That row read is what makes the no-store design safe: disabling or
+  deleting an account ends its sessions immediately, because `is_active` is checked each time — a
+  cookie whose signature and age still pass is not enough.
+- Consequences of having no store, stated plainly:
+  - A session **cannot be revoked before it expires**. Disable an account and its cookie dies with
+    the row check; re-enable it inside the 12 h window and the same cookie works again.
+  - Changing a password does **not** sign existing sessions out; they age out on their own.
+  - Lifetime is absolute: 12 h from login, no sliding renewal, no idle timeout. A panel left open
+    past that returns you to `/login`.
+  - Rotating `secret_key` invalidates every session at once — see §6 and #247.
+- Login always writes a **freshly generated** cookie value (`admin/web.py:361-362`), so a value an
+  attacker supplied is never adopted: session fixation has nothing to fixate. A failed login writes
+  no cookie at all (`admin/web.py:352-356`). Logout deletes the cookie locally.
+- With `LLM_ROUTER_SECRET_KEY` unset the router generates an ephemeral key per process
+  (`config.py:290-298`, logged as `secret_is_ephemeral`). Every restart is then a rotation: no
+  session survives it, and stored engine keys become undecryptable. Set it in production.
+
+## 2. CSRF
+
+- Double-submit: a random token lives in the `lr_csrf` cookie (`HttpOnly`, `SameSite=Lax`) and in a
+  hidden field of every form; the server compares them (`auth/csrf.py:39-42`). An attacker can
+  neither read the cookie nor know the token.
+- Every state-changing web route enforces it — all 31 `POST` handlers in `admin/web.py` call
+  `validate_csrf()` — so no form bypasses it by omitting the field, and a missing or mismatched
+  token is a `403`, not a silent accept.
+- The admin REST API is reachable with the session cookie too, but it is protected by the same
+  cookie flag: `SameSite=Lax` means the session cookie is **never sent on a cross-site POST**, and
+  the REST bodies are JSON on top of that. Bearer-token requests carry no cookies, so there is no
+  cross-site surface for a scripted agent.
+- A request that carries a Bearer header which fails is **not** retried with the session cookie
+  (`auth/deps.py:57-58`): a mixed request cannot authenticate by accident.
+- One operational wrinkle: the CSRF cookie ages with the session (12 h). A form left open longer
+  than that submits a stale token and gets `403`; reloading the page fixes it.
+
+## 3. Admin API tokens (`lr-admin-…`)
+
+- Mint with `POST /admin/api/v1/tokens` (`admin/api.py:50-83`). `expires_in_days` is optional —
+  omit it and the token never expires. `user_id` mints a token that acts as **another** user and is
+  admin-only (#60, the dedicated-operator least-privilege pattern); `created_by` records the minter.
+- Expiry is enforced at auth: an expired token is rejected, and like any bad Bearer header it does
+  not fall back to the cookie (`auth/deps.py:36-58`). `last_used_at` is updated on use.
+- `GET /tokens` lists **your own** tokens; `DELETE /tokens/{id}` is owner-or-admin and deletes the
+  row. Revoked tokens cannot be listed or recovered.
+- Scope: a token carries the full privilege set of the user it belongs to. There is no read-only
+  token and no per-endpoint scope, so least privilege comes from the account, not the token —
+  mint for a dedicated operator user and time-box it with `expires_in_days`.
+- A normal user's token is already least-privilege by construction: users, settings, invites and
+  bulk config are `require_admin`, and every server/profile/key object is owner-or-admin (#141,
+  #194). What an admin may do to someone else's object is itself a live decision — #243.
+
+## 4. Client keys (`sk-lr-…`)
+
+- Accepted in `Authorization: Bearer` or in `x-api-key` so Anthropic clients need no
+  reconfiguration (#163). Bearer wins when both are present. The caller's key is stripped before
+  the engine hop; the engine's own key is injected there instead (`proxy/transport.py:40-46`).
+- Authentication is a SHA-256 lookup for a row with `revoked_at IS NULL`, then a live owner check
+  — a key whose owner is disabled stops working (`auth/keys.py:46-76`).
+- Results are cached in a process-local LRU, TTL 60 s, 4 096 entries (`auth/keys.py:25-26`).
+  Revoking a key and disabling an account flush the cache **in the acting process**
+  (`admin/keys.py:153`, `admin/cascade.py`), so on a single worker revocation is immediate; on a
+  multi-worker deployment the other workers age out within the 60 s TTL — the bound documented in
+  [`security.md`](security.md) §2, "Credential invalidation and the ≤60 s key-cache window".
+- Keys never expire; `revoked_at` is the only kill switch. Minting is owner-scoped and free.
+- Before any routing work the client address is checked against `ip_allowlist` — an empty list
+  allows everything, a configured list **fails closed** on an unknown address — and
+  `trust_forwarded_for` is off by default, so `X-Forwarded-For` is not believed unless you set it
+  (`auth/keys.py:92-107`). The optional per-key token bucket `rate_limit_per_key_per_min` is off by
+  default.
+
+## 5. Tunnel tokens (`tun-…`)
+
+- The agent presents its token in the WebSocket handshake; the router looks it up against a live
+  server row and closes the connection with a policy violation on no/unknown token
+  (`tunnel/endpoint.py:30-41, 106-118`). One connection per server — a second connect closes the
+  first.
+- Regenerating a token (`POST /admin/api/v1/servers/{id}/regenerate-token`, owner-or-admin)
+  invalidates the old one immediately, and a server tombstone wipes `tunnel_token_hash` **and**
+  closes the live socket (#168 gap 1).
+- The handshake checks only that the server is not tombstoned. It does not check `enabled` or the
+  owner's `is_active`, so a disabled server's agent can still connect, read `online`, and re-write
+  its model rows; routing still refuses it (`proxy/eligibility.py:37-41`). That asymmetry is
+  #245.
+
+## 6. Losing a credential
+
+| Lost | What to do |
+| --- | --- |
+| Admin password | Another admin sets a new one: `PATCH /admin/api/v1/users/{id}` with `password`. There is **no self-service reset** and no emailed link — if the only admin password is gone, recovery is a direct database edit (write a fresh argon2id hash) or a new bootstrap against a fresh data directory. |
+| Admin API token | Not recoverable. Mint a new one from the web UI or with a browser session. Retire the old row with `DELETE /tokens/{id}` so it stops listing as live. |
+| Client key | Mint a replacement and revoke the old key. |
+| Tunnel token | `POST /admin/api/v1/servers/{id}/regenerate-token`, then restart the agent with the newly shown `docker_command`. |
+| Engine API key | Never shown again after it is set. Re-enter it on the server's settings form (owner-or-admin). |
+| `secret_key` | Treat it as a rotation: it signs sessions **and** encrypts engine keys, so changing it logs everyone out and makes stored engine keys unreadable until they are re-entered. #247 has the options. |
+
+Two guards keep this from becoming a lockout: first-boot bootstrap always creates an admin
+(`bootstrap.py`, printing a generated password once to the console when none is configured), and
+the **last active admin** cannot be demoted, disabled, or deleted (`admin/users.py:37-45`, `409`).
+
+## 7. What is not decided yet
+
+These are open tickets, not shipped behaviour — read them before trusting the model above to hold
+under attack:
+
+- **#244** — no throttle, lockout, or failed-attempt record on the web login path. Passwords are the
+  only guessable credential; the router's only limiter is the optional per-key cap on `/v1`.
+- **#245** — a disabled server's tunnel agent keeps a live connection and keeps updating its own
+  model rows.
+- **#246** — first-boot bootstrap does not enforce the slug rule or the #237 username (5) and
+  password (8) minimums, so a misconfigured `data/config.yaml` can produce an admin whose username
+  breaks the `username/profile` namespace.
+- **#247** — one secret serves sessions and engine-key encryption with no key id, so rotating it is
+  an incident rather than a procedure.
+- Two findings recorded on #107 without tickets: admin tokens have **no capability scope** (only
+  user scoping and optional expiry), and there is **no supported password-recovery path** for the
+  last admin.

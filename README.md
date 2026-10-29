@@ -203,6 +203,8 @@ data/                     # SQLite (WAL) + config.yaml (gitignored)
 - Requirements: [`ProjectRequirements.md`](ProjectRequirements.md)
 - Architecture: [`TechnicalPlan.md`](TechnicalPlan.md)
 - API surface (client `/v1`): [`docs/api.md`](docs/api.md)
+- Authentication model (sessions, admin tokens, client keys, tunnel tokens):
+  [`docs/authentication.md`](docs/authentication.md)
 - Admin REST API (configure the router, incl. from an AI agent): [`docs/admin-api.md`](docs/admin-api.md)
 - MCP server (configure the router via agent tools): [`docs/mcp.md`](docs/mcp.md)
 - Agent entry point: [`AGENTS.md`](AGENTS.md)

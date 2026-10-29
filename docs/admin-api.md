@@ -44,6 +44,9 @@ Admin routes accept either of two credentials (see `auth/deps.py`):
    AI agents and scripts. This is what you should use headlessly.
 2. **Session cookie** — the signed `HttpOnly` cookie the browser panel uses.
 
+How each credential is verified, how long it lives, how it is revoked, and what to do when one is
+lost is written up in [`authentication.md`](authentication.md).
+
 Both resolve to a `User`. Authorization is role- and ownership-based:
 
 - `require_user` — any signed-in user. Server/key/virtual CRUD uses this, and each

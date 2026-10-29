@@ -148,6 +148,9 @@ Log in immediately after first boot and change the password.
 
 ## 4. Authentication and authorization
 
+The model behind the bullets below — the four mechanisms, their lifetimes, revocation, and the
+recovery path for a lost credential — is in [`authentication.md`](authentication.md).
+
 * `/v1` requires a client key: `Authorization: Bearer sk-lr-…` or, on either door,
   `x-api-key: sk-lr-…` (#163) — Bearer keeps precedence when both are present. A missing
   credential is `401` `missing_key`, an unknown/revoked/disabled one is `401` `invalid_api_key`;
