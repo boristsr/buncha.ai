@@ -126,8 +126,10 @@ replacement and revoke the old row.
 | `secret_key` | Treat it as a rotation: it signs sessions **and** encrypts engine keys, so changing it logs everyone out and makes stored engine keys unreadable until they are re-entered. #247 has the options. |
 
 Two guards keep this from becoming a lockout: first-boot bootstrap always creates an admin
-(`bootstrap.py`, printing a generated password once to the console when none is configured), and
-the **last active admin** cannot be demoted, disabled, or deleted (`admin/users.py:37-45`, `409`).
+(`bootstrap.py`, printing a generated password once to the console when none is configured — and
+since #246 it **refuses** a seed that breaks the username or password rule, naming the key and the
+minimum, so a typo in `data/config.yaml` cannot produce an admin nobody can sign in as), and the
+**last active admin** cannot be demoted, disabled, or deleted (`admin/users.py:37-45`, `409`).
 
 ## 7. What is not decided yet
 
@@ -141,9 +143,6 @@ under attack:
   generic either way, so enumeration comes from sign-up rather than login.
 - **#245** — a disabled server's tunnel agent keeps a live connection and keeps updating its own
   model rows.
-- **#246** — first-boot bootstrap does not enforce the slug rule or the #237 username (5) and
-  password (8) minimums, so a misconfigured `data/config.yaml` can produce an admin whose username
-  breaks the `username/profile` namespace.
 - **#247** — one secret serves sessions and engine-key encryption with no key id, so rotating it is
   an incident rather than a procedure.
 - Two findings recorded on #107 without tickets: admin tokens have **no capability scope** (only

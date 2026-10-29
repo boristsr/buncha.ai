@@ -142,6 +142,25 @@ export LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD='a-strong-password'
 Set `LLM_ROUTER_BOOTSTRAP_PRINT_PASSWORD=false` to suppress the console print while still
 using a generated password (you would then recover it by resetting it from another admin).
 
+**A bad seed is refused, not inserted (#246).** Whoever writes `LLM_ROUTER_BOOTSTRAP_ADMIN_*` or the
+`admin:` block in `data/config.yaml` can write it wrong, and until this rule bootstrap inserted the
+row unchecked — producing an admin whose username breaks the public model-id namespace (`ops/beta`
+makes that account's profiles address as `ops/beta/fast`, which no client can resolve), or one with
+a one-character password. Bootstrap now applies the same rule every other account-creating path
+applies (`account_rules.validate_username_password`: the slug charset plus the #237 minimums, 5 and
+8) and **fails closed** — nothing is created, and the startup error names the offending key and the
+minimum it broke:
+
+```text
+first-boot bootstrap refused to create the admin: LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME: Letters,
+numbers, dot, dash, or underscore only — no spaces or slashes. Nothing was created; fix the named
+key and start the router again.
+```
+
+The blast radius is one boot: bootstrap only runs when the user table is empty, so this can never
+stop an instance that is already running. The rejection is logged as `bootstrap_admin_rejected` with
+the username and the reason — never the password (§5).
+
 Log in immediately after first boot and change the password.
 
 ---

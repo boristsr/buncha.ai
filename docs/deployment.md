@@ -61,7 +61,7 @@ Key variables:
 | `LLM_ROUTER_PUBLIC_URL` | (derived from request) | **Set this behind TLS** so generated agent commands advertise `wss://…/tunnel` instead of `ws://`. |
 | `LLM_ROUTER_COOKIE_SECURE` | `false` | Set `true` behind TLS so session/CSRF cookies carry the `Secure` flag. |
 | `LLM_ROUTER_AGENT_IMAGE` | `boristsr/llm-router-agent:latest` | Image reference used in the generated agent `docker run` command. Point it at your registry (see §5). |
-| `LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME` / `_PASSWORD` | — | Optional first-boot admin account (alternative to `data/config.yaml` seeding). |
+| `LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME` / `_PASSWORD` | — | Optional first-boot admin account (alternative to `data/config.yaml` seeding). Validated on first boot like every other account-creating path: a value that breaks the slug rule or the username (5) / password (8) minimums **refuses the boot** instead of creating a broken admin (#246, below). |
 | `LLM_ROUTER_BOOTSTRAP_PRINT_PASSWORD` | `true` | Prints a generated first-boot password **once, to the console only** — never into the structured JSON logs. Set `false` for headless deploys that seed instead. |
 | `LLM_ROUTER_APP_NAME` | `llm-router` | Boot-only product name. The instance's display name is the separate runtime setting `server_name`, which the header and landing page show ahead of it. |
 | `LLM_ROUTER_ALLOW_PRIVATE_ENGINE_URLS` | `true` | Direct-mode SSRF guard (§11, `docs/security.md`). **Runtime-editable**, and the Settings page carries it: setting it `false` closes private/loopback engine URLs without a restart. Link-local, cloud-metadata, multicast and unspecified ranges are blocked regardless. |
@@ -75,6 +75,29 @@ Key variables:
 | `LLM_ROUTER_NOTIFY_GOTIFY_URL` / `LLM_ROUTER_NOTIFY_GOTIFY_TOKEN` | unset | Gotify provider (#111): app URL + app token, **env-only** — the provider registers at boot only when both are set, and the token never becomes a runtime setting or page/REST-visible value. |
 | `LLM_ROUTER_LAST_USED_MODEL_TTL_S` | `300` | Boot-only: how long a "last used model" preference for a key survives (#34). |
 | `LLM_ROUTER_LOGIN_FAIL_THRESHOLD` / `_WINDOW_S` / `_BACKOFF_MAX_S` / `_IP_LIMIT_PER_MIN` | `10` / `900` / `60` / `60` | Failed-sign-in guard on the admin panel (#244), all runtime-editable. Failures against one username inside the window make further attempts wait, growing to the cap; the last figure caps attempts per minute from one source address. Never a lockout — the delay ages out, a correct sign-in clears it, and an admin clears a username on the Users page. `0` disables the delay or the address cap. Details in `docs/security.md` §4. |
+
+### First boot refuses a bad seed (#246)
+
+The seed for the first admin comes from `LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME` / `_PASSWORD` or an
+`admin:` block in `data/config.yaml`, and whoever writes either can write it wrong. Bootstrap used to
+insert whatever it was given, so a typo could produce an admin whose username breaks the public model
+id namespace (`ops/beta` makes that account's profiles address as `ops/beta/fast`, which no client can
+resolve) or one whose password is a single character. It now applies the same rule sign-up, the
+admin's create-user form and `POST /admin/api/v1/users` apply, and **fails closed**: nothing is
+created and startup raises, naming the key and the minimum it broke:
+
+```text
+first-boot bootstrap refused to create the admin: LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME: Letters,
+numbers, dot, dash, or underscore only — no spaces or slashes. Nothing was created; fix the named
+key and start the router again.
+```
+
+A password that is too short names `LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD` (or
+`data/config.yaml (admin.password)`) and quotes the minimum. The rejection is logged as
+`bootstrap_admin_rejected` with the username and the reason, never the password. Because bootstrap
+only runs when the user table is empty, this can never stop an instance that is already running — it
+is a first-boot guard, not a startup gate. Generated fallbacks are untouched: no username still
+becomes `admin`, and no password still generates `token_urlsafe(12)` and prints once to the console.
 
 ### Names that look like settings but are not
 

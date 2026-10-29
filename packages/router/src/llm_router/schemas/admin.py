@@ -6,6 +6,7 @@ from typing import Annotated, Any
 
 from pydantic import AfterValidator, BaseModel, BeforeValidator, EmailStr, Field, field_validator
 
+from ..account_rules import password_error, username_error
 from ..models import (
     ConnectMode,
     KeyPriority,
@@ -16,7 +17,7 @@ from ..models import (
     ShareScope,
     VirtualStrategy,
 )
-from ..names import MIN_USERNAME_LEN, SLUG_HINT, is_slug
+from ..names import SLUG_HINT, is_slug
 from ..proxy.protocols import KNOWN_PROTOCOLS
 from ..security import MIN_PASSWORD_LEN
 
@@ -446,17 +447,31 @@ class SettingsOut(BaseModel):
 
 # --------------------------------------------------------------------------- users (§10.1)
 class UserCreate(BaseModel):
-    # #237: both minimums are the same constants the web forms enforce and the templates render,
-    # so the REST API cannot accept a username or password the browser would have refused.
-    username: str = Field(min_length=MIN_USERNAME_LEN, max_length=64)
-    password: str = Field(min_length=MIN_PASSWORD_LEN, max_length=256)
+    # #237 put the two minimums in single constants; #246 moved the *check* into one shared
+    # validator (`account_rules`) so bootstrap, signup, this schema and the admin's create-user
+    # form all apply the same rule with the same wording. `max_length` stays here because it is a
+    # payload-size guard, not an account rule.
+    username: str = Field(max_length=64)
+    password: str = Field(max_length=256)
     email: EmailField = None
     is_admin: bool = False
 
     @field_validator("username")
     @classmethod
-    def _slug(cls, v: str) -> str:
-        return _slug_field(v)
+    def _username(cls, v: str) -> str:
+        v = v.strip()
+        problem = username_error(v)
+        if problem is not None:
+            raise ValueError(problem)
+        return v
+
+    @field_validator("password")
+    @classmethod
+    def _password(cls, v: str) -> str:
+        problem = password_error(v)
+        if problem is not None:
+            raise ValueError(problem)
+        return v
 
 
 class UserUpdate(BaseModel):

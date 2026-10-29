@@ -15,6 +15,7 @@ from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from .. import email_validation
+from ..account_rules import validate_username_password
 from ..auth.csrf import get_csrf_token, set_csrf_cookie, validate_csrf
 from ..auth.deps import get_current_user
 from ..auth.flash import clear_flash, peek_flash, set_flash
@@ -458,12 +459,9 @@ async def signup_submit(
     field_errors: dict[str, str] = {}
     general: list[str] = []
 
-    if not username or len(username) < MIN_USERNAME_LEN:
-        field_errors["username"] = f"Username must be at least {MIN_USERNAME_LEN} characters."
-    elif not is_slug(username):
-        field_errors["username"] = SLUG_HINT
-    if len(password) < MIN_PASSWORD_LEN:
-        field_errors["password"] = f"Password must be at least {MIN_PASSWORD_LEN} characters."
+    # One rule for every account-creating path (#246), and the wording is unchanged (#237) so the
+    # inline hints users already read stay word-for-word the same.
+    field_errors.update(validate_username_password(username, password))
 
     # Email: normalize (syntax), then — when enabled — verify the domain can actually
     # receive mail (MX). A DNS outage is indeterminate and accepted (fail open), so a
@@ -1782,16 +1780,10 @@ async def users_create(
     validate_csrf(request, csrf_token)
     username = username.strip()
     email_raw = (email or "").strip()
-    if len(username) < MIN_USERNAME_LEN or len(password) < MIN_PASSWORD_LEN:
+    account_errors = validate_username_password(username, password)  # the same rule as signup (#246)
+    if account_errors:
         return await _redirect(
-            request, "/users", category="error",
-            message=(
-                f"Username must be at least {MIN_USERNAME_LEN} characters and password at least "
-                f"{MIN_PASSWORD_LEN} characters."
-            ),
-        )
-    if not is_slug(username):
-        return await _redirect(request, "/users", category="error", message=f"Username: {SLUG_HINT}")
+            request, "/users", category="error", message=" ".join(account_errors.values()))
     # Admin-created accounts are trusted, so we normalize the email (syntax) but skip the
     # MX deliverability check — internal mailboxes need not be publicly reachable.
     email = email_validation.normalize_email(email_raw) if email_raw else None

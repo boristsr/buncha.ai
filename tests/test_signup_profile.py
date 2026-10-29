@@ -394,7 +394,12 @@ def test_signup_rejects_a_username_below_the_minimum():
 
 def test_admin_create_user_page_states_and_enforces_both_minimums():
     """#237: the admin's create-user form renders both minimums from the constants and refuses a
-    username under the minimum, so the page and the handler cannot disagree."""
+    username under the minimum, so the page and the handler cannot disagree.
+
+    #246 moved the check itself into `account_rules`, so the flash now carries the same per-field
+    wording the sign-up form uses instead of this page's old combined sentence; both minimums are
+    still refused, each with its own message.
+    """
     with TestClient(app) as c:
         _login(c)
         page = c.get("/users")
@@ -408,8 +413,12 @@ def test_admin_create_user_page_states_and_enforces_both_minimums():
         assert r.status_code == 303
         follow = c.get("/users")
         assert f"Username must be at least {MIN_USERNAME_LEN} characters" in follow.text
-        assert f"password at least {MIN_PASSWORD_LEN} characters" in follow.text
         assert short not in follow.text              # nothing was created
+
+        weak = c.post("/users", data={"username": "adm" + uuid.uuid4().hex[:5], "password": "shortpw",
+                                      "csrf_token": _csrf(c)}, follow_redirects=False)
+        assert weak.status_code == 303
+        assert f"Password must be at least {MIN_PASSWORD_LEN} characters" in c.get("/users").text
 
     with TestClient(app) as c:
         _login(c)
