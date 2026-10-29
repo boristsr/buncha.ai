@@ -27,6 +27,10 @@ os.environ["LLM_ROUTER_KEEPALIVE_INTERVAL_S"] = "1"
 # rather than from the process settings.
 os.environ["LLM_ROUTER_RATE_LIMIT_PER_IP_UNAUTH_PER_MIN"] = "0"
 os.environ["LLM_ROUTER_RATE_LIMIT_PER_IP_PER_MIN"] = "0"
+# Same reasoning for the failed-sign-in guard (#244): its address bucket would otherwise cap the
+# suite, which presents one address. Its tests set the knobs explicitly; the shipped defaults are
+# asserted from the field defaults.
+os.environ["LLM_ROUTER_LOGIN_IP_LIMIT_PER_MIN"] = "0"
 
 os.makedirs(DATA_DIR, exist_ok=True)
 # One pytest session at a time (#148): the wipe below and the per-module re-creation target a
@@ -108,6 +112,7 @@ async def _fresh_world() -> None:
     from sqlmodel import SQLModel
 
     from llm_router import models  # noqa: F401  (registers every table on SQLModel.metadata)
+    from llm_router.admin import login_guard
     from llm_router.bootstrap import bootstrap_admin
     from llm_router.db import get_engine
     from llm_router.monitor.health import clear_health_state
@@ -134,5 +139,6 @@ async def _fresh_world() -> None:
     warmth.reset()  # also drops asyncio.Locks bound to a previous module's event loop
     clear_health_state()
     ratelimit.reset_rate_limiter()  # #212: token buckets are process-local and per-file state
+    login_guard.reset_login_guard()  # #244: same, for the failed-sign-in guard's counters
     await pin_table.load()  # reload from the just-wiped DB → empties the in-memory pin cache
     await bootstrap_admin()  # deterministic admin, same shape as the startup call

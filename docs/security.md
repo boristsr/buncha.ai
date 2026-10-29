@@ -177,6 +177,58 @@ recovery path for a lost credential — is in [`authentication.md`](authenticati
   and the aggregate tables report only how many distinct accounts or keys they cover. `client_ip`
   is deliberately kept: it identifies a network source to diagnose, not an account (#25).
 
+### Failed sign-ins on the admin panel (#244)
+
+The panel is the control plane: one guessed password buys server registration, engine credentials
+and every shared model. `POST /login` is therefore guarded by `admin/login_guard.py`, in two halves,
+both **on by default** (a guard that ships off protects nobody) and both runtime-editable so an
+incident can be tightened without a restart:
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `login_fail_threshold` | `10` | Failed sign-ins against one username, inside the window below, that start a delay. |
+| `login_fail_window_s` | `900` (15 min) | How far back failures are counted; older ones drop out. |
+| `login_backoff_max_s` | `60` | Ceiling on the delay. `0` turns the delay off. |
+| `login_ip_limit_per_min` | `60` | Attempts per minute from one source address, across all usernames. `0` turns it off. |
+
+**Per-username delay — the primary control.** Past the threshold, each further attempt against that
+username is answered only after a delay: one second at the threshold, one more per extra failure,
+capped at `login_backoff_max_s`. The wait happens *before* the credential check, so it costs the
+attacker wall-clock time rather than merely arriving late. It is deliberately **not a lockout**: the
+delay ages out with the window, a correct sign-in clears the username, and an admin can clear it
+explicitly — a panel where a guessed password can lock the operator out is a denial-of-service
+surface, not a defence.
+
+**Per-address cap — coarse, on top.** A token bucket per source address bounds the work an attempt
+costs (a database read plus a password-hash verification) and stops a run that sprays many different
+usernames, where the per-username delay would never engage. A **successful** sign-in refunds its
+token, so an office behind one NAT or one proxy exit is never punished; only failures cost. Excess is
+answered `429` with `Retry-After`.
+
+Both halves read the address through `net.client_ip`, so they follow the existing trust rule:
+`X-Forwarded-For` is believed only when `trust_forwarded_for` is on, and a forged header buys no fresh
+bucket. An address the router cannot work out shares one bucket rather than getting a free one. State
+is process-local and bounded (LRU cap plus idle pruning), so a run across many usernames or addresses
+cannot grow the guard itself.
+
+One residual, stated rather than hidden: the address bucket is charged before the credential check, so
+an address that has already spent it is answered `429` even for the correct password until the bucket
+refills — at most a minute, and only for someone flooding their own address. The generous default is
+what keeps that unreachable in practice; an operator who is refused can wait the `Retry-After` out.
+
+**Failed attempts are visible, not just logged.** Past the threshold the router emits `login_storm` on
+the notification bus — one event per username per ten minutes, carrying the username and the count,
+never the password or the address (gated by `notify_login_storm_enabled`). The Users page lists every
+username with failures in the current window, its count, what the next attempt would wait, and a
+**clear** control per row plus one for all rows. That panel is admin-only: the sign-in page never shows
+it, because a guard that reports which usernames it hit is an enumeration oracle.
+
+**What is not covered.** Sign-up: #244's sub-question about whether the invite-code path should be
+throttled, and whether username enumeration through sign-up is worth changing, is still open. The admin
+REST surface needs no throttle — `lr-admin-…` tokens are 256-bit random. `/profile/password` verifies
+the current password, but only for a request that already holds a session, so it is not an
+unauthenticated guessing surface.
+
 ---
 
 ## 5. Log redaction
@@ -370,10 +422,13 @@ For a hostile-admin or multi-tenant deployment:
 3. Set `LLM_ROUTER_COOKIE_SECURE=true` and serve only over TLS.
 4. Seed the bootstrap admin (no generated console password) and require strong passwords.
 5. Set a non-zero `LLM_ROUTER_RATE_LIMIT_PER_KEY_PER_MIN`.
-6. Configure `ip_allowlist` to restrict `/v1` to known client ranges (and set
+6. Leave the failed-sign-in guard on (`LLM_ROUTER_LOGIN_FAIL_THRESHOLD`, `_WINDOW_S`,
+   `_BACKOFF_MAX_S`, `_IP_LIMIT_PER_MIN`, #244) and read the Users page's **Failed sign-ins** panel
+   after any restart or deploy — it is where a run against the panel shows up.
+7. Configure `ip_allowlist` to restrict `/v1` to known client ranges (and set
    `trust_forwarded_for=true` when behind a reverse proxy).
-7. Run the router as the non-root container user (uid/gid `10001`) with a dedicated data volume.
-8. Probe the live deployment for a served env file — `curl -s -o /dev/null -w '%{http_code}\n'
+8. Run the router as the non-root container user (uid/gid `10001`) with a dedicated data volume.
+9. Probe the live deployment for a served env file — `curl -s -o /dev/null -w '%{http_code}\n'
    "$BASE/.env"` must print `404`, as must `/.git/config` and `/data/llm_router.db`. The same
    battery runs in the test suite (#195); a proxy or static handler in front of the router is the
    thing that can break it.

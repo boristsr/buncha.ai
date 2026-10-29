@@ -133,6 +133,48 @@
     <p class="muted">No pending requests.</p>
   {% endif %}
 
+  {# #244: the failed-sign-in guard's state, so a guessing run is a row an admin reads and clears
+     rather than a log line they grep for. This page is admin-only on purpose — the login form must
+     never show it, or the panel becomes a way to learn which usernames an attempt hit. #}
+  <h2>Failed sign-ins</h2>
+  {% if guard_rows %}
+    <p class="muted">
+      {{ guard_failures }} failed sign-in attempt(s) in the last
+      {% if guard_window_s >= 60 %}{{ guard_window_s // 60 }} minute(s){% else %}{{ guard_window_s }} second(s){% endif %}.
+      Past the threshold on the Settings page, each username is answered with a growing delay that
+      caps out and ages out; a correct sign-in clears it, so no account is ever locked out.
+      Clear a row to remove its penalty now.
+    </p>
+    <table class="data">
+      <thead>
+        <tr><th>Username</th><th>Failed attempts</th><th>Next attempt waits</th><th>Oldest in window</th><th>Actions</th></tr>
+      </thead>
+      <tbody>
+        {% for g in guard_rows %}
+          <tr>
+            <td>{{ g.username }}</td>
+            <td>{{ g.failures }}</td>
+            <td>{% if g.delay_s %}{{ g.delay_s | round(0) | int }}s{% else %}—{% endif %}</td>
+            <td>{% if g.oldest_s < 60 %}{{ g.oldest_s | round(0) | int }}s ago{% else %}{{ (g.oldest_s / 60) | round(0) | int }} min ago{% endif %}</td>
+            <td class="row-actions">
+              <form method="post" action="/users/sign-in-failures/clear" class="inline">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="username" value="{{ g.username }}">
+                <button type="submit" class="link">clear</button>
+              </form>
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    <form method="post" action="/users/sign-in-failures/clear" class="inline">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit" class="link danger">clear all failed sign-ins</button>
+    </form>
+  {% else %}
+    <p class="muted">No failed sign-ins recorded in the current window.</p>
+  {% endif %}
+
   <h2>Invite codes</h2>
   <p class="muted">
     An invite code pre-approves sign-up: whoever enters a valid one gets an account immediately, with no

@@ -1,0 +1,279 @@
+"""Failed-sign-in guard for the admin panel (#244).
+
+The admin panel is the control plane: one guessed password buys server registration, engine
+credentials and every shared model. Before this ticket nothing limited failed credential attempts
+on the browser surface — the router's only limiter was the per-client-key bucket on `/v1`, which
+is unreachable before a key is valid.
+
+Two controls, both on by default (a guard that ships `off` protects nobody):
+
+1. **Per-username backoff** — the primary control. After `login_fail_threshold` failures against
+   one username inside `login_fail_window_s`, each further attempt is answered only after a
+   growing delay, capped at `login_backoff_max_s`. Delays age out with the window and a correct
+   sign-in clears the username, so there is **no lockout** on purpose: an attacker must not be
+   able to lock a real operator out of the panel. An admin can also clear a username explicitly
+   from the Users page.
+2. **Per-address cap** — a coarse token bucket (`login_ip_limit_per_min`) on top, charged before
+   the credential check because that check (a database read plus an argon2 verify) is the work
+   worth bounding. A successful sign-in gets its token back, so an office behind one NAT or one
+   proxy exit never spends the bucket; only failures cost. On excess the login form is answered
+   `429` with `Retry-After`.
+
+Both read the client address through `net.client_ip`, so both follow the existing trust rule:
+`X-Forwarded-For` is believed only when `trust_forwarded_for` is on. An address the router cannot
+work out shares one bucket rather than getting a free one.
+
+A username crossing the threshold emits `login_storm` on the notification bus — once per username
+per cooldown, so a sustained run notifies once instead of on every attempt. The event carries the
+username and the count, never the password or the address.
+
+State is process-local, like the rate limiter (`proxy/ratelimit.py`): updates happen inside the
+event loop with no intervening `await`, and both stores are bounded so a guessing run across many
+usernames or addresses cannot grow the guard itself.
+"""
+from __future__ import annotations
+
+import math
+import time
+from collections import OrderedDict
+from dataclasses import dataclass
+
+from ..config import get_settings
+from ..logging_config import get_logger
+from ..notify.events import LoginStorm
+from ..notify.manager import emit as notify_emit
+
+log = get_logger("auth")
+
+# Bound on tracked usernames / address buckets: a run across guessed names or spoofed addresses
+# must not grow the guard itself. Same order of magnitude as the key cache's bound.
+_MAX_TRACKED = 4096
+# One login_storm event per username per this window, however long the run continues.
+_STORM_COOLDOWN_S = 600.0
+# A bucket idle past this long is full again, so keeping it proves nothing.
+_BUCKET_IDLE_S = 60.0
+
+
+@dataclass(frozen=True)
+class Penalty:
+    """What the guard owes an attempt against one username right now."""
+
+    failures: int  # failures still inside the configured window
+    delay_s: float  # seconds to wait before answering; 0.0 means "answer now"
+
+
+@dataclass(frozen=True)
+class GuardRow:
+    """One row of the admin panel's failed-sign-in view (#244's visibility requirement)."""
+
+    username: str
+    failures: int
+    delay_s: float  # what the next attempt against this username would wait
+    oldest_s: float  # age of the oldest failure still inside the window
+
+
+class _IpBucket:
+    """Token bucket per source address; capacity and refill are both the per-minute figure."""
+
+    __slots__ = ("tokens", "updated")
+
+    def __init__(self, tokens: float, updated: float) -> None:
+        self.tokens = tokens
+        self.updated = updated
+
+
+# username -> monotonic stamps of its failures, newest last.
+_failures: OrderedDict[str, list[float]] = OrderedDict()
+# address -> attempt bucket, and the key it was charged under (so a refund finds the same bucket).
+_address_buckets: OrderedDict[str, _IpBucket] = OrderedDict()
+# username -> when its last login_storm was emitted (cooldown).
+_storm_emitted: dict[str, float] = {}
+
+
+def reset_login_guard() -> None:
+    """Drop all guard state (used by tests)."""
+    _failures.clear()
+    _address_buckets.clear()
+    _storm_emitted.clear()
+
+
+def _limits() -> tuple[int, int, float, int]:
+    """(threshold, window s, max delay s, per-address cap), read per call — so an edit on the
+    Settings page takes effect on the next attempt without a restart (#244's decision)."""
+    settings = get_settings()
+    return (
+        settings.login_fail_threshold,
+        settings.login_fail_window_s,
+        settings.login_backoff_max_s,
+        settings.login_ip_limit_per_min,
+    )
+
+
+def _address_key(ip: str | None) -> str:
+    """Bucket key for a client address.
+
+    `net.client_ip` can return None when the transport gives no peer address. Bucketing those
+    attempts together keeps the cap honest: failing open would mean an attacker gets an unlimited
+    bucket by presenting an address the router cannot read.
+    """
+    return ip or "unknown"
+
+
+def _failures_in_window(username: str, now: float, window_s: int) -> list[float]:
+    """Failures still inside the window, pruning older ones as the guard reads them."""
+    stamps = [t for t in _failures.get(username, []) if now - t <= window_s]
+    if stamps:
+        _failures[username] = stamps
+        _failures.move_to_end(username)
+    else:
+        _failures.pop(username, None)
+    return stamps
+
+
+def _consume(bucket: _IpBucket, now: float, limit: int) -> int | None:
+    """Refill, then take one token; return the seconds to wait when the bucket is empty."""
+    refill = limit / 60.0
+    bucket.tokens = min(float(limit), bucket.tokens + (now - bucket.updated) * refill)
+    bucket.updated = now
+    if bucket.tokens < 1.0:
+        return max(1, math.ceil((1.0 - bucket.tokens) / refill))
+    bucket.tokens -= 1.0
+    return None
+
+
+def charge_login_address(ip: str | None) -> int | None:
+    """Consume one attempt token for the address; return `Retry-After` seconds when out of tokens.
+
+    `login_ip_limit_per_min = 0` disables the cap. The charge lands before the credential check
+    because that check is the work being bounded; `refund_login_address` gives it back on a success.
+    """
+    _, _, _, limit = _limits()
+    if limit <= 0:
+        return None
+
+    key = _address_key(ip)
+    now = time.monotonic()
+    stale = [a for a, b in _address_buckets.items() if now - b.updated > _BUCKET_IDLE_S]
+    for addr in stale:
+        _address_buckets.pop(addr, None)
+
+    bucket = _address_buckets.get(key)
+    if bucket is None:
+        if len(_address_buckets) >= _MAX_TRACKED:
+            _address_buckets.popitem(last=False)  # least recently used
+        bucket = _IpBucket(float(limit), now)
+        _address_buckets[key] = bucket
+    else:
+        _address_buckets.move_to_end(key)
+
+    retry_after = _consume(bucket, now, limit)
+    if retry_after is not None:
+        log.warning("login_ip_capped", ip=key, limit=limit, retry_after=retry_after)
+    return retry_after
+
+
+def refund_login_address(ip: str | None) -> None:
+    """Return the token an attempt paid when the credential turned out correct.
+
+    This is what keeps the address cap from punishing a legitimate office: signing in costs
+    nothing, only failing does. A refund never exceeds capacity, so correct credentials cannot be
+    used to bank credit against a later flood.
+    """
+    _, _, _, limit = _limits()
+    if limit <= 0:
+        return
+    bucket = _address_buckets.get(_address_key(ip))
+    if bucket is not None:
+        bucket.tokens = min(float(limit), bucket.tokens + 1.0)
+
+
+def sign_in_penalty(username: str) -> Penalty:
+    """The delay the next attempt against this username owes. `login_backoff_max_s = 0` disables it.
+
+    One second for the failure that crosses the threshold, one more per failure beyond it, then
+    capped. Growing rather than locking out is the point: the penalty must age out and must never
+    become a denial of service against the real owner of the account.
+    """
+    threshold, window_s, max_s, _ = _limits()
+    stamps = _failures_in_window(username, time.monotonic(), window_s)
+    if max_s <= 0 or len(stamps) < threshold:
+        return Penalty(failures=len(stamps), delay_s=0.0)
+    return Penalty(failures=len(stamps), delay_s=min(float(max_s), float(len(stamps) - threshold + 1)))
+
+
+def record_sign_in_failure(username: str) -> int:
+    """Record a failed attempt and return the failures now in the window for that username.
+
+    Crossing the threshold emits `login_storm` once per cooldown window and logs one warning line.
+    The username is recorded whether or not it exists: guessing names that are not accounts is the
+    same attack and gets the same penalty.
+    """
+    threshold, window_s, _, _ = _limits()
+    now = time.monotonic()
+    stamps = _failures_in_window(username, now, window_s)
+    stamps.append(now)
+    if username not in _failures and len(_failures) >= _MAX_TRACKED:
+        _failures.popitem(last=False)
+    _failures[username] = stamps
+    _failures.move_to_end(username)
+
+    if threshold > 0 and len(stamps) >= threshold:
+        last = _storm_emitted.get(username)
+        if last is None or now - last >= _STORM_COOLDOWN_S:
+            _storm_emitted[username] = now
+            notify_emit(LoginStorm(username=username, failures=len(stamps), window_s=window_s))
+            log.warning("login_storm", username=username, failures=len(stamps), window_s=window_s)
+    return len(stamps)
+
+
+def record_sign_in_success(username: str) -> None:
+    """A correct password clears that username's penalty.
+
+    The penalty exists to slow a guessing run, not to punish an operator who mistyped twice and
+    then signed in correctly.
+    """
+    _failures.pop(username, None)
+    _storm_emitted.pop(username, None)
+
+
+def clear_sign_in_failures(username: str | None = None) -> int:
+    """Admin unlock (#244's explicit reset): clear one username, or every username if none named.
+
+    Returns how many usernames were cleared. Address buckets are left alone — they refill by
+    themselves, and clearing them is not what unlocking an account means.
+    """
+    if username is None:
+        count = len(_failures)
+        _failures.clear()
+        _storm_emitted.clear()
+        return count
+    cleared = _failures.pop(username, None) is not None
+    _storm_emitted.pop(username, None)
+    return 1 if cleared else 0
+
+
+def sign_in_guard_rows() -> list[GuardRow]:
+    """Usernames currently carrying failures, worst first — what the Users page shows."""
+    _, window_s, max_s, _ = _limits()
+    now = time.monotonic()
+    rows: list[GuardRow] = []
+    for username in list(_failures):
+        stamps = _failures_in_window(username, now, window_s)
+        if not stamps:
+            continue
+        delay_s = sign_in_penalty(username).delay_s if max_s > 0 else 0.0
+        rows.append(GuardRow(
+            username=username,
+            failures=len(stamps),
+            delay_s=delay_s,
+            oldest_s=now - stamps[0],
+        ))
+    rows.sort(key=lambda row: (-row.failures, row.username))
+    return rows
+
+
+def sign_in_failure_total() -> int:
+    """Failed attempts still inside the window across all usernames — the panel's headline figure."""
+    _, window_s, _, _ = _limits()
+    now = time.monotonic()
+    return sum(len(_failures_in_window(username, now, window_s)) for username in list(_failures))

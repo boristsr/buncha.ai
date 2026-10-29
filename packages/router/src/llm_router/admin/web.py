@@ -1,6 +1,7 @@
 """Server-side-rendered auth pages: login, signup (gated), profile, dashboard stub (§10.1, §10.4)."""
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -60,6 +61,7 @@ from ..names import (
     public_id,
     suggested_server_name,
 )
+from ..net import client_ip
 from ..notify import UserRegistrationPending, emit
 from ..proxy.discovery import discover_server
 from ..proxy.eligibility import (
@@ -94,6 +96,16 @@ from ..settings_runtime import (
 from ..tunnel.registry import registry
 from .cascade import deactivate_user, disable_owner_servers, owner_account_active, tombstone_profile, tombstone_server
 from .keys import last_used_by_key
+from .login_guard import (
+    charge_login_address,
+    clear_sign_in_failures,
+    record_sign_in_failure,
+    record_sign_in_success,
+    refund_login_address,
+    sign_in_failure_total,
+    sign_in_guard_rows,
+    sign_in_penalty,
+)
 from .name_checks import email_taken, free_server_name, server_name_taken, username_taken
 from .sharing import sharing_widen_check
 from .snippets import client_base_url, pinned_params, render_snippets, validated_base_override
@@ -348,11 +360,53 @@ async def login_submit(
     csrf_token: str = Form(...),
     db: AsyncSession = Depends(session_scope),
 ):
+    """Credential check, wrapped in the failed-sign-in guard (#244).
+
+    Two controls, both read per attempt so a Settings-page edit takes effect immediately:
+
+    1. a **per-address bucket** (`login_ip_limit_per_min`) is charged *first*, because the work an
+       attempt costs — a database read plus an argon2 verify — is what the cap bounds. A correct
+       password refunds the token, so an office behind one NAT or one proxy exit never spends the
+       bucket; only failures cost. Excess answers `429` + `Retry-After`.
+    2. a **per-username delay** (`login_fail_threshold` / `_window_s` / `_backoff_max_s`) is waited
+       *before* the lookup, so the penalty costs an attacker wall-clock time rather than only
+       delaying the answer. It grows and ages out; it never locks an account, and a correct
+       sign-in clears it.
+
+    The response stays the generic one on a mismatch: neither the delay nor the wording says
+    whether the username exists, so the guard adds no enumeration signal. Signup is untouched —
+    #244's sub-question about it is still open.
+    """
     validate_csrf(request, csrf_token)
+    username = username.strip()
+    settings = get_settings()
+    # Same trust-configurable address resolution as /v1's allow list and rate caps (#212).
+    ip = client_ip(request, trust_forwarded_for=settings.trust_forwarded_for)
+
+    retry_after = charge_login_address(ip)
+    if retry_after is not None:
+        response = render(
+            request, "login.html",
+            error=f"Too many sign-in attempts from this address. Try again in {retry_after} seconds.",
+            status_code=429, username=username,
+            allow_public_signup=settings.allow_public_signup)
+        response.headers["retry-after"] = str(retry_after)
+        return response
+
+    delay = sign_in_penalty(username).delay_s
+    if delay > 0:
+        await asyncio.sleep(delay)
+
     user = (await db.exec(select(User).where(User.username == username))).first()
     if user is None or not user.is_active or not verify_password(user.password_hash, password):
+        # Guessed names that are not accounts are recorded too: it is the same attack, and the
+        # Users page showing them is how an operator sees a run that targets nothing real.
+        record_sign_in_failure(username)
         return render(request, "login.html", error="Invalid username or password.",
-                      status_code=401, username=username)
+                      status_code=401, username=username,
+                      allow_public_signup=settings.allow_public_signup)
+    refund_login_address(ip)
+    record_sign_in_success(username)
     if needs_rehash(user.password_hash):
         user.password_hash = hash_password(password)
         db.add(user)
@@ -1704,7 +1758,12 @@ async def users_page(
         for inv_code, uname in rows:
             invite_users.setdefault(inv_code, []).append(uname)
     return render(request, "users.html", user=user, users=users, pending=pending,
-                  invites=invites, invite_users=invite_users, deleted=deleted, now=utcnow())
+                  invites=invites, invite_users=invite_users, deleted=deleted, now=utcnow(),
+                  # #244: the failed-sign-in guard's state is shown here, so a guessing run is a
+                  # row an admin can read and clear rather than a line they have to grep for.
+                  guard_rows=sign_in_guard_rows(),
+                  guard_failures=sign_in_failure_total(),
+                  guard_window_s=get_settings().login_fail_window_s)
 
 
 @router.post("/users")
@@ -1940,6 +1999,36 @@ async def users_expire_invite(
         db.add(record)
         await db.commit()
     return await _redirect(request, "/users", category="success", message="Invite code expired.")
+
+
+@router.post("/users/sign-in-failures/clear")
+async def users_clear_sign_in_failures(
+    request: Request,
+    username: str = Form(default=""),
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+):
+    """Admin unlock for the failed-sign-in guard (#244).
+
+    Clears one username's recorded failures, or every username's when none is named, and sends the
+    admin back to the Users page. This is the escape hatch the guard needs: the delay ages out on
+    its own, but an operator who is locked behind a penalty they know nothing about should not have
+    to wait it out. Address buckets are deliberately left alone — they refill by themselves, and
+    unlocking an account is not the same action as resetting a source address.
+    """
+    if (resp := await _require_admin_page(request, user)) is not None:
+        return resp
+    validate_csrf(request, csrf_token)
+    name = username.strip()
+    cleared = clear_sign_in_failures(name or None)
+    if name:
+        message = f"Failed sign-ins cleared for '{name}'." if cleared else f"'{name}' had no recorded failures."
+        flash = "success" if cleared else "info"
+    else:
+        message = (f"Cleared failed sign-ins for {cleared} account(s)." if cleared
+                   else "No failed sign-ins are currently recorded.")
+        flash = "success" if cleared else "info"
+    return await _redirect(request, "/users", category=flash, message=message)
 
 
 # --------------------------------------------------------------------------- virtual models (§6.5, §10.1)
@@ -2728,6 +2817,12 @@ _ROUTING_HELP: dict[str, str] = {
     "response_state_ttl_s": "How long Responses-API sticky-routing state is kept, so follow-up calls in a conversation return to the same server.",
     "cookie_secure": "Mark session/CSRF cookies as Secure. Turn on when the router is served over HTTPS so cookies are never sent over plain HTTP.",
     "trust_forwarded_for": "Read the client address from the leftmost X-Forwarded-For header instead of the direct TCP peer. Enable only behind a trusted reverse proxy, or clients can forge it.",
+    # Failed-sign-in guard (#244): the panel is the control plane, so these four knobs are the
+    # only thing between an attacker and a guessed password.
+    "login_fail_threshold": "How many failed sign-ins against one username, inside the window below, start slowing further attempts down. Guessing names that are not accounts is counted the same way. A correct sign-in clears the count, so mistyping a password twice costs nothing.",
+    "login_fail_window_s": "How far back failed sign-ins are counted. Older failures drop out of the window, so a penalty that has aged out simply disappears — this guard slows a guessing run and never becomes a permanent lockout.",
+    "login_backoff_max_s": "The longest one sign-in attempt can be held. Past the threshold the delay grows by a second per extra failure up to this cap. 0 turns the delay off; the per-address cap below still applies. Never a lockout: the wait is what an attacker pays, and the account behind it stays usable.",
+    "login_ip_limit_per_min": "Sign-in attempts accepted per minute from one source address, across all usernames. Charged before the password is checked, because that check — a database read plus a password-hash verification — is the work being bounded. A correct sign-in gets its token back, so an office behind one NAT or one proxy exit is never punished. Excess is answered 429 with Retry-After. 0 turns it off. The address follows `trust_forwarded_for`.",
 }
 
 # Notification framework (#110): bus semantics and the traffic-spike heuristic.
@@ -2743,6 +2838,7 @@ _NOTIFICATION_HELP: dict[str, str] = {
     "notify_spike_cooldown_s": "After a spike fires, how long the detector waits before it can raise the same alert again — a sustained surge notifies once, not every check.",
     "notify_status_enabled": "Whether server status changes (online/degraded/offline transitions) fan out to notification providers. Turn off to notify only about spikes and signups.",
     "notify_signup_enabled": "Whether user registrations awaiting admin approval fan out to notification providers.",
+    "notify_login_storm_enabled": "Whether a run of failed sign-ins past the guard's threshold (#244) fans out to notification providers: one event per username per ten minutes, carrying the username and the count — never the password or the source address.",
     "notify_servers": "Server-name allowlist for server-scoped notifications, comma-separated; empty means every server. Events not tied to one server (traffic spikes, signups) always pass.",
     "notify_gotify_priority": "Priority (0 quiet .. 10 loud) attached to messages the Gotify provider sends. Gotify itself activates only when its env-only credentials LLM_ROUTER_NOTIFY_GOTIFY_URL and _TOKEN are set; each message carries event metadata so Gotify clients can filter per recipient.",
 }
@@ -2757,6 +2853,7 @@ _NOTIFY_TOGGLES: dict[str, str] = {
     "notify_status_enabled": "Server status changes (offline / back online)",
     "notify_spike_enabled": "Traffic spikes",
     "notify_signup_enabled": "New signups awaiting approval",
+    "notify_login_storm_enabled": "Failed sign-in storms (#244 guard)",
 }
 _NOTIFY_ADVANCED: tuple[str, ...] = (
     "notify_check_interval_s",
@@ -2856,8 +2953,9 @@ _ROUTING_GROUPS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
     ),
     (
         "security", "Security & session",
-        "Cookie flags and how the router reads the client address behind a reverse proxy.",
-        ("cookie_secure", "trust_forwarded_for"),
+        "Cookie flags, how the router reads the client address behind a reverse proxy, and the guard on failed sign-ins (#244).",
+        ("cookie_secure", "trust_forwarded_for", "login_fail_threshold", "login_fail_window_s",
+         "login_backoff_max_s", "login_ip_limit_per_min"),
     ),
 )
 

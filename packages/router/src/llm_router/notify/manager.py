@@ -47,6 +47,7 @@ _EVENT_FLAGS: dict[str, str] = {
     "server_status_changed": "notify_status_enabled",
     "traffic_spike": "notify_spike_enabled",
     "user_registration_pending": "notify_signup_enabled",
+    "login_storm": "notify_login_storm_enabled",  # #244
 }
 
 

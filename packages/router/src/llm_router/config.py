@@ -131,6 +131,22 @@ class Settings(BaseSettings):
     # can log in. Set False to suppress it entirely (headless deploys should seed instead).
     bootstrap_print_password: bool = True
 
+    # Failed-sign-in guard on the admin panel (#244). The panel is the control plane: one guessed
+    # password buys server registration, engine credentials and every shared model, and nothing
+    # used to limit attempts on it — the router's only limiter was the per-client-key bucket on
+    # /v1, unreachable before a key is valid. `login_fail_threshold` failures against one username
+    # inside `login_fail_window_s` make every further attempt wait first: one second at the
+    # threshold, one more per failure, capped at `login_backoff_max_s`. A bounded delay that ages
+    # out rather than a lockout, deliberately — an attacker must not be able to lock the real
+    # operator out of the panel. A correct sign-in clears the username, and an admin can clear it
+    # from the Users page. `login_ip_limit_per_min` is a coarse per-address cap on top, generous by
+    # default so a shared office exit behind one NAT is never punished. Both read the client
+    # address through `net.client_ip`, so both follow `trust_forwarded_for`.
+    login_fail_threshold: int = 10
+    login_fail_window_s: int = 900
+    login_backoff_max_s: int = 60
+    login_ip_limit_per_min: int = 60
+
     # Routing defaults (configurable at runtime via Settings table — §6.2)
     queue_global_depth: int = 256
     queue_per_server_factor: int = 10
@@ -261,6 +277,7 @@ class Settings(BaseSettings):
     # further: a server-name allowlist for server-scoped events, empty = every server.
     notify_status_enabled: bool = True
     notify_signup_enabled: bool = True
+    notify_login_storm_enabled: bool = True  # #244: failed sign-ins past the guard's threshold
     notify_servers: list[str] = []
     # Gotify provider (#111): creds are env-only — LLM_ROUTER_NOTIFY_GOTIFY_URL / _TOKEN are
     # deliberately NOT runtime settings, so the app token never lands in a Setting row or the

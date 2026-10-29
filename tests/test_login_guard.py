@@ -1,0 +1,475 @@
+"""#244: the failed-sign-in guard on the admin panel.
+
+The panel is the control plane, so a guessed password is the whole compromise. Covers the guard
+module (`admin/login_guard.py`) — the per-username delay, the per-address bucket, the visibility
+snapshot, the admin reset, and the `login_storm` event — and its wiring on `POST /login` and the
+Users page. Signup is out of scope: #244's sub-question about it is unanswered.
+"""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import os
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+from structlog.testing import capture_logs
+
+from llm_router.admin import login_guard as guard
+from llm_router.config import Settings, get_settings
+from llm_router.main import app
+from llm_router.notify import LoginStorm
+from llm_router.notify.manager import NotificationManager
+
+ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+
+
+@contextlib.contextmanager
+def _settings(**values):
+    """Temporarily set Settings fields, restoring them afterwards (conftest zeroes the address cap)."""
+    settings = get_settings()
+    old = {key: getattr(settings, key) for key in values}
+    for key, value in values.items():
+        setattr(settings, key, value)
+    try:
+        yield
+    finally:
+        for key, value in old.items():
+            setattr(settings, key, value)
+
+
+@pytest.fixture(autouse=True)
+def _clean_guard():
+    """Counters and buckets are process-local, so every test starts and ends from an empty guard."""
+    guard.reset_login_guard()
+    yield
+    guard.reset_login_guard()
+
+
+def _flash_error(html: str) -> str:
+    """The rendered error paragraph — the part of the page that could leak an existence answer."""
+    marker = 'class="flash flash-error">'
+    start = html.index(marker) + len(marker)
+    return html[start:html.index("</div>", start)]
+
+
+def _csrf(client: TestClient) -> str:
+    """Fetch the sign-in page, which sets the CSRF cookie every form post must echo."""
+    client.get("/login")
+    return client.cookies.get("lr_csrf") or ""
+
+
+def _attempt(client: TestClient, username: str, password: str):
+    """One sign-in attempt against the real route, without following the success redirect."""
+    return client.post(
+        "/login",
+        data={"username": username, "password": password, "csrf_token": _csrf(client)},
+        follow_redirects=False,
+    )
+
+
+def _login(client: TestClient) -> None:
+    assert _attempt(client, ADMIN_USER, ADMIN_PASS).status_code == 303
+
+
+class Capture:
+    """A notification provider that records everything it receives."""
+
+    name = "capture"
+
+    def __init__(self) -> None:
+        self.events: list = []
+
+    async def send(self, event) -> None:
+        self.events.append(event)
+
+
+def _fresh_bus(monkeypatch) -> tuple[NotificationManager, Capture]:
+    """A fresh bus wired as the process bus, so the guard's module-level emit() feeds it."""
+    manager = NotificationManager()
+    cap = Capture()
+    manager.register(cap)
+    monkeypatch.setattr("llm_router.notify.manager._MANAGER", manager)
+    return manager, cap
+
+
+def _drain(bus: NotificationManager) -> int:
+    """Deliver what the bus has queued (the polling loop is not running in a unit test)."""
+    return asyncio.run(bus.drain())
+
+
+# --------------------------------------------------------------------------- shipped defaults
+def test_the_guard_ships_on_in_both_halves():
+    """A guard that ships off protects nobody (#244's decision), so both controls have a default.
+
+    Asserted from the field defaults: conftest zeroes the address cap so the suite, which presents
+    one address, cannot throttle itself.
+    """
+    fields = Settings.model_fields
+    assert fields["login_fail_threshold"].default > 0
+    assert fields["login_fail_window_s"].default > 0
+    assert fields["login_backoff_max_s"].default > 0
+    assert fields["login_ip_limit_per_min"].default > 0
+    # "Generous" is the decision's word: the figures are meant to bound a flood, not a typo.
+    assert fields["login_fail_threshold"].default >= 5
+    assert fields["login_ip_limit_per_min"].default >= 30
+
+
+def test_the_guard_knobs_are_runtime_editable():
+    """Tightening during an incident must not need a restart."""
+    from llm_router.settings_runtime import RUNTIME_SETTINGS, SETTING_LABELS
+
+    for key in ("login_fail_threshold", "login_fail_window_s", "login_backoff_max_s",
+                "login_ip_limit_per_min", "notify_login_storm_enabled"):
+        assert key in RUNTIME_SETTINGS
+        assert key in SETTING_LABELS
+
+
+# --------------------------------------------------------------------------- per-username backoff
+def test_no_delay_until_the_threshold_is_crossed():
+    with _settings(login_fail_threshold=3, login_fail_window_s=900, login_backoff_max_s=60):
+        assert guard.sign_in_penalty("operator").delay_s == 0.0
+        guard.record_sign_in_failure("operator")
+        guard.record_sign_in_failure("operator")
+        assert guard.sign_in_penalty("operator").delay_s == 0.0
+        assert guard.record_sign_in_failure("operator") == 3
+        assert guard.sign_in_penalty("operator").delay_s == 1.0
+        guard.record_sign_in_failure("operator")
+        assert guard.sign_in_penalty("operator").delay_s == 2.0
+
+
+def test_the_delay_grows_and_is_capped():
+    with _settings(login_fail_threshold=2, login_fail_window_s=900, login_backoff_max_s=5):
+        for _ in range(40):
+            guard.record_sign_in_failure("operator")
+        assert guard.sign_in_penalty("operator").delay_s == 5.0
+
+
+def test_the_delay_ages_out_rather_than_locking_the_account():
+    """The penalty must disappear with the window: a bounded delay, never a permanent lockout."""
+    with _settings(login_fail_threshold=2, login_fail_window_s=60, login_backoff_max_s=60):
+        guard.record_sign_in_failure("operator")
+        guard.record_sign_in_failure("operator")
+        assert guard.sign_in_penalty("operator").delay_s > 0
+        # Rewrite the stamps as older than the window rather than waiting 60 seconds.
+        guard._failures["operator"] = [time.monotonic() - 120.0, time.monotonic() - 110.0]
+        assert guard.sign_in_penalty("operator").delay_s == 0.0
+        assert guard.sign_in_guard_rows() == []
+
+
+def test_a_correct_sign_in_clears_the_penalty():
+    with _settings(login_fail_threshold=2, login_fail_window_s=900, login_backoff_max_s=60):
+        guard.record_sign_in_failure("operator")
+        guard.record_sign_in_failure("operator")
+        assert guard.sign_in_penalty("operator").delay_s > 0
+        guard.record_sign_in_success("operator")
+        assert guard.sign_in_penalty("operator").delay_s == 0.0
+        assert guard.sign_in_guard_rows() == []
+
+
+def test_guessing_names_that_are_not_accounts_is_counted_too():
+    with _settings(login_fail_threshold=2, login_fail_window_s=900, login_backoff_max_s=60):
+        guard.record_sign_in_failure("no-such-user")
+        assert guard.record_sign_in_failure("no-such-user") == 2
+        rows = guard.sign_in_guard_rows()
+        assert [row.username for row in rows] == ["no-such-user"]
+        assert rows[0].failures == 2
+
+
+def test_snapshot_is_ordered_and_reports_the_headline_figure():
+    with _settings(login_fail_threshold=2, login_fail_window_s=900, login_backoff_max_s=60):
+        for _ in range(3):
+            guard.record_sign_in_failure("worst")
+        guard.record_sign_in_failure("best")
+        guard.record_sign_in_failure("best")
+        assert [row.username for row in guard.sign_in_guard_rows()] == ["worst", "best"]
+        assert guard.sign_in_failure_total() == 5
+
+
+def test_the_admin_reset_clears_one_username_or_every_username():
+    guard.record_sign_in_failure("operator")
+    guard.record_sign_in_failure("intruder")
+    assert guard.clear_sign_in_failures("operator") == 1
+    assert guard.clear_sign_in_failures("operator") == 0  # already gone
+    assert [row.username for row in guard.sign_in_guard_rows()] == ["intruder"]
+    assert guard.clear_sign_in_failures() == 1
+    assert guard.sign_in_guard_rows() == []
+
+
+# --------------------------------------------------------------------------- per-address bucket
+def test_the_address_cap_bounds_attempts_and_reports_retry_after():
+    with _settings(login_ip_limit_per_min=3):
+        for _ in range(3):
+            assert guard.charge_login_address("203.0.113.1") is None
+        retry = guard.charge_login_address("203.0.113.1")
+        assert retry is not None and retry >= 1
+
+
+def test_a_successful_sign_in_refunds_its_address_token():
+    """Signing in costs an address nothing, so an office behind one exit is never punished."""
+    with _settings(login_ip_limit_per_min=2):
+        assert guard.charge_login_address("203.0.113.9") is None
+        guard.refund_login_address("203.0.113.9")
+        assert guard.charge_login_address("203.0.113.9") is None
+        assert guard.charge_login_address("203.0.113.9") is None
+        assert guard.charge_login_address("203.0.113.9") is not None
+
+
+def test_a_refund_cannot_overfill_the_bucket():
+    """Correct credentials must not be usable to bank credit against a later flood."""
+    with _settings(login_ip_limit_per_min=2):
+        guard.charge_login_address("203.0.113.9")
+        guard.refund_login_address("203.0.113.9")
+        guard.refund_login_address("203.0.113.9")  # already at capacity
+        assert guard.charge_login_address("203.0.113.9") is None
+        assert guard.charge_login_address("203.0.113.9") is None
+        assert guard.charge_login_address("203.0.113.9") is not None
+
+
+def test_the_address_cap_is_per_address_and_off_at_zero():
+    with _settings(login_ip_limit_per_min=1):
+        assert guard.charge_login_address("203.0.113.1") is None
+        assert guard.charge_login_address("203.0.113.2") is None
+        assert guard.charge_login_address("203.0.113.1") is not None
+    with _settings(login_ip_limit_per_min=0):
+        for _ in range(500):
+            assert guard.charge_login_address("203.0.113.1") is None
+
+
+def test_an_unreadable_address_shares_one_bucket_instead_of_a_free_one():
+    """Failing open would mean an unlimited bucket for anyone the router cannot read."""
+    with _settings(login_ip_limit_per_min=2):
+        assert guard.charge_login_address(None) is None
+        assert guard.charge_login_address("") is None  # same sentinel bucket
+        assert guard.charge_login_address(None) is not None
+
+
+def test_both_stores_are_bounded_against_a_spraying_run():
+    """Guessing many usernames, or arriving with many spoofed addresses, must not grow the guard."""
+    original = guard._MAX_TRACKED
+    guard._MAX_TRACKED = 16
+    try:
+        with _settings(login_fail_threshold=100, login_fail_window_s=900):
+            for i in range(200):
+                guard.record_sign_in_failure(f"guessed-{i}")
+            assert len(guard._failures) <= 16
+        with _settings(login_ip_limit_per_min=5):
+            for i in range(200):
+                guard.charge_login_address(f"203.0.113.{i % 251}")
+            assert len(guard._address_buckets) <= 16
+    finally:
+        guard._MAX_TRACKED = original
+
+
+# --------------------------------------------------------------------------- login_storm event
+def test_a_storm_notifies_once_per_username_per_cooldown(monkeypatch):
+    bus, cap = _fresh_bus(monkeypatch)
+    with _settings(login_fail_threshold=3, login_fail_window_s=900, notify_login_storm_enabled=True):
+        for _ in range(2):
+            guard.record_sign_in_failure("operator")
+        assert _drain(bus) == 0  # below the threshold: nothing to report
+        guard.record_sign_in_failure("operator")
+        assert _drain(bus) == 1
+        assert [type(e).__name__ for e in cap.events] == ["LoginStorm"]
+        for _ in range(10):
+            guard.record_sign_in_failure("operator")
+        assert _drain(bus) == 0  # a sustained run notifies once, not on every attempt
+        assert len(cap.events) == 1
+
+
+def test_the_storm_event_carries_no_password_and_no_address(monkeypatch):
+    bus, cap = _fresh_bus(monkeypatch)
+    with _settings(login_fail_threshold=1, login_fail_window_s=900, notify_login_storm_enabled=True):
+        guard.record_sign_in_failure("operator")
+    assert _drain(bus) == 1
+    event = cap.events[0]
+    assert event.event_name == "login_storm"
+    assert event.payload() == {"username": "operator", "failures": 1, "window_s": 900}
+    assert "operator" in event.headline()
+    assert "password" not in str(event.payload()).lower()
+
+
+def test_the_storm_event_is_gated_by_its_own_setting(monkeypatch):
+    bus, cap = _fresh_bus(monkeypatch)
+    with _settings(login_fail_threshold=1, login_fail_window_s=900, notify_login_storm_enabled=False):
+        guard.record_sign_in_failure("operator")
+    assert _drain(bus) == 0
+    assert cap.events == []
+
+
+def test_the_storm_event_satisfies_the_catalog_contract_and_logs_its_line():
+    """Every catalog entry must render through the built-in provider without raising (#110)."""
+    from llm_router.notify import NotifyEvent
+    from llm_router.notify.providers import LogProvider
+
+    event = LoginStorm(username="operator", failures=12, window_s=900)
+    assert isinstance(event, NotifyEvent)  # the structural contract providers code against
+    asyncio.run(LogProvider().send(event))
+
+    with capture_logs() as logs:
+        with _settings(login_fail_threshold=1, login_fail_window_s=900):
+            guard.record_sign_in_failure("operator")
+    storms = [entry for entry in logs if entry["event"] == "login_storm"]
+    assert storms and storms[0]["username"] == "operator"
+
+
+# --------------------------------------------------------------------------- POST /login wiring
+def test_failed_attempts_are_recorded_and_answered_generically():
+    with TestClient(app) as c:
+        _csrf(c)
+        assert _attempt(c, ADMIN_USER, "wrong-password").status_code == 401
+        assert _attempt(c, "ghost.user", "wrong-password").status_code == 401
+        rows = {row.username: row.failures for row in guard.sign_in_guard_rows()}
+        assert rows == {ADMIN_USER: 1, "ghost.user": 1}
+
+
+def test_the_answer_says_nothing_about_which_username_exists():
+    """The guard must not turn into an enumeration oracle (#244's open sub-question)."""
+    with TestClient(app) as c:
+        _csrf(c)
+        known = _attempt(c, ADMIN_USER, "wrong-password")
+        unknown = _attempt(c, "ghost.user", "wrong-password")
+        assert known.status_code == unknown.status_code == 401
+        assert _flash_error(known.text) == _flash_error(unknown.text) == "Invalid username or password."
+
+
+def test_the_login_page_never_shows_the_guard():
+    """Failed-attempt visibility is admin-only: the login form must not leak it."""
+    guard.record_sign_in_failure(ADMIN_USER)
+    with TestClient(app) as c:
+        body = c.get("/login").text
+        assert "Failed sign-ins" not in body
+
+
+def test_a_penalised_attempt_is_answered_only_after_the_delay():
+    """The wait comes before the credential check, so the penalty costs the attacker wall-clock time."""
+    with _settings(login_fail_threshold=1, login_fail_window_s=900, login_backoff_max_s=1):
+        with TestClient(app) as c:
+            _csrf(c)
+            assert _attempt(c, ADMIN_USER, "wrong-password").status_code == 401
+            started = time.monotonic()
+            again = _attempt(c, ADMIN_USER, "wrong-password")
+            elapsed = time.monotonic() - started
+            assert again.status_code == 401
+            assert elapsed >= 0.9, f"expected roughly a second of delay, answered in {elapsed:.2f}s"
+
+
+def test_a_flooded_address_is_answered_429_with_retry_after():
+    with _settings(login_ip_limit_per_min=2):
+        with TestClient(app) as c:
+            _csrf(c)
+            assert _attempt(c, ADMIN_USER, "wrong-password").status_code == 401
+            assert _attempt(c, ADMIN_USER, "wrong-password").status_code == 401
+            blocked = _attempt(c, ADMIN_USER, "wrong-password")
+            assert blocked.status_code == 429
+            assert "retry-after" in blocked.headers
+            assert "Too many sign-in attempts" in blocked.text
+
+
+def test_signing_in_refunds_the_address_and_clears_the_username():
+    with _settings(login_ip_limit_per_min=3, login_fail_threshold=2, login_fail_window_s=900):
+        with TestClient(app) as c:
+            _csrf(c)
+            assert _attempt(c, ADMIN_USER, "wrong-password").status_code == 401
+            assert guard.sign_in_guard_rows()  # a failure is recorded
+            assert _attempt(c, ADMIN_USER, ADMIN_PASS).status_code == 303
+            assert guard.sign_in_guard_rows() == []  # a correct password clears the username
+            # The refund is what keeps the office case true: more attempts are still accepted.
+            assert guard.charge_login_address("testclient") is None
+            assert guard.charge_login_address("testclient") is None
+
+
+def test_padded_usernames_cannot_split_the_guard_into_separate_counters():
+    with _settings(login_fail_threshold=3, login_fail_window_s=900, login_backoff_max_s=60):
+        with TestClient(app) as c:
+            _csrf(c)
+            for attempt_name in (f"{ADMIN_USER} ", f"  {ADMIN_USER}"):
+                assert _attempt(c, attempt_name, "wrong-password").status_code == 401
+            rows = guard.sign_in_guard_rows()
+            assert [row.username for row in rows] == [ADMIN_USER]
+            assert rows[0].failures == 2
+
+
+# --------------------------------------------------------------------------- Users page
+def test_the_users_page_shows_failed_sign_ins_to_an_admin():
+    with _settings(login_fail_threshold=2, login_fail_window_s=900, login_backoff_max_s=60):
+        with TestClient(app) as c:
+            _login(c)
+            _attempt(c, "ghost.user", "wrong-password")
+            _attempt(c, "ghost.user", "wrong-password")
+            page = c.get("/users").text
+            assert "Failed sign-ins" in page
+            assert "ghost.user" in page
+            assert "clear all failed sign-ins" in page
+
+
+def test_an_admin_can_clear_one_username_from_the_page():
+    with _settings(login_fail_threshold=2, login_fail_window_s=900, login_backoff_max_s=60):
+        with TestClient(app) as c:
+            _login(c)
+            _attempt(c, "ghost.user", "wrong-password")
+            _attempt(c, "ghost.user", "wrong-password")
+            cleared = c.post(
+                "/users/sign-in-failures/clear",
+                data={"username": "ghost.user", "csrf_token": _csrf(c)},
+                follow_redirects=False,
+            )
+            assert cleared.status_code == 303
+            assert cleared.headers["location"] == "/users"
+            assert guard.sign_in_guard_rows() == []
+
+
+def test_clearing_every_username_reports_how_many_were_cleared():
+    with _settings(login_fail_threshold=2, login_fail_window_s=900, login_backoff_max_s=60):
+        with TestClient(app) as c:
+            _login(c)
+            _attempt(c, "ghost.one", "wrong-password")
+            _attempt(c, "ghost.two", "wrong-password")
+            cleared = c.post(
+                "/users/sign-in-failures/clear",
+                data={"csrf_token": _csrf(c)},
+                follow_redirects=False,
+            )
+            assert cleared.status_code == 303
+            assert guard.sign_in_guard_rows() == []
+            # Nothing left to clear: the flash says so rather than pretending it unlocked something.
+            again = c.post(
+                "/users/sign-in-failures/clear",
+                data={"csrf_token": _csrf(c)},
+                follow_redirects=False,
+            )
+            assert again.status_code == 303
+
+
+def test_the_clear_route_is_admin_only():
+    """A normal user must not be able to erase evidence of a run against their own account."""
+    from llm_router.db import get_session_factory
+    from llm_router.models import User
+    from llm_router.security import hash_password
+
+    async def _seed() -> None:
+        factory = get_session_factory()
+        async with factory() as session:
+            session.add(User(
+                username="plain.user", password_hash=hash_password("passw0rd123"), is_admin=False
+            ))
+            await session.commit()
+
+    asyncio.run(_seed())
+    with TestClient(app) as c:
+        c.get("/login")
+        signed_in = c.post(
+            "/login",
+            data={"username": "plain.user", "password": "passw0rd123", "csrf_token": _csrf(c)},
+            follow_redirects=False,
+        )
+        assert signed_in.status_code == 303
+        denied = c.post(
+            "/users/sign-in-failures/clear",
+            data={"username": "plain.user", "csrf_token": _csrf(c)},
+            follow_redirects=False,
+        )
+        assert denied.status_code == 303
+        assert denied.headers["location"] == "/"

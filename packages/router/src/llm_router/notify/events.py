@@ -11,6 +11,9 @@ delivers them:
 - ``traffic_spike``: a surge in proxied request rate, detected by notify/detector.py
   against a trailing baseline.
 - ``user_registration_pending``: a public signup parked for admin approval (§10.4).
+- ``login_storm``: a run of failed sign-ins against one admin-panel username, past the
+  guard's threshold (#244, emitted from ``admin/login_guard.py``). Cooldown per username, so
+  a sustained guessing run notifies once instead of on every attempt.
 
 Provider-facing contract: every event satisfies the ``NotifyEvent`` protocol
 (``event_name``, ``payload()``, ``headline()``). Providers code against the protocol,
@@ -97,3 +100,27 @@ class UserRegistrationPending:
 
     def headline(self) -> str:
         return f"New signup awaiting approval: '{self.username}'"
+
+
+@dataclass(frozen=True)
+class LoginStorm:
+    """Failed sign-ins past the guard's threshold for one username (#244).
+
+    Carries the username and the count only — never the password, the source address, or
+    whether the username exists. A notification is a fact for an operator, not another way to
+    learn which accounts are real.
+    """
+
+    username: str
+    failures: int
+    window_s: int
+
+    @property
+    def event_name(self) -> str:
+        return "login_storm"
+
+    def payload(self) -> dict[str, object]:
+        return {"username": self.username, "failures": self.failures, "window_s": self.window_s}
+
+    def headline(self) -> str:
+        return f"Failed sign-ins for '{self.username}': {self.failures} in {self.window_s}s"

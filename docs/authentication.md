@@ -39,9 +39,11 @@ replacement and revoke the old row.
   - Lifetime is absolute: 12 h from login, no sliding renewal, no idle timeout. A panel left open
     past that returns you to `/login`.
   - Rotating `secret_key` invalidates every session at once — see §6 and #247.
-- Login always writes a **freshly generated** cookie value (`admin/web.py:361-362`), so a value an
+- Login always writes a **freshly generated** cookie value (`admin/web.py:413-416`), so a value an
   attacker supplied is never adopted: session fixation has nothing to fixate. A failed login writes
-  no cookie at all (`admin/web.py:352-356`). Logout deletes the cookie locally.
+  no cookie at all (`admin/web.py:403-407`) and now counts against the failed-sign-in guard (#244),
+  which slows further attempts against that username and caps attempts from that address — see
+  `docs/security.md` §4. Logout deletes the cookie locally.
 - With `LLM_ROUTER_SECRET_KEY` unset the router generates an ephemeral key per process
   (`config.py:290-298`, logged as `secret_is_ephemeral`). Every restart is then a rotation: no
   session survives it, and stored engine keys become undecryptable. Set it in production.
@@ -132,8 +134,11 @@ the **last active admin** cannot be demoted, disabled, or deleted (`admin/users.
 These are open tickets, not shipped behaviour — read them before trusting the model above to hold
 under attack:
 
-- **#244** — no throttle, lockout, or failed-attempt record on the web login path. Passwords are the
-  only guessable credential; the router's only limiter is the optional per-key cap on `/v1`.
+- **#244, sign-up half only** — the login path is now guarded (#244: `admin/login_guard.py`, per-username
+  delay, per-address attempt cap, Users-page visibility and reset, `login_storm` notification;
+  `docs/security.md` §4). Still open on that ticket is whether sign-up gets the same treatment, and
+  whether username enumeration through the sign-up form is worth changing — the login error stays
+  generic either way, so enumeration comes from sign-up rather than login.
 - **#245** — a disabled server's tunnel agent keeps a live connection and keeps updating its own
   model rows.
 - **#246** — first-boot bootstrap does not enforce the slug rule or the #237 username (5) and

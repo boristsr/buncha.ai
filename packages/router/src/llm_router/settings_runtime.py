@@ -89,6 +89,7 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     # provider secrets are env-only (config.py), so they are never Settings rows.
     "notify_status_enabled": (bool, None, None),
     "notify_signup_enabled": (bool, None, None),
+    "notify_login_storm_enabled": (bool, None, None),  # #244
     "notify_servers": (list, None, None),
     "notify_gotify_priority": (int, 0, 10),
     "upstream_connect_timeout": (float, 0.5, 120.0),
@@ -106,6 +107,13 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     # Client IP allow list (§11): a list of addresses / CIDR ranges. Empty = allow all.
     "ip_allowlist": (list, None, None),
     "trust_forwarded_for": (bool, None, None),
+    # Failed-sign-in guard (#244): read per attempt, so an operator can tighten the threshold
+    # during an incident and loosen it again without a restart. 0 on the cap or the delay turns
+    # that half of the guard off.
+    "login_fail_threshold": (int, 1, 1000),
+    "login_fail_window_s": (int, 1, 86_400),
+    "login_backoff_max_s": (int, 0, 3600),
+    "login_ip_limit_per_min": (int, 0, 100_000),
     # Agent-command knobs: these only shape the generated docker command, so editing them
     # live is safe (they take effect on the next command generated). public_url empty → None.
     "public_url": (str, None, None),
@@ -186,6 +194,7 @@ SETTING_LABELS: dict[str, str] = {
     "notify_spike_cooldown_s": "Spike cooldown",
     "notify_status_enabled": "Server status changes",
     "notify_signup_enabled": "New signups",
+    "notify_login_storm_enabled": "Failed sign-in storms",
     "notify_servers": "Notified servers",
     "notify_gotify_priority": "Gotify priority",
     "upstream_connect_timeout": "Upstream connect timeout",
@@ -201,6 +210,10 @@ SETTING_LABELS: dict[str, str] = {
     "cookie_secure": "Secure cookies",
     "ip_allowlist": "Client IP allow list",
     "trust_forwarded_for": "Trust X-Forwarded-For",
+    "login_fail_threshold": "Failed sign-ins before backoff",
+    "login_fail_window_s": "Failed sign-in window",
+    "login_backoff_max_s": "Sign-in delay cap",
+    "login_ip_limit_per_min": "Sign-in attempts per address",
     "public_url": "Public URL",
     "agent_image": "Agent image",
     "agent_container_name": "Agent container name",

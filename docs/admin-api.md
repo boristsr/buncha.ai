@@ -779,7 +779,7 @@ Both are scoped like the server CRUD surface: an admin sees every server, a norm
   override and reverts to the env/startup default — the REST counterpart of the settings page's
   per-field Reset (#121).
   Unknown keys are rejected with `422` (`admin/api.py:208-217`). The whitelist is
-  `RUNTIME_SETTINGS` (`settings_runtime.py:27-120`): **67 of the 86 settings fields**, and
+  `RUNTIME_SETTINGS` (`settings_runtime.py:27-132`): **74 of the 93 settings fields**, and
   `GET /settings` returns exactly that set, so it is also how you tell a runtime-editable key from a
   boot-only one. The families are: the notification bus below, the queue and admission guards
   (`queue_global_depth`, `queue_wait_timeout_s`, `queue_per_server_factor`,
@@ -789,6 +789,9 @@ Both are scoped like the server CRUD surface: an admin sees every server, a norm
   and scoring (`failover_backoff_s`, `score_w_*`, `node_fast_tps_threshold`), access and sharing
   (`allow_public_signup`, `signup_auto_approve`, `ip_allowlist`, `trust_forwarded_for`,
   `allow_private_engine_urls` — security-relevant and deliberately editable without a restart),
+  the failed-sign-in guard on the admin panel (`login_fail_threshold`, `login_fail_window_s`,
+  `login_backoff_max_s`, `login_ip_limit_per_min`, #244 — tightened during an incident without a
+  restart, per `docs/security.md` §4),
   body size (`max_request_body_bytes`), retention and response state, and the instance `server_name`.
   Boot-only by design, refused as unknown keys: `secret_key`, `data_dir`, `host`, `port`, `app_name`,
   `cors_allow_origins` (middleware built at startup, #118), `email_check_deliverability`, the
@@ -799,7 +802,8 @@ Both are scoped like the server CRUD surface: an admin sees every server, a norm
   (`notify_check_interval_s`, `notify_rate_limit_per_min` — `notify_queue_max` is **not** among them:
   the bus queue is sized once at construction, so it is boot-only and a PUT naming it is refused), traffic-spike
   detection (`notify_spike_window_s` / `_factor` / `_min_rpm` / `_cooldown_s`), event gating
-  (`notify_status_enabled`, `notify_signup_enabled`, `notify_servers` allow-list — empty = every
+  (`notify_status_enabled`, `notify_signup_enabled`, `notify_login_storm_enabled` (#244),
+  `notify_servers` allow-list — empty = every
   server) and `notify_gotify_priority` (0 quiet .. 10 loud). Notification **secrets** are env-only
   by design — Gotify's `LLM_ROUTER_NOTIFY_GOTIFY_URL` / `_TOKEN` never become Setting rows and are
   never readable through the admin API or pages (deployment.md's variable table).
