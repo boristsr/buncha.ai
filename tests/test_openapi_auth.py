@@ -47,6 +47,7 @@ ADMIN_OPS = [
     ("get", "/admin/api/v1/virtual"),
     ("get", "/admin/api/v1/users"),
     ("get", "/admin/api/v1/models"),
+    ("delete", "/admin/api/v1/models/{row_id}/cost"),  # #229
     ("get", "/admin/api/v1/analytics/summary"),
     ("get", "/admin/api/v1/analytics/dashboard"),  # #120
 ]

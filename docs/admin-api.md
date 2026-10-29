@@ -700,9 +700,19 @@ schema (`ServerCreate`, `KeyCreate`, `VirtualProfileCreate`, `UserCreate`, …).
   profiles too and wipes the grant rows in both directions.
 
 ### Model prices (`/models`)
-- `GET /models` → `ModelCostOut` rows. `PATCH /models/{row_id}` `{cost_in_per_mtok,
-  cost_cached_in_per_mtok, cost_out_per_mtok}` (routing tie-breaker only; the cached price
-  #162 discounts the cached prompt tokens — the uncached premium is `in − cached`).
+- `GET /models` → `ModelCostOut` rows: the priceable model rows only (#229) — a row whose model is
+  tombstoned (#88) or whose server has been deleted is not listed, matching the Costs page since #217.
+  `?include_tombstoned=true` is the audit query: it adds those dead rows back, with `deleted_at` naming
+  the dead model and `server_deleted_at` the dead server, so a price that outlived a model can be found.
+  Both are null on every row the default listing returns. Nothing is deleted — a dead row keeps its price.
+- `PATCH /models/{row_id}` `{cost_in_per_mtok, cost_cached_in_per_mtok, cost_out_per_mtok}` (routing
+  tie-breaker only; the cached price #162 discounts the cached prompt tokens — the uncached premium is
+  `in − cached`). Partial: an omitted key or a null leaves the stored value, so this route sets prices
+  and never clears one. Refusals (#229): `404` for an unknown id, `410 Gone` for a tombstoned model row
+  or a row on a deleted server — pricing one used to answer 200 and write money nothing routes to.
+- `DELETE /models/{row_id}/cost` clears all three prices on a live row and answers it back unpriced
+  (#229). It is the API's only way to unprice anything; the Costs page's *Clear* button is the other,
+  and the two do the same thing. Same `404`/`410` refusals as `PATCH`.
 - The browser surface is the **Costs** page: rows grouped under the server that hosts them, live models
   only, each price printed as money (`$1.50`, `$0.0025`) with an em dash for unpriced, and the cached
   discount stated beside it (#217). `?q=` searches a model id or a server name, `?server=` narrows to one

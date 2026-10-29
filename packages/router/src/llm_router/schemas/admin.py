@@ -611,6 +611,13 @@ class ModelCostOut(BaseModel):
     # tokens bill at this lower price, so the uncached premium is cost_in - cost_cached.
     cost_cached_in_per_mtok: float | None = None
     cost_out_per_mtok: float | None = None
+    # Which half of the pair is gone, for the audit query only (#229). `GET /models` lists live rows
+    # by default, so both are null there; `?include_tombstoned=true` adds the dead ones, where a
+    # non-null `deleted_at` means the engine stopped advertising the model (#88) and a non-null
+    # `server_deleted_at` means the hosting server was deleted. A row carrying either cannot be
+    # priced — `PATCH` answers 410.
+    deleted_at: datetime | None = None
+    server_deleted_at: datetime | None = None
 
 
 class ModelCostUpdate(BaseModel):
