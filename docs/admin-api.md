@@ -781,8 +781,8 @@ Both are scoped like the server CRUD surface: an admin sees every server, a norm
   PUT **merges** key-by-key; only the keys in the body are touched. A key sent as `null` drops its
   override and reverts to the env/startup default — the REST counterpart of the settings page's
   per-field Reset (#121).
-  Unknown keys are rejected with `422` (`admin/api.py:208-217`). The whitelist is
-  `RUNTIME_SETTINGS` (`settings_runtime.py:27-132`): **74 of the 93 settings fields**, and
+  Unknown keys are rejected with `422` (`admin/api.py`). The whitelist is
+  `RUNTIME_SETTINGS` (`settings_runtime.py`): **74 of the 99 settings fields**, and
   `GET /settings` returns exactly that set, so it is also how you tell a runtime-editable key from a
   boot-only one. The families are: the notification bus below, the queue and admission guards
   (`queue_global_depth`, `queue_wait_timeout_s`, `queue_per_server_factor`,
@@ -796,10 +796,13 @@ Both are scoped like the server CRUD surface: an admin sees every server, a norm
   `login_backoff_max_s`, `login_ip_limit_per_min`, #244 — tightened during an incident without a
   restart, per `docs/security.md` §4),
   body size (`max_request_body_bytes`), retention and response state, and the instance `server_name`.
-  Boot-only by design, refused as unknown keys: `secret_key`, `data_dir`, `host`, `port`, `app_name`,
+  Boot-only by design, refused as unknown keys: the two secrets and their helpers —
+  `session_secret`, `engine_secret`, `engine_secret_previous` and the retired `secret_key` alias, plus
+  `session_epoch` and `engine_key_migrate_interval_s` (#247) — `data_dir`, `host`, `port`, `app_name`,
   `cors_allow_origins` (middleware built at startup, #118), `email_check_deliverability`, the
   bootstrap admin trio, `last_used_model_ttl_s`, the #32 backoff pair, `notify_queue_max`, and the
-  Gotify URL/token pair.
+  Gotify URL/token pair. A secret cannot become a Setting row, so it can never be exported,
+  reset, or read back through this API.
   Runtime-editable notification keys (#110/#111): the `notify_enabled` master
   switch, `notify_disabled_providers` (providers off by name), bus cadence + storm guards
   (`notify_check_interval_s`, `notify_rate_limit_per_min` — `notify_queue_max` is **not** among them:
@@ -815,6 +818,46 @@ Both are scoped like the server CRUD surface: an admin sees every server, a norm
   guard logs one `slow_response` line (method, path, status, time-to-first-byte) for any response over the
   threshold, on the admin pages and REST endpoints; `/v1` is out of scope because the request log already
   records those durations. deployment.md §9 says where to read it.
+
+### Engine-key encryption (#247) — admin only
+- `GET /engine-keys` → `{active_key_id, keys: [{key_id, rows, active, accepted}], pending,
+  unreadable_rows}`. Where every stored upstream API key sits, and whether this router can still read
+  it. `key_id` is a short **non-secret fingerprint**, `rows` is a count — no key material is ever
+  returned, and no secret is ever accepted on this surface.
+  - `active` — already on the key new servers are written under.
+  - `accepted` — this router can still decrypt those rows (current secret, or one still listed in
+    `LLM_ROUTER_ENGINE_SECRET_PREVIOUS`, or the pre-#247 session-secret derivation).
+  - `pending` — readable rows sitting on another accepted key, i.e. what the drain can move.
+  - `unreadable_rows` — rows naming a key that is gone. These are **not** pending: there is no
+    plaintext left to re-encrypt, so the fix is re-entering that server's engine API key or restoring
+    the secret.
+  This is the read that answers "may I drop the retired engine secret from the environment yet?" —
+  only when its `rows` count is zero.
+- `POST /engine-keys/re-encrypt` → `{active_key_id, rewritten, remaining, unreadable_rows,
+  unreadable_key_ids}`. Rewrites stored credentials onto the active key, in bounded batches
+  (`rewritten` is the total across passes). Rows on an unreadable key are left byte-for-byte alone.
+  The same drain also runs at startup and every `LLM_ROUTER_ENGINE_KEY_MIGRATE_INTERVAL_S`, so the
+  upgrade itself decouples pre-split rows from the session secret.
+- A server whose stored key cannot be read answers `/v1` requests with `500 server_misconfigured`
+  naming that server and the remedy, logs `decrypt_failed` with the server and key fingerprint, and is
+  recorded against that server as `error_class="decrypt_failed"`. There is no `Retry-After`: the fault
+  is this router's config, not engine load. See `docs/api.md` §7 and `docs/deployment.md`'s rotation
+  procedure.
+
+### Browser sessions and the session epoch (#247) — admin only
+- `GET /session-epoch` → `{epoch}`. The current browser-session epoch — an integer, not a secret. A
+  session cookie carrying any other value is refused even when its signature is valid.
+- `POST /session-epoch` → `{epoch, browsers_signed_out: true}`. Raises the epoch and so invalidates
+  **every browser session at once**, including the caller's own and any cookie still signed by a
+  secret this router accepts (which is exactly the state after a rotation done the safe way, with the
+  old secret kept accepted). **Browsers only**: client keys, admin API tokens and tunnel agent
+  connections are separate credentials and keep working — including the bearer token that made this
+  call, so a script can confirm its own effect.
+- Startup honours `LLM_ROUTER_SESSION_EPOCH`: a value different from the one last applied bumps the
+  epoch, so a one-step rotation signs everyone out. An unchanged environment is a no-op.
+- Use it after a leaked admin password or a restored database, where rotating a secret is either
+  unnecessary or already done. The Settings page exposes the same action, and the epoch lives in its
+  own table so a settings reset (`POST /settings/reset`) does not clear it.
 
 ### Analytics (`/analytics`)
 - `GET /analytics/summary`, `/timeseries`, `/servers`, `/models`, `/users`, `/keys`, `/live`,

@@ -204,6 +204,23 @@
     </section>
 
     <section class="settings-section">
+      <h2>Browser sessions</h2>
+      <p class="muted">
+        Browser sessions are signed cookies carrying a <strong>session epoch</strong> — currently
+        <code>{{ session_epoch }}</code>. Signing everyone out raises that number, which refuses every
+        cookie browsers hold, including ones signed by a secret this router still accepts. Use it after
+        rotating <code>LLM_ROUTER_SESSION_SECRET</code>, after a leaked admin password, or after
+        restoring an old database. <code>LLM_ROUTER_SESSION_EPOCH</code> does the same thing at startup:
+        put a new value there and restart, and the boot applies it once.
+      </p>
+      <p class="muted">
+        This signs out <strong>browsers only</strong>. Client keys, admin API tokens and tunnel agent
+        connections are separate credentials and keep working. It includes your own session.
+      </p>
+      <button type="submit" class="btn" form="signout-form">Sign every browser out now</button>
+    </section>
+
+    <section class="settings-section">
       <h2>Account signup</h2>
       <div class="deployment-grid">
         {% for f in account %}
@@ -311,6 +328,13 @@
   {# #247: the same drain the background pass runs, on demand. Kept outside the settings form for
      the same reason reset-all-form is — a nested <form> is invalid HTML. #}
   <form method="post" id="reencrypt-form" action="/settings/engine-keys/re-encrypt" class="inline">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  </form>
+
+  {# #247: global sign-out. The confirm names what it does not touch, because an operator who
+     reaches for this button mid-rotation needs to know inference keeps running. #}
+  <form method="post" id="signout-form" action="/settings/session-epoch" class="inline"
+        onsubmit="return confirm('Sign every browser session out? Your own session ends too. Client keys, admin API tokens and tunnel agent connections keep working.');">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   </form>
 

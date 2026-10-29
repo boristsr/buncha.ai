@@ -15,6 +15,7 @@ from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..auth.deps import require_admin, require_user
+from ..auth.session_epoch import bump_session_epoch, current_epoch
 from ..auth.tokens import generate_admin_token, hash_token
 from ..db import session_scope
 from ..engine_key_migration import drain_stored_keys, key_usage, pending_count
@@ -26,6 +27,8 @@ from ..schemas.admin import (
     InviteCreate,
     InviteOut,
     MeOut,
+    SessionEpochBumped,
+    SessionEpochOut,
     SettingsOut,
     TokenCreate,
     TokenCreated,
@@ -265,6 +268,37 @@ async def engine_keys_reencrypt(admin: User = Depends(require_admin)) -> EngineK
     there is no plaintext to re-encrypt, so the fix is re-entering the key or restoring the secret.
     """
     return EngineKeyReencrypt(**await drain_stored_keys())
+
+
+# --------------------------------------------------------------------------- browser sessions (#247)
+@router.get("/session-epoch", response_model=SessionEpochOut)
+async def session_epoch_read(
+    admin: User = Depends(require_admin),
+    db: AsyncSession = Depends(session_scope),
+) -> SessionEpochOut:
+    """The current browser-session epoch (#247).
+
+    An integer, not a credential. A session cookie whose epoch is not this value is refused even
+    when its signature is valid, so it is the number to compare against after a sign-out.
+    """
+    return SessionEpochOut(epoch=await current_epoch(db))
+
+
+@router.post("/session-epoch", response_model=SessionEpochBumped)
+async def session_epoch_bump(
+    admin: User = Depends(require_admin),
+    db: AsyncSession = Depends(session_scope),
+) -> SessionEpochBumped:
+    """Sign every browser out by raising the session epoch (#247).
+
+    This is the step a `session_secret` rotation needs when the old secret stays accepted for
+    decryption, and the only lever when the old secret is gone: cookies the process can still
+    verify are refused by epoch mismatch instead. Client keys, admin API tokens and tunnel agent
+    connections are separate credentials and are not touched — including the caller's own, which
+    is why this answers rather than redirecting.
+    """
+    epoch = await bump_session_epoch(db)
+    return SessionEpochBumped(epoch=epoch, browsers_signed_out=True)
 
 
 # --------------------------------------------------------------------------- config import/export (§10.2)

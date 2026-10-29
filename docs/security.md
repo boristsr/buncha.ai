@@ -32,28 +32,83 @@ error responses**. Everything below maps to a concrete setting or code path.
 | Client key (`sk-lr-…`) | once, at creation | SHA-256 hash | plaintext is never persisted |
 | Admin API token (`lr-admin-…`) | once, at creation | SHA-256 hash | Bearer auth for the admin REST API |
 | Tunnel token (`tun-…`) | once, in the agent command | SHA-256 hash | per-server, regenerable |
-| Upstream engine API key | never again | Fernet-encrypted at rest | encrypted with `secret_key` |
-| Session cookie (`lr_session`) | n/a | signed, not stored | itsdangerous `URLSafeTimedSerializer` |
+| Upstream engine API key | never again | Fernet-encrypted at rest | encrypted with `engine_secret`; the stored value names its key id |
+| Session cookie (`lr_session`) | n/a | signed, not stored | itsdangerous `URLSafeTimedSerializer`, payload = user id + session epoch |
 | CSRF token (`lr_csrf`) | n/a | double-submit cookie + form field | guards SSR forms only |
+| Session epoch | n/a | one row in `sessionepoch` | rides in every cookie; bumping it refuses cookies that are still signed correctly |
 
 All high-entropy secrets come from Python's `secrets` module, displayed exactly once, and stored
 only as a hash (or encrypted, for upstream keys). The prefixed tokens — admin token, client key,
 tunnel token — are `secrets.token_bytes(32)` encoded base64url without padding
-(`security.new_token`); the bootstrap password, an ephemeral `secret_key` and the CSRF token use
+(`security.new_token`); the bootstrap password, an ephemeral `session_secret` and the CSRF token use
 `secrets.token_urlsafe`. There is no "reveal" endpoint.
 
-### The master secret
+### Two secrets, one job each (#247)
 
-`LLM_ROUTER_SECRET_KEY` signs session cookies and encrypts upstream API keys. Generate a
-long random value and keep it stable across restarts:
+`LLM_ROUTER_SECRET_KEY` used to do two unrelated jobs: it signed browser sessions *and* derived the
+Fernet key for every server's upstream API key. Rotating it was therefore two incidents at once,
+and neither failure named a cause. There are now two fields:
+
+| Variable | Governs | Rotating it means |
+|---|---|---|
+| `LLM_ROUTER_SESSION_SECRET` | session, CSRF and flash cookies | every browser is signed out and CSRF tokens die; nothing else |
+| `LLM_ROUTER_ENGINE_SECRET` | `Server.engine_api_key_enc` at rest | stored keys must be re-encrypted; nobody is logged out |
+| `LLM_ROUTER_ENGINE_SECRET_PREVIOUS` | accepted-for-decryption list of retired engine secrets | nothing, until you remove an entry whose rows are all moved |
+
+Generate one value each and keep them stable:
 
 ```bash
-python -c "import secrets; print(secrets.token_urlsafe(48))"   # -> LLM_ROUTER_SECRET_KEY
+python -c "import secrets; print(secrets.token_urlsafe(48))"   # -> LLM_ROUTER_SESSION_SECRET
+python -c "import secrets; print(secrets.token_urlsafe(48))"   # -> LLM_ROUTER_ENGINE_SECRET
 ```
 
-If it is not set, the router generates an **ephemeral** key for the process and logs a
-warning (`secret_is_ephemeral`). Sessions and encrypted upstream keys will not survive a
-restart, so always set it in production.
+Both are **environment-only**: not runtime settings, not the config API, never `Setting` rows, so a
+secret cannot be persisted where a settings reset or a config export could reach it. Startup warns
+loudly, in words that name the field, when the session secret is unset (`ephemeral_session_secret`),
+when the engine secret is unset (`engine_secret_unset`, saying that stored upstream keys become
+unreadable at the next restart), and when the retired `LLM_ROUTER_SECRET_KEY` supplied the session
+secret (`session_secret_name_retired`). None of them refuses to boot: a throwaway dev instance stays
+frictionless, but it cannot fail silently.
+
+Stored upstream keys say which key produced them: `lrk1:<key-id>:<token>`, where the key id is a
+short non-secret SHA-256 fingerprint (`security.wrap_key`). Version **0** is the derivation of the
+session secret, which is what a row written before this split reports — so an upgrade rewrites
+nothing and every pre-existing key still reads. The consequence is that a legacy row stays coupled
+to the session secret until it is re-encrypted, so re-encrypting is the first thing to do after
+upgrading.
+
+### Rotating the engine secret
+
+1. Set the new `LLM_ROUTER_ENGINE_SECRET` **and** put the old value in
+   `LLM_ROUTER_ENGINE_SECRET_PREVIOUS` (a JSON list). Restart.
+2. Re-encrypt: `POST /admin/api/v1/engine-keys/re-encrypt`, or "Re-encrypt stored keys now" on the
+   Settings page. A background pass (`LLM_ROUTER_ENGINE_KEY_MIGRATE_INTERVAL_S`, default 30 s, and
+   one pass at startup) also drains them on its own.
+3. Read `GET /admin/api/v1/engine-keys` — or the Settings page's table — until the retired key id
+   shows **zero** rows, then delete it from the previous list and restart.
+
+Dropping an accepted key while rows still sit on it makes those servers' engine calls fail with
+`500 server_misconfigured`, naming the server and this remedy. Rows whose key is already gone are
+never rewritten (there is no plaintext left) and are reported as unreadable rather than as
+"pending": the fixes are re-entering that server's engine key or restoring the secret. A router that
+has lost a key still starts — refusing to boot would make it unfixable from its own UI.
+
+### Rotating the session secret, and signing everyone out
+
+Rotating `session_secret` invalidates every cookie by breaking its signature. When you want browsers
+signed out **without** touching a credential — a leaked admin password, a restored database, or a
+rotation where the old secret stays accepted — raise the **session epoch** instead:
+
+- `POST /admin/api/v1/session-epoch`, or "Sign every browser out now" on the Settings page.
+- `LLM_ROUTER_SESSION_EPOCH` at startup: a value different from the one last applied bumps the epoch,
+  so a one-step rotation (new secret *and* a new epoch value in the environment) signs everyone out
+  even though the old secret is still accepted. Restarting with an unchanged environment changes
+  nothing.
+
+The epoch is checked on every cookie read (`auth/sessions.py`), and it lives in its own table rather
+than in `Setting` because `reset_runtime_settings()` deletes every settings row — a settings reset
+must not sign the operator out. **Browsers only:** client keys, admin API tokens and tunnel agent
+connections are separate credentials and stay usable.
 
 ### The env file is never a file surface (#195)
 
@@ -403,10 +458,11 @@ are forwarded **unchanged** on both doors — the router does not rewrite or re-
 own error body, and it does not inject internal detail into client responses.
 
 Admin settings failures (`422`) name the parameter that was rejected — `Invalid value for
-queue_per_server_factor: …`, `Unknown setting: secret_key` — and never a value the router holds,
+queue_per_server_factor: …`, `Unknown setting: session_secret` — and never a value the router holds,
 so a validation error cannot carry a secret out (#195). Secrets are env-only and deliberately
 absent from the runtime-editable setting set, which is why they cannot even be named as a
-settable key.
+settable key (`session_secret`, `engine_secret`, `engine_secret_previous` and the retired
+`secret_key` are all refused).
 
 ---
 
@@ -436,7 +492,8 @@ settable key.
 
 For a hostile-admin or multi-tenant deployment:
 
-1. Set a stable `LLM_ROUTER_SECRET_KEY`.
+1. Set a stable `LLM_ROUTER_SESSION_SECRET` **and** a separate `LLM_ROUTER_ENGINE_SECRET` (#247):
+   two secrets, one job each, so a rotation of either is one incident with one remedy.
 2. Set `LLM_ROUTER_ALLOW_PRIVATE_ENGINE_URLS=false`.
 3. Set `LLM_ROUTER_COOKIE_SECURE=true` and serve only over TLS.
 4. Seed the bootstrap admin (no generated console password) and require strong passwords.

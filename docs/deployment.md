@@ -31,12 +31,14 @@ the virtualenv plus the Alembic migration scripts. It runs as a **non-root** use
 
 ## 2. Configuration
 
-Copy the example env file and fill in the secret:
+Copy the example env file and fill in **both** secrets (#247 — one for browser sessions, one for
+stored upstream keys):
 
 ```bash
 cp .env.example .env
 # Generate a secret:
-python -c "import secrets; print(secrets.token_urlsafe(48))"   # -> LLM_ROUTER_SECRET_KEY
+python -c "import secrets; print(secrets.token_urlsafe(48))"   # -> LLM_ROUTER_SESSION_SECRET
+python -c "import secrets; print(secrets.token_urlsafe(48))"   # -> LLM_ROUTER_ENGINE_SECRET
 ```
 
 Every `Settings` field is read from an environment variable named `LLM_ROUTER_` plus the field name in
@@ -45,17 +47,24 @@ source with **unknown names ignored** (`config.py:20-29`). A misspelled variable
 boot: it silently does nothing, so check `GET /admin/api/v1/settings` after setting one. `.env.example`
 is the annotated list of the variables an operator normally touches.
 
-Of the 93 settings fields, 74 are runtime-editable — settable on the Settings page or through
+Of the 99 settings fields, 74 are runtime-editable — settable on the Settings page or through
 `PUT /admin/api/v1/settings` with no restart — and a key outside that set is refused with
-`422 Unknown setting: <key>` (`admin/api.py:208-217`, whitelist `settings_runtime.py:27-132`).
+`422 Unknown setting: <key>` (`admin/api.py`, whitelist `settings_runtime.py`).
 `GET /admin/api/v1/settings` returns exactly the runtime-editable set, so it is also how you tell the
-two apart. Everything else below is boot-only: change it in the environment and restart.
+two apart. Everything else below is boot-only: change it in the environment and restart. (Both counts
+move as fields are added — the registry and `config.Settings` are the truth, these numbers are a
+signpost.)
 
 Key variables:
 
 | Variable | Default | Notes |
 | --- | --- | --- |
-| `LLM_ROUTER_SECRET_KEY` | — | **Required.** Signs session/CSRF cookies and encrypts upstream keys. Generate once, keep stable. Unset, the router generates an ephemeral secret for this process and logs `ephemeral_secret` at startup, saying plainly that sessions will not survive a restart (`config.py:290-297`, `main.py:59-63`). It also derives the Fernet key that encrypts every upstream API key from this secret (`security.py:73`), so a key saved under one secret cannot be decrypted after the next boot. Never leave it unset in production. |
+| `LLM_ROUTER_SESSION_SECRET` | — | **Required.** Signs the session, CSRF and flash cookies. Generate once, keep stable. Unset, the router generates an ephemeral secret for this process and logs `ephemeral_session_secret`, saying plainly that sessions will not survive a restart. Never leave it unset in production. It encrypts nothing: upstream keys live under `LLM_ROUTER_ENGINE_SECRET` (#247). |
+| `LLM_ROUTER_ENGINE_SECRET` | unset | Encrypts each server's upstream API key at rest. Unset, keys are encrypted under a key derived from the session secret (the pre-#247 behaviour) and startup logs `engine_secret_unset` — including that those stored keys become unreadable at the next restart if the session secret is itself ephemeral. Set it and re-encrypt once after upgrading; see "Rotating either secret" below. |
+| `LLM_ROUTER_ENGINE_SECRET_PREVIOUS` | `[]` | Retired engine secrets still accepted for decryption, as a JSON list (same shape as `LLM_ROUTER_IP_ALLOWLIST`). This is what turns a rotation into a procedure: keep the old value here until the re-encrypt counts show zero rows on its key id, then drop it. |
+| `LLM_ROUTER_SESSION_EPOCH` | unset | Sign every browser out at startup (#247). Any value **different from the one last applied** bumps the stored epoch, which refuses every cookie browsers hold — including cookies still signed by a secret this router accepts. An unchanged environment is a no-op, so the variable can stay in the file. Browsers only: client keys, admin API tokens and tunnel agents keep working. |
+| `LLM_ROUTER_ENGINE_KEY_MIGRATE_INTERVAL_S` | `30` | Boot-only cadence of the background pass that moves stored upstream keys onto the current engine key (#247). One pass also runs at startup, which is what decouples keys written before the split from the session secret. The Settings page's re-encrypt action does not wait for it. |
+| `LLM_ROUTER_SECRET_KEY` | — | **Retired name of `LLM_ROUTER_SESSION_SECRET`** (#247). Still read, so an upgrade that has not renamed its variable does not silently boot with a fresh random secret — `get_settings()` folds it into `session_secret` and startup logs `session_secret_name_retired`. Rename it at your next deploy. |
 | `LLM_ROUTER_DATA_DIR` | `./data` | SQLite + `config.yaml` live here. Compose maps it to `/data`. |
 | `LLM_ROUTER_HOST` / `LLM_ROUTER_PORT` | `0.0.0.0` / `8000` | The app always serves plain HTTP; TLS is terminated in front of it. |
 | `LLM_ROUTER_PUBLIC_URL` | (derived from request) | **Set this behind TLS** so generated agent commands advertise `wss://…/tunnel` instead of `ws://`. |
@@ -98,6 +107,41 @@ A password that is too short names `LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD` (or
 only runs when the user table is empty, this can never stop an instance that is already running — it
 is a first-boot guard, not a startup gate. Generated fallbacks are untouched: no username still
 becomes `admin`, and no password still generates `token_urlsafe(12)` and prints once to the console.
+
+### Rotating either secret (#247)
+
+Two secrets, one job each, so a rotation is one incident with one remedy — and neither is a runtime
+setting, so the environment is the only place to change them.
+
+**The engine secret** (the one that encrypts every server's upstream API key):
+
+1. Set the new `LLM_ROUTER_ENGINE_SECRET` and keep the old value in
+   `LLM_ROUTER_ENGINE_SECRET_PREVIOUS` (a JSON list). Restart — nothing is logged out, and old rows
+   stay readable while the old key is accepted.
+2. Re-encrypt onto the new key: `POST /admin/api/v1/engine-keys/re-encrypt`, or "Re-encrypt stored
+   keys now" on the Settings page. The background pass (`LLM_ROUTER_ENGINE_KEY_MIGRATE_INTERVAL_S`)
+   and the startup pass do the same drain.
+3. `GET /admin/api/v1/engine-keys` — or the Settings page's table — shows each key fingerprint with
+   its row count and whether this router can still read it. Drop the old entry from the previous
+   list only once its count is **zero**; restart again.
+
+A server whose stored key names a key no longer accepted answers `500 server_misconfigured` naming
+that server, its model discovery reports the same fault rather than going quiet, and the row is
+recorded as `decrypt_failed` against that server. Such a row is never rewritten — re-encrypting needs
+the plaintext, and dropping the key destroyed it — so the fixes are re-entering that server's engine
+API key or restoring the secret in the previous list. The router still boots in that state: refusing
+to start would make it unfixable from its own UI.
+
+**The session secret** (the one that signs browser sessions, CSRF and flash cookies): rotating it
+signs every browser out and invalidates CSRF tokens, and touches nothing else — stored upstream keys
+are unaffected. Do it while the router is idle, or keep the old value accepted nowhere (there is no
+accepted list for the signing half) and accept the sign-out.
+
+To sign every browser out **without** changing a credential — a leaked admin password, a restored
+database, or a rotation you want completed in one boot — raise the session epoch:
+`POST /admin/api/v1/session-epoch`, "Sign every browser out now" on the Settings page, or a new
+`LLM_ROUTER_SESSION_EPOCH` value in the environment. Client keys, admin API tokens and tunnel agent
+connections keep working; only browsers are signed out, including the admin who triggered it.
 
 ### Names that look like settings but are not
 
@@ -189,7 +233,8 @@ Coolify front it.
    Traefik labels route that host to the container and request a certificate
    (`websecure` entrypoint + `letsencrypt` resolver). Only **one** public port is exposed.
 3. **Environment.** In the service's *Environment Variables*:
-   - `LLM_ROUTER_SECRET_KEY` (generate once)
+   - `LLM_ROUTER_SESSION_SECRET` and `LLM_ROUTER_ENGINE_SECRET` (generate once, keep them stable —
+     they live in Coolify's environment, not in the volume)
    - `LLM_ROUTER_PUBLIC_URL=https://router.example.com`
    - `LLM_ROUTER_COOKIE_SECURE=true`
    - `LLM_ROUTER_DATA_DIR=/data`
@@ -291,6 +336,13 @@ against a volume that already carries a newer schema is not supported. Keep the 
 replica — SQLite is single-writer, and because the entrypoint migrates before the app starts, a
 redeploy (old task stops, new task starts) never has concurrent-migration exposure.
 
+**Upgrading onto the split secrets (#247)** changes no data: every stored upstream key written
+before the split reports the session-secret-derived key id and keeps reading under it, and the new
+`sessionepoch` table starts empty (epoch 0), so browsers are signed out once by the upgrade. Then
+set `LLM_ROUTER_ENGINE_SECRET` if you have not, and the startup drain re-encrypts those rows onto it
+— until that has run, a stored key is still coupled to the session secret, so rotating the session
+secret first would orphan it.
+
 ---
 
 ## 7. Health, readiness, and graceful shutdown
@@ -299,11 +351,11 @@ redeploy (old task stops, new task starts) never has concurrent-migration exposu
   Used by the Docker `HEALTHCHECK` and Coolify health checks.
 - `GET /readyz` — readiness: `503` once shutdown has begun, so front proxies stop sending
   new traffic while the app drains.
-- On `SIGTERM`/`SIGINT` the lifespan sets a draining flag, stops the five background loops started at
-  `main.py:96-103` (health checks + model discovery, the metrics snapshot, the request-log writer,
-  retention pruning, and the notification bus), flushes buffered request logs to SQLite, and disposes
-  the engine pool. Give orchestrators a **≥ 30s** stop grace period so in-flight inference and
-  SSE streams can complete.
+- On `SIGTERM`/`SIGINT` the lifespan sets a draining flag, stops the background loops started at
+  startup (health checks + model discovery, the metrics snapshot, the request-log writer, retention
+  pruning, the notification bus, and the upstream-key drain, #247), flushes buffered request logs to
+  SQLite, and disposes the engine pool. Give orchestrators a **≥ 30s** stop grace period so
+  in-flight inference and SSE streams can complete.
 
 ---
 
@@ -325,13 +377,19 @@ Configuration (settings, servers, virtual profiles, model costs) can also be exp
 JSON/YAML via `GET /admin/api/v1/config` and re-imported with `POST /admin/api/v1/config`
 (never secrets, users, keys, or logs — see `TechnicalPlan.md` §10.2).
 
+A database backup is **not** restorable on its own: the stored upstream API keys are encrypted under
+`LLM_ROUTER_ENGINE_SECRET`, so the environment that produced them must still be in force (or that
+value must be back in `LLM_ROUTER_ENGINE_SECRET_PREVIOUS`). Restore an old database after rotating
+the engine secret and those servers answer `server_misconfigured` until their keys are re-entered —
+and raise the session epoch afterwards, so the restored cookies cannot be replayed (#247).
+
 ---
 
 ## 9. Bare metal (`uv run`)
 
 ```bash
 uv sync
-cp .env.example .env          # set LLM_ROUTER_SECRET_KEY
+cp .env.example .env          # set LLM_ROUTER_SESSION_SECRET and LLM_ROUTER_ENGINE_SECRET
 uv run alembic -c packages/router/alembic.ini upgrade head
 uv run llm-router             # serves http://0.0.0.0:8000
 ```

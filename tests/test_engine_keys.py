@@ -83,6 +83,15 @@ def _close(client) -> None:
     asyncio.run(client.aclose())
 
 
+def _read(token: str, epoch: int = 0) -> int | None:
+    """Resolve a cookie against an epoch (#247): the epoch is a payload field, checked per read.
+
+    The production reader takes the epoch from the request's own database row; these unit tests
+    hand it in directly because they exercise the serializer, not the storage.
+    """
+    return asyncio.run(read_session_cookie(token, epoch))
+
+
 # --------------------------------------------------------------------------- the split itself
 def test_the_two_secrets_are_separate_fields_and_never_printed():
     """Each field exists, and neither survives a repr() — settings objects end up in logs."""
@@ -99,7 +108,10 @@ def test_neither_secret_is_runtime_editable():
     """Secrets stay env-only, like the Gotify token (#111): never a Setting row, never the API."""
     from llm_router.settings_runtime import RUNTIME_SETTINGS, SETTING_LABELS
 
-    for key in ("secret_key", "session_secret", "engine_secret", "engine_secret_previous"):
+    # `session_epoch` (#247) is on this list too: it is a boot-time sign-out lever, not a knob,
+    # and the `Setting` table is the wrong place for it — reset_runtime_settings() deletes rows.
+    for key in ("secret_key", "session_secret", "engine_secret", "engine_secret_previous",
+                "session_epoch"):
         assert key not in RUNTIME_SETTINGS
         assert key not in SETTING_LABELS
 
@@ -108,13 +120,13 @@ def test_the_session_secret_signs_cookies_and_the_engine_secret_does_not():
     with _split():
         token = create_session_token(7)
         stored = encrypt_engine_key("sk-engine-creds")
-        assert read_session_cookie(token) == 7
+        assert _read(token) == 7
         assert decrypt_engine_key(stored) == "sk-engine-creds"
 
     with _split(session_secret="another-session-value"):
         # A cookie signed under the old session secret is refused, while the stored credential —
         # written under the engine secret — still reads. That is the split, asserted from both sides.
-        assert read_session_cookie(token) is None
+        assert _read(token) is None
         assert decrypt_engine_key(stored) == "sk-engine-creds"
 
 
@@ -126,7 +138,7 @@ def test_rotating_the_session_secret_logs_browsers_out_but_leaves_engine_keys_re
         stored = encrypt_engine_key("sk-engine-creds")
 
     with _split(session_secret="a-new-session-secret"):
-        assert read_session_cookie(token) is None  # every browser is signed out
+        assert _read(token) is None  # every browser is signed out
         assert decrypt_engine_key(stored) == "sk-engine-creds"  # nothing was orphaned
 
 
@@ -136,7 +148,7 @@ def test_rotating_the_engine_secret_breaks_stored_keys_but_not_sessions():
         stored = encrypt_engine_key("sk-engine-creds")
 
     with _split(engine_secret=OTHER_ENGINE):
-        assert read_session_cookie(token) == 7  # sessions are untouched
+        assert _read(token) == 7  # sessions are untouched
         with pytest.raises(EngineKeyUnreadable):
             decrypt_engine_key(stored)
 

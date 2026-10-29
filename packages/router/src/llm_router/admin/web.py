@@ -20,6 +20,7 @@ from ..auth.csrf import get_csrf_token, set_csrf_cookie, validate_csrf
 from ..auth.deps import get_current_user
 from ..auth.flash import clear_flash, peek_flash, set_flash
 from ..auth.keys import KeyPrincipal, clear_key_cache
+from ..auth.session_epoch import bump_session_epoch, current_epoch
 from ..auth.sessions import clear_session_cookie, set_session_cookie
 from ..auth.tokens import generate_client_key, generate_tunnel_token, hash_token, key_prefix
 from ..capabilities import parse_flags, parse_overlay
@@ -414,7 +415,7 @@ async def login_submit(
         db.add(user)
         await db.commit()
     response = RedirectResponse("/", status_code=303)
-    set_session_cookie(response, user.id)
+    set_session_cookie(response, user.id, await current_epoch(db))
     set_csrf_cookie(response, get_csrf_token(request))
     return response
 
@@ -535,7 +536,7 @@ async def signup_submit(
         await db.commit()
 
     response = RedirectResponse("/", status_code=303)
-    set_session_cookie(response, user.id)
+    set_session_cookie(response, user.id, await current_epoch(db))
     set_csrf_cookie(response, get_csrf_token(request))
     set_flash(response, "success", f"Welcome, {username}!")
     return response
@@ -3004,6 +3005,9 @@ async def settings_page(
         "rows": await key_usage(),
         "pending": await pending_count(),
     }
+    # #247: the browser-session epoch, shown so the sign-out action's effect is visible. It is an
+    # integer, not a credential, and rendering it leaks nothing.
+    session_epoch = await current_epoch(db)
     return render(
         request, "settings.html", user=user,
         branding=branding, deployment=deployment, account=account, groups=groups,
@@ -3012,6 +3016,7 @@ async def settings_page(
         ip_allowlist_field=_field("ip_allowlist"),
         allowlist=list(getattr(settings, "ip_allowlist", [])),
         engine_keys=engine_keys,
+        session_epoch=session_epoch,
     )
 
 
@@ -3109,3 +3114,33 @@ async def settings_engine_keys_reencrypt(
     message = "; ".join(parts) if parts else "Every stored engine key is already on the active key."
     category = "error" if summary["unreadable_rows"] else "success"
     return await _redirect(request, "/settings", category=category, message=message)
+
+
+@router.post("/settings/session-epoch")
+async def settings_sign_everyone_out(
+    request: Request,
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    """Invalidate every browser session at once (#247).
+
+    The epoch rides in every session cookie, so bumping it refuses cookies that are still signed by
+    a key this process accepts — which is the case after a rotation done the safe way (old secret
+    kept accepted) and the only lever available when the old secret is gone. The acting admin is
+    signed out too, including their CSRF cookie's usefulness on the next page: that is the honest
+    consequence of a global sign-out, so this route redirects to the sign-in page rather than back
+    to Settings. Client keys, admin API tokens and tunnel agent connections are different
+    credentials and stay usable.
+    """
+    if (resp := await _require_admin_page(request, user)) is not None:
+        return resp
+    validate_csrf(request, csrf_token)
+    epoch = await bump_session_epoch(db)
+    response = await _redirect(
+        request, "/login", category="info",
+        message=f"All browser sessions are signed out (session epoch {epoch}). Client keys, "
+                "admin API tokens and tunnel agents are unaffected.",
+    )
+    clear_session_cookie(response)
+    return response

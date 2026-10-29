@@ -22,31 +22,36 @@ replacement and revoke the old row.
 
 ## 1. Web sessions
 
-- The cookie is a signed, timestamped payload carrying **only the user id** —
-  `URLSafeTimedSerializer(secret_key, salt="llm-router.session")` (`auth/serializers.py`,
+- The cookie is a signed, timestamped payload carrying the **user id** and the **session epoch** —
+  `URLSafeTimedSerializer(session_secret, salt="llm-router.session")` (`auth/serializers.py`,
   `auth/sessions.py`). It is not a JWT: no claims, nothing a third party can verify, and no
   server-side session store.
 - Flags: `HttpOnly`, `SameSite=Lax`, `Secure` when `cookie_secure` is set (TLS behind a proxy),
-  `path=/`, `max_age` 12 h (`auth/sessions.py:34-49`).
-- Verification is signature + age, then a **fresh read of the user row** on every request
-  (`auth/deps.py:60-67`). That row read is what makes the no-store design safe: disabling or
-  deleting an account ends its sessions immediately, because `is_active` is checked each time — a
-  cookie whose signature and age still pass is not enough.
+  `path=/`, `max_age` 12 h (`auth/sessions.py`).
+- Verification is signature + age, then the **epoch must equal the stored one**, then a **fresh read
+  of the user row** on every request (`auth/deps.py`). That row read is what makes the no-store
+  design safe: disabling or deleting an account ends its sessions immediately, because `is_active` is
+  checked each time — a cookie whose signature and age still pass is not enough.
 - Consequences of having no store, stated plainly:
-  - A session **cannot be revoked before it expires**. Disable an account and its cookie dies with
-    the row check; re-enable it inside the 12 h window and the same cookie works again.
-  - Changing a password does **not** sign existing sessions out; they age out on their own.
+  - A session **cannot be revoked individually before it expires**. Disable an account and its cookie
+    dies with the row check; re-enable it inside the 12 h window and the same cookie works again.
+    What *is* revocable is everyone at once: the session epoch (#247).
+  - Changing a password does **not** sign existing sessions out; they age out on their own. Sign
+    everyone out (`POST /admin/api/v1/session-epoch`, or the Settings page) if you want them gone.
   - Lifetime is absolute: 12 h from login, no sliding renewal, no idle timeout. A panel left open
     past that returns you to `/login`.
-  - Rotating `secret_key` invalidates every session at once — see §6 and #247.
-- Login always writes a **freshly generated** cookie value (`admin/web.py:413-416`), so a value an
+  - Rotating `session_secret` invalidates every session at once, by signature; raising the epoch does
+    it by payload, which is the half that survives a rotation done the safe way — see §6 and #247.
+- Login always writes a **freshly generated** cookie value (`admin/web.py`), so a value an
   attacker supplied is never adopted: session fixation has nothing to fixate. A failed login writes
-  no cookie at all (`admin/web.py:403-407`) and now counts against the failed-sign-in guard (#244),
-  which slows further attempts against that username and caps attempts from that address — see
-  `docs/security.md` §4. Logout deletes the cookie locally.
-- With `LLM_ROUTER_SECRET_KEY` unset the router generates an ephemeral key per process
-  (`config.py:290-298`, logged as `secret_is_ephemeral`). Every restart is then a rotation: no
-  session survives it, and stored engine keys become undecryptable. Set it in production.
+  no cookie at all and now counts against the failed-sign-in guard (#244), which slows further
+  attempts against that username and caps attempts from that address — see `docs/security.md` §4.
+  Logout deletes the cookie locally.
+- With `LLM_ROUTER_SESSION_SECRET` unset the router generates an ephemeral key per process
+  (`config.py`, logged as `ephemeral_session_secret`). Every restart is then a rotation: no session
+  survives it. With no `LLM_ROUTER_ENGINE_SECRET` either, upstream keys are encrypted under a key
+  derived from that ephemeral value, so they become unreadable at the next restart too
+  (`engine_secret_unset`). Set both in production.
 
 ## 2. CSRF
 
@@ -123,7 +128,9 @@ replacement and revoke the old row.
 | Client key | Mint a replacement and revoke the old key. |
 | Tunnel token | `POST /admin/api/v1/servers/{id}/regenerate-token`, then restart the agent with the newly shown `docker_command`. |
 | Engine API key | Never shown again after it is set. Re-enter it on the server's settings form (owner-or-admin). |
-| `secret_key` | Treat it as a rotation: it signs sessions **and** encrypts engine keys, so changing it logs everyone out and makes stored engine keys unreadable until they are re-entered. #247 has the options. |
+| `session_secret` (#247) | Rotation procedure in `docs/security.md` §2. Changing it signs every browser out and kills CSRF tokens, and nothing else: stored engine keys are unaffected, because they are encrypted under `engine_secret`. To sign everyone out without changing the secret, raise the session epoch. |
+| `engine_secret` (#247) | Rotation needs the old value kept in `LLM_ROUTER_ENGINE_SECRET_PREVIOUS` until the re-encrypt counts show zero rows on the old key id. A key whose id is no longer accepted cannot be recovered — re-enter that server's engine API key. |
+| Session epoch | Not a secret, and not recoverable by design: `GET /admin/api/v1/session-epoch` reads it, `POST` raises it and signs every browser out. Client keys, admin tokens and tunnel agents are unaffected. |
 
 Two guards keep this from becoming a lockout: first-boot bootstrap always creates an admin
 (`bootstrap.py`, printing a generated password once to the console when none is configured — and

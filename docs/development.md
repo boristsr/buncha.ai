@@ -26,7 +26,8 @@ uv sync                      # creates .venv and installs the workspace + dev gr
 Run the pieces you need from the repo root:
 
 ```bash
-cp .env.example .env                                          # set LLM_ROUTER_SECRET_KEY
+cp .env.example .env                                          # set LLM_ROUTER_SESSION_SECRET and
+                                                              # LLM_ROUTER_ENGINE_SECRET (#247)
 uv run alembic -c packages/router/alembic.ini upgrade head    # create/upgrade the schema
 uv run llm-router                                             # dev router → http://0.0.0.0:8000
 uv run pytest                                                 # the whole suite

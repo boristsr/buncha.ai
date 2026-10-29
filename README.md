@@ -115,7 +115,8 @@ cp314 wheels; 3.15 is held back until `pyyaml` publishes cp315 wheels).
 
 ```bash
 uv sync                                             # install the workspace
-cp .env.example .env                                # then set LLM_ROUTER_SECRET_KEY
+cp .env.example .env                                # then set both secrets: LLM_ROUTER_SESSION_SECRET,
+                                                    # LLM_ROUTER_ENGINE_SECRET (#247 — two jobs, two secrets)
 uv run alembic -c packages/router/alembic.ini upgrade head   # create the schema
 uv run llm-router                                   # http://0.0.0.0:8000
 uv run pytest                                       # tests
@@ -128,7 +129,7 @@ Open `http://localhost:8000` for the admin panel (bootstrap an admin via env var
 ### Run with Docker (recommended)
 
 ```bash
-cp .env.example .env          # set LLM_ROUTER_SECRET_KEY
+cp .env.example .env          # set LLM_ROUTER_SESSION_SECRET and LLM_ROUTER_ENGINE_SECRET (#247)
 docker compose up -d router   # HTTP on :8000; front it with your own TLS proxy
 ```
 

@@ -14,6 +14,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..db import session_scope
 from ..models import AdminApiToken, User, utcnow
+from .session_epoch import current_epoch
 from .sessions import SESSION_COOKIE, read_session_cookie
 from .tokens import hash_token
 
@@ -58,7 +59,8 @@ async def get_current_user(
         return None
 
     # 2) Signed session cookie (browser UI).
-    uid = read_session_cookie(request.cookies.get(SESSION_COOKIE))
+    epoch = await current_epoch(db)  # #247: a cookie on another epoch is refused, signature or not
+    uid = await read_session_cookie(request.cookies.get(SESSION_COOKIE), epoch)
     if uid is not None:
         user = await db.get(User, uid)
         if user is not None and user.is_active:

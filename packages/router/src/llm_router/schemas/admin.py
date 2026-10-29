@@ -476,6 +476,16 @@ class EngineKeyReencrypt(BaseModel):
     unreadable_key_ids: list[str]
 
 
+# --------------------------------------------------------------------------- browser sessions (#247)
+class SessionEpochOut(BaseModel):
+    epoch: int  # current browser-session epoch; cookies on any other value are refused
+
+
+class SessionEpochBumped(BaseModel):
+    epoch: int
+    browsers_signed_out: bool  # always True: the bump is what signs browsers out
+
+
 # --------------------------------------------------------------------------- users (§10.1)
 class UserCreate(BaseModel):
     # #237 put the two minimums in single constants; #246 moved the *check* into one shared

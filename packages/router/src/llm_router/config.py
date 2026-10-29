@@ -94,6 +94,12 @@ class Settings(BaseSettings):
     # secret (#247): startup logs the rename, so a deployment that has not moved to the new
     # variable name is told rather than silently migrated.
     session_secret_from_legacy_name: bool = False
+    # Sign every browser out at startup (#247): set this to any new value after a `session_secret`
+    # rotation and the epoch stored in the database is bumped, which invalidates every cookie a
+    # browser is holding even though it is still signed by a key this process accepts. Changing the
+    # value on a later boot bumps the epoch again; leaving it alone changes nothing. Client keys,
+    # admin API tokens and tunnel agents are unaffected — they are not sessions.
+    session_epoch: str = Field(default="", repr=False)
 
     # Direct-mode SSRF guard (§11). This is a self-hosted router that dials your own
     # engines, so private / loopback / link-local engine URLs are permitted by default.

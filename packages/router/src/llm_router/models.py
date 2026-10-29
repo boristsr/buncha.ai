@@ -448,6 +448,29 @@ class Setting(SQLModel, table=True):
     value_json: str = Field(default="null", sa_column=Column(Text))
 
 
+class SessionEpoch(SQLModel, table=True):
+    """How many times this instance has signed all browsers out (#247). One row, always.
+
+    Stored in its own table rather than as a `Setting` row on purpose: `reset_runtime_settings()`
+    deletes every `Setting` row, and a session epoch must survive that — an accidental "reset all
+    settings" is exactly the moment an operator least wants to be signed out of the admin UI.
+
+    The value rides in every session cookie (`auth/sessions.py`), so bumping it invalidates every
+    browser session at once — including cookies still signed by a secret this process accepts,
+    which is why an env-only secret rotation needs it. Client keys, admin API tokens and tunnel
+    agent connections are separate credentials and are not affected.
+    """
+
+    __tablename__ = "sessionepoch"
+    id: int = Field(default=1, primary_key=True)
+    epoch: int = 0
+    # The last `LLM_ROUTER_SESSION_EPOCH` value applied (#247): comparing against what was applied,
+    # rather than against a timestamp, is what makes restarting with an unchanged environment a
+    # no-op while any change to the variable signs everyone out.
+    env_value: str | None = None
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
 class PendingSignup(SQLModel, table=True):
     """Signup without an invite code (§10.4): a request an admin approves on the Users page."""
 

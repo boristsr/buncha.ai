@@ -26,9 +26,10 @@ from .admin import users as admin_users
 from .admin import virtual as admin_virtual
 from .admin import web as admin_web
 from .admin.config_io import seed_config_from_yaml
+from .auth.session_epoch import ensure_session_epoch
 from .bootstrap import bootstrap_admin
 from .config import Settings, get_settings
-from .db import dispose_engine, get_engine
+from .db import dispose_engine, get_engine, get_session_factory
 from .engine_key_migration import engine_key_migration_loop
 from .logging_config import configure_logging, get_logger
 from .monitor.health import health_check_loop
@@ -124,6 +125,12 @@ async def lifespan(app: FastAPI):
     # Runtime settings overrides (§6.2): apply persisted values to the cached Settings
     # instance before any loop reads an interval/weight, so edits survive restarts.
     await load_runtime_settings()
+
+    # Browser-session epoch (#247): read it, and honour LLM_ROUTER_SESSION_EPOCH. A new value in
+    # the environment bumps it, which invalidates every cookie a browser holds — the half of a
+    # secret rotation that a still-accepted old secret would otherwise leave alive.
+    async with get_session_factory()() as session:
+        await ensure_session_epoch(session, get_settings().session_epoch or None)
 
     # Gotify provider (#111): registers itself on the notification bus when the env-only
     # creds (LLM_ROUTER_NOTIFY_GOTIFY_URL/_TOKEN) are present; no-op otherwise. Creds are

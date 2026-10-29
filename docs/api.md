@@ -260,6 +260,7 @@ the same conditions in the Anthropic envelope — §10.)
 | `model_unavailable` | 503 | Model is cached on a server the key may use, but that server is currently offline / degraded / disabled; `Retry-After` gives the next retry time (#32). |
 | `capability_not_supported` | 400 | Every authorized server answers `false` for a capability this request needs (#64, §4). `param` is `model`, the message names the capability and why the request needed it, and no engine was contacted — an engine's own opaque "unsupported task type" never tells the client which capability it lacked. |
 | `model_warming` | 503 | The warm gate (#103) refuses a request aimed at a model that is cold or mid-swap on the only server that can serve it. `Retry-After` says when to retry, and the refusal is recorded with the warming model even when the client named a virtual profile (`proxy/router.py:1289-1299`). |
+| `server_misconfigured` | 500 | A candidate's stored engine API key cannot be decrypted with any key this router accepts (#247) — so no engine was reached and the request cannot succeed until the config is fixed. The message names the server and the remedy (re-enter that server's engine key, or restore the previous `LLM_ROUTER_ENGINE_SECRET` in `LLM_ROUTER_ENGINE_SECRET_PREVIOUS`). There is deliberately **no** `Retry-After`: this is not load and not a cold model, and retrying cannot help. The attempt is recorded against that server as `error_class="decrypt_failed"`. |
 | `request_too_large` | 413 | Body over `max_request_body_bytes`. |
 | `previous_response_id_not_found` | 400 | Chain expired, never recorded, or owned by another key. |
 | `response_not_found` | 404 | Unknown (or another key's) `response_id`. |
@@ -491,5 +492,7 @@ conditions answer the Anthropic shape `{"type":"error","error":{"type":…,"mess
 `invalid_request_error`, 401 `authentication_error`, 403 `permission_error`, 404
 `not_found_error`, 413 `request_too_large`, 429 `rate_limit_error`, and the router's "busy now,
 retry later" 503s (`model_unavailable`, `model_warming`) read as 529 `overloaded_error` with
-`Retry-After` preserved. Engine-served errors bypass this on both doors: the engine's own
+`Retry-After` preserved. The router's own 500s (`server_misconfigured`, #247) read as `500
+api_error` with no `Retry-After`, since retrying a configuration fault cannot help.
+Engine-served errors bypass this on both doors: the engine's own
 status and body relay byte-verbatim.
