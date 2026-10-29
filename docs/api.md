@@ -157,7 +157,8 @@ WebSocket, killing every other request multiplexed on it.
 body names a model the router can resolve, it is routed normally. Otherwise the router routes
 on the **endpoint** instead: every authorized live server that speaks the OpenAI wire becomes a
 candidate, ordered by the same scoring as a model request, and the body's own `model` value is
-forwarded untouched. Up to four candidates are tried before giving up (§5). The request-log row
+forwarded untouched. Servers that answer "no such route" are routed around, and that walk goes to
+the end of the candidate list rather than stopping at two (#233, §5). The request-log row
 keeps the `model` the client sent — a name this router could not resolve is still what was
 requested — and records the endpoint path as the requested name only when the body carried no
 model at all; neither case records a resolved model or a server.
@@ -173,7 +174,7 @@ classifies the engine's answer before it reaches the client.
 | Engine answer | Router behaviour |
 |---|---|
 | `503` + `Retry-After` | Model is cold (§6.9). Forwarded verbatim, not counted against the server. (Distinct from a router-generated `503` + `Retry-After` with `code: model_unavailable`, which means the model's only authorized servers are unavailable — see §4 / #32.) |
-| `404` / `405` / `406` / `501` on a proxied endpoint | **Capability gap.** Try the next candidate server. Logged as `unsupported_endpoint` on that server's attempt row, **not** counted in the server's health verdict — `_record_failure(..., count_error=False)` skips the failure update that routing's demotion reads (`proxy/router.py:431-435, 1196`) — and **no pin** is created: a server that cannot do speech is still a fine server for chat, and pinning a key to the server that just 404'd would send every follow-up there too. The attempt row itself is still a non-success row in the ledger, so the Analytics error columns do count it; that split is open as #234. |
+| `404` / `405` / `406` / `501` on a proxied endpoint | **Capability gap.** Try the next candidate server, and keep going until one answers or the candidate list is empty (#233). Logged as `unsupported_endpoint` on that server's attempt row, **not** counted in the server's health verdict — `_record_failure(..., count_error=False)` skips the failure update that routing's demotion reads (`proxy/router.py:431-435, 1196`) — and **no pin** is created: a server that cannot do speech is still a fine server for chat, and pinning a key to the server that just 404'd would send every follow-up there too. The attempt row itself is still a non-success row in the ledger, so the Analytics error columns do count it; that split is open as #234. |
 | The request needs a capability every authorized candidate answers **`false`** | **The router's own refusal** (§4): **400** `capability_not_supported`, raised *before* any candidate is contacted — no engine is asked, no server's error rate moves, no pin is created, and the log row has no `server_id`. Distinct from the row below it: an engine's 4xx is its answer to a request it accepted, this is the router declining a request it can already see will fail (#64). |
 | Any other `4xx` (`400`, `409`, `413`, `422`, `429`, …) | The engine's real answer to this request. Forwarded verbatim. Latency is sampled, but **no success or failure verdict** is recorded and **no pin** is created: a rejected request says nothing about the server's health, and counting it as a success would make a server that refuses half its traffic look healthier than one that serves it. |
 | `5xx` (other than cold) or a transport failure | Fail over to the next candidate, counted as an error. At most one retry per §7. |
@@ -203,15 +204,32 @@ Retrieve-style calls (`GET`/`DELETE /v1/responses/{id}`, `GET /v1/models/{model}
 exception: there a 404 is a legitimate answer — that response or model does not exist — so it
 is answered directly instead of being failed over.
 
-Model requests try at most two candidates (first choice + one failover, §7). That cap also bounds a
-model-named request whose first server lacks the route, so two authorized servers that answer 404 on
-`/v1/audio/speech` end the search and the client gets `endpoint_not_supported` even if a third server
-implements it (`proxy/router.py:105,1011`). The longer four-attempt search belongs to the one case that
-needs it: a request with **no resolvable model**, where candidates are picked by which servers implement
-the endpoint rather than by a model, so the loop keeps walking until something answers
-(`_FANOUT_MAX_ATTEMPTS`, `proxy/router.py:112-114,1011`) — in practice `POST /v1/moderations` without a
-model field (§4). Whether a model-named request that hits an endpoint gap should search as far is open,
-tracked as **#233**.
+Retries follow two rules, split by what the engine answered (#233) rather than by which endpoint the
+client called:
+
+- **A route-absent answer** (`404` / `405` / `406` / `501` on a proxied endpoint) is an engine saying "I
+  don't mount that route": one round trip, no compute, nothing streamed. The walk keeps going down the
+  candidate list until a server answers or the list is exhausted. Before this rule the two-attempt cap
+  ended the search after two such engines, so a speech-capable server ranked third was never tried and
+  the client was told nobody implements the route.
+- **A genuine fault** — a transport failure, or `5xx` before any byte is streamed — costs a connection
+  timeout or GPU work already spent, so it keeps first candidate + one failover and stops there
+  (`_MAX_ATTEMPTS`, `proxy/router.py:102-107`). With the fleet down, walking every server on every
+  client request turns one outage into a retry storm; that is what this cap is for, and it is why a
+  `404` does not share it.
+
+Retries still happen only before any bytes are streamed, so widening the route-absent walk cannot
+double-serve a response. Each attempt keeps its own request-log row, so the Requests page shows which
+servers were tried and why they were refused.
+
+A server's "no such route" answer is also remembered in memory for that `(server, route)` pair
+(`proxy/route_gaps.py`), so later requests skip its slot instead of paying for the same round trip.
+That memory is forgotten on the engine-fingerprint cycle — the same cadence that re-derives the engine
+family and #192's protocol claim, so an upgrade that adds a route is re-learned — and also ages out
+after 15 minutes, because a fingerprint cycle is rare and an excluded server must not stay excluded
+because nobody thought to refresh it. It is never written to disk. Declaring a route gap yourself, and
+keeping the observation across restarts, is **#248**'s scope; the router cannot declare a route gap
+today, because the capability overlay (#64) describes request shapes rather than mounted routes.
 
 ---
 

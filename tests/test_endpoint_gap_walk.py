@@ -1,0 +1,314 @@
+"""#233: an endpoint gap walks the candidate list; a genuine fault still gets one failover.
+
+Before this ticket one number decided both cases: `_MAX_ATTEMPTS` = 2 ended the walk whether the engine
+said "I don't mount that route" (a free answer) or failed expensively (a timeout, or GPU work already
+spent). So two chat-only hosts with no `/v1/audio/speech` spent the whole budget on their two 404s and a
+third server that does implement the route, ranked third, was never contacted — the client got
+`endpoint_not_supported` for a fleet that could serve it. The retry rules are now split by answer class,
+and a server's gap answer is remembered in memory so later requests do not pay for it again.
+
+Everything is asserted through the request ledger rather than through internals: per-attempt rows say
+which servers were contacted and with what answer, so "the third server was reached" and "the known-gap
+server was not asked again" are both observable. Each request that must see the *candidate walk* uses a
+fresh client key: a successful serve pins that key to the serving server (§6.8), and a pinned request
+never walks at all — reusing one key here would prove the pin rather than the gap memory.
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+import socket
+import uuid
+
+import httpx
+import uvicorn
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+from sqlmodel import select
+
+from llm_router.auth.tokens import generate_client_key, hash_token
+from llm_router.db import get_session_factory
+from llm_router.main import app as router_app
+from llm_router.models import ClientKey, ConnectMode, KeyPriority, RequestLog, Server, ShareScope, User
+from llm_router.proxy.discovery import discover_server
+from llm_router.proxy.route_gaps import route_gaps
+from llm_router.routing.log_writer import flush_logs
+
+ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
+SPEECH = "/v1/audio/speech"
+
+# Every mock engine advertises the same accumulated list, so candidate resolution really offers all of a
+# test's servers: the difference between them is which routes they mount, not which models they carry.
+# Each test adds its own id, so the request-log rows it reads back are only its own.
+ADVERTISED: list[str] = []
+
+
+def _advertise() -> dict:
+    return {"object": "list",
+            "data": [{"id": m, "object": "model", "owned_by": "mock"} for m in ADVERTISED]}
+
+
+def _model(tag: str) -> str:
+    """A model id every engine in the test advertises, unique to this test."""
+    model = f"walk-tts-{tag}-{uuid.uuid4().hex[:6]}"
+    ADVERTISED.append(model)
+    return model
+
+
+# --------------------------------------------------------------------------- engines
+# The complete one: advertises the model and implements the speech route.
+tts_app = FastAPI()
+
+
+@tts_app.get("/v1/models")
+async def _tts_models():
+    return _advertise()
+
+
+@tts_app.post(SPEECH)
+async def _tts_speech(request: Request):
+    return {"audio": "ok"}
+
+
+# The incomplete one: advertises the model and mounts nothing else, so a speech request reaches it and
+# answers 404 — the capability gap §7 routes around.
+chat_only_app = FastAPI()
+
+
+@chat_only_app.get("/v1/models")
+async def _bare_models():
+    return _advertise()
+
+
+# The broken one: implements the route and fails on it. Expensive by definition, so it is what the
+# fault budget is for.
+faulty_app = FastAPI()
+
+
+@faulty_app.get("/v1/models")
+async def _faulty_models():
+    return _advertise()
+
+
+@faulty_app.post(SPEECH)
+async def _faulty_speech():
+    return JSONResponse({"error": {"message": "boom", "type": "server_error"}}, status_code=500)
+
+
+# --------------------------------------------------------------------------- harness
+def _free_port() -> int:
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+async def _start(app: FastAPI, port: int):
+    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="on")
+    server = uvicorn.Server(config)
+    task = asyncio.create_task(server.serve())
+    for _ in range(200):
+        if server.started:
+            return server, task
+        await asyncio.sleep(0.05)
+    raise RuntimeError(f"server on port {port} failed to start")
+
+
+async def _shutdown(*pairs) -> None:
+    for server, task in pairs:
+        if server is not None:
+            server.should_exit = True
+        if task is not None:
+            try:
+                await asyncio.wait_for(task, timeout=5)
+            except (TimeoutError, asyncio.CancelledError, Exception):
+                pass
+
+
+async def _admin_id() -> int:
+    async with get_session_factory()() as session:
+        admin = (await session.exec(select(User).where(User.username == ADMIN_USER))).first()
+        assert admin is not None and admin.id is not None
+        return admin.id
+
+
+async def _create_key(user_id: int) -> str:
+    """A fresh key: pins are keyed by (key, model), so a new key starts from the candidate walk."""
+    raw = generate_client_key()
+    async with get_session_factory()() as session:
+        session.add(ClientKey(
+            user_id=user_id, name=f"gap-key-{uuid.uuid4().hex[:6]}", key_hash=hash_token(raw),
+            key_prefix="sk-lr-test", priority=KeyPriority.medium,
+        ))
+        await session.commit()
+    return raw
+
+
+async def _create_server(owner_id: int, engine_port: int, name: str) -> int:
+    """A direct server, discovered so its model rows exist. Created in call order, so the ids encode the
+    order the scoring falls back to when nothing else distinguishes the candidates."""
+    async with get_session_factory()() as session:
+        server = Server(
+            owner_id=owner_id, name=name, connect_mode=ConnectMode.direct,
+            engine_url=f"http://127.0.0.1:{engine_port}", share_scope=ShareScope.all,
+        )
+        session.add(server)
+        await session.commit()
+        await session.refresh(server)
+        server_id = server.id
+    await discover_server(server_id)  # first health check doubles as discovery (§6.6)
+    return server_id
+
+
+async def _rows(model: str) -> list[RequestLog]:
+    await flush_logs()
+    async with get_session_factory()() as session:
+        return list((await session.exec(
+            select(RequestLog).where(RequestLog.model_requested == model)
+        )).all())
+
+
+def _gaps(rows: list[RequestLog]) -> list[RequestLog]:
+    return [r for r in rows if r.error_class == "unsupported_endpoint"]
+
+
+def _served(rows: list[RequestLog]) -> list[RequestLog]:
+    return [r for r in rows if r.status == 200]
+
+
+async def _speech(router_port: int, key: str, model: str) -> httpx.Response:
+    async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}",
+                                 headers={"Authorization": f"Bearer {key}"}, timeout=30.0) as c:
+        return await c.post(SPEECH, json={"model": model, "input": "say this", "voice": "alloy"})
+
+
+# --------------------------------------------------------------------------- the walk
+async def test_two_gap_answers_do_not_use_up_the_search():
+    """The bug: two chat-only hosts 404 on the route, the capable host ranks third, and the client was
+    told nobody implements it. A route-absent answer now spends no fault attempt, so the walk reaches the
+    third server and the client gets its audio."""
+    gap_a_port, gap_b_port, good_port, router_port = (_free_port() for _ in range(4))
+    engines = [await _start(chat_only_app, gap_a_port), await _start(chat_only_app, gap_b_port),
+               await _start(tts_app, good_port)]
+    router = await _start(router_app, router_port)
+    model = _model("walk")
+    route_gaps.clear()
+    try:
+        admin_id = await _admin_id()
+        key = await _create_key(admin_id)
+        # Created first, so they are the lower ids: the first two candidates by the scoring's tie-break.
+        servers = [await _create_server(admin_id, gap_a_port, f"gap-a-{router_port}"),
+                   await _create_server(admin_id, gap_b_port, f"gap-b-{router_port}"),
+                   await _create_server(admin_id, good_port, f"good-{router_port}")]
+
+        resp = await _speech(router_port, key, model)
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["audio"] == "ok"  # the router also rewrites `model` to what it routed to
+
+        rows = await _rows(model)
+        assert len(_gaps(rows)) == 2, "both incapable hosts were tried, not just the first two"
+        assert {r.server_id for r in _gaps(rows)} == {servers[0], servers[1]}
+        assert len(_served(rows)) == 1 and _served(rows)[0].server_id == servers[2]
+    finally:
+        route_gaps.clear()
+        await _shutdown(*engines, router)
+
+
+async def test_a_fault_still_costs_first_candidate_plus_one_failover():
+    """The other half of the split: two hosts that fail on the route are expensive, so the walk stops
+    after first candidate + one failover and relays that engine's answer. The capable third server is
+    never contacted — widening the walk for gaps must not widen it for faults."""
+    bad_a_port, bad_b_port, good_port, router_port = (_free_port() for _ in range(4))
+    engines = [await _start(faulty_app, bad_a_port), await _start(faulty_app, bad_b_port),
+               await _start(tts_app, good_port)]
+    router = await _start(router_app, router_port)
+    model = _model("fault")
+    route_gaps.clear()
+    try:
+        admin_id = await _admin_id()
+        key = await _create_key(admin_id)
+        servers = [await _create_server(admin_id, bad_a_port, f"bad-a-{router_port}"),
+                   await _create_server(admin_id, bad_b_port, f"bad-b-{router_port}"),
+                   await _create_server(admin_id, good_port, f"good-fault-{router_port}")]
+
+        resp = await _speech(router_port, key, model)
+        assert resp.status_code == 500, resp.text
+
+        rows = await _rows(model)
+        assert len(rows) == 2, "first candidate + one failover, then the walk stops"
+        assert {r.server_id for r in rows} == {servers[0], servers[1]}
+        assert all(r.error_class == "upstream_5xx" for r in rows)
+        assert not _served(rows), "the third server was never tried"
+    finally:
+        route_gaps.clear()
+        await _shutdown(*engines, router)
+
+
+async def test_a_known_gap_is_skipped_for_every_client_until_the_engine_is_re_fingerprinted():
+    """The memory is per server, not per client: a second key with no pin is served without ever asking
+    the incapable host, so no slot, no round trip and no attempt row are spent. Forgetting it is the
+    engine-fingerprint cycle — a forced re-probe is what an operator presses after an upgrade — and a
+    re-probed server is asked again."""
+    gap_port, good_port, router_port = (_free_port() for _ in range(3))
+    engines = [await _start(chat_only_app, gap_port), await _start(tts_app, good_port)]
+    router = await _start(router_app, router_port)
+    model = _model("memory")
+    route_gaps.clear()
+    try:
+        admin_id = await _admin_id()
+        gap_id = await _create_server(admin_id, gap_port, f"mem-gap-{router_port}")
+        good_id = await _create_server(admin_id, good_port, f"mem-good-{router_port}")
+
+        first = await _speech(router_port, await _create_key(admin_id), model)
+        assert first.status_code == 200
+        assert route_gaps.has(gap_id, SPEECH)
+        assert len(_gaps(await _rows(model))) == 1
+
+        second = await _speech(router_port, await _create_key(admin_id), model)
+        assert second.status_code == 200
+        rows = await _rows(model)
+        # Still one gap row: the incapable server was skipped before its slot, so it was never asked.
+        assert len(_gaps(rows)) == 1
+        assert len(_served(rows)) == 2
+        assert all(r.server_id == good_id for r in _served(rows))
+
+        # The fingerprint cycle forgets it, so an engine upgraded into having the route is asked again.
+        await discover_server(gap_id, force_reprobe=True)
+        assert not route_gaps.has(gap_id, SPEECH)
+
+        third = await _speech(router_port, await _create_key(admin_id), model)
+        assert third.status_code == 200
+        assert len(_gaps(await _rows(model))) == 2
+    finally:
+        route_gaps.clear()
+        await _shutdown(*engines, router)
+
+
+async def test_a_fleet_with_the_route_nowhere_still_says_so():
+    """With every candidate's gap remembered, nobody is contacted at all — and the client is still told
+    `endpoint_not_supported` naming the route and the model, rather than a fault that never happened."""
+    gap_port, router_port = _free_port(), _free_port()
+    engine = await _start(chat_only_app, gap_port)
+    router = await _start(router_app, router_port)
+    model = _model("nowhere")
+    route_gaps.clear()
+    try:
+        admin_id = await _admin_id()
+        key = await _create_key(admin_id)
+        await _create_server(admin_id, gap_port, f"only-gap-{router_port}")
+
+        first = await _speech(router_port, key, model)
+        assert first.status_code == 404
+        assert first.json()["error"]["code"] == "endpoint_not_supported"
+
+        second = await _speech(router_port, key, model)
+        assert second.status_code == 404
+        body = second.json()
+        assert body["error"]["code"] == "endpoint_not_supported"
+        assert model in body["error"]["message"] and SPEECH in body["error"]["message"]
+        # The second request contacted nothing: the same honest answer, with no new attempt row behind it.
+        assert len(_gaps(await _rows(model))) == 1
+    finally:
+        route_gaps.clear()
+        await _shutdown(engine, router)

@@ -26,6 +26,7 @@ from .engine_enrich import enrich_models
 from .engine_fingerprint import fingerprint_engine
 from .engines import adapter_for, enriches, normalize_capabilities
 from .protocols import ANTHROPIC, detect_protocols, probe_door_capabilities
+from .route_gaps import route_gaps
 from .transport import build_client
 
 _READY = {"ready", "loaded", "running", "online"}
@@ -219,6 +220,12 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
             # fingerprint is what names the misconfiguration instead of leaving the server
             # looking merely offline.
             engine_type, engine_version, router_signals = await fingerprint_engine(client, entries)
+            # #233: the route-gap memory is probe-owned in the same sense as the two columns below —
+            # it is an engine's answer about its own route table, which changes when its deployment
+            # changes and never between those events. So this cadence is what forgets it: an engine
+            # upgraded into having /v1/audio/speech is tried again as soon as it is re-fingerprinted,
+            # rather than staying skipped until somebody forces a refresh.
+            route_gaps.forget(server_id)
             # #192: the same cycle records which *wire protocols* the origin itself answers.
             # Routing is same-protocol pass-through, so this set decides which clients may
             # use this server at all (the eligibility filter's protocol half). The probes are

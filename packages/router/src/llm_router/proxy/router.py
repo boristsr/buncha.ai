@@ -75,6 +75,7 @@ from .eligibility import (
 from .errors import OpenAIAPIError
 from .protocols import ANTHROPIC, OPENAI, parse_protocols
 from .requirements import Requirements, requirements_for
+from .route_gaps import route_gaps
 from .transport import build_client
 from .wire import (
     _extract_cached_tokens,  # noqa: F401 — re-export: tests import the usage-shape helpers from router
@@ -99,18 +100,17 @@ _DROP_RESPONSE_HEADERS = {
     "content-encoding", "date", "server",
 }
 
-# A transport failure or 5xx before any body is streamed → try the next candidate.
-# At most one retry (first candidate + one failover) per §7.
+# The *fault* budget: a transport failure or 5xx before any body is streamed costs a connection
+# timeout or GPU work already spent, so at most one retry (first candidate + one failover) per §7
+# and the walk stops there. It is not an attempt budget: an engine's "no such route" answer spends
+# nothing comparable, so it does not consume this budget and the walk keeps going (#233) — see the
+# two retry rules in `_handle`.
 _MAX_ATTEMPTS = 2
 
 # Upstream statuses that mean "this engine has no such route" rather than "this engine is
 # broken". They trigger the same failover as a 5xx, but are not counted against the
 # server's error rate: a server that cannot do speech is still a fine server for chat.
 _UNSUPPORTED = frozenset({404, 405, 406, 501})
-
-# Capability endpoints (no model field) search for a server that implements the route, so
-# they are allowed to walk further down the candidate list than a model request may.
-_FANOUT_MAX_ATTEMPTS = 4
 
 # Stand-in model id for a candidate chosen by endpoint capability rather than by a model
 # the client named. Never forwarded to an engine, and never used as a resolved model.
@@ -1005,13 +1005,22 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                conv_chain_chars=conv.chain_chars if conv else None)
     headers = _forward_headers(request)
 
-    # Capability endpoints search for a server that implements the route, so they may walk
-    # further down the candidate list than a model request is allowed to (§7).
-    max_attempts = _FANOUT_MAX_ATTEMPTS if endpoint.fanout else _MAX_ATTEMPTS
+    # Two retry rules, split by what the engine answered (#233). A route-absent answer (404/405/406/501)
+    # is an engine saying "I don't mount that route" — one round trip, no compute, nothing streamed — so
+    # the walk keeps going down the candidate list until something answers or the list is exhausted.
+    # That is what used to break: two LM Studio hosts with no speech route spent the whole two-attempt
+    # budget and a third host that implements it, ranked third, was never tried. A genuine fault is the
+    # expensive class (a connection timeout, or GPU work already spent before the 500), so faults keep
+    # first candidate + one failover: with the fleet down, walking every server on every client request
+    # turns one outage into a retry storm. Retries still happen only before any bytes are streamed, so
+    # widening the route-absent walk cannot double-serve a response.
+    attempts = 0  # expensive attempts only — a route-absent answer never spends this (#233)
     last_error: httpx.HTTPError | None = None
     last_failure: tuple[int, dict[str, str], bytes, str] | None = None
     missing_endpoint = False
-    attempts = 0
+    # #233: candidates skipped because this process already knows they have no such route. If nothing
+    # else answered, the honest reply is still `endpoint_not_supported`, not a transport failure.
+    gap_skipped = False
     # #103: candidates held out by the warm-handoff gate (probe cooldown / load-timeout).
     # If nothing else answers, the client gets one honest 503 model_warming rather than
     # an engine 500 it would misread as a broken request.
@@ -1027,13 +1036,20 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
         # fleet and spaces out the retry window; it is only paid when a next candidate
         # attempt will actually run.
         backoff = get_settings().failover_backoff_s
-        if backoff > 0 and attempts < max_attempts and attempts < len(choices):
+        if backoff > 0 and attempts < _MAX_ATTEMPTS and attempts < len(choices):
             await asyncio.sleep(backoff)
 
     for ch in choices:
-        if attempts >= max_attempts:
+        if attempts >= _MAX_ATTEMPTS:
             break
-        attempts += 1
+        if route_gaps.has(ch.server.id, engine_path):
+            # #233: this engine has already answered "no such route" for this path, and the answer is
+            # remembered in memory. Skipping it before the slot is grabbed costs no queue time, no
+            # engine round trip and no requestlog row, and leaves the fault budget for servers that
+            # could answer. The fingerprint cycle forgets it (#64's cadence) and so does `GAP_TTL_S`,
+            # so an engine that gained the route in an upgrade is tried again on its own.
+            gap_skipped = True
+            continue
         resolved = ch.model if requested is not None else None
         forward_body = raw_body
         rewrite_model = requested is not None and resolved != requested
@@ -1165,6 +1181,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                     # client to retry when the fault is config.
                     _record_failure(ctx, ch, resolved, 500, "decrypt_failed", start)
                     slot.release()
+                    attempts += 1  # a slot was taken and this server is faulty: it spends the budget
                     unreadable_servers.append(ch.server.name)
                     continue
                 warm_skipped = True
@@ -1178,6 +1195,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                     # null-server row at the `model_warming` raise below (#133).
                     _record_failure(ctx, ch, resolved, 502, "warm_probe_failed", start)
                 slot.release()
+                attempts += 1  # the gate held this candidate out after taking a slot (#103)
                 continue
             # The gate can spend seconds carrying the engine through a load. From here on
             # the attempt clock measures the engine request itself — EWMA latency, row
@@ -1197,6 +1215,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
         except EngineKeyUnreadable:
             _record_failure(ctx, ch, resolved, 500, "decrypt_failed", start)
             slot.release()
+            attempts += 1  # a slot was taken and this server is faulty: it spends the budget
             unreadable_servers.append(ch.server.name)
             continue
 
@@ -1220,6 +1239,9 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                                     start, count_error=False)
                     slot.release()
                     missing_endpoint = True
+                    # #233: remembered so later requests skip this server's slot entirely, and it
+                    # spends no fault attempt — the walk goes on to a server that can answer.
+                    route_gaps.note(ch.server.id, engine_path)
                     continue
                 if resp.status_code >= 500:  # failure before first byte → failover
                     body = await resp.aread()
@@ -1229,6 +1251,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                     await client.aclose()
                     _record_failure(ctx, ch, resolved, resp.status_code, "upstream_5xx", start)
                     slot.release()
+                    attempts += 1
                     await failover_pause()  # #104: give the engine a beat before retrying
                     continue
                 if resp.status_code >= 400:  # upstream rejection: read it and forward it verbatim
@@ -1268,6 +1291,9 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                                 start, count_error=False)
                 slot.release()
                 missing_endpoint = True
+                # #233: remembered so later requests skip this server's slot entirely, and it
+                # spends no fault attempt — the walk goes on to a server that can answer.
+                route_gaps.note(ch.server.id, engine_path)
                 continue
             if resp.status_code >= 500:  # failure before first byte → failover
                 last_failure = (resp.status_code, _response_headers(resp), resp.content,
@@ -1275,6 +1301,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 await client.aclose()
                 _record_failure(ctx, ch, resolved, resp.status_code, "upstream_5xx", start)
                 slot.release()
+                attempts += 1
                 await failover_pause()  # #104: give the engine a beat before retrying
                 continue
             if resp.status_code >= 400:  # upstream rejection: verbatim, no pin, no verdict (§7)
@@ -1297,9 +1324,16 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             _record_failure(ctx, ch, resolved, 0, "transport_error", start)
             slot.release()
             last_error = exc
+            attempts += 1  # the expensive class: a timeout was paid on this attempt
             await failover_pause()  # #104: a wedged engine gets the same breathing room
             continue
 
+    if gap_skipped and not missing_endpoint:
+        # #233: the candidates that were skipped here were skipped because this process already knows
+        # they have no such route, so no server implements it. The answer is the same honest 404 an
+        # engine's own gap answer produces — not the `Upstream request failed: None` below, which would
+        # blame a transport failure that never happened.
+        missing_endpoint = True
     if last_failure is not None:
         status, hdrs, content, ct = last_failure
         return Response(content=content, status_code=status, headers=hdrs, media_type=ct)
@@ -1503,12 +1537,13 @@ async def moderations(
     """Endpoint-search route (§7): the catalog lists no moderation model, so a request whose
     ``model`` resolves to nothing routes on the endpoint itself — every authorized live server that
     speaks the OpenAI wire, scored as a model request would be, with a server answering that it has
-    no such route (404/405/406/501) routed around rather than reported. That path may walk four
-    candidates instead of two, and the body's own ``model`` is left exactly as sent. If none of
-    them implements the route the answer is 404 ``endpoint_not_supported``, and if no server is
-    authorized to this key at all it is 404 ``model_not_found``. A ``model`` that does resolve in
-    the catalog takes the ordinary path instead: it routes as a model request and its body is
-    rewritten to the resolved concrete id, as on every other endpoint."""
+    no such route (404/405/406/501) routed around rather than reported. That search walks as far as
+    its candidate list, because an engine's "no such route" answer spends no fault attempt (#233),
+    and the body's own ``model`` is left exactly as sent. If none of them implements the route the
+    answer is 404 ``endpoint_not_supported``, and if no server is authorized to this key at all it is
+    404 ``model_not_found``. A ``model`` that does resolve in the catalog takes the ordinary path
+    instead: it routes as a model request and its body is rewritten to the resolved concrete id, as
+    on every other endpoint."""
     return await _handle(request, principal, db, "/v1/moderations")
 
 
