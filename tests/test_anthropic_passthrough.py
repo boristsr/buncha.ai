@@ -71,8 +71,8 @@ from sqlmodel import select
 
 from llm_router.auth.keys import KeyPrincipal
 from llm_router.auth.tokens import generate_client_key, hash_token
-from llm_router.config import get_settings
 from llm_router.db import get_session_factory
+from llm_router.engine_keys import encrypt_engine_key
 from llm_router.main import app as router_app
 from llm_router.models import ClientKey, ConnectMode, KeyPriority, RequestLog, Server, ServerModel, User, VirtualProfile
 from llm_router.proxy.errors import OpenAIAPIError
@@ -100,7 +100,6 @@ from llm_router.proxy.wire import (
     wire_for,
 )
 from llm_router.routing.log_writer import flush_logs
-from llm_router.security import encrypt_secret
 
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
 
@@ -415,7 +414,7 @@ async def _seed_server(owner_id: int, port: int, *, name: str, protocols: list[s
             engine_url=f"http://127.0.0.1:{port}", max_concurrent=max_concurrent,
             protocols_json=json.dumps(protocols),
             single_model_mode=single_model,
-            engine_api_key_enc=(encrypt_secret(get_settings().secret_key, engine_key)
+            engine_api_key_enc=(encrypt_engine_key(engine_key)
                                 if engine_key else None),
         )
         session.add(server)
@@ -1435,7 +1434,7 @@ def test_build_client_injects_the_stored_key_in_the_wires_shape():
         server = Server(
             owner_id=1, name="apx-creds", connect_mode=ConnectMode.direct,
             engine_url="http://127.0.0.1:1",
-            engine_api_key_enc=encrypt_secret(get_settings().secret_key, "apx-creds-key"),
+            engine_api_key_enc=encrypt_engine_key("apx-creds-key"),
         )
         c_openai = build_client(server)  # the default: today's shape, untouched
         c_anth = build_client(server, ANTHROPIC)

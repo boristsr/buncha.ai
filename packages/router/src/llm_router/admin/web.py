@@ -26,6 +26,7 @@ from ..capabilities import parse_flags, parse_overlay
 from ..command import generate_docker_command
 from ..config import REPO_URL, get_settings
 from ..db import session_scope
+from ..engine_keys import encrypt_engine_key
 from ..genparams import (
     KNOWN_PARAM_FIELDS,
     ParamsError,
@@ -78,7 +79,6 @@ from ..proxy.protocols import ANTHROPIC, KNOWN_PROTOCOLS, OPENAI, parse_protocol
 from ..proxy.ssrf import validate_engine_url
 from ..security import (
     MIN_PASSWORD_LEN,
-    encrypt_secret,
     hash_password,
     needs_rehash,
     new_invite_code,
@@ -1261,7 +1261,7 @@ async def servers_register(
         allow_nested_router=(allow_nested_router or "").strip().lower() in {"on", "true", "1", "yes"},
     )
     if engine_key:
-        server.engine_api_key_enc = encrypt_secret(get_settings().secret_key, engine_key)
+        server.engine_api_key_enc = encrypt_engine_key(engine_key)
     if mode == ConnectMode.tunnel:
         token = generate_tunnel_token()
         server.tunnel_token_hash = hash_token(token)
@@ -1391,9 +1391,7 @@ async def servers_update(
     if clear_engine_key is not None:
         server.engine_api_key_enc = None
     elif upstream_api_key and upstream_api_key.strip():
-        server.engine_api_key_enc = encrypt_secret(
-            get_settings().secret_key, upstream_api_key.strip()
-        )
+        server.engine_api_key_enc = encrypt_engine_key(upstream_api_key.strip())
     db.add(server)
     await db.commit()
 

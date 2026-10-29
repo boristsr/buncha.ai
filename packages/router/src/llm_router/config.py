@@ -62,14 +62,34 @@ class Settings(BaseSettings):
     # Model discovery cadence (§6.6): on connect/reconnect + every N seconds.
     discovery_interval_seconds: int = 300
 
-    # Security — used to derive the Fernet key and sign session cookies.
-    # Generate with: python -c "import secrets; print(secrets.token_urlsafe(48))"
+    # Security — two secrets, each doing exactly one job (#247). Before this ticket one secret
+    # signed browser sessions *and* encrypted every server's upstream API key, so rotating it was
+    # two incidents at once and neither failure said which one had happened.
+    # `session_secret` signs the session, CSRF and flash cookies: rotating it logs every browser
+    # out and invalidates CSRF tokens, nothing else.
+    # `engine_secret` encrypts each server's upstream API key at rest: rotating it means running
+    # the re-encrypt action (see engine_keys.py), not signing anyone out.
+    # Generate either with: python -c "import secrets; print(secrets.token_urlsafe(48))"
+    session_secret: str = Field(default="", repr=False)
+    engine_secret: str = Field(default="", repr=False)
+    # Previous engine secrets, still accepted for decryption so a rotation can be finished safely
+    # (env: a JSON list, same shape as ip_allowlist). Keep an entry until the re-encrypt counts on
+    # the Settings page show zero rows on that key id — dropping a key that still has rows on it
+    # makes those servers' engine calls fail.
+    engine_secret_previous: list[str] = Field(default_factory=list, repr=False)
+    # Retired name (#247): `LLM_ROUTER_SECRET_KEY` used to be the single secret. It is still read
+    # so an upgrade does not silently drop a deployment's secret — get_settings() folds it into
+    # `session_secret` and says so in the log. Nothing else reads it, and it is not a runtime setting.
     secret_key: str = Field(default="", repr=False)
     # Set True when served behind TLS (Coolify/Traefik or the nginx TLS profile)
     # so session/CSRF cookies are marked Secure.
     cookie_secure: bool = False
-    # Set at runtime when no secret_key was configured (dev only).
-    secret_is_ephemeral: bool = False
+    # Set at runtime when no session_secret was configured (dev only).
+    session_secret_is_ephemeral: bool = False
+    # Set at runtime when the retired `secret_key` / LLM_ROUTER_SECRET_KEY supplied the session
+    # secret (#247): startup logs the rename, so a deployment that has not moved to the new
+    # variable name is told rather than silently migrated.
+    session_secret_from_legacy_name: bool = False
 
     # Direct-mode SSRF guard (§11). This is a self-hosted router that dials your own
     # engines, so private / loopback / link-local engine URLs are permitted by default.
@@ -313,12 +333,21 @@ class Settings(BaseSettings):
 def get_settings() -> Settings:
     settings = Settings()
     settings.data_dir.mkdir(parents=True, exist_ok=True)
-    if not settings.secret_key:
-        # Dev convenience: an ephemeral secret keeps sessions working within one
-        # process, but they will not survive a restart. Production must set
-        # LLM_ROUTER_SECRET_KEY (see .env.example).
+    if not settings.session_secret and settings.secret_key:
+        # #247 retired `secret_key` in favour of `session_secret` + `engine_secret`. A misspelled
+        # or renamed env variable is ignored silently by pydantic-settings, so an upgrade that
+        # still sets LLM_ROUTER_SECRET_KEY would otherwise boot with a fresh random secret: every
+        # session dead, and every stored upstream key unreadable. Fold the old value into the new
+        # field and let startup say so.
+        settings.session_secret = settings.secret_key
+        settings.session_secret_from_legacy_name = True
+    if not settings.session_secret:
+        # Dev convenience: an ephemeral secret keeps sessions working within one process, but
+        # they will not survive a restart, and neither will any upstream key stored while
+        # `engine_secret` is unset (it then rides a key derived from this value). Production must
+        # set LLM_ROUTER_SESSION_SECRET — and LLM_ROUTER_ENGINE_SECRET (#247).
         import secrets as _secrets
 
-        settings.secret_key = _secrets.token_urlsafe(48)
-        settings.secret_is_ephemeral = True
+        settings.session_secret = _secrets.token_urlsafe(48)
+        settings.session_secret_is_ephemeral = True
     return settings

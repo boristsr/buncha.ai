@@ -41,8 +41,12 @@ REPO = Path(__file__).resolve().parents[1]
 DOTENV_SENTINEL = "SCRAPED-DOTFILE-SECRET-4f9c1e"
 DB_SENTINEL = "SCRAPED-DB-CONTENT-7b2d"
 
-# The values a scraper is after: the planted sentinel plus the two live secrets the process holds.
-SECRETS = (DOTENV_SENTINEL, DB_SENTINEL, get_settings().secret_key, ADMIN_PASS)
+# The values a scraper is after: the planted sentinel plus the live secrets the process holds (#247
+# keeps two of them, and neither is ever a settings-page or API-visible value).
+SECRETS = (
+    DOTENV_SENTINEL, DB_SENTINEL,
+    get_settings().session_secret, get_settings().engine_secret, ADMIN_PASS,
+)
 
 # What a scraper hunting a misconfigured self-hosted app asks for, plus the paths that would matter
 # if this app ever started serving its own working tree.
@@ -149,7 +153,7 @@ def test_public_docs_and_rejected_credentials_carry_no_config_value(tmp_path, mo
     """The documented public surfaces, and every refusal, name parameters — never values."""
     _plant_working_tree(tmp_path)
     monkeypatch.chdir(tmp_path)
-    settings_secret = get_settings().secret_key
+    settings_secret = get_settings().session_secret
     with TestClient(router_app) as client:
         for path in PUBLIC_SURFACES:
             r = client.get(path)
@@ -174,11 +178,14 @@ def test_public_docs_and_rejected_credentials_carry_no_config_value(tmp_path, mo
         # Validation errors: the parameter is named, its current value is not disclosed.
         with TestClient(router_app) as admin:
             _login(admin)
-            unknown = admin.put("/admin/api/v1/settings", json={"secret_key": DOTENV_SENTINEL})
-            assert unknown.status_code == 422
-            assert "secret_key" in unknown.text  # names what was rejected
-            assert DOTENV_SENTINEL not in unknown.text  # never echoes the submitted value
-            assert settings_secret not in unknown.text  # nor the live one
+            # Neither secret is runtime-editable (#247 keeps them env-only, like the Gotify token),
+            # and the retired name is refused too rather than quietly accepted.
+            for refused in ("session_secret", "engine_secret", "secret_key"):
+                unknown = admin.put("/admin/api/v1/settings", json={refused: DOTENV_SENTINEL})
+                assert unknown.status_code == 422, refused
+                assert refused in unknown.text  # names what was rejected
+                assert DOTENV_SENTINEL not in unknown.text  # never echoes the submitted value
+                assert settings_secret not in unknown.text  # nor the live one
 
             bad_value = admin.put("/admin/api/v1/settings", json={"queue_per_server_factor": "abc"})
             assert bad_value.status_code == 422

@@ -9,8 +9,8 @@ from __future__ import annotations
 import httpx
 
 from ..config import get_settings
+from ..engine_keys import decrypt_engine_key
 from ..models import ConnectMode, Server
-from ..security import decrypt_secret
 from ..tunnel.transport import TunnelTransport
 from .protocols import OPENAI
 from .wire import wire_for
@@ -34,7 +34,6 @@ def build_client(server: Server, protocol: str = OPENAI) -> httpx.AsyncClient:
     Anthropic-speaking engine as ``x-api-key`` too. Callers that only speak OpenAI (health
     probes, realtime, responses relays) keep the default.
     """
-    settings = get_settings()
     # The engine's own credential (if configured) rides on the outbound request. The
     # caller's router key was already stripped by _forward_headers, so this is the engine's
     # key, not the client's. For tunnel mode it travels with the request down the tunnel
@@ -42,7 +41,11 @@ def build_client(server: Server, protocol: str = OPENAI) -> httpx.AsyncClient:
     # engine — so the agent never needs to store it.
     headers: dict[str, str] = {}
     if server.engine_api_key_enc:
-        key = decrypt_secret(settings.secret_key, server.engine_api_key_enc)
+        # `EngineKeyUnreadable` propagates on purpose: the proxy turns it into an OpenAI-shaped
+        # `server_misconfigured`, and the probe paths log it naming the server (#247).
+        key = decrypt_engine_key(
+            server.engine_api_key_enc, server_id=server.id, server_name=server.name
+        )
         headers.update(wire_for(protocol).engine_auth_headers(key))
     if server.connect_mode == ConnectMode.tunnel:
         return httpx.AsyncClient(

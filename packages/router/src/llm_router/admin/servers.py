@@ -20,6 +20,7 @@ from ..auth.tokens import generate_tunnel_token, hash_token
 from ..command import container_name, generate_docker_command, tunnel_ws_url
 from ..config import get_settings
 from ..db import session_scope
+from ..engine_keys import encrypt_engine_key
 from ..models import ConnectMode, ModelAccessMode, Server, ServerModel, ServerStatus, ServerUser, User
 from ..names import SLUG_HINT, is_slug, public_id
 from ..proxy.discovery import discover_server
@@ -34,7 +35,6 @@ from ..schemas.admin import (
     ServerOut,
     ServerUpdate,
 )
-from ..security import encrypt_secret
 from ..tunnel.registry import registry
 from .cascade import owner_account_active, tombstone_server
 from .name_checks import free_server_name, server_name_taken
@@ -205,7 +205,7 @@ async def create_server(
     # request and the agent relays it to the local engine (§11) — the agent is never given
     # the key itself.
     if payload.upstream_api_key:
-        server.engine_api_key_enc = encrypt_secret(settings.secret_key, payload.upstream_api_key)
+        server.engine_api_key_enc = encrypt_engine_key(payload.upstream_api_key)
 
     if payload.connect_mode == ConnectMode.tunnel:
         token = generate_tunnel_token()
@@ -436,9 +436,7 @@ async def update_server(
     if payload.upstream_api_key is not None:
         # "" clears the stored key; a non-empty value replaces it; None leaves it be.
         server.engine_api_key_enc = (
-            encrypt_secret(get_settings().secret_key, payload.upstream_api_key)
-            if payload.upstream_api_key
-            else None
+            encrypt_engine_key(payload.upstream_api_key) if payload.upstream_api_key else None
         )
     db.add(server)
     await db.commit()

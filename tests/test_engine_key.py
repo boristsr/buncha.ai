@@ -16,10 +16,10 @@ from sqlmodel import select
 from llm_router.command import generate_docker_command
 from llm_router.config import get_settings
 from llm_router.db import get_session_factory
+from llm_router.engine_keys import encrypt_engine_key
 from llm_router.main import app
 from llm_router.models import ConnectMode, Server
 from llm_router.proxy.transport import build_client
-from llm_router.security import encrypt_secret
 
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
@@ -85,13 +85,11 @@ def _auth_header(server: Server) -> str | None:
 
 # --------------------------------------------------------------------------- transport
 def test_build_client_attaches_engine_key_in_both_modes():
-    secret = get_settings().secret_key
-
     def make(mode: ConnectMode, key: str | None) -> Server:
         return Server(
             owner_id=1, name=f"{mode.value}-srv", connect_mode=mode,
             engine_url=DEAD_ENGINE,
-            engine_api_key_enc=encrypt_secret(secret, key) if key else None,
+            engine_api_key_enc=encrypt_engine_key(key) if key else None,
         )
 
     assert _auth_header(make(ConnectMode.direct, "sk-direct")) == "Bearer sk-direct"

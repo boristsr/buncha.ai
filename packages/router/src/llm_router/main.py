@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 
 import uvicorn
 from fastapi import FastAPI
@@ -26,7 +27,7 @@ from .admin import virtual as admin_virtual
 from .admin import web as admin_web
 from .admin.config_io import seed_config_from_yaml
 from .bootstrap import bootstrap_admin
-from .config import get_settings
+from .config import Settings, get_settings
 from .db import dispose_engine, get_engine
 from .logging_config import configure_logging, get_logger
 from .monitor.health import health_check_loop
@@ -50,17 +51,58 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 _state = {"ready": False}
 
 
+def log_secret_config(settings: Settings, log: Any) -> None:
+    """Startup warnings about the two secrets (#247) — separate helpers so a test can assert the
+    wording without restarting the app.
+
+    Both halves are deliberately *warnings*, not refusals: an instance with no `engine_secret`
+    still works, and a throwaway dev instance must stay frictionless. What it must not do is fail
+    silently at the next restart, so the lines name the field to set.
+    """
+    if settings.session_secret_from_legacy_name:
+        # Loud, because the rename is the one upgrade step that can silently lose a deployment's
+        # secret: the old name still works, but only as an alias (#247).
+        log.warning(
+            "session_secret_name_retired",
+            note=(
+                "LLM_ROUTER_SECRET_KEY is retired — rename it to LLM_ROUTER_SESSION_SECRET. "
+                "Stored upstream API keys are still encrypted under a key derived from this value "
+                "until they are re-encrypted with LLM_ROUTER_ENGINE_SECRET (#247)."
+            ),
+        )
+    if settings.session_secret_is_ephemeral:
+        log.warning(
+            "ephemeral_session_secret",
+            note="LLM_ROUTER_SESSION_SECRET not set; sessions will not survive a restart",
+        )
+    if not settings.engine_secret:
+        # A router with no engine secret still works — it encrypts upstream keys under a
+        # derivation of the session secret, which is what every pre-#247 row uses. With an
+        # ephemeral session secret that derivation dies with the process, so the key is orphaned
+        # within one restart: say which field to set (#247's decided "allow, but warn loudly").
+        log.warning(
+            "engine_secret_unset",
+            note=(
+                "LLM_ROUTER_ENGINE_SECRET not set, so upstream API keys are encrypted under a key "
+                "derived from the session secret. "
+                + (
+                    "This process's session secret is ephemeral, so every stored upstream key "
+                    "becomes unreadable at the next restart. "
+                    if settings.session_secret_is_ephemeral
+                    else "Rotating the session secret would then orphan those keys too. "
+                )
+                + "Set LLM_ROUTER_ENGINE_SECRET and re-encrypt the stored keys (#247)."
+            ),
+        )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = get_settings()
     configure_logging(settings.log_level)
     log = get_logger("lifespan")
 
-    if settings.secret_is_ephemeral:
-        log.warning(
-            "ephemeral_secret",
-            note="LLM_ROUTER_SECRET_KEY not set; sessions will not survive a restart",
-        )
+    log_secret_config(settings, log)
 
     if settings.cors_allow_origins:
         # Loud on purpose: CORS grants were enabled (#118), so an operator who flips the

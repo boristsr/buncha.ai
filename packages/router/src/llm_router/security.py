@@ -2,7 +2,9 @@
 
 - Passwords: argon2id via pwdlib (which wraps argon2-cffi, the same backend and hash format).
 - High-entropy secrets (client keys, tunnel tokens, admin tokens): SHA-256 only.
-- Upstream API keys: Fernet, key derived from the app secret.
+- Upstream API keys: Fernet, under the **engine** secret (#247) rather than the session-signing
+  secret, with the key's fingerprint recorded next to the ciphertext so a rotation can be finished
+  with both keys accepted. The primitives here take a secret; `engine_keys.py` decides which one.
 """
 from __future__ import annotations
 
@@ -10,7 +12,7 @@ import base64
 import hashlib
 import secrets
 
-from cryptography.fernet import Fernet
+from cryptography.fernet import Fernet, InvalidToken
 from pwdlib import PasswordHash
 from pwdlib.exceptions import UnknownHashError
 from pwdlib.hashers.argon2 import Argon2Hasher
@@ -75,14 +77,54 @@ def new_invite_code(nchars: int = 12) -> str:
 
 
 # --- Fernet at-rest encryption (upstream API keys) ------------------------
-def _fernet_key(secret: str) -> bytes:
-    # Derive a stable 32-byte url-safe base64 key from the app secret.
+# A stored key records which key encrypted it (#247): `lrk1:<key-id>:<token>`, where the key id
+# is a short non-secret fingerprint. Rows written before that format carry no prefix and are
+# read with the key derived from the secret passed in, which for the router is the legacy
+# derivation from the session secret — so an upgrade needs no data rewrite.
+KEY_PREFIX = "lrk1:"
+KEY_ID_CHARS = 8  # 32 bits, plenty to distinguish a handful of keys and short enough to read
+
+
+def fernet_key(secret: str) -> bytes:
+    """Derive a stable 32-byte url-safe base64 Fernet key from a secret."""
     return base64.urlsafe_b64encode(hashlib.sha256(secret.encode("utf-8")).digest())
 
 
+def key_id(secret: str) -> str:
+    """Name a key without revealing it (#247): the first bytes of its SHA-256, in hex.
+
+    Stored next to the ciphertext so decryption can pick the right key out of the current plus
+    accepted-previous set, and so an operator can see how many rows are still on an old key.
+    """
+    return hashlib.sha256(secret.encode("utf-8")).hexdigest()[:KEY_ID_CHARS]
+
+
+def wrap_key(key: str, token: str) -> str:
+    """Envelope a ciphertext with the id of the key that produced it."""
+    return f"{KEY_PREFIX}{key}:{token}"
+
+
+def unwrap_key(stored: str) -> tuple[str | None, str]:
+    """Split a stored value into (key id, ciphertext); id is None for pre-#247 rows."""
+    if not stored.startswith(KEY_PREFIX):
+        return None, stored
+    key, _, token = stored[len(KEY_PREFIX):].partition(":")
+    return key, token
+
+
 def encrypt_secret(secret: str, plaintext: str) -> str:
-    return Fernet(_fernet_key(secret)).encrypt(plaintext.encode("utf-8")).decode("ascii")
+    """Encrypt under `secret` and record its id, so the row says which key it needs."""
+    return wrap_key(key_id(secret), Fernet(fernet_key(secret)).encrypt(plaintext.encode("utf-8")).decode("ascii"))
 
 
 def decrypt_secret(secret: str, token: str) -> str:
-    return Fernet(_fernet_key(secret)).decrypt(token.encode("ascii")).decode("utf-8")
+    """Decrypt with `secret`; raises `InvalidToken` when the key does not match the ciphertext.
+
+    A row with no key-id prefix is decrypted with `secret` directly — the pre-#247 path — so old
+    data keeps reading. A prefixed row whose id is not `key_id(secret)` is refused rather than
+    tried: guessing keys against a ciphertext buys nothing.
+    """
+    key, ciphertext = unwrap_key(token)
+    if key is not None and key != key_id(secret):
+        raise InvalidToken(f"stored value was encrypted under key {key}")
+    return Fernet(fernet_key(secret)).decrypt(ciphertext.encode("ascii")).decode("utf-8")

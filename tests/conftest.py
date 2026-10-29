@@ -12,7 +12,11 @@ import sqlite3
 
 DATA_DIR = "/tmp/opencode/llm_router_tests"
 os.environ["LLM_ROUTER_DATA_DIR"] = DATA_DIR
-os.environ["LLM_ROUTER_SECRET_KEY"] = "test-secret-key-change-me"
+os.environ["LLM_ROUTER_SESSION_SECRET"] = "test-session-secret-change-me"
+# #247 splits the secrets; the suite runs with both configured, which is also what a production
+# deployment should look like. engine_keys' own tests unset the engine one to exercise the
+# legacy derivation.
+os.environ["LLM_ROUTER_ENGINE_SECRET"] = "test-engine-secret-change-me"
 os.environ["LLM_ROUTER_COOKIE_SECURE"] = "false"
 os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"] = "admin"
 os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"] = "admin-pass-123"
