@@ -418,8 +418,15 @@ async def update_server(
         server.allow_nested_router = payload.allow_nested_router
         override_changed = True
     if payload.enabled is not None:
-        # Manual on/off toggle (#33), guarded by the #142 revisit: enabling is refused while
-        # the owner's account is inactive (same rule as POST /enable below).
+        # Manual on/off toggle (#33), guarded twice: #194 — a non-owner may not switch a foreign
+        # server on, only off. Checked on the flip rather than on the field, so an admin doing a
+        # read-modify-write round trip of an already-enabled server (which echoes `enabled: true`
+        # back) still gets their narrowing or operational edit; only a real 0→1 costs someone
+        # else's resources, and that is the owner's call.
+        if payload.enabled and not server.enabled:
+            _enable_needs_owner(server, user)
+        # #142 revisit: enabling is refused while the owner's account is inactive (same rule as
+        # POST /enable above), and the ownership check above runs first for the same reason.
         if payload.enabled and not await owner_account_active(db, server.owner_id):
             raise HTTPException(
                 status_code=409,
@@ -493,12 +500,36 @@ async def revoke_server(
     return _to_out(server, await _model_count(db, server))
 
 
+def _enable_needs_owner(server: Server, user: User) -> None:
+    """#194: putting a server back into rotation is the owner's decision, not the admin's.
+
+    Ownership gates *reads* (``_get_owned``) and this gates the one direction that spends
+    someone else's resources. An admin may take a server **off** the cluster — disable,
+    un-share, revoke, delete — because that protects the fleet and needs no consent from the
+    owner; turning it on adds load to a machine whose owner was not part of the decision, so
+    every enable surface (REST ``/enable``, the PATCH ``enabled`` field, the SSR switch)
+    refuses a non-owner. Disable stays allowed for an admin.
+    """
+    if server.owner_id != user.id:
+        raise HTTPException(
+            status_code=403,
+            detail="Only the server's owner can enable it. An admin may disable or un-share a "
+                   "server the router should not use, but re-enabling spends its owner's "
+                   "resources (#194).",
+        )
+
+
 async def _set_enabled(server_id: int, user: User, db: AsyncSession, enabled: bool) -> ServerOut:
     """Flip the manual on/off switch (#33). Disabling gates routing via eligibility without
     dropping the tunnel socket, so in-flight streams finish; re-enabling restores candidacy.
-    Enabling is refused while the server's owner account is inactive (#142 revisit: no user,
-    no server — deactivation cascades, and nobody may run a disabled account's fleet)."""
+    Only the owner may re-enable (#194 — an admin may disable a foreign server, never enable
+    it), and enabling is refused while the server's owner account is inactive (#142 revisit:
+    no user, no server — deactivation cascades, and nobody may run a disabled account's
+    fleet). The ownership check comes first: telling an admin to reactivate the owner would
+    imply they could then enable it themselves."""
     server = await _get_owned(server_id, user, db)
+    if enabled:
+        _enable_needs_owner(server, user)
     if enabled and not await owner_account_active(db, server.owner_id):
         raise HTTPException(
             status_code=409,

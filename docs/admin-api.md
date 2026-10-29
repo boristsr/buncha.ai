@@ -269,7 +269,7 @@ picked the filter, or a deleted row reads as a server that went missing.
 |---|---|---|
 | Edit fields | `PATCH /servers/{id}` | `ServerUpdate`: `name`, `display_name` (#207, see 4.1a; `null` leaves it, `""` clears it), `engine_url`, `max_concurrent`, `node_type`, `share_scope`, `enabled`, `share_user_ids`, `model_access_mode`, `model_selection`, `single_model_mode`, `allow_nested_router` (#139, see 4.4c), `protocols` (#192, see 4.4d), `upstream_api_key` (partial; `null` leaves unchanged) |
 | List models with availability | `GET /servers/{id}/models` | each discovered model as `{model_id, public_id, status, available}` (#99) |
-| Gate routing off/on | `POST /servers/{id}/disable` · `/enable` | operator switch (#33), independent of health. Disable gates admission, it does not cut (#124): in-flight requests finish and already-queued requests keep their place and drain as slots free. Only `regenerate-token` / `revoke` / `DELETE` (and a tunnel dropping) fail queued waiters, with 503 |
+| Gate routing off/on | `POST /servers/{id}/disable` · `/enable` | operator switch (#33), independent of health. Disable gates admission, it does not cut (#124): in-flight requests finish and already-queued requests keep their place and drain as slots free. Only `regenerate-token` / `revoke` / `DELETE` (and a tunnel dropping) fail queued waiters, with 503. `/enable` is the **owner's** action: on a server the caller does not own it answers 403 (#194 — see the authority rule below), while `/disable` stays allowed to an admin |
 | Read the connect command again | `GET /servers/{id}/connect-instructions` | the same `docker_command` create returned, with the token replaced by `<PASTE_TUNNEL_TOKEN_FROM_CREATE>` (added with the MCP runbook, #62, `admin/servers.py:295-344`). **Non-destructive**: a lost or copy-pasted-out command is recoverable without rotating the live token, because the `tunnel_token` itself is shown only by create and rotate |
 | Rotate tunnel token | `POST /servers/{id}/regenerate-token` | returns a new `ServerCreated` with a fresh `tunnel_token` + `docker_command` |
 | Take offline now | `POST /servers/{id}/revoke` | drops the live tunnel connection |
@@ -290,10 +290,21 @@ sharing fields on a server the actor does not own, but only to **narrow** sharin
 change on someone else's server — setting `all` (or `specific` where it was `owner`, when grants
 would switch on), or naming a grantee who could not previously see the server — is rejected with
 `403` `"Admins may not widen sharing on a server they do not own (they may narrow it)."` Only
-the owner may open their server up; safety actions (`enable`/`disable`/`revoke`/delete) and
+the owner may open their server up; safety actions (`disable`/`revoke`/delete) and
 operational edits are unchanged. A bulk `POST /admin/api/v1/config` entry that tries to widen a
 foreign server skips just the `share_scope` field (logged `config_server_share_skipped`) and
 still applies the entry's other fields.
+
+**Authority over someone else's server (#194).** The same rule the sharing policy follows, on the
+on/off switch: an admin may take a server **off** the router — `disable`, `revoke`, un-share,
+`DELETE` — because that protects the cluster and needs no consent from the owner. They may never
+put one **into** rotation or widen its use: `POST /servers/{id}/enable` answers
+`403` `"Only the server's owner can enable it. …"` and a `PATCH` with `"enabled": true` that would
+switch a disabled foreign server on answers the same. The card renders no Enable control to a
+non-owner, so the UI offers only the disable lever. A `PATCH` that echoes `enabled: true` for a
+server already enabled is a no-op and still applies its other fields, so a read-modify-write
+round trip (or a narrowing edit) keeps working. The server's owner, and only they, can enable it;
+the SSR switch refuses the same action with an error flash.
 
 **Grant-target validation (#168 gap 3).** Every REST grant list — server `share_user_ids` and
 virtual-profile create/`PATCH` alike — must name existing, **active** accounts. An unknown,
@@ -724,8 +735,10 @@ Both are scoped like the server CRUD surface: an admin sees every server, a norm
   REST `/enable`, the PATCH `enabled` field, and the SSR Enable form all refuse (409 / error
   flash) while the owner's account is inactive, so whoever triggered the disable cannot keep
   running the account's fleet while the owner is locked out of their own administration.
-  Reactivating the user does *not* auto-restore servers; an explicit per-server enable (by owner
-  or admin) is required, and is unblocked only once the owner is active. *Delete* anonymizes the
+  Reactivating the user does *not* auto-restore servers; an explicit per-server enable is
+  required, by **the server's owner alone** — an admin may disable a foreign server but never
+  enable it (#194, `403`, checked before the account check so nobody is told to reactivate a user
+  in order to do something they still cannot do). *Delete* anonymizes the
   user into a tombstone, revokes their keys (cache cleared), tombstones their servers and their
   virtual profiles, and deletes grants *to* them. All four gaps that audit found are now implemented
   (#168), in one cascade (`admin/cascade.py`):

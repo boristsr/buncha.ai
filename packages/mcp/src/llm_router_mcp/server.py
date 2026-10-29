@@ -105,6 +105,11 @@ def build_server(client: RouterClient) -> MCPServer:
     ) -> dict[str, Any]:
         """Edit a server's settings. Only the fields you pass are changed.
 
+        Enabled (#33, #194): `enabled=false` takes any server out of rotation, including one you
+        do not own. Switching a foreign server back on is the owner's call — a `true` that would
+        flip a disabled foreign server answers 403; echoing `true` for a server that is already
+        enabled is a no-op and still applies your other fields.
+
         Model availability (#99): model_access_mode = blocklist (all discovered except the
         selected), allowlist (only the selected), or disabled (none). model_selection replaces
         the selected ids — BARE engine ids as the server advertises them (the list_models tool
@@ -142,12 +147,21 @@ def build_server(client: RouterClient) -> MCPServer:
 
     @mcp.tool()
     async def enable_server(server_id: int) -> dict[str, Any]:
-        """Re-enable a disabled server so it becomes routable again."""
+        """Re-enable a disabled server so it becomes routable again.
+
+        Only the server's owner may call this (#194). An admin running the fleet may disable,
+        un-share, revoke or delete someone else's server, but enabling it spends that owner's
+        resources on a decision they were not part of, so it answers 403.
+        """
         return await client.enable_server(server_id)
 
     @mcp.tool()
     async def disable_server(server_id: int) -> dict[str, Any]:
-        """Take a server out of rotation without deleting it (in-flight streams finish)."""
+        """Take a server out of rotation without deleting it (in-flight streams finish).
+
+        Allowed on a server you do not own (#194): stopping a foreign server protects the
+        cluster. The owner is the only one who can put it back.
+        """
         return await client.disable_server(server_id)
 
     @mcp.tool()

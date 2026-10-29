@@ -1419,6 +1419,15 @@ async def servers_set_enabled(
     if server is None:
         return await _redirect(request, "/servers", category="error", message="Server not found.")
     want_enabled = enabled == "true"
+    if want_enabled and server.owner_id != user.id:
+        # #194: the switch is a lever over someone's machine. An admin (or a grantee) may take a
+        # server off the cluster, but only its owner puts it back; the card renders the switch to a
+        # non-owner only while the server is still enabled, so this is the defensive half.
+        return await _redirect(
+            request, "/servers", category="error",
+            message="Only the owner can enable this server. You may disable it, but putting "
+                    "someone else's machine back into rotation is their decision (#194).",
+        )
     if want_enabled and not await owner_account_active(db, server.owner_id):
         # #142 revisit: no user, no server — a disabled owner's servers stay disabled until the
         # account is reactivated, so nobody who disabled the account can keep running its fleet.

@@ -15,6 +15,13 @@ server actually going away (tunnel close, revoke, delete) fails queued waiters w
 REST endpoint, PATCH field, or SSR form — may flip a server back on while its owner's account
 is disabled. Reactivating the owner unblocks a deliberate per-server enable; servers are never
 auto-restored. The tests at the end pin this policy.
+
+#194 narrows *who* may flip that switch. Turning a server on spends the machine's owner
+resources, so enabling belongs to the owner alone: an admin may take a foreign server **off**
+the cluster (`disable`, un-share, revoke, delete) but every enable surface answers 403 for a
+non-owner, and the card renders a switch to a non-owner only while the server is still enabled —
+the disable lever. The account guard above is now defence in depth behind it, so it is pinned
+against the owner's own inactive account rather than an admin.
 """
 from __future__ import annotations
 
@@ -22,18 +29,21 @@ import asyncio
 import os
 import uuid
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
+from llm_router.admin.servers import _set_enabled
 from llm_router.auth.keys import KeyPrincipal
 from llm_router.db import get_session_factory
 from llm_router.main import app
-from llm_router.models import ConnectMode, KeyPriority, Server, User
+from llm_router.models import ConnectMode, KeyPriority, Server, ServerUser, ShareScope, User
 from llm_router.proxy.eligibility import authorized_servers
 from llm_router.routing.scheduler import acquire_slot, scheduler_registry
 
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+USER_PASS = "passw0rd123"
 DEAD_ENGINE = "http://127.0.0.1:59999"
 
 
@@ -46,6 +56,18 @@ def _login(client: TestClient) -> None:
         follow_redirects=False,
     )
     assert r.status_code == 303
+
+
+def _login_as(client: TestClient, username: str, password: str = USER_PASS) -> None:
+    """Log a non-admin account into the cookie session (its own cards, its own rights)."""
+    client.get("/login")
+    token = client.cookies.get("lr_csrf")
+    r = client.post(
+        "/login",
+        data={"username": username, "password": password, "csrf_token": token},
+        follow_redirects=False,
+    )
+    assert r.status_code == 303, f"login failed for {username}"
 
 
 def _csrf(client: TestClient) -> str:
@@ -84,11 +106,12 @@ def _enabled_flag(server_id: int) -> bool:
     return asyncio.run(_go())
 
 
-def _create_user(client: TestClient) -> int:
-    """Create a normal (non-admin) account through the REST surface; return its id."""
+def _create_user_named(client: TestClient, username: str) -> int:
+    """Create a normal (non-admin) account with a name the test can log back in as — the owner
+    acting on their own server, or a grantee reading a shared card (#194)."""
     r = client.post(
         "/admin/api/v1/users",
-        json={"username": f"casc-{uuid.uuid4().hex[:8]}", "password": "passw0rd123"},
+        json={"username": username, "password": USER_PASS},
     )
     assert r.status_code == 201
     return r.json()["id"]
@@ -110,6 +133,32 @@ def _seed_direct_server(owner_id: int) -> int:
             return srv.id
 
     return asyncio.run(_go())
+
+
+def _share_to(user_id: int, server_id: int) -> None:
+    """Grant one account access to a server the way an owner's sharing edit does (#141's shape:
+    `specific` scope plus one grant row), so the test can read the card as a grantee."""
+
+    async def _go() -> None:
+        factory = get_session_factory()
+        async with factory() as session:
+            srv = await session.get(Server, server_id)
+            assert srv is not None
+            srv.share_scope = ShareScope.specific
+            session.add(srv)
+            session.add(ServerUser(server_id=server_id, user_id=user_id))
+            await session.commit()
+
+    asyncio.run(_go())
+
+
+def _card(html: str, server_id: int) -> str:
+    """One server card's markup, so a switch assertion cannot be satisfied by another server's
+    card on the same page (the per-server stats table above the cards prints the same `#id`)."""
+    i = html.index(f'</strong> <span class="muted">#{server_id}</span>')
+    start = html.rindex('class="card server-card server-row"', 0, i)
+    end = html.find('class="card server-card server-row"', i)
+    return html[start:end if end != -1 else len(html)]
 
 
 def _eligible_server_ids(user_id: int) -> list[int]:
@@ -258,13 +307,14 @@ def test_ssr_toggle_flips_flag_and_shows_disabled_badge():
 
 
 # --------------------------------------------------------------------------- owner-disable cascade (#142)
-def test_rest_disable_cascades_and_enable_blocked_behind_disabled_owner():
+def test_rest_disable_cascades_and_no_auto_restore():
     """No user, no server (REST half): deactivating an account disables its live servers in the
-    same transaction, both REST enable surfaces refuse them until the owner is active again, and
-    reactivation never auto-restores a server — re-enabling is explicit."""
+    same transaction, an admin may still disable them afterwards (idempotent), reactivation never
+    auto-restores one, and the switch back on belongs to the owner (#194)."""
+    owner = f"casc-rest-{uuid.uuid4().hex[:8]}"
     with TestClient(app) as c:
         _login(c)
-        uid = _create_user(c)
+        uid = _create_user_named(c, owner)
         sid = _seed_direct_server(uid)
         other = _seed_direct_server(_user_id_by_name(ADMIN_USER))  # another owner's fleet
 
@@ -278,33 +328,126 @@ def test_rest_disable_cascades_and_enable_blocked_behind_disabled_owner():
 
     with TestClient(app) as c:
         _login(c)
-        # Both REST enable surfaces refuse while the owner's account is disabled…
-        r = c.post(f"/admin/api/v1/servers/{sid}/enable")
-        assert r.status_code == 409 and "owner" in r.json()["detail"].lower()
-        r = c.patch(f"/admin/api/v1/servers/{sid}", json={"enabled": True})
-        assert r.status_code == 409
+        # #194: an admin is refused on the enable surfaces whatever the account's state, so the
+        # cascade can never be undone by whoever triggered it.
+        assert c.post(f"/admin/api/v1/servers/{sid}/enable").status_code == 403
+        assert c.patch(f"/admin/api/v1/servers/{sid}", json={"enabled": True}).status_code == 403
         assert _enabled_flag(sid) is False
 
         # …disabling remains allowed (idempotent), and other owners' servers are untouched.
         assert c.patch(f"/admin/api/v1/servers/{sid}", json={"enabled": False}).status_code == 200
         assert _enabled_flag(other) is True
 
-        # Reactivation unblocks a deliberate enable but does not auto-restore.
+        # Reactivation unblocks an explicit enable but does not auto-restore.
         assert c.patch(f"/admin/api/v1/users/{uid}", json={"is_active": True}).status_code == 200
         assert _enabled_flag(sid) is False
-        on = c.post(f"/admin/api/v1/servers/{sid}/enable")
+
+    with TestClient(app) as o:
+        _login_as(o, owner)  # the owner, in their own fleet
+        on = o.post(f"/admin/api/v1/servers/{sid}/enable")
         assert on.status_code == 200 and on.json()["enabled"] is True
 
     assert sid in _eligible_server_ids(uid)  # candidate again after explicit enable
 
 
-def test_ssr_toggle_cascades_and_web_enable_blocked_behind_disabled_owner():
-    """No user, no server (web half): the users-page deactivation disables the account's
-    servers, and the servers-page Enable form refuses to flip them back while the owner is
-    disabled — the actor who disabled the account cannot keep running its fleet."""
+def test_the_inactive_owner_account_still_blocks_enable_from_inside():
+    """#142's account guard is defence in depth behind #194: a non-owner is refused first, and a
+    disabled owner cannot authenticate to reach an enable surface at all. Called from inside the
+    handler as its owner, the guard still refuses — an inactive account's fleet stays down."""
+    owner_name = f"casc-guard-{uuid.uuid4().hex[:8]}"
     with TestClient(app) as c:
         _login(c)
-        uid = _create_user(c)
+        uid = _create_user_named(c, owner_name)
+        sid = _seed_direct_server(uid)
+        assert c.patch(f"/admin/api/v1/users/{uid}", json={"is_active": False}).status_code == 200
+
+    async def _go() -> None:
+        factory = get_session_factory()
+        async with factory() as session:
+            owner = await session.get(User, uid)
+            assert owner is not None
+            with pytest.raises(Exception) as exc:
+                await _set_enabled(sid, owner, session, True)
+            assert exc.value.status_code == 409  # type: ignore[attr-defined]
+
+    asyncio.run(_go())
+    assert _enabled_flag(sid) is False
+
+
+# --------------------------------------------------------------------------- authority (#194)
+def test_an_admin_may_disable_a_foreign_server_but_never_enable_it():
+    """#194: an admin runs the router, not someone else's machine. The off-direction is theirs
+    (it protects the cluster); the on-direction is the owner's, because switching a server on
+    spends resources its owner never agreed to. Both REST surfaces and the web form refuse, and
+    the card shows a non-owner only the lever they may actually pull."""
+    owner = f"own-{uuid.uuid4().hex[:8]}"
+    grantee = f"grn-{uuid.uuid4().hex[:8]}"
+    with TestClient(app) as c:
+        _login(c)
+        uid = _create_user_named(c, owner)
+        gid = _create_user_named(c, grantee)
+        sid = _seed_direct_server(uid)
+        _share_to(gid, sid)
+
+        # Off is allowed: the explicit endpoint, and the PATCH field.
+        off = c.post(f"/admin/api/v1/servers/{sid}/disable")
+        assert off.status_code == 200 and off.json()["enabled"] is False
+        assert _enabled_flag(sid) is False
+
+        # On is not: both REST enable surfaces refuse a non-owner, and say who may.
+        on = c.post(f"/admin/api/v1/servers/{sid}/enable")
+        assert on.status_code == 403 and "owner" in on.json()["detail"].lower()
+        patch = c.patch(f"/admin/api/v1/servers/{sid}", json={"enabled": True})
+        assert patch.status_code == 403 and "owner" in patch.json()["detail"].lower()
+        assert _enabled_flag(sid) is False
+
+        # The owner's own enable still works.
+    with TestClient(app) as o:
+        _login_as(o, owner)
+        assert o.post(f"/admin/api/v1/servers/{sid}/enable").status_code == 200
+
+    with TestClient(app) as c:
+        _login(c)
+        # A read-modify-write round trip that echoes `enabled: true` for a server already enabled
+        # is not a switch-on: the admin's other field still lands (#141's narrowing edits, and
+        # agents that POST back what a GET returned, keep working).
+        echo = c.patch(f"/admin/api/v1/servers/{sid}", json={"enabled": True, "max_concurrent": 3})
+        assert echo.status_code == 200
+        assert echo.json()["max_concurrent"] == 3 and echo.json()["enabled"] is True
+
+        # The card hands a non-owner the disable lever while the server is up…
+        card = _card(c.get("/servers").text, sid)
+        assert f"/servers/{sid}/enabled" in card and 'aria-checked="true"' in card
+
+        # …and no switch at all once it is down, with the badge saying who can bring it back.
+        r = c.post(f"/servers/{sid}/enabled", data={"enabled": "false", "csrf_token": _csrf(c)},
+                   follow_redirects=False)
+        assert r.status_code == 303
+        assert _enabled_flag(sid) is False
+        card = _card(c.get("/servers").text, sid)
+        assert f"/servers/{sid}/enabled" not in card
+        assert "Only its owner can put it back in rotation" in card
+
+        # The web form refuses an enable even though no card offers it.
+        r = c.post(f"/servers/{sid}/enabled", data={"enabled": "true", "csrf_token": _csrf(c)},
+                   follow_redirects=True)
+        assert _enabled_flag(sid) is False
+        assert "Only the owner can enable this server" in r.text
+
+        # A grantee gets no switch in either direction.
+    with TestClient(app) as g:
+        _login_as(g, grantee)
+        assert f"/servers/{sid}/enabled" not in _card(g.get("/servers").text, sid)
+
+
+def test_ssr_toggle_cascades_and_enable_is_the_owners_call_on_the_web_too():
+    """No user, no server (web half) plus #194: the users-page deactivation disables the account's
+    servers, the servers-page Enable form refuses an admin who does not own the server, nothing is
+    auto-restored on reactivation, and the owner's own card still carries the switch."""
+    owner = f"casc-web-{uuid.uuid4().hex[:8]}"
+    with TestClient(app) as c:
+        _login(c)
+        uid = _create_user_named(c, owner)
         sid = _seed_direct_server(uid)
 
         r = c.post(f"/users/{uid}/toggle-active", data={"csrf_token": _csrf(c)},
@@ -312,8 +455,24 @@ def test_ssr_toggle_cascades_and_web_enable_blocked_behind_disabled_owner():
         assert r.status_code == 303
         assert _enabled_flag(sid) is False  # deactivation cascaded to their server
 
-        # The Enable form is blocked behind the disabled account and says why.
+        # #194: the Enable form refuses a non-owner before the account check even matters.
         r = c.post(f"/servers/{sid}/enabled", data={"enabled": "true", "csrf_token": _csrf(c)},
                    follow_redirects=True)
         assert _enabled_flag(sid) is False
-        assert "Owner account is disabled" in r.text
+        assert "Only the owner can enable this server" in r.text
+
+        # Reactivating the account restores nothing by itself, and the admin's card for that
+        # server now offers no switch at all.
+        assert c.post(f"/users/{uid}/toggle-active", data={"csrf_token": _csrf(c)},
+                      follow_redirects=False).status_code == 303
+        assert _enabled_flag(sid) is False
+        assert f"/servers/{sid}/enabled" not in _card(c.get("/servers").text, sid)
+
+    with TestClient(app) as o:
+        _login_as(o, owner)
+        card = _card(o.get("/servers").text, sid)
+        assert f"/servers/{sid}/enabled" in card and ">Disabled<" in card  # their switch, off
+        r = o.post(f"/servers/{sid}/enabled", data={"enabled": "true", "csrf_token": _csrf(o)},
+                   follow_redirects=False)
+        assert r.status_code == 303
+        assert _enabled_flag(sid) is True  # explicit enable, by the owner

@@ -139,6 +139,9 @@
          models collapse behind a details element so the list stays scannable. #}
       <div class="card server-card server-row">
         {% set owned = user.is_admin or s.owner_id == user.id %}
+        {# #194: `owned` says whose operating detail this viewer may read (owner or admin);
+           `mine` says whose machine it is, which is the only test that may turn it on. #}
+        {% set mine = s.owner_id == user.id %}
         {% set server_models = models.get(s.id, []) %}
         {% set live_models = server_models | rejectattr('deleted_at') | list %}
         <div class="server-head">
@@ -149,7 +152,7 @@
           {# #115: a degraded engine is an engine the health monitor cannot reach — the badge
              says "unreachable" (the title keeps the technical term + when the retry happens). #}
           <span class="status status-{{ s.status.value }}" title="{% if s.status.value == 'degraded' %}degraded: the health monitor cannot reach this engine, so it is excluded from routing and retried automatically{% if s.backoff_until %} (next probe after {{ s.backoff_until | iso_utc }}){% endif %}{% endif %}">{{ s.status.value | status_label }}</span>
-          {% if not s.enabled %}<span class="status status-offline" title="disabled by its owner: nothing new is routed here, while requests already running or already waiting in this server's queue finish on their own — disabling drains it rather than cutting it off (#114, #124)">disabled</span>{% endif %}
+          {% if not s.enabled %}<span class="status status-offline" title="disabled by its owner: nothing new is routed here, while requests already running or already waiting in this server's queue finish on their own — disabling drains it rather than cutting it off (#114, #124){% if not mine %} Only its owner can put it back in rotation: an admin may take a server off the cluster, never enable it (#194).{% endif %}">disabled</span>{% endif %}
           {# #98: mode badge — visible without expanding the settings form. #206: it is part of how
              the owner runs the engine, so a grantee does not get it (their stats row reads
              "not shown to you" for the same reason). #}
@@ -174,10 +177,14 @@
                `owned` branch above already shows them the fleet, and admins can act on the owner. #}
             <span class="muted">{{ s.connect_mode.value }} · shared</span>
           {% endif %}
-          {% if owned %}
+          {% if owned and (mine or s.enabled) %}
             {# #140: the operator gate is now a slider switch — state at a glance (knob right +
                green = enabled), click submits the flip. role=switch keeps it announced as a
-               toggle; the title still states what the flip does. #}
+               toggle; the title still states what the flip does.
+               #194: a viewer who is not the owner — an admin, since a grantee never reaches this
+               branch — gets the switch only while the server is still enabled, i.e. the disable
+               lever. There is no Enable control on a foreign card, so the UI never offers an
+               action the handler would refuse. #}
             <form method="post" action="/servers/{{ s.id }}/enabled" class="inline server-quick">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
               <input type="hidden" name="enabled" value="{{ 'false' if s.enabled else 'true' }}">
