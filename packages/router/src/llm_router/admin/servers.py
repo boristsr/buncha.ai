@@ -5,6 +5,11 @@ once), and returns the copy-paste agent Docker command. Also covers the Phase 8 
 surface: settings editing (name/engine URL/max-concurrent/node type/share scope), token
 regeneration and revocation, and soft (tombstone) deletion that anonymizes the server
 while preserving its metrics and request attribution (§16.8).
+
+On a server the caller does not own, #141 (sharing may only narrow) and #243 (an admin may
+only reduce, never re-point or re-credential the engine; every accepted edit is recorded)
+are enforced here by the shared checks in ``server_authority.py`` and ``sharing.py``, and
+``GET /{id}/edits`` reads the resulting audit trail.
 """
 from __future__ import annotations
 
@@ -31,6 +36,7 @@ from ..schemas.admin import (
     ServerConnectOut,
     ServerCreate,
     ServerCreated,
+    ServerEditOut,
     ServerModelAvailabilityOut,
     ServerOut,
     ServerUpdate,
@@ -38,6 +44,15 @@ from ..schemas.admin import (
 from ..tunnel.registry import registry
 from .cascade import owner_account_active, tombstone_server
 from .name_checks import free_server_name, server_name_taken
+from .server_authority import (
+    ServerChanges,
+    describe,
+    edit_history,
+    foreign_edit_refusal,
+    record_edit,
+    snapshot,
+    token_mint_refusal,
+)
 from .sharing import sharing_widen_check, validate_share_targets
 
 router = APIRouter(prefix="/admin/api/v1/servers", tags=["admin-servers"])
@@ -292,6 +307,31 @@ async def server_models(
     ]
 
 
+@router.get("/{server_id}/edits", response_model=list[ServerEditOut])
+async def server_edits(
+    server_id: int,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(session_scope),
+    limit: int = Query(50, ge=1, le=200),
+) -> list[ServerEditOut]:
+    """Administrator edits this server received while its owner was not in the room (#243 D).
+
+    One row per accepted change made by an actor who is **not** the owner — an owner editing their
+    own server is not an event worth telling anyone about — newest first, carrying who did it, when,
+    and what changed as plain sentences ("max concurrent 8 to 3", "took the server out of
+    rotation"). Revocation, deletion and a forced re-probe appear here too, since those are admin
+    levers an owner cannot see any other way. The actor's username is the one they had at the time,
+    so renaming or deleting an account afterwards does not rewrite history.
+
+    Owner-or-admin only, like the rest of this server's operating detail: a user the server is
+    merely shared with gets 404. A tombstoned server still answers — its history is precisely what
+    its owner and an admin need to be able to read after the fact, which is why the rows survive the
+    anonymization instead of going with it.
+    """
+    server = await _get_owned(server_id, user, db, include_deleted=True)
+    return [ServerEditOut(**row) for row in await edit_history(db, server.id, limit=limit)]
+
+
 @router.get("/{server_id}/connect-instructions", response_model=ServerConnectOut)
 async def connect_instructions(
     server_id: int,
@@ -350,6 +390,29 @@ async def update_server(
     db: AsyncSession = Depends(session_scope),
 ) -> ServerOut:
     server = await _get_owned(server_id, user, db)
+    # #243: everything an admin may not do to someone else's server is refused BEFORE any column is
+    # touched, so a partly-valid payload writes nothing at all. Sharing is checked separately below
+    # (#141 owns that rule and its wording).
+    changes = ServerChanges(
+        name=payload.name.strip() if payload.name is not None else None,
+        display_name=payload.display_name,
+        engine_url=payload.engine_url,
+        max_concurrent=payload.max_concurrent,
+        node_type=payload.node_type,
+        single_model_mode=payload.single_model_mode,
+        allow_nested_router=payload.allow_nested_router,
+        protocols=payload.protocols,
+        model_access_mode=payload.model_access_mode,
+        model_selection=payload.model_selection,
+        share_scope=payload.share_scope,
+        share_user_ids=payload.share_user_ids,
+        enabled=payload.enabled,
+        upstream_api_key=payload.upstream_api_key,
+    )
+    refusal = await foreign_edit_refusal(db, server, user.id, changes)
+    if refusal is not None:
+        raise HTTPException(status_code=403, detail=refusal)
+    before = await snapshot(db, server)
     # #141: an admin editing someone else's server may narrow sharing (tighten the scope,
     # drop grantees) but never widen it; owners are unconstrained.
     if payload.share_scope is not None or payload.share_user_ids is not None:
@@ -457,6 +520,9 @@ async def update_server(
     if (url_changed or override_changed) and server.connect_mode == ConnectMode.direct:
         await discover_server(server_id, force_reprobe=True)
         await db.refresh(server)
+    # #243 D: an accepted change to someone else's server leaves a record and a notification. The
+    # snapshot was taken before the write, so the summary states old → new rather than guessing.
+    await record_edit(db, server, user, describe(before, changes))
     return _to_out(server, await _model_count(db, server))
 
 
@@ -468,6 +534,11 @@ async def regenerate_token(
     db: AsyncSession = Depends(session_scope),
 ) -> ServerCreated:
     server = await _get_owned(server_id, user, db)
+    # #243 A: minting a token is not an admin lever. `revoke` below stays open to an admin because
+    # it only stops the server; regeneration creates a credential and the command to run it.
+    refusal = token_mint_refusal(server, user.id)
+    if refusal is not None:
+        raise HTTPException(status_code=403, detail=refusal)
     if server.connect_mode != ConnectMode.tunnel:
         raise HTTPException(status_code=400, detail="Only tunnel servers have tokens")
     settings = get_settings()
@@ -495,6 +566,9 @@ async def revoke_server(
     await db.commit()
     await db.refresh(server)
     await _close_live(server_id)
+    # #243 D: revocation is deliberately still an admin lever — it stops a server without taking it
+    # over — so it is recorded, and the owner learns their machine was switched off.
+    await record_edit(db, server, user, [], action="revoked its tunnel token: its agent can no longer connect")
     return _to_out(server, await _model_count(db, server))
 
 
@@ -533,10 +607,18 @@ async def _set_enabled(server_id: int, user: User, db: AsyncSession, enabled: bo
             status_code=409,
             detail="Cannot enable this server: its owner's account is disabled. Reactivate the user first.",
         )
+    was_enabled = server.enabled
     server.enabled = enabled
     db.add(server)
     await db.commit()
     await db.refresh(server)
+    # #243 D: an admin switching a foreign server off is the one enable/disable direction they own
+    # (#194), so it is recorded — an owner who sees `disabled` on their card can read who did it.
+    # A repeated disable of an already-disabled server changed nothing, so it announces nothing.
+    if not enabled and was_enabled:
+        await record_edit(
+            db, server, user, [], action="took it out of rotation (#194): only its owner can put it back"
+        )
     return _to_out(server, await _model_count(db, server))
 
 
@@ -588,6 +670,12 @@ async def refresh_server(
     if not await discover_server(server_id, force_reprobe=True):
         raise HTTPException(status_code=502, detail="Engine unreachable; refresh failed")
     await db.refresh(server)
+    # #243 D: a forced re-probe by someone else rewrites the owner's rows — context lengths,
+    # capabilities, tombstoned models, the observed protocol set — so it is recorded even though no
+    # operator setting was edited.
+    await record_edit(
+        db, server, user, [], action="forced a model re-probe (#81): the engine's answers rewrote its model rows"
+    )
     return _to_out(server, await _model_count(db, server))
 
 
@@ -600,4 +688,8 @@ async def delete_server(
     server = await _get_owned(server_id, user, db, include_deleted=True)
     await tombstone_server(db, server.id)  # #168 gap 1: tombstone now also closes the live tunnel socket
     await db.commit()
+    # #243 D: deletion is an admin lever an owner cannot undo and cannot see coming, so it is the
+    # most important foreign action to record. The row survives the tombstone (analytics keeps the
+    # server), and `/edits` stays readable with `include_deleted`, so this is findable afterwards.
+    await record_edit(db, server, user, [], action="deleted the server (tombstone, #168)")
     return Response(status_code=204)

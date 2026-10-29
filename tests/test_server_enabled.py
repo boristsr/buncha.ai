@@ -138,6 +138,17 @@ def _enabled_flag(server_id: int) -> bool:
     return asyncio.run(_go())
 
 
+def _field(server_id: int, attr: str) -> object:
+    """One column of a server row, read directly — for asserting a refused edit wrote nothing."""
+
+    async def _go() -> object:
+        factory = get_session_factory()
+        async with factory() as session:
+            return getattr(await session.get(Server, server_id), attr)
+
+    return asyncio.run(_go())
+
+
 def _create_user_named(client: TestClient, username: str) -> int:
     """Create a normal (non-admin) account with a name the test can log back in as — the owner
     acting on their own server, or a grantee reading a shared card (#194)."""
@@ -446,10 +457,30 @@ def test_an_admin_may_disable_a_foreign_server_but_never_enable_it():
         _login(c)
         # A read-modify-write round trip that echoes `enabled: true` for a server already enabled
         # is not a switch-on: the admin's other field still lands (#141's narrowing edits, and
-        # agents that POST back what a GET returned, keep working).
-        echo = c.patch(f"/admin/api/v1/servers/{sid}", json={"enabled": True, "max_concurrent": 3})
+        # agents that POST back what a GET returned, keep working). #243 C3 keeps the *down*
+        # direction of node type an admin lever, so that is what lands here.
+        echo = c.patch(f"/admin/api/v1/servers/{sid}", json={"enabled": True, "node_type": "slow"})
         assert echo.status_code == 200
-        assert echo.json()["max_concurrent"] == 3 and echo.json()["enabled"] is True
+        assert echo.json()["node_type"] == "slow" and echo.json()["enabled"] is True
+
+        # #243 C3: the same round trip may not ask *more* of someone else's machine. The server's
+        # admission cap is 1 (#145's default), so raising it is refused outright — and the refusal
+        # says why, rather than quietly clamping the number.
+        up = c.patch(f"/admin/api/v1/servers/{sid}", json={"max_concurrent": 3})
+        assert up.status_code == 403 and "reduce" in up.json()["detail"].lower()
+        assert _field(sid, "max_concurrent") == 1
+
+        # Echoing the current cap is not a change and lands fine.
+        same = c.patch(f"/admin/api/v1/servers/{sid}", json={"max_concurrent": 1})
+        assert same.status_code == 200 and same.json()["max_concurrent"] == 1
+
+        # #243 D: the label edit above is recorded, so the owner can see who changed their server.
+        edits = c.get(f"/admin/api/v1/servers/{sid}/edits").json()
+        assert edits and edits[0]["actor_name"] == ADMIN_USER
+        assert any("node type auto to slow" in " ".join(row["changes"]) for row in edits)
+        assert any(
+            "took it out of rotation" in " ".join(row["changes"]) for row in edits
+        )  # the disable above is recorded too (#194's admin lever)
 
         # The card hands a non-owner the disable lever while the server is up…
         card = _card(c.get("/servers").text, sid)

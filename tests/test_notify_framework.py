@@ -26,7 +26,14 @@ from llm_router.config import get_settings
 from llm_router.db import get_engine, get_session_factory
 from llm_router.main import app
 from llm_router.models import ConnectMode, RequestLog, Server, ServerStatus, User, utcnow
-from llm_router.notify import LoginStorm, ServerStatusChanged, TrafficSpike, UserRegistrationPending, notification_loop
+from llm_router.notify import (
+    LoginStorm,
+    ServerEditedByAdmin,
+    ServerStatusChanged,
+    TrafficSpike,
+    UserRegistrationPending,
+    notification_loop,
+)
 from llm_router.notify.detector import TrafficSpikeDetector
 from llm_router.notify.manager import NotificationManager
 from llm_router.notify.providers import LogProvider
@@ -276,9 +283,15 @@ def test_log_provider_accepts_every_catalog_event():
         TrafficSpike(window_s=60, requests=42, baseline_rpm=7.0, factor=3.0),
         UserRegistrationPending(username="pending-user"),
         LoginStorm(username="operator", failures=12, window_s=900),  # #244
+        # #243 D: tells a server's owner that an administrator changed it, and what changed.
+        ServerEditedByAdmin(
+            server_id=1, server_name="srv", actor_name="operator",
+            changes=["max concurrent 8 to 3", "hid 1 model(s): qwen-2-7b"],
+        ),
     ]
     assert [e.event_name for e in events] == [
         "server_status_changed", "traffic_spike", "user_registration_pending", "login_storm",
+        "server_edited_by_admin",
     ]
     assert all(isinstance(e.payload(), dict) and e.headline() for e in events)
 

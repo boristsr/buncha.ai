@@ -1,0 +1,651 @@
+"""#243: an administrator's authority over a server they do not own, and what a change leaves behind.
+
+The maintainer's answer splits the powers four ways, and each is pinned here from both the REST and
+the SSR surface:
+
+- **A — credentials are the owner's.** An admin cannot re-point `engine_url`, set or clear the engine
+  API key, or mint a tunnel token: those decide what the router talks to on someone else's hardware
+  and who can connect to it. `revoke` stays an admin lever (it stops the server and mints nothing),
+  and so does delete.
+- **B2 — names are the operator's.** `name` and `display_name` remain admin-editable, with the usual
+  slug and collision rules.
+- **C3 — an admin may only reduce.** Lowering concurrency, making the node less preferred, turning
+  single-model mode on, closing the nested-router gate, hiding models and disabling are accepted;
+  anything that asks *more* of the machine — or pins protocols the engine was never asked to speak —
+  is refused with the reason, not silently clamped.
+- **D — an accepted foreign edit is recorded and announced.** A `serveredit` row plus a
+  ``server_edited_by_admin`` notification, read back through ``GET /servers/{id}/edits`` and printed
+  on the owner's card.
+
+Round-trip echoes (an agent that PATCHes back what a GET returned, or a settings form re-submitting
+the card's current state) stay working: an unchanged field is not a touch, which is #194's precedent
+on `enabled`. The bulk config import keeps #141's shape — refused fields are logged and skipped, so a
+fleet export stays re-importable.
+"""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import os
+import uuid
+
+from fastapi.testclient import TestClient
+from sqlmodel import select
+
+from llm_router import models
+from llm_router.config import get_settings
+from llm_router.db import get_engine, get_session_factory
+from llm_router.main import app
+from llm_router.models import (
+    ConnectMode,
+    ModelStatus,
+    Server,
+    ServerEdit,
+    ServerModel,
+    ServerUser,
+    ShareScope,
+    User,
+)
+from llm_router.notify.manager import NotificationManager
+
+ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+USER_PASS = "passw0rd123"
+DEAD_ENGINE = "http://127.0.0.1:59999"
+OTHER_ENGINE = "http://127.0.0.1:59998"
+
+
+def _login(client: TestClient) -> None:
+    client.get("/login")
+    token = client.cookies.get("lr_csrf")
+    assert client.post(
+        "/login", data={"username": ADMIN_USER, "password": ADMIN_PASS, "csrf_token": token},
+        follow_redirects=False,
+    ).status_code == 303
+
+
+def _login_as(client: TestClient, username: str) -> None:
+    client.get("/login")
+    token = client.cookies.get("lr_csrf")
+    assert client.post(
+        "/login", data={"username": username, "password": USER_PASS, "csrf_token": token},
+        follow_redirects=False,
+    ).status_code == 303
+
+
+def _csrf(client: TestClient) -> str:
+    client.get("/servers")
+    return client.cookies.get("lr_csrf")
+
+
+def _create_user(client: TestClient, username: str) -> int:
+    r = client.post(
+        "/admin/api/v1/users",
+        json={"username": username, "password": USER_PASS, "is_admin": False},
+    )
+    assert r.status_code == 201, r.text
+    return r.json()["id"]
+
+
+def _user_id_by_name(username: str) -> int:
+    async def _go() -> int:
+        factory = get_session_factory()
+        async with factory() as session:
+            return (await session.exec(select(User).where(User.username == username))).first().id
+
+    return asyncio.run(_go())
+
+
+def _seed_server(
+    owner_id: int,
+    *,
+    connect_mode: ConnectMode = ConnectMode.direct,
+    max_concurrent: int = 8,
+    node: str = "fast",
+    model_ids: tuple[str, ...] = ("alpha", "beta"),
+    mode: str = "allowlist",
+    selection: tuple[str, ...] = ("alpha",),
+    single_model: bool = True,
+    nested: bool = True,
+    protocols: tuple[str, ...] = ("anthropic", "openai"),
+    engine_key: bool = True,
+) -> int:
+    """A foreign server in the shape #243's rules are interesting for.
+
+    Every knob starts away from its default, so both the allowed direction and the refused one can be
+    exercised without setup, and `protocols_json`/`model_selection_json` are real JSON — the columns
+    are parsed, not printed, by the code under test.
+    """
+    name = f"auth-{uuid.uuid4().hex[:8]}"
+
+    async def _go() -> int:
+        factory = get_session_factory()
+        async with factory() as session:
+            server = Server(
+                owner_id=owner_id, name=name, connect_mode=connect_mode, engine_url=DEAD_ENGINE,
+                max_concurrent=max_concurrent, node_type=node, model_access_mode=mode,
+                model_selection_json=json.dumps(list(selection)), single_model_mode=single_model,
+                allow_nested_router=nested, protocols_json=json.dumps(list(protocols)),
+                engine_api_key_enc="stored-ciphertext-placeholder" if engine_key else None,
+                tunnel_token_hash="old-hash" if connect_mode == ConnectMode.tunnel else None,
+            )
+            session.add(server)
+            await session.commit()
+            await session.refresh(server)
+            sid = server.id
+            for mid in model_ids:
+                session.add(ServerModel(server_id=sid, model_id=mid, status=ModelStatus.ready))
+            await session.commit()
+            return sid
+
+    return asyncio.run(_go())
+
+
+def _row(server_id: int) -> Server:
+    async def _go() -> Server:
+        factory = get_session_factory()
+        async with factory() as session:
+            return await session.get(Server, server_id)
+
+    return asyncio.run(_go())
+
+
+def _edit_rows(server_id: int) -> list[ServerEdit]:
+    async def _go() -> list[ServerEdit]:
+        factory = get_session_factory()
+        async with factory() as session:
+            return list(
+                (
+                    await session.exec(
+                        select(ServerEdit)
+                        .where(ServerEdit.server_id == server_id)
+                        .order_by(ServerEdit.id)
+                    )
+                ).all()
+            )
+
+    return asyncio.run(_go())
+
+
+def _grant(server_id: int, user_id: int) -> None:
+    """Share the server with one account the way an owner's sharing edit does (#141's shape), so a
+    grantee can be shown not to reach the audit trail."""
+
+    async def _go() -> None:
+        factory = get_session_factory()
+        async with factory() as session:
+            server = await session.get(Server, server_id)
+            server.share_scope = ShareScope.specific
+            session.add(server)
+            session.add(ServerUser(server_id=server_id, user_id=user_id))
+            await session.commit()
+
+    asyncio.run(_go())
+
+
+def _card(html: str, server_id: int) -> str:
+    """One server card's markup, anchored on its settings form.
+
+    The id is printed twice on the page (the per-server stats table above the cards shows the same
+    `#id`), and the card header re-renders when a label is set, so the form action is the only
+    per-card anchor that survives both.
+    """
+    i = html.index(f'action="/servers/{server_id}" class="server-form"')
+    start = html.rindex('class="card server-card server-row"', 0, i)
+    end = html.find('class="card server-card server-row"', i)
+    return html[start:end if end != -1 else len(html)]
+
+
+_FORM_KEYS = (
+    "csrf_token",
+    "full_settings",
+    "name",
+    "display_name",
+    "engine_url",
+    "max_concurrent",
+    "node_type",
+    "share_scope",
+    "share_user_ids",
+    "model_access_mode",
+    "model_selected",
+    "single_model_mode",
+    "allow_nested_router",
+    "protocols",
+)
+
+
+def _form(server: Server, client: TestClient, *, reduced: bool = False, **overrides: object) -> dict:
+    """The settings form as the card posts it: replace semantics on every field it renders.
+
+    ``reduced`` drops the fields an admin's card for someone else's server does not render — engine
+    URL, the protocol pin, single-model/nesting boxes, the engine key and the `full_settings` marker —
+    so the same POST shape a foreign card produces can be compared with a hand-crafted one that adds
+    those fields back.
+    """
+    data: dict = {
+        "csrf_token": _csrf(client),
+        "full_settings": "1",
+        "name": server.name,
+        "display_name": server.display_name or "",
+        "engine_url": server.engine_url,
+        "max_concurrent": str(server.max_concurrent),
+        "node_type": server.node_type.value,
+        "share_scope": server.share_scope.value,
+        "share_user_ids": [],
+        "model_access_mode": server.model_access_mode.value,
+        "model_selected": json.loads(server.model_selection_json or "[]"),
+        "single_model_mode": "true" if server.single_model_mode else None,
+        "allow_nested_router": "true" if server.allow_nested_router else None,
+        "protocols": json.loads(server.protocols_json or "[]"),
+    }
+    if reduced:
+        for key in ("full_settings", "engine_url", "single_model_mode", "allow_nested_router",
+                    "protocols"):
+            data.pop(key, None)
+    for key, value in overrides.items():
+        assert key in _FORM_KEYS, key
+        data[key] = value
+    # An unchecked checkbox is absent from a real POST, and an absent field means "unchanged" to the
+    # reduced form's rule, so None must not be encoded as an empty value.
+    return {k: v for k, v in data.items() if v is not None}
+
+
+class Capture:
+    """A notification provider that records everything it receives."""
+
+    name = "capture"
+
+    def __init__(self) -> None:
+        self.events: list = []
+
+    async def send(self, event) -> None:
+        self.events.append(event)
+
+
+def _fresh_bus(monkeypatch) -> tuple[NotificationManager, Capture]:
+    bus = NotificationManager()
+    cap = Capture()
+    bus.register(cap)
+    monkeypatch.setattr("llm_router.notify.manager._MANAGER", bus)
+    return bus, cap
+
+
+@contextlib.contextmanager
+def _settings(**values):
+    settings = get_settings()
+    old = {key: getattr(settings, key) for key in values}
+    for key, value in values.items():
+        setattr(settings, key, value)
+    try:
+        yield
+    finally:
+        for key, value in old.items():
+            setattr(settings, key, value)
+
+
+def _ensure_tables() -> None:
+    async def _go() -> None:
+        engine = get_engine()
+        async with engine.begin() as conn:
+            await conn.run_sync(models.SQLModel.metadata.create_all)
+
+    asyncio.run(_go())
+
+
+# --------------------------------------------------------------------------- A: the connection
+def test_an_admin_cannot_re_point_or_re_credential_someone_elses_engine():
+    """Answer A: engine_url, the stored engine key and the tunnel token are the owner's. Each refusal
+    names the field and why, and writes nothing; revoke stays an admin lever because it mints
+    nothing."""
+    _ensure_tables()
+    owner = f"own-{uuid.uuid4().hex[:8]}"
+    with TestClient(app) as c:
+        _login(c)
+        uid = _create_user(c, owner)
+        sid = _seed_server(uid, connect_mode=ConnectMode.tunnel)
+        before = _row(sid)
+
+        url = c.patch(f"/admin/api/v1/servers/{sid}", json={"engine_url": OTHER_ENGINE})
+        assert url.status_code == 403 and "owner" in url.json()["detail"].lower()
+        key = c.patch(f"/admin/api/v1/servers/{sid}", json={"upstream_api_key": "sk-anything"})
+        assert key.status_code == 403
+        clear = c.patch(f"/admin/api/v1/servers/{sid}", json={"upstream_api_key": ""})
+        assert clear.status_code == 403  # reading is not theirs, so neither is wiping
+        mint = c.post(f"/admin/api/v1/servers/{sid}/regenerate-token")
+        assert mint.status_code == 403 and "token" in mint.json()["detail"].lower()
+
+        assert _row(sid).engine_url == DEAD_ENGINE
+        assert _row(sid).engine_api_key_enc == before.engine_api_key_enc
+        assert _row(sid).tunnel_token_hash == "old-hash"
+        assert _edit_rows(sid) == []  # a refused edit leaves no record for anyone to read
+
+        # Stopping the server without taking it over stays an admin lever, and it is recorded.
+        rev = c.post(f"/admin/api/v1/servers/{sid}/revoke")
+        assert rev.status_code == 200 and _row(sid).tunnel_token_hash is None
+        assert "revoked its tunnel token" in _edit_rows(sid)[0].changes_json
+
+        # The owner keeps all three.
+    with TestClient(app) as o:
+        _login_as(o, owner)
+        assert o.patch(
+            f"/admin/api/v1/servers/{sid}", json={"engine_url": OTHER_ENGINE}
+        ).status_code == 200
+        assert o.post(f"/admin/api/v1/servers/{sid}/regenerate-token").status_code == 200
+        assert _row(sid).engine_url == OTHER_ENGINE
+        assert _row(sid).tunnel_token_hash != "old-hash"
+        assert len(_edit_rows(sid)) == 1  # the owner's own edit adds nothing to the trail
+
+
+def test_the_web_card_gives_an_admin_neither_the_connection_fields_nor_the_token_button():
+    """The reduced card omits engine URL, the protocol pin, the engine key and Regenerate token, and
+    says why; a hand-crafted POST naming those fields — even with the owner's form marker — is
+    refused before anything is written."""
+    _ensure_tables()
+    owner = f"own-web-{uuid.uuid4().hex[:8]}"
+    with TestClient(app) as c:
+        _login(c)
+        uid = _create_user(c, owner)
+        sid = _seed_server(uid, connect_mode=ConnectMode.tunnel)
+        server = _row(sid)
+
+        card = _card(c.get("/servers").text, sid)
+        assert 'name="engine_url"' not in card
+        assert 'name="full_settings"' not in card
+        assert 'name="upstream_api_key"' not in card
+        assert "Regenerate token" not in card
+        assert "belongs to another user" in card
+        # The credential is reported as state, never as a control.
+        assert "Engine API key: <strong>stored</strong>" in card
+
+        # The reduced form may lower the cap, and it lands.
+        c.post(
+            f"/servers/{sid}",
+            data=_form(server, c, reduced=True, max_concurrent="3"),
+            follow_redirects=False,
+        )
+        assert "Server updated." in c.get("/servers").text
+        assert _row(sid).max_concurrent == 3
+
+        # A field the reduced form does not render is *inert*, not merely unchecked: adding it to
+        # the POST by hand changes nothing, because the handler only reads it when the marker that the
+        # owner's form sends is present.
+        c.post(
+            f"/servers/{sid}",
+            data=_form(server, c, reduced=True, engine_url=OTHER_ENGINE, max_concurrent="3"),
+            follow_redirects=False,
+        )
+        assert "Server updated." in c.get("/servers").text
+        assert _row(sid).engine_url == DEAD_ENGINE
+        assert _row(sid).protocols_json == json.dumps(["anthropic", "openai"])
+
+        # With the owner's marker the handler *would* write that field, so the authority rule refuses
+        # the whole edit rather than applying the half it likes.
+        c.post(
+            f"/servers/{sid}",
+            data=_form(server, c, engine_url=OTHER_ENGINE, max_concurrent="3"),
+            follow_redirects=False,
+        )
+        assert "may change its engine URL, engine API key" in c.get("/servers").text
+        assert _row(sid).engine_url == DEAD_ENGINE
+
+        # Regenerate is not offered to the admin and refuses them anyway.
+        c.post(f"/servers/{sid}/regenerate", data={"csrf_token": _csrf(c)}, follow_redirects=False)
+        assert "may mint a fresh tunnel token" in c.get("/servers").text
+        assert _row(sid).tunnel_token_hash == "old-hash"
+
+    with TestClient(app) as o:
+        _login_as(o, owner)
+        card = _card(o.get("/servers").text, sid)
+        assert 'name="engine_url"' in card and 'name="full_settings"' in card
+        assert "Regenerate token" in card
+
+
+# --------------------------------------------------------------------------- B2: names
+def test_an_admin_may_rename_a_foreign_server_and_the_rules_still_apply():
+    """Answer B2: renaming is how a fleet gets identified, so an admin keeps it — with the slug and
+    collision checks intact, and with the public-id consequence recorded for the owner to read."""
+    _ensure_tables()
+    owner = f"own-ren-{uuid.uuid4().hex[:8]}"
+    with TestClient(app) as c:
+        _login(c)
+        uid = _create_user(c, owner)
+        sid = _seed_server(uid)
+        other_sid = _seed_server(uid)
+        old_name = _row(sid).name
+        other_name = _row(other_sid).name
+
+        bad = c.patch(f"/admin/api/v1/servers/{sid}", json={"name": "not a slug"})
+        assert bad.status_code == 422
+        clash = c.patch(f"/admin/api/v1/servers/{sid}", json={"name": other_name})
+        assert clash.status_code == 409
+        assert _row(sid).name == old_name
+
+        new_name = f"renamed-{uuid.uuid4().hex[:8]}"
+        ok = c.patch(
+            f"/admin/api/v1/servers/{sid}", json={"name": new_name, "display_name": "rack two"}
+        )
+        assert ok.status_code == 200 and ok.json()["name"] == new_name
+        row = _edit_rows(sid)[0]
+        assert f"renamed '{old_name}' to '{new_name}'" in row.changes_json
+        assert "rack two" in row.changes_json
+
+        # The no-JavaScript name roll (#220) is an admin lever too; a typed name is not rollable.
+        c.post(
+            f"/servers/{sid}/roll-name", data={"csrf_token": _csrf(c)}, follow_redirects=False
+        )
+        assert "is a name you chose, not a generated one" in c.get("/servers").text
+        assert _row(sid).name == new_name
+
+
+# --------------------------------------------------------------------------- C3: reduce only
+def test_an_admin_may_only_ask_less_of_someone_elses_machine():
+    """Answer C3, field by field. Every widening is refused and changes nothing; every reduction is
+    accepted; an unchanged echo of a field is not a touch (#194's precedent)."""
+    _ensure_tables()
+    owner = f"own-red-{uuid.uuid4().hex[:8]}"
+    with TestClient(app) as c:
+        _login(c)
+        uid = _create_user(c, owner)
+        sid = _seed_server(uid)
+
+        refused = [
+            {"max_concurrent": 12},  # more admission slots
+            {"single_model_mode": False},  # admits more models at once
+            {"max_concurrent": 9, "single_model_mode": False},  # two widenings named in one refusal
+            {"protocols": ["openai"]},  # a pin nobody owns (#192 stays the owner's)
+            {"model_selection": ["alpha", "beta"]},  # un-hides `beta`
+            {"model_access_mode": "blocklist"},  # allowlist → blocklist reveals everything else
+        ]
+        for body in refused:
+            r = c.patch(f"/admin/api/v1/servers/{sid}", json=body)
+            assert r.status_code == 403, (body, r.text)
+            assert "reduce" in r.json()["detail"].lower() or "owner" in r.json()["detail"].lower()
+        row = _row(sid)
+        assert (row.max_concurrent, row.node_type.value, row.single_model_mode) == (8, "fast", True)
+        assert row.model_access_mode.value == "allowlist"
+        assert row.protocols_json == json.dumps(["anthropic", "openai"])
+        assert _edit_rows(sid) == []
+
+        # Node preference is monotonic-down: fast → auto → slow is a reduction, the other direction
+        # asks a foreign machine for more traffic, so promoting `auto` to `fast` is refused.
+        promote = _seed_server(uid, node="auto")
+        assert c.patch(
+            f"/admin/api/v1/servers/{promote}", json={"node_type": "fast"}
+        ).status_code == 403
+        assert _row(promote).node_type.value == "auto"
+        assert c.patch(f"/admin/api/v1/servers/{promote}", json={"node_type": "slow"}).status_code == 200
+
+        # Opening the nesting gate is refused while it is closed; closing it is the admin's lever.
+        closed = _seed_server(uid, nested=False)
+        assert c.patch(
+            f"/admin/api/v1/servers/{closed}", json={"allow_nested_router": True}
+        ).status_code == 403
+        assert _row(closed).allow_nested_router is False
+
+        accepted = [
+            {"max_concurrent": 2},
+            {"node_type": "slow"},
+            {"single_model_mode": True},  # an echo of a flag already on
+            {"allow_nested_router": False},
+            {"model_access_mode": "disabled"},  # hides every model: pure reduction
+        ]
+        for body in accepted:
+            r = c.patch(f"/admin/api/v1/servers/{sid}", json=body)
+            assert r.status_code == 200, (body, r.text)
+        row = _row(sid)
+        assert (row.max_concurrent, row.node_type.value, row.allow_nested_router) == (2, "slow", False)
+
+        # A read-modify-write round trip that echoes the row back is a no-op, not a widening.
+        out = c.get(f"/admin/api/v1/servers/{sid}").json()
+        echo = c.patch(
+            f"/admin/api/v1/servers/{sid}",
+            json={
+                "engine_url": out["engine_url"],
+                "max_concurrent": out["max_concurrent"],
+                "node_type": out["node_type"],
+                "protocols": out["protocols"],
+                "model_access_mode": out["model_access_mode"],
+                "model_selection": out["model_selection"],
+                "single_model_mode": out["single_model_mode"],
+                "allow_nested_router": out["allow_nested_router"],
+            },
+        )
+        assert echo.status_code == 200, echo.text
+
+
+# --------------------------------------------------------------------------- D: record + announce
+def test_an_accepted_foreign_edit_is_recorded_read_by_the_owner_and_announced(monkeypatch):
+    """Answer D: the owner sees who changed their server and what changed — on the card, through the
+    API, and on the notification bus. An owner's own edit writes nothing, because nobody has to be
+    told about it."""
+    _ensure_tables()
+    bus, cap = _fresh_bus(monkeypatch)
+    owner = f"own-rec-{uuid.uuid4().hex[:8]}"
+    grantee = f"grn-{uuid.uuid4().hex[:8]}"
+    with TestClient(app) as c:
+        _login(c)
+        uid = _create_user(c, owner)
+        gid = _create_user(c, grantee)
+        sid = _seed_server(uid)
+        _grant(sid, gid)
+        name = _row(sid).name
+
+        assert c.patch(f"/admin/api/v1/servers/{sid}", json={"max_concurrent": 2}).status_code == 200
+        assert c.post(f"/admin/api/v1/servers/{sid}/disable").status_code == 200
+        asyncio.run(bus.drain())
+
+        edits = [e for e in cap.events if e.event_name == "server_edited_by_admin"]
+        assert len(edits) == 2
+        assert edits[0].payload()["changes"] == ["max concurrent 8 to 2"]
+        assert edits[0].payload()["server_name"] == name
+        assert edits[0].payload()["actor_name"] == ADMIN_USER
+        assert edits[1].payload()["changes"][0].startswith("took it out of rotation")
+
+        trail = c.get(f"/admin/api/v1/servers/{sid}/edits").json()
+        assert [e["actor_name"] for e in trail] == [ADMIN_USER, ADMIN_USER]  # newest first
+        assert "took it out of rotation" in " ".join(trail[0]["changes"])
+        assert "max concurrent 8 to 2" in " ".join(trail[1]["changes"])
+
+    with TestClient(app) as o:
+        _login_as(o, owner)
+        # The owner reads their own history, and their own edit adds nothing to it.
+        assert len(o.get(f"/admin/api/v1/servers/{sid}/edits").json()) == 2
+        assert o.patch(f"/admin/api/v1/servers/{sid}", json={"max_concurrent": 5}).status_code == 200
+        assert len(o.get(f"/admin/api/v1/servers/{sid}/edits").json()) == 2
+        card = _card(o.get("/servers").text, sid)
+        assert "changed this server" in card
+        assert "took it out of rotation" in card  # the card prints the newest change
+        assert "You can put any of it back" in card
+
+    with TestClient(app) as g:
+        _login_as(g, grantee)
+        # Being shared with a server does not make its operating history yours to read.
+        assert g.get(f"/admin/api/v1/servers/{sid}/edits").status_code == 404
+
+
+def test_deleting_a_foreign_server_is_recorded_and_stays_readable(monkeypatch):
+    """Delete is the least recoverable thing an admin can do to someone else's machine, so it must be
+    the most findable: the row survives the tombstone, and the trail does too."""
+    _ensure_tables()
+    bus, cap = _fresh_bus(monkeypatch)
+    owner = f"own-del-{uuid.uuid4().hex[:8]}"
+    with TestClient(app) as c:
+        _login(c)
+        uid = _create_user(c, owner)
+        sid = _seed_server(uid)
+
+        assert c.delete(f"/admin/api/v1/servers/{sid}").status_code == 204
+        asyncio.run(bus.drain())
+        recorded = [e for e in cap.events if e.event_name == "server_edited_by_admin"]
+        assert len(recorded) == 1
+        assert "deleted the server" in recorded[0].payload()["changes"][0]
+
+        trail = c.get(f"/admin/api/v1/servers/{sid}/edits").json()
+        assert len(trail) == 1 and "deleted the server" in " ".join(trail[0]["changes"])
+
+    with TestClient(app) as o:
+        _login_as(o, owner)
+        # A tombstoned server still answers `/edits` for its owner — that is the point of keeping it.
+        assert o.get(f"/admin/api/v1/servers/{sid}/edits").status_code == 200
+
+
+def test_turning_off_the_notification_keeps_the_record(monkeypatch):
+    """D is two things: a durable row and a notice. Switching the notice off must not erase the row,
+    because the owner still needs to be able to find out."""
+    _ensure_tables()
+    bus, cap = _fresh_bus(monkeypatch)
+    owner = f"own-flag-{uuid.uuid4().hex[:8]}"
+    with _settings(notify_server_edit_enabled=False), TestClient(app) as c:
+        _login(c)
+        uid = _create_user(c, owner)
+        sid = _seed_server(uid)
+        assert c.patch(f"/admin/api/v1/servers/{sid}", json={"max_concurrent": 3}).status_code == 200
+        asyncio.run(bus.drain())
+        assert cap.events == []
+        assert len(_edit_rows(sid)) == 1
+
+
+# --------------------------------------------------------------------------- bulk config import
+def test_a_config_import_may_only_reduce_a_foreign_server_and_says_what_it_skipped(capfd):
+    """The importer is a third write surface. #141's rule there is skip-and-log rather than fail the
+    entry, so #243 follows the same shape: the reductions land, the widening is logged and skipped,
+    and the applied part is recorded as an admin edit."""
+    _ensure_tables()
+    owner = f"own-cfg-{uuid.uuid4().hex[:8]}"
+    with TestClient(app) as c:
+        _login(c)
+        uid = _create_user(c, owner)
+        sid = _seed_server(uid)
+        name = _row(sid).name
+
+        r = c.post(
+            "/admin/api/v1/config",
+            json={"servers": [{
+                "name": name, "connect_mode": "direct", "engine_url": OTHER_ENGINE,
+                "max_concurrent": 16, "display_name": "from config",
+            }]},
+        )
+        assert r.status_code == 200
+        assert r.json()["servers_updated"] == 1
+        row = _row(sid)
+        assert row.engine_url == DEAD_ENGINE, "an import may not re-point a foreign engine"
+        assert row.max_concurrent == 8, "an import may not raise a foreign cap"
+        assert row.display_name == "from config", "labels stay editable (#243 B2)"
+
+        logged = capfd.readouterr().out
+        assert "config_server_field_skipped" in logged
+        assert "admin_edited_foreign_server" in logged
+
+        # The same entry against the admin's own server applies everything.
+        mine = _seed_server(_user_id_by_name(ADMIN_USER))
+        r = c.post(
+            "/admin/api/v1/config",
+            json={"servers": [{
+                "name": _row(mine).name, "connect_mode": "direct", "engine_url": OTHER_ENGINE,
+                "max_concurrent": 16,
+            }]},
+        )
+        assert r.status_code == 200
+        assert _row(mine).max_concurrent == 16 and _row(mine).engine_url == OTHER_ENGINE
+        assert _edit_rows(mine) == []  # the owner's own import is not an event worth telling anyone

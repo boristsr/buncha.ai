@@ -14,6 +14,8 @@ delivers them:
 - ``login_storm``: a run of failed sign-ins against one admin-panel username, past the
   guard's threshold (#244, emitted from ``admin/login_guard.py``). Cooldown per username, so
   a sustained guessing run notifies once instead of on every attempt.
+- ``server_edited_by_admin``: an administrator changed a server owned by someone else (#243 D),
+  naming the actor and what changed. The durable copy of the same fact is the ``serveredit`` row.
 
 Provider-facing contract: every event satisfies the ``NotifyEvent`` protocol
 (``event_name``, ``payload()``, ``headline()``). Providers code against the protocol,
@@ -124,3 +126,35 @@ class LoginStorm:
 
     def headline(self) -> str:
         return f"Failed sign-ins for '{self.username}': {self.failures} in {self.window_s}s"
+
+
+@dataclass(frozen=True)
+class ServerEditedByAdmin:
+    """An administrator changed a server somebody else owns (#243, answer D).
+
+    #194 lets an admin take a server off the cluster and #243 lets them *reduce* one, so a machine
+    can change hands' settings without its owner doing anything. The owner is the audience for this
+    event: it names the server, who changed it, and what changed, in the same plain wording as the
+    audit row (`serveredit`) it accompanies. It carries no engine URL credential, no tunnel token,
+    and no source address — a notification tells the owner what happened, not how to re-do it.
+    """
+
+    server_id: int
+    server_name: str
+    actor_name: str
+    changes: list[str]
+
+    @property
+    def event_name(self) -> str:
+        return "server_edited_by_admin"
+
+    def payload(self) -> dict[str, object]:
+        return {
+            "server_id": self.server_id,
+            "server_name": self.server_name,
+            "actor_name": self.actor_name,
+            "changes": list(self.changes),
+        }
+
+    def headline(self) -> str:
+        return f"'{self.server_name}' changed by admin '{self.actor_name}': {'; '.join(self.changes)}"

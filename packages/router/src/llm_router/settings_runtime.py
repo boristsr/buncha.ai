@@ -90,6 +90,7 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     "notify_status_enabled": (bool, None, None),
     "notify_signup_enabled": (bool, None, None),
     "notify_login_storm_enabled": (bool, None, None),  # #244
+    "notify_server_edit_enabled": (bool, None, None),  # #243 D: admin edits of foreign servers
     "notify_servers": (list, None, None),
     "notify_gotify_priority": (int, 0, 10),
     "upstream_connect_timeout": (float, 0.5, 120.0),
@@ -195,6 +196,7 @@ SETTING_LABELS: dict[str, str] = {
     "notify_status_enabled": "Server status changes",
     "notify_signup_enabled": "New signups",
     "notify_login_storm_enabled": "Failed sign-in storms",
+    "notify_server_edit_enabled": "Admin edits of others' servers",
     "notify_servers": "Notified servers",
     "notify_gotify_priority": "Gotify priority",
     "upstream_connect_timeout": "Upstream connect timeout",

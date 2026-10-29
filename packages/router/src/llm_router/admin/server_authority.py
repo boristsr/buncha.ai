@@ -1,0 +1,551 @@
+"""#243: what an administrator may change on a server they do not own, and what that leaves behind.
+
+#194 settled the rule — an admin may take a server **off** the router or the cluster to protect the
+fleet, but may not take **control** of someone else's machine, because that machine's owner was not
+part of the decision. This module is that rule in one place, applied by every surface that writes a
+server row: the REST PATCH, the SSR settings form, and the bulk config import. The answer of record
+(maintainer, 2026-10-29) is:
+
+- **A — the connection belongs to the owner.** `engine_url`, the stored engine API key and
+  `regenerate-token` are owner-only: re-pointing an engine or minting a working credential for
+  someone's agent is deciding what the router talks to on their hardware. `revoke` stays an admin
+  lever — it is the credential-free kill switch, so a misbehaving server can always be stopped
+  without negotiating with its owner. Delete stays admin-allowed for the same reason.
+- **B2 — labels belong to the operator.** `name` and `display_name` remain admin-editable: they are
+  how a fleet gets identified, and renaming changes nothing about what the server does or exposes.
+- **C3 — an admin may only reduce a foreign server.** Lowering `max_concurrent`, hiding models,
+  making the node less preferred, enabling single-model mode, closing the nested-router gate, and
+  disabling are accepted. Raising a limit, revealing models the owner hid, making it more preferred,
+  opening the nesting gate, or pinning a protocol are refused — an admin saying "more of this
+  machine is available" spends resources its owner never authorised.
+- **D — an accepted foreign edit is recorded and announced.** `record_edit` writes who, when and
+  what into the `serveredit` table and emits ``server_edited_by_admin`` on the notification bus, so
+  an owner can see that somebody else changed their server. That is what makes C3's reductions
+  explainable instead of mysterious.
+
+Refusals are explicit rather than silently clamped: a scripted caller (an agent, a bulk import) has
+to learn that its change did not land. Silence would leave an operator believing a limit is 8 while
+the engine is running at 1.
+
+Fields the answer does not decide are left as they are and named on the ticket: per-model generation
+defaults (`/model-params`) and per-model pricing are not ordered as reduce-versus-increase, so this
+module does not gate them.
+"""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from typing import Any, cast
+
+from sqlmodel import select
+from sqlmodel.ext.asyncio.session import AsyncSession
+
+from ..logging_config import get_logger
+from ..models import (
+    ModelAccessMode,
+    NodeType,
+    Server,
+    ServerEdit,
+    ServerModel,
+    ServerUser,
+    ShareScope,
+    User,
+)
+from ..notify import ServerEditedByAdmin, emit
+from ..proxy.eligibility import model_is_available
+
+log = get_logger("server_authority")
+
+# How much traffic a node type asks of the engine, most-demanding first (#206's scoring: `fast`
+# attracts high-priority requests, `auto` is classified from measured throughput, `slow` attracts
+# low-priority ones). Monotonic-down means an admin may only move a foreign server this way.
+NODE_PREFERENCE: dict[NodeType, int] = {NodeType.fast: 2, NodeType.auto: 1, NodeType.slow: 0}
+
+OWNER_ONLY_FIELDS = "engine URL, engine API key"
+
+# One sentence, one wording, so the REST detail, the SSR flash and the import log cannot drift.
+_REDUCTION_RULE = (
+    "An administrator may only reduce a server they do not own (#243): lower its concurrency, "
+    "hide its models, make it less preferred, or disable it. Raising what the cluster asks of "
+    "someone else's machine is its owner's decision."
+)
+
+_OWNER_ONLY_RULE = (
+    f"Only the server's owner may change its {OWNER_ONLY_FIELDS} (#243). An admin may stop the "
+    "server instead — disable, revoke its token, or delete it — without touching its credentials."
+)
+
+_TOKEN_RULE = (
+    "Only the server's owner may mint a fresh tunnel token (#243). It is the credential their own "
+    "agent authenticates with, so an admin issuing a new one silently disconnects the owner's "
+    "container and takes over their connection. To stop a server without taking it over, disable "
+    "it or revoke its token — revocation invalidates the current token without producing a new one."
+)
+
+
+def token_mint_refusal(server: Server, actor_id: int) -> str | None:
+    """A refusal when a non-owner asks for a brand-new tunnel token (`regenerate-token`).
+
+    #243's answer splits *stopping* from *taking over*: revoke is an admin lever because it leaves
+    the server unable to connect, while regeneration mints a credential and hands out the Docker
+    command to run it — that is operating someone else's machine, and it also drops the owner's
+    live agent.
+    """
+    if server.owner_id == actor_id:
+        return None
+    return _TOKEN_RULE
+
+_PROTOCOL_RULE = (
+    "A server's wire protocols are what the engine's own probe reports (#192): they cannot be "
+    "pinned by anyone, and certainly not by an admin who does not own the server — a protocol the "
+    "engine does not speak produces errors blamed on its owner's hardware (#243, #239)."
+)
+
+
+@dataclass(frozen=True)
+class ServerChanges:
+    """A proposed edit to one server, in the shape all three write surfaces agree on.
+
+    `None` means "this field is not being touched" — REST PATCH semantics. The SSR form uses
+    replace semantics, so it builds this with every field it renders set; the bulk import sets only
+    the keys present in the entry. A field the caller echoes back unchanged is not a change, which
+    is what keeps a read-modify-write round trip working (#194's precedent on `enabled`).
+    """
+
+    name: str | None = None
+    display_name: str | None = None
+    engine_url: str | None = None
+    max_concurrent: int | None = None
+    node_type: NodeType | None = None
+    single_model_mode: bool | None = None
+    allow_nested_router: bool | None = None
+    protocols: list[str] | None = None
+    model_access_mode: ModelAccessMode | None = None
+    model_selection: list[str] | None = None
+    share_scope: ShareScope | None = None
+    share_user_ids: list[int] | None = None
+    # The manual on/off switch (#33). Not checked by `foreign_edit_refusal`: #194's
+    # ``_enable_needs_owner`` owns the one direction that spends resources (0→1), and it is
+    # called by the enable surfaces. Carrying the field here keeps the audit line complete.
+    enabled: bool | None = None
+    # The stored engine credential. Only REST and SSR can carry it; the config import never does,
+    # because secrets are not part of an exported config (§10.2).
+    upstream_api_key: str | None = None
+
+    def touches_credential(self) -> bool:
+        """True when the caller is setting or clearing the engine API key.
+
+        A credential is never read back, so any value here — including the empty string that
+        clears it — is a real change rather than an echo. Clearing it is refused too: an admin who
+        cannot read a server's key has no business wiping it.
+        """
+        return self.upstream_api_key is not None
+
+
+def _protocols_equal(server: Server, wanted: list[str] | None) -> bool:
+    """Whether a proposed protocol list is already the stored pin (an echo is not an edit)."""
+    if wanted is None:
+        return True
+    try:
+        stored = {str(x).strip().lower() for x in json.loads(server.protocols_json or "[]")}
+    except (json.JSONDecodeError, TypeError):
+        stored = set()
+    return stored == {str(x).strip().lower() for x in wanted}
+
+
+async def _available_ids(
+    db: AsyncSession, server: Server, *, mode: ModelAccessMode | None, selection: list[str] | None
+) -> set[str]:
+    """The models this server makes routable now, or would make routable after the edit.
+
+    `mode`/`selection` of ``None`` mean "keep the server's current values". The check reuses
+    ``model_is_available`` — the same function routing uses — against a detached view of the two
+    fields it reads, so the availability rule is never re-implemented here and cannot drift from it.
+    """
+    ids = (
+        await db.exec(
+            select(ServerModel.model_id).where(
+                ServerModel.server_id == server.id, ServerModel.deleted_at.is_(None)
+            )
+        )
+    ).all()
+    view = _ModeView(
+        model_access_mode=mode if mode is not None else server.model_access_mode,
+        model_selection_json=(
+            json.dumps(selection) if selection is not None else server.model_selection_json
+        ),
+    )
+    return {mid for mid in ids if model_is_available(cast(Server, view), mid)}
+
+
+@dataclass(frozen=True)
+class _ModeView:
+    """The two server fields ``model_is_available`` reads (see ``_available_ids``)."""
+
+    model_access_mode: ModelAccessMode
+    model_selection_json: str
+
+
+def credential_refusal(
+    server: Server,
+    actor_id: int,
+    *,
+    engine_url: str | None = None,
+    protocols: list[str] | None = None,
+    touches_key: bool = False,
+) -> str | None:
+    """A refusal when a non-owner touches the connection or the protocol pin (answer A).
+
+    Each argument is the *proposed* value; ``None`` means the caller is not touching that field. An
+    unchanged echo is not a touch — an agent that GETs a server and PATCHes the same body back must
+    still get its narrowing edits through, which is #194's precedent on `enabled`.
+    """
+    if server.owner_id == actor_id:
+        return None
+    if (engine_url is not None and engine_url != server.engine_url) or touches_key:
+        return _OWNER_ONLY_RULE
+    if not _protocols_equal(server, protocols):
+        return _PROTOCOL_RULE
+    return None
+
+
+def reduction_refusal(
+    server: Server,
+    actor_id: int,
+    *,
+    max_concurrent: int | None = None,
+    node_type: NodeType | None = None,
+    single_model_mode: bool | None = None,
+    allow_nested_router: bool | None = None,
+) -> str | None:
+    """A refusal when a non-owner's change would ask *more* of their machine (answer C3).
+
+    The four fields are the run-the-engine knobs that have a direction. Lowering concurrency, making
+    a node less preferred, enabling single-model mode and closing the nested-router gate all reduce
+    what the cluster asks, so they pass; anything in the other direction is named in the refusal.
+    """
+    if server.owner_id == actor_id:
+        return None
+    widening: list[str] = []
+    if max_concurrent is not None and max_concurrent > server.max_concurrent:
+        widening.append(
+            f"max_concurrent would rise from {server.max_concurrent} to {max_concurrent}"
+        )
+    if node_type is not None:
+        before = NODE_PREFERENCE[server.node_type or NodeType.auto]
+        after = NODE_PREFERENCE[node_type]
+        if after > before:
+            widening.append(
+                f"node type {server.node_type.value} → {node_type.value} asks the cluster to send "
+                "it more traffic"
+            )
+    if single_model_mode is not None and not single_model_mode and server.single_model_mode:
+        widening.append("turning off single-model mode admits more concurrent models")
+    if allow_nested_router is not None and allow_nested_router and not server.allow_nested_router:
+        widening.append("opening the nested-router gate (#139) makes a refused engine routable")
+    if not widening:
+        return None
+    return f"{_REDUCTION_RULE} This edit: {'; '.join(widening)}."
+
+
+async def availability_refusal(
+    db: AsyncSession,
+    server: Server,
+    actor_id: int,
+    *,
+    mode: ModelAccessMode | None = None,
+    selection: list[str] | None = None,
+) -> str | None:
+    """A refusal when a non-owner's #99 change would reveal models the owner had hidden.
+
+    Compared as sets of *currently routable* models rather than as mode names, because the modes do
+    not line up in order: moving from `blocklist` (all routable) to `allowlist` with two ids is a
+    reduction, while moving the other way with the same selection is a widening. Anything that makes
+    a model routable that is not routable now is refused.
+    """
+    if server.owner_id == actor_id or (mode is None and selection is None):
+        return None
+    now = await _available_ids(db, server, mode=None, selection=None)
+    after = await _available_ids(db, server, mode=mode, selection=selection)
+    revealed = sorted(after - now)
+    if not revealed:
+        return None
+    listed = ", ".join(revealed[:5]) + (" …" if len(revealed) > 5 else "")
+    return (
+        f"{_REDUCTION_RULE} This edit: model availability would expose {len(revealed)} hidden "
+        f"model(s): {listed}."
+    )
+
+
+async def split_import_changes(
+    db: AsyncSession, server: Server, actor_id: int, changes: ServerChanges
+) -> tuple[ServerChanges, list[str]]:
+    """Partition a bulk-config entry into what an admin may apply to a foreign server (#243).
+
+    The config import is additive and idempotent (§10.2): refusing the whole entry because one field
+    is out of bounds would make an exported fleet fail to re-import forever. So the allowed fields
+    are kept and the refused ones are named — the same shape #141 already uses to skip a widening
+    share change while applying the rest. The refusal sentences are the ones the REST surface answers
+    with, so an import log and an agent's 403 cannot drift apart.
+
+    The two #99 fields travel as a pair: mode and selection only mean something together, and
+    checking them separately could let a widening selection through under an unchanged mode.
+    """
+    if server.owner_id == actor_id:
+        return changes, []
+
+    keep: dict[str, Any] = {
+        "name": changes.name,
+        "display_name": changes.display_name,
+        "share_scope": changes.share_scope,
+        "share_user_ids": changes.share_user_ids,
+        "enabled": changes.enabled,
+        "engine_url": changes.engine_url,
+        "protocols": changes.protocols,
+        "upstream_api_key": changes.upstream_api_key,
+        "max_concurrent": changes.max_concurrent,
+        "node_type": changes.node_type,
+        "single_model_mode": changes.single_model_mode,
+        "allow_nested_router": changes.allow_nested_router,
+        "model_access_mode": changes.model_access_mode,
+        "model_selection": changes.model_selection,
+    }
+    refused: list[str] = []
+
+    credential = credential_refusal(
+        server,
+        actor_id,
+        engine_url=changes.engine_url,
+        protocols=changes.protocols,
+        touches_key=changes.touches_credential(),
+    )
+    if credential is not None:
+        refused.append(credential)
+        for field in ("engine_url", "protocols", "upstream_api_key"):
+            keep[field] = None
+
+    # Checked field by field, so one over-reach does not take the entry's other reductions with it.
+    for field in ("max_concurrent", "node_type", "single_model_mode", "allow_nested_router"):
+        reason = reduction_refusal(server, actor_id, **{field: getattr(changes, field)})
+        if reason is not None:
+            keep[field] = None
+            refused.append(reason)
+
+    availability = await availability_refusal(
+        db, server, actor_id, mode=changes.model_access_mode, selection=changes.model_selection
+    )
+    if availability is not None:
+        keep["model_access_mode"] = None
+        keep["model_selection"] = None
+        refused.append(availability)
+
+    return ServerChanges(**keep), refused
+
+
+async def foreign_edit_refusal(
+    db: AsyncSession, server: Server, actor_id: int, changes: ServerChanges
+) -> str | None:
+    """An explanation when a non-owner actor's edit goes beyond an administrator's authority.
+
+    ``None`` means the edit is allowed: the actor owns the server, or every field they touched is
+    either a label (B2), a narrowing (C3), or unchanged. Several refusals are reported together — a
+    caller that is both re-pointing the engine and raising the limit should learn both in one answer,
+    not discover them one round trip at a time.
+
+    Sharing is *not* checked here: #141's ``sharing_widen_check`` owns it, is shared with the import
+    path, and already carries its own wording.
+    """
+    problems = [
+        reason
+        for reason in (
+            credential_refusal(
+                server,
+                actor_id,
+                engine_url=changes.engine_url,
+                protocols=changes.protocols,
+                touches_key=changes.touches_credential(),
+            ),
+            reduction_refusal(
+                server,
+                actor_id,
+                max_concurrent=changes.max_concurrent,
+                node_type=changes.node_type,
+                single_model_mode=changes.single_model_mode,
+                allow_nested_router=changes.allow_nested_router,
+            ),
+            await availability_refusal(
+                db, server, actor_id, mode=changes.model_access_mode, selection=changes.model_selection
+            ),
+        )
+        if reason is not None
+    ]
+    return " ".join(problems) if problems else None
+
+
+async def snapshot(db: AsyncSession, server: Server) -> dict[str, Any]:
+    """The fields an audit line describes, captured *before* the write happens.
+
+    Includes the live grant ids (#141's rows) so an admin narrowing sharing reads back as what they
+    actually did — "dropped 2 user(s)" — rather than a bare count that changes on every submit.
+    """
+    grants = (
+        await db.exec(select(ServerUser.user_id).where(ServerUser.server_id == server.id))
+    ).all()
+    return {
+        "owner_id": server.owner_id,
+        "name": server.name,
+        "display_name": server.display_name,
+        "engine_url": server.engine_url,
+        "max_concurrent": server.max_concurrent,
+        "node_type": server.node_type.value,
+        "single_model_mode": server.single_model_mode,
+        "allow_nested_router": server.allow_nested_router,
+        "model_access_mode": server.model_access_mode.value,
+        "model_selection": json.loads(server.model_selection_json or "[]"),
+        "share_scope": server.share_scope.value,
+        "share_user_ids": sorted(grants),
+        "enabled": server.enabled,
+        "has_engine_key": server.engine_api_key_enc is not None,
+    }
+
+
+def describe(before: dict[str, Any], changes: ServerChanges) -> list[str]:
+    """Human-readable "what changed", from the pre-write snapshot and the proposed edit.
+
+    Written to be read by the server's owner, who was not in the room: each entry names the setting
+    and its old and new value, not a column name and a blob.
+    """
+    out: list[str] = []
+    if changes.name is not None and changes.name != before["name"]:
+        out.append(f"renamed '{before['name']}' to '{changes.name}'")
+    if changes.display_name is not None and (changes.display_name or None) != before["display_name"]:
+        label = changes.display_name or "(none)"
+        out.append(f"display label '{before['display_name'] or '(none)'}' to '{label}'")
+    if changes.engine_url is not None and changes.engine_url != before["engine_url"]:
+        out.append(f"engine URL '{before['engine_url']}' to '{changes.engine_url}'")
+    if changes.max_concurrent is not None and changes.max_concurrent != before["max_concurrent"]:
+        out.append(f"max concurrent {before['max_concurrent']} to {changes.max_concurrent}")
+    if changes.node_type is not None and changes.node_type.value != before["node_type"]:
+        out.append(f"node type {before['node_type']} to {changes.node_type.value}")
+    if changes.single_model_mode is not None and changes.single_model_mode != before["single_model_mode"]:
+        out.append(f"single-model mode {'on' if changes.single_model_mode else 'off'}")
+    if changes.allow_nested_router is not None and changes.allow_nested_router != before["allow_nested_router"]:
+        out.append(f"nested-router gate {'open' if changes.allow_nested_router else 'closed'} (#139)")
+    if changes.model_access_mode is not None and changes.model_access_mode.value != before["model_access_mode"]:
+        out.append(f"model availability {before['model_access_mode']} to {changes.model_access_mode.value}")
+    if changes.model_selection is not None and sorted(map(str, changes.model_selection)) != sorted(
+        map(str, before["model_selection"])
+    ):
+        hidden = [m for m in changes.model_selection if m not in before["model_selection"]]
+        restored = [m for m in before["model_selection"] if m not in changes.model_selection]
+        if hidden:
+            out.append(f"hid {len(hidden)} model(s): {', '.join(map(str, hidden[:5]))}")
+        if restored:
+            out.append(f"made {len(restored)} model(s) routable again: {', '.join(map(str, restored[:5]))}")
+    if changes.share_scope is not None and changes.share_scope.value != before["share_scope"]:
+        out.append(f"share scope {before['share_scope']} to {changes.share_scope.value}")
+    if changes.share_user_ids is not None:
+        # The owner is never stored as a grantee (they always have access), so comparing with them
+        # removed is what the write actually does — otherwise a form that echoes the owner's id back
+        # would claim a grant was added.
+        wanted = {u for u in changes.share_user_ids if u != before["owner_id"]}
+        current = set(before["share_user_ids"])
+        for verb, ids in (("removed", sorted(current - wanted)), ("added", sorted(wanted - current))):
+            if ids:
+                out.append(f"{verb} {len(ids)} share grant{'s' if len(ids) != 1 else ''}")
+    if changes.enabled is not None and changes.enabled != before["enabled"]:
+        out.append("took the server out of rotation (#194)" if not changes.enabled else "enabled it")
+    if changes.upstream_api_key is not None:
+        out.append("engine API key " + ("cleared" if not changes.upstream_api_key else "replaced"))
+    return out
+
+
+async def record_edit(
+    db: AsyncSession, server: Server, actor: User, summary: list[str], action: str | None = None
+) -> None:
+    """Record an administrator's accepted change to someone else's server, and announce it (#243 D).
+
+    A no-op for an owner editing their own server: D exists for the case where the person who
+    changed the server was not the person who owns it. `action` names something the field-by-field
+    summary cannot express — revoke, delete, a forced re-probe.
+
+    The actor's username is copied into the row rather than joined: an account renamed or deleted
+    later must not rewrite history, and the point of the record is who did it *then*. The notification
+    is fire-and-forget (`emit` never raises): an owner who has notifications switched off still gets
+    the durable row, and a broken bus must not fail the admin's write.
+    """
+    if server.owner_id == actor.id:
+        return
+    changes = list(summary)
+    if action is not None:
+        changes.append(action)
+    if not changes:
+        return  # a PATCH that changed nothing is not an event worth announcing
+    row = ServerEdit(
+        server_id=server.id,
+        actor_id=actor.id,
+        actor_name=actor.username,
+        changes_json=json.dumps(changes),
+    )
+    db.add(row)
+    await db.commit()
+    log.warning(
+        "admin_edited_foreign_server",
+        server_id=server.id,
+        server_name=server.name,
+        actor_id=actor.id,
+        actor_name=actor.username,
+        changes=changes,
+    )
+    emit(
+        ServerEditedByAdmin(
+            server_id=server.id,
+            server_name=server.name,
+            actor_name=actor.username,
+            changes=changes,
+        )
+    )
+
+
+def _row_out(row: ServerEdit) -> dict[str, Any]:
+    try:
+        changes = json.loads(row.changes_json or "[]")
+    except json.JSONDecodeError:  # a hand-edited row must not make the history unreadable
+        changes = [row.changes_json]
+    return {
+        "id": row.id,
+        "actor_name": row.actor_name,
+        "at": row.at,
+        "changes": [str(c) for c in changes],
+    }
+
+
+async def edit_history(db: AsyncSession, server_id: int, limit: int = 50) -> list[dict[str, Any]]:
+    """The recorded administrator edits for one server, newest first."""
+    rows = (
+        await db.exec(
+            select(ServerEdit)
+            .where(ServerEdit.server_id == server_id)
+            .order_by(ServerEdit.at.desc(), ServerEdit.id.desc())
+            .limit(limit)
+        )
+    ).all()
+    return [_row_out(row) for row in rows]
+
+
+async def latest_edits(db: AsyncSession, server_ids: list[int]) -> dict[int, dict[str, Any]]:
+    """The most recent recorded edit per server, for the cards (one query, no N+1)."""
+    if not server_ids:
+        return {}
+    rows = (
+        await db.exec(
+            select(ServerEdit).where(ServerEdit.server_id.in_(server_ids)).order_by(
+                ServerEdit.at.desc(), ServerEdit.id.desc()
+            )
+        )
+    ).all()
+    latest: dict[int, dict[str, Any]] = {}
+    for row in rows:  # ordered newest-first, so the first row per server is the latest
+        if row.server_id not in latest:
+            latest[row.server_id] = _row_out(row)
+    return latest

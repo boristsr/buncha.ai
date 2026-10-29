@@ -111,9 +111,12 @@ replacement and revoke the old row.
   server row and closes the connection with a policy violation on no/unknown token
   (`tunnel/endpoint.py:30-41, 106-118`). One connection per server — a second connect closes the
   first.
-- Regenerating a token (`POST /admin/api/v1/servers/{id}/regenerate-token`, owner-or-admin)
-  invalidates the old one immediately, and a server tombstone wipes `tunnel_token_hash` **and**
-  closes the live socket (#168 gap 1).
+- Regenerating a token (`POST /admin/api/v1/servers/{id}/regenerate-token`) invalidates the old one
+  immediately, and a server tombstone wipes `tunnel_token_hash` **and** closes the live socket
+  (#168 gap 1). Minting is the **owner's** action, not the operator's (#243 A): a token mint is a
+  take-over of someone else's inference host — it re-credentials their machine, drops their running
+  agent, and hands the Docker command for it to the caller. An admin who wants to stop a server uses
+  `revoke` (invalidates the current token, creates none) or delete.
 - The handshake checks only that the server is not tombstoned — it does not check `enabled` or the
   owner's `is_active`. **That is the decision, not a gap** (#245): disabling is a routing switch, not
   a connection cut. A disabled server's agent stays connected, keeps reporting the engine's health,
@@ -129,8 +132,8 @@ replacement and revoke the old row.
 | Admin password | Another admin sets a new one: `PATCH /admin/api/v1/users/{id}` with `password`. There is **no self-service reset** and no emailed link — if the only admin password is gone, recovery is a direct database edit (write a fresh argon2id hash) or a new bootstrap against a fresh data directory. |
 | Admin API token | Not recoverable. Mint a new one from the web UI or with a browser session. Retire the old row with `DELETE /tokens/{id}` so it stops listing as live. |
 | Client key | Mint a replacement and revoke the old key. |
-| Tunnel token | `POST /admin/api/v1/servers/{id}/regenerate-token`, then restart the agent with the newly shown `docker_command`. |
-| Engine API key | Never shown again after it is set. Re-enter it on the server's settings form (owner-or-admin). |
+| Tunnel token | `POST /admin/api/v1/servers/{id}/regenerate-token` — **its owner's only** (#243 A) — then restart the agent with the newly shown `docker_command`. An administrator cannot recover a lost tunnel token for someone else's server; the owner rotates it, or an admin revokes it so the agent stops connecting. |
+| Engine API key | Never shown again after it is set. Re-enter it on the server's settings form — **its owner's only** (#243 A): an administrator sees `stored` or `none set`, and can neither read, replace nor clear it. |
 | `session_secret` (#247) | Rotation procedure in `docs/security.md` §2. Changing it signs every browser out and kills CSRF tokens, and nothing else: stored engine keys are unaffected, because they are encrypted under `engine_secret`. To sign everyone out without changing the secret, raise the session epoch. |
 | `engine_secret` (#247) | Rotation needs the old value kept in `LLM_ROUTER_ENGINE_SECRET_PREVIOUS` until the re-encrypt counts show zero rows on the old key id. A key whose id is no longer accepted cannot be recovered — re-enter that server's engine API key. |
 | Session epoch | Not a secret, and not recoverable by design: `GET /admin/api/v1/session-epoch` reads it, `POST` raises it and signs every browser out. Client keys, admin tokens and tunnel agents are unaffected. |

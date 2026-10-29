@@ -13,6 +13,7 @@ The same builder/section-appliers also seed the system on first boot from ``data
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from typing import Any
 
 import yaml
@@ -49,6 +50,13 @@ from ..proxy.protocols import KNOWN_PROTOCOLS, parse_protocols
 from ..proxy.ssrf import validate_engine_url
 from ..settings_runtime import set_runtime_setting
 from .name_checks import server_name_taken
+from .server_authority import (
+    ServerChanges,
+    describe,
+    record_edit,
+    snapshot,
+    split_import_changes,
+)
 from .sharing import sharing_widen_check
 
 CONFIG_VERSION = 1
@@ -260,6 +268,43 @@ async def _apply_settings(section: Any, result: dict[str, int]) -> None:
             get_logger("config").warning("config_setting_skipped", key=str(key))
 
 
+def _entry_changes(entry: dict[str, Any], name: str, log) -> ServerChanges:
+    """What a config entry proposes against an existing server, in #243's shape.
+
+    Only keys the entry actually carries become proposals: the import is additive (§10.2), so an
+    absent key must leave the server's field alone rather than propose a value for it — and a
+    proposal is what the authority rule has to judge. The server's name is never a proposal here,
+    because entries are matched *by* name: this path cannot rename.
+    """
+    protocols = None
+    if entry.get("protocols") is not None:
+        protocols = json.loads(_protocols_entry(entry, name, log))
+    selection = None
+    if "model_selection" in entry and isinstance(entry["model_selection"], list):
+        selection = [str(x) for x in entry["model_selection"] if str(x).strip()]
+    return ServerChanges(
+        engine_url=str(entry["engine_url"]) if entry.get("engine_url") else None,
+        max_concurrent=int(entry["max_concurrent"]) if entry.get("max_concurrent") is not None else None,
+        node_type=NodeType(entry["node_type"]) if entry.get("node_type") else None,
+        single_model_mode=(
+            bool(entry["single_model_mode"]) if entry.get("single_model_mode") is not None else None
+        ),
+        allow_nested_router=(
+            bool(entry["allow_nested_router"]) if entry.get("allow_nested_router") is not None else None
+        ),
+        protocols=protocols,
+        model_access_mode=(
+            ModelAccessMode(str(entry["model_access_mode"])) if entry.get("model_access_mode") else None
+        ),
+        model_selection=selection,
+        share_scope=ShareScope(entry["share_scope"]) if entry.get("share_scope") else None,
+        # "" is a proposal to clear the label, None is "the entry says nothing about it".
+        display_name=(
+            str(entry["display_name"]).strip() if entry.get("display_name") is not None else None
+        ),
+    )
+
+
 async def _apply_servers(db: AsyncSession, section: Any, admin_id: int, result: dict[str, int]) -> None:
     log = get_logger("config")
     allow_private = get_settings().allow_private_engine_urls
@@ -332,20 +377,31 @@ async def _apply_servers(db: AsyncSession, section: Any, admin_id: int, result: 
             await db.commit()
             result["servers_created"] += 1
         else:
-            if entry.get("engine_url"):
-                new_url = str(entry["engine_url"])
+            proposed = _entry_changes(entry, name, log)
+            # #243: an import may only REDUCE a server owned by somebody else, and never re-point or
+            # re-credential it. Like #141's share rule the entry is applied field by field — a
+            # refused field is logged and skipped rather than failing the whole import, because a
+            # fleet export has to stay re-importable.
+            allowed, refused = await split_import_changes(db, existing, admin_id, proposed)
+            for reason in refused:
+                log.warning("config_server_field_skipped", name=name, reason=reason)
+            before = await snapshot(db, existing)
+            actor = await db.get(User, admin_id)
+            allowed_scope: ShareScope | None = None  # whatever the #141 rule below actually applied
+
+            if allowed.engine_url is not None and allowed.engine_url != existing.engine_url:
                 if connect_mode == ConnectMode.direct:
                     try:
-                        validate_engine_url(new_url, allow_private=allow_private)
+                        validate_engine_url(allowed.engine_url, allow_private=allow_private)
                     except ValueError as exc:  # SSRF guard (§11): skip the unsafe update
                         log.warning("config_server_skipped", name=name, reason=str(exc))
                         result["servers_skipped"] += 1
                         continue
-                existing.engine_url = new_url
-            if entry.get("max_concurrent") is not None:
-                existing.max_concurrent = int(entry["max_concurrent"])
-            if entry.get("node_type"):
-                existing.node_type = NodeType(entry["node_type"])
+                existing.engine_url = allowed.engine_url
+            if allowed.max_concurrent is not None:
+                existing.max_concurrent = allowed.max_concurrent
+            if allowed.node_type is not None:
+                existing.node_type = allowed.node_type
             if entry.get("share_scope"):
                 # #141: sharing on a server the importer does not own is the owner's
                 # prerogative — an import entry may only narrow it; a widening share_scope
@@ -354,37 +410,49 @@ async def _apply_servers(db: AsyncSession, section: Any, admin_id: int, result: 
                 error = await sharing_widen_check(db, existing, admin_id, new_scope, None)
                 if error is not None:
                     log.warning("config_server_share_skipped", name=name, reason=error)
+                    allowed_scope = None
                 else:
                     existing.share_scope = new_scope
+                    allowed_scope = new_scope
             # #98: declarative like max_concurrent — a present key is applied, absent leaves
             # the server's flag untouched.
-            if entry.get("single_model_mode") is not None:
-                existing.single_model_mode = bool(entry["single_model_mode"])
+            if allowed.single_model_mode is not None:
+                existing.single_model_mode = allowed.single_model_mode
             # #139: declarative config can open (or close) the nesting gate; the change
-            # takes effect on the next discovery cycle, same as the REST/SSR paths.
-            if entry.get("allow_nested_router") is not None:
-                existing.allow_nested_router = bool(entry["allow_nested_router"])
+            # takes effect on the next discovery cycle, same as the REST/SSR paths. #243 keeps
+            # opening it owner-only, so an admin's entry can only close a foreign server's gate.
+            if allowed.allow_nested_router is not None:
+                existing.allow_nested_router = allowed.allow_nested_router
             # #207: declarative like the flags above — a present label applies, "" clears it back
             # to none, an absent key leaves the server's label alone (an import of an older export
-            # must not strip a label the instance has since acquired).
+            # must not strip a label the instance has since acquired). Renaming is a lever an admin
+            # keeps on a foreign server too (#243 B2), so the label and name stay applicable.
             if entry.get("display_name") is not None:
                 existing.display_name = _display_name_entry(entry)
             # #192: a present protocols key REPLACES the pin (declarative, like the model
             # selection); absent leaves it untouched. Re-derivation by a fingerprint cycle
-            # works the same as on the REST path.
-            if entry.get("protocols") is not None:
-                existing.protocols_json = _protocols_entry(entry, name, log)
+            # works the same as on the REST path. #243: the pin is the owner's, so an entry naming
+            # protocols on a foreign server is skipped above.
+            if allowed.protocols is not None:
+                existing.protocols_json = json.dumps(allowed.protocols)
             # #99: mode and selection are declarative — present keys are applied, absent
             # ones leave the server's control untouched (an explicit empty selection clears).
-            if entry.get("model_access_mode"):
-                existing.model_access_mode = ModelAccessMode(str(entry["model_access_mode"]))
-            if "model_selection" in entry and isinstance(entry["model_selection"], list):
-                existing.model_selection_json = json.dumps(
-                    [str(x) for x in entry["model_selection"] if str(x).strip()]
-                )
+            if allowed.model_access_mode is not None:
+                existing.model_access_mode = allowed.model_access_mode
+            if allowed.model_selection is not None:
+                existing.model_selection_json = json.dumps(allowed.model_selection)
             db.add(existing)
             await db.commit()
             result["servers_updated"] += 1
+            # #243 D: whatever of this entry landed on someone else's server is recorded, including
+            # a share narrowing #141 allowed; the fields it refused are in the log line above.
+            if actor is not None:
+                await record_edit(
+                    db,
+                    existing,
+                    actor,
+                    describe(before, replace(allowed, share_scope=allowed_scope)),
+                )
 
 
 async def _apply_virtual(db: AsyncSession, section: Any, admin_id: int, result: dict[str, int]) -> None:

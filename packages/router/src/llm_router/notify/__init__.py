@@ -17,6 +17,7 @@ from __future__ import annotations
 from .events import (
     LoginStorm,
     NotifyEvent,
+    ServerEditedByAdmin,
     ServerStatusChanged,
     TrafficSpike,
     UserRegistrationPending,
@@ -31,6 +32,7 @@ __all__ = [
     "NotificationManager",
     "NotificationProvider",
     "NotifyEvent",
+    "ServerEditedByAdmin",
     "ServerStatusChanged",
     "TrafficSpike",
     "UserRegistrationPending",

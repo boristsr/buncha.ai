@@ -283,9 +283,10 @@ picked the filter, or a deleted row reads as a server that went missing.
 | List models with availability | `GET /servers/{id}/models` | each discovered model as `{model_id, public_id, status, available}` (#99) |
 | Gate routing off/on | `POST /servers/{id}/disable` · `/enable` | operator switch (#33), independent of health. Disable gates admission, it does not cut (#124): in-flight requests finish and already-queued requests keep their place and drain as slots free. It is also not a connection cut (#245, by design): a tunnel server's agent stays connected, keeps reporting health, and keeps refreshing its model rows, so the card reads online while disabled and re-enabling needs no agent restart and no forced re-probe. Only `regenerate-token` / `revoke` / `DELETE` (and a tunnel dropping) fail queued waiters, with 503. `/enable` is the **owner's** action: on a server the caller does not own it answers 403 (#194 — see the authority rule below), while `/disable` stays allowed to an admin |
 | Read the connect command again | `GET /servers/{id}/connect-instructions` | the same `docker_command` create returned, with the token replaced by `<PASTE_TUNNEL_TOKEN_FROM_CREATE>` (added with the MCP runbook, #62, `admin/servers.py:295-344`). **Non-destructive**: a lost or copy-pasted-out command is recoverable without rotating the live token, because the `tunnel_token` itself is shown only by create and rotate |
-| Rotate tunnel token | `POST /servers/{id}/regenerate-token` | returns a new `ServerCreated` with a fresh `tunnel_token` + `docker_command` |
+| Rotate tunnel token | `POST /servers/{id}/regenerate-token` | returns a new `ServerCreated` with a fresh `tunnel_token` + `docker_command`. **Owner-only** (#243 A): on a server the caller does not own it answers `403` — minting a token re-credentials someone else's machine and drops their live agent. `revoke` below stays the admin's lever for stopping a server without taking it over |
 | Take offline now | `POST /servers/{id}/revoke` | drops the live tunnel connection |
 | Soft-delete | `DELETE /servers/{id}` (204) | tombstone: anonymizes the server but keeps its analytics |
+| Read who changed it | `GET /servers/{id}/edits` (#243 D) | the administrator edits this server received while its owner was not in the room, newest first: `{id, actor_name, at, changes}` where `changes` are plain sentences (`"max concurrent 8 to 3"`, `"hid 2 model(s): …"`). Owner-or-admin only — a grantee gets `404` — and a tombstoned server still answers, since a deleted server's history is what its owner needs afterwards. `limit` 1–200, default 50 |
 
 `PATCH` example (rename + open sharing to specific users + set an upstream key):
 
@@ -317,6 +318,48 @@ non-owner, so the UI offers only the disable lever. A `PATCH` that echoes `enabl
 server already enabled is a no-op and still applies its other fields, so a read-modify-write
 round trip (or a narrowing edit) keeps working. The server's owner, and only they, can enable it;
 the SSR switch refuses the same action with an error flash.
+
+**The rest of that authority (#243).** #194 settled one direction of one field; #243
+settles the rest, and the same rule is enforced on all three write surfaces — REST `PATCH`, the
+settings form, and a `POST /admin/api/v1/config` entry:
+
+- **Credentials stay the owner's.** `engine_url`, `upstream_api_key` (including clearing it) and
+  `POST /servers/{id}/regenerate-token` answer `403` to a non-owner. Those three decide what the
+  router talks to on someone else's hardware and who can connect to it; minting a token also drops
+  the owner's live agent and hands the Docker command for their machine to somebody else. `revoke`
+  stays an admin lever, because it stops a server without taking it over — as do `disable` and
+  `DELETE`.
+- **Names stay the operator's.** `name` and `display_name` remain admin-editable, with the same slug
+  and collision checks (4.1a). A rename changes every `<server>/<model>` id clients address, so it
+  goes into the record below rather than happening silently.
+- **An admin may only reduce.** Accepted on a foreign server: a lower `max_concurrent`, a `node_type`
+  moved down the `fast → auto → slow` preference scale, `single_model_mode` on, `allow_nested_router`
+  closed (#139), `enabled: false`, and an availability change (#99) that hides models. Refused with
+  `403`, each offending field named, and nothing written: a higher cap, a more preferred node,
+  `single_model_mode` off, the nesting gate opened, or a hidden model made routable. `protocols`
+  (#192) is refused outright — a pin is what the engine's own probe reports, and putting unspoken
+  dialects on someone's engine produces errors blamed on its owner.
+- **An accepted foreign edit is recorded and announced.** One `serveredit` row per change carries who
+  did it, when, and what (`"max concurrent 8 to 3"`, `"hid 2 model(s): …"`), read back through
+  `GET /servers/{id}/edits` and printed as the newest line on the owner's server card. Revocation,
+  disable, a forced `refresh`, a name roll and delete write a row too — those are levers an owner
+  cannot see any other way. The actor's username is copied into the row, so renaming or deleting that
+  account later cannot rewrite history, and nothing secret is stored: no engine URL credential, no
+  tunnel token. The `server_edited_by_admin` notification fans out to the owner while
+  `notify_server_edit_enabled` is on (default on); switching it off hides the notice but never the
+  record. An owner editing their own server writes nothing, because nobody has to be told.
+- **An echoed field is not a touch.** A `PATCH` or a form submit carrying a foreign server's current
+  values is a no-op for those fields and still applies whatever else it carries — the read-modify-write
+  allowance #141 and #194 depend on.
+- **The settings form gives an admin only what they may do.** On a server they do not own it renders no
+  engine URL, no protocol pin, no engine key field (the key is reported as *stored* or *none set*), no
+  single-model or nesting box, and no Regenerate token; `max_concurrent` is clamped to the current
+  value and node types that would draw more traffic are disabled. Those fields are inert rather than
+  merely hidden — a hand-crafted POST naming them, even with the owner form's `full_settings` marker,
+  cannot write them.
+- **The config import keeps #141's shape.** An entry naming an out-of-bounds field on a foreign server
+  skips just that field (logged `config_server_field_skipped`) and applies the rest, so an exported
+  fleet stays re-importable; the part that landed is recorded as an admin edit.
 
 **Grant-target validation (#168 gap 3).** Every REST grant list — server `share_user_ids` and
 virtual-profile create/`PATCH` alike — must name existing, **active** accounts. An unknown,
@@ -787,7 +830,7 @@ Both are scoped like the server CRUD surface: an admin sees every server, a norm
   override and reverts to the env/startup default — the REST counterpart of the settings page's
   per-field Reset (#121).
   Unknown keys are rejected with `422` (`admin/api.py`). The whitelist is
-  `RUNTIME_SETTINGS` (`settings_runtime.py`): **74 of the 99 settings fields**, and
+  `RUNTIME_SETTINGS` (`settings_runtime.py`): **75 of the 100 settings fields**, and
   `GET /settings` returns exactly that set, so it is also how you tell a runtime-editable key from a
   boot-only one. The families are: the notification bus below, the queue and admission guards
   (`queue_global_depth`, `queue_wait_timeout_s`, `queue_per_server_factor`,
@@ -814,6 +857,7 @@ Both are scoped like the server CRUD surface: an admin sees every server, a norm
   the bus queue is sized once at construction, so it is boot-only and a PUT naming it is refused), traffic-spike
   detection (`notify_spike_window_s` / `_factor` / `_min_rpm` / `_cooldown_s`), event gating
   (`notify_status_enabled`, `notify_signup_enabled`, `notify_login_storm_enabled` (#244),
+  `notify_server_edit_enabled` (#243 — notifies a server's owner when an administrator changes it),
   `notify_servers` allow-list — empty = every
   server) and `notify_gotify_priority` (0 quiet .. 10 loud). Notification **secrets** are env-only
   by design — Gotify's `LLM_ROUTER_NOTIFY_GOTIFY_URL` / `_TOKEN` never become Setting rows and are

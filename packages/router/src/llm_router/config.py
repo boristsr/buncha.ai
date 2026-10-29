@@ -308,6 +308,7 @@ class Settings(BaseSettings):
     notify_status_enabled: bool = True
     notify_signup_enabled: bool = True
     notify_login_storm_enabled: bool = True  # #244: failed sign-ins past the guard's threshold
+    notify_server_edit_enabled: bool = True  # #243 D: an admin changed a server someone else owns
     notify_servers: list[str] = []
     # Gotify provider (#111): creds are env-only — LLM_ROUTER_NOTIFY_GOTIFY_URL / _TOKEN are
     # deliberately NOT runtime settings, so the app token never lands in a Setting row or the

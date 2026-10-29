@@ -311,6 +311,21 @@ class ServerUpdate(BaseModel):
         return None if v is None else _protocols_field(v)
 
 
+class ServerEditOut(BaseModel):
+    """One recorded administrator edit of a server (#243 D): who, when, and what changed.
+
+    `changes` is a list of short sentences written for the server's owner, not for a parser —
+    "max concurrent 8 to 3", "hid 2 model(s): llama-3-8b, qwen-2-7b". `actor_name` is the username
+    the actor had *at that moment*, copied into the audit row so a later rename or account deletion
+    cannot rewrite the record. Nothing here is a secret: no engine URL credential, no tunnel token.
+    """
+
+    id: int
+    actor_name: str
+    at: datetime
+    changes: list[str]
+
+
 class ServerModelAvailabilityOut(BaseModel):
     """One discovered model of a server, flagged with its #99 availability under the mode."""
 

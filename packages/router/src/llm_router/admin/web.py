@@ -110,6 +110,16 @@ from .login_guard import (
     sign_in_penalty,
 )
 from .name_checks import email_taken, free_server_name, server_name_taken, username_taken
+from .server_authority import (
+    NODE_PREFERENCE,
+    ServerChanges,
+    describe,
+    foreign_edit_refusal,
+    latest_edits,
+    record_edit,
+    snapshot,
+    token_mint_refusal,
+)
 from .sharing import sharing_widen_check
 from .snippets import client_base_url, pinned_params, render_snippets, validated_base_override
 
@@ -1005,6 +1015,15 @@ async def _shared_users_map(db: AsyncSession, servers: list[Server]) -> dict[int
     return out
 
 
+def _checked(value: str | None) -> bool:
+    """Whether a checkbox field was submitted as on ("on"/"true"/"1"/"yes"), case-insensitive.
+
+    HTML checkboxes send nothing when unchecked, so unchecked means False — the replace semantics
+    the server settings form uses (#98, #139).
+    """
+    return (value or "").strip().lower() in {"on", "true", "1", "yes"}
+
+
 async def _owned_server(
     server_id: int, user: User, db: AsyncSession, *, include_deleted: bool = False
 ) -> Server | None:
@@ -1092,9 +1111,15 @@ async def _render_servers(
         db, since=utcnow() - timedelta(hours=_SPEED_WINDOW_HOURS),
         user_id=user.id, is_admin=user.is_admin, min_samples=speed_min_samples,
     )
+    # #243 D: an owner reads their card to find out whether somebody else got at their server. One
+    # query for the whole page, newest edit per server. Only the owner is told: rows are filtered to
+    # servers they own, so a grantee never reads another account's operating history (#206's read
+    # rule), and an owner's own edits write no rows, so a clean server carries no line.
+    admin_edits = await latest_edits(db, [s.id for s in servers if s.owner_id == user.id and s.id is not None])
     return render(
         request, "servers.html", user=user, servers=servers, models=models,
         server_rows=server_rows,
+        admin_edits=admin_edits,
         share_selected=share_selected,
         share_candidates=share_candidates, share_remaining=share_remaining,
         share_more=share_more, share_q=share_q,
@@ -1102,6 +1127,7 @@ async def _render_servers(
         model_speeds=model_speeds, speed_hours=_SPEED_WINDOW_HOURS,
         speed_min_samples=speed_min_samples, speed_min_text_tokens=speed_min_text_tokens,
         protocols_map=protocols_map, known_protocols=KNOWN_PROTOCOLS,
+        node_preference=NODE_PREFERENCE,
         command=command, created_name=created_name, renamed_from=renamed_from,
         suggested_name=suggested_server_name(),
         status_code=status_code,
@@ -1288,7 +1314,10 @@ async def servers_update(
     # #207: label, replace semantics like the other settings on this form: the field always
     # renders, so a blank submit clears the label and the card falls back to the slug.
     display_name: str = Form(default=""),
-    engine_url: str = Form(...),
+    # #243 A: a blank value means "unchanged". The owner's form always renders the field; the reduced
+    # form an admin sees for someone else's server omits it, because re-pointing the engine is the
+    # owner's decision — and a crafted POST naming a different URL is refused below.
+    engine_url: str = Form(default=""),
     max_concurrent: int = Form(...),
     node_type: str = Form(...),
     share_scope: str = Form(...),
@@ -1308,6 +1337,13 @@ async def servers_update(
     # drop out. Unknown names in a crafted POST are filtered out; "all unchecked" stores [] =
     # the never-probed default (OpenAI-only).
     protocols: list[str] = Form(default=[]),
+    # #243: the marker saying this POST came from the full settings form. An admin editing someone
+    # else's server gets the reduced form, which renders no engine URL, no protocol pin, no engine
+    # key and no single-model/nesting boxes — those are the owner's to set (answers A and C3). On a
+    # foreign server an omitted field is *inert*, so a hand-crafted POST naming it cannot write it;
+    # naming it *with* the marker is refused by the authority rule below. The owner's own form is the
+    # only form there is, so its fields are live with or without the marker.
+    full_settings: str | None = Form(default=None),
     upstream_api_key: str | None = Form(default=None),
     clear_engine_key: str | None = Form(default=None),
     csrf_token: str = Form(...),
@@ -1333,17 +1369,72 @@ async def servers_update(
     if error is not None:
         return await _redirect(request, "/servers", category="error", message=error)
 
-    url_changed = engine_url.strip() != server.engine_url
+    # #243: the reduced form an admin gets for someone else's server renders no engine URL, no
+    # protocol pin, no engine key and no single-model/nesting boxes, and posts `full_settings` as the
+    # marker that those fields are present. For an owner the full form is the only form there is, so
+    # its fields are always live — the marker is what stops a hand-crafted POST against a *foreign*
+    # server from writing fields its card never rendered. The authority rule below is then checked on
+    # the values this handler *would* write, parsed and clamped exactly as further down, so a refusal
+    # cannot be talked past by a value normalized into something wider afterwards.
+    full = server.owner_id == user.id or full_settings is not None
+    try:
+        node_form = NodeType(node_type)
+    except ValueError:
+        return await _redirect(
+            request, "/servers", category="error", message=f"Unknown node type {node_type!r}."
+        )
+    try:
+        mode_form = ModelAccessMode(model_access_mode)
+    except ValueError:
+        return await _redirect(
+            request, "/servers", category="error", message=f"Unknown model availability mode {model_access_mode!r}."
+        )
+
+    url_form = (engine_url.strip() or server.engine_url) if full else server.engine_url
+    name_form = name.strip() or server.name
+    max_form = max(1, min(int(max_concurrent), 64))
+    selection_form = sorted({m.strip() for m in model_selected if m.strip()})
+    protocols_form = sorted(
+        {str(p).strip().lower() for p in protocols if str(p).strip()} & set(KNOWN_PROTOCOLS)
+    )
+    # The credential: the clear checkbox wipes it, a non-empty field replaces it, and neither is a
+    # no-op for the authority check — an admin who cannot read a server's key may not wipe it either.
+    key_form: str | None = None
+    if full and clear_engine_key is not None:
+        key_form = ""
+    elif full and upstream_api_key and upstream_api_key.strip():
+        key_form = upstream_api_key.strip()
+    single_form = _checked(single_model_mode) if full else server.single_model_mode
+    nested_wanted = _checked(allow_nested_router) if full else server.allow_nested_router
+    changes = ServerChanges(
+        name=name_form,
+        display_name=display_name.strip(),
+        engine_url=url_form,
+        max_concurrent=max_form,
+        node_type=node_form,
+        single_model_mode=single_form,
+        allow_nested_router=nested_wanted,
+        protocols=protocols_form if full else None,
+        model_access_mode=mode_form,
+        model_selection=selection_form,
+        share_scope=scope_form,
+        share_user_ids=list(share_user_ids),
+        upstream_api_key=key_form,
+    )
+    refusal = await foreign_edit_refusal(db, server, user.id, changes)
+    if refusal is not None:
+        return await _redirect(request, "/servers", category="error", message=refusal)
+    before = await snapshot(db, server)
+
+    url_changed = url_form != server.engine_url
     if url_changed and server.connect_mode == ConnectMode.direct:
         try:
-            validate_engine_url(
-                engine_url.strip(), allow_private=get_settings().allow_private_engine_urls
-            )
+            validate_engine_url(url_form, allow_private=get_settings().allow_private_engine_urls)
         except ValueError as exc:  # SSRF guard (§11)
             return await _redirect(
                 request, "/servers", category="error", message=f"Unsafe engine URL: {exc}"
             )
-    new_name = name.strip() or server.name
+    new_name = name_form
     # Grandfathered names (e.g. ones with spaces) may stay; a new/changed name must be a slug.
     if new_name != server.name and not is_slug(new_name):
         return await _redirect(request, "/servers", category="error", message=f"Server name: {SLUG_HINT}")
@@ -1357,43 +1448,33 @@ async def servers_update(
     # #207: replace semantics for the label (the form always renders the field). Nothing else on
     # this form depends on it: the slug above is what addresses the server's models.
     server.display_name = display_name.strip() or None
-    server.engine_url = engine_url.strip() or server.engine_url
-    server.max_concurrent = max(1, min(int(max_concurrent), 64))
-    server.node_type = NodeType(node_type)
+    server.engine_url = url_form
+    server.max_concurrent = max_form
+    server.node_type = node_form
     server.share_scope = scope_form
-    # #99: availability control. An invalid mode falls back to a redirect (same pattern as
-    # the other selects). The selection is stored as bare engine ids; it is kept even under
+    # #99: availability control. The selection is stored as bare engine ids; it is kept even under
     # `disabled` so switching back to blocklist/allowlist restores the previous choice.
-    try:
-        server.model_access_mode = ModelAccessMode(model_access_mode)
-    except ValueError:
-        return await _redirect(
-            request, "/servers", category="error", message=f"Unknown model availability mode {model_access_mode!r}."
-        )
+    server.model_access_mode = mode_form
     import json
 
-    server.model_selection_json = json.dumps(
-        sorted({m.strip() for m in model_selected if m.strip()})
-    )
+    server.model_selection_json = json.dumps(selection_form)
     # #98: single-model admission flag (checked box submits "on"/"true"; unchecked is absent).
-    server.single_model_mode = (single_model_mode or "").strip().lower() in {"on", "true", "1", "yes"}
+    server.single_model_mode = single_form
     # #139: same replace semantics; remember the flip because a nested-router override is a
     # discovery decision — it drives the same forced re-probe the URL change below triggers.
-    nested_wanted = (allow_nested_router or "").strip().lower() in {"on", "true", "1", "yes"}
     override_changed = nested_wanted != server.allow_nested_router
     server.allow_nested_router = nested_wanted
     # #192: store the protocol pin — checked names (filtered to the known set, deduped,
     # lowercased) replace the column; [] stores the never-probed default. Not a re-probe
     # trigger: the pin survives ordinary cycles, and a URL/override change below re-derives
-    # it by design (mirrors the REST PATCH semantics in admin/servers.py).
-    wanted_protocols = {str(p).strip().lower() for p in protocols if str(p).strip()}
-    server.protocols_json = json.dumps(sorted(wanted_protocols & set(KNOWN_PROTOCOLS)))
+    # it by design (mirrors the REST PATCH semantics in admin/servers.py). #243 keeps the pin
+    # owner-only, so the reduced form neither renders these boxes nor sends the marker.
+    if full:
+        server.protocols_json = json.dumps(protocols_form)
     # Engine key: the "clear" checkbox wipes it; a non-empty field replaces it; a blank
     # field (with no clear) leaves the stored key unchanged.
-    if clear_engine_key is not None:
-        server.engine_api_key_enc = None
-    elif upstream_api_key and upstream_api_key.strip():
-        server.engine_api_key_enc = encrypt_engine_key(upstream_api_key.strip())
+    if key_form is not None:
+        server.engine_api_key_enc = encrypt_engine_key(key_form) if key_form else None
     db.add(server)
     await db.commit()
 
@@ -1417,6 +1498,9 @@ async def servers_update(
         # the same forced probe: checked routes the detected nesting, unchecked reinstates
         # the refusal.
         await discover_server(server.id, force_reprobe=True)
+    # #243 D: an admin's accepted reduction of someone else's server is recorded and announced, with
+    # the old → new values read from the snapshot taken before the write.
+    await record_edit(db, server, user, describe(before, changes))
     return await _redirect(request, "/servers", category="success", message="Server updated.")
 
 
@@ -1434,6 +1518,12 @@ async def servers_regenerate(
     server = await _owned_server(server_id, user, db)
     if server is None or server.connect_mode != ConnectMode.tunnel:
         return await _redirect(request, "/servers", category="error", message="Not a tunnel server.")
+    # #243 A: minting a token is not an admin lever — it creates the credential the owner's agent
+    # authenticates with and drops their live connection. The card hides the button for a non-owner;
+    # this is the defensive half, mirroring REST `regenerate-token`.
+    refusal = token_mint_refusal(server, user.id)
+    if refusal is not None:
+        return await _redirect(request, "/servers", category="error", message=refusal)
 
     token = generate_tunnel_token()
     server.tunnel_token_hash = hash_token(token)
@@ -1481,6 +1571,13 @@ async def servers_roll_name(
     server.name = await free_server_name(db)
     db.add(server)
     await db.commit()
+    # #243 B2 + D: renaming is one of the levers an admin keeps on someone else's server — a fleet
+    # is identified by its names — so the rename is recorded and announced, because it breaks every
+    # client addressing the old `<server>/<model>` id.
+    await record_edit(
+        db, server, user, [f"renamed '{old}' to '{server.name}'"],
+        action="its public model ids are now " + f"{server.name}/<model>, so clients using {old}/<model> must change",
+    )
     # The name is the `<server>/` half of every public model id, so the flash has to say what broke
     # for clients rather than just reporting a successful write.
     return await _redirect(
@@ -1522,10 +1619,18 @@ async def servers_set_enabled(
             request, "/servers", category="error",
             message="Owner account is disabled — reactivate the user before enabling this server.",
         )
+    was_enabled = server.enabled
     server.enabled = want_enabled  # manual on/off switch (#33)
     db.add(server)
     await db.commit()
     state = "enabled" if server.enabled else "disabled"
+    # #243 D: disabling is the enable/disable direction an admin keeps (#194), so it is recorded —
+    # an owner reading `disabled` on their card can see who switched it off. Only a real change
+    # writes a row: a second disable announces nothing.
+    if not want_enabled and was_enabled:
+        await record_edit(
+            db, server, user, [], action="took it out of rotation (#194): only its owner can put it back"
+        )
     return await _redirect(request, "/servers", category="success", message=f"Server {state}.")
 
 
@@ -1559,6 +1664,12 @@ async def servers_refresh(
         return await _redirect(request, "/servers", category="error", message="Server not found.")
     ok = await discover_server(server.id, force_reprobe=True)
     if ok:
+        # #243 D: a forced re-probe rewrites the owner's model rows (context, capabilities,
+        # tombstoned models, the observed protocol set), so an admin doing it on someone else's
+        # engine is recorded even though no setting was edited.
+        await record_edit(
+            db, server, user, [], action="forced a model re-probe (#81): the engine's answers rewrote its model rows"
+        )
         return await _redirect(request, "/servers", category="success", message=f"Models refreshed for {server.name}.")
     return await _redirect(
         request, "/servers", category="error", message=f"Refresh failed: {server.name} is unreachable."
@@ -1581,6 +1692,8 @@ async def servers_delete(
         return await _redirect(request, "/servers", category="error", message="Server not found.")
     await tombstone_server(db, server.id)  # #168 gap 1: tombstone now also closes the live tunnel socket
     await db.commit()
+    # #243 D: an admin deleting someone else's server is the least recoverable foreign action there is.
+    await record_edit(db, server, user, [], action="deleted the server (tombstone, #168)")
     return await _redirect(request, "/servers", category="success", message="Server deleted.")
 
 
@@ -2831,6 +2944,7 @@ _NOTIFICATION_HELP: dict[str, str] = {
     "notify_status_enabled": "Whether server status changes (online/degraded/offline transitions) fan out to notification providers. Turn off to notify only about spikes and signups.",
     "notify_signup_enabled": "Whether user registrations awaiting admin approval fan out to notification providers.",
     "notify_login_storm_enabled": "Whether a run of failed sign-ins past the guard's threshold (#244) fans out to notification providers: one event per username per ten minutes, carrying the username and the count — never the password or the source address.",
+    "notify_server_edit_enabled": "Whether an administrator changing a server owned by someone else (#243) notifies that owner: what was changed and who changed it. The durable record on the server's card is written either way, so switching this off hides the notice but never the history.",
     "notify_servers": "Server-name allowlist for server-scoped notifications, comma-separated; empty means every server. Events not tied to one server (traffic spikes, signups) always pass.",
     "notify_gotify_priority": "Priority (0 quiet .. 10 loud) attached to messages the Gotify provider sends. Gotify itself activates only when its env-only credentials LLM_ROUTER_NOTIFY_GOTIFY_URL and _TOKEN are set; each message carries event metadata so Gotify clients can filter per recipient.",
 }
@@ -2846,6 +2960,7 @@ _NOTIFY_TOGGLES: dict[str, str] = {
     "notify_spike_enabled": "Traffic spikes",
     "notify_signup_enabled": "New signups awaiting approval",
     "notify_login_storm_enabled": "Failed sign-in storms (#244 guard)",
+    "notify_server_edit_enabled": "Admin edits of servers you do not own (#243)",
 }
 _NOTIFY_ADVANCED: tuple[str, ...] = (
     "notify_check_interval_s",

@@ -273,6 +273,30 @@ class ServerModel(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=utcnow)
 
 
+class ServerEdit(SQLModel, table=True):
+    """An administrator's accepted change to a server they do not own (#243, answer D).
+
+    Owners must be able to see that somebody else changed their machine, and when. One row per
+    accepted foreign edit — an owner editing their own server writes nothing, because there is
+    nobody to tell. `changes_json` is a list of plain sentences ("max concurrent 8 to 3"), written
+    for the owner rather than for a parser: the record exists to explain an unexpected change.
+
+    `actor_name` is the username **at the time of the edit**, copied rather than joined: an account
+    renamed or deleted afterwards must not rewrite history. Nothing here is a secret — no engine URL
+    key, no tunnel token — and the row is never pruned, since these rows are rare and small and the
+    whole point is that they outlive the moment they were written.
+    """
+
+    __tablename__ = "serveredit"
+    __table_args__ = (Index("ix_serveredit_server_at", "server_id", "at"),)
+    id: int | None = Field(default=None, primary_key=True)
+    server_id: int = Field(foreign_key="server.id", index=True)
+    actor_id: int = Field(foreign_key="user.id", index=True)
+    actor_name: str
+    changes_json: str = Field(default="[]", sa_column=Column(Text))
+    at: datetime = Field(default_factory=utcnow)
+
+
 class RequestLog(SQLModel, table=True):
     __table_args__ = (
         Index("ix_requestlog_ts", "ts"),

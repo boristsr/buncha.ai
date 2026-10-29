@@ -250,7 +250,9 @@ recovery path for a lost credential — is in [`authentication.md`](authenticati
 * The admin **server-rendered** pages use a double-submit CSRF token (`lr_csrf` cookie plus a
   hidden form field) on every mutating form.
 * Ownership is enforced on servers, keys, and profiles: a non-admin only sees and edits their
-  own resources.
+  own resources. An administrator editing a server they do **not** own is bounded the other way:
+  they may reduce it, never re-point or re-credential it, and every accepted change is recorded
+  for its owner (#243 — see the subsection below).
 * **Sharing a server makes it routable, not readable** (#206). `analytics.sees_server_detail()`
   (owner-or-admin) is the read-side of that write rule: a grantee keeps the server's id, name and
   health status, and gets `null` for how it is connected (`connect_mode`), its capacity, live
@@ -264,6 +266,48 @@ recovery path for a lost credential — is in [`authentication.md`](authenticati
   load — but those rows read **another user** / **another user's key** with no `user_id`/`key_id`,
   and the aggregate tables report only how many distinct accounts or keys they cover. `client_ip`
   is deliberately kept: it identifies a network source to diagnose, not an account (#25).
+
+### An administrator's authority over someone else's server (#243)
+
+An admin account can register, edit and delete any server, so "admin" must not mean "may operate
+another person's inference host as their own". The rule, enforced identically on the REST API, the
+settings form and the bulk config import (`admin/server_authority.py`):
+
+- **Credentials are the owner's.** `engine_url`, the stored engine API key (setting *or* clearing it)
+  and minting a tunnel token (`regenerate-token`) answer `403` to a non-owner. A token mint is the
+  sharpest one: it invalidates the token the owner's agent is authenticating with, drops their live
+  connection, and hands the Docker command for their machine to somebody else. `revoke` is the
+  admin's lever for stopping a server instead — it invalidates the credential and creates none.
+- **What the cluster asks of the machine is monotonic-down.** An admin may lower a foreign server's
+  concurrency, move it down the `fast → auto → slow` preference scale, turn single-model mode on,
+  close the nested-router gate (#139), hide its models, disable it, and delete it. They may not do
+  any of those in the other direction: raising a cap, preferring a node, admitting more models at
+  once, opening the gate, or making a hidden model routable all spend someone else's hardware on
+  someone else's decision. The refusal names every offending field and writes nothing at all, rather
+  than applying the half it likes.
+- **A protocol pin is nobody's to set on a foreign engine** (#192, #239): the set is what the engine's
+  own probe reports, and pinning a dialect it does not speak produces failures charged to its owner.
+- **Every accepted foreign edit leaves a record.** Who, when, and what in plain sentences
+  (`"max concurrent 8 to 3"`, `"hid 2 model(s): …"`), stored in a `serveredit` row with the actor's
+  username copied so a later rename or account deletion cannot rewrite history; no credential or
+  token is ever stored in it. `GET /admin/api/v1/servers/{id}/edits` reads the trail (owner-or-admin,
+  newest first, tombstones included), the owner's server card prints the newest change, and
+  `server_edited_by_admin` notifies the owner while `notify_server_edit_enabled` is on. Revocation,
+  disable, a forced model re-probe, a name roll and delete are recorded too — those are admin levers
+  an owner cannot otherwise see. An owner editing their own server writes no row, and switching the
+  notification off hides the notice but never the record.
+- **Names stay the operator's** (`name`, `display_name`), because a fleet is identified by its names —
+  with the same slug and collision checks, and with the rename recorded: it changes the
+  `<server>/<model>` ids clients address.
+- **A field the actor echoes back is not a touch.** An agent that reads a foreign server and PATCHes
+  the same values back keeps working, and the settings form an admin sees for a foreign server renders
+  none of the owner-only controls — it reports the engine key as *stored* or *none set* and never as a
+  field. Those controls are inert rather than merely hidden: a hand-crafted POST naming them cannot
+  write them either.
+
+The audit trail is a *notification and record*, not a permission system: it exists so an owner finds
+out afterwards, and so an operator's decision is reconstructable. What an admin may not do is refused
+before the write, not reported after it.
 
 ### Failed sign-ins on the admin panel (#244)
 

@@ -397,6 +397,11 @@ button.switch:hover .switch-track { filter: brightness(1.2); }
 .server-settings > summary { cursor: pointer; color: var(--accent); font-size: 0.9rem; }
 .server-settings[open] > summary { margin-bottom: 0.6rem; }
 
+/* #243 D: "someone else changed this server" is the one card line an owner must not miss, so it is
+   amber rather than the muted prose of the other hints. */
+.admin-edit-note { color: var(--warn); font-size: 0.8rem; margin: 0.35rem 0 0; }
+.admin-edit-note strong { color: var(--warn); }
+
 /* #102: the expanded server card groups its settings into labelled fieldsets (grid rows, so a
    phone-width card wraps cleanly) instead of one long inline dump. */
 .server-form { display: flex; flex-direction: column; }

@@ -212,6 +212,20 @@
           {% endif %}
         </div>
 
+        {% set admin_edit = admin_edits.get(s.id) %}
+        {% if admin_edit %}
+          {# #243 D: somebody who is not the owner changed this machine, and the owner must be able to
+             find that out without asking an administrator. One line, newest change; the full trail is
+             GET /admin/api/v1/servers/{id}/edits. The handler only passes edits for servers this
+             viewer owns, so a grantee never reads another account's history (#206), and an owner's own
+             edits write no rows, so a clean card carries nothing. #}
+          <p class="hint admin-edit-note">
+            <strong>{{ admin_edit.actor_name }}</strong> (an administrator) changed this server
+            <time class="ts" datetime="{{ admin_edit.at | iso_utc }}">{{ admin_edit.at.strftime('%Y-%m-%d %H:%M') }}</time>:
+            {{ admin_edit.changes | join('; ') }}.
+            {% if mine %}You can put any of it back: only an owner re-enables a server, re-points its engine, or mints its token (#243).{% endif %}
+          </p>
+        {% endif %}
         <details class="server-settings">
           {# #102: a plain & in the Jinja string — autoescape emits the single entity. The old
              '&amp;' literal inside {{ }} was escaped again and printed "&amp;" verbatim. #}
@@ -269,48 +283,82 @@
                 </summary>
                 <fieldset class="settings-group">
                   <legend>Connection</legend>
-                  <label>Engine URL <input name="engine_url" value="{{ s.engine_url }}"></label>
+                  {% if not mine %}
+                    {# #243: an admin's authority over someone else's machine is only to reduce it.
+                       The fields below that re-point or re-credential the engine are not rendered at
+                       all, and anything that would ask *more* of the hardware is refused on submit. #}
+                    <small class="muted picker-more">
+                      This server belongs to another user. You may reduce what the cluster asks of it —
+                      lower its concurrency, make it a less preferred node, hide its models, disable it —
+                      and rename it. Its engine URL, engine key, protocol pin and tunnel token stay
+                      theirs: to stop the server without taking it over, disable it or revoke its token.
+                      Every change you do make is recorded on this card and notified to its owner (#243).
+                    </small>
+                  {% endif %}
+                  {% if mine %}
+                    <input type="hidden" name="full_settings" value="1">
+                    <label>Engine URL <input name="engine_url" value="{{ s.engine_url }}"></label>
+                  {% endif %}
                   <label>Max concurrent
-                    <input type="number" name="max_concurrent" min="1" max="64" value="{{ s.max_concurrent }}">
+                    <input type="number" name="max_concurrent" min="1"
+                           max="{{ s.max_concurrent if not mine else 64 }}" value="{{ s.max_concurrent }}">
+                    {% if not mine %}<small class="hint">You may lower this, never raise it (#243).</small>{% endif %}
                   </label>
                   <label>Node type
                     <select name="node_type">
                       {% for nt in ['auto', 'fast', 'slow'] %}
-                        <option value="{{ nt }}" {% if s.node_type.value == nt %}selected{% endif %}>{{ nt }}</option>
+                        {# #243: a more preferred node draws more traffic, so an admin editing a
+                           foreign server can move it down this scale only. #}
+                        <option value="{{ nt }}"
+                                {% if s.node_type.value == nt %}selected{% endif %}
+                                {% if not mine and node_preference.get(nt, 0) > node_preference.get(s.node_type.value, 1) %}disabled{% endif %}>
+                          {{ nt }}{% if not mine and node_preference.get(nt, 0) > node_preference.get(s.node_type.value, 1) %} (asks more traffic — not yours to set){% endif %}
+                        </option>
                       {% endfor %}
                     </select>
                   </label>
                   {# #98: single-model mode — for engines that keep one model resident. #140: the
                      greyed explanation paragraph is gone; it lives behind the "?" badge, the same
-                     affordance the settings page uses (#76). #}
-                  <div class="subcheck-row">
-                    <label class="checkbox">
-                      <input type="checkbox" name="single_model_mode" value="true"
-                             {% if s.single_model_mode %}checked{% endif %}>
-                      Single-model mode
-                    </label>
-                    <button type="button" class="tip"
-                            data-tip="Run concurrent requests only for one model at a time (llama.cpp / LM Studio / oMLX); other models queue until the served model fully drains, then admission follows the router's request-order priority (#98)."
-                            title="Run concurrent requests only for one model at a time; other models queue until the served model fully drains (#98).">?</button>
-                  </div>
+                     affordance the settings page uses (#76). #243: turning it off admits more
+                     concurrent models, so on a foreign server the box is state, not a control. #}
+                  {% if mine %}
+                    <div class="subcheck-row">
+                      <label class="checkbox">
+                        <input type="checkbox" name="single_model_mode" value="true"
+                               {% if s.single_model_mode %}checked{% endif %}>
+                        Single-model mode
+                      </label>
+                      <button type="button" class="tip"
+                              data-tip="Run concurrent requests only for one model at a time (llama.cpp / LM Studio / oMLX); other models queue until the served model fully drains, then admission follows the router's request-order priority (#98)."
+                              title="Run concurrent requests only for one model at a time; other models queue until the served model fully drains (#98).">?</button>
+                    </div>
+                  {% else %}
+                    <p class="hint">Single-model mode: <strong>{{ 'on' if s.single_model_mode else 'off' }}</strong> — its owner's setting (#243).</p>
+                  {% endif %}
                   {# #139: the nesting opt-in lives where the engine URL lives — the engine badge
                      on the card says when the detection fired, and this box decides its verdict. #}
-                  <div class="subcheck-row">
-                    <label class="checkbox">
-                      <input type="checkbox" name="allow_nested_router" value="true"
-                             {% if s.allow_nested_router %}checked{% endif %}>
-                      Allow nested router
-                    </label>
-                    <button type="button" class="tip"
-                            data-tip="Let this server route even when discovery detects its engine URL is another LLM Router (#139). Unchecked — the default — that detection refuses the server: models tombstoned, held unreachable, retries backing off until the URL points at a real engine."
-                            title="Route this server even if its engine is another LLM Router (#139); by default that nesting is refused.">?</button>
-                  </div>
+                  {% if mine %}
+                    <div class="subcheck-row">
+                      <label class="checkbox">
+                        <input type="checkbox" name="allow_nested_router" value="true"
+                               {% if s.allow_nested_router %}checked{% endif %}>
+                        Allow nested router
+                      </label>
+                      <button type="button" class="tip"
+                              data-tip="Let this server route even when discovery detects its engine URL is another LLM Router (#139). Unchecked — the default — that detection refuses the server: models tombstoned, held unreachable, retries backing off until the URL points at a real engine."
+                              title="Route this server even if its engine is another LLM Router (#139); by default that nesting is refused.">?</button>
+                    </div>
+                  {% else %}
+                    <p class="hint">Nested-router gate: <strong>{{ 'open' if s.allow_nested_router else 'closed' }}</strong> — its owner's setting (#243).</p>
+                  {% endif %}
                   {# #192: wire-protocol pin. The boxes show the effective set; saving stores what
                      is ticked as a manual pin that survives ordinary discovery cycles, while
                      'Refresh models' or an engine URL change re-derives it from the engine's own
                      inference-free /v1/messages answers. Ticking nothing restores the never-probed
-                     default (OpenAI /v1 only). #}
-                  <div class="subcheck-row">
+                     default (OpenAI /v1 only). #243: a pin nobody owns would put unspoken dialects
+                     on someone's engine, so this stays the owner's control. #}
+                  {% if mine %}
+                    <div class="subcheck-row">
                     {% for proto in known_protocols %}
                     <label class="checkbox">
                       <input type="checkbox" name="protocols" value="{{ proto }}"
@@ -322,9 +370,15 @@
                             data-tip="Which client API dialects this engine really speaks (#192): requests only route here under a ticked protocol. Discovery reads the engine's own method/validation answers on /v1/messages without ever generating; your ticks override that verdict until 'Refresh models' or an engine URL change asks again."
                             title="Routing is same-protocol pass-through (#192): clients reach this server only under the ticked protocols.">?</button>
                   </div>
+                  {% else %}
+                    <p class="hint">Protocols: <strong>{{ protocols_map.get(s.id, []) | map('protocol_label') | join(', ') }}</strong> — what the engine's own probe reports; only its owner may pin them (#192, #243).</p>
+                  {% endif %}
                   {# #149: the engine key is part of *how the router reaches the engine* (sent
                      to the engine URL, direct or relayed by the tunnel agent), so it lives in
-                     this section as plain fields — the standalone Engine API key group is gone. #}
+                     this section as plain fields — the standalone Engine API key group is gone.
+                     #243 A: the key is a credential, so on someone else's server it is reported
+                     as stored or not, never typed or cleared. #}
+                  {% if mine %}
                   <div class="engine-key-fields span-all">
                     <label>Engine API key
                       <input type="password" name="upstream_api_key" autocomplete="new-password"
@@ -333,6 +387,9 @@
                     </label>
                     <label class="checkbox"><input type="checkbox" name="clear_engine_key" value="1"> Clear stored key</label>
                   </div>
+                  {% else %}
+                    <p class="hint">Engine API key: <strong>{{ 'stored' if s.engine_api_key_enc else 'none set' }}</strong> — only its owner can set or clear it (#243).</p>
+                  {% endif %}
                 </fieldset>
               </details>
 
@@ -467,7 +524,11 @@
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                 <button type="submit" class="btn-secondary" title="Re-probe the engine now: re-detect its engine family and re-read context and capabilities for every advertised model.">Refresh models</button>
               </form>
-              {% if s.connect_mode.value == 'tunnel' %}
+              {% if s.connect_mode.value == 'tunnel' and mine %}
+                {# #243 A: minting a token is the owner's lever — it re-credentials the machine and
+                   drops the owner's live agent. An admin's levers here are disable (the switch
+                   above), Refresh models, rename, and Delete; the card offers nothing a handler
+                   would refuse. #}
                 <form method="post" action="/servers/{{ s.id }}/regenerate" class="inline">
                   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                   <button type="submit" class="btn-secondary">Regenerate token</button>
