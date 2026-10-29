@@ -173,6 +173,29 @@ async def create_server(
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> ServerCreated:
+    """Register an inference server under the calling account and start the router's relationship to it.
+
+    Two connect modes. `tunnel` (the default) needs no network path from the router to the engine: the
+    response carries a `tunnel_token` and a copy-paste `docker_command` to run on the inference host,
+    and the server stays `routable: false` until that agent connects — poll `GET /{id}` for the flip
+    (#61). `direct` dials `engine_url` itself: the URL is SSRF-checked first (§11, a violation is 422)
+    and the create's health check doubles as model discovery, so a direct server is routable at once
+    unless discovery refused it (#139).
+
+    `name` is optional: omitted or blank generates a `<Verb>-<Creature>` slug (#207), and a supplied
+    name must be a slug that no active server and no live account username claims — a collision is 409,
+    never a second row nobody can address as `<name>/<model>`. `display_name` is free-text decoration
+    that changes nothing about addressing or attribution. `max_concurrent` defaults to **1** (#145),
+    `enabled` to true (pass false to stage a server before its agent connects, #61), and #98, #99, #139
+    and #192 shape single-model admission, model availability, the nested-router gate and the
+    wire-protocol pin.
+
+    Every secret in this response is shown once: capture `tunnel_token` and `docker_command` now, they
+    cannot be re-read. `upstream_api_key` is stored encrypted and never returned by any read. A lost
+    token is re-minted with `POST /{id}/regenerate-token`, owner-only (#243), and
+    `GET /{id}/connect-instructions` re-prints the command with a placeholder instead of minting one
+    (#62).
+    """
     settings = get_settings()
     if payload.connect_mode == ConnectMode.direct:
         _validate_direct_url(payload.engine_url)  # SSRF guard (§11)
@@ -251,6 +274,20 @@ async def list_servers(
     db: AsyncSession = Depends(session_scope),
     deleted: str = Query("all", pattern="^(all|active|deleted)$"),
 ) -> list[ServerOut]:
+    """Every server the caller may see: its own, and all of them for an admin.
+
+    A user a server is merely *shared with* gets neither this list nor `GET /{id}` — sharing decides
+    what may be routed to, not what may be administered (#206). `?deleted=all|active|deleted` filters
+    on the tombstone state; `all` is the default, so a deleted server still appears with
+    `deleted: true` instead of silently vanishing from a fleet audit. Each row reports the live routing
+    picture rather than just the stored columns: `online` is an agent socket connected (tunnel) or the
+    server not degraded (direct), `routable` is the confirm signal an agent polls — enabled **and**
+    live **and** at least one *available* model (#99) — and `model_count` is counted through the
+    server's availability mode, not by row count. `protocols` is the effective set routing honours
+    (#192), `allow_nested_router` makes a #139 refusal self-explaining, and
+    `engine_url`/`status`/`node_type`/`max_concurrent`/`share_scope` are the settings. No secret is
+    ever included: a tunnel token, an engine key and a client key are shown once at their own routes.
+    """
     stmt = select(Server).order_by(Server.id)
     if deleted == "active":
         stmt = stmt.where(Server.deleted_at.is_(None))
@@ -269,6 +306,16 @@ async def get_server(
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> ServerOut:
+    """One server by id, in the same shape as the list — the row an agent polls while wiring a tunnel.
+
+    Owner-or-admin only: an id the caller cannot see and an id that does not exist both answer 404
+    without saying which. A tombstoned server answers 200 here, badged `deleted: true`, because a
+    deleted machine's row is what its owner needs to read afterwards; the mutation routes are the ones
+    that refuse it, with 410. `routable` is the field to wait on after `POST /servers` or
+    `regenerate-token`: it means enabled, live, and at least one model the server's availability mode
+    lets through (#99), which is not the same as `model_count` reporting rows (#139 refuses a detected
+    nested router by holding its count at 0).
+    """
     server = await _get_owned(server_id, user, db, include_deleted=True)
     return _to_out(server, await _model_count(db, server))
 
@@ -389,6 +436,31 @@ async def update_server(
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> ServerOut:
+    """Change a server's settings — a partial edit, and a refusal that writes nothing at all.
+
+    Owner-or-admin (404 for anything else), 410 on a tombstone. Only the fields in the body are
+    touched, and each follows replace semantics: `model_selection` replaces the list (`[]` clears it),
+    `share_user_ids` replaces the grant set, `upstream_api_key` replaces the stored key and `""` clears
+    it, `display_name` `""` clears the label, `protocols` replaces the pin (`[]` = the OpenAI-only
+    never-probed default, #192).
+
+    **On a server you do not own, #243 bounds what an administrator may do, and the check runs before
+    any column is written.** Refused 403, with every offending field named: `engine_url`,
+    `upstream_api_key`, the protocol pin, and anything that asks more of someone else's machine — a
+    higher `max_concurrent`, a node moved up `fast → auto → slow`, single-model mode off (#98), the
+    nested-router gate open (#139), a hidden model made routable (#99), `enabled` going 0→1 (#194).
+    Accepted: `name` and `display_name` (#243 B2 — a fleet is identified by its names), a lower cap, a
+    less preferred node, single-model on, the gate closed, models hidden, `enabled` off. Sharing keeps
+    #141's rule on top: an admin may narrow it and never widen it, and a grant id naming an unknown,
+    disabled or tombstoned account is 422 before anything is written. An echoed field is not an edit, so
+    the read-modify-write round trip an agent does still applies its narrowing changes.
+
+    Two edits re-probe a direct engine: an `engine_url` change and a #139 override flip both force a full
+    discovery, so a cached verdict — a nested-router refusal, stale context lengths — cannot follow the
+    server onto a new URL. `enabled: true` is refused 409 while the owner's account is inactive (#142).
+    An accepted foreign edit records an audit row and notifies the owner (#243 D); read it back at
+    `GET /{id}/edits`. Returns the server in the list's shape.
+    """
     server = await _get_owned(server_id, user, db)
     # #243: everything an admin may not do to someone else's server is refused BEFORE any column is
     # touched, so a partly-valid payload writes nothing at all. Sharing is checked separately below
@@ -533,6 +605,16 @@ async def regenerate_token(
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> ServerCreated:
+    """Mint a fresh tunnel token and the Docker command to run it — the owner's lever alone (#243 A).
+
+    Answers like `POST /servers`, with the new `tunnel_token` and `docker_command` shown once. The old
+    token stops authenticating and the live agent socket is closed immediately, so the inference host
+    must be re-run with the returned command: this is the repair path when a token is lost, not a
+    read. It is deliberately **not** available to an administrator, even though `revoke` is — minting
+    invalidates the credential the owner's agent holds, drops their running connection, and hands a
+    command for their machine to somebody else. 403 for a non-owner, 400 for a direct server (it has no
+    token), 404 for a server the caller cannot see, 410 for a tombstone.
+    """
     server = await _get_owned(server_id, user, db)
     # #243 A: minting a token is not an admin lever. `revoke` below stays open to an admin because
     # it only stops the server; regeneration creates a credential and the command to run it.
@@ -559,6 +641,17 @@ async def revoke_server(
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> ServerOut:
+    """Invalidate a tunnel server's token and cut its agent off — a kill switch that creates nothing.
+
+    The stored hash is cleared and the status set offline, so the agent cannot reconnect until its
+    owner mints a fresh token, and a live socket is closed now rather than at the next handshake. This
+    stays an administrator's lever on purpose (#243 A): it stops a misbehaving or abusive server without
+    negotiating with its owner, because it invalidates a credential instead of issuing one — the
+    opposite of `regenerate-token`, which is owner-only. It leaves `enabled` alone, so the server is still
+    configured and appears in the list; `disable` is the routing switch and `revoke` is the connection one
+    (#245). Owner-or-admin, 410 on a tombstone; a direct server has no token to revoke. An admin's revoke
+    is recorded and announced to the owner (#243 D).
+    """
     server = await _get_owned(server_id, user, db)
     server.tunnel_token_hash = None  # old token no longer authenticates
     server.status = ServerStatus.offline
@@ -628,6 +721,16 @@ async def enable_server(
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> ServerOut:
+    """Put the server back into rotation — the owner's decision, nobody else's (#194).
+
+    An enable spends capacity on a machine whose owner was not part of the decision, so every enable
+    surface refuses a non-owner, admin included, with 403; the directions that *remove* load — disable,
+    un-share, revoke, delete — are administrator levers because they protect the fleet and need no
+    consent. Also refused 409 while the owner's account is inactive (#142: deactivation cascades to their
+    servers, and reactivating the account does not re-enable them — each server comes back deliberately).
+    Enabling makes the server a routing candidate again without touching its agent, its models or its
+    in-flight work. Already-enabled is accepted and changes nothing.
+    """
     return await _set_enabled(server_id, user, db, True)
 
 
@@ -637,6 +740,15 @@ async def disable_server(
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> ServerOut:
+    """Take the server out of routing — owner or administrator (#194), and it is not a connection cut.
+
+    Disabling flips the manual switch (#33) and gates eligibility: no new request is routed to the server,
+    while streams already running finish and a tunnel agent stays connected (#245 — the switch is about
+    routing, not about the socket; `revoke` is the one that severs it). An admin may disable a server they
+    do not own and cannot re-enable it, and the change is recorded as a server edit so the owner can read
+    who did it and when (#243 D). Repeated disables of an already-disabled server change and announce
+    nothing. Owner-or-admin to reach the row at all, 410 on a tombstone.
+    """
     return await _set_enabled(server_id, user, db, False)
 
 
@@ -685,6 +797,21 @@ async def delete_server(
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> Response:
+    """Tombstone a server: it stops existing to routing, its history keeps existing (§16.8, 204).
+
+    The row survives with `deleted_at` stamped so `ServerMetrics` and request attribution keep pointing
+    at it, while the operational state goes: the tunnel token and stored engine key are wiped, the dial
+    target is cleared, discovered model rows, share grants, connection pins and sticky response state are
+    dropped, and the live agent socket is closed at once so queued and in-flight tunnel requests fail
+    instead of lingering (#168). The friendly name stays on the tombstone so the history reads
+    correctly, and the active-scoped name index releases it for reuse. No permanent purge exists in v1.
+
+    Owner-or-admin; 204 again on an already-deleted server, so a retry is harmless, while PATCH and the
+    action routes answer 410. Deleting an account tombstones its servers and profiles through this same
+    path (#142, #168). An administrator deleting someone else's machine is the one foreign action its
+    owner cannot see coming and cannot undo, so it is recorded and announced (#243 D) and
+    `GET /{id}/edits` stays readable afterwards.
+    """
     server = await _get_owned(server_id, user, db, include_deleted=True)
     await tombstone_server(db, server.id)  # #168 gap 1: tombstone now also closes the live tunnel socket
     await db.commit()

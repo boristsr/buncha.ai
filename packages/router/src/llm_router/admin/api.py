@@ -49,6 +49,19 @@ router = APIRouter(prefix="/admin/api/v1", tags=["admin-api"])
 
 @router.get("/me", response_model=MeOut)
 async def me(user: User = Depends(require_user)) -> MeOut:
+    """Who this credential belongs to — the cheapest way to check it before configuring anything.
+
+    Any authenticated caller may call it, admin or not: an ``Authorization: Bearer <admin API
+    token>`` header and the browser's session cookie are the two credentials and both work. The
+    answer is the account's id, username, email and `is_admin` — which is what tells a caller
+    whether it is driving the router as an ordinary account or as an administrator, since most of
+    this surface is owner-or-admin and several routes are admin-only (#243 draws that line across
+    servers). A missing, unknown or expired bearer token answers 401, as does a cookie on a retired
+    session epoch (#247); an invalid bearer header never falls back to the cookie. A deactivated or
+    deleted account cannot authenticate at all, so it answers 401 rather than reporting the account.
+    Refusals here are FastAPI's ``{"detail": "…"}``, not the OpenAI error envelope. Calling with a
+    bearer token also stamps that token's `last_used_at`.
+    """
     return MeOut(id=user.id, username=user.username, email=user.email, is_admin=user.is_admin)
 
 
@@ -59,6 +72,20 @@ async def create_token(
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> TokenCreated:
+    """Mint an admin API token — the bearer credential an agent or script calls this API with.
+
+    The plaintext `token` in the response is shown once and cannot be read back: only its SHA-256
+    hash is stored, so a lost token is re-minted rather than recovered, and `GET /tokens` reports
+    metadata only. `expires_in_days` (#60, 1–3650) sets a hard expiry; an expired token is rejected
+    at auth rather than quietly kept, so a time-boxed operator token is the safest way to hand the
+    router to an agent. Omit it and the token lasts until revoked.
+
+    `user_id` mints the token **for another account** (#60's least-privilege operator pattern): the
+    token then acts as that user, while `created_by` records who minted it. Only an admin may do
+    that — a normal caller gets 403 — and an unknown or deactivated target gets 404. An admin
+    minting its own token without `user_id` is the ordinary path. Undo with
+    ``DELETE /tokens/{token_id}``.
+    """
     # #60: an admin may mint a token for a *different* user (the dedicated-operator
     # least-privilege pattern). The token acts as the target user; created_by records the minter.
     target_user_id = user.id
@@ -94,6 +121,16 @@ async def list_tokens(
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> list[TokenOut]:
+    """The tokens issued to the calling account — metadata only, never a secret.
+
+    Nothing in a row can be replayed: name, created_at, `last_used_at` (stamped on every bearer
+    call), the minting account and its username, `expires_at`, and a convenience `expired` flag.
+    The filter is the calling account, so an admin sees only its own tokens rather than every
+    credential in the instance — a token minted for an operator sits in that operator's list, which
+    is what makes the least-privilege pattern auditable (#60). Rows past their expiry are listed
+    with `expired: true`, because a stale credential somebody is still trying to use is worth
+    seeing.
+    """
     rows = (
         await db.exec(
             select(AdminApiToken).where(AdminApiToken.user_id == user.id).order_by(AdminApiToken.id)
@@ -122,6 +159,14 @@ async def revoke_token(
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> Response:
+    """Delete an admin API token; it stops authenticating on the very next call (204, no body).
+
+    Owner-or-admin: an id that does not exist and a token belonging to another account both answer
+    404 to a non-admin, rather than saying which of the two it was. The hash is looked up per
+    request — there is no credential cache on this path — so the cut is immediate, not bounded by a
+    TTL. Revoking the token you are calling with works and locks that token out; a browser session
+    cookie is a separate credential and survives it (#247's session epoch is the lever for that).
+    """
     record = await db.get(AdminApiToken, token_id)
     if record is None or (record.user_id != user.id and not user.is_admin):
         raise HTTPException(status_code=404, detail="Token not found")
@@ -155,6 +200,15 @@ async def create_invite(
     admin: User = Depends(require_admin),
     db: AsyncSession = Depends(session_scope),
 ) -> InviteOut:
+    """Create an invite code for the sign-up page (admin only, 201).
+
+    Unlike an admin token or a client key this secret is **re-readable**: `GET /invite-codes` lists
+    the code again, because its job is to be handed to somebody who then signs up. `max_uses`
+    (default 1, 1–1000) is how many accounts it may create and `expires_in_days` (default 7,
+    1–365) how long it stays live; either limit reached means sign-up refuses it. `name` is a label
+    only. With `allow_public_signup` off, this route or `POST /users` is the only way to add an
+    account.
+    """
     code = new_invite_code()
     record = InviteCode(
         code=code,
@@ -177,6 +231,14 @@ async def list_invites(
     admin: User = Depends(require_admin),
     db: AsyncSession = Depends(session_scope),
 ) -> list[InviteOut]:
+    """Every invite code, with its use count and who redeemed it (admin only).
+
+    Newest first, including codes that have expired or used up — `use_count` against `max_uses` is
+    what tells an operator a code is spent rather than merely unused, and `expires_at` says when it
+    stops being accepted. `used_by_usernames` names the accounts that redeemed the code, oldest
+    first, so a one-person invite cannot quietly become a link shared with a crowd. The code itself
+    is included: unlike a token or a client key, an invite is meant to be re-read and handed out.
+    """
     rows = (await db.exec(select(InviteCode).order_by(InviteCode.created_at.desc()))).all()
     names = await _invite_usernames(db, [r.code for r in rows])
     return [
@@ -193,6 +255,12 @@ async def delete_invite(
     admin: User = Depends(require_admin),
     db: AsyncSession = Depends(session_scope),
 ) -> Response:
+    """Withdraw an invite code (admin only, 204).
+
+    Keyed by the code string, not an id; an unknown code answers 404. Accounts that already signed up
+    with it are untouched — this closes the door, it does not undo what went through it, so a code
+    leaked in a channel is withdrawn rather than patched down with `max_uses`.
+    """
     record = await db.get(InviteCode, code)
     if record is None:
         raise HTTPException(status_code=404, detail="Invite code not found")
@@ -204,6 +272,16 @@ async def delete_invite(
 # --------------------------------------------------------------------------- settings (§10.1, §6.2)
 @router.get("/settings", response_model=SettingsOut)
 async def read_settings(admin: User = Depends(require_admin)) -> SettingsOut:
+    """The runtime-editable settings, as three maps (admin only).
+
+    `effective` is the current value of every runtime-editable key — 75 of the router's 100 settings
+    fields; `overrides` holds only those changed at runtime, which are persisted in the database and
+    therefore survive a restart; `defaults` is what a reset restores, i.e. the environment and
+    startup values. Secrets and boot-only fields (the two signing secrets, the data dir, host and
+    port, bootstrap credentials, the session epoch and the key-migration interval) appear in none of
+    the three: they are environment-only by design, so this route can neither read nor write them
+    (§6.2, #247). Write with ``PUT /settings``; the same surface is on the Settings page.
+    """
     from ..config import get_settings
 
     settings = get_settings()
@@ -217,6 +295,18 @@ async def update_settings(
     payload: dict[str, object],
     admin: User = Depends(require_admin),
 ) -> SettingsOut:
+    """Change runtime settings, applying only the keys you send (admin only).
+
+    A key outside the runtime-editable list is 422 ``Unknown setting: <key>``, and a value of the
+    wrong type or outside that key's bounds is 422 ``Invalid value for <key>: …`` — which names the
+    parameter the caller sent and never a value the router holds (#195). Secrets and boot-only
+    fields are not writable here at all. The body is a partial merge: keys you leave out keep their
+    value, and sending ``null`` for a key **clears** its runtime override so it reverts to its
+    environment or startup value (#121, mirroring the Settings page's Reset). Overrides are
+    persisted and applied to the live settings object, so a change takes effect on the next request
+    without a restart. The response is the same three maps as ``GET /settings``, read back after the
+    write — that is the confirmation that a value landed and was coerced as expected.
+    """
     from ..config import get_settings
 
     for key, value in payload.items():
@@ -308,6 +398,16 @@ async def export_config(
     admin: User = Depends(require_admin),
     db: AsyncSession = Depends(session_scope),
 ):
+    """Export the declarative config surface — as JSON, or YAML with ``?format=yaml`` (admin only).
+
+    The document carries `version`, the runtime `settings` overrides, `servers`, `virtual_profiles`,
+    `model_costs` and `model_capabilities`. It is deliberately **not** a backup and carries no
+    secrets: no tunnel tokens, upstream engine keys, client keys, admin tokens, passwords, request
+    history or discovered-model rows. Tombstoned servers and profiles are excluded so an
+    export-then-import round trip cannot resurrect something that was deleted. Two fields are for the
+    reader only: a profile's `owner` and `share_scope` are written here and ignored on import, and
+    an imported profile belongs to the account that runs the import (§6).
+    """
     cfg = await build_config(db)
     if format == "yaml":
         return Response(content=yaml.safe_dump(cfg, sort_keys=False), media_type="application/x-yaml")
@@ -320,6 +420,23 @@ async def import_config(
     format: str = "json",
     admin: User = Depends(require_admin),
 ) -> dict:
+    """Apply a config document: additive, idempotent, and never destructive (admin only).
+
+    Send the ``GET /config`` shape as the body, or YAML with ``?format=yaml``; a body that does not
+    parse, or that is not an object, is 422 rather than a partial apply. Missing entries are created
+    and existing ones updated on the fields the document names — nothing is deleted, and a field the
+    document omits is left alone, so re-importing the same document is a no-op. Three behaviours to
+    know before trusting an import (§6): a tunnel token is minted **only when a server row is
+    created**, never on an update, so re-importing cannot silently cut a connected agent (and
+    exports never carry one); a profile created here belongs to the importing account with the
+    default share scope, since `owner` and `share_scope` are export-only; and an import-created
+    server defaults `max_concurrent` to 8, where ``POST /servers`` defaults it to 1. On a server the
+    caller does not own, #243's reduce-only rule is applied field by field: a field outside that
+    bound is logged as `config_server_field_skipped` and skipped while the rest of the entry still
+    applies, so an exported fleet stays re-importable. Answers per-section counters — `settings`,
+    `servers_created`, `servers_updated`, `servers_skipped`, `profiles_created`,
+    `profiles_updated`, `costs_updated`, `capabilities_updated`, `capabilities_skipped`.
+    """
     raw = await request.body()
     try:
         cfg = yaml.safe_load(raw) if format == "yaml" else json.loads(raw)

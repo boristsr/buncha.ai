@@ -16,6 +16,16 @@ As of #58 the schema advertises the auth requirement: `components.securityScheme
 contains an HTTP **bearer** scheme and every `/admin/api/v1/...` operation lists it,
 so an agent can discover how to authenticate straight from the schema.
 
+As of #242 every `/admin/api/v1/...` operation except the seven analytics reads also
+publishes a `description`, and that text **is the handler's docstring** — not a separate
+string on the decorator. So the docstring states what an agent needs before calling: who may
+call the route, what it returns, whether it returns a secret that is shown once, and what the
+refusals mean. The admin API answers errors as `{"detail": "..."}`, never the OpenAI envelope.
+Analytics reads and the `/v1` proxy pass-throughs are deliberately left describing nothing, as
+are the page and health operations; `tests/test_openapi_descriptions.py` fails if an in-scope
+admin route ships without a docstring. The MCP package still hand-writes its own tool
+descriptions (#242 deferred that duplication rather than resolving it).
+
 If you would rather drive the router through **MCP tools** than raw HTTP calls, the router
 also ships an [MCP server](mcp.md) that wraps this exact API as agent tools — see
 [docs/mcp.md](mcp.md).

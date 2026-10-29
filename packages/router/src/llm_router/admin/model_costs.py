@@ -34,6 +34,17 @@ async def list_costs(
     admin: User = Depends(require_admin),
     db: AsyncSession = Depends(session_scope),
 ) -> list[ModelCostOut]:
+    """Every discovered model row and the price on it, across all servers (admin only).
+
+    A row is one (server, model) pair: the same engine-reported id on two machines is two rows and they
+    may be priced differently, so `id` is what an edit addresses while `server_id` and `model` say which
+    machine and which model it belongs to. Prices are per million tokens. Unpriced rows report nulls, and
+    routing treats those as zero cost — cost then plays no part in the tie-break. Model discovery
+    preserves these fields, so a price survives health checks and a forced re-probe (#81). Costs are
+    consulted when a virtual strategy has several candidates to choose between; the cached-input price
+    (#162) exists so the priced prompt can separate cached from uncached tokens rather than billing the
+    whole prompt at one rate.
+    """
     rows = (await db.exec(select(ServerModel).order_by(ServerModel.model_id))).all()
     return [_to_out(r) for r in rows]
 
@@ -45,6 +56,20 @@ async def set_cost(
     admin: User = Depends(require_admin),
     db: AsyncSession = Depends(session_scope),
 ) -> ModelCostOut:
+    """Price one (server, model) row in USD per million tokens (admin only).
+
+    `row_id` is the discovered row's id from `GET /models`, not a model name — the same engine-reported
+    id on two machines is two rows and they are priced separately, which is why a price set for a cheap
+    quantisation does not follow the full weights next door. Partial like every other PATCH: only the
+    fields you send change, and sending null for one leaves the stored value rather than clearing it —
+    this route sets prices, it does not remove them. `cost_in_per_mtok` and `cost_out_per_mtok` are what
+    the tie-breaker sums when a virtual strategy has several candidates to choose between (§6.5), so an
+    unpriced row contributes zero and never loses on cost. `cost_cached_in_per_mtok` (#162) is the
+    discounted price of cached prompt tokens: it feeds cost metadata on the served request, not the
+    tie-breaker, because a discount is not a summand. Discovery preserves all three fields, so a price an
+    admin sets survives health checks, a forced re-probe, and a model that disappears and comes back.
+    Unknown row 404.
+    """
     row = await db.get(ServerModel, row_id)
     if row is None:
         raise HTTPException(status_code=404, detail="Model row not found")

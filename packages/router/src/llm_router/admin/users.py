@@ -52,6 +52,14 @@ async def list_pending(
     admin: User = Depends(require_admin),
     db: AsyncSession = Depends(session_scope),
 ) -> list[PendingSignupOut]:
+    """Sign-up requests waiting for a decision, oldest first (admin only).
+
+    These are accounts that asked to join while the signup gate was closed — `allow_public_signup` off,
+    or `signup_auto_approve` off (#10.4). Each row carries only the id, username, email and when it was
+    requested: the applicant's password stays a hash on the row and is never returned, which is what
+    makes `POST /pending/{id}/approve` enough to hand them an account they can sign straight into. An
+    empty list means nobody is queued — decide with `approve` or `deny`, and both consume the row.
+    """
     rows = (await db.exec(select(PendingSignup).order_by(PendingSignup.requested_at))).all()
     return [
         PendingSignupOut(id=r.id, username=r.username, email=r.email, requested_at=r.requested_at)
@@ -65,6 +73,16 @@ async def approve_pending(
     admin: User = Depends(require_admin),
     db: AsyncSession = Depends(session_scope),
 ) -> UserOut:
+    """Turn a queued sign-up request into a live account (admin only).
+
+    The account is created with the username, email and password the applicant submitted — so they sign
+    in with the credential they already have, and nothing has to be emailed or reset; this response
+    carries no credential back. The new account is an ordinary user (`is_admin` false; grant
+    admin with `PATCH /users/{id}`), active immediately, able to register servers and mint client keys at
+    once. The pending row is consumed, so approving twice cannot happen: the second call 404s, as does an
+    unknown id. 409 if the username has meanwhile been claimed by a live account, leaving the request
+    queued rather than half-created.
+    """
     pending = await db.get(PendingSignup, pending_id)
     if pending is None:
         raise HTTPException(status_code=404, detail="Pending request not found")
@@ -87,6 +105,14 @@ async def deny_pending(
     admin: User = Depends(require_admin),
     db: AsyncSession = Depends(session_scope),
 ) -> Response:
+    """Reject a queued sign-up request (admin only, 204).
+
+    The row is discarded, not tombstoned: no account is created, nothing is attributed to an applicant,
+    and the request is simply gone. An unknown or already-decided id answers 404, which covers both
+    outcomes — approve and deny consume the same row. A rejected applicant is contacted by nobody: there
+    is no account to notify, only the sign-up page they came from, and asking again means signing up
+    afresh under whatever gate is set then.
+    """
     pending = await db.get(PendingSignup, pending_id)
     if pending is None:
         raise HTTPException(status_code=404, detail="Pending request not found")
@@ -102,6 +128,16 @@ async def list_users(
     db: AsyncSession = Depends(session_scope),
     deleted: str = Query("all", pattern="^(all|active|deleted)$"),
 ) -> list[UserOut]:
+    """Every account, in id order (admin only).
+
+    `?deleted=all|active|deleted` filters on the tombstone; `all` is the default, so an account that was
+    deleted still appears — renamed to its `deleted-<id>-…` tombstone handle with `deleted: true`, which
+    is what lets an operator see that history attributed to an account has an account behind it. Admins
+    see every account; this route is admin-only, so an ordinary user has no view of the roster and cannot
+    enumerate who else is on the router. Each row is the account's identity and state — id, username,
+    email, `is_admin`, `is_active`, created_at — and no credential material: password hashes are never
+    readable through any surface.
+    """
     stmt = select(User).order_by(User.id)
     if deleted == "active":
         stmt = stmt.where(User.deleted_at.is_(None))
@@ -117,6 +153,18 @@ async def create_user(
     admin: User = Depends(require_admin),
     db: AsyncSession = Depends(session_scope),
 ) -> UserOut:
+    """Create an account directly, bypassing invite codes and the signup queue (admin only, 201).
+
+    The way to add an operator or a colleague without handing them a code: the account is active on
+    creation, so it can sign in, register servers and mint client keys immediately. `username` and
+    `password` are checked by the same rule bootstrap, the sign-up page and the admin form apply
+    (#237, #246) — a violation is a 422 that quotes the shared wording, not a half-made account — and a
+    username that a live account already holds, or an email already registered, is 409. Names matter
+    beyond this call: a server cannot take an account's username, because `<username>/<profile>` and
+    `<server>/<model>` share one prefix namespace (#207). `is_admin: true` grants the whole admin
+    surface; #141 gives admins their authority over other people's servers, bounded by #243. The password
+    is hashed and never returned.
+    """
     username = payload.username.strip()
     if await username_taken(db, username):
         raise HTTPException(status_code=409, detail="Username already exists")
@@ -140,6 +188,14 @@ async def get_user(
     admin: User = Depends(require_admin),
     db: AsyncSession = Depends(session_scope),
 ) -> UserOut:
+    """One account by id (admin only) — including a deleted one, badged `deleted: true`.
+
+    A tombstoned account still answers here with its anonymized handle, so a `user_id` found in the
+    request history can be resolved after the fact; only an id with no row answers 404. `is_active`
+    distinguishes a deactivated account — whose credentials stop authenticating and whose servers are
+    forced out of routing (#142) — from a deleted one. No credential material is exposed on any read:
+    password hashes are never returned.
+    """
     user = await db.get(User, user_id)
     if user is None:
         raise HTTPException(status_code=404, detail="User not found")
@@ -153,6 +209,22 @@ async def update_user(
     admin: User = Depends(require_admin),
     db: AsyncSession = Depends(session_scope),
 ) -> UserOut:
+    """Change an account: its email, admin flag, active flag, or reset its password (admin only).
+
+    Partial — only the fields you send are touched — and 410 once the account is deleted. The username is
+    not editable: it is the namespace key that `<username>/<profile>` ids are addressed by (#207), so
+    renaming an account would break what its clients send. An email another live account already holds is
+    409. `password` applies the same strength rule as creation (#237) and takes effect on the next
+    sign-in; nothing about the previous credential is reported.
+
+    Two refusals protect the router from itself: clearing `is_admin` or `is_active` on the only active
+    admin is 409, because a router nobody can administer cannot be operated (§10.4). Deactivating is a
+    consequence rather than a label — the account's live servers are disabled in the same transaction
+    (#142, "no user, no server") and its client keys stop authenticating immediately, with the
+    process-local key cache flushed instead of left to age out (#168 gap 4; only the acting worker's
+    cache, so other workers are bounded by the lookup TTL). Reactivating does **not** bring those servers
+    back: each is enabled on its own route, and only once the owner is active again (#194).
+    """
     user = await db.get(User, user_id)
     if user is None:
         raise HTTPException(status_code=404, detail="User not found")
@@ -194,6 +266,22 @@ async def delete_user(
     admin: User = Depends(require_admin),
     db: AsyncSession = Depends(session_scope),
 ) -> Response:
+    """Delete an account: deactivate and anonymize it, keeping its history (admin only, 204).
+
+    Nothing is hard-deleted. The row survives with `deleted_at` stamped, so request history keeps its
+    attribution, while the account becomes unusable: a unique tombstone username, email cleared, a
+    password hash that can never verify, and the admin and active flags cleared. Its client keys are
+    revoked rather than deleted (per-key stats survive, and the key cache is flushed), its servers and
+    virtual profiles are tombstoned with their grant rows dropped, and access it held on other people's
+    servers and profiles is removed (#168). Their agents' live sockets close at once, because a
+    tombstoned server's token is gone and its reconnect is refused (#168 gap 1). Admin API tokens stay on
+    the row but go inert — the auth layer refuses any credential for an inactive account.
+
+    Refused: 400 for your own account (there is no self-delete path), 410 for one already deleted, 409
+    for the last active admin. Deleting an account takes a whole fleet out of routing at once, which is
+    the consequence #142's "no user, no server" rule intends; the per-server audit trail (#243 D) records
+    edits and deletions made through the server routes, not the ones this cascade performs.
+    """
     user = await db.get(User, user_id)
     if user is None:
         raise HTTPException(status_code=404, detail="User not found")

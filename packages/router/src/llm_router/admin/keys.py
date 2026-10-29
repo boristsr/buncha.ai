@@ -53,6 +53,19 @@ async def create_key(
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> KeyCreated:
+    """Mint a client key — the ``sk-lr-…`` credential that calls the OpenAI-compatible ``/v1`` proxy.
+
+    The plaintext `key` appears once in the response and is stored only as SHA-256, so it cannot be
+    recovered: a lost key is revoked and replaced, never looked up. Any logged-in account may mint one,
+    and it belongs to that account: which servers and virtual profiles it may reach is what that account
+    owns or has been shared, decided per request (#10.3). `priority` (low / medium / high) is one half of
+    the queue rank: combined with a request's `x-priority` header it yields nine dispatch levels, and the
+    lower rank goes first when a server's slots are saturated (§6.1) — it never preempts a request already
+    running. `privacy_mode` confines the key to servers its own owner runs, so a prompt on that key never
+    crosses to somebody else's hardware. Both are chosen at creation — there is no update route for
+    either. `GET /{key_id}/snippets` turns this key into ready-to-paste client configs (#123) without ever
+    re-printing the secret.
+    """
     raw = generate_client_key()
     record = ClientKey(
         user_id=user.id,
@@ -76,6 +89,16 @@ async def list_keys(
     db: AsyncSession = Depends(session_scope),
     deleted: str = Query("all", pattern="^(all|active|deleted)$"),
 ) -> list[KeyOut]:
+    """The client keys the caller owns — all of them for an admin — with no secret attached.
+
+    `?deleted=all|active|deleted` filters on revocation; revoked keys stay listed with `revoked_at`
+    rather than disappearing, because the point of the list is auditing what is still live. `key_prefix`
+    is the only fragment ever exposed, enough to recognise a key a client is holding. `last_used_at` is
+    derived from the newest request-log row for the key rather than a stored column, so nothing is
+    written on the hot request path — a key that has never authenticated a `/v1` call reports null, which
+    is how an unused credential is spotted. `priority` and `privacy_mode` are reported so a caller can
+    tell which keys confine traffic to their own hardware.
+    """
     stmt = select(ClientKey).order_by(ClientKey.id)
     if deleted == "active":
         stmt = stmt.where(ClientKey.revoked_at.is_(None))
@@ -144,6 +167,15 @@ async def revoke_key(
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> Response:
+    """Revoke a client key so it stops authenticating against ``/v1`` (204, no body).
+
+    A revocation rather than a deletion: the row survives with `revoked_at` stamped, so the request
+    history attributed to that key keeps its attribution (§16.8) and the key stays visible in the list.
+    Owner-or-admin — somebody else's key answers 404 to a non-admin, as does an unknown id. The process's
+    key cache is flushed here, so the cut takes effect on the next call instead of after the lookup cache
+    ages out; the snippets for a revoked key still render, with `revoked` set, and will not authenticate
+    (#123).
+    """
     record = await db.get(ClientKey, key_id)
     if record is None or (record.user_id != user.id and not user.is_admin):
         raise HTTPException(status_code=404, detail="Key not found")

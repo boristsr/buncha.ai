@@ -122,6 +122,29 @@ async def list_models(
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> list[ModelCatalogOut]:
+    """The whole routable model table, each row carrying capabilities and measured speed.
+
+    Any logged-in caller: an admin sees every active server, a normal account only its own — a server
+    shared to it is routable for it but not catalogued here, because this is the administrative view of
+    what hardware is available, not what a key may send. Rows are what routing can actually pick, so a
+    model its server's availability mode blocks (#99) and a model the engine stopped advertising (#88)
+    are absent, exactly as on `/v1/models`. Each row gives the concrete `model_id`, the
+    `<server>/<model>` public id a client sends, the row's warm `status` and context length, the engine
+    family, and four capability views: the engine's own reported floor, the operator's `declared` overlay
+    (#64), per-door observations, and the `effective` view routing would use — kept apart so a reader can
+    tell what the engine said from what somebody asserted about it.
+
+    `window` (1h/24h/7d/30d, or a number of hours) picks the look-back for the measured prefill, decode
+    and output throughput over real traffic (#86), with per-metric sample counts so a number from three
+    requests reads differently from one from three hundred; `ewma_tps` is the live smoothed rate.
+    `capabilities=` keeps rows whose effective view says **true** for every flag listed — stricter than
+    routing, which treats an unreported capability as unknown and still tries the candidate, because a
+    search that returned every silent engine would not be answering "which models say they can do this";
+    a model whose engine reports nothing becomes findable only when its owner declares the tag (#64). An
+    unknown flag is a 400 naming the vocabulary rather than an empty list that reads like an honest no.
+    `protocol=` evaluates on one wire (#192) and drops servers that do not speak it, so a door-scoped
+    search cannot offer a model reachable only on another protocol.
+    """
     required = _capability_filter(capabilities)
     door = _protocol_filter(protocol)
     stmt = select(Server).where(Server.deleted_at.is_(None))

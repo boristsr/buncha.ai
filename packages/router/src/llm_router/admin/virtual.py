@@ -92,6 +92,18 @@ async def create_profile(
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> VirtualProfileOut:
+    """Create a virtual-model pool owned by the calling account (§6.5, 201).
+
+    A profile is an ordered pool of concrete model ids — bare engine ids or `<server>/<model>` — plus a
+    strategy, and routing reads these rows on every request, so an edit is live on the next call rather
+    than after a restart. Clients address it as `<your-username>/<name>`: the name is unique only inside
+    your own active profiles, never across accounts, and tombstoning frees the slot, so a deleted pool's
+    name can be used again (#168). `entries` is not checked against the catalogue — an id nothing hosts
+    simply never wins a request instead of failing the create. `share_scope` mirrors servers (`owner`,
+    `all`, or `specific` with `share_user_ids`), and a grant list naming an unknown, deactivated or
+    tombstoned account is 422 before the row is written, so a rejected create leaves nothing behind and no
+    grant that resolves to nobody (#168 gap 3).
+    """
     name = payload.name.strip()
     # #168 gap 2: the name slot is active-scoped — a tombstoned profile releases it, so the
     # same name is reusable after deletion (DB backstop: ix_virtual_profile_owner_name_active).
@@ -132,6 +144,16 @@ async def get_profile(
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> VirtualProfileOut:
+    """One profile by id, for a caller who is allowed to use it: owner, grantee, or anyone when shared.
+
+    The check is the same accessibility test routing applies, so this read answers for exactly the
+    accounts that could send `<owner>/<name>` to `/v1`: `share_scope: all` makes a pool visible to every
+    account, `specific` only to its grantees, `owner` to its owner. A pool you have no claim on and an id
+    with no row both answer 404, and a tombstoned profile answers 404 to everyone — one guard keeps
+    deleted pools out of this read, the lists, and candidate resolution alike (#168). An admin gets no
+    special view here; `PATCH` and `DELETE` are where an admin may reach somebody else's pool, and those
+    refuse a stranger with 403 rather than 404.
+    """
     profile = await db.get(VirtualProfile, profile_id)
     if profile is None or not await profile_is_accessible(db, user.id, profile):
         raise HTTPException(status_code=404, detail="Profile not found")
@@ -145,6 +167,18 @@ async def update_profile(
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> VirtualProfileOut:
+    """Edit a profile — its strategy, its pool, or who may use it (owner or admin).
+
+    404 for an unknown id, 403 for a stranger who is not an admin, 410 for a tombstoned pool: a deleted
+    profile is immutable, mirroring a deleted server (#168 gap 2). Partial, like a server PATCH: omitted
+    fields stay as they are. `entries` **replaces** the whole pool and the order is kept, since the pool
+    is the candidate list a strategy resolves; send the full list you want, not an addition.
+    `share_user_ids` replaces the grant set and is validated against live accounts *before* anything is
+    written, so a rejected edit leaves both the profile's fields and its previous grants untouched
+    (#168 gap 3). Unlike a foreign **server**, a profile carries no reduce-only rule for an admin (#141,
+    #243 govern servers): whoever may edit may set any scope. Routing reads these rows per request, so the
+    new pool is in effect on the next call.
+    """
     profile = await db.get(VirtualProfile, profile_id)
     if profile is None:
         raise HTTPException(status_code=404, detail="Profile not found")
@@ -180,6 +214,16 @@ async def delete_profile(
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> Response:
+    """Tombstone a profile: it stops routing, the row and the name survive (owner or admin, 204).
+
+    Mirrors a server tombstone rather than deleting (#168 gap 2): `deleted_at` is stamped, the grant rows
+    are wiped, and one accessibility check then excludes the pool from candidate resolution, the public-id
+    lookup and every list, so `<owner>/<name>` stops resolving on the next request while the row stays for
+    history. The entries are kept so the tombstone reads recognisably in the UI — a pool holds no secret to
+    wipe — and the `(owner, name)` slot is released, so the name can be created again. Idempotent: deleting
+    twice answers 204 again, whereas `PATCH` answers 410. Deleting the owning account tombstones its
+    profiles through the same helper, along with any grants it held on other people's pools.
+    """
     profile = await db.get(VirtualProfile, profile_id)
     if profile is None:
         raise HTTPException(status_code=404, detail="Profile not found")
