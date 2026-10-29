@@ -10,12 +10,14 @@
     <form method="post" action="/users" class="card">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <label>Username
-        <input name="username" required minlength="3" pattern="[A-Za-z0-9_.\-]+" title="At least 3 characters; {{ SLUG_HINT }}">
-        <small class="hint">At least 3 characters. {{ SLUG_HINT }}</small>
+        <input name="username" required minlength="{{ MIN_USERNAME_LEN }}" pattern="[A-Za-z0-9_.\-]+"
+               title="At least {{ MIN_USERNAME_LEN }} characters; {{ SLUG_HINT }}">
+        <small class="hint">At least {{ MIN_USERNAME_LEN }} characters. {{ SLUG_HINT }}</small>
       </label>
       <label>Password
-        <input type="password" name="password" required minlength="8" title="At least 8 characters">
-        <small class="hint">At least 8 characters.</small>
+        <input type="password" name="password" required minlength="{{ MIN_PASSWORD_LEN }}"
+               title="At least {{ MIN_PASSWORD_LEN }} characters">
+        <small class="hint">At least {{ MIN_PASSWORD_LEN }} characters.</small>
       </label>
       <label>Email (optional)
         <input type="email" name="email" placeholder="you@example.com" title="A valid email address">

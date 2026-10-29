@@ -52,7 +52,14 @@ from ..models import (
     utcnow,
 )
 from ..monitor import analytics
-from ..names import SLUG_HINT, is_generated_name, is_slug, public_id, suggested_server_name
+from ..names import (
+    MIN_USERNAME_LEN,
+    SLUG_HINT,
+    is_generated_name,
+    is_slug,
+    public_id,
+    suggested_server_name,
+)
 from ..notify import UserRegistrationPending, emit
 from ..proxy.discovery import discover_server
 from ..proxy.eligibility import (
@@ -67,6 +74,7 @@ from ..proxy.errors import OpenAIAPIError
 from ..proxy.protocols import ANTHROPIC, KNOWN_PROTOCOLS, OPENAI, parse_protocols
 from ..proxy.ssrf import validate_engine_url
 from ..security import (
+    MIN_PASSWORD_LEN,
     encrypt_secret,
     hash_password,
     needs_rehash,
@@ -280,8 +288,12 @@ def _money(v) -> str:
 
 templates.env.filters["money"] = _money
 
-
-MIN_PASSWORD_LEN = 8
+# #237: the username and password minimums each live in one constant (`names.MIN_USERNAME_LEN`,
+# `security.MIN_PASSWORD_LEN`) and reach the templates as globals, so the `minlength` attributes and
+# the "At least N characters" hints on the signup, Users and profile pages state the server's own
+# rule instead of text kept in sync by hand.
+templates.env.globals["MIN_USERNAME_LEN"] = MIN_USERNAME_LEN
+templates.env.globals["MIN_PASSWORD_LEN"] = MIN_PASSWORD_LEN
 
 router = APIRouter()
 
@@ -365,7 +377,7 @@ async def signup_form(request: Request, user: User | None = Depends(get_current_
     if user is not None:
         return RedirectResponse("/", status_code=303)
     return render(request, "signup.html", errors=[], field_errors={}, username="", email="",
-                  code="", min_password_len=MIN_PASSWORD_LEN,
+                  code="",
                   allow_public_signup=get_settings().allow_public_signup,
                   signup_auto_approve=get_settings().signup_auto_approve)
 
@@ -392,8 +404,8 @@ async def signup_submit(
     field_errors: dict[str, str] = {}
     general: list[str] = []
 
-    if not username or len(username) < 3:
-        field_errors["username"] = "Username must be at least 3 characters."
+    if not username or len(username) < MIN_USERNAME_LEN:
+        field_errors["username"] = f"Username must be at least {MIN_USERNAME_LEN} characters."
     elif not is_slug(username):
         field_errors["username"] = SLUG_HINT
     if len(password) < MIN_PASSWORD_LEN:
@@ -443,7 +455,7 @@ async def signup_submit(
         return render(request, "signup.html", errors=general, field_errors=field_errors,
                       username=username, email=email, code=code,
                       allow_public_signup=allow_public, signup_auto_approve=auto_approve,
-                      min_password_len=MIN_PASSWORD_LEN, status_code=422)
+                      status_code=422)
 
     if not code and not auto_approve:
         db.add(PendingSignup(username=username, email=email, password_hash=hash_password(password)))
@@ -1711,10 +1723,13 @@ async def users_create(
     validate_csrf(request, csrf_token)
     username = username.strip()
     email_raw = (email or "").strip()
-    if len(username) < 3 or len(password) < MIN_PASSWORD_LEN:
+    if len(username) < MIN_USERNAME_LEN or len(password) < MIN_PASSWORD_LEN:
         return await _redirect(
             request, "/users", category="error",
-            message=f"Username ≥3 chars and password ≥{MIN_PASSWORD_LEN} chars required.",
+            message=(
+                f"Username must be at least {MIN_USERNAME_LEN} characters and password at least "
+                f"{MIN_PASSWORD_LEN} characters."
+            ),
         )
     if not is_slug(username):
         return await _redirect(request, "/users", category="error", message=f"Username: {SLUG_HINT}")

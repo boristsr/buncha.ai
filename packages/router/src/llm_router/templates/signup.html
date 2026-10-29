@@ -33,9 +33,10 @@
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label>Username
       <input name="username" value="{{ username }}" autocomplete="username" required
-             minlength="3" pattern="[A-Za-z0-9_.\-]+" title="At least 3 characters; {{ SLUG_HINT }}"
+             minlength="{{ MIN_USERNAME_LEN }}" pattern="[A-Za-z0-9_.\-]+"
+             title="At least {{ MIN_USERNAME_LEN }} characters; {{ SLUG_HINT }}"
              {% if fe.get('username') %}aria-invalid="true"{% endif %}>
-      <small class="hint">At least 3 characters. {{ SLUG_HINT }}</small>
+      <small class="hint">At least {{ MIN_USERNAME_LEN }} characters. {{ SLUG_HINT }}</small>
       {% if fe.get('username') %}<small class="field-error">{{ fe['username'] }}</small>{% endif %}
     </label>
     <label>Email
@@ -47,9 +48,9 @@
     </label>
     <label>Password
       <input type="password" name="password" autocomplete="new-password" required
-             minlength="{{ min_password_len }}" title="At least {{ min_password_len }} characters"
+             minlength="{{ MIN_PASSWORD_LEN }}" title="At least {{ MIN_PASSWORD_LEN }} characters"
              {% if fe.get('password') %}aria-invalid="true"{% endif %}>
-      <small class="hint">At least {{ min_password_len }} characters.</small>
+      <small class="hint">At least {{ MIN_PASSWORD_LEN }} characters.</small>
       <small class="field-error pw-live">{{ fe.get('password', '') }}</small>
     </label>
     <label>Invite code
@@ -76,7 +77,7 @@
   <script>
     // Live password feedback: explain an invalid password inline instead of only blocking submit.
     (function () {
-      var min = {{ min_password_len }};
+      var min = {{ MIN_PASSWORD_LEN }};
       var pw = document.querySelector('input[name="password"]');
       var live = document.querySelector('.pw-live');
       if (!pw || !live) return;

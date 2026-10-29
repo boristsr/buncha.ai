@@ -15,6 +15,13 @@ from pwdlib import PasswordHash
 from pwdlib.exceptions import UnknownHashError
 from pwdlib.hashers.argon2 import Argon2Hasher
 
+# Minimum password length (#237). It lives here rather than in the admin web module so every path
+# that accepts a password reads the same number: the signup form, the admin's create-user form, the
+# profile password change, and the REST schemas' `min_length`. The templates render `minlength`
+# from it too, so the browser cannot enforce a rule the server would not.
+MIN_PASSWORD_LEN = 8
+
+
 # argon2id with OWASP-recommended parameters — the same settings the previous argon2-cffi
 # PasswordHasher used, so existing $argon2id$ hashes verify unchanged and need no rehash (#41).
 # pwdlib[argon2] wraps argon2-cffi, so the C backend and stored-hash format are unchanged.

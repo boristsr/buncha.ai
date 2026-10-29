@@ -28,6 +28,14 @@ import re
 SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 SLUG_HINT = "Letters, numbers, dot, dash, or underscore only — no spaces or slashes."
 
+# Minimum username length (#237). It used to be a bare `len(username) < 3` in the signup handler,
+# `min_length=3` in the REST schema and `minlength="3"` in three templates — four sources for one
+# rule, three of which the browser enforced before the server ever saw the form. The signup form,
+# the admin's create-user form and `UserCreate` all read this constant now, and the templates
+# render it, so they cannot drift. Nothing grandfather: an account whose stored name is shorter
+# than this stays readable until someone edits it, and there is no compatibility branch for it.
+MIN_USERNAME_LEN = 5
+
 
 def is_slug(value: str) -> bool:
     """True when ``value`` is safe to use as a namespace prefix (server name / username / profile name)."""

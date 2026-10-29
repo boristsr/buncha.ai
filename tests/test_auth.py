@@ -141,8 +141,8 @@ def test_signup_with_invite_then_login():
         token = c2.cookies.get("lr_csrf")
         r = c2.post(
             "/signup",
-            data={"username": "bob", "password": "passw0rd123", "code": code,
-                  "email": "bob@example.com", "csrf_token": token},
+            data={"username": "bobby", "password": "passw0rd123", "code": code,
+                  "email": "bobby@example.com", "csrf_token": token},
             follow_redirects=False,
         )
         assert r.status_code == 422

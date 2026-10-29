@@ -93,13 +93,13 @@ def test_specific_share_grants_named_users():
         # Register a server and create a second user to share it with.
         c.post("/servers", data={"name": "share-srv", "engine_url": DEAD_ENGINE,
                                  "connect_mode": "tunnel", "csrf_token": _csrf(c)})
-        c.post("/users", data={"username": "bob", "password": "bobpassword",
+        c.post("/users", data={"username": "bobby", "password": "bobpassword",
                                "csrf_token": _csrf(c)})
 
     sid = _id_by_name(Server, "share-srv")
-    bob = _user_id_by_name("bob")
+    bob = _user_id_by_name("bobby")
 
-    # Grant bob via the settings form.
+    # Grant bobby via the settings form.
     with TestClient(app) as c:
         _login(c)
         r = _update(c, sid, share_scope="specific", share_user_ids=[bob])
@@ -107,12 +107,12 @@ def test_specific_share_grants_named_users():
 
     assert _granted_user_ids(sid) == {bob}
 
-    # The picker renders bob checked on the servers page.
+    # The picker renders bobby checked on the servers page.
     with TestClient(app) as c:
         _login(c)
         html = c.get("/servers").text
-    assert re.search(rf'value="{bob}"[^>]*\bchecked\b', html), "bob should be checked in the picker"
-    assert "bob" in html
+    assert re.search(rf'value="{bob}"[^>]*\bchecked\b', html), "bobby should be checked in the picker"
+    assert "bobby" in html
 
 
 def test_owner_is_never_a_grantee():
@@ -140,11 +140,11 @@ def test_switching_scope_away_from_specific_clears_grants():
         _login(c)
         c.post("/servers", data={"name": "share-clear", "engine_url": DEAD_ENGINE,
                                  "connect_mode": "tunnel", "csrf_token": _csrf(c)})
-        c.post("/users", data={"username": "dave", "password": "davepasswd",
+        c.post("/users", data={"username": "davey", "password": "davepasswd",
                                "csrf_token": _csrf(c)})
 
     sid = _id_by_name(Server, "share-clear")
-    dave = _user_id_by_name("dave")
+    dave = _user_id_by_name("davey")
 
     with TestClient(app) as c:
         _login(c)

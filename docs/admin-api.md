@@ -135,8 +135,14 @@ Common codes: `401` (no/invalid credential), `403` (not admin / not owner), `404
 charset rule).
 
 Names (server, username, profile) are restricted to `[A-Za-z0-9_.-]` and must be
-unique among **active** entries; a violation is a `422`/`409`. The two prefix namespaces are
-one namespace: a public model id is `<server-name>/<model>` and a virtual profile is
+unique among **active** entries; a violation is a `422`/`409`. A username is also at least
+`MIN_USERNAME_LEN` (5) characters and a password at least `MIN_PASSWORD_LEN` (8) (#237) — both are
+single constants that the web forms, the REST schemas and the pages' `minlength` hints all read, so
+they cannot disagree. Nothing grandfather: an account created before the minimum was raised keeps
+its short name until someone edits it, and no compatibility path exists for it.
+
+The two prefix namespaces are one namespace: a public model id is `<server-name>/<model>` and a
+virtual profile is
 `<username>/<profile>`, both split on the first slash, so a server name is also unavailable
 when a live **account** owns it (#207). A server registered without a name gets a generated
 `<Verb>-<Creature>` slug instead — see §4.1.

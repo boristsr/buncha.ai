@@ -5,6 +5,11 @@ signup open (the default) a visitor submits a request an admin approves on the U
 an optional invite code pre-approves the account; with public signup closed a valid invite code
 is required. Invite codes are mintable from the Users page. Changing a password requires the
 new password twice to guard against typos.
+
+#237 is the minimum-length rule: both minimums are single constants (``names.MIN_USERNAME_LEN``,
+``security.MIN_PASSWORD_LEN``) that signup, the admin's create-user form and the REST schemas all
+enforce, and which the pages render as ``minlength`` and hint text, so the browser cannot state a
+rule the server does not share. There is no grandfathering path for a short stored username.
 """
 from __future__ import annotations
 
@@ -15,10 +20,15 @@ import uuid
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import delete
 
 from llm_router import email_validation
 from llm_router.config import get_settings
+from llm_router.db import get_session_factory
 from llm_router.main import app
+from llm_router.models import User
+from llm_router.names import MIN_USERNAME_LEN
+from llm_router.security import MIN_PASSWORD_LEN, hash_password
 from llm_router.settings_runtime import reset_runtime_settings
 
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
@@ -228,15 +238,18 @@ def test_invite_name_status_redemptions_and_expire_persists():
 
 # --------------------------------------------------------------------------- signup email + password hints (#28, #29)
 def test_signup_page_shows_email_field_and_dynamic_password_hint():
-    """The signup form collects an email and states the real password minimum length inline."""
+    """The signup form collects an email and states the server's own minimum lengths inline."""
     with TestClient(app) as c:
         page = c.get("/signup")
         assert page.status_code == 200
         assert 'name="email"' in page.text
         assert 'type="email"' in page.text
-        # The password hint reflects the server's MIN_PASSWORD_LEN (8), not a hardcoded guess.
-        assert "At least 8 characters" in page.text
-        assert 'minlength="8"' in page.text
+        # Both hints reflect the enforced constants (#237), not a hardcoded guess: the browser
+        # cannot block a submission the server would have accepted, or accept one it would reject.
+        assert f"At least {MIN_PASSWORD_LEN} characters" in page.text
+        assert f'minlength="{MIN_PASSWORD_LEN}"' in page.text
+        assert f"At least {MIN_USERNAME_LEN} characters" in page.text
+        assert f'minlength="{MIN_USERNAME_LEN}"' in page.text
 
 
 def test_signup_requires_an_email():
@@ -306,8 +319,148 @@ def test_signup_password_too_short_shows_inline_hint():
             follow_redirects=False,
         )
         assert r.status_code == 422
-        assert "Password must be at least 8 characters" in r.text
+        assert f"Password must be at least {MIN_PASSWORD_LEN} characters" in r.text
         assert 'class="field-error pw-live"' in r.text
+
+
+# --------------------------------------------------------------------------- username minimum (#237)
+def _signup(client: TestClient, username: str) -> int:
+    """One signup submission with an otherwise valid payload; returns the status code."""
+    client.get("/signup")
+    return client.post(
+        "/signup",
+        data={"username": username, "password": "passw0rd123",
+              "email": f"{username}@example.com", "csrf_token": _csrf(client)},
+        follow_redirects=False,
+    ).status_code
+
+
+def _seed_user(username: str) -> None:
+    """Insert an account directly (#237's stand-in for "created before the minimum existed"): no
+    create path accepts a short name any more, so this is the only way to have one."""
+
+    async def _go() -> None:
+        factory = get_session_factory()
+        async with factory() as session:
+            session.add(User(username=username, password_hash=hash_password("passw0rd123"),
+                             is_active=True))
+            await session.commit()
+
+    asyncio.run(_go())
+
+
+def _drop_user(username: str) -> None:
+    """Remove a seeded account, leaving the shared test database as it was found."""
+
+    async def _go() -> None:
+        factory = get_session_factory()
+        async with factory() as session:
+            await session.exec(delete(User).where(User.username == username))
+            await session.commit()
+
+    asyncio.run(_go())
+
+
+def test_signup_rejects_a_username_below_the_minimum():
+    """#237: a username under MIN_USERNAME_LEN is refused with an inline message that names the
+    minimum, and the boundary itself (exactly MIN_USERNAME_LEN characters) is accepted."""
+    too_short = "x" + uuid.uuid4().hex[:3]           # exactly MIN_USERNAME_LEN - 1 characters
+    assert len(too_short) == MIN_USERNAME_LEN - 1
+    fits = "x" + uuid.uuid4().hex[:MIN_USERNAME_LEN - 1]
+    assert len(fits) == MIN_USERNAME_LEN
+
+    with TestClient(app) as c:
+        c.get("/signup")
+        r = c.post(
+            "/signup",
+            data={"username": too_short, "password": "passw0rd123",
+                  "email": f"{too_short}@example.com", "csrf_token": _csrf(c)},
+            follow_redirects=False,
+        )
+        assert r.status_code == 422
+        assert f"Username must be at least {MIN_USERNAME_LEN} characters" in r.text
+        assert 'aria-invalid="true"' in r.text       # the field itself is marked, not just flashed
+
+    with TestClient(app) as c:
+        assert _signup(c, fits) == 303               # the minimum is enough, no more than that
+
+    with TestClient(app) as admin:
+        _login(admin)  # clean up the pending request the boundary submit created
+        ids = [p["id"] for p in admin.get("/admin/api/v1/users/pending").json()
+               if p["username"] == fits]
+        for pid in ids:
+            admin.post(f"/admin/api/v1/users/pending/{pid}/deny")
+
+
+def test_admin_create_user_page_states_and_enforces_both_minimums():
+    """#237: the admin's create-user form renders both minimums from the constants and refuses a
+    username under the minimum, so the page and the handler cannot disagree."""
+    with TestClient(app) as c:
+        _login(c)
+        page = c.get("/users")
+        assert f'minlength="{MIN_USERNAME_LEN}"' in page.text
+        assert f'minlength="{MIN_PASSWORD_LEN}"' in page.text
+        assert f"At least {MIN_USERNAME_LEN} characters" in page.text
+
+        short = "x" + uuid.uuid4().hex[:3]
+        r = c.post("/users", data={"username": short, "password": "passw0rd123",
+                                   "csrf_token": _csrf(c)}, follow_redirects=False)
+        assert r.status_code == 303
+        follow = c.get("/users")
+        assert f"Username must be at least {MIN_USERNAME_LEN} characters" in follow.text
+        assert f"password at least {MIN_PASSWORD_LEN} characters" in follow.text
+        assert short not in follow.text              # nothing was created
+
+    with TestClient(app) as c:
+        _login(c)
+        ok = "adm" + uuid.uuid4().hex[:MIN_USERNAME_LEN - 3]
+        r = c.post("/users", data={"username": ok, "password": "passw0rd123",
+                                   "csrf_token": _csrf(c)}, follow_redirects=False)
+        assert r.status_code == 303
+        assert ok in c.get("/users").text            # the boundary length is accepted
+        uid = next(u["id"] for u in c.get("/admin/api/v1/users").json()
+                   if u["username"] == ok)
+        c.delete(f"/admin/api/v1/users/{uid}")       # leave the shared test database as found
+
+
+def test_the_users_api_refuses_a_short_username_or_password():
+    """#237: the REST schemas carry the same minimums, so the API cannot create an account the
+    web forms would reject — and the failure is a validation error, not a 409."""
+    with TestClient(app) as c:
+        _login(c)
+        short = "x" + uuid.uuid4().hex[:3]
+        r = c.post("/admin/api/v1/users", json={"username": short, "password": "passw0rd123"})
+        assert r.status_code == 422
+        r = c.post("/admin/api/v1/users",
+                   json={"username": "api" + uuid.uuid4().hex[:5],
+                         "password": "p" * (MIN_PASSWORD_LEN - 1)})
+        assert r.status_code == 422
+
+
+def test_an_account_stored_before_the_minimum_still_works():
+    """No grandfathering code (#237): an account whose name is already shorter than the minimum is
+    not migrated, deleted or made unusable — it keeps signing in until someone edits it. Only new
+    accounts are gated, and the same short name can no longer be created."""
+    short = "x" + uuid.uuid4().hex[:3]  # MIN_USERNAME_LEN - 1: no create path accepts it now
+    _seed_user(short)  # inserted directly: stands in for an account created before the minimum
+    try:
+        with TestClient(app) as c:
+            c.get("/login")
+            r = c.post("/login", data={"username": short, "password": "passw0rd123",
+                                       "csrf_token": c.cookies.get("lr_csrf")},
+                       follow_redirects=False)
+            assert r.status_code == 303              # still able to sign in
+            assert short in c.get("/profile").text   # still readable
+
+        with TestClient(app) as admin:
+            _login(admin)
+            rows = admin.get("/admin/api/v1/users").json()
+            assert short in [u["username"] for u in rows]  # not migrated, not tombstoned
+            # The same name cannot be created again: the minimum is enforced before anything else.
+            assert admin.post("/admin/api/v1/users",
+                              json={"username": short, "password": "passw0rd123"}).status_code == 422
+    finally:
+        _drop_user(short)
 
 
 # --------------------------------------------------------------------------- email deliverability (MX)

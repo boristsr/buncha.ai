@@ -16,8 +16,9 @@ from ..models import (
     ShareScope,
     VirtualStrategy,
 )
-from ..names import SLUG_HINT, is_slug
+from ..names import MIN_USERNAME_LEN, SLUG_HINT, is_slug
 from ..proxy.protocols import KNOWN_PROTOCOLS
+from ..security import MIN_PASSWORD_LEN
 
 
 def _slug_field(v: str) -> str:
@@ -445,8 +446,10 @@ class SettingsOut(BaseModel):
 
 # --------------------------------------------------------------------------- users (§10.1)
 class UserCreate(BaseModel):
-    username: str = Field(min_length=3, max_length=64)
-    password: str = Field(min_length=8, max_length=256)
+    # #237: both minimums are the same constants the web forms enforce and the templates render,
+    # so the REST API cannot accept a username or password the browser would have refused.
+    username: str = Field(min_length=MIN_USERNAME_LEN, max_length=64)
+    password: str = Field(min_length=MIN_PASSWORD_LEN, max_length=256)
     email: EmailField = None
     is_admin: bool = False
 
@@ -460,7 +463,7 @@ class UserUpdate(BaseModel):
     email: EmailField = None
     is_admin: bool | None = None
     is_active: bool | None = None
-    password: str | None = Field(default=None, min_length=8, max_length=256)
+    password: str | None = Field(default=None, min_length=MIN_PASSWORD_LEN, max_length=256)
 
 
 class UserOut(BaseModel):
