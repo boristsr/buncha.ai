@@ -519,11 +519,16 @@ without making such a request serveable here. Per-door capability shapes:
 engine implements the route, the router answers a heuristic
 `{"input_tokens": N, "estimated": true}` instead of failing. `max_tokens` is not required; only
 `model` and `messages` are. That fallback keys on an engine answering *no such route* — 404, 405, 406
-or 501. An engine that answers the path but reports the failure *inside a success status* is relayed as
-plain pass-through instead: LM Studio's shim, for example, replies `200 {"error": "Unexpected endpoint or
-method. (POST /v1/messages/count_tokens)"}`, so the client receives a body with no `input_tokens` to read
-and the requestlog keeps a 200 row with no usage that still credits the server. Whether the count route
-should treat that shape as a missing endpoint and fall back to the estimate is open, tracked as **#231**.
+or 501, **and on this route only** a 200 whose JSON body is a top-level `error` object (#231). LM
+Studio's shim is that second case: it mounts the path and replies
+`200 {"error": "Unexpected endpoint or method. (POST /v1/messages/count_tokens)"}`, so treating it as
+a served count would leave the client with a body carrying no `input_tokens` and the ledger with a
+token-less 200 credited to that server. The router therefore fails over, remembers the gap (#233), and
+answers the estimate when nothing can count. The attempt row is logged at the engine's real status 200
+with `error_class = unsupported_error_body`, so the Requests page shows that the engine lied rather
+than that the router failed, and the row is not counted against the server's health verdict like any
+other route gap (§5). No other route reads the shape: engine bodies ride byte-for-byte, error bodies
+included. Design record: [`docs/anthropic.md`](anthropic.md) §9.
 
 **Errors.** Router-generated errors render in the envelope of the door they happened at. The
 §7 OpenAI table above describes the OpenAI door unchanged; at the Messages door the same

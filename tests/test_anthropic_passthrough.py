@@ -39,6 +39,14 @@ token column NULL (#66) next to the engines' attempt rows. §8 usage mapping now
 ``WireAdapter.usage``: cache-write tokens fold into prompt_tokens on both the stream scanner
 and the non-stream row.
 
+#231 adds one shape rule to that route, and only to it: an engine that mounts
+``/v1/messages/count_tokens`` yet answers it with **200 and a top-level ``error`` body** — LM
+Studio's shim, recorded live against server 12 — is saying it has no count route. The router
+fails over, remembers the gap (#233) so the next count is not sent there again, and answers §9's
+estimate when nothing can count, while the attempt row keeps the engine's real 200 under
+``unsupported_error_body``. Pass-through stays byte-for-byte everywhere else, that same error body
+on ``/v1/messages`` included.
+
 #163 Phase 6 pins the §10 alias recipe with acceptance tests and no new machinery: a virtual
 profile named as a Claude-style alias resolves bare and qualified on the Anthropic door, the
 engine only ever sees the concrete pool id, the alias round-trips to the client on that wire
@@ -108,6 +116,13 @@ ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
 
 _USAGE_START = {"input_tokens": 11, "cache_read_input_tokens": 3, "output_tokens": 1}
 _USAGE_DELTA = {"output_tokens": 7}
+
+# #231: what LM Studio's Anthropic shim actually answers a count request with — HTTP 200 whose body
+# is a top-level ``error`` object (recorded live against server 12, ``box-anon``). The router
+# matches the *shape*, not this wording; the mock reproduces the real body so the acceptance shows
+# the engine's own lie rather than a stand-in.
+def _error_body_json(path: str) -> JSONResponse:
+    return JSONResponse({"error": f"Unexpected endpoint or method. (POST {path})"})
 
 
 def _message_events(model: str) -> list[bytes]:
@@ -232,11 +247,15 @@ class _Engine:
     field-for-field (#163 Phase 4, docs/anthropic.md §2). ``count`` serves a native
     ``/v1/messages/count_tokens`` route (llama.cpp/vLLM shape, Phase 5); without it the mock
     answers FastAPI's own 404, standing in for Ollama 0.14. ``usage_extra`` merges extra
-    fields into the non-stream usage object — the §8 mapping test vehicle."""
+    fields into the non-stream usage object — the §8 mapping test vehicle. ``count_error_body``
+    mounts the count path and answers it as LM Studio's shim does — 200 with a top-level ``error``
+    object (#231); ``messages_error_body`` puts the same shape on the generation route, where
+    pass-through (§7) must relay it untouched and the router must not read it as a gap."""
 
     def __init__(self, *, chat: bool = False, fail_messages: bool = False,
                  sleep_s: float = 0.0, require_x_api_key: str | None = None,
                  echo: bool = False, count: bool = False, count_reported: int = 123,
+                 count_error_body: bool = False, messages_error_body: bool = False,
                  usage_extra: dict | None = None) -> None:
         self.chat = chat
         self.fail_messages = fail_messages
@@ -245,6 +264,12 @@ class _Engine:
         self.echo = echo
         self.count = count
         self.count_reported = count_reported
+        # #231: LM Studio's Anthropic shim mounts the count path but answers it with HTTP 200 and an
+        # error object — a route the engine does not have, wearing a success status. The two flags
+        # carry that shape on each route: on the count route the router treats it as a missing route,
+        # on the generation route it must ride through byte-for-byte (§7).
+        self.count_error_body = count_error_body
+        self.messages_error_body = messages_error_body
         self.usage_extra = usage_extra
         self.bodies: list[dict] = []
         self.count_bodies: list[dict] = []  # what the count route received, kept apart
@@ -287,6 +312,8 @@ class _Engine:
                 if self.fail_messages:
                     return JSONResponse(status_code=500, content={
                         "type": "error", "error": {"type": "api_error", "message": "mock failure"}})
+                if self.messages_error_body:  # #231: a lied-200 on the *generation* route — §7 relay
+                    return _error_body_json("/v1/messages")
                 if body.get("stream"):
                     return StreamingResponse(self._stream_for(body),
                                              media_type="text/event-stream")
@@ -302,11 +329,13 @@ class _Engine:
             finally:
                 self.inflight -= 1
 
-        if self.count:  # llama.cpp / vLLM-style native token counting route
+        if self.count or self.count_error_body:  # llama.cpp / vLLM-style native token counting route
             @app.post("/v1/messages/count_tokens")
             async def _count_tokens(request: Request) -> Response:
                 body = json.loads(await request.body())
                 self.count_bodies.append(body)
+                if self.count_error_body:  # #231: LM Studio's shim — the path exists, the route does not
+                    return _error_body_json(_COUNT_TOKENS)
                 return JSONResponse({"input_tokens": self.count_reported})
 
         if self.chat:
@@ -1067,6 +1096,113 @@ async def _run_count_all_candidates_known_gaps() -> None:
         await _shutdown((server, task))
 
 
+async def _run_count_error_body_estimates() -> None:
+    """#231: LM Studio's shim mounts ``/v1/messages/count_tokens`` and answers it with **200 and an
+    error body** — the engine's way of saying it has no count route, in a shape ``_UNSUPPORTED``
+    cannot see. On this route only the router stops relaying that body and answers §9's estimate:
+    a client reading ``input_tokens`` for its context budget gets a number marked ``estimated``
+    instead of an object with no such key. The attempt row keeps the engine's real 200 under
+    ``unsupported_error_body`` (the engine lied, the router did not fail), and #233's gap memory
+    means the next count is not sent there again."""
+    port = _free_port()
+    engine = _Engine(count_error_body=True)
+    server, task = await _start(engine.app, port)
+    route_gaps.clear()
+    try:
+        admin = await _admin_id()
+        sid = await _seed_server(admin, port, name="apx-lms", protocols=[ANTHROPIC],
+                                 models=["apx-lms-count"])
+        principal, _raw = await _seed_principal(admin, "apx-key-lms")
+        body = {"model": "apx-lms-count",
+                "messages": [{"role": "user", "content": "how long is this prompt?"}]}
+        resp = await _dispatch(principal, _COUNT_TOKENS, body)
+        assert resp.status_code == 200
+        data = json.loads(bytes(resp.body))
+        assert data["estimated"] is True and data["input_tokens"] >= 1
+        assert "error" not in data  # the shim's body is not relayed on this route
+        assert engine.hit("POST", "/v1/messages/count_tokens") == 1  # tried, then classified as a gap
+        rows = await _rows("apx-lms-count")
+        assert [r.status for r in rows] == [200, 200]  # the lied-200 attempt, then the estimate
+        assert rows[0].error_class == "unsupported_error_body" and rows[0].server_id == sid
+        assert rows[0].status == 200  # the engine's own status is recorded, not a rewritten 404
+        assert rows[0].prompt_tokens is None  # no tokens were consumed, either way
+        est = rows[1]
+        assert est.error_class is None and est.server_id is None and est.prompt_tokens is None
+        # The gap is remembered, so the second count never re-pays the lied-200 round trip.
+        resp2 = await _dispatch(principal, _COUNT_TOKENS, body)
+        assert resp2.status_code == 200 and json.loads(bytes(resp2.body))["estimated"] is True
+        assert engine.hit("POST", "/v1/messages/count_tokens") == 1  # skipped: #233's memory
+        assert len(await _rows("apx-lms-count")) == 3  # attempt, estimate, estimate
+    finally:
+        route_gaps.clear()
+        await _shutdown((server, task))
+
+
+async def _run_count_error_body_fails_over_to_a_counter() -> None:
+    """#231's routing half on a two-server fleet: the lied-200 does not end the request, it walks on.
+    A fleet with one Anthropic server that really counts gets an exact engine count and no estimate;
+    the incapable host's attempt row is still recorded against it, at its real 200."""
+    liar_port, real_port = _free_port(), _free_port()
+    liar, real = _Engine(count_error_body=True), _Engine(count=True, count_reported=42)
+    s1, t1 = await _start(liar.app, liar_port)
+    s2, t2 = await _start(real.app, real_port)
+    route_gaps.clear()
+    try:
+        admin = await _admin_id()
+        # Created in this order: the lower id is the first candidate when nothing else ranks them,
+        # so the walk really starts at the server that lies (#233's walk test uses the same rule).
+        liar_id = await _seed_server(admin, liar_port, name="apx-liar", protocols=[ANTHROPIC],
+                                     models=["apx-two-count"])
+        real_id = await _seed_server(admin, real_port, name="apx-real", protocols=[ANTHROPIC],
+                                     models=["apx-two-count"])
+        principal, _raw = await _seed_principal(admin, "apx-key-two")
+        body = {"model": "apx-two-count", "messages": [{"role": "user", "content": "count this"}]}
+        resp = await _dispatch(principal, _COUNT_TOKENS, body)
+        assert resp.status_code == 200
+        assert json.loads(bytes(resp.body)) == {"input_tokens": 42}  # exact, from the server that has it
+        assert "estimated" not in json.loads(bytes(resp.body))
+        assert liar.hit("POST", "/v1/messages/count_tokens") == 1
+        assert real.hit("POST", "/v1/messages/count_tokens") == 1
+        rows = await _rows("apx-two-count")
+        assert [(r.status, r.error_class, r.server_id) for r in rows] == [
+            (200, "unsupported_error_body", liar_id),
+            (200, None, real_id),
+        ]
+        # A gap costs no fault attempt, so the second count goes straight to the capable host.
+        resp2 = await _dispatch(principal, _COUNT_TOKENS, body)
+        assert json.loads(bytes(resp2.body)) == {"input_tokens": 42}
+        assert liar.hit("POST", "/v1/messages/count_tokens") == 1
+    finally:
+        route_gaps.clear()
+        await _shutdown((s1, t1), (s2, t2))
+
+
+async def _run_error_body_relayed_on_generation_route() -> None:
+    """Pass-through purity is kept everywhere else (#231's bound): the same 200-with-error-body shape
+    on ``/v1/messages`` is an engine answer like any other — it rides to the client byte-for-byte, and
+    the router records a plain 200 success row. Only the count route reads the shape."""
+    port = _free_port()
+    engine = _Engine(messages_error_body=True)
+    server, task = await _start(engine.app, port)
+    try:
+        admin = await _admin_id()
+        sid = await _seed_server(admin, port, name="apx-pure", protocols=[ANTHROPIC],
+                                 models=["apx-pure-msg"])
+        principal, _raw = await _seed_principal(admin, "apx-key-pure")
+        resp = await _dispatch(principal, "/v1/messages", _body("apx-pure-msg"))
+        assert resp.status_code == 200
+        # Byte-for-byte, with the one edit routing always makes on this door: `model` re-rendered to
+        # the name the client asked (§5). No estimate, no gap class, no rewrite of the error text.
+        assert json.loads(bytes(resp.body)) == {
+            "error": "Unexpected endpoint or method. (POST /v1/messages)",
+            "model": "apx-pure-msg"}
+        rows = await _rows("apx-pure-msg")
+        assert len(rows) == 1 and rows[0].status == 200 and rows[0].error_class is None
+        assert rows[0].server_id == sid
+    finally:
+        await _shutdown((server, task))
+
+
 async def _run_count_warms_via_messages() -> None:
     """§9 warm-gate detail: a count does no inference and never loads a JIT model, so on a
     single-model server the gate's 1-token probe rides the Messages generation route and the
@@ -1539,6 +1675,22 @@ def test_count_tokens_estimate_when_every_candidate_is_a_known_gap():
 
 def test_count_tokens_warms_the_model_via_messages_route():
     asyncio.run(_run_count_warms_via_messages())
+
+
+def test_count_tokens_error_body_falls_back_to_the_estimate():
+    """#231: LM Studio's 200-with-error-body counts as "no such route" on this route only, and the
+    gap is remembered so the next count does not re-pay the round trip."""
+    asyncio.run(_run_count_error_body_estimates())
+
+
+def test_count_tokens_error_body_fails_over_to_a_counting_server():
+    # The lied-200 walks on: a fleet with one real counter answers exactly, with no estimate.
+    asyncio.run(_run_count_error_body_fails_over_to_a_counter())
+
+
+def test_error_body_relays_verbatim_on_the_generation_route():
+    # The bound of #231: only the count route reads the shape; §7 pass-through elsewhere is intact.
+    asyncio.run(_run_error_body_relayed_on_generation_route())
 
 
 def test_cache_creation_folds_into_prompt_end_to_end():

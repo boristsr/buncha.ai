@@ -24,6 +24,9 @@ Upstream responses are classified before they reach the client (§7):
 - 5xx, or 404/405/406/501 on an endpoint whose engine advertises the model but does not
   implement the route → try the next candidate; a capability gap is not a health signal,
   so it is logged as ``unsupported_endpoint`` and never pins the key to that server.
+- on the token-count route only, a 200 whose JSON body is a top-level ``error`` object is
+  that same gap answer (#231): it fails over as ``unsupported_error_body``, keeping the
+  engine's real status on the row, instead of relaying a body with no ``input_tokens``.
 - any other 4xx → the engine's own answer, forwarded verbatim: no pin, and no
   success/failure verdict, because a rejected request says nothing about the server.
 - 2xx/3xx → success: metrics, log, pin refresh.
@@ -144,6 +147,29 @@ _COUNT_TOKENS = "/v1/messages/count_tokens"
 
 _WARM_GATE_PATHS = frozenset({"/v1/chat/completions", "/v1/completions", "/v1/embeddings",
                               "/v1/messages", _COUNT_TOKENS})  # #192: the gate is warmth, not protocol
+
+# #231: LM Studio's Anthropic shim answers the count route with **HTTP 200 whose body is an error**
+# (`{"error": "Unexpected endpoint or method. (POST /v1/messages/count_tokens)"}`) — a route the
+# engine does not have, wearing a success status. `_UNSUPPORTED` cannot see that, so on this route
+# only the shape is read: a JSON object whose top level carries an `error` key. It is recorded under
+# its own class so the ledger says which kind of gap this was (#234 groups the gap-shaped classes),
+# while the row's `status` stays the engine's real 200 — the truth is that the engine lied, not that
+# the router failed. The shape is matched, never a vendor's wording, and no other route is touched:
+# engine bodies ride byte-for-byte (§7), LM Studio's error bodies included.
+_GAP_ERROR_BODY = "unsupported_error_body"
+
+
+def _answers_no_route_in_a_success_status(resp: httpx.Response) -> bool:
+    """True when an engine's 2xx answer to the count route is an error object (#231).
+
+    Deliberately narrow: the top level must be a JSON object holding an `error` key. A body that is
+    a list, a non-JSON answer, or a success object with an unrelated `error` field is not a gap.
+    """
+    try:
+        data = resp.json()
+    except (ValueError, json.JSONDecodeError):  # not JSON at all → not this shape
+        return False
+    return isinstance(data, dict) and "error" in data
 
 
 def _warm_probe_body(path: str, model: str) -> dict:
@@ -901,7 +927,8 @@ def _estimate_input_tokens(payload: dict) -> int:
 def _record_estimate(ctx: _Ctx, resolved: str | None, latency_ms: int) -> None:
     """The estimate's RequestLog row (§9, #66): a plain completed 200 with every token column
     NULL — a router-side estimate must not pollute usage/cost analytics. The failed engine
-    attempts each already left their own `unsupported_endpoint` row behind."""
+    attempts each already left their own gap row behind: `unsupported_endpoint` for a real
+    404/405/406/501, or #231's `unsupported_error_body` for a 200 whose body was an error."""
     enqueue_log({
         "ts": utcnow(),
         "key_id": ctx.principal.key_id, "user_id": ctx.principal.user_id, "server_id": None,
@@ -1400,6 +1427,25 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 _record_rejection(ctx, ch, resolved, start, resp)
                 slot.release()
                 return _passthrough_json(resp, resolved)
+            if path == _COUNT_TOKENS and _answers_no_route_in_a_success_status(resp):
+                # #231: a 200 whose body is an error object is this engine's way of saying it has no
+                # count route (LM Studio's shim). On this route only, that means what 404/405/406/501
+                # mean everywhere else: walk on to a server that can count, and let §9's estimate stand
+                # in if none can. The engine's body is not relayed — the client would get an object
+                # with no `input_tokens` to read and no way to tell it from a zero-token count.
+                # Relaying it is what the pass-through rule (§7) asks of every *other* route.
+                await client.aclose()
+                # The row keeps the engine's real status: it answered 200 and was technically
+                # unsuccessful, which is the fact an operator needs to see on the Requests page.
+                # Not a health signal (§7), and it spends no fault attempt (#233's gap rule).
+                _record_failure(ctx, ch, resolved, resp.status_code, _GAP_ERROR_BODY,
+                                start, count_error=False)
+                slot.release()
+                missing_endpoint = True
+                # #233: remembered, so the next count on this server is skipped instead of paying
+                # another lied-200 round trip.
+                route_gaps.note(ch.server.id, engine_path)
+                continue
             await client.aclose()
             await _complete_success(ctx, ch, resolved, start, resp, usage_hook=wire.usage)
             slot.release()
@@ -1523,8 +1569,11 @@ async def messages_count_tokens(
     such route (404/405/406/501), the router answers its documented heuristic estimate
     (``estimated: true``, token columns NULL) instead of a 404; a candidate that failed with a 5xx
     keeps its own answer, and candidates only held out by the warm gate answer 503
-    ``model_warming``. An engine that implements the route but reports its failure inside a 200 body
-    is relayed exactly as it answered — no estimate (#231)."""
+    ``model_warming``. On this route only, a 200 whose JSON body is an error object counts as the
+    same "no such route" answer (#231) — LM Studio's shim replies that way — so the walk fails over
+    to a server that can count, and the estimate stands in when none can. The attempt row records
+    the engine's real 200 under ``unsupported_error_body``; every other route keeps pass-through,
+    error bodies included."""
     return await _handle(request, principal, db, _COUNT_TOKENS)
 
 

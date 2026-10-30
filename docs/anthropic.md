@@ -180,11 +180,23 @@ model (base in / cached in) cannot express — cache writes are billed as ordina
   (Phase 5 realization: "serialized content" = compact JSON serialization of the three fields.)
 - A natively served count relays key-for-key: the §5 echo rewrite applies where the wire's response shape
   has a `model` field — a count response has none, so the router must not inject one (Phase 5).
+- **A 200 that answers "no such route" is one** (#231). LM Studio's Anthropic shim mounts the path and
+  replies `200 {"error": "Unexpected endpoint or method. (POST /v1/messages/count_tokens)"}`, so
+  `_UNSUPPORTED` never sees the gap. On this route only the router reads the shape: a JSON object whose
+  top level carries an `error` key. It then behaves exactly like a 404 on this endpoint — the walk
+  fails over to the next candidate, the server is remembered as a route gap (#233), and if nothing can
+  count, the estimate above stands in. The engine's body is *not* relayed here: a client reading
+  `input_tokens` for its context budget would otherwise get an object with no such key and no way to
+  tell it from a zero-token count. The attempt row keeps the engine's real 200 and records
+  `unsupported_error_body` — the fact is that the engine lied, not that the router failed — and it is
+  not a health signal. Nothing is written back to the engine, and the shape is matched, never a
+  vendor's message text. **Every other route keeps §7's pass-through unchanged**, LM Studio's error
+  bodies included.
 - The estimate response logs a normal completed RequestLog row with token columns `None`: a response-side
-  estimate must not pollute usage/cost analytics (#66). It sits next to the engines' own
-  `unsupported_endpoint` attempt rows, and credits no server.
+  estimate must not pollute usage/cost analytics (#66). It sits next to the engines' own gap attempt rows
+  (`unsupported_endpoint`, or #231's `unsupported_error_body`), and credits no server.
 - Landscape: llama.cpp and vLLM serve the endpoint natively; Ollama 0.14 does not → estimate path; LM
-  Studio's native availability is verified per engine in Phase 8 live validation.
+  Studio answers the path without counting (#231) → also the estimate path.
 
 ## 10. Model-name alias mapping — **profiles as aliases** (no new schema)
 
