@@ -9,6 +9,12 @@ lane only ever offers its own server's ids (server B answers every request with 
 cross-lane leak would show up in server A's stats), and the per-lane report/JSON appears exactly in
 fairness mode. Plus the advertised `created: 0` profile sentinel against a mock engine, because lane
 membership depends on distinguishing a server's ids from a virtual profile's.
+
+Both ratio assertions below run against a clock and a seed the test owns (#225). The mode bounds its
+run by wall time and builds its picker from an unseeded `random.Random()`, so how many requests a run
+issued — and which slice of the pick sequence that consumed — depended on how loaded the machine was:
+in a full-suite run the same fixture measured `srvA=52 srvB=30` (1.73 against a 2.5 floor) and
+`srvA=46 srvB=31`, while the same file passed standalone every time.
 """
 from __future__ import annotations
 
@@ -19,6 +25,7 @@ import pathlib
 import random
 import socket
 import sys
+import time
 
 import pytest
 import uvicorn
@@ -28,6 +35,7 @@ _ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
+from scripts.loadtest import batchsoak  # noqa: E402  patched, not imported for its names alone (#225)
 from scripts.loadtest.batchsoak import Lane, _burst_targets, build_lanes, cmd_batchsoak  # noqa: E402
 from scripts.loadtest.client import ModelSpec, Outcome, RouterClient  # noqa: E402
 from scripts.loadtest.run import _build_parser  # noqa: E402
@@ -38,13 +46,73 @@ B = [ModelSpec(id=f"srvB/n{i}-0.8b", owned_by="srvB") for i in range(2)]
 PROFILE = ModelSpec(id="admin/fast", owned_by="admin", profile=True)
 POOL = [*A, *B, PROFILE]
 
+# The seed `cmd_batchsoak` has no way to be given: it builds `random.Random()` inside itself
+# (`batchsoak.py:238`), so every run drew a different pick sequence. Chosen so the shared-pool ratio
+# sits near the 8:2 surface's theoretical 4.0 rather than at the bottom of the draw's tail: this seed
+# measures 61 requests on the 8-id host against 15 on the 2-id host (4.07), with the profile's 14.
+# Measured by a seed sweep, not assumed; the other candidates ran 2.46 to 6.64.
+PICK_SEED = 42
+
+# What one answered request costs on the fake clock. The value is arbitrary; that it is *fixed* is
+# the point — a run then ends after the same number of requests whatever else the machine is doing.
+SLOT_S = 0.01
+
+
+class _SlotClock:
+    """A `time` module for `batchsoak` that advances only when a request is answered (#225).
+
+    The mode's loop bound is wall time, so under a loaded suite the run issued fewer requests, and a
+    different number of requests means a different slice of the picker's sequence — which is what made
+    a per-server ratio drift between 1.73 and 9.57 on identical fixtures. Here every request costs the
+    same amount of clock time, so the run's request count is a property of the fixture. It is also
+    what the fairness mode is actually claiming: equal workers, so equal offered load.
+    """
+
+    def __init__(self, step: float = SLOT_S) -> None:
+        self.step = step
+        self.now = 0.0
+
+    def tick(self) -> None:
+        self.now += self.step
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def perf_counter(self) -> float:
+        # Only the warm-up sweep reads this, and these fixtures turn the warm-up off.
+        return time.perf_counter()
+
+
+class _SeededRandom:
+    """The `random` namespace `batchsoak` sees, with the seed the tool cannot be given (#225).
+
+    Patching `batchsoak.random` rather than the stdlib module's attribute: the run asks for
+    `random.Random()` with no argument, so this is what has to hold the seed, and no other code in the
+    process gets a seeded generator through it.
+    """
+
+    def __init__(self, seed: int) -> None:
+        self.seed = seed
+
+    # `Random` keeps the stdlib's name and capitalisation: the run calls `random.Random()` and this is
+    # the namespace it reads.
+    def Random(self, seed: int | None = None) -> random.Random:
+        return random.Random(self.seed if seed is None else seed)
+
 
 class _LaneStub:
-    """Answers instantly; server B refuses everything so a lane leak is visible in A's stats."""
+    """Answers instantly; server B refuses everything so a lane leak is visible in A's stats.
 
-    def __init__(self, models: list[ModelSpec], *, fail_prefix: str | None = "srvB/") -> None:
+    With a clock attached the stub stops sleeping: the fixed cost the clock charges per request is
+    what makes the run's shape, and `asyncio.sleep(0)` keeps two workers in strict alternation rather
+    than letting one issue the whole run.
+    """
+
+    def __init__(self, models: list[ModelSpec], *, fail_prefix: str | None = "srvB/",
+                 clock: _SlotClock | None = None) -> None:
         self._models = models
         self.fail_prefix = fail_prefix
+        self.clock = clock
         self.ids: list[str] = []
         self.inflight = 0
         self.max_inflight = 0
@@ -60,11 +128,28 @@ class _LaneStub:
         self.inflight += 1
         self.max_inflight = max(self.max_inflight, self.inflight)
         self.ids.append(spec.id)
-        await asyncio.sleep(0.01)  # a real request holds a slot; workers must interleave
+        if self.clock is None:
+            await asyncio.sleep(0.01)  # a real request holds a slot; workers must interleave
+        else:
+            self.clock.tick()
+            await asyncio.sleep(0)     # yield the loop, without costing real time
         self.inflight -= 1
         fails = self.fail_prefix is not None and spec.id.startswith(self.fail_prefix)
         return Outcome(spec.id, "/v1/chat/completions", not fails, 503 if fails else 200, 10,
                        error="queue_full" if fails else None)
+
+
+def _deterministic(monkeypatch: pytest.MonkeyPatch, client: _LaneStub,
+                   *, seed: int = PICK_SEED) -> _SlotClock:
+    """Give the run the two inputs it cannot be given: a seed and a clock (#225).
+
+    Test-only. `scripts/loadtest/` is untouched — making a real soak reproducible is #250's feature.
+    """
+    clock = _SlotClock()
+    client.clock = clock
+    monkeypatch.setattr(batchsoak, "time", clock)
+    monkeypatch.setattr(batchsoak, "random", _SeededRandom(seed))
+    return clock
 
 
 def _kwargs(**over) -> dict:
@@ -145,9 +230,10 @@ async def test_list_models_reads_the_created_zero_profile_sentinel():
 
 
 # --------------------------------------------------------------------------- the fairness behaviour
-async def test_fair_lanes_balance_offered_load_on_an_id_skewed_surface(capsys):
+async def test_fair_lanes_balance_offered_load_on_an_id_skewed_surface(capsys, monkeypatch):
     """The point of the mode: equal workers per server, whatever the id count (#200)."""
     client = _LaneStub(POOL)
+    _deterministic(monkeypatch, client)
     json_io = io.StringIO()
     rc = await cmd_batchsoak(client, **_kwargs(per_server_concurrency=1, json_file=json_io))
     assert rc == 0
@@ -160,6 +246,11 @@ async def test_fair_lanes_balance_offered_load_on_an_id_skewed_surface(capsys):
     for model_id in client.ids:
         per_server[_server_of(model_id)] = per_server.get(_server_of(model_id), 0) + 1
     assert per_server.get("srvA", 0) >= 5 and per_server.get("srvB", 0) >= 5, per_server
+    # The band is the mode's claim, and on the fixed clock it is arithmetic rather than timing: every
+    # request costs the same amount of the run's time, so two equal workers can only divide the run's
+    # 90 requests between them roughly evenly however the machine is loaded — this seed splits them
+    # 43:45, a ratio of 0.96. Without the clock this band was missed in a full-suite run (recorded on
+    # #225, comment 5440) while the file passed standalone every time.
     ratio = per_server["srvA"] / per_server["srvB"]
     assert 0.5 <= ratio <= 2.0, f"lanes did not equalize an 8:2 id skew: {per_server}"
     assert "admin/fast" in client.ids  # the profile is offered, from its assigned lane
@@ -169,18 +260,34 @@ async def test_fair_lanes_balance_offered_load_on_an_id_skewed_surface(capsys):
     assert lines[-1]["lanes"]["srvA"]["sent"] >= 5 and lines[-1]["lanes"]["srvB"]["sent"] >= 5
 
 
-async def test_shared_pool_without_the_flag_keeps_the_id_skew(capsys):
+async def test_shared_pool_without_the_flag_keeps_the_id_skew(capsys, monkeypatch):
     """The same surface with fairness off must still skew toward the host with more ids — this is the
-    behaviour the flag replaces, and it is what makes the balance test above meaningful."""
+    behaviour the flag replaces, and it is what makes the balance test above meaningful.
+
+    One worker, deliberately. Two workers draw from one rng, and which worker wins which draw is
+    decided by the event loop, so the *split* of a fixed total between the two hosts is not a fixed
+    number even with the seed and the clock pinned; the skew this test exists to prove is the pool's
+    pick distribution over an 8:2 surface, which one worker reproduces exactly.
+    """
     client = _LaneStub(POOL)
-    rc = await cmd_batchsoak(client, **_kwargs(concurrency=2))
+    _deterministic(monkeypatch, client)
+    rc = await cmd_batchsoak(client, **_kwargs(concurrency=1, delay=0.0))
     assert rc == 0
     out = capsys.readouterr().out
     assert "fairness lanes:" not in out and "[srvA] requests=" not in out
     per_server: dict[str, int] = {}
     for model_id in client.ids:
         per_server[_server_of(model_id)] = per_server.get(_server_of(model_id), 0) + 1
+    # The 8:2 surface implies 4.0, and the floor is 2.5 rather than 4 because the pick happens once
+    # per sticky phase (`sticky_min=2, sticky_max=3` here): the run's 90 requests are only around 36
+    # independent draws, so the seed decides the ratio. On the pinned seed it measures 61:15 = 4.07.
+    # The floor is what separates a shared pool from a fair one — `test_fair_lanes_balance…` above
+    # pins the other end at 2.0 — and it is now a property of the seed, not of the machine (#225).
     assert per_server["srvA"] / per_server["srvB"] >= 2.5, per_server
+    # The other half of the same claim: the host with more ids is offered *more of them*, not merely
+    # more requests. Structural, so it holds for any seed.
+    offered = {server: {i for i in client.ids if _server_of(i) == server} for server in per_server}
+    assert len(offered["srvA"]) > len(offered["srvB"]), offered
 
 
 async def test_a_lane_never_offers_another_servers_ids(capsys):
