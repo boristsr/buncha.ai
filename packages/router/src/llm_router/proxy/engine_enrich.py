@@ -31,12 +31,20 @@ from .engines import CAP_KEYS, ProbeCache, adapter_for, enriches, normalize_capa
 __all__ = ["CAP_KEYS", "enrich_models", "normalize_capabilities"]
 
 
-async def enrich_models(client: httpx.AsyncClient, engine_type: str | None, model_ids: list[str]) -> dict[str, dict]:
+async def enrich_models(
+    client: httpx.AsyncClient,
+    engine_type: str | None,
+    model_ids: list[str],
+    probe: ProbeCache | None = None,
+) -> dict[str, dict]:
     """Return ``{model_id: {"context_length": int|None, "capabilities": {flag: bool}}}`` from the
     engine's native endpoint. Empty when the engine family has no adapter, its adapter does not
-    define ``enrich`` (vLLM, hosted OpenAI-compatible) or the probe fails."""
+    define ``enrich`` (vLLM, hosted OpenAI-compatible) or the probe fails.
+
+    ``probe`` shares one discovery cycle's native-GET cache (#227): on LM Studio enrichment and the
+    load-state read want the same ``/api/v0/models`` body, so one fetch answers both."""
     adapter = adapter_for(engine_type)
     if adapter is None or not enriches(adapter):
         return {}
-    result = await adapter.enrich(ProbeCache(client), model_ids)
+    result = await adapter.enrich(probe if probe is not None else ProbeCache(client), model_ids)
     return result or {}

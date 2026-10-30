@@ -466,7 +466,11 @@ def test_a_known_window_survives_a_cycle_that_learned_nothing():
     learned, after, native_calls = asyncio.run(run())
     assert learned == 262144
     assert after["lazy-model"][0] == 262144, "a cycle that learned nothing must not erase it"
-    assert native_calls == 0, "and it stops paying for the native read once the value has landed"
+    # One native read on this cycle, not zero: #227 made the load-state read an ordinary-cycle step
+    # on every family that publishes one, so the window read is no longer avoidable. It is still
+    # one request per server per interval — enrichment, the half that fans out per model, stays off
+    # these cycles (see the Ollama cost guard below).
+    assert native_calls == 1
 
 
 def test_a_fanout_family_does_not_re_read_every_model_on_each_cycle():

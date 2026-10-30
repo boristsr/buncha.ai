@@ -110,9 +110,13 @@ async def detect_llm_router(
 
 
 async def fingerprint_engine(
-    client: httpx.AsyncClient, model_entries: list
+    client: httpx.AsyncClient, model_entries: list, probe: ProbeCache | None = None
 ) -> tuple[str, str | None, list[str]]:
     """Return ``(engine_type_value, version_or_None, router_signals)``.
+
+    ``probe`` lets a caller share one cycle's native GET cache with the other probe steps
+    (#227): discovery reads LM Studio's ``/api/v0/models`` for detection, enrichment and the
+    load-state read, and one fetch answers all three. Without it each step opens its own.
 
     The #139 router check runs FIRST: a router upstream would otherwise fall through every
     engine probe to the ``openai`` floor (it answers ``/v1/models`` and nothing native), and
@@ -125,7 +129,7 @@ async def fingerprint_engine(
     old chain's order, then the floor ``openai`` (the endpoint answered ``/v1/models``).
     Never raises: an unreachable probe simply yields the next candidate.
     """
-    probe = ProbeCache(client)
+    probe = probe if probe is not None else ProbeCache(client)
     router_signals, router_version = await detect_llm_router(probe, model_entries)
     if router_signals:
         return EngineType.llm_router.value, router_version, router_signals

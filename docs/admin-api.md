@@ -594,6 +594,20 @@ What a cycle does, and what it deliberately does **not** redo:
   from the engine's native endpoint for its family (#84, #85).
 - **A steady server is not re-probed for metadata.** Its engine family is cached and only re-detected
   while still `unknown`; already-known models are not re-fingerprinted or re-enriched every cycle.
+- **Load state is read once per cycle** on the families that publish it (#227). LM Studio's
+  `/api/v0/models` and Ollama's `/api/ps` answer every model in a single request, so a steady cycle
+  pays exactly one extra native GET per server — and nothing at all on engines that publish no load
+  state (vLLM, oMLX, hosted OpenAI-compatible), which stay opaque and are handled by the warm gate's
+  probe instead. When a cycle also fingerprints, the cycle's native-GET cache means the detection
+  probe, the enrichment read and the load-state read share one fetch per endpoint.
+- **A cycle writes a load verdict only when it observed one** (#227 — the same rule #218 sets for
+  the context window). A model list that says nothing about residency no longer rewrites a cold
+  model back to `ready`; §6.9's best-effort `ready` applies only to a row the router has just
+  created. Two components may write the column, and neither invents a verdict: discovery writes what
+  a cycle observed, and the warm gate publishes what its own native reads, warm probes, served
+  dispatches and instant swap-signature refusals observed *between* cycles. That second writer is
+  how a model that loads or gets swapped out inside the 60-second interval reaches the stored
+  status, the Models page, `/model-catalog`, and the `model_status` on a request-log row.
 - **A model that disappears is tombstoned, not deleted** (#88): it stops being routed or presented
   but its row (and analytics) survives, and it is revived automatically if the engine advertises it
   again.

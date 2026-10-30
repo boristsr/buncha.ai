@@ -1,12 +1,15 @@
 """Model discovery (§6.6, §6.9) — GET /v1/models per server, cached in ServerModel.
 
 Triggered on tunnel connect / direct-server creation and on the health-check cadence
-(§11). Load-state is best-effort normalized to ready/loading/unloaded (decision D3);
-engines that do not report it are treated as ready. On the engine-fingerprint cadence
-(#87) a cycle also (re-)detects the engine family, refuses nested routers (#139),
-records the wire protocols the origin answers (#192) and what each of those doors cannot
-carry (#64); ordinary cycles leave those verdicts cached — and leave any admin protocol
-override or declared capability tag pinned.
+(§11). Load-state is normalized to ready/loading/unloaded (decision D3) from what the
+engine actually said — its own statement on the list entry, or its native endpoint, read
+on every cycle for the families that publish one (#227). A cycle that observes no verdict
+leaves the stored one alone; §6.9's `ready` default is only ever applied to a row the
+router has just created. On the engine-fingerprint cadence (#87) a cycle also
+(re-)detects the engine family, refuses nested routers (#139), records the wire protocols
+the origin answers (#192) and what each of those doors cannot carry (#64); ordinary cycles
+leave those verdicts cached — and leave any admin protocol override or declared
+capability tag pinned.
 """
 from __future__ import annotations
 
@@ -24,7 +27,8 @@ from ..routing.warmth import invalidate_server
 from ..tunnel.registry import registry
 from .engine_enrich import enrich_models
 from .engine_fingerprint import fingerprint_engine
-from .engines import adapter_for, enriches, normalize_capabilities
+from .engine_state import load_state_from
+from .engines import ProbeCache, adapter_for, enriches, normalize_capabilities
 from .protocols import ANTHROPIC, detect_protocols, probe_door_capabilities
 from .route_gaps import route_gaps
 from .transport import build_client
@@ -34,33 +38,64 @@ _LOADING = {"loading", "warming", "starting", "partial"}
 _UNLOADED = {"unloaded", "evicted", "not loaded", "not-loaded", "cold", "offloaded"}
 
 
-def _normalize_load_state(entry: dict) -> ModelStatus:
-    raw = entry.get("status") or entry.get("state") or entry.get("load_state")
-    # Some engines (Strata) report a dict like ``{"value": "loaded"}`` instead of a bare string.
-    if isinstance(raw, dict):
-        raw = raw.get("value") or raw.get("state")
-    if isinstance(raw, str):
-        s = raw.strip().lower()
-        if s in _READY:
-            return ModelStatus.ready
-        if s in _LOADING:
-            return ModelStatus.loading
-        if s in _UNLOADED:
-            return ModelStatus.unloaded
-    return ModelStatus.ready  # best-effort default (§6.9)
+def _raw_load_state(entry: dict) -> str | None:
+    """The load-state field an OpenAI ``/v1/models`` entry carries itself, or None if it has none.
 
-
-def _reports_load_state(entry: dict) -> bool:
-    """True when an OpenAI ``/v1/models`` entry itself carries a load-state field.
-
-    Used to decide whether a native-endpoint state (engine_enrich) may override the
-    OpenAI-list status: an explicit engine statement always wins over the enrichment
-    (#103).
+    Some engines (Strata) report a dict like ``{"value": "loaded"}`` instead of a bare string.
     """
     raw = entry.get("status") or entry.get("state") or entry.get("load_state")
     if isinstance(raw, dict):
         raw = raw.get("value") or raw.get("state")
-    return isinstance(raw, str) and bool(raw.strip())
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip()
+    return None
+
+
+def _status_from_native(raw: str | None) -> ModelStatus | None:
+    """One engine-side load-state string as a verdict, or None when it says nothing.
+
+    The None answer matters as much as the others (#227): an unrecognized spelling is not
+    evidence the model is resident, and the old best-effort default of `ready` (§6.9) written
+    from such a value is exactly what erased a verdict the router had already read. Discovery
+    applies §6.9's default only where there is no stored verdict to keep — a row it has just
+    created.
+    """
+    if raw is None:
+        return None
+    s = raw.strip().lower()
+    if s in _READY:
+        return ModelStatus.ready
+    if s in _LOADING:
+        return ModelStatus.loading
+    if s in _UNLOADED:
+        return ModelStatus.unloaded
+    return None
+
+
+def _observed_status(
+    model_id: str, entry: dict, native: dict[str, str] | None, enrich: dict | None
+) -> ModelStatus | None:
+    """What this cycle actually observed about this model's load state, or None if nothing.
+
+    Three sources, in order of directness: the engine's own statement on the OpenAI list entry
+    (an explicit statement always wins, #103), the native load-state read the health cycle makes
+    on families that publish it (#227 rule 1 — LM Studio's ``/api/v0/models``, Ollama's
+    ``/api/ps``), and enrichment's `state`, which only the cycles that enrich produce.
+
+    None is the case this ticket is about: a model list that carries no load field says nothing
+    about residency, and writing §6.9's `ready` default from it used to overwrite a cold verdict
+    an earlier cycle had read from the engine. Same rule #218 applies to the context window.
+    """
+    stated = _raw_load_state(entry)
+    if stated is not None:
+        verdict = _status_from_native(stated)
+        if verdict is not None:
+            return verdict
+    if native is not None and model_id in native:
+        return _status_from_native(native[model_id])
+    if enrich is not None and enrich.get("state"):
+        return _status_from_native(str(enrich["state"]))
+    return None
 
 
 def _context_length(entry: dict) -> int | None:
@@ -110,6 +145,40 @@ async def set_server_status(server_id: int, status: ServerStatus) -> None:
                 )
     if change is not None:  # #110: a real status flip is a notification event (emit outside the session)
         emit(change)
+
+
+async def publish_model_status(server_id: int, model_id: str, status: ModelStatus) -> bool:
+    """Persist one model's load verdict as observed outside discovery (#227 rule 4).
+
+    The warm / residency path (`routing/warmth.py`) reads the engine's native state and its
+    probes between health cycles, so it is the only component that can see a model load or get
+    swapped out inside those seconds — the case #103 exists for. It hands the observation here
+    rather than writing the row itself, so `ServerModel.status` keeps exactly two writers and
+    neither of them invents a verdict: discovery writes what a cycle observed, warmth writes
+    what a read or a dispatch observed. A tombstoned row (#88) is left alone: it is not routed,
+    and resurrecting its status would present a verdict for a model the engine no longer
+    advertises.
+
+    Returns whether the stored row actually changed, which is how the caller can tell a
+    repeated observation from a real transition.
+    """
+    factory = get_session_factory()
+    async with factory() as session:
+        row = (
+            await session.exec(
+                select(ServerModel).where(
+                    ServerModel.server_id == server_id,
+                    ServerModel.model_id == model_id,
+                    ServerModel.deleted_at.is_(None),
+                )
+            )
+        ).first()
+        if row is None or row.status == status:
+            return False
+        row.status = status
+        session.add(row)
+        await session.commit()
+        return True
 
 
 async def _refuse_nested_router(
@@ -200,6 +269,11 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
         # how it stops being a routing candidate. Before this the exception escaped into the
         # health cycle's broad `except`, so discovery died without saying why.
         return False
+    # One native-GET cache for this cycle (#227): LM Studio's `/api/v0/models` is what engine
+    # detection, enrichment and the load-state read all want, and they are the same body when they
+    # happen milliseconds apart. Sharing it keeps a cycle at one fetch per native endpoint instead
+    # of one per step. The protocol battery below speaks a different wire and keeps its own cache.
+    probe = ProbeCache(client)
     engine_type: str | None = None
     engine_version: str | None = None
     router_signals: list[str] = []
@@ -209,6 +283,9 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
     door_caps: dict[str, dict[str, bool]] | None = None
     entries: list = []
     enrichment: dict[str, dict] = {}
+    # #227: the engine's native load verdicts for this cycle — None when the family publishes none
+    # (or the native read could not answer), which is what leaves stored statuses alone below.
+    load_states: dict[str, str] | None = None
     try:
         resp = await client.get("/v1/models")
         body_ok = resp.status_code == 200
@@ -219,7 +296,7 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
             # here unless engine_api_key is one of its client keys, and the llm_router
             # fingerprint is what names the misconfiguration instead of leaving the server
             # looking merely offline.
-            engine_type, engine_version, router_signals = await fingerprint_engine(client, entries)
+            engine_type, engine_version, router_signals = await fingerprint_engine(client, entries, probe)
             # #233: the route-gap memory is probe-owned in the same sense as the two columns below —
             # it is an engine's answer about its own route table, which changes when its deployment
             # changes and never between those events. So this cadence is what forgets it: an engine
@@ -298,7 +375,17 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
         # in a single call and use the full advertised set.
         if to_enrich and adapter is not None and enriches(adapter):
             ids_for_engine = to_enrich if adapter.enrich_fanout else advertised_ids
-            enrichment = await enrich_models(client, effective_engine, ids_for_engine)
+            enrichment = await enrich_models(client, effective_engine, ids_for_engine, probe)
+        # #227 rules 1 and 2: the native load-state read is its own step and runs on every cycle
+        # whose family publishes one. Enrichment is the expensive half — Ollama's context length
+        # and capability flags come from `/api/show` per model (`enrich_fanout`) — so it keeps its
+        # new-models-only cadence above; load state is one request per server (LM Studio's
+        # `/api/v0/models`, Ollama's `/api/ps`) covering all of its models at once. That is what
+        # keeps a verdict current between cycles instead of surviving only until the next
+        # enrichment run. A family with no `load_state` adapter (vLLM, oMLX, hosted
+        # OpenAI-compatible) yields None without touching the wire, so those servers pay nothing.
+        load_states = await load_state_from(
+            client, effective_engine, advertised_ids=advertised_ids, probe=probe)
     except Exception as exc:  # transport offline / engine unreachable
         log.warning("discovery_failed", server_id=server_id, error=str(exc))
         return False
@@ -343,7 +430,6 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
                 continue
             model_id = str(model_id)
             seen.add(model_id)
-            status = _normalize_load_state(entry)
             ctx = _context_length(entry)
             caps = normalize_capabilities(entry.get("capabilities"))
             enrich = enrichment.get(model_id)
@@ -352,23 +438,30 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
                     ctx = enrich["context_length"]
                 if enrich.get("capabilities"):
                     caps = enrich["capabilities"]
-                # #103: LM Studio reports per-model load state on its native endpoint but
-                # omits it from the OpenAI /v1/models list. Take the native state whenever
-                # the OpenAI entry says nothing, so a periodic discovery cycle cannot
-                # clobber a loading / not-loaded verdict back to "ready" behind the warm
-                # guard's back.
-                if enrich.get("state") and not _reports_load_state(entry):
-                    status = _normalize_load_state({"status": enrich["state"]})
+            # #103 + #227 rule 3: a status is written only when this cycle observed one. LM Studio
+            # reports per-model load state on its native endpoint and omits it from the OpenAI
+            # list, so a cycle that reads neither used to compute §6.9's `ready` default from the
+            # entry and store it — erasing the cold verdict the warm guard reads (#103's intent,
+            # which held only while enrichment was running). `_observed_status` is now the single
+            # place that decides whether a verdict exists, and it prefers the engine's own
+            # statement on the entry over the native read.
+            verdict = _observed_status(model_id, entry, load_states, enrich)
             meta = json.dumps(entry)
             row = existing.get(model_id)
             if row is None:
+                # A row that does not exist yet has no stored verdict to preserve, so it starts
+                # from whatever this cycle observed and otherwise from §6.9's best-effort default
+                # — the same default #132 leaves in force for engines that publish no load state,
+                # where the warm guard's probe (#103 Tier 2), not this column, is what shields a
+                # cold engine and `invalidate_server` is what makes a restarted engine unproven.
                 session.add(ServerModel(
                     server_id=server_id, model_id=model_id, meta_json=meta,
                     context_length=ctx, capabilities_json=json.dumps(caps),
                     capability_overlay_json=(
                         merge_probe_observations(None, door_caps) if door_caps is not None else "{}"
                     ),
-                    status=status, updated_at=utcnow(),
+                    status=verdict or ModelStatus.ready,
+                    updated_at=utcnow(),
                 ))
             else:
                 row.meta_json = meta
@@ -379,7 +472,8 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
                 # write only when this cycle actually observed something.
                 if ctx is not None:
                     row.context_length = ctx
-                row.status = status
+                if verdict is not None:
+                    row.status = verdict
                 if caps:  # only overwrite when we actually learned something
                     row.capabilities_json = json.dumps(caps)
                 if door_caps is not None:

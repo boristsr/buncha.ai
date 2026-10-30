@@ -363,7 +363,12 @@ def _log_row(ctx: _Ctx, ch: Choice, resolved: str | None, *, status: int, error_
         # Routing analytics (§11): client address, queue wait, pin outcome, model warmth.
         "client_ip": ctx.principal.client_ip, "queue_wait_ms": ctx.queue_wait_ms,
         "pin_state": _pin_state(ctx, ch),
-        "model_status": ch.sm.status.value if ch.sm is not None else None,
+        # #227: a status is recorded only when it came from a stored row. Two candidates carry a
+        # synthesized `ServerModel` — the capability placeholder for a model-less endpoint (§7)
+        # and the chain fallback for a row that has gone (#150) — whose `ready` exists only to
+        # give the scoring a warm tier. Writing that as an observation would put a verdict in the
+        # ledger that no engine and no probe ever gave, which is the mistake this ticket is about.
+        "model_status": ch.sm.status.value if ch.sm is not None and ch.sm.id is not None else None,
         # #165 Phase 1 instrument: the conversation this request continues, its turn number,
         # the matched known-prefix depth, and the chain's canonicalized size — the raw material
         # for thrash analysis and the residency-eligibility signal. NULL when the instrument is

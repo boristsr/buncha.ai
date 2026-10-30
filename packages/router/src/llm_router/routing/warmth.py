@@ -28,7 +28,15 @@ re-checks after the shorter `warm_busy_cooldown_s` (#181): "engine mid-swap" is 
 "load broken".
 
 All state is in-memory: a restart re-derives it from the engines (native state) or the
-first probe (opaque). `warm_guard_enabled: False` is the kill switch.
+first probe (opaque). `warm_guard_enabled: False` is a kill switch.
+
+Every verdict this module observes is also published to `ServerModel.status` (#227 rule 4):
+a native read, a probe answer, a served dispatch and an instant swap-signature refusal are
+all facts the stored column should carry, and this is the only component that sees them
+between health cycles — which is what keeps the ranking tier, the pin gate and the ledger's
+`model_status` from describing an engine that has since changed. The writes go through
+`proxy.discovery.publish_model_status`, so a row has exactly two writers and neither one
+invents a verdict.
 """
 from __future__ import annotations
 
@@ -41,8 +49,8 @@ import httpx
 from ..config import get_settings
 from ..engine_keys import EngineKeyUnreadable
 from ..logging_config import get_logger
-from ..models import Server
-from ..proxy.engine_state import LOADED, LOADING, load_state_map
+from ..models import ModelStatus, Server
+from ..proxy.engine_state import LOADED, LOADING, NOT_LOADED, load_state_map
 from ..proxy.protocols import OPENAI
 from ..proxy.transport import build_client
 from .scheduler import scheduler_registry
@@ -59,6 +67,16 @@ _locks: dict[int, asyncio.Lock] = {}
 # server_id → asyncio.Lock: the engine-wide probe gate (#180). One warm-up probe per engine
 # may be in flight; arrivals probing other models wait behind it (warm_probe_wait_s).
 _probe_gates: dict[int, asyncio.Lock] = {}
+# Publishes the router's synchronous hooks queued (#227 rule 4), kept referenced until done.
+_pending_verdicts: set[asyncio.Task[None]] = set()
+
+# The engine's own spellings onto the stored column's three values. Nothing is invented here: a
+# state the engine did not report is not published at all.
+_NATIVE_STATUS = {
+    LOADED: ModelStatus.ready,
+    LOADING: ModelStatus.loading,
+    NOT_LOADED: ModelStatus.unloaded,
+}
 
 
 def reset() -> None:
@@ -70,26 +88,87 @@ def reset() -> None:
     _probe_gates.clear()
 
 
-def _confirm(server_id: int, model: str, single_model: bool) -> None:
+def _confirm(server_id: int, model: str, single_model: bool) -> list[str]:
+    """Mark `model` warm; return the models the swap inference evicted."""
     settings = get_settings()
     _warm[(server_id, model)] = time.monotonic() + max(1.0, settings.warm_valid_s)
-    if single_model:
-        # Swap inference: a single-model engine hosts one model at a time, so serving
-        # this one means the others were evicted. They must re-verify on their next
-        # arrival instead of trusting a stale warm flag.
-        for key in [k for k in _warm if k[0] == server_id and k[1] != model]:
-            _warm.pop(key, None)
+    if not single_model:
+        return []
+    # Swap inference: a single-model engine hosts one model at a time, so serving this one
+    # means the others were evicted. They must re-verify on their next arrival instead of
+    # trusting a stale warm flag — and #227 rule 4 treats that inference as an observation
+    # worth storing, because it is the only one available between health cycles.
+    evicted = [k[1] for k in _warm if k[0] == server_id and k[1] != model]
+    for key in [k for k in _warm if k[0] == server_id and k[1] != model]:
+        _warm.pop(key, None)
+    return evicted
+
+
+async def _write_verdict(server_id: int, model: str, status: ModelStatus) -> None:
+    """Store one verdict this component observed (#227 rule 4).
+
+    Deferred import: `proxy.discovery` imports this module at module level (it clears learned
+    warmth when a server is rediscovered), so importing it back here would be a cycle. The
+    row comparison lives in the writer, so re-observing the same state costs a read, not a
+    write.
+    """
+    from ..proxy.discovery import publish_model_status  # deferred: discovery imports warmth
+
+    try:
+        await publish_model_status(server_id, model, status)
+    except Exception as exc:  # a lost verdict costs a ranking tier, never a failed request
+        log.debug("model_verdict_publish_failed", server_id=server_id, model=model,
+                  status=status.value, error=str(exc))
+
+
+def _publish(server_id: int, model: str, status: ModelStatus) -> None:
+    """Queue a verdict from the router's synchronous hooks (#227 rule 4).
+
+    `confirm`/`demote` run on the streaming hot path, where an awaited write would sit between
+    the first byte and the client, so the write is scheduled instead. `flush_verdicts` is what
+    a test awaits to read the row back.
+    """
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return  # no loop to write from (synchronous harness, shutdown): nothing is published
+    task = loop.create_task(_write_verdict(server_id, model, status))
+    _pending_verdicts.add(task)
+    task.add_done_callback(_pending_verdicts.discard)
+
+
+async def flush_verdicts() -> None:
+    """Await the publishes the synchronous hooks queued (mirrors `log_writer.flush_logs`)."""
+    while _pending_verdicts:
+        await asyncio.gather(*list(_pending_verdicts), return_exceptions=True)
+
+
+async def _publish_warm(server_id: int, model: str, single_model: bool) -> None:
+    """Publish a warm observation from an asynchronous site: this model is resident, and on a
+    single-model engine every other model the router still flagged warm was swapped out."""
+    evicted = _confirm(server_id, model, single_model)
+    await _write_verdict(server_id, model, ModelStatus.ready)
+    for other in evicted:
+        await _write_verdict(server_id, other, ModelStatus.unloaded)
 
 
 def confirm(server_id: int, model: str, single_model: bool) -> None:
     """Router hook: a dispatch succeeded → the engine is warm for `model`."""
-    _confirm(server_id, model, single_model)
+    evicted = _confirm(server_id, model, single_model)
+    _publish(server_id, model, ModelStatus.ready)
+    for other in evicted:
+        _publish(server_id, other, ModelStatus.unloaded)
 
 
 def demote(server_id: int, model: str) -> None:
     """Router hook (Tier 3): an instant upstream 5xx is the swap-window signature —
     forget the warm verdict so the next arrival re-checks (or probes) first."""
     _warm.pop((server_id, model), None)
+    # #227 rule 4: the refusal proves the model was not resident enough to serve — that is what
+    # the column is for. It does not prove a load is in progress, so this stores `unloaded` and
+    # not `loading`: an engine that 500s instantly for some other reason must not be recorded
+    # as mid-swap.
+    _publish(server_id, model, ModelStatus.unloaded)
 
 
 def invalidate_server(server_id: int) -> None:
@@ -121,7 +200,13 @@ def retry_after(server_id: int, model: str, reason: str) -> int:
 async def _native_map(server: Server) -> dict[str, str] | None:
     """Fresh-enough native load-state map, shared across concurrent admissions: one
     fetch per `warm_state_cache_s` per server, serialized by a lock so a queue of
-    waiting requests cannot turn admission into a GET storm."""
+    waiting requests cannot turn admission into a GET storm.
+
+    A fresh read is also an observation, so #227 rule 4 publishes it: this is the path that
+    keeps `ServerModel.status` honest inside a health interval, on the engines whose state
+    changes as models load and swap. Publishing happens only after a fetch, never on a cache
+    hit, and the writer skips a row that already holds that verdict.
+    """
     settings = get_settings()
     lock = _locks.setdefault(server.id, asyncio.Lock())
     async with lock:
@@ -130,7 +215,18 @@ async def _native_map(server: Server) -> dict[str, str] | None:
         if now - fetched >= max(settings.warm_state_cache_s, 0.25):
             states = await load_state_map(server)
             _native[server.id] = (time.monotonic(), states)
+            if states is not None:
+                await _publish_states(server.id, states)
         return states
+
+
+async def _publish_states(server_id: int, states: dict[str, str]) -> None:
+    """Store every load state one native read reported (#227 rule 4), skipping anything the
+    engine spells in a way this router does not read."""
+    for model, state in states.items():
+        status = _NATIVE_STATUS.get(state)
+        if status is not None:
+            await _write_verdict(server_id, model, status)
 
 
 async def _probe(
@@ -180,7 +276,7 @@ async def _probe_under_gate(
         return True, "warm"
     states = await _native_map(server)
     if states is not None and states.get(model) == LOADED:
-        _confirm(server.id, model, single_model=server.single_model_mode)
+        await _publish_warm(server.id, model, server.single_model_mode)
         return True, "native_loaded"
     sched = scheduler_registry.get(server)
     sched.begin_probe(model)
@@ -214,14 +310,14 @@ async def _probe_under_gate(
     latency_ms = int((time.monotonic() - start) * 1000)
     try:
         if status is not None and status < 400:
-            _confirm(server.id, model, single_model=True)
+            await _publish_warm(server.id, model, True)
             log.info("warm_probe_ok", server_id=server.id, model=model, latency_ms=latency_ms)
             return True, "probed"
         if status is not None and status < 500:
             if latency_ms > settings.warm_instant_failure_ms:
                 # The engine spent time on the warmup payload: the model loaded, it only
                 # rejected the synthetic body. Warm enough for real traffic.
-                _confirm(server.id, model, single_model=True)
+                await _publish_warm(server.id, model, True)
                 log.info("warm_probe_4xx_warm", server_id=server.id, model=model,
                          status=status, latency_ms=latency_ms)
                 return True, "probe_4xx_warm"
@@ -239,6 +335,11 @@ async def _probe_under_gate(
         # "warming" (#247).
         return False, "key_unreadable"
     _warm.pop((server.id, model), None)
+    # #227 rule 4: the probe is the engine's answer about this load, so it is what the column
+    # should record — a load that failed leaves the model unresident. The cooldown above is the
+    # scheduling decision; this is the fact, and it is the only one available on engines that
+    # publish no native load state at all.
+    await _write_verdict(server.id, model, ModelStatus.unloaded)
     # #181: classify the failure. An instant 5xx is the swap-window signature — the same
     # `warm_instant_failure_ms` rule Tier 3 applies to dispatch answers: the engine said
     # "I am mid-swap", not "this load failed". Re-check after the short busy cooldown.
@@ -282,7 +383,7 @@ async def ensure_warm(
     if states is not None:
         state = states.get(model)
         if state == LOADED:
-            _confirm(server.id, model, single_model=server.single_model_mode)
+            await _publish_warm(server.id, model, server.single_model_mode)
             return True, "native_loaded"
         if state == LOADING:
             # The engine is already swapping (external load, or one we triggered that
@@ -294,7 +395,7 @@ async def ensure_warm(
                 await asyncio.sleep(interval)
                 states = await _native_map(server)
                 if states is not None and states.get(model) == LOADED:
-                    _confirm(server.id, model, single_model=server.single_model_mode)
+                    await _publish_warm(server.id, model, server.single_model_mode)
                     log.info("warm_native_warmed", server_id=server.id, model=model)
                     return True, "native_warmed"
             return False, "loading_timeout"

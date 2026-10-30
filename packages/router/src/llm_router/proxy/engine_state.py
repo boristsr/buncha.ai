@@ -3,9 +3,11 @@
 Discovery refreshes ``ServerModel.status`` on the health cadence, but a single-model
 engine can swap models inside those seconds — a minutes-old status is too stale to gate
 admission on. `load_state_map` reads the engine's native endpoint on demand (warmth.py
-caches the result for a couple of seconds). The families that publish load state are
-adapters in the engine-adapter registry (``proxy/engines/``, Seam A), and the set is
-derived from which adapters define ``load_state`` — no hand-maintained set:
+caches the result for a couple of seconds), and `load_state_from` is the same read
+against a client the caller already holds — that is how the health cycle keeps the stored
+verdict current (#227). The families that publish load state are adapters in the
+engine-adapter registry (``proxy/engines/``, Seam A), and the set is derived from which
+adapters define ``load_state`` — no hand-maintained set:
 
 * LM Studio — ``/api/v0/models`` reports a per-model ``state`` (``loaded`` /
   ``loading`` / ``not-loaded``) that its OpenAI ``/v1/models`` list omits.
@@ -17,6 +19,7 @@ derived from which adapters define ``load_state`` — no hand-maintained set:
 """
 from __future__ import annotations
 
+import httpx
 from sqlmodel import select
 
 from ..db import get_session_factory
@@ -27,7 +30,7 @@ from .engines import LOADED, LOADING, NOT_LOADED, ProbeCache, state_adapter_for
 from .transport import build_client
 
 # Re-exported from the registry base so existing imports (warmth.py) keep working.
-__all__ = ["LOADED", "LOADING", "NOT_LOADED", "load_state_map"]
+__all__ = ["LOADED", "LOADING", "NOT_LOADED", "load_state_from", "load_state_map"]
 
 log = get_logger("engine_state")
 
@@ -49,9 +52,8 @@ async def load_state_map(server: Server) -> dict[str, str] | None:
     """Normalized ``{model_id: loaded|loading|not-loaded}`` from the engine itself, or
     None when the engine family publishes no load state (Tier 2 probe handles those).
     A transport failure also yields None — the engine simply stays opaque this cycle."""
-    adapter = state_adapter_for(server.engine_type)
-    if adapter is None:
-        return None
+    if state_adapter_for(server.engine_type) is None:
+        return None  # the family publishes nothing: don't even open a connection
     try:
         client = build_client(server)
     except EngineKeyUnreadable:
@@ -60,12 +62,52 @@ async def load_state_map(server: Server) -> dict[str, str] | None:
         # the generic transport line below would have called a config fault "engine unresponsive".
         return None
     try:
-        probe = ProbeCache(client)
         # The advertised-id read is lazy: Ollama needs the advertised set to mark unlisted
-        # models cold; LM Studio's native endpoint covers everything without it.
-        return await adapter.load_state(probe, lambda: _advertised_model_ids(server.id))
-    except Exception as exc:  # transport offline / engine unresponsive
-        log.debug("load_state_read_failed", server_id=server.id, error=str(exc))
-        return None
+        # models cold; LM Studio's native endpoint covers everything without it. Transport
+        # failures are swallowed and logged inside `load_state_from`, which is what keeps the
+        # engine opaque rather than raising into the admission path.
+        return await load_state_from(client, server.engine_type, server_id=server.id)
     finally:
         await client.aclose()
+
+
+async def load_state_from(
+    client: httpx.AsyncClient,
+    engine_type: str | None,
+    *,
+    server_id: int | None = None,
+    advertised_ids: list[str] | None = None,
+    probe: ProbeCache | None = None,
+) -> dict[str, str] | None:
+    """The same native read through a client the caller already holds (#227).
+
+    Discovery calls this on every health cycle: it has a live engine client open, so keeping
+    the verdict current costs one request per server per interval rather than a second
+    connection. A family that publishes no load state returns None without touching the wire,
+    which is why vLLM, oMLX and hosted OpenAI-compatible engines pay nothing for the step.
+
+    ``advertised_ids`` is the set to judge when the caller already has it (discovery just read
+    the engine's own list); otherwise the advertised set is read from the database, which is
+    what Ollama's ``/api/ps`` needs to mark an advertised-but-unlisted model cold.
+
+    ``probe`` shares the caller's native-GET cache: on a fingerprint cycle discovery has already
+    read LM Studio's ``/api/v0/models`` for detection and enrichment, and that body is the answer
+    here too. On an ordinary cycle the cache is empty, so this is the one fresh fetch.
+    """
+    adapter = state_adapter_for(engine_type)
+    if adapter is None:
+        return None
+
+    async def advertised() -> list[str]:
+        if advertised_ids is not None:
+            return advertised_ids
+        if server_id is None:
+            return []
+        return await _advertised_model_ids(server_id)
+
+    try:
+        return await adapter.load_state(
+            probe if probe is not None else ProbeCache(client), advertised)
+    except Exception as exc:  # transport offline / engine unresponsive
+        log.debug("load_state_read_failed", server_id=server_id, engine=engine_type, error=str(exc))
+        return None

@@ -12,8 +12,10 @@ dispatch land in the cold-engine swap window. The post-recovery burst on the B2 
 * drops all learned warmth for that server (warm, cooldown, cached native map), so the
   guard re-derives instead of trusting a stale flag.
 
-Steady-state discovery keeps its old semantics: known models are not re-probed every
-health cycle, and learned warmth survives while the server stays online.
+Steady-state discovery keeps its old semantics for metadata: known models are not re-enriched and
+the family is not re-detected every health cycle, and learned warmth survives while the server
+stays online. #227 changed one part of that: an ordinary cycle reads the engine's native load state
+once, because a stored verdict must not outlive what the engine says.
 """
 from __future__ import annotations
 
@@ -253,11 +255,15 @@ def test_first_dispatch_after_recovery_rederives_warmth():
     asyncio.run(_go())
 
 
-def test_steady_cycles_neither_reprobe_nor_invalidate():
-    """#132 must not widen: while the server stays online, steady discovery keeps its old
-    semantics — known models are not re-read natively every cycle, and learned warmth
-    survives. The rows settle back to the §6.9 default (ready) one cycle after recovery;
-    the warm guard, not the DB status, is the routing gate on single-model servers."""
+def test_steady_cycles_read_load_state_once_and_never_invalidate_warmth():
+    """#132 must not widen: while the server stays online, steady discovery re-enriches nothing and
+    learned warmth survives. What #227 added to a steady cycle is one native load-state read per
+    server — one request whatever the model count — because a stored verdict that cannot be
+    refreshed stops being true the moment the engine swaps a model.
+
+    This test used to assert the opposite (`native_calls` unchanged), which was #132's cadence
+    assumption written before anyone had noticed that the same cadence erased verdicts (#227).
+    """
     states = {"chat-a": "loaded", "embed-b": "loaded"}
     native_calls: list[int] = []
 
@@ -273,9 +279,17 @@ def test_steady_cycles_neither_reprobe_nor_invalidate():
             warmth._warm[(sid, "chat-a")] = time.monotonic() + 3600.0
             assert await discover_server(sid)  # steady cycle: server is already online
             assert (sid, "chat-a") in warmth._warm, "learned warmth survives while the server is online"
-            assert len(native_calls) == first_cycle_calls, \
-                "known models must not be native-re-read on every health cycle"
+            assert len(native_calls) == first_cycle_calls + 1, \
+                "one load-state read per server per cycle — not per model, and not none"
+            # `ready` here is an observed verdict, not §6.9's default: the engine says both are
+            # resident. (Before #227 this assertion passed for the wrong reason — the cycle wrote
+            # the default over whatever it had read.)
             assert await _statuses(sid) == {"chat-a": ModelStatus.ready, "embed-b": ModelStatus.ready}
+
+            states["chat-a"] = "not-loaded"
+            assert await discover_server(sid)
+            assert await _statuses(sid) == {"chat-a": ModelStatus.unloaded, "embed-b": ModelStatus.ready}, \
+                "a steady cycle must track the engine's verdict, not hold the old one"
         finally:
             await _shutdown((server, task))
 
