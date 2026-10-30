@@ -16,7 +16,9 @@ the SSR surface:
   naming one is a schema 422 before any ownership rule runs.
 - **D — an accepted foreign edit is recorded and announced.** A `serveredit` row plus a
   ``server_edited_by_admin`` notification, read back through ``GET /servers/{id}/edits`` and printed
-  on the owner's card.
+  on the owner's card. Per-model generation defaults are owner-or-admin (#150's rule, unchanged by the
+  review), so D is what makes an administrator's retune of someone else's model visible rather than
+  silent — the last section here pins that for the REST and the page legs.
 
 Round-trip echoes (an agent that PATCHes back what a GET returned, or a settings form re-submitting
 the card's current state) stay working: an unchanged field is not a touch, which is #194's precedent
@@ -37,6 +39,7 @@ from sqlmodel import select
 from llm_router import models
 from llm_router.config import get_settings
 from llm_router.db import get_engine, get_session_factory
+from llm_router.genparams import stored_params
 from llm_router.main import app
 from llm_router.models import (
     ConnectMode,
@@ -652,3 +655,230 @@ def test_a_config_import_may_only_reduce_a_foreign_server_and_says_what_it_skipp
         assert r.status_code == 200
         assert _row(mine).max_concurrent == 16 and _row(mine).engine_url == OTHER_ENGINE
         assert _edit_rows(mine) == []  # the owner's own import is not an event worth telling anyone
+
+
+# --------------------------------------------------------------------------- D's second leg: per-model defaults
+#
+# #150 left `/model-params` owner-or-admin, and the 2026-10-30 review kept that — a generation default
+# changes how well a model answers, not what someone's machine is allowed to do. What D adds is that an
+# accepted write by a non-owner stops being silent: it lands in the same `serveredit` trail as a server
+# PATCH, names the model and each value that moved, and is announced on the same bus. Prices are the
+# other half of that review and are stricter (#243's "A, strict"): see `test_model_costs_rest.py`.
+def _model_rows(server_id: int) -> dict[str, int]:
+    """The model rows of a seeded server, by engine id — a params edit addresses a row id, not a name."""
+
+    async def _go() -> dict[str, int]:
+        factory = get_session_factory()
+        async with factory() as session:
+            rows = (
+                await session.exec(select(ServerModel).where(ServerModel.server_id == server_id))
+            ).all()
+            return {r.model_id: r.id for r in rows}
+
+    return asyncio.run(_go())
+
+
+def _stored_params(row_id: int) -> dict:
+    async def _go() -> dict:
+        factory = get_session_factory()
+        async with factory() as session:
+            row = await session.get(ServerModel, row_id)
+            return stored_params(row)
+
+    return asyncio.run(_go())
+
+
+def _give_params(row_id: int, blob: dict) -> None:
+    """Start a row from a known stored blob, so a test asserts on the *difference* an edit made rather
+    than on a state it produced through the route under test."""
+
+    async def _go() -> None:
+        factory = get_session_factory()
+        async with factory() as session:
+            row = await session.get(ServerModel, row_id)
+            row.params_json = json.dumps(blob)
+            session.add(row)
+            await session.commit()
+
+    asyncio.run(_go())
+
+
+def _params_changes(server_id: int) -> list[list[str]]:
+    """Each recorded row's change lines, oldest first — the shape the trail prints to an owner."""
+    return [json.loads(e.changes_json) for e in _edit_rows(server_id)]
+
+
+def test_an_admin_who_retunes_someone_elses_model_is_recorded_and_announced(monkeypatch):
+    """D applied to a model row: the owner sees which model an administrator retuned and by how much.
+
+    Naming the model is the whole point — a server's trail mixes server-level changes with per-model
+    ones, and "temperature changed" on a three-model machine is not actionable.
+    """
+    _ensure_tables()
+    bus, cap = _fresh_bus(monkeypatch)
+    owner = f"own-par-{uuid.uuid4().hex[:8]}"
+    with TestClient(app) as c:
+        _login(c)
+        uid = _create_user(c, owner)
+        sid = _seed_server(uid, model_ids=("alpha", "beta"))
+        alpha = _model_rows(sid)["alpha"]
+        _give_params(alpha, {"temperature": 0.2, "top_p": 0.9})
+        name = _row(sid).name
+
+        assert c.patch(f"/admin/api/v1/model-params/{alpha}",
+                       json={"params": {"temperature": 0.7}}).status_code == 200
+        asyncio.run(bus.drain())
+        assert _stored_params(alpha) == {"temperature": 0.7}
+
+        lines = _params_changes(sid)[0]
+        assert any("model 'alpha'" in line for line in lines)
+        assert any("temperature 0.2 → 0.7" in line for line in lines), \
+            "the owner reads the old and the new value, not just 'temperature changed'"
+        assert any("top_p" in line for line in lines), \
+            "a key the edit dropped is said, because silently losing it is the surprising half"
+
+        trail = c.get(f"/admin/api/v1/servers/{sid}/edits").json()
+        assert trail[0]["actor_name"] == ADMIN_USER
+        assert "temperature 0.2 → 0.7" in " ".join(trail[0]["changes"])
+
+        notice = [e for e in cap.events if e.event_name == "server_edited_by_admin"]
+        assert len(notice) == 1
+        assert notice[0].payload()["server_name"] == name
+        assert "temperature 0.2 → 0.7" in " ".join(notice[0].payload()["changes"])
+
+    with TestClient(app) as o:
+        _login_as(o, owner)
+        # The owner's own retune is not an event worth telling anybody about.
+        assert o.patch(f"/admin/api/v1/model-params/{alpha}",
+                       json={"params": {"temperature": 1.0}}).status_code == 200
+        assert len(_edit_rows(sid)) == 1
+        assert "temperature 0.2 → 0.7" in _card(o.get("/servers").text, sid)
+
+
+def test_a_params_write_that_changes_no_value_records_nothing(monkeypatch):
+    """A round-trip echo — a script re-PUTting the blob it just read — must not fill a trail with
+    entries that changed nothing. Same rule as an unchanged `enabled` PATCH (#194) and a no-op server
+    edit."""
+    _ensure_tables()
+    bus, cap = _fresh_bus(monkeypatch)
+    owner = f"own-echo-{uuid.uuid4().hex[:8]}"
+    with TestClient(app) as c:
+        _login(c)
+        uid = _create_user(c, owner)
+        sid = _seed_server(uid)
+        alpha = _model_rows(sid)["alpha"]
+        _give_params(alpha, {"temperature": 0.5})
+
+        echoed = c.get("/admin/api/v1/model-params").json()
+        body = next(r for r in echoed if r["id"] == alpha)["params"]
+        assert c.patch(f"/admin/api/v1/model-params/{alpha}", json={"params": body}).status_code == 200
+        asyncio.run(bus.drain())
+
+        assert _edit_rows(sid) == []
+        assert cap.events == []
+
+
+def test_clearing_someone_elses_defaults_is_recorded_as_a_clear():
+    """`params: null` is a deliberate removal, and an owner reading the trail has to be able to tell it
+    apart from a retune — the keys are gone, not changed."""
+    _ensure_tables()
+    owner = f"own-clear-{uuid.uuid4().hex[:8]}"
+    with TestClient(app) as c:
+        _login(c)
+        uid = _create_user(c, owner)
+        sid = _seed_server(uid)
+        alpha = _model_rows(sid)["alpha"]
+        _give_params(alpha, {"temperature": 0.5, "top_k": 5})
+
+        assert c.patch(f"/admin/api/v1/model-params/{alpha}", json={"params": None}).status_code == 200
+        assert _stored_params(alpha) == {}
+        assert _params_changes(sid) == [["cleared the generation defaults of model 'alpha'"]]
+
+
+def test_copying_defaults_onto_someone_elses_model_names_both_models():
+    """The copy affordance moves a whole blob between rows, possibly across owners, so the record
+    belongs to the server whose model was overwritten and says where the values came from."""
+    _ensure_tables()
+    owner = f"own-copy-{uuid.uuid4().hex[:8]}"
+    with TestClient(app) as c:
+        _login(c)
+        uid = _create_user(c, owner)
+        theirs = _seed_server(uid, model_ids=("theirs",))
+        mine = _seed_server(_user_id_by_name(ADMIN_USER), model_ids=("mine",))
+        source = _model_rows(mine)["mine"]
+        target = _model_rows(theirs)["theirs"]
+        _give_params(source, {"temperature": 0.9, "max_tokens": 2048})
+
+        assert c.post(f"/admin/api/v1/model-params/{target}/copy",
+                      json={"copy_from": source}).status_code == 200
+        assert _stored_params(target) == {"temperature": 0.9, "max_tokens": 2048}
+
+        assert _edit_rows(mine) == [], "the source's server lost nothing, so it says nothing"
+        lines = _params_changes(theirs)[0]
+        assert any(line.startswith("set the generation defaults of model 'theirs'") for line in lines)
+        assert any("copied the defaults of 'mine' on" in line for line in lines), \
+            "the owner learns which model an administrator's values came from, and from which box"
+
+
+def test_applying_defaults_across_a_foreign_server_records_the_models_that_moved():
+    """One click overwrites every other model's defaults on someone's machine at once, so the record
+    names the models it touched. A second click that changes nothing records nothing."""
+    _ensure_tables()
+    owner = f"own-apply-{uuid.uuid4().hex[:8]}"
+    with TestClient(app) as c:
+        _login(c)
+        uid = _create_user(c, owner)
+        sid = _seed_server(uid, model_ids=("alpha", "beta", "gamma"))
+        rows = _model_rows(sid)
+        _give_params(rows["alpha"], {"temperature": 0.5})
+        _give_params(rows["beta"], {"temperature": 0.1})
+
+        assert c.post(f"/admin/api/v1/model-params/{rows['alpha']}/apply-to-server").status_code == 200
+        assert c.post(f"/admin/api/v1/model-params/{rows['alpha']}/apply-to-server").status_code == 200
+
+        lines = _params_changes(sid)
+        assert len(lines) == 1, "an apply that copied an identical blob changed nothing, so it says nothing"
+        assert "applied model 'alpha' defaults to 2 other model(s)" in lines[0][0]
+        assert "beta" in lines[0][0] and "gamma" in lines[0][0]
+
+
+def test_the_params_page_records_an_admin_s_save_copy_and_apply(monkeypatch):
+    """The SSR page is a separate handler per action, so each leg needs its own check: D is only real
+    if a browser retune reaches the same trail as a scripted one."""
+    _ensure_tables()
+    bus, cap = _fresh_bus(monkeypatch)
+    owner = f"own-page-{uuid.uuid4().hex[:8]}"
+    with TestClient(app) as c:
+        _login(c)
+        uid = _create_user(c, owner)
+        sid = _seed_server(uid, model_ids=("alpha", "beta", "gamma"))
+        rows = _model_rows(sid)
+        _give_params(rows["alpha"], {"temperature": 0.3})
+
+        assert c.post(f"/model-params/{rows['alpha']}",
+                      data={"f_temperature": "0.8", "csrf_token": _csrf(c)},
+                      follow_redirects=False).status_code == 303
+        assert _stored_params(rows["alpha"]) == {"temperature": 0.8}
+
+        assert c.post(f"/model-params/{rows['beta']}/copy",
+                      data={"copy_from": str(rows["alpha"]), "csrf_token": _csrf(c)},
+                      follow_redirects=False).status_code == 303
+        assert c.post(f"/model-params/{rows['alpha']}/apply",
+                      data={"csrf_token": _csrf(c)}, follow_redirects=False).status_code == 303
+        asyncio.run(bus.drain())
+
+        lines = _params_changes(sid)
+        assert len(lines) == 3
+        assert any("temperature 0.3 → 0.8" in line for line in lines[0])
+        assert any(line.startswith("copied the defaults of 'alpha'") for line in lines[1])
+        assert lines[2] == ["applied model 'alpha' defaults to 1 other model(s): gamma"], \
+            "beta already held the copied blob, so the record names only the model that actually moved"
+        assert len([e for e in cap.events if e.event_name == "server_edited_by_admin"]) == 3
+
+    with TestClient(app) as o:
+        _login_as(o, owner)
+        # An owner editing their own model through the page fills nobody's history.
+        assert o.post(f"/model-params/{rows['alpha']}",
+                      data={"f_temperature": "0.9", "csrf_token": _csrf(o)},
+                      follow_redirects=False).status_code == 303
+        assert len(_edit_rows(sid)) == 3

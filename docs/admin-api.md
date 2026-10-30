@@ -300,7 +300,7 @@ picked the filter, or a deleted row reads as a server that went missing.
 | Rotate tunnel token | `POST /servers/{id}/regenerate-token` | returns a new `ServerCreated` with a fresh `tunnel_token` + `docker_command`. **Owner-only** (#243 A): on a server the caller does not own it answers `403` — minting a token re-credentials someone else's machine and drops their live agent. `revoke` below stays the admin's lever for stopping a server without taking it over |
 | Take offline now | `POST /servers/{id}/revoke` | drops the live tunnel connection |
 | Soft-delete | `DELETE /servers/{id}` (204) | tombstone: anonymizes the server but keeps its analytics |
-| Read who changed it | `GET /servers/{id}/edits` (#243 D) | the administrator edits this server received while its owner was not in the room, newest first: `{id, actor_name, at, changes}` where `changes` are plain sentences (`"max concurrent 8 to 3"`, `"hid 2 model(s): …"`). Owner-or-admin only — a grantee gets `404` — and a tombstoned server still answers, since a deleted server's history is what its owner needs afterwards. `limit` 1–200, default 50 |
+| Read who changed it | `GET /servers/{id}/edits` (#243 D) | the administrator edits this server received while its owner was not in the room, newest first: `{id, actor_name, at, changes}` where `changes` are plain sentences (`"max concurrent 8 to 3"`, `"hid 2 model(s): …"`). Per-model changes appear here too, naming the model (`"changed model 'alpha' defaults: temperature 0.2 → 0.7"`), because the trail is the owner's only view of what happened on their machine while they were away. Owner-or-admin only — a grantee gets `404` — and a tombstoned server still answers, since a deleted server's history is what its owner needs afterwards. `limit` 1–200, default 50 |
 
 `PATCH` example (rename + open sharing to specific users + set an upstream key):
 
@@ -362,6 +362,13 @@ settings form, and a `POST /admin/api/v1/config` entry:
   tunnel token. The `server_edited_by_admin` notification fans out to the owner while
   `notify_server_edit_enabled` is on (default on); switching it off hides the notice but never the
   record. An owner editing their own server writes nothing, because nobody has to be told.
+- **Two per-model surfaces answer separately (#243, 2026-10-30 review).** Per-model generation
+  defaults (`/model-params`) are neither reduce nor increase — a default changes how well a model
+  answers, not what someone's machine is permitted to do — so the write stays owner-or-admin as #150
+  left it, and D is what makes an administrator's retune visible rather than silent: the record names
+  the model and each value that moved, including keys the edit dropped and keys it added. Per-model
+  prices are ordered strictly: `PRICE_RULE` makes the row's owner the only actor who may set or clear
+  one, with a fleet-wide read for an administrator — see *Model prices* below.
 - **An echoed field is not a touch.** A `PATCH` or a form submit carrying a foreign server's current
   values is a no-op for those fields and still applies whatever else it carries — the read-modify-write
   allowance #141 and #194 depend on.
@@ -760,6 +767,16 @@ schema (`ServerCreate`, `KeyCreate`, `VirtualProfileCreate`, `UserCreate`, …).
 - `POST /model-params/{row_id}/copy` `{copy_from: row_id}` copies another visible row's params;
   `POST /model-params/{row_id}/apply-to-server` writes this row's stored params into every other
   live model on the same server.
+- **Rights and receipts (#243).** Writing stays owner-or-admin, as #150 left it: a stored default
+  changes how well a model answers, not what the machine is allowed to do, so it is not one of the
+  reduce-only fields. What an administrator may not do is do it quietly — an accepted write on a
+  server they do not own lands in that server's `GET /servers/{id}/edits` trail and on the
+  `server_edited_by_admin` notification, naming the model and each value that moved
+  (`"changed model 'alpha' defaults: temperature 0.2 → 0.7"`), the keys the edit dropped, and for a
+  copy the model and server the values came from. A re-submit that changes no value records nothing,
+  and an apply that copies an already-identical blob records nothing, so a round-trip echo cannot fill
+  an owner's history. The owner's own saves record nothing. Prices, by contrast, are owner-only to
+  write (#243's strict answer) — see *Model prices*.
 - Discovery never rewrites the column, so defaults survive re-discovery (the cost-column precedent).
   The browser surface is the **Params** page, reached from the sidebar or each server card's
   "Model params" link: each model expands into a labelled knob array (blank = grey *Default* =

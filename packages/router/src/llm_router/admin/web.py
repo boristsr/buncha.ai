@@ -119,8 +119,10 @@ from .server_authority import (
     PRICE_RULE,
     ServerChanges,
     describe,
+    describe_param_changes,
     foreign_edit_refusal,
     latest_edits,
+    params_applied_summary,
     record_edit,
     snapshot,
     token_mint_refusal,
@@ -2726,12 +2728,17 @@ async def model_params_update(
                                message="Model row not found.")
     row, srv = found
     known_raw = {key: str(form.get(f"f_{key}") or "") for key in KNOWN_PARAM_FIELDS}
+    before = stored_params(row)
     try:
         row.params_json = build_params(known_raw, str(form.get("params_extra") or ""))
     except ParamsError as exc:
         return await _redirect(request, "/model-params", category="error", message=str(exc))
     db.add(row)
     await db.commit()
+    # The owner's own save records nothing; an administrator's does (#243 D), so the server card can
+    # say who retuned a model's defaults.
+    await record_edit(db, srv, user,
+                      describe_param_changes(before, stored_params(row), model=row.model_id))
     return await _redirect(request, "/model-params", category="success",
                            message=f"Params updated for {srv.name} · {row.model_id}.")
 
@@ -2758,7 +2765,7 @@ async def model_params_copy(
     if found is None:
         return await _redirect(request, "/model-params", category="error",
                                message="Model row not found.")
-    row, _srv = found
+    row, srv = found
     source = await _visible_model_row(db, user, copy_from)
     if source is None:
         return await _redirect(request, "/model-params", category="error",
@@ -2766,9 +2773,18 @@ async def model_params_copy(
     if source[0].id == row.id:
         return await _redirect(request, "/model-params", category="error",
                                message="Pick a different model to copy from.")
+    before = stored_params(row)
     row.params_json = source[0].params_json
     db.add(row)
     await db.commit()
+    # Recorded against the *target's* server: its owner is the one whose model was overwritten, even
+    # when the source came from a machine the caller does own (#243 D).
+    await record_edit(
+        db, srv, user,
+        describe_param_changes(before, stored_params(row), model=row.model_id),
+        action=f"copied the defaults of '{source[0].model_id}' on '{source[1].name}' onto "
+               f"model '{row.model_id}'",
+    )
     return await _redirect(request, "/model-params", category="success",
                            message=f"Copied params from {source[1].name} · {source[0].model_id}.")
 
@@ -2802,10 +2818,18 @@ async def model_params_apply(
             ServerModel.deleted_at.is_(None),
         )
     )).all()
+    moved: list[str] = []
     for other in others:
+        before = stored_params(other)
         other.params_json = row.params_json
         db.add(other)
+        if before != stored_params(other):
+            moved.append(other.model_id)
     await db.commit()
+    # Applying across a server overwrites every other model's defaults on someone's machine at once,
+    # so an administrator doing it to a foreign server is recorded (#243 D). Nothing moved, nothing
+    # is recorded.
+    await record_edit(db, srv, user, params_applied_summary(row.model_id, moved))
     return await _redirect(request, "/model-params", category="success",
                            message=f"Applied these params to {len(others)} other model(s) "
                                    f"on {srv.name}.")

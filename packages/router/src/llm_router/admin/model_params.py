@@ -9,7 +9,10 @@ applies (#152); ``GET /fields`` advertises those knobs and their guard ranges.
 
 Owner-or-admin, like the server surface: a user edits the params of models on servers they
 own; an admin edits every server's. A row the viewer may not touch answers 404, mirroring
-how the servers API hides objects it does not own.
+how the servers API hides objects it does not own. The right to write is unchanged (#243's
+answer: a generation default changes quality, not how someone's machine is used), but an
+accepted write by a non-owner is recorded and announced the way a foreign server edit
+already is (#243 D), so the owner can see that somebody else changed their model.
 """
 from __future__ import annotations
 
@@ -24,15 +27,19 @@ from ..db import session_scope
 from ..genparams import KNOWN_PARAM_FIELDS, ParamsError, parse_params_json, stored_params
 from ..models import Server, ServerModel, User
 from ..schemas.admin import ModelParamFieldOut, ModelParamsCopy, ModelParamsOut, ModelParamsUpdate
+from .server_authority import describe_param_changes, params_applied_summary, record_edit
 
 router = APIRouter(prefix="/admin/api/v1/model-params", tags=["admin-model-params"])
 
 
-async def _visible_row(db: AsyncSession, user: User, row_id: int) -> ServerModel:
-    """The row if it exists, is not tombstoned, sits on a server that is not deleted, and is
-    owned-or-admin; otherwise 404 — the same "not yours, not here" answer the servers surface gives.
-    A disabled or currently unreachable server's rows are included: this is an editing surface, so
-    only deletion hides a row here.
+async def _visible_row(db: AsyncSession, user: User, row_id: int) -> tuple[ServerModel, Server]:
+    """The row and the server hosting it, if the row exists, is not tombstoned, sits on a server that
+    is not deleted, and is owned-or-admin; otherwise 404 — the same "not yours, not here" answer the
+    servers surface gives. A disabled or currently unreachable server's rows are included: this is an
+    editing surface, so only deletion hides a row here.
+
+    The server travels with the row because an accepted edit by someone who is not the owner has to be
+    recorded against it (#243 D), and `record_edit` needs the row's owner, name and id.
     """
     row = await db.get(ServerModel, row_id)
     if row is None or row.deleted_at is not None:
@@ -42,7 +49,7 @@ async def _visible_row(db: AsyncSession, user: User, row_id: int) -> ServerModel
         raise HTTPException(404, "Model row not found")
     if not user.is_admin and server.owner_id != user.id:
         raise HTTPException(404, "Model row not found")
-    return row
+    return row, server
 
 
 def _to_out(row: ServerModel) -> ModelParamsOut:
@@ -108,8 +115,13 @@ async def update_model_params(
     blob. ``params: null`` clears the defaults, which stores an empty object rather than removing the
     row's storage. A rejected blob answers 400 with the reason in ``detail`` (not 422), nothing is
     written, and a row the viewer may not edit — or a tombstoned row on a deleted server — is 404.
+
+    Rights are unchanged from #150 (owner-or-admin: a default changes generation quality, not how the
+    machine is used), but an accepted edit by somebody who is not the server's owner is recorded and
+    announced like any other foreign change (#243 D), naming the model and each value that moved.
     """
-    row = await _visible_row(db, user, row_id)
+    row, server = await _visible_row(db, user, row_id)
+    before = stored_params(row)
     try:
         row.params_json = parse_params_json(
             "" if body.params is None else json.dumps(body.params)
@@ -119,6 +131,8 @@ async def update_model_params(
     db.add(row)
     await db.commit()
     await db.refresh(row)
+    await record_edit(db, server, user,
+                      describe_param_changes(before, stored_params(row), model=row.model_id))
     return _to_out(row)
 
 
@@ -134,15 +148,25 @@ async def copy_model_params(
     it, so a legacy blob is carried across as the source holds it; a source that stores nothing clears
     this row's defaults. Copying a row onto itself is 400, and a source this viewer cannot see is 404
     rather than 403.
+
+    An administrator copying onto someone else's model is recorded against that model's server, naming
+    both models so the owner can see where the defaults came from (#243 D).
     """
-    target = await _visible_row(db, user, row_id)
-    source = await _visible_row(db, user, body.copy_from)
+    target, target_server = await _visible_row(db, user, row_id)
+    source, source_server = await _visible_row(db, user, body.copy_from)
     if target.id == source.id:
         raise HTTPException(400, "Cannot copy a model's params onto itself")
+    before = stored_params(target)
     target.params_json = source.params_json
     db.add(target)
     await db.commit()
     await db.refresh(target)
+    await record_edit(
+        db, target_server, user,
+        describe_param_changes(before, stored_params(target), model=target.model_id),
+        action=f"copied the defaults of '{source.model_id}' on '{source_server.name}' onto "
+               f"model '{target.model_id}'",
+    )
     return _to_out(target)
 
 
@@ -157,8 +181,12 @@ async def apply_model_params_to_server(
     availability mode blocks still receives the blob, and because this row's stored text is written as
     it stands, a row that stores nothing clears the defaults of every other model on that server.
     Answers 200 with `{model, server_id, updated}`; `updated` is 0 when this is the server's only row.
+
+    Run by an administrator on a server they do not own, this overwrites every other model's defaults
+    on someone's machine at once, so it records one line naming the models that actually moved (#243
+    D). A server where nothing changed records nothing.
     """
-    row = await _visible_row(db, user, row_id)
+    row, server = await _visible_row(db, user, row_id)
     others = (await db.exec(
         select(ServerModel).where(
             ServerModel.server_id == row.server_id,
@@ -166,8 +194,13 @@ async def apply_model_params_to_server(
             ServerModel.deleted_at.is_(None),
         )
     )).all()
+    moved: list[str] = []
     for other in others:
+        before = stored_params(other)
         other.params_json = row.params_json
         db.add(other)
+        if before != stored_params(other):
+            moved.append(other.model_id)
     await db.commit()
+    await record_edit(db, server, user, params_applied_summary(row.model_id, moved))
     return {"model": row.model_id, "server_id": row.server_id, "updated": len(others)}

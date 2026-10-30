@@ -452,6 +452,69 @@ def describe(before: dict[str, Any], changes: ServerChanges) -> list[str]:
     return out
 
 
+def describe_param_changes(
+    before: dict[str, Any], after: dict[str, Any], *, model: str
+) -> list[str]:
+    """What changed in one model's stored generation defaults, in words an owner can read (#243 D).
+
+    Params are a free-form blob, so this compares the two stored mappings key by key rather than
+    pretending to know the vocabulary: added, removed and retuned keys are named with their values, and
+    an unchanged blob produces nothing — a re-submit that changed no value is not an event worth
+    announcing, which is the same rule `record_edit` applies to a no-op server PATCH.
+
+    The model id is carried in every sentence because a server's edit history mixes server-level
+    changes with per-model ones: an owner reading the card has to be able to tell which model an
+    administrator touched.
+    """
+    if before == after:
+        return []
+    if not after:
+        return [f"cleared the generation defaults of model '{model}'"]
+    if not before:
+        listed = ", ".join(f"{k} {_print(v)}" for k, v in sorted(after.items())[:5])
+        more = f" (+{len(after) - 5} more)" if len(after) > 5 else ""
+        return [f"set the generation defaults of model '{model}': {listed}{more}"]
+    changed = [
+        f"{k} {_print(before[k])} → {_print(after[k])}"
+        for k in sorted(before.keys() & after.keys()) if before[k] != after[k]
+    ]
+    added = [f"{k} {_print(after[k])}" for k in sorted(after.keys() - before.keys())]
+    removed = [f"{k}" for k in sorted(before.keys() - after.keys())]
+    parts: list[str] = []
+    if changed:
+        parts.append(f"changed model '{model}' defaults: {', '.join(changed[:5])}"
+                     + (f" (+{len(changed) - 5} more)" if len(changed) > 5 else ""))
+    if added:
+        parts.append(f"added to model '{model}' defaults: {', '.join(added[:5])}")
+    if removed:
+        parts.append(f"removed from model '{model}' defaults: {', '.join(removed[:5])}")
+    return parts
+
+
+def _print(value: Any) -> str:
+    """A stored param value rendered for a history line — compact JSON for anything structured."""
+    if isinstance(value, str):
+        return f"'{value}'"
+    try:
+        return json.dumps(value, separators=(",", ":"))
+    except (TypeError, ValueError):  # a hand-edited blob must still be describable
+        return str(value)
+
+
+def params_applied_summary(model: str, moved: list[str]) -> list[str]:
+    """One history line for "these defaults were pushed across a server" (#243 D).
+
+    `moved` holds the models whose stored blob actually changed, so a server where the copy was
+    already identical produces nothing rather than an event that changed nothing. Named in full up to
+    five, because an owner reading the card needs to know which of their models an administrator
+    overwrote.
+    """
+    if not moved:
+        return []
+    listed = ", ".join(moved[:5]) + (f" (+{len(moved) - 5} more)" if len(moved) > 5 else "")
+    return [f"applied model '{model}' defaults to {len(moved)} other model(s): {listed}"]
+
+
 async def record_edit(
     db: AsyncSession, server: Server, actor: User, summary: list[str], action: str | None = None
 ) -> None:
