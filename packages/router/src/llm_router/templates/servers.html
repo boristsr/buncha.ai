@@ -3,6 +3,9 @@
    windowed ones, and neither page agreed. The shared per-server component goes on this page too. #}
 {% from "_server_stats.html" import stats_table, stats_legend, speed_cell with context %}
 {% block title %}Servers — LLM Router{% endblock %}
+{# #219: this page's content is a wide table, so it opts into the wider content column — see the
+   `main.wide` rules in `static/style.css` and the `main_class` block in `base.html`. #}
+{% block main_class %}wide{% endblock %}
 {% block content %}
   <h1>Servers</h1>
 

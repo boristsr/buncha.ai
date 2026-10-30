@@ -1,5 +1,8 @@
 {% extends "base.html" %}
 {% block title %}Client Keys — LLM Router{% endblock %}
+{# #219: this page's content is a wide table, so it opts into the wider content column — see the
+   `main.wide` rules in `static/style.css` and the `main_class` block in `base.html`. #}
+{% block main_class %}wide{% endblock %}
 {% block content %}
   <h1>Client Keys</h1>
   <p class="muted">

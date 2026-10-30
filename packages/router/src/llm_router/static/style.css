@@ -151,6 +151,15 @@ html.js .theme-toggle { display: inline-block; }
 .nav-toggle:checked ~ .topbar .nav-burger-bar:nth-child(3) { transform: translateY(-6px) rotate(-45deg); }
 .nav-toggle:focus-visible ~ .topbar .nav-burger { outline: 2px solid var(--accent); outline-offset: 2px; }
 main { max-width: 720px; margin: 1.5rem auto; padding: 0 1.25rem; }
+/* #219: pages whose content is a wide table opt out of the 720px reading measure with
+   `class="wide"` (see `base.html`'s `main_class` block). An iPad in landscape is 768–1024 px and
+   got exactly the same content column as a 27-inch monitor, so the shared 12-column per-server
+   table had nowhere to go and squeezed every column instead of scrolling. The wider cap is a
+   ceiling rather than no cap: 1100 px keeps a long numeric row from running edge to edge on a
+   large display, and the create-server and mint-key `.card`s are still capped at 420 px, so a form
+   does not stretch to the new column. Forms, Settings and the landing page stay at 720 px so their
+   inputs and paragraphs keep a readable measure. */
+main.wide { max-width: 1100px; }
 h1 { font-size: 1.5rem; margin-top: 0; }
 .muted { color: var(--muted); }
 .card {
@@ -221,6 +230,15 @@ code { background: var(--well); padding: 0.1rem 0.35rem; border-radius: 4px; fon
 }
 .stat-value { font-size: 1.4rem; font-weight: 700; }
 .stat-label { color: var(--muted); font-size: 0.8rem; }
+/* #219: the tablet band, 641–1100 px. Below 641 px the phone rules take over (`.stat` goes to
+   two-up from their own 45% min-width); above it the desktop layout has room. In between, tiles
+   with a 120 px min-width crammed up to five tight columns across 720 px and their values wrapped,
+   so here each tile takes half the row and grows into it — the gap is 0.75rem, so half the row
+   minus half a gap is what actually fits two. An odd last tile stretches across the row, which is
+   the same shape the phone layout already produces. */
+@media (min-width: 641px) and (max-width: 1100px) {
+  .stat { flex: 1 1 calc(50% - 0.375rem); min-width: calc(50% - 0.375rem); }
+}
 table.data { width: 100%; border-collapse: collapse; margin: 0.5rem 0 1.5rem; }
 table.data th, table.data td {
   text-align: left; padding: 0.45rem 0.6rem; border-bottom: 1px solid var(--border);
@@ -680,6 +698,13 @@ body.has-save-bar { padding-bottom: 4.5rem; }
 .badge-ok { background: rgba(78,203,113,0.15); color: var(--success); }
 .badge-err { background: rgba(255,107,107,0.15); color: var(--error); }
 .table-scroll { overflow-x: auto; }
+/* #219: the wrapper existed (#68 auto-applies it to every `table.data`) but did nothing, because
+   `table.data` is `width: 100%` and so never exceeded its container — it squeezed instead of
+   scrolling. Inside the wrapper a table now takes its intrinsic width, and at least the container's
+   width, so a wide table scrolls horizontally and a narrow one still fills the card. Scoped to the
+   wide pages: the Settings tables and the form cards are prose-heavy and stay at the 720 px
+   measure with `width: 100%`, exactly as before. */
+main.wide .table-scroll > table.data { width: auto; min-width: 100%; }
 .request-log { font-size: 0.8rem; }
 .request-log th, .request-log td { padding: 0.35rem 0.5rem; white-space: nowrap; }
 
@@ -841,6 +866,14 @@ body.has-save-bar { padding-bottom: 4.5rem; }
   padding: 0.6rem 0.75rem;
 }
 .graph svg { display: block; width: 100%; height: auto; max-height: 210px; }
+/* #219: the figure scales its height from its width (`height: auto` over a 600x170 viewBox), so the
+   210 px cap only binds while the column is narrow. Widening the dashboard's column to 1100 px made
+   the box ~1036 px wide, whose natural height is ~293 px: the old cap bound, and because the SVG
+   scales with the default `xMidYMid meet` the drawing stopped at ~740 px and was centred inside a
+   wider empty box — a graph that no longer spans its figure. Raising the cap on the wide pages keeps
+   it spanning; 300 px is the natural height at the widest column, so the cap never binds there and
+   still bounds the graph if the column ever grows. */
+main.wide .graph svg { max-height: 300px; }
 .graph-legend { margin-top: 0.35rem; font-size: 0.82rem; }
 .graph-count { fill: var(--accent); }
 .graph-error { fill: var(--error); }

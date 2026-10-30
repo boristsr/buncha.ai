@@ -62,7 +62,10 @@
     </nav>
   </aside>
 
-  <main>
+  {# #219: `main_class` lets a single page widen the content column — `wide` is 1100 px, for pages
+     whose content is a wide table. Pages that leave it empty keep the 720 px reading measure, so
+     widening the table pages cannot stretch a form or a paragraph. #}
+  <main class="{% block main_class %}{% endblock %}">
     {% if flash %}
       <div class="flash flash-{{ flash.category }}">{{ flash.text }}</div>
     {% endif %}
