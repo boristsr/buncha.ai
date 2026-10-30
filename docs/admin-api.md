@@ -893,7 +893,12 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   door…", "hidden by the model access control on this server (#99)" — and gets no copy control.
 - **Door** (`?protocol=openai|anthropic`, OpenAI by default) mirrors the wire's rule, where the
   `anthropic-version` header decides it: the Messages view lists concrete engine models only and omits
-  profile ids, because that is what a client on that wire actually gets (#163).
+  profile ids, because that is what a client on that wire actually gets (#163). The omission is in the
+  **listing**, not in the wire: a pool id named in a Messages request's `model` field resolves through
+  the same protocol-filtered path, the pool picks a concrete model, and the reply echoes the pool id back
+  (`docs/anthropic.md` §10, `test_profiles_act_as_claude_aliases_end_to_end`). The page says so rather
+  than only telling the reader to switch doors — the old wording left someone believing their Claude Code
+  alias was broken (#238).
 - **Identity** (`?as_user=<username>`) renders another account's view, for an admin only: a read-only
   diagnostic for "why can't this user request `server/model`?" that changes no share state (#141, #243)
   and exposes no secret material. A non-admin passing it is ignored. **A preview answers routability

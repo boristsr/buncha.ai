@@ -214,15 +214,18 @@
     {% if protocol == 'anthropic' %}
       <p class="muted">
         The Anthropic Messages door lists concrete engine models only: a pool id is a router construct,
-        not a model an engine hosts, so the wire never presents one here (#163). Switch the door back to
-        OpenAI to see the pools this account may request.
+        with no engine-side display name and no discovery date to list, so this view never presents one
+        (#163). That is a gap in the listing, not in the wire — put the pool id in a Messages request's
+        <code>model</code> field and it resolves through the same protocol-filtered path as any other id,
+        the pool picks a concrete model behind it, and the reply echoes the pool id back. Switch the door
+        back to OpenAI to see the pool ids this account may request.
       </p>
     {% elif profiles %}
       <p class="muted">Request these as <code>username/profile</code>; the router picks a concrete model from the pool.</p>
       <div class="table-scroll">
       <table class="data model-browser">
         <thead><tr>
-          <th title="A model id you invent rather than one an engine hosts: a client requests it and the router chooses among the concrete models behind the pool (§8). It appears on the OpenAI door only, because a pool is a router construct and no engine answers it (#163).">Profile id</th>
+          <th title="A model id you invent rather than one an engine hosts: a client requests it and the router chooses among the concrete models behind the pool (§8). It is listed on the OpenAI door only, because a pool has no engine-side display name and no discovery date to list (#163) — the router answers it on either door, so naming it in a Messages request resolves too.">Profile id</th>
           <th title="How the pool ranks its members before it dispatches: `any` prefers a model already loaded, then free capacity, then the cheapest; `fastest` prefers a loaded model, then the highest throughput, then cost; `best` and `custom` take the order you set in the pool itself, because there the list order is the ranking (§8).">Strategy</th>
           <th title="Who created the pool, and so who may edit it. A pool shared with you can be requested but not changed (#141).">Owner</th>
           <th></th>

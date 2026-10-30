@@ -489,3 +489,41 @@ def test_a_preview_of_another_account_says_routable_or_not_and_names_no_sharing(
         own = c.get("/models?view=all").text
         assert "not shared with this account" in _fleet_row(own, f"{theirs}/kept-{tag}")
         assert "Previewing" not in own
+
+
+# --------------------------------------------------------------------------- what the page says about a pool (#238's prose half)
+def test_the_messages_view_says_a_pool_still_resolves_on_that_wire():
+    """A pool is not *listed* on the Messages door, and the paragraph explaining that used to stop there.
+
+    The reader on the Messages chip concluded their alias was broken on Claude Code: #163 ships profiles
+    as Claude-style aliases, resolution is protocol-filtered, and the Messages door routes a pool id
+    end to end (`test_anthropic_passthrough.py::test_profiles_act_as_claude_aliases_end_to_end`). What
+    that door omits is the two read surfaces — the Anthropic-shaped listing and
+    ``GET /v1/models/{id}`` — so the page now says the gap is in the listing, not in the wire.
+    """
+    tag = uuid.uuid4().hex[:8]
+    with TestClient(app) as c:
+        _login(c)
+        sid = _seed_server(f"mb-pool-{tag}", _admin_id())
+        _seed_model(sid, f"served-{tag}")
+        _seed_profile(_admin_id(), f"alias-{tag}", [f"mb-pool-{tag}/served-{tag}"])
+
+        pools = _section(c.get("/models?protocol=anthropic").text, "Virtual profiles", "<script>")
+        assert "gap in the listing, not in the wire" in pools
+        assert "resolves through the same protocol-filtered path" in pools
+        assert "lists concrete engine models only" in pools, "the old true sentence still has to be true"
+
+
+def test_the_profile_id_column_says_the_router_answers_it_on_either_door():
+    """The column tooltip claimed "no engine answers it" — true of the engine, and the reason a pool is
+    not listed here, but it reads as though nothing answers it either. The router does, on both doors."""
+    tag = uuid.uuid4().hex[:8]
+    with TestClient(app) as c:
+        _login(c)
+        sid = _seed_server(f"mb-tip-{tag}", _admin_id())
+        _seed_model(sid, f"served-{tag}")
+        _seed_profile(_admin_id(), f"tip-{tag}", [f"mb-tip-{tag}/served-{tag}"])
+
+        pools = _section(c.get("/models").text, "Virtual profiles", "<script>")
+        assert "no engine answers it" not in pools
+        assert "the router answers it on either door" in pools
