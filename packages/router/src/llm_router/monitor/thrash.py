@@ -22,10 +22,14 @@ Methodology (all over served rows, chronological per (server, model_resolved)):
   the data never showed.
 - **Residency-floor calibration**: over a size ladder, each candidate floor protects the
   interruptions whose interrupted conversation was at least that large. `avoided_ms` is
-  the re-prefill waste those protections would have prevented; `added_wait_ms` is one
+  the re-prefill waste those protections would have prevented **plus the model-swap seconds**
+  (#211): on a single-model server the returning conversation also waited for the engine to load
+  its model back, and that wait is the observed `warm_gate_ms` of the returning row — never a
+  guessed constant, split in the report as `reprefill_ms` / `swap_ms`. `added_wait_ms` is one
   drain-turn of the protected conversation per protected event (the hold the interrupter
-  would have paid). The recommended floor is the smallest candidate whose avoided cost
-  beats the added wait by `_ENFORCE_RATIO` — exactly §3's cost-gating rule: only
+  would have paid) — holding does not buy the interrupter's load, it defers it, so the swap is
+  only ever counted on the avoided side. The recommended floor is the smallest candidate whose
+  avoided cost beats the added wait by `_ENFORCE_RATIO` — exactly §3's cost-gating rule: only
   devastating-size conversations may hold the engine.
 - **Regime gate**: cached/prompt ratio per prompt-size band, per server. A large-prompt
   band that stays mostly uncached is the collapse signature §3 names as the condition
@@ -63,9 +67,10 @@ _THRASH_COLS = (
     RequestLog.prompt_tokens, RequestLog.cached_tokens, RequestLog.queue_wait_ms,
     RequestLog.shadow_conv_eligible, RequestLog.shadow_hold_ms,
     RequestLog.shadow_saved_ms, RequestLog.shadow_interrupt_id,
+    RequestLog.warm_gate_ms, Server.single_model_mode,
 )
 (_SID, _SNAME, _MRES, _CONV, _TURN, _CHARS, _ST, _LAT, _TTFT, _PROMPT, _CACHED, _QUEUE,
- _SH_EL, _SH_HOLD, _SH_SAVED, _SH_INT) = range(16)
+ _SH_EL, _SH_HOLD, _SH_SAVED, _SH_INT, _GATE, _SINGLE) = range(18)
 
 # Prompt-size bands (tokens) for the cached-ratio regime view. None = open-ended top band.
 _SIZE_BANDS: tuple[tuple[int, int | None], ...] = (
@@ -132,12 +137,26 @@ def _analyze_pair(rows: list[tuple]) -> dict:
             )
             ttft = r[_TTFT]
             wasted = int(max(0.0, ttft - baseline)) if ttft is not None and baseline is not None else None
+            # The other half of what an interruption cost (#211). On a single-model server the
+            # returning conversation did not only rebuild its prefix — the engine had to load its
+            # model back first, and that wait is measured on this very row as `warm_gate_ms`. It is
+            # read from the row rather than estimated, because B13 showed a cost model built from
+            # `queue_wait_ms + latency_ms` prices that swap at zero on exactly the engines where
+            # swaps dominate. NULL means the gate never ran here (a multi-model server, or telemetry
+            # from before #211), which is unknown rather than free (#66); 0 means the gate ran and the
+            # model was still resident, so this interruption really cost no swap.
+            #
+            # Only this row's window is counted as avoided. The interrupter's own load would have
+            # happened anyway had the conversation been held — it would just have happened later — so
+            # claiming the whole span's load seconds would book a saving that enforcement cannot make.
+            swap_ms = r[_GATE]
             interruptions.append({
                 "interrupted_id": conv,
                 "interrupted_chars": state["last_chars"],
                 "caused_by": last_conv,
                 "wasted_ms": wasted,
                 "turn_cost_ms": round(drain) if drain is not None else None,
+                "swap_ms": swap_ms,
             })
         lat, ttft, chars = r[_LAT], r[_TTFT], r[_CHARS]
         if lat is not None:
@@ -172,6 +191,11 @@ def _analyze_pair(rows: list[tuple]) -> dict:
         "thrash_multiplier": round(cold_avg / warm_avg, 2) if cold_avg and warm_avg else None,
         "cold_prefill_ms_per_kchar": round(median(cold_per_kchar), 1) if cold_per_kchar else None,
         "warm_prefill_ms_per_kchar": round(median(warm_per_kchar), 1) if warm_per_kchar else None,
+        # Whether this pair can have a swap cost at all. A server not in single-model mode never runs
+        # the warm gate, so its `swap_ms` is 0 by construction rather than by measurement — worth
+        # saying in the report, because a zero here is not evidence that swaps are cheap.
+        "single_model_mode": any(bool(r[_SINGLE]) for r in rows),
+        "swap_ms": sum(ev["swap_ms"] or 0 for ev in interruptions),
         "interruptions": interruptions,
     }
 
@@ -265,6 +289,10 @@ def _calibrate(interruptions: list[dict], served_identity_rows: list[tuple]) -> 
 
     Only interruptions with observed evidence (a positive `wasted_ms` on the return)
     enter the arithmetic; a return that shows no spike proves nothing worth protecting.
+    `avoided_ms` is the re-prefill plus the model-swap window (#211) that a hold would have
+    prevented, reported split as `reprefill_ms` / `swap_ms` so a reader can see which of the two
+    is carrying a floor's case. `added_wait_ms` stays the drain-turn hold alone: holding does not
+    buy the interrupter's load, it defers it, so the swap belongs on the avoided side only.
     """
     evid = [ev for ev in interruptions if ev["wasted_ms"] and ev["interrupted_chars"] and ev["turn_cost_ms"]]
     chars = [r[_CHARS] for r in served_identity_rows if r[_CHARS]]
@@ -275,7 +303,9 @@ def _calibrate(interruptions: list[dict], served_identity_rows: list[tuple]) -> 
     calib: list[dict] = []
     for floor in ladder:
         protected = [ev for ev in evid if ev["interrupted_chars"] >= floor]
-        avoided = sum(ev["wasted_ms"] for ev in protected)
+        reprefill = sum(ev["wasted_ms"] for ev in protected)
+        swaps = sum(ev["swap_ms"] or 0 for ev in protected)
+        avoided = reprefill + swaps
         added = sum(ev["turn_cost_ms"] for ev in protected)
         eligible = sum(1 for c in chars if c >= floor)
         calib.append({
@@ -283,6 +313,8 @@ def _calibrate(interruptions: list[dict], served_identity_rows: list[tuple]) -> 
             "eligible_share": round(eligible / len(chars), 3) if chars else None,
             "protected_events": len(protected),
             "avoided_ms": int(avoided),
+            "reprefill_ms": int(reprefill),
+            "swap_ms": int(swaps),
             "added_wait_ms": int(added),
             "ratio": round(avoided / added, 2) if added else None,
         })
@@ -299,7 +331,8 @@ def _new_server(server_id: int | None, name: str | None) -> dict:
     return {
         "server_id": server_id, "server_name": name, "identity_rows": 0,
         "conversations": 0, "pairs": 0, "interruptions": 0, "evidenced_events": 0,
-        "avoided_ms": 0, "added_wait_ms": 0, "cold_lat": [], "warm_lat": [],
+        "avoided_ms": 0, "added_wait_ms": 0, "swap_ms": 0, "gate_ms": 0,
+        "single_model_mode": False, "cold_lat": [], "warm_lat": [],
         "cold_per_kchar": [], "rows": [],
     }
 
@@ -349,7 +382,10 @@ async def thrash_report(
         for ev in a["interruptions"]:
             if ev["wasted_ms"]:
                 srv["evidenced_events"] += 1
-                srv["avoided_ms"] += ev["wasted_ms"]
+                # The swap half (#211) rides the same evidence gate: an event with no observed
+                # re-prefill spike is not evidence at all, so its load window is not booked either.
+                srv["avoided_ms"] += ev["wasted_ms"] + (ev["swap_ms"] or 0)
+                srv["swap_ms"] += ev["swap_ms"] or 0
                 if ev["turn_cost_ms"]:
                     srv["added_wait_ms"] += ev["turn_cost_ms"]
         if a["cold_avg_latency_ms"] is not None:
@@ -365,6 +401,14 @@ async def thrash_report(
             # rollup entry is created here too, not only from the pair analyses above.
             srv = rollup.setdefault(sid, _new_server(sid, names.get(sid)))
             srv["rows"].append(r)
+            if r[_SINGLE]:
+                srv["single_model_mode"] = True
+            if r[_GATE] is not None:
+                # Every load window this server paid in the window, conversation or no conversation
+                # (#211). This is the number B13 could not reach from the ledger at all, and it is
+                # deliberately wider than `swap_ms`: only the loads that interrupted a conversation
+                # are attributed to thrash, while this is what the gate actually cost the server.
+                srv["gate_ms"] += r[_GATE]
 
     calibration, recommended_floor = _calibrate(
         [ev for a in analyses.values() for ev in a["interruptions"]], served_identity
@@ -403,6 +447,12 @@ async def thrash_report(
             "pairs": srv["pairs"], "interruptions": srv["interruptions"],
             "evidenced_events": srv["evidenced_events"],
             "avoided_ms": int(srv["avoided_ms"]), "added_wait_ms": int(srv["added_wait_ms"]),
+            # The avoided half split into what a hold would have saved (#211): the re-prefill it
+            # would have prevented, and the load window the returning row measured. `gate_ms` is
+            # wider still — every load this server paid, threaded or not.
+            "reprefill_ms": int(srv["avoided_ms"] - srv["swap_ms"]),
+            "swap_ms": int(srv["swap_ms"]), "gate_ms": int(srv["gate_ms"]),
+            "single_model_mode": srv["single_model_mode"],
             "avoided_over_added": ratio,
             "cold_avg_latency_ms": cold_avg, "warm_avg_latency_ms": warm_avg,
             "thrash_multiplier": round(cold_avg / warm_avg, 2) if cold_avg and warm_avg else None,
@@ -433,14 +483,14 @@ async def thrash_report(
         )
     elif recommended_floor is not None:
         verdict = (
-            f"Thrash with re-prefill waste observed; residency becomes cost-justified at a floor of "
-            f"{recommended_floor} canonical characters. Per-server verdicts below decide enforcement "
-            "server by server (§3: only devastating-size conversations may hold the engine)."
+            "Thrash with re-prefill and model-swap waste observed; residency becomes cost-justified "
+            f"at a floor of {recommended_floor} canonical characters. Per-server verdicts below decide "
+            "enforcement server by server (§3: only devastating-size conversations may hold the engine)."
         )
     else:
         verdict = (
-            "Conversations contend, but no size floor makes re-prefill waste beat the hold wait — "
-            "the interruptions are not devastating. Do not enforce yet; keep measuring."
+            "Conversations contend, but no size floor makes re-prefill and model-swap waste beat the "
+            "hold wait — the interruptions are not devastating. Do not enforce yet; keep measuring."
         )
 
     # The shadow layer is what turns "thrash looks expensive" into "enforcement would have paid
@@ -473,6 +523,11 @@ async def thrash_report(
             "served_identity_rows": len(served_identity),
             "conversations": len({r[_CONV] for r in identity_rows}),
             "servers": len([s for s in rollup if s is not None]),
+            # What the ledger could not say at all before #211: the seconds this scope spent carrying
+            # engines through model loads, and the part of that an interrupted conversation caused.
+            # B13's `2080ti` p50 residual (5.8 s) is exactly this pair of numbers, read per request.
+            "warm_gate_ms": sum(int(r[_GATE] or 0) for r in rows),
+            "swap_ms_on_interruptions": sum(int(s["swap_ms"]) for s in servers),
         },
         "verdict": verdict,
         "recommended_floor_chars": recommended_floor,

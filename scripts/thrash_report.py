@@ -83,14 +83,17 @@ def render_text(report: dict) -> str:
     lines.append(f"# Conversation thrash report — window since {report['window_start']}")
     lines.append(
         f"rows {ov['rows']} | identity rows {ov['served_identity_rows']} | "
-        f"conversations {ov['conversations']} | servers {ov['servers']}"
+        f"conversations {ov['conversations']} | servers {ov['servers']} | "
+        f"engine load windows {ov['warm_gate_ms']} ms "
+        f"({ov['swap_ms_on_interruptions']} ms of them on interruptions)"
     )
     lines.append("")
     lines.append(f"Verdict: {report['verdict']}")
     if report["recommended_floor_chars"] is not None:
         lines.append(
             f"Recommended residency floor: {report['recommended_floor_chars']} canonical chars "
-            f"(avoided re-prefill must beat the added hold wait by {report['enforce_ratio']}x)"
+            f"(avoided re-prefill and model swap must beat the added hold wait by "
+            f"{report['enforce_ratio']}x)"
         )
     lines.append("")
 
@@ -111,11 +114,11 @@ def render_text(report: dict) -> str:
     if calib:
         lines.append("Residency-floor calibration (per conversation size, all servers):")
         lines.append(f"{'floor chars':>12} {'eligible':>9} {'protected':>10} "
-                     f"{'avoided ms':>11} {'added ms':>10} {'ratio':>7}")
+                     f"{'avoided ms':>11} {'of which swap':>14} {'added ms':>10} {'ratio':>7}")
         for c in calib:
             lines.append(
                 f"{c['floor_chars']:>12} {_fmt(c['eligible_share']):>9} "
-                f"{c['protected_events']:>10} {c['avoided_ms']:>11} "
+                f"{c['protected_events']:>10} {c['avoided_ms']:>11} {c['swap_ms']:>14} "
                 f"{c['added_wait_ms']:>10} {_fmt(c['ratio']):>7}"
             )
         lines.append("")
@@ -131,11 +134,16 @@ def render_text(report: dict) -> str:
                 f"interruptions {s['interruptions']} ({s['evidenced_events']} with waste evidence)"
             )
             lines.append(
-                f"    avoided {_fmt(s['avoided_ms'], ' ms')} vs added {_fmt(s['added_wait_ms'], ' ms')}"
+                f"    avoided {_fmt(s['avoided_ms'], ' ms')}"
+                f" (re-prefill {_fmt(s['reprefill_ms'], ' ms')}"
+                f" + model swap {_fmt(s['swap_ms'], ' ms')})"
+                f" vs added {_fmt(s['added_wait_ms'], ' ms')}"
                 f" = {_fmt(s['avoided_over_added'], 'x')} | "
                 f"cold {_fmt(s['cold_avg_latency_ms'], ' ms')} vs warm "
                 f"{_fmt(s['warm_avg_latency_ms'], ' ms')} = {_fmt(s['thrash_multiplier'], 'x')} | "
-                f"cold prefill {_fmt(s['cold_prefill_ms_per_kchar'], ' ms/kchar')}"
+                f"cold prefill {_fmt(s['cold_prefill_ms_per_kchar'], ' ms/kchar')} | "
+                f"load windows {s['gate_ms']} ms"
+                f"{'' if s['single_model_mode'] else ' (not single-model: no swaps to price)'}"
             )
             bands = "  ".join(
                 f"{b['band']} {b['rows']}r cache {_fmt(b['cached_ratio'])}" for b in s["size_bands"]
@@ -166,15 +174,25 @@ def render_text(report: dict) -> str:
                 f"{p['cold_rows']} cold / {p['warm_rows']} warm, "
                 f"thrash {_fmt(p['thrash_multiplier'], 'x')}, "
                 f"{len(p['interruptions'])} interruptions"
+                f" ({p['swap_ms']} ms of model swap on them)"
+                f"{'' if p['single_model_mode'] else ' (single-model off: no swaps to price)'}"
             )
         lines.append("")
 
     lines.append(
-        "Reading the verdicts: 'enforce-candidate' means re-prefill waste on this server is "
-        "large enough that residency scheduling would have paid for itself at the recommended "
-        "floor. 'do-not-enforce' means conversations contend but the waste never outweighs the "
-        "hold wait. 'no-contention' means conversations never interrupted each other here, so "
-        "the feature has nothing to do. Enable it server-by-server, not fleet-wide (§3)."
+        "Reading the verdicts: 'enforce-candidate' means re-prefill and model-swap waste on this "
+        "server is large enough that residency scheduling would have paid for itself at the "
+        "recommended floor. 'do-not-enforce' means conversations contend but the waste never "
+        "outweighs the hold wait. 'no-contention' means conversations never interrupted each other "
+        "here, so the feature has nothing to do. Enable it server-by-server, not fleet-wide (§3)."
+    )
+    lines.append(
+        "Reading the swap column: 'model swap' is the warm-gate load window (#211) the returning "
+        "conversation paid to get its model back onto a single-model engine, read from that row's "
+        "warm_gate_ms rather than estimated. A server with single-model mode off never runs the gate, "
+        "so its zeros mean 'no swap to price', not 'swaps are cheap'. 'engine load windows' counts "
+        "every load in the window, interrupted conversation or not — the seconds that were invisible "
+        "in the ledger before #211."
     )
     lines.append(
         "Reading the shadow: it replays the same traffic through the residency rule without "

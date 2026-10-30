@@ -12,7 +12,10 @@ than guessed (§6). This suite seeds two servers with a hand-computed turn seque
   cache well) -> `do-not-enforce`, no evidenced waste, no thrash regime.
 
 It also checks the exclusion rules (refusal and failed rows, rows with no conversation
-identity), the scoping, the REST surface, and the mining CLI's rendering.
+identity), the scoping, the REST surface, and the mining CLI's rendering — and the
+model-swap term #211 added to the cost side: on a single-model server an interruption costs
+the returning row's measured `warm_gate_ms` as well as its re-prefill, so the same turn
+sequence must price higher on a JIT engine than on a multi-model one.
 
 Design record: #165 consolidated body (§3 cost-gating, §6 calibration, §8 Phase-2 acceptance).
 """
@@ -148,6 +151,66 @@ async def _seed() -> dict:
         }
 
 
+async def _seed_gates() -> dict:
+    """Two servers with the same conversation shape, differing only in whether the warm gate ran.
+
+    `jit` is single-model mode with `warm_gate_ms` stamped on the rows as #211 records it; `multi` has
+    the identical turn sequence with the column NULL, which is what a multi-model server writes. The
+    arithmetic below is hand-computed so the swap term cannot drift unnoticed:
+
+    - big's first return interrupts it after a warm turn: re-prefill 4900-200 = 4700 ms, and the row
+      also waited 4200 ms for the engine to load its model back — that swap is real cost a hold would
+      have avoided, and it was invisible before #211;
+    - big's second return waited 0 ms: the gate ran and the model was still resident, so the event
+      records a genuine 0, not a missing measurement (#66);
+    - the loads on the interrupters' own rows (3000 + 2500) and on big's first cold turn (5200) belong
+      to `gate_ms` but not to any interruption, because holding big would not have prevented them.
+    """
+    await _ensure_tables()
+    suffix = uuid.uuid4().hex[:8]
+    factory = get_session_factory()
+    async with factory() as s:
+        admin = User(username=f"gate-admin-{suffix}", password_hash=hash_password("gatepass123"),
+                     is_admin=True, is_active=True)
+        s.add(admin)
+        await s.commit()
+        await s.refresh(admin)
+
+        jit = Server(owner_id=admin.id, name=f"jit-{suffix}", connect_mode=ConnectMode.direct,
+                     engine_url=DEAD_ENGINE, share_scope=ShareScope.owner, single_model_mode=True)
+        multi = Server(owner_id=admin.id, name=f"multi-{suffix}", connect_mode=ConnectMode.direct,
+                       engine_url=DEAD_ENGINE, share_scope=ShareScope.owner, single_model_mode=False)
+        s.add_all([jit, multi])
+        await s.commit()
+        await s.refresh(jit)
+        await s.refresh(multi)
+
+        def log(server: Server, conv: str, *, chars: int, prompt: int, cached: int, ttft: int,
+                latency: int, turn: int = 1, gate: int | None) -> RequestLog:
+            return RequestLog(
+                user_id=admin.id, server_id=server.id, model_requested="big",
+                model_resolved="big", status=200, conversation_id=conv, conv_turn_no=turn,
+                conv_chain_chars=chars, prompt_tokens=prompt, cached_tokens=cached,
+                ttft_ms=ttft, latency_ms=latency, streamed=True, warm_gate_ms=gate,
+            )
+
+        sequence = [
+            ("big", 1, 40_000, 20_000, 0, 5_000, 6_000, 5_200),
+            ("big", 2, 41_000, 20_500, 19_000, 200, 1_200, 0),
+            ("short", 1, 500, 300, 0, 100, 900, 3_000),
+            ("big", 3, 42_000, 21_000, 0, 4_900, 5_500, 4_200),
+            ("other", 1, 600, 400, 0, 120, 800, 2_500),
+            ("big", 4, 43_000, 21_500, 0, 4_800, 5_400, 0),
+        ]
+        for conv, turn, chars, prompt, cached, ttft, latency, gate in sequence:
+            s.add(log(jit, conv, turn=turn, chars=chars, prompt=prompt, cached=cached,
+                      ttft=ttft, latency=latency, gate=gate))
+            s.add(log(multi, conv, turn=turn, chars=chars, prompt=prompt, cached=cached,
+                      ttft=ttft, latency=latency, gate=None))
+        await s.commit()
+        return {"jit_id": jit.id, "multi_id": multi.id, "suffix": suffix}
+
+
 def _report(server_ids: list[int] | None = None, user_id: int | None = None) -> dict:
     async def _go() -> dict:
         await _ensure_tables()
@@ -265,6 +328,95 @@ def test_floor_calibration_is_measured_not_preset():
     assert report["enforce_ratio"] == 2.0
     assert "4096" in report["verdict"]
     assert "131072" not in [str(c["floor_chars"]) for c in calib]
+
+
+def test_a_model_swap_is_priced_on_the_side_it_was_avoided_on():
+    """#211: the load window the returning row measured is part of what a hold saves.
+
+    Both servers get the identical turn sequence, so every difference below comes from the
+    `warm_gate_ms` column alone. The swap is booked as *avoided*, never as *added wait*: a hold
+    does not buy the interrupter's load, it defers it, so counting the interrupter's own seconds
+    as a saving would book a benefit enforcement cannot deliver.
+    """
+    seed = asyncio.run(_seed_gates())
+    report = _report(server_ids=[seed["jit_id"], seed["multi_id"]])
+
+    jit = _pair(report, seed["jit_id"])
+    events = jit["interruptions"]
+    assert [e["caused_by"] for e in events] == ["short", "other"]
+    assert [e["wasted_ms"] for e in events] == [4700, 4600]  # against big's own warm baseline (200 ms)
+    assert [e["interrupted_chars"] for e in events] == [41_000, 42_000]
+    assert [e["turn_cost_ms"] for e in events] == [1200, 1200]
+    # The load each returning row paid to get its model back: 4200 ms on one, a measured 0 on the
+    # other (the gate ran and found the model resident) — 0 and absent stay distinct (#66).
+    assert [e["swap_ms"] for e in events] == [4200, 0]
+    assert jit["swap_ms"] == 4200
+    assert jit["single_model_mode"] is True
+
+    # The multi-model twin: same economics, no gate ever ran, so its swap is NULL per event and 0
+    # per pair with `single_model_mode` False — "no swap to price", not "swaps are cheap".
+    multi = _pair(report, seed["multi_id"])
+    assert [e["wasted_ms"] for e in multi["interruptions"]] == [4700, 4600]
+    assert [e["swap_ms"] for e in multi["interruptions"]] == [None, None]
+    assert multi["swap_ms"] == 0
+    assert multi["single_model_mode"] is False
+    # The cold/warm turn economics are untouched by the swap term.
+    for pair in (jit, multi):
+        assert (pair["cold_rows"], pair["warm_rows"]) == (5, 1)
+        assert pair["cold_avg_latency_ms"] == 3720.0
+        assert pair["warm_avg_latency_ms"] == 1200.0
+        assert pair["thrash_multiplier"] == 3.1
+
+    srv = _server(report, seed["jit_id"])
+    assert srv["evidenced_events"] == 2
+    assert srv["avoided_ms"] == 13_500  # 9300 re-prefill + 4200 swap
+    assert srv["reprefill_ms"] == 9300 and srv["swap_ms"] == 4200
+    assert srv["added_wait_ms"] == 2400  # two drain turns, with no load time in it
+    # Every load this server paid in the window, interrupted conversation or not: the seconds
+    # B13 could not reach from the ledger at all (5200 + 3000 + 4200 + 2500).
+    assert srv["gate_ms"] == 14_900
+    assert srv["single_model_mode"] is True
+    assert abs(srv["avoided_over_added"] - 5.625) < 0.01
+
+    calm_srv = _server(report, seed["multi_id"])
+    assert calm_srv["avoided_ms"] == 9300 and calm_srv["reprefill_ms"] == 9300
+    assert calm_srv["swap_ms"] == 0 and calm_srv["gate_ms"] == 0
+    assert calm_srv["single_model_mode"] is False
+    # The same traffic looks more compelling to enforce on the JIT engine, because the swap is
+    # real cost that only that engine pays.
+    assert srv["avoided_over_added"] > calm_srv["avoided_over_added"]
+
+    calib = report["floor_calibration"]
+    assert [c["floor_chars"] for c in calib] == [4_096, 8_192, 16_384, 32_768]
+    assert all(c["protected_events"] == 4 for c in calib)  # both events on both servers
+    # Fleet-wide calibration carries the swap, and only the JIT server contributes any: the
+    # re-prefill is identical across the two servers, so the whole 4200 ms gap is the swap term.
+    assert all(c["reprefill_ms"] == 18_600 and c["swap_ms"] == 4200 for c in calib)
+    assert all(c["avoided_ms"] == 22_800 and c["added_wait_ms"] == 4800 for c in calib)
+    assert all(c["ratio"] == 4.75 for c in calib)
+    # 8 of the 12 identified turns are residency-sized, and all 8 are above the top floor here, so
+    # eligibility does not shrink as the ladder rises — the fixture's small conversations (500 and
+    # 600 chars) are the only rows below it.
+    assert all(c["eligible_share"] == 0.667 for c in calib)
+    assert report["recommended_floor_chars"] == 4_096
+    assert "re-prefill and model-swap waste" in report["verdict"]
+
+    ov = report["overview"]
+    assert ov["warm_gate_ms"] == 14_900
+    assert ov["swap_ms_on_interruptions"] == 4200
+
+
+def test_the_cli_shows_which_half_of_the_waste_is_the_swap():
+    seed = asyncio.run(_seed_gates())
+    text = cli.render_text(_report(server_ids=[seed["jit_id"], seed["multi_id"]]))
+
+    assert f"jit-{seed['suffix']}" in text and f"multi-{seed['suffix']}" in text
+    assert "engine load windows 14900 ms (4200 ms of them on interruptions)" in text
+    assert "re-prefill 9300 ms + model swap 4200 ms" in text
+    assert "load windows 14900 ms" in text
+    # The multi-model server's zeros are labelled as the absence of a swap, not as cheap swaps.
+    assert "not single-model: no swaps to price" in text
+    assert "Reading the swap column" in text
 
 
 def test_rows_without_identity_and_refusals_are_excluded():

@@ -1081,16 +1081,23 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
 - `GET /analytics/thrash?window=24h` — conversation-thrash economics (#165 Phase 2a), mined from
   the conversation-identity telemetry: `pairs` reports cold vs warm turn latency per
   (server, model) plus each **interruption event** with its estimated re-prefill waste
-  (`wasted_ms` = the returning turn's prefill minus that conversation's own warm baseline) and the
-  drain cost of keeping it resident; `floor_calibration` sweeps conversation-size floors, each
-  reporting the re-prefill it would have avoided against the hold wait it would add; every server
+  (`wasted_ms` = the returning turn's prefill minus that conversation's own warm baseline), the
+  **model-swap window** that return measured (`swap_ms`, its `warm_gate_ms` — #211, and null on a
+  server that never runs the warm gate) and the drain cost of keeping it resident; `floor_calibration`
+  sweeps conversation-size floors, each reporting the re-prefill plus swap it would have avoided
+  (`avoided_ms`, split as `reprefill_ms` / `swap_ms`) against the hold wait it would add; every server
   entry carries its prompt-size cached-ratio bands, whether a thrash regime was seen (a large-prompt
-  band mostly uncached), and a `verdict` of `enforce-candidate`, `do-not-enforce` or
-  `no-contention`. `recommended_floor_chars` is the smallest floor whose avoided cost beats the
-  added wait by `enforce_ratio` (2.0) — the residency floor is calibrated from real traffic, never
-  preset (§6). Needs the conversation instrument (`conv_telemetry_enabled`) and chat traffic in the
-  window; an empty window says so rather than inventing a verdict. The same numbers are available
-  offline against the SQLite file (WAL permits concurrent readers):
+  band mostly uncached), `single_model_mode`, the load seconds the server paid overall (`gate_ms`, of
+  which `swap_ms` belonged to interruptions), and a `verdict` of `enforce-candidate`, `do-not-enforce`
+  or `no-contention`; the report's `overview` totals `warm_gate_ms` across the window — the seconds
+  B13 could not attribute at all. The swap term is priced from observed rows rather than a constant,
+  because a cost model built from `queue_wait_ms + latency_ms` prices a swap at zero on exactly the
+  JIT engines where swaps dominate. Nothing is enforced on it: these are report figures, and gating is
+  #165's Phase-3 path with a fleet run first. `recommended_floor_chars` is the smallest floor whose
+  avoided cost beats the added wait by `enforce_ratio` (2.0) — the residency floor is calibrated from
+  real traffic, never preset (§6). Needs the conversation instrument (`conv_telemetry_enabled`) and
+  chat traffic in the window; an empty window says so rather than inventing a verdict. The same
+  numbers are available offline against the SQLite file (WAL permits concurrent readers):
   `python -m scripts.thrash_report --window 7d [--server <name|id>] [--data-dir <dir>] [--json]`.
 - Shadow residency (#165 Phase 2b) rides on the same endpoint: each server entry and the report
   root carry a `shadow` block — dispatches evaluated, holds the residency rule *would* have made,
