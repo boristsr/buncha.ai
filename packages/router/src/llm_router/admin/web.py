@@ -1763,13 +1763,25 @@ async def keys_create(
     if user is None:
         return RedirectResponse("/login", status_code=303)
     validate_csrf(request, csrf_token)
+    # The priority is validated here rather than trusted from the form. The `<select>` offers three
+    # values, but a crafted post can name a fourth, so the server applies the same rule as the REST
+    # schema: three mintable priorities, and #208's keyless tier is not one of them. An unrecognised
+    # value used to raise inside `KeyPriority(priority)` and surface as a 500.
+    try:
+        key_priority = KeyPriority(priority)
+    except ValueError:
+        return await _redirect(request, "/keys", category="error",
+                               message="Priority must be high, medium or low.")
+    if key_priority is KeyPriority.anonymous:
+        return await _redirect(request, "/keys", category="error",
+                               message="Anonymous is the keyless queue tier and cannot be given to a key.")
     raw = generate_client_key()
     record = ClientKey(
         user_id=user.id,
         name=name.strip() or "key",
         key_hash=hash_token(raw),
         key_prefix=key_prefix(raw),
-        priority=KeyPriority(priority),
+        priority=key_priority,
         privacy_mode=privacy_mode is not None,
     )
     db.add(record)

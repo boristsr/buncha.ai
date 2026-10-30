@@ -19,7 +19,7 @@ from llm_router.models import (
 from llm_router.proxy.errors import OpenAIAPIError
 from llm_router.routing.metrics import metrics_registry
 from llm_router.routing.pins import pin_table
-from llm_router.routing.priority import parse_request_priority, priority_rank
+from llm_router.routing.priority import ANONYMOUS_RANK, parse_request_priority, priority_rank
 from llm_router.routing.scheduler import QueueEntry, ServerScheduler, acquire_slot, scheduler_registry
 from llm_router.routing.scoring import rank_candidates
 from llm_router.routing.virtual import order_pool
@@ -98,6 +98,44 @@ def test_parse_request_priority():
     assert parse_request_priority("high") == KeyPriority.high
     assert parse_request_priority(" LOW ") == KeyPriority.low
     assert parse_request_priority("bogus") == KeyPriority.medium
+
+
+def test_parse_request_priority_refuses_the_keyless_tier():
+    """`anonymous` on `x-priority` is just another unrecognised value (#208).
+
+    The keyless tier is the queue position of a request with *no* credential, so a client that
+    presents one must not be able to ask for it: that would let a key-holder demote themselves into
+    the tier behind every credentialed request, or — if the tier were ever read as a privilege —
+    claim a rank no key can hold. The tier is derived from the principal, never from a header, so
+    both spellings of it (the raw value and the enum member, which a caller can reach through the
+    OpenAPI schema) resolve to `medium` like any other unknown value.
+    """
+    assert parse_request_priority("anonymous") == KeyPriority.medium
+    assert parse_request_priority(" ANONYMOUS ") == KeyPriority.medium
+    assert parse_request_priority(KeyPriority.anonymous) == KeyPriority.medium
+
+
+def test_the_rank_table_is_total_over_the_priority_model():
+    """Every member pair resolves, so `priority_rank` cannot raise at admission (#208).
+
+    The credentialed range is still exactly 1..9; the members' cross product is bigger now that
+    `KeyPriority` models the keyless tier, and the four key-side and three request-side anonymous
+    pairs all land on `ANONYMOUS_RANK`. A `ClientKey.priority` set to `anonymous` by a direct
+    database edit therefore degrades to the keyless queue position instead of failing to load —
+    which is the whole reason the tier is a model member rather than a constant outside the table.
+    """
+    ranks = {
+        priority_rank(key, request)
+        for key in KeyPriority
+        for request in KeyPriority
+    }
+    assert ranks == set(range(1, 10)) | {ANONYMOUS_RANK}
+    for key in KeyPriority:
+        for request in KeyPriority:
+            if key is KeyPriority.anonymous or request is KeyPriority.anonymous:
+                assert priority_rank(key, request) == ANONYMOUS_RANK
+            else:
+                assert priority_rank(key, request) <= 9
 
 
 # --------------------------------------------------------------------------- §6.3 scoring

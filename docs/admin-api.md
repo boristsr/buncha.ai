@@ -696,7 +696,9 @@ schema (`ServerCreate`, `KeyCreate`, `VirtualProfileCreate`, `UserCreate`, …).
 
 ### Client keys (`/keys`) — authenticate the `/v1` proxy
 - `POST /keys` `{name, priority(low|medium|high), privacy_mode}` → `KeyCreated` (includes the
-  full `sk-lr-…` secret, shown once).
+  full `sk-lr-…` secret, shown once). `priority: "anonymous"` is a `422`, not a stored value:
+  `anonymous` is #208's keyless queue tier, so minting it onto a key would hand that key the queue
+  position its credential exists to avoid. Nothing else in the model or the UI can produce it either.
 - `GET /keys` → list (with derived `last_used_at`); `?deleted=active|deleted|all`, default `all`.
 - `DELETE /keys/{id}` (204) **revokes**: it sets `revoked_at` instead of deleting the row, and clears
   the process-local key cache so the key stops authenticating on the acting worker at once

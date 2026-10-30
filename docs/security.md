@@ -487,7 +487,8 @@ What an admitted keyless request can reach is the narrowest view the router has,
 access rule except `share_scope = all` is a grant to a *named account* and there is no account to
 ask about: only servers shared with everyone, no virtual profiles (not even one shared with
 everyone — a profile is a pool its owner chose), queue rank 10 below every credentialed request with
-its `x-priority` header ignored, no connection pin, no Responses-API chain, no conversation
+its `x-priority` header ignored — and that tier cannot be granted to a key, so a client cannot mint
+its way into it or ask for it in a header — no connection pin, no Responses-API chain, no conversation
 identity, and no owner pass. The realtime socket stays credentialed: a keyless session would hold a
 server slot for minutes. [`authentication.md`](authentication.md) §4 lists each of these with the
 file that enforces it.

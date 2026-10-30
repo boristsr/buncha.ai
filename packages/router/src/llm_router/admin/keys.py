@@ -61,7 +61,9 @@ async def create_key(
     owns or has been shared, decided per request (#10.3). `priority` (low / medium / high) is one half of
     the queue rank: combined with a request's `x-priority` header it yields nine dispatch levels, and the
     lower rank goes first when a server's slots are saturated (§6.1) — it never preempts a request already
-    running. `privacy_mode` confines the key to servers its own owner runs, so a prompt on that key never
+    running. The fourth `KeyPriority` member, `anonymous`, is rejected here with a 422: it is the tier a
+    request with *no* credential queues on (#208), so minting it onto a key would hand that key the
+    keyless queue position its own credential exists to avoid. `privacy_mode` confines the key to servers its own owner runs, so a prompt on that key never
     crosses to somebody else's hardware. Both are chosen at creation — there is no update route for
     either. `GET /{key_id}/snippets` turns this key into ready-to-paste client configs (#123) without ever
     re-printing the secret.

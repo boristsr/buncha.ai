@@ -7,7 +7,9 @@ tests below pin what follows from that: the narrowest view in the router (`all` 
 profiles), the queue tier below every credentialed request with the client's priority header
 ignored, no pin and no response chain, the mandatory address bucket as its only limit, and an
 `auth_source` marker so a server owner can tell "nobody had a key" apart from a row an older router
-left unattributed.
+left unattributed. The last group guards the tier itself (#208): it is a `KeyPriority` member so the
+rank table stays total, and no write path may mint it onto a credential — not the REST schema, not
+the admin form, not a header, and not the key page's option list.
 """
 from __future__ import annotations
 
@@ -35,7 +37,7 @@ from structlog.testing import capture_logs
 
 from llm_router import models
 from llm_router.admin.config_io import _apply_settings
-from llm_router.auth.keys import KeyPrincipal, anonymous_principal
+from llm_router.auth.keys import KeyPrincipal, anonymous_principal, clear_key_cache
 from llm_router.auth.tokens import generate_client_key, hash_token
 from llm_router.config import Settings, get_settings
 from llm_router.db import get_engine, get_session_factory
@@ -150,6 +152,32 @@ def _user_id(username: str) -> int:
 
 def _admin_id() -> int:
     return _user_id(ADMIN_USER)
+
+
+def _key_names() -> list[str]:
+    """Every key row that exists, so a refused mint can be proved to have written nothing."""
+    async def _go() -> list[str]:
+        async with get_session_factory()() as s:
+            return [k.name for k in (await s.exec(select(ClientKey))).all()]
+
+    return asyncio.run(_go())
+
+
+def _force_priority(name: str, value: str) -> None:
+    """Set a key's stored `priority` to something no write path can produce (#208).
+
+    Raw SQL, because that is the only way to reach the state a modelled tier has to survive: the REST
+    schema, the admin form and the header parser all refuse `anonymous`, so a row holding it exists
+    only because somebody edited the database. SQLite neither enforces the column's declared width
+    nor constrains the value, so such an edit succeeds.
+    """
+    async def _go() -> None:
+        async with get_session_factory()() as s:
+            await s.exec(sa.text("UPDATE clientkey SET priority = :p WHERE name = :n"),
+                         params={"p": value, "n": name})
+            await s.commit()
+
+    asyncio.run(_go())
 
 
 def _create_user(client: TestClient, username: str, password: str) -> int:
@@ -520,6 +548,105 @@ def test_a_keyless_request_ranks_below_every_credentialed_combination():
     assert max(credentialed) + 1 == ANONYMOUS_RANK
     for claimed in (KeyPriority.high, KeyPriority.medium, KeyPriority.low):
         assert priority_rank(None, claimed) == ANONYMOUS_RANK
+
+
+def test_no_key_can_be_minted_with_the_keyless_tier():
+    """The tier is where a keyless request queues, not something a key may hold (#208).
+
+    Minting it onto a credential would hand that key the rank-10 position its credential exists to
+    avoid, and would put the marker the ledger uses to mean "no credential" on a row that *is* a
+    credential. Both write paths refuse it, and by the same rule: the REST schema answers 422 with
+    the reason, and the admin form refuses server-side because its `<select>` only hides the option
+    rather than forbidding a crafted post. Nothing is stored either way.
+    """
+    _ensure_admin()
+    with TestClient(app) as c:
+        _login(c)
+        r = c.post("/admin/api/v1/keys", json={"name": "rest-tier", "priority": "anonymous"})
+        assert r.status_code == 422
+        assert "keyless queue tier" in r.text, "the refusal must say why, not just list the enum"
+
+        form = c.post("/keys", data={"csrf_token": _csrf(c), "name": "form-tier",
+                                     "priority": "anonymous"}, follow_redirects=False)
+        assert form.status_code == 303
+        assert "Anonymous is the keyless queue tier and cannot be given to a key." in _flash_error(
+            c.get("/keys").text
+        )
+
+        minted = _key_names()
+        assert "rest-tier" not in minted and "form-tier" not in minted
+
+
+def test_the_key_form_refuses_an_unknown_priority_instead_of_raising():
+    """`priority` is validated where it is received (#208).
+
+    `KeyPriority(priority)` used to raise on anything outside the enum — a hand-posted form value,
+    a browser extension, a tampered request — and the operator got a 500 with the key unminted and
+    no explanation. An unrecognised value is now the same kind of refusal as the keyless tier: a
+    redirect, a flash naming the three legal values, and no row written.
+    """
+    _ensure_admin()
+    with TestClient(app) as c:
+        _login(c)
+        r = c.post("/keys", data={"csrf_token": _csrf(c), "name": "bogus-tier",
+                                  "priority": "urgent"}, follow_redirects=False)
+        assert r.status_code == 303, "an invalid form value is a refusal, not a server error"
+        assert "Priority must be high, medium or low." in _flash_error(c.get("/keys").text)
+        assert "bogus-tier" not in _key_names()
+
+
+def test_the_key_page_offers_no_keyless_tier_option():
+    """The create-key form lists the three mintable priorities and no fourth (#208).
+
+    The member exists in the model so the rank table stays total, which is exactly the kind of change
+    that leaks a new option into a `<select>` rendered from the enum. This page hardcodes its
+    options, so the assertion is on the rendered HTML rather than on `KeyPriority`."""
+    _ensure_admin()
+    with TestClient(app) as c:
+        _login(c)
+        page = c.get("/keys").text
+        for value in ("high", "medium", "low"):
+            assert f'value="{value}"' in page
+        assert 'value="anonymous"' not in page
+
+
+def test_a_key_row_holding_the_keyless_tier_degrades_rather_than_failing(monkeypatch):
+    """A `priority` written straight into the database queues at 10 instead of breaking admission.
+
+    Nothing mints `anonymous`, so a row holding it can only come from a direct edit — and before the
+    tier was a model member that row could not load at all (`KeyPriority("anonymous")` raised), while
+    a member outside the rank table would raise on the lookup instead. The real door is the test: the
+    key still authenticates, its `x-priority: high` still means high as *its own* request priority,
+    and the combined rank is the keyless tier — the position the stored value claims, not a 500.
+    """
+    _ensure_admin()
+    admin = _admin_id()
+    server = _seed_server("tier-server", admin, ShareScope.all)
+    _seed_model(server, "tier-model")
+
+    seen: list[tuple[int | None, int]] = []
+
+    async def fake_acquire(server, user_id, rank, model="", family="", disconnect_check=None):
+        seen.append((user_id, rank))
+        raise OpenAIAPIError(503, "stopped by test", "server_error", code="queue_full")
+
+    monkeypatch.setattr(router_module, "acquire_slot", fake_acquire)
+
+    with TestClient(app) as c:
+        _login(c)
+        key = c.post(
+            "/admin/api/v1/keys", json={"name": "edited-key", "priority": "high"}
+        ).json()["key"]
+        _force_priority("edited-key", "anonymous")
+        clear_key_cache()  # the cached principal still carries the minted priority
+
+        r = c.post(
+            "/v1/chat/completions",
+            json={"model": "tier-model", "messages": [{"role": "user", "content": "hi"}]},
+            headers={"Authorization": f"Bearer {key}", "x-priority": "high"},
+        )
+    assert r.status_code == 503, "the stored tier is admitted, not a server error"
+    assert seen == [(admin, ANONYMOUS_RANK)]
 
 
 async def test_a_keyless_waiter_never_takes_the_owner_pass():

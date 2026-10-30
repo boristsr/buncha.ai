@@ -16,9 +16,20 @@ def utcnow() -> datetime:
 
 # --------------------------------------------------------------------------- enums
 class KeyPriority(str, enum.Enum):
+    """Queue priorities, the two halves of the combined dispatch rank (§6.1).
+
+    `anonymous` (#208) is the keyless tier, modelled instead of a bare constant past the rank table.
+    It is not an entitlement and no write path can mint it: the REST key schema and the admin key form
+    both refuse it, no page lists it, and the `x-priority` header cannot ask for it — a credentialed
+    client sending it gets `medium` like any unrecognised value. It exists so the rank table is total
+    over the model, which is what makes a key row whose priority was set by editing the database
+    directly degrade to the keyless tier at admission rather than fail to load.
+    """
+
     low = "low"
     medium = "medium"
     high = "high"
+    anonymous = "anonymous"
 
 
 class ConnectMode(str, enum.Enum):

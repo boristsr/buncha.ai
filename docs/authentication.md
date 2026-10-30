@@ -123,8 +123,14 @@ replacement and revoke the old row.
   listing offers only the models of servers shared with everyone.
 - It queues at rank **10**, below every credentialed `(key, request)` combination, and its
   `x-priority` header is ignored, so a keyless client cannot raise itself (`routing/priority.py`).
-  It also never takes the owner pass, because that pass belongs to an account and this caller has
-  none.
+  That tier is now a `KeyPriority` member rather than a bare constant past the table, which keeps the
+  rank map total over the model: a key row whose priority was set to `anonymous` by editing the
+  database directly resolves to rank 10 at admission instead of raising `KeyError`. No write path can
+  mint it — `POST /admin/api/v1/keys` answers `422`, the admin key form refuses it server-side rather
+  than trusting the `<select>`, and a credentialed client sending `x-priority: anonymous` is treated
+  like any unrecognised value and gets `medium`, because the tier comes from having no key and never
+  from a header. It also never takes the owner pass, because that pass belongs to an account and this
+  caller has none.
 - It holds nothing across requests: no connection pin (`routing/pins.py`), no Responses-API
   chain — it records none, and continuing or reading one is refused exactly as another key's is —
   and no conversation identity, which is keyed on the key and would otherwise merge every

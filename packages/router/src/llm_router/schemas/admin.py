@@ -431,8 +431,21 @@ class ServerConnectOut(BaseModel):
 
 class KeyCreate(BaseModel):
     name: str = Field(min_length=1, max_length=80)
+    # `anonymous` is #208's keyless queue tier, not an entitlement a key can hold: it is refused in
+    # the schema rather than stored, and the admin key form refuses it by the same rule so a crafted
+    # form post cannot reach a path the `<select>` does not offer.
     priority: KeyPriority = KeyPriority.medium
     privacy_mode: bool = False
+
+    @field_validator("priority")
+    @classmethod
+    def _reject_keyless_tier(cls, value: KeyPriority) -> KeyPriority:
+        if value is KeyPriority.anonymous:
+            raise ValueError(
+                "'anonymous' is the keyless queue tier, not a key priority — it cannot be minted."
+                " A request with no credential is attributed by its auth_source, not by a priority."
+            )
+        return value
 
 
 class KeyOut(BaseModel):
