@@ -185,7 +185,7 @@ classifies the engine's answer before it reaches the client.
 | Engine answer | Router behaviour |
 |---|---|
 | `503` + `Retry-After` | Model is cold (§6.9). Forwarded verbatim, not counted against the server. (Distinct from a router-generated `503` + `Retry-After` with `code: model_unavailable`, which means the model's only authorized servers are unavailable — see §4 / #32.) |
-| `404` / `405` / `406` / `501` on a proxied endpoint | **Capability gap.** Try the next candidate server, and keep going until one answers or the candidate list is empty (#233). Logged as `unsupported_endpoint` on that server's attempt row, **not** counted in the server's health verdict — `_record_failure(..., count_error=False)` skips the failure update that routing's demotion reads (`proxy/router.py:431-435, 1196`) — and **no pin** is created: a server that cannot do speech is still a fine server for chat, and pinning a key to the server that just 404'd would send every follow-up there too. The attempt row is still a non-success row in the ledger, but analytics counts it as that server's **`unsupported`** figure and never in **`errors`** or the error rate (#234) — the Dashboard, Servers and Analytics pages all show that column beside the fault count, so "has no speech route" is visible as its own fact instead of looking like a broken engine. |
+| `404` / `405` / `406` / `501` on a proxied endpoint | **Capability gap.** Try the next candidate server, and keep going until one answers or the candidate list is empty (#233). Logged as `unsupported_endpoint` on that server's attempt row, **not** counted in the server's health verdict — `_record_failure(..., count_error=False)` skips the failure update that routing's demotion reads (`proxy/router.py:431-435, 1196`) — and **no pin** is created: a server that cannot do speech is still a fine server for chat, and pinning a key to the server that just 404'd would send every follow-up there too. The attempt row is still a non-success row in the ledger, but analytics counts it as that server's **`unsupported`** figure and never in **`errors`** or the error rate (#234) — the Dashboard, Servers and Analytics pages all show that column beside the fault count, so "has no speech route" is visible as its own fact instead of looking like a broken engine. That row also carries **`gap_reason`**, saying why the router asked that host at all: `never_tried` (this is the first attempt on that server for that path), `route_answered` (its last answer on that path was not a gap, so the route existed and has gone away again), `forgotten_fingerprint` (it had answered, and re-fingerprinting the engine dropped the memory — an upgrade may have added the route), `forgotten_ttl` (`GAP_TTL_S` aged it out, so the router re-checked), `forgotten_reset` (the server row was deleted and its memory went with it), or `known` (the answer arrived while this attempt was already in flight). A candidate whose gap is already remembered is skipped before its slot is grabbed, so it spends no queue time, no round trip and **no attempt row** — which is why a gap row is nearly always a discovery, and why null means the row predates #234 rather than "never tried". The memory behind it is described below. |
 | The request needs a capability every authorized candidate answers **`false`** | **The router's own refusal** (§4): **400** `capability_not_supported`, raised *before* any candidate is contacted — no engine is asked, no server's error rate moves, no pin is created, and the log row has no `server_id`. Distinct from the row below it: an engine's 4xx is its answer to a request it accepted, this is the router declining a request it can already see will fail (#64). |
 | Any other `4xx` (`400`, `409`, `413`, `422`, `429`, …) | The engine's real answer to this request. Forwarded verbatim. Latency is sampled, but **no success or failure verdict** is recorded and **no pin** is created: a rejected request says nothing about the server's health, and counting it as a success would make a server that refuses half its traffic look healthier than one that serves it. |
 | `5xx` (other than cold) or a transport failure | Fail over to the next candidate, counted as an error. At most one retry per §7. |
@@ -241,6 +241,18 @@ after 15 minutes, because a fingerprint cycle is rare and an excluded server mus
 because nobody thought to refresh it. It is never written to disk. Declaring a route gap yourself, and
 keeping the observation across restarts, is **#248**'s scope; the router cannot declare a route gap
 today, because the capability overlay (#64) describes request shapes rather than mounted routes.
+
+Because a remembered gap is skipped before the candidate's slot is taken, that candidate logs
+**nothing** — so a gap row in the ledger is an attempt that learned something new, and the row says
+which kind (#234, `RequestLog.gap_reason`, shown beside the error class on the Requests page):
+`never_tried`, `route_answered`, `forgotten_fingerprint`, `forgotten_ttl`, `forgotten_reset`, `known`.
+The router also drops a gap the moment the engine answers that route with anything else — a served 2xx,
+a 4xx rejection, a cold-model `503` — and remembers *that* instead, because those answers say the route
+*is* mounted; a `5xx` or a transport failure says nothing about the route, so it leaves the memory
+alone. A restart drops the memory and the reasons for having dropped it, so the first gap after a restart
+reads `never_tried` — a new process has no history to explain. The realtime surface (§8) shares the memory:
+a turn is sent on `/v1/chat/completions`, the same route the HTTP door uses (#163), so a host that has
+refused one has refused the other.
 
 ---
 
@@ -387,7 +399,10 @@ no socket opens only to hang.
 - Failure before the first delta behaves like HTTP routing: engine 5xx / transport error →
   next candidate, then `error` `upstream_error`; an engine 4xx is relayed as its own error
   object; an engine advertising the model without a chat route gives `endpoint_not_supported`
-  (a capability gap, not a health fault). A cold model (engine 503 + `Retry-After`) answers an
+  (a capability gap, not a health fault). The turn consults and writes the same route-gap memory as
+  the HTTP door (#233, #234): a server that has already refused `/v1/chat/completions` is skipped
+  before its slot, so a second turn on the same session never pays for that round trip, and the gap
+  row that the first refusal produced carries its `gap_reason` (§5). A cold model (engine 503 + `Retry-After`) answers an
   `error` event carrying `retry_after`.
 - Failure after the first delta never swaps servers over delivered output: the turn closes with
   `error` (`stream_error`) + `response.failed`, the slot is released, and the session stays

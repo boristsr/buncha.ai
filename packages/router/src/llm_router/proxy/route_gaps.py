@@ -23,7 +23,12 @@ So this is a convenience memory, not a fact, and it is deliberately small:
 * also aged out by a TTL. A fingerprint cycle is rare (first discovery, or an operator's forced
   refresh), and an engine upgrade can add a route without anyone noticing, so the memory must not be
   the reason a working server stays excluded indefinitely;
-* never written to disk. A restart forgets everything, which is the point: this is routing load
+* kept *un-believed* rather than silently deleted: every drop records why it happened, so the attempt
+  row that rediscovery produces can say whether the router had never tried this pair or had known and
+  forgotten (#234 Part 2). That is what turns the Requests page into the answer to "why was this sent
+  to a host that cannot do it";
+* never written to disk. A restart forgets everything — the gaps and the reasons they were forgotten,
+  since a new process has no history to explain (#234 Part 2). That is the point: this is routing load
   shaving, not an observation worth a schema change (#248 decides where that lives).
 """
 from __future__ import annotations
@@ -44,6 +49,26 @@ GAP_ENDPOINT = "unsupported_endpoint"      # the engine answered 404 / 405 / 406
 GAP_ERROR_BODY = "unsupported_error_body"  # #231: a 200 whose top-level body is an `error` object
 GAP_ERROR_CLASSES = frozenset({GAP_ENDPOINT, GAP_ERROR_BODY})
 
+# #234 Part 2 — why a gap attempt happened at all. A candidate whose gap is remembered is skipped
+# before its slot is grabbed (#233), so it spends no round trip and logs **no row**: every gap row in
+# the ledger is therefore an attempt that learned something new, and the question an operator asks at
+# that row is not "what did the engine answer" (the status already says) but "why did the router ask
+# in the first place". These are the possible answers, recorded on the attempt row's `gap_reason`.
+#
+# `known` is the remainder rather than the rule: both dispatch loops now check this table before they
+# ask (the HTTP walk and the realtime turn), so a row can only read `known` when the gap answer arrived
+# while that attempt was already in flight — the row describes a dispatch that started before the
+# router knew.
+GAP_KNOWN = "known"                          # the answer arrived while this attempt was already running
+GAP_NEVER_TRIED = "never_tried"              # this server has never answered "no such route" on this path
+GAP_ROUTE_ANSWERED = "route_answered"        # its last answer on this path was something else: the route
+                                             # was there and is gone again (an engine change, not our memory)
+GAP_FORGOT_FINGERPRINT = "forgotten_fingerprint"  # the engine-fingerprint cycle dropped the memory
+GAP_FORGOT_TTL = "forgotten_ttl"             # GAP_TTL_S aged it out: the engine may have gained the route
+GAP_FORGOT_RESET = "forgotten_reset"         # the server row was deleted, so its memory went with it
+GAP_REASONS = frozenset({GAP_KNOWN, GAP_NEVER_TRIED, GAP_ROUTE_ANSWERED, GAP_FORGOT_FINGERPRINT,
+                         GAP_FORGOT_TTL, GAP_FORGOT_RESET})
+
 
 class RouteGapTable:
     """Which upstream routes each server has answered "no such route" for, this process lifetime."""
@@ -51,10 +76,23 @@ class RouteGapTable:
     def __init__(self) -> None:
         # server_id -> {upstream path: monotonic time of the gap answer}
         self._by_server: dict[int, dict[str, float]] = {}
+        # #234 Part 2: gap answers that are no longer *believed*, with the reason they stopped being.
+        # Dropping an entry silently is what made the ledger unable to answer "why was this sent to a
+        # host that cannot do it", so the reason survives the drop. It says why this table was empty,
+        # not that the route was missing all along — an engine that gained the route and lost it again
+        # keeps the marker of the older answer until something re-answers the path.
+        # server_id -> {upstream path: (reason, monotonic time it was dropped)}
+        self._forgotten: dict[int, dict[str, tuple[str, float]]] = {}
 
     def note(self, server_id: int, path: str, *, now: float | None = None) -> None:
-        """Record an engine's own "no such route" answer for ``path`` on ``server_id``."""
+        """Record an engine's own "no such route" answer for ``path`` on ``server_id``.
+
+        Re-learning a gap also clears the *forgotten* marker for that pair: from now on the router
+        knows again, so a later expiry reports `forgotten_ttl` afresh rather than repeating an older
+        reason (#66 — one row states one fact, not the history of how it got there).
+        """
         self._by_server.setdefault(server_id, {})[path] = now if now is not None else time.monotonic()
+        self._forgotten.get(server_id, {}).pop(path, None)
 
     def has(self, server_id: int, path: str, *, now: float | None = None,
             ttl_s: int | None = None) -> bool:
@@ -62,6 +100,10 @@ class RouteGapTable:
 
         ``now`` / ``ttl_s`` are injectable so expiry is testable without waiting; production callers
         pass neither and get the wall clock plus ``GAP_TTL_S``.
+
+        An entry that ages out is moved to the forgotten ledger with `forgotten_ttl`, which is what
+        lets the next attempt on that pair say that the router knew and stopped believing it — the
+        re-probe is deliberate, not an accident of memory.
         """
         gaps = self._by_server.get(server_id)
         if not gaps:
@@ -71,22 +113,80 @@ class RouteGapTable:
             return False
         current = now if now is not None else time.monotonic()
         if current - seen > (ttl_s if ttl_s is not None else GAP_TTL_S):
-            del gaps[path]
-            if not gaps:
-                self._by_server.pop(server_id, None)
+            self._drop(server_id, path, GAP_FORGOT_TTL, current)
             return False
         return True
 
-    def forget(self, server_id: int) -> None:
-        """Drop everything remembered about one server: its engine was just re-fingerprinted."""
-        self._by_server.pop(server_id, None)
+    def forget(self, server_id: int, *, reason: str = GAP_FORGOT_FINGERPRINT,
+               now: float | None = None) -> None:
+        """Drop everything believed about one server: its engine was just re-fingerprinted."""
+        current = now if now is not None else time.monotonic()
+        for path in list(self._by_server.get(server_id, {})):
+            self._drop(server_id, path, reason, current)
 
     def clear(self) -> None:
+        """Drop everything this process believes, forgotten markers included.
+
+        A restart is the real case: a new process has no routing memory *and* no history of having had
+        one, so the next attempt on a pair must read `never_tried`, not `forgotten_reset` for a gap
+        nobody in this process ever saw. The only route to `forgotten_reset` is a server row being
+        deleted while the process still remembers it (`admin/cascade.py`).
+
+        The test conftest calls this per module for the same reason #148 clears every other
+        server-keyed registry: the schema is recreated, so ids restart from 1, and a marker left by the
+        wiped database would otherwise describe a different server wearing the same id.
+        """
         self._by_server.clear()
+        self._forgotten.clear()
+
+    def route_answered(self, server_id: int, path: str, *, now: float | None = None) -> None:
+        """The engine answered ``path`` with something *other* than "no such route".
+
+        A 2xx, a 4xx rejection or a cold-model 503 all mean the route is mounted — the engine took the
+        request and had an answer about it — so the gap entry for this pair is stale and goes. The
+        positive answer is itself recorded, so a later gap on the same pair reads `route_answered`
+        ("the last time we asked, it answered") instead of the misleading `forgotten_*`: without this,
+        a host whose route came and went would keep blaming its old memory for a gap it no longer had.
+        """
+        self._by_server.get(server_id, {}).pop(path, None)
+        self._forgotten.setdefault(server_id, {})[path] = (
+            GAP_ROUTE_ANSWERED, now if now is not None else time.monotonic())
+
+    def why_unknown(self, server_id: int, path: str, *, now: float | None = None,
+                    ttl_s: int | None = None) -> str:
+        """Why this pair was not being skipped at dispatch — the attempt row's `gap_reason` (#234).
+
+        Read *before* the gap answer is `note`d, so it describes the router's state at the moment it
+        chose to ask. `known` means the entry appeared after that check — a concurrent request learned
+        it while this attempt was in flight — which is the honest reading of a row that says the engine
+        was asked anyway.
+        """
+        current = now if now is not None else time.monotonic()
+        limit = ttl_s if ttl_s is not None else GAP_TTL_S
+        seen = (self._by_server.get(server_id) or {}).get(path)
+        if seen is not None:
+            return GAP_FORGOT_TTL if current - seen > limit else GAP_KNOWN
+        marker = (self._forgotten.get(server_id) or {}).get(path)
+        if marker is not None:
+            return marker[0]
+        return GAP_NEVER_TRIED
+
+    def _drop(self, server_id: int, path: str, reason: str, now: float) -> None:
+        """Stop believing one pair, and remember why."""
+        gaps = self._by_server.get(server_id)
+        if gaps is not None:
+            gaps.pop(path, None)
+            if not gaps:
+                self._by_server.pop(server_id, None)
+        self._forgotten.setdefault(server_id, {})[path] = (reason, now)
 
     def paths(self, server_id: int) -> list[str]:
         """What is currently remembered about one server — for tests and diagnostics only."""
         return sorted(self._by_server.get(server_id, {}))
+
+    def forgotten_paths(self, server_id: int) -> dict[str, str]:
+        """The pairs this server used to know about, as ``path: reason`` (#234 Part 2 diagnostics)."""
+        return {path: reason for path, (reason, _) in self._forgotten.get(server_id, {}).items()}
 
 
 route_gaps = RouteGapTable()

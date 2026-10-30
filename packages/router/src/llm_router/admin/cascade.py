@@ -36,7 +36,7 @@ from ..models import (
     VirtualProfile,
     utcnow,
 )
-from ..proxy.route_gaps import route_gaps
+from ..proxy.route_gaps import GAP_FORGOT_RESET, route_gaps
 from ..security import hash_password
 from ..tunnel.registry import registry
 
@@ -70,7 +70,8 @@ async def tombstone_server(db: AsyncSession, server_id: int) -> None:
         await db.exec(delete(model).where(model.server_id == server_id))
 
     # #233: a server that no longer exists keeps no routing memory, whatever the gap table holds.
-    route_gaps.forget(server_id)
+    # #234 Part 2 names why: a deletion, not an engine re-fingerprint.
+    route_gaps.forget(server_id, reason=GAP_FORGOT_RESET)
 
     conn = registry.get(server_id)
     if conn is not None:

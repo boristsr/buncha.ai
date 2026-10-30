@@ -317,6 +317,11 @@ class _Ctx:
     request_priority: KeyPriority
     virtual_profile: str | None
     path: str
+    # #234 Part 2: the upstream path this walk sends (`wire.upstream_path(path)`), kept on the context
+    # so the recorders can tell the route-gap memory that an engine answered this route with something
+    # other than "no such route". None until the walk has chosen its wire (#163: the two doors can name
+    # different paths).
+    engine_path: str | None = None
     pinned_id: int | None = None  # pin present at dispatch (None = none / sticky)
     sticky: bool = False  # served via previous_response_id, not the pin table
     queue_wait_ms: int | None = None  # time spent waiting for a slot on this attempt
@@ -411,7 +416,8 @@ def _logged_request_priority(
 def _log_row(ctx: _Ctx, ch: Choice, resolved: str | None, *, status: int, error_class: str | None,
              latency_ms: int, ttft_ms: int | None, streamed: bool,
              prompt_tokens: int | None = None, completion_tokens: int | None = None,
-             cached_tokens: int | None = None) -> None:
+             cached_tokens: int | None = None,
+             gap_reason: str | None = None) -> None:
     enqueue_log({
         # #155: `ts` stamps here, at completion — the row means "request finished at ts",
         # not "row inserted at the next bulk flush" (up to ~2 s later). Same semantics as
@@ -421,6 +427,10 @@ def _log_row(ctx: _Ctx, ch: Choice, resolved: str | None, *, status: int, error_
         "auth_source": _logged_auth_source(ctx.principal),  # #208: keyless traffic is named, not blank
         "model_requested": ctx.requested, "model_resolved": resolved, "virtual_profile": ctx.virtual_profile,
         "status": status, "error_class": error_class, "latency_ms": latency_ms, "ttft_ms": ttft_ms,
+        # #234 Part 2: on a gap row, why the router asked this server at all. NULL on every other row,
+        # and NULL on a gap row written by an older router — absent is a third answer, not `never_tried`
+        # (#66).
+        "gap_reason": gap_reason,
         "prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens,
         "cached_tokens": cached_tokens,
         "key_priority": ctx.principal.priority,
@@ -507,7 +517,15 @@ def _record_refusal(
 
 
 def _record_failure(ctx: _Ctx, ch: Choice, resolved: str | None, status: int, error_class: str,
-                    start: float, *, count_error: bool = True) -> None:
+                    start: float, *, count_error: bool = True,
+                    gap_reason: str | None = None) -> None:
+    """One failed engine attempt: the health verdict (unless ``count_error`` says otherwise) and the
+    ledger row.
+
+    ``gap_reason`` (#234 Part 2) belongs on a gap-shaped ``error_class`` only, and must be read from
+    the gap table **before** the answer is `note`d — it describes why the router chose to ask, not
+    what the asking produced.
+    """
     latency_ms = int((time.monotonic() - start) * 1000)
     if count_error:
         metrics_registry.get(ch.server.id).update(latency_ms=latency_ms, ok=False)
@@ -524,7 +542,20 @@ def _record_failure(ctx: _Ctx, ch: Choice, resolved: str | None, status: int, er
         # traffic hits the engine again.
         warmth.demote(ch.server.id, resolved)
     _log_row(ctx, ch, resolved, status=status, error_class=error_class,
-             latency_ms=latency_ms, ttft_ms=None, streamed=False)
+             latency_ms=latency_ms, ttft_ms=None, streamed=False, gap_reason=gap_reason)
+
+
+def _route_answered(ctx: _Ctx, ch: Choice) -> None:
+    """This engine answered ``ctx.engine_path`` with something other than "no such route" (#234 Part 2).
+
+    A served 2xx, an outright 4xx rejection and a cold-model 503 all mean the route is mounted — the
+    engine took the request and had an answer about it — so the gap entry for this pair is stale and
+    goes, and the positive answer is recorded in its place. Without this, a host that gained the route
+    would keep saying `forgotten_*` for a gap it no longer has. A 5xx or a transport failure is
+    deliberately not here: neither says anything about whether the route exists.
+    """
+    if ctx.engine_path is not None:
+        route_gaps.route_answered(ch.server.id, ctx.engine_path)
 
 
 def _record_rejection(ctx: _Ctx, ch: Choice, resolved: str | None, start: float,
@@ -538,6 +569,7 @@ def _record_rejection(ctx: _Ctx, ch: Choice, resolved: str | None, start: float,
     """
     latency_ms = int((time.monotonic() - start) * 1000)
     metrics_registry.get(ch.server.id).update(latency_ms=latency_ms, ttfb_ms=latency_ms, count=False)
+    _route_answered(ctx, ch)  # it refused the request, but it has the route (#234 Part 2)
     _log_row(ctx, ch, resolved, status=resp.status_code, error_class="upstream_4xx",
              latency_ms=latency_ms, ttft_ms=None, streamed=False)
 
@@ -555,6 +587,7 @@ async def _complete_success(ctx: _Ctx, ch: Choice, resolved: str | None, start: 
     scanner. Defaults to the OpenAI adapter's mapping.
     """
     latency_ms = int((time.monotonic() - start) * 1000)
+    _route_answered(ctx, ch)  # the engine served this route (#234 Part 2)
     prompt_tokens = completion_tokens = cached_tokens = None
     data = None
     try:
@@ -587,7 +620,14 @@ async def _complete_success(ctx: _Ctx, ch: Choice, resolved: str | None, start: 
 
 
 def _make_completion(ctx: _Ctx, ch: Choice, resolved: str | None, start: float, slot: Slot):
-    """Streaming completion: returns (on_complete, on_first_chunk, on_usage) hooks."""
+    """Streaming completion: returns (on_complete, on_first_chunk, on_usage) hooks.
+
+    Reaching this point means the engine answered with 2xx headers, which also settles the route
+    question (#234 Part 2): whatever the gap memory held about this (server, path) is now stale. The
+    stream may still die later, but the engine demonstrably mounted the route, and a mid-stream fault
+    is not a capability answer.
+    """
+    _route_answered(ctx, ch)
     state: dict[str, int | None] = {
         "ttft_ms": None, "prompt_tokens": None, "completion_tokens": None, "cached_tokens": None,
     }
@@ -1097,6 +1137,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
 
     ctx = _Ctx(principal=principal, requested=logged_model, request_priority=request_priority,
                virtual_profile=logged_model if profile is not None else None, path=path,
+               engine_path=engine_path,
                pinned_id=pinned_id, sticky=sticky_route,
                conversation_id=conv.conversation_id if conv else None,
                conv_turn_no=conv.turn_no if conv else None,
@@ -1343,6 +1384,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                     body = await resp.aread()
                     await resp.aclose()
                     await client.aclose()
+                    _route_answered(ctx, ch)  # a cold answer is still an answer about this route
                     _record_failure(ctx, ch, resolved, 503, "cold_model", start, count_error=False)
                     slot.release()
                     return Response(content=body, status_code=503, headers=_response_headers(resp),
@@ -1351,8 +1393,11 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                     body = await resp.aread()  # the engine has no such route: try the next server
                     await resp.aclose()
                     await client.aclose()
+                    # #234 Part 2: read the reason *before* noting the answer, so the row says why this
+                    # server was asked — never tried, or remembered and then forgotten.
                     _record_failure(ctx, ch, resolved, resp.status_code, GAP_ENDPOINT,
-                                    start, count_error=False)
+                                    start, count_error=False,
+                                    gap_reason=route_gaps.why_unknown(ch.server.id, engine_path))
                     slot.release()
                     missing_endpoint = True
                     # #233: remembered so later requests skip this server's slot entirely, and it
@@ -1397,6 +1442,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             resp = await client.post(engine_path, headers=headers, content=forward_body)
             if resp.status_code == 503 and "retry-after" in resp.headers:  # forward, don't penalize (§7)
                 await client.aclose()
+                _route_answered(ctx, ch)  # a cold answer is still an answer about this route
                 _record_failure(ctx, ch, resolved, 503, "cold_model", start, count_error=False)
                 slot.release()
                 return _passthrough_json(resp, resolved)
@@ -1405,7 +1451,10 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 # than serve the failure, and do not treat it as a health signal (§7).
                 await client.aclose()
                 _record_failure(ctx, ch, resolved, resp.status_code, GAP_ENDPOINT,
-                                start, count_error=False)
+                                start, count_error=False,
+                                # #234 Part 2: read before `note`, so the row says why this server was
+                                # asked for a route it does not mount.
+                                gap_reason=route_gaps.why_unknown(ch.server.id, engine_path))
                 slot.release()
                 missing_endpoint = True
                 # #233: remembered so later requests skip this server's slot entirely, and it
@@ -1438,7 +1487,8 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 # unsuccessful, which is the fact an operator needs to see on the Requests page.
                 # Not a health signal (§7), and it spends no fault attempt (#233's gap rule).
                 _record_failure(ctx, ch, resolved, resp.status_code, GAP_ERROR_BODY,
-                                start, count_error=False)
+                                start, count_error=False,
+                                gap_reason=route_gaps.why_unknown(ch.server.id, engine_path))
                 slot.release()
                 missing_endpoint = True
                 # #233: remembered, so the next count on this server is skipped instead of paying

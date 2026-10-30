@@ -8,7 +8,9 @@ Exercises the client-facing turn protocol end to end against a mock engine:
 - admission: turns hold queue slots like HTTP streaming requests;
 - session.update model switch + sampling overrides reach the engine;
 - clean failures: engine 5xx, engine 4xx relay, engines without a chat route, mid-stream
-  engine death — all end the turn with an error event and keep the session usable;
+  engine death — all end the turn with an error event and keep the session usable. An engine
+  with no chat route is remembered like the HTTP door remembers it (#233, #234), so a later
+  turn skips it instead of asking again.
 - a key revoked mid-session ends the session (1008), not the socket hanging.
 """
 from __future__ import annotations
@@ -46,6 +48,8 @@ from llm_router.models import (
 )
 from llm_router.proxy import ratelimit
 from llm_router.proxy.discovery import discover_server
+from llm_router.proxy.realtime import _CHAT_PATH
+from llm_router.proxy.route_gaps import GAP_NEVER_TRIED, route_gaps
 from llm_router.routing.log_writer import flush_logs
 from llm_router.routing.scheduler import scheduler_registry
 
@@ -525,20 +529,32 @@ async def test_realtime_session_update_and_overrides():
 async def test_realtime_unsupported_engine_fails_the_turn_not_the_session():
     """An engine that advertises a model but has no chat route: the turn ends with a clean
     endpoint_not_supported error event (capability gap, not a health fault — no penalty) and
-    the session recovers by switching to a capable engine."""
+    the session recovers by switching to a capable engine.
+
+    #234 Part 2 covers the other half of the same fact: the turn writes the route-gap memory the HTTP
+    door uses (a turn is sent on `/v1/chat/completions`, #163), so the next turn skips that host before
+    its slot and asks it no more — and the row the first refusal produced says why it happened."""
     nochat_port, engine_port, router_port = _free_port(), _free_port(), _free_port()
     nochat = await _start(nochat_app, nochat_port)
     engine = await _start(engine_app, engine_port)
     router = await _start(router_app, router_port)
+    route_gaps.clear()
     try:
         admin_id = await _admin_id()
         key, _ = await _create_key(admin_id)
-        await _create_direct_server(admin_id, nochat_port, "rt-nochat", app=nochat_app)
+        nochat_id = await _create_direct_server(admin_id, nochat_port, "rt-nochat", app=nochat_app)
         await _create_direct_server(admin_id, engine_port, "rt-capable")
 
         async with await _connect(router_port, f"rt-nochat-{nochat_port}", key) as ws:
             await _recv(ws)
             events = await _turn(ws, input="hi")
+            assert events[0]["type"] == "error"
+            assert events[0]["error"]["code"] == "endpoint_not_supported"
+            assert route_gaps.has(nochat_id, _CHAT_PATH)
+
+            # The next turn pays none of that again: the host is skipped before its slot, so the client
+            # gets the same capability answer with no round trip and no attempt row behind it (#233).
+            events = await _turn(ws, input="again")
             assert events[0]["type"] == "error"
             assert events[0]["error"]["code"] == "endpoint_not_supported"
 
@@ -548,10 +564,52 @@ async def test_realtime_unsupported_engine_fails_the_turn_not_the_session():
             assert _text(events) == "Hello there"
 
         rows = await _log_rows(f"rt-nochat-{nochat_port}")
-        assert len(rows) == 1
+        assert len(rows) == 1, "the second turn asked the incapable host instead of skipping it"
         assert rows[0].error_class == "unsupported_endpoint"  # recorded, not counted (§7)
+        assert rows[0].gap_reason == GAP_NEVER_TRIED  # #234: this attempt is what taught the router
     finally:
+        route_gaps.clear()
         await _shutdown(nochat, engine, router)
+
+
+async def test_a_remembered_gap_does_not_outweigh_a_real_engine_fault():
+    """A skipped candidate must not turn somebody's real failure into "nobody has this route".
+
+    One model is offered by two servers: an engine with no chat route at all, and one that answers the
+    route and fails with a 500. The first turn teaches the memory about the first host; the second turn
+    skips it and must still relay the engine that actually broke, as the HTTP walk does (§7). Preferring
+    the remembered gap here would tell the client its model is unimplementable when an engine is down.
+    """
+    nochat_port, boom_port, router_port = _free_port(), _free_port(), _free_port()
+    nochat = await _start(nochat_app, nochat_port)
+    boom = await _start(engine_app, boom_port)
+    router = await _start(router_app, router_port)
+    shared = f"rt-500-{boom_port}"
+    route_gaps.clear()
+    try:
+        admin_id = await _admin_id()
+        key, _ = await _create_key(admin_id)
+        nochat_id = await _create_direct_server(admin_id, nochat_port, "rt-gap-first", app=nochat_app)
+        await _create_direct_server(admin_id, boom_port, "rt-boom")
+        # The incapable host is made a candidate for the capable one's model, so one turn sees both.
+        factory = get_session_factory()
+        async with factory() as session:
+            session.add(ServerModel(server_id=nochat_id, model_id=shared))
+            await session.commit()
+
+        async with await _connect(router_port, shared, key) as ws:
+            await _recv(ws)
+            events = await _turn(ws, input="hi")
+            assert events[-1]["type"] == "error"
+            assert route_gaps.has(nochat_id, _CHAT_PATH)  # the first turn taught the memory
+
+            events = await _turn(ws, input="again")
+            assert events[-1]["type"] == "error"
+            assert events[-1]["error"]["code"] == "upstream_error", (
+                "a skipped gap outranged the engine that really failed")
+    finally:
+        route_gaps.clear()
+        await _shutdown(nochat, boom, router)
 
 
 async def test_realtime_upstream_5xx_ends_turn_with_upstream_error():

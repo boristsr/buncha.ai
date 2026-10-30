@@ -12,6 +12,10 @@ which servers were contacted and with what answer, so "the third server was reac
 server was not asked again" are both observable. Each request that must see the *candidate walk* uses a
 fresh client key: a successful serve pins that key to the serving server (§6.8), and a pinned request
 never walks at all — reusing one key here would prove the pin rather than the gap memory.
+
+#234 Part 2 adds the other half of what the ledger must say: a skipped candidate logs nothing, so every
+gap row is a discovery, and the row names which kind (`gap_reason`) — never tried, a gap the router knew
+and stopped believing, or a route that answered and has gone away again.
 """
 from __future__ import annotations
 
@@ -31,7 +35,12 @@ from llm_router.db import get_session_factory
 from llm_router.main import app as router_app
 from llm_router.models import ClientKey, ConnectMode, KeyPriority, RequestLog, Server, ShareScope, User
 from llm_router.proxy.discovery import discover_server
-from llm_router.proxy.route_gaps import route_gaps
+from llm_router.proxy.route_gaps import (
+    GAP_FORGOT_FINGERPRINT,
+    GAP_NEVER_TRIED,
+    GAP_ROUTE_ANSWERED,
+    route_gaps,
+)
 from llm_router.routing.log_writer import flush_logs
 
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
@@ -93,6 +102,29 @@ async def _faulty_models():
 @faulty_app.post(SPEECH)
 async def _faulty_speech():
     return JSONResponse({"error": {"message": "boom", "type": "server_error"}}, status_code=500)
+
+
+def _flip_app(state: dict) -> FastAPI:
+    """An engine whose speech route can be mounted and unmounted while the router holds it (#234 Part 2).
+
+    Only the route changes: `/v1/models` keeps advertising the model either way, because §5's gap is an
+    engine that advertises and answers "no such route", and an engine that serves the route is not a gap
+    whatever it advertises.
+    """
+    app = FastAPI()
+
+    @app.get("/v1/models")
+    async def _flip_models():
+        return _advertise()
+
+    @app.post(SPEECH)
+    async def _flip_speech():
+        if not state["mounted"]:
+            return JSONResponse({"error": {"message": "no such route", "type": "invalid_request_error"}},
+                                status_code=404)
+        return {"audio": "ok"}
+
+    return app
 
 
 # --------------------------------------------------------------------------- harness
@@ -170,7 +202,9 @@ async def _rows(model: str) -> list[RequestLog]:
 
 
 def _gaps(rows: list[RequestLog]) -> list[RequestLog]:
-    return [r for r in rows if r.error_class == "unsupported_endpoint"]
+    """The route-gap rows, oldest dispatch first, so a test can name which attempt it means."""
+    return sorted((r for r in rows if r.error_class == "unsupported_endpoint"),
+                  key=lambda r: r.id or 0)
 
 
 def _served(rows: list[RequestLog]) -> list[RequestLog]:
@@ -210,6 +244,11 @@ async def test_two_gap_answers_do_not_use_up_the_search():
         assert len(_gaps(rows)) == 2, "both incapable hosts were tried, not just the first two"
         assert {r.server_id for r in _gaps(rows)} == {servers[0], servers[1]}
         assert len(_served(rows)) == 1 and _served(rows)[0].server_id == servers[2]
+
+        # #234 Part 2: neither host had ever answered this path, so both rows say what they taught the
+        # router rather than leaving the row to imply the router asked blindly.
+        assert [r.gap_reason for r in _gaps(rows)] == [GAP_NEVER_TRIED, GAP_NEVER_TRIED]
+        assert _served(rows)[0].gap_reason is None, "a served attempt is not a route gap"
     finally:
         route_gaps.clear()
         await _shutdown(*engines, router)
@@ -240,6 +279,10 @@ async def test_a_fault_still_costs_first_candidate_plus_one_failover():
         assert {r.server_id for r in rows} == {servers[0], servers[1]}
         assert all(r.error_class == "upstream_5xx" for r in rows)
         assert not _served(rows), "the third server was never tried"
+        # #234 Part 2: a 5xx says nothing about whether the route is mounted, so it neither records a gap
+        # nor clears one — an engine that is merely sick stays eligible.
+        assert not route_gaps.paths(servers[0]) and not route_gaps.paths(servers[1])
+        assert not route_gaps.forgotten_paths(servers[0])
     finally:
         route_gaps.clear()
         await _shutdown(*engines, router)
@@ -263,7 +306,9 @@ async def test_a_known_gap_is_skipped_for_every_client_until_the_engine_is_re_fi
         first = await _speech(router_port, await _create_key(admin_id), model)
         assert first.status_code == 200
         assert route_gaps.has(gap_id, SPEECH)
-        assert len(_gaps(await _rows(model))) == 1
+        gaps = _gaps(await _rows(model))
+        assert len(gaps) == 1
+        assert gaps[0].gap_reason == GAP_NEVER_TRIED  # this attempt is what taught the router
 
         second = await _speech(router_port, await _create_key(admin_id), model)
         assert second.status_code == 200
@@ -279,7 +324,60 @@ async def test_a_known_gap_is_skipped_for_every_client_until_the_engine_is_re_fi
 
         third = await _speech(router_port, await _create_key(admin_id), model)
         assert third.status_code == 200
-        assert len(_gaps(await _rows(model))) == 2
+        gaps = _gaps(await _rows(model))
+        assert len(gaps) == 2
+        # #234 Part 2: the row says the router *had* known and the re-probe dropped it, which is the
+        # difference between "we asked a host we never asked" and "we asked because the engine changed".
+        assert gaps[1].gap_reason == GAP_FORGOT_FINGERPRINT
+    finally:
+        route_gaps.clear()
+        await _shutdown(*engines, router)
+
+
+async def test_a_route_that_came_and_went_blames_the_engine_not_the_memory():
+    """A host that gains the route and loses it again must read as the engine's change of mind.
+
+    The first gap is a discovery, the re-probe makes the host eligible again, and a served request proves
+    the route is mounted. When the route disappears a second time — with no re-probe in between — the last
+    thing the router knew was that this host *answers* the path, so the new row says `route_answered`.
+    Without that positive marker the row would repeat the older expiry reason and send an operator looking
+    for a memory that went stale instead of an engine that changed.
+    """
+    flip_port, router_port = _free_port(), _free_port()
+    state = {"mounted": False}
+    engines = [await _start(_flip_app(state), flip_port)]
+    router = await _start(router_app, router_port)
+    model = _model("flip")
+    route_gaps.clear()
+    try:
+        admin_id = await _admin_id()
+        flip_id = await _create_server(admin_id, flip_port, f"flip-{router_port}")
+
+        first = await _speech(router_port, await _create_key(admin_id), model)
+        assert first.status_code == 404  # the fleet has the route nowhere, so the client is told so
+        gaps = _gaps(await _rows(model))
+        assert len(gaps) == 1 and gaps[0].gap_reason == GAP_NEVER_TRIED
+        assert route_gaps.has(flip_id, SPEECH)
+
+        # The engine gains the route, and the operator's forced re-probe drops the remembered gap.
+        state["mounted"] = True
+        await discover_server(flip_id, force_reprobe=True)
+        assert not route_gaps.has(flip_id, SPEECH)
+
+        second = await _speech(router_port, await _create_key(admin_id), model)
+        assert second.status_code == 200
+        rows = await _rows(model)
+        assert len(_gaps(rows)) == 1, "a route that is served is not a gap"
+        assert route_gaps.forgotten_paths(flip_id) == {SPEECH: GAP_ROUTE_ANSWERED}
+
+        # The route goes away again, and nothing re-probed in between: the row must blame the engine.
+        state["mounted"] = False
+        third = await _speech(router_port, await _create_key(admin_id), model)
+        assert third.status_code == 404
+        gaps = _gaps(await _rows(model))
+        assert len(gaps) == 2
+        assert gaps[1].gap_reason == GAP_ROUTE_ANSWERED
+        assert gaps[1].server_id == flip_id
     finally:
         route_gaps.clear()
         await _shutdown(*engines, router)
@@ -308,7 +406,10 @@ async def test_a_fleet_with_the_route_nowhere_still_says_so():
         assert body["error"]["code"] == "endpoint_not_supported"
         assert model in body["error"]["message"] and SPEECH in body["error"]["message"]
         # The second request contacted nothing: the same honest answer, with no new attempt row behind it.
-        assert len(_gaps(await _rows(model))) == 1
+        rows = await _rows(model)
+        assert len(_gaps(rows)) == 1
+        assert _gaps(rows)[0].gap_reason == GAP_NEVER_TRIED
+        assert all(r.gap_reason is None for r in rows if r.error_class != "unsupported_endpoint")
     finally:
         route_gaps.clear()
         await _shutdown(engine, router)

@@ -325,5 +325,13 @@ async def get_requests(
     A keyless row (#208) is the opposite case: there is no identity on it to withhold. ``anonymous``
     is true, ``masked`` is false, and ``auth_source`` carries the ledger's own marker — ``"key"`` or
     ``"anonymous"`` — while null means the row predates the column and says nothing about either.
+
+    A route-gap row also carries ``gap_reason`` (#234): why the router asked that server for a route it
+    does not mount — ``never_tried``, ``route_answered`` (its last answer on that path was not a gap, so
+    the route came and went), ``forgotten_fingerprint``, ``forgotten_ttl``, ``forgotten_reset``, or
+    ``known`` (the answer arrived while this attempt was already in flight). Null means the attempt is
+    not a route gap, or the row was written before #234 recorded this. A candidate whose gap was already
+    remembered is skipped before dispatch and produces no row at all (#233), so a gap row is nearly
+    always a discovery and says which kind.
     """
     return await analytics.recent_requests(db, since=_since(window), user_id=_scope(user), limit=limit)

@@ -326,6 +326,16 @@ class RequestLog(SQLModel, table=True):
     virtual_profile: str | None = None
     status: int
     error_class: str | None = None
+    # Why the router asked a server that had no such route (#234 Part 2): see `proxy.route_gaps`'s
+    # `GAP_REASONS` — `never_tried`, `route_answered` (its last answer on that path was not a gap),
+    # `forgotten_fingerprint`, `forgotten_ttl`, `forgotten_reset`, or `known`. Populated only on a
+    # gap-shaped `error_class`, so NULL means either "this attempt is not a route gap" or "written by a
+    # router that did not record it" — the two are not distinguishable from the row alone, and neither
+    # is a value to invent (#66). A candidate whose gap was remembered is skipped before dispatch and
+    # logs no row at all (#233), so a gap row is nearly always a discovery and says which kind. `known`
+    # is the remainder: the pair was recorded while this attempt was already in flight, so the dispatch
+    # the row describes started before the router knew.
+    gap_reason: str | None = None
     latency_ms: int | None = None
     ttft_ms: int | None = None
     prompt_tokens: int | None = None

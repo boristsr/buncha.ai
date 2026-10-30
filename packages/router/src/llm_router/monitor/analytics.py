@@ -1243,6 +1243,10 @@ async def recent_requests(
             "model": log.model_requested, "model_resolved": log.model_resolved,
             "server_id": log.server_id, "server_name": server_name,
             "status": log.status, "error_class": log.error_class,
+            # #234 Part 2: on a gap row, why the router asked this server. Kept on a masked row like
+            # `error_class` — it is a fact about the router's routing choice on the viewer's own
+            # server, not an identity. Null on every other row and on rows written before #234.
+            "gap_reason": log.gap_reason,
             "queue_wait_ms": log.queue_wait_ms, "ttft_ms": log.ttft_ms,
             # #211: the warm-handoff load window on this attempt. Read beside the queue wait and the
             # latency: the three are consecutive, so a JIT host's load seconds stop being unattributed.

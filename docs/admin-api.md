@@ -1049,6 +1049,13 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   with `account_count` / `key_count` saying how many distinct accounts or keys it covers. In
   `requests`, each foreign row keeps its timings, tokens and `client_ip` and loses its
   `username`, `key_name` and `key_id`. See §4.4e.
+  A route-gap row in `requests` also carries `gap_reason` (#234) — `never_tried`, `route_answered`
+  (its last answer on that path was not a gap, so the route came and went), `forgotten_fingerprint`,
+  `forgotten_ttl`, `forgotten_reset` or `known` — which says why the router asked that server for a
+  route it does not mount. It is a fact about the router's choice on the viewer's own server, not an
+  identity, so it stays visible on a masked row. Null means the attempt is not a route gap, or the row
+  predates #234. A candidate whose gap was already remembered is skipped before dispatch and logs no
+  row at all (#233).
   Keyless traffic (#208) is a third kind, not a masked one: `anonymous: true`, `masked: false`,
   `user_id`/`key_id` null and `account_count`/`key_count` `0`. An owner must see it — it ran on
   their engine — and a masked row would claim an account exists when no credential was presented.

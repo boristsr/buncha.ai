@@ -121,6 +121,7 @@ async def _fresh_world() -> None:
     from llm_router.db import get_engine
     from llm_router.monitor.health import clear_health_state
     from llm_router.proxy import ratelimit
+    from llm_router.proxy.route_gaps import route_gaps
     from llm_router.routing import warmth
     from llm_router.routing.conversation import conversation_registry
     from llm_router.routing.last_used import last_used_registry
@@ -144,5 +145,6 @@ async def _fresh_world() -> None:
     clear_health_state()
     ratelimit.reset_rate_limiter()  # #212: token buckets are process-local and per-file state
     login_guard.reset_login_guard()  # #244: same, for the failed-sign-in guard's counters
+    route_gaps.clear()  # #234: routing's memory is keyed by server id too, and ids restart with the schema
     await pin_table.load()  # reload from the just-wiped DB → empties the in-memory pin cache
     await bootstrap_admin()  # deterministic admin, same shape as the startup call

@@ -68,7 +68,7 @@ from .ratelimit import (
     check_unauthenticated_ip_rate,
     refund_unauthenticated_ip_rate,
 )
-from .route_gaps import GAP_ENDPOINT
+from .route_gaps import GAP_ENDPOINT, route_gaps
 from .router import (
     _MAX_ATTEMPTS,
     _UNSUPPORTED,
@@ -89,6 +89,10 @@ PROTOCOL = "realtime.v1.lr"
 _ACCEPTED_SUBPROTOCOLS = (PROTOCOL, "realtime.v1")
 # response.create fields that configure the turn itself rather than the chat payload.
 _TURN_META_KEYS = frozenset({"type", "input", "messages", "model"})
+# The upstream route a turn is sent on. Named once because the route-gap memory keys on it: a turn and
+# a `POST /v1/chat/completions` are the same route on the same engine (#163), so what one surface learns
+# about a gap is true for the other (#234 Part 2).
+_CHAT_PATH = "/v1/chat/completions"
 
 
 @dataclass
@@ -422,7 +426,7 @@ async def _run_turn(session: _Session, msg: dict[str, Any]) -> bool:
 
     ctx = _Ctx(principal=principal, requested=named, request_priority=session.request_priority,
                virtual_profile=named if profile is not None else None, path="/v1/realtime",
-               pinned_id=pinned_id)
+               engine_path=_CHAT_PATH, pinned_id=pinned_id)
     rank = priority_rank(principal.priority, session.request_priority)
 
     # Sampling overrides ride the turn (and the session defaults), like a chat body would.
@@ -430,6 +434,11 @@ async def _run_turn(session: _Session, msg: dict[str, Any]) -> bool:
     last_error: httpx.HTTPError | None = None
     last_failure_status: int | None = None
     missing_endpoint = False
+    # #234 Part 2: the realtime loop now consults the route-gap memory like the HTTP walk does (#233),
+    # so a host that already answered "no chat route" is skipped before its slot. Remembering that is
+    # what lets the turn fall through to the same honest `endpoint_not_supported` when every candidate
+    # is skipped, rather than reporting a fault no engine ever produced.
+    gap_skipped = False
     # #247: candidates whose stored engine credential this router cannot read (see router.py).
     unreadable_servers: list[str] = []
     attempts = 0
@@ -437,6 +446,10 @@ async def _run_turn(session: _Session, msg: dict[str, Any]) -> bool:
     for ch in choices:
         if attempts >= _MAX_ATTEMPTS:
             break
+        if route_gaps.has(ch.server.id, _CHAT_PATH):
+            # Same contract as the HTTP walk: no slot, no round trip, no attempt row (#233).
+            gap_skipped = True
+            continue
         attempts += 1
         resolved = ch.model
 
@@ -506,9 +519,15 @@ async def _run_turn(session: _Session, msg: dict[str, Any]) -> bool:
                 await resp.aclose()
                 await client.aclose()
                 _record_failure(ctx, ch, resolved, resp.status_code, GAP_ENDPOINT,
-                                start, count_error=False)
+                                start, count_error=False,
+                                # #234 Part 2: read before `note`, so the row says why this host was
+                                # asked for a route it does not mount.
+                                gap_reason=route_gaps.why_unknown(ch.server.id, _CHAT_PATH))
                 slot.release()
                 missing_endpoint = True
+                # #233: remembered, so the next turn on this server is skipped before its slot — and
+                # the HTTP walk shares the fact, because both surfaces send the same route (#163).
+                route_gaps.note(ch.server.id, _CHAT_PATH)
                 continue
             if resp.status_code >= 500:  # failure before any delta → failover
                 await resp.aread()
@@ -644,6 +663,12 @@ async def _run_turn(session: _Session, msg: dict[str, Any]) -> bool:
                 await hooks[0](ok=True)
             return False
 
+    if gap_skipped and not missing_endpoint and last_failure_status is None and last_error is None:
+        # Every remaining candidate was skipped on remembered knowledge and nobody else said anything,
+        # so no engine was contacted and no fault happened. The turn still gets the capability answer the
+        # client needs (#233). When a candidate did fail, that answer is relayed instead: an engine that
+        # broke is a more truthful report than a route nobody in the fleet has, as in the HTTP walk (§7).
+        missing_endpoint = True
     if missing_endpoint:
         await _send_error(session, OpenAIAPIError(
             404, f"No authorized server implements chat completions for model '{named}'",

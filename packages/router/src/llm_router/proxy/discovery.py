@@ -30,7 +30,7 @@ from .engine_fingerprint import fingerprint_engine
 from .engine_state import load_state_from
 from .engines import ProbeCache, adapter_for, enriches, normalize_capabilities
 from .protocols import ANTHROPIC, detect_protocols, probe_door_capabilities
-from .route_gaps import route_gaps
+from .route_gaps import GAP_FORGOT_FINGERPRINT, route_gaps
 from .transport import build_client
 
 _READY = {"ready", "loaded", "running", "online"}
@@ -302,7 +302,7 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
             # changes and never between those events. So this cadence is what forgets it: an engine
             # upgraded into having /v1/audio/speech is tried again as soon as it is re-fingerprinted,
             # rather than staying skipped until somebody forces a refresh.
-            route_gaps.forget(server_id)
+            route_gaps.forget(server_id, reason=GAP_FORGOT_FINGERPRINT)
             # #192: the same cycle records which *wire protocols* the origin itself answers.
             # Routing is same-protocol pass-through, so this set decides which clients may
             # use this server at all (the eligibility filter's protocol half). The probes are
