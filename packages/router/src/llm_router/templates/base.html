@@ -72,6 +72,13 @@
     {% block content %}{% endblock %}
   </main>
 
+  {# #219: the shared tooltip element and its wiring are mounted once for the whole admin UI.
+     Settings (#76), the server cards (#140) and the model-params page (#170) each shipped their own
+     copy of the element and the script, which is why everything outside those three pages — every
+     column header's explanation — was readable only by hovering with a mouse, and not at all on
+     touch. One element, one script, on every page. #}
+  <div id="tooltip" class="tooltip" role="tooltip" hidden></div>
+
   <script>
     // Progressive enhancement: close the drawer on Escape or after picking a link.
     (function () {
@@ -165,5 +172,8 @@
       paint();
     })();
   </script>
+  {# #219: last, so it binds the markup the scripts above may have moved (the `.table-scroll`
+     wrapping) and is the single tooltip implementation for every page. #}
+  <script src="/static/ui.js"></script>
 </body>
 </html>

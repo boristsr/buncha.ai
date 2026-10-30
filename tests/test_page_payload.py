@@ -67,16 +67,16 @@ KB = 1024
 # next small feature — and, deliberately, well under what the same pages measured *before* #228 trimmed
 # template whitespace, so a regression that puts those bytes back trips here too. Raise a number when
 # intended content pushes a page past it; see the module docstring for why that is the right fix.
-# Set from the measured payload of the fixture fleet below, with a few percent of headroom for the next
-# small feature — and, deliberately, under what the same pages measured *before* #228 trimmed template
-# whitespace, so a regression that puts those bytes back trips here too. Raise a number when intended
-# content pushes a page past it; see the module docstring for why that is the right fix. Measured on the
-# fixture, after the trim: /servers 124 KB, /model-params 138 KB, /model-costs 48 KB, /settings 112 KB.
+# Measured on the fixture, after #228's trim and after #219 wrote an explanation into every column
+# header: /servers 133 KB, /model-params 135 KB, /model-costs 52 KB, /settings 131 KB. Three of them
+# grew past their old budget, and the growth is the prose the ticket asked for — the columns an
+# operator on a tablet could not read — rather than markup churn. /model-params is unchanged: it
+# already had its own tooltip copy (#170), which #219 folded into the shared one.
 REVIEW_BUDGETS: dict[str, int] = {
-    "/servers": 130 * KB,
+    "/servers": 140 * KB,
     "/model-params": 139 * KB,
-    "/model-costs": 50 * KB,
-    "/settings": 117 * KB,
+    "/model-costs": 56 * KB,
+    "/settings": 138 * KB,
 }
 
 # Lines that hold nothing but spaces or tabs, as a share of the page. That is the specific residue of a

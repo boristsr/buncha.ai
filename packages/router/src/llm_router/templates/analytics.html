@@ -63,7 +63,10 @@
   <h2>By model</h2>
   {% if by_model %}
     <table class="data">
-      <thead><tr><th>Model</th><th>Requests</th></tr></thead>
+      <thead><tr>
+        <th title="The model id as clients addressed it, so a virtual profile or an alias is counted under the name it was called by, not under the engine's own id.">Model</th>
+        <th title="Logged attempts in the window, failures included.">Requests</th>
+      </tr></thead>
       <tbody>
         {% for row in by_model %}
           <tr><td>{{ row.model }}</td><td>{{ row.count | nsep }}</td></tr>
@@ -77,7 +80,17 @@
   <h2>By user</h2>
   {% if by_user %}
     <table class="data">
-      <thead><tr><th>User</th><th>Requests</th><th>Errors</th><th>Prompt tokens</th><th>Cached input</th><th>Uncached input</th><th>Completion tokens</th><th>Total tokens</th><th>Avg latency (ms)</th></tr></thead>
+      <thead><tr>
+        <th title="The account behind these requests. `anonymous` is traffic that authenticated with a key no account owns or a key that no longer resolves; a masked row is everything other accounts ran on servers you own (#206), counted rather than named.">User</th>
+        <th title="Logged attempts in the window, failures included. The Errors column beside it is a slice of this count, never an addition to it.">Requests</th>
+        <th title="Attempts the router logged as a failure on this account's rows: anything answered 400 or above, or carrying a failure class — an engine's own 4xx or 5xx, a transport failure where the engine never answered, or a refusal the router made before picking a server (#133). A slice of the Requests column, never an addition to it.">Errors</th>
+        <th title="Prompt tokens as the engines reported them. A group where no engine reported usage reads 0 rather than an em dash, because the sum has nothing to add — 0 is therefore 'nothing reported', not a claim that the prompts were empty (#159).">Prompt tokens</th>
+        <th title="Of those prompt tokens, the ones an engine served from its own prompt cache (#66). A 0 here means no engine on this account's path published a cache counter, which is unknown rather than 'nothing was cached' (#159).">Cached input</th>
+        <th title="Prompt tokens that had to be computed: the prompt total minus the cached slice. Where no engine reported a cached count, the whole prompt lands here (#66).">Uncached input</th>
+        <th title="Tokens generated in replies, as the engines reported them. A 0 means none reported, not that the replies were empty (#159).">Completion tokens</th>
+        <th title="Prompt plus completion tokens. The cached input column is already a slice of the prompt total, so nothing is counted twice here.">Total tokens</th>
+        <th title="Mean of the engine-side total time over these rows in the window, failures included — a failed attempt records the latency it did reach, so a broken engine can pull the average down without a single slow success. It excludes the queue wait (#211), which the Requests page lists per attempt.">Avg latency (ms)</th>
+      </tr></thead>
       <tbody>
         {% for row in by_user %}
           <tr>
@@ -101,7 +114,17 @@
   <h2>By API key</h2>
   {% if by_key %}
     <table class="data">
-      <thead><tr><th>API key</th><th>Requests</th><th>Errors</th><th>Prompt tokens</th><th>Cached input</th><th>Uncached input</th><th>Completion tokens</th><th>Total tokens</th><th>Avg latency (ms)</th></tr></thead>
+      <thead><tr>
+        <th title="The client key these requests authenticated with, by label and id. A masked row is other accounts' keys used on servers you own (#206): their labels stay theirs. An `anonymous` row carried no key that resolves.">API key</th>
+        <th title="Logged attempts in the window, failures included; Errors beside it is a slice of this count.">Requests</th>
+        <th title="Attempts the router logged as a failure on this key's rows: anything answered 400 or above, or carrying a failure class — an engine's own 4xx or 5xx, a transport failure where the engine never answered, or a refusal the router made before picking a server (#133). A slice of the Requests column.">Errors</th>
+        <th title="Prompt tokens as the engines reported them. A key whose engines reported no usage reads 0 rather than an em dash — 0 is 'nothing reported', not a claim that the prompts were empty (#159).">Prompt tokens</th>
+        <th title="Of those prompt tokens, the ones served from an engine's prompt cache (#66). A 0 here means no engine on this key's path published a cache counter, which is unknown rather than 'nothing was cached' (#159).">Cached input</th>
+        <th title="Prompt tokens that had to be computed: the prompt total minus the cached slice. Where no engine reported a cached count, the whole prompt lands here (#66).">Uncached input</th>
+        <th title="Tokens generated in replies, as the engines reported them. A 0 means none reported, not that the replies were empty (#159).">Completion tokens</th>
+        <th title="Prompt plus completion tokens. The cached slice is already inside the prompt total, so nothing is counted twice.">Total tokens</th>
+        <th title="Mean of the engine-side total time over these rows in the window, failures included — a failed attempt records the latency it did reach, so a broken engine can pull the average down without a single slow success. It excludes the queue wait (#211).">Avg latency (ms)</th>
+      </tr></thead>
       <tbody>
         {% for row in by_key %}
           <tr>
@@ -136,7 +159,12 @@
   </p>
   {% if error_classes %}
     <table class="data">
-      <thead><tr><th>Error class</th><th>Failed attempts</th><th>Status codes</th><th>Last seen</th></tr></thead>
+      <thead><tr>
+        <th title="The router's own name for the failure kind (#125). An engine attempt reads `upstream_5xx`, `upstream_4xx`, `transport_error` or `warm_probe_failed`, an abort before dispatch groups under `other`, and a request the router refused before picking a server carries its admission class — `model_unavailable`, `model_warming`, `server_offline`, `queue_full` or `queue_timeout` (#133). Grouped across every server and key in the window; the Requests page lists the same rows one by one.">Error class</th>
+        <th title="Attempts logged as a failure in this class. A single client request that failed over appears once per engine attempt (#66), so this can exceed the number of client requests it came from.">Failed attempts</th>
+        <th title="The HTTP statuses these attempts ended with. A `0` in this list is a transport failure — the engine never answered — not a status a client saw (#125).">Status codes</th>
+        <th title="The most recent attempt in this class, in UTC; your browser shows local time once JavaScript runs (#40).">Last seen</th>
+      </tr></thead>
       <tbody>
         {% for row in error_classes %}
           <tr>
@@ -161,7 +189,12 @@
   </p>
   {% if refusals %}
     <table class="data">
-      <thead><tr><th>Model / profile</th><th>Refusal class</th><th>Refused requests</th><th>Last seen</th></tr></thead>
+      <thead><tr>
+        <th title="The model or virtual-profile name the client asked for. The router refused before choosing a server, so this is the demand that never reached an engine (#133), named as the client wrote it.">Model / profile</th>
+        <th title="Why the router refused, in its own admission terms: `model_unavailable` (no eligible server offers that model), `model_warming` (the engine is still loading it, #103), `server_offline` (nothing reachable, #114), `queue_full` (the queue is at its cap) or `queue_timeout` (a slot never came, §6). Not an engine's error, and no server owns it.">Refusal class</th>
+        <th title="Requests refused in this class inside the window. They are already counted in the error totals above, and are separated here only because they are the router's decision rather than an engine fault.">Refused requests</th>
+        <th title="The most recent refusal in this class, in UTC; your browser shows local time once JavaScript runs (#40).">Last seen</th>
+      </tr></thead>
       <tbody>
         {% for row in refusals %}
           <tr>
@@ -212,7 +245,13 @@
   <h2>Routing by model <span class="muted">· last {{ window }} hour{{ 's' if window != 1 else '' }}</span></h2>
   {% if routing_models %}
     <table class="data">
-      <thead><tr><th>Model</th><th>Requests</th><th>Pin hit</th><th>Warm rate</th><th>TTFT (ms)</th><th class="num" title="Mean of each served request's own prefill rate: prompt tokens over the time to its first token. Measured on the prompt, so how long the reply was does not affect it.">Prefill tok/s (avg)</th><th class="num" title="Mean of each served request's own decode rate: completion tokens over the time spent generating only. A request whose reply generated fewer than {{ speed_min_text_tokens }} tokens is excluded — a one-token answer measures scheduling, not generation (#216). A dash means no request for this model generated enough text to measure.">Decode tok/s (avg)</th><th class="num" title="Mean of each served request's own end-to-end rate: completion tokens over the whole request, prefill included, with the same {{ speed_min_text_tokens }}-token floor as decode (#216).">Output tok/s (avg)</th></tr></thead>
+      <thead><tr>
+        <th title="The model or profile name as clients asked for it, over this window rather than the last 24 hours the Dashboard quotes. A model on several servers is one row here: this answers how the fleet served the name, not how one machine did it.">Model</th>
+        <th title="Every attempt logged against this name in the window, failures included. The two rates beside it are computed over the served ones only, so a window of failures moves this column and leaves them blank.">Requests</th>
+        <th title="Of the served attempts that already had a connection pin, how many went back to the server the pin named (§6.4). A first request has no pin to hit, so it counts in neither side. A dash means no served attempt for this model had a pin at all.">Pin hit</th>
+        <th title="Of the served attempts that recorded a model state, how many found the model already loaded on the engine. A dash means no engine on this model's path reported a state to record.">Warm rate</th>
+        <th title="Mean time to first token over the served attempts that recorded one. Only a streamed reply has a separate first token, so non-streaming traffic — whose TTFT is its whole request — pulls this toward the total latency.">TTFT (ms)</th>
+        <th class="num" title="Mean of each served request's own prefill rate: prompt tokens over the time to its first token. Measured on the prompt, so how long the reply was does not affect it.">Prefill tok/s (avg)</th><th class="num" title="Mean of each served request's own decode rate: completion tokens over the time spent generating only. A request whose reply generated fewer than {{ speed_min_text_tokens }} tokens is excluded — a one-token answer measures scheduling, not generation (#216). A dash means no request for this model generated enough text to measure.">Decode tok/s (avg)</th><th class="num" title="Mean of each served request's own end-to-end rate: completion tokens over the whole request, prefill included, with the same {{ speed_min_text_tokens }}-token floor as decode (#216).">Output tok/s (avg)</th></tr></thead>
       <tbody>
         {% for row in routing_models %}
           <tr>

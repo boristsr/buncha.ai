@@ -42,7 +42,14 @@
   {% if active_users %}
     <table class="data">
       <thead>
-        <tr><th>ID</th><th>Username</th><th>Email</th><th>Admin</th><th>Status</th><th>Actions</th></tr>
+        <tr>
+          <th title="The account's id. It is what the API addresses this account by, and it is never reused: a deleted account keeps its id, so its request history stays attributed.">ID</th>
+          <th title="The name they sign in with, and the name other accounts see on shared servers. Names are unique among live accounts only — a deleted account's name is free again, but its old rows still read with the old account's id beside it.">Username</th>
+          <th title="Optional, and only ever what they typed themselves: the router sends no mail, so an address here proves nothing about who controls the account. An em dash means none was given.">Email</th>
+          <th title="Whether this account can see and change everything — every server, every account's settings, the Users page itself. An admin acting on somebody else's server may narrow what is shared but never widen it (#141). The last active admin cannot be demoted.">Admin</th>
+          <th title="Whether the account can sign in. `disabled` also takes its live servers out of rotation in the same action (#142) and stops its keys authenticating within 60 seconds; reactivating the account does not bring those servers back — they are re-enabled one by one. The last active admin cannot be disabled.">Status</th>
+          <th title="Toggle admin, and toggle active. Neither deletes anything: an account's servers, keys and request history survive a disable, and deletion is a separate action on the same row.">Actions</th>
+        </tr>
       </thead>
       <tbody>
         {% for u in active_users %}
@@ -87,7 +94,13 @@
     <p class="muted">Deleted accounts are anonymized; their request history and server metrics are retained for analytics.</p>
     <table class="data row-deleted">
       <thead>
-        <tr><th>ID</th><th>Username</th><th>Email</th><th>Admin</th><th>Status</th></tr>
+        <tr>
+          <th title="The account's id, unchanged by deletion — this is what makes a deleted account's old request rows traceable.">ID</th>
+          <th title="A tombstone label built from the account's id plus random text — `deleted-ID-random` — not the name they signed up with: deletion replaces it, so the name is free for someone else to take and the id column beside it is the only reliable identifier.">Username</th>
+          <th title="Always an em dash: deletion clears the stored address (#80), so nothing here can be used to contact or identify the account.">Email</th>
+          <th title="Always `no`: deletion clears admin as well, so a deleted account cannot have been an admin of anything after the fact. Kept for the same shape as the live table.">Admin</th>
+          <th title="Deleted: no sign-in, keys revoked, servers tombstoned, and its request history and server metrics retained for analytics (#80).">Status</th>
+        </tr>
       </thead>
       <tbody>
         {% for u in deleted_users %}
@@ -107,7 +120,12 @@
   {% if pending %}
     <table class="data">
       <thead>
-        <tr><th>Username</th><th>Email</th><th>Requested</th><th>Actions</th></tr>
+        <tr>
+          <th title="The name they asked for. It is not yet theirs: approving creates the account, and a name someone else took in the meantime makes approval fail rather than overwrite.">Username</th>
+          <th title="What they gave, if anything. The router sends no mail, so approving does not confirm an address — it only creates the account (#39). An em dash means none was given.">Email</th>
+          <th title="When the request arrived, in UTC; your browser shows local time once JavaScript runs (#40).">Requested</th>
+          <th title="Approve creates the account with the password they already chose — you never see it — as a non-admin. Deny drops the request; they can sign up again, and a code they were given would have skipped this queue entirely.">Actions</th>
+        </tr>
       </thead>
       <tbody>
         {% for p in pending %}
@@ -147,7 +165,13 @@
     </p>
     <table class="data">
       <thead>
-        <tr><th>Username</th><th>Failed attempts</th><th>Next attempt waits</th><th>Oldest in window</th><th>Actions</th></tr>
+        <tr>
+          <th title="The name the failed attempts were aimed at, including names that do not exist — a guess is still a failed attempt. The address making them is deliberately not shown, so this panel cannot become a way to learn which usernames a guesser is probing.">Username</th>
+          <th title="Failed sign-ins for this name inside the window set on the Settings page. A correct sign-in clears the row, so a genuine user who mistyped a password once is not held up afterwards.">Failed attempts</th>
+          <th title="How long this name's next attempt is held before the password is checked. The delay grows past the threshold, caps out, and ages out on its own; an em dash means the name is still under the threshold and its next attempt is checked immediately.">Next attempt waits</th>
+          <th title="How long ago the oldest failure that still counts happened. A failure stops counting once it is older than the window, so this is how close the row is to emptying itself.">Oldest in window</th>
+          <th title="Clear this name's penalty now: its next attempt is checked immediately, with no delay. Nothing about the account itself is changed.">Actions</th>
+        </tr>
       </thead>
       <tbody>
         {% for g in guard_rows %}
@@ -199,8 +223,12 @@
     <table class="data">
       <thead>
         <tr>
-          <th>Name / Code</th><th>Status</th><th>Uses</th>
-          <th>Signed up</th><th>Expires</th><th>Actions</th>
+          <th title="The code's label if it has one, and the code itself underneath — the code is what you hand to someone, so it is always shown even when a name was given.">Name / Code</th>
+          <th title="Read in that order: `used` once its uses are spent, `expired` once its date has passed, `active` otherwise. A code that ran out of uses before its date reads `used` rather than `expired` — spending the last use is what ended it.">Status</th>
+          <th title="Sign-ups taken against the code, out of how many it was allowed. The count only moves on a successful sign-up, so a rejected or duplicate attempt leaves it alone.">Uses</th>
+          <th title="The accounts that signed up with this code. An em dash means nobody has used it yet, which is not the same as it being spent or expired.">Signed up</th>
+          <th title="When the code stops working, in UTC; your browser shows local time once JavaScript runs (#40). A code past this date is refused even if it still has uses left, and even when public sign-up is closed.">Expires</th>
+          <th title="End the code now, before its date: it stops accepting sign-ups immediately and stays listed with its history. Offered only while the code is still active — a spent or expired code has nothing left to end.">Actions</th>
         </tr>
       </thead>
       <tbody>

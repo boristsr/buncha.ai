@@ -1,11 +1,19 @@
 // #140: shared server-card UI wiring, progressive enhancement only (every control it touches
 // has a no-JS fallback):
 //
-// 1. "?" tooltips (the #76 affordance, first shipped inline on the Settings page): each
-//    .tip[data-tip] badge reveals its description on hover (desktop), focus (keyboard), and tap
-//    (touch) through one shared fixed-position #tooltip element, so long explanations never sit
-//    as greyed paragraphs inside the form. The native title attribute is dropped once JS runs
-//    (no double tooltip); without JS the title still shows.
+// 1. Tooltips (#76's affordance, generalised across the admin UI by #219): anything that explains
+//    itself — a `.tip[data-tip]` badge, a `<th title="…">` column header, a status chip, a masked
+//    row's label, a stat tile's rate — reveals its prose on hover (desktop), focus (keyboard) and
+//    tap (touch) through one shared fixed-position #tooltip element, so long explanations never sit
+//    as greyed paragraphs inside the form and never get clipped by a horizontally-scrolling table.
+//    The element and this script are mounted once in `base.html`, which is what makes the
+//    affordance available everywhere instead of on the three pages that shipped a copy of it
+//    (#76 Settings, #140 server cards, #170 model params). A binding is delegated to the document,
+//    because #40's local-time script writes titles after this script runs; `input`, `select` and
+//    `textarea` are never a target, since a control's title is the validation text the browser
+//    shows at submit. A header is a keyboard target only once this script runs (`tabindex="0"` is
+//    added here, not in the template), and a title is moved aside only when it is first revealed,
+//    so a browser that never runs this script keeps the native tooltip it always had.
 //
 // 2. Collapsible settings subsections: details[data-section] (Connection settings / Sharing
 //    settings / Model availability on the server card) remember their open/closed state per
@@ -29,10 +37,48 @@
   var tip = document.getElementById("tooltip");
   if (tip) {
     var open = null;
+    // A form control's `title` is validation text: the browser shows it in the bubble that
+    // explains a failed `pattern` or `minlength` at submit time. Feeding that string into our own
+    // tooltip would take it away exactly when the operator needs it, so controls keep theirs and
+    // are never a tooltip target.
+    var CONTROLS = "input, select, textarea";
+    // A badge carries its prose in `data-tip`, a header or a chip in `title`; once a title has been
+    // revealed it lives in `data-help`, so all three spellings are a target.
+    var HELP = "[data-tip], [data-help], [title]";
+
+    function target(node) {
+      var el = node && node.closest ? node.closest(HELP) : null;
+      if (!el || el.matches(CONTROLS)) return null;
+      return el;
+    }
+
     function show(el) {
-      var text = el.getAttribute("data-tip");
-      if (!text) return;
-      tip.textContent = text;
+      // Read the explanation here rather than at load: #40's local-time script writes `title` onto
+      // the time cells *after* this script has run, so a snapshot taken now would miss them. The
+      // native attribute is moved aside on the first reveal, which is what stops the browser
+      // drawing its own tooltip underneath ours.
+      var native = el.getAttribute("title");
+      if (native) {
+        el.setAttribute("data-help", native);
+        el.removeAttribute("title");
+      }
+      // #205: a Settings badge's first line names the setting (key · env variable); a header or a
+      // chip has no identifier, so it renders only the prose.
+      var id = el.getAttribute("data-id");
+      var text = el.getAttribute("data-tip") || el.getAttribute("data-help");
+      if (!id && !text) return;
+      tip.textContent = "";
+      if (id) {
+        var head = document.createElement("div");
+        head.className = "tooltip-id";
+        head.textContent = id;
+        tip.appendChild(head);
+      }
+      if (text) {
+        var body = document.createElement("div");
+        body.textContent = text;
+        tip.appendChild(body);
+      }
       tip.hidden = false;
       var r = el.getBoundingClientRect();
       var t = tip.getBoundingClientRect();
@@ -45,26 +91,55 @@
       el.setAttribute("aria-describedby", "tooltip");
       open = el;
     }
+
     function hide() {
       tip.hidden = true;
       if (open) open.removeAttribute("aria-describedby");
       open = null;
     }
-    var badges = document.querySelectorAll(".tip");
-    for (var i = 0; i < badges.length; i++) {
-      (function (el) {
-        el.removeAttribute("title");   // the JS tooltip replaces the native one (no double-up)
-        el.addEventListener("mouseenter", function () { show(el); });
-        el.addEventListener("mouseleave", hide);
-        el.addEventListener("focus", function () { show(el); });
-        el.addEventListener("blur", hide);
-        el.addEventListener("click", function (e) {
-          e.preventDefault();          // a badge must never submit or toggle anything
-          if (open === el) hide(); else show(el);
-        });
-      })(badges[i]);
-    }
+
+    // #219: one delegated binding for the page, instead of a loop over one card's `.tip` badges.
+    // #170 proved the affordance on model params by enumerating badges; everything else that
+    // explains itself — a column header, a status chip, a masked-row label, a graph tile — carries
+    // its prose in `title`, and those were the hover-only ones an iPad could not reach at all.
+    document.querySelectorAll("th[title]").forEach(function (th) {
+      // A `<th>` is not focusable, so the keyboard path this affordance promises did not exist for
+      // a header. Focusability is added by the script that can answer it, so a browser that never
+      // runs this script keeps exactly the markup it had before (#76's no-JS contract: the native
+      // title is still there, because nothing removed it).
+      th.setAttribute("tabindex", "0");
+    });
+
+    document.addEventListener("mouseover", function (e) {
+      var el = target(e.target);
+      if (el && el !== open) show(el);
+    });
+    document.addEventListener("mouseout", function (e) {
+      if (open === null) return;
+      var next = e.relatedTarget;
+      // Moving from a label to the badge inside it, or between two cells of one header, stays open.
+      if (next && next.closest && next.closest(HELP) === open) return;
+      hide();
+    });
+    document.addEventListener("focusin", function (e) {
+      var el = target(e.target);
+      if (el) show(el);
+    });
+    document.addEventListener("focusout", hide);
+    // Tap is the touch path (#170): tapping the thing reveals what it means, and tapping anywhere
+    // else dismisses it. A badge's tap must not reach the form it sits in, so only a badge is
+    // preventDefault'ed — a header or a chip has no action to cancel.
+    document.addEventListener("click", function (e) {
+      var el = target(e.target);
+      if (!el) { hide(); return; }
+      if (el.classList.contains("tip")) e.preventDefault();
+      if (el === open) hide(); else show(el);
+    });
     document.addEventListener("keydown", function (e) { if (e.key === "Escape") hide(); });
+    // The tooltip is fixed-position and pointed at the element, so any scroll — the page, or a
+    // table inside its `.table-scroll` wrapper — must close it rather than leave it hanging over
+    // the text it belonged to (#76). Capture, because the scrolling box is not the window.
+    window.addEventListener("scroll", hide, true);
   }
 
   document.querySelectorAll("details[data-section]").forEach(function (d) {

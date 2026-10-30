@@ -69,7 +69,17 @@
       <div class="table-scroll">
       <table class="data model-browser">
         <thead>
-          <tr><th>Model id</th><th>Server</th><th>Engine</th><th>Row status</th><th>At this door</th><th>Why not</th><th>Capabilities</th><th title="How this row answers a capability question (#64): what an operator declares here beats what a wire was observed doing, and both beat the engine's own answer in the Capabilities column beside it. An explicit no removes the model from a request that needs that capability; no answer yet only ranks it below one that says yes.">Declared / observed</th><th></th></tr>
+          <tr>
+            <th title="The public id a client would paste — the server's name, a slash, then the model. An id here that is not requestable is deliberately not a copy target: handing out an id that 404s is the bug (#238).">Model id</th>
+            <th title="Which server the row lives on. A row whose server has been removed is not listed here at all; the Servers page keeps that history.">Server</th>
+            <th title="The engine family detected at that server's address. An em dash means detection has not decided, so nothing engine-specific — context, capabilities, single-model gating — is assumed about it.">Engine</th>
+            <th title="How the engine reported this model's own state: `ready`, `loading`, or `unloaded`. That is warmth on that engine, not whether a request can reach the row — the next two columns answer that.">Row status</th>
+            <th title="Whether a request can reach this row at the door selected above (`/v1` or `/v1/messages`, #192). `not here` means it cannot, and the reason is the column beside it.">At this door</th>
+            <th title="Why a row cannot be requested here, stated rather than hidden — this view exists to answer that question (#238): the server is offline or switched off, the model availability control hides it (#99), the engine stopped advertising it (#88), the door does not speak it (#192), or a privacy rule excludes it. An em dash means the row is requestable at this door.">Why not</th>
+            <th title="What the engine itself says this model can do. An operator's declaration in the next column overrides it (#64), and an em dash means nothing was declared or observed yet.">Capabilities</th>
+            <th title="How this row answers a capability question (#64): what an operator declares here beats what a wire was observed doing, and both beat the engine's own answer in the Capabilities column beside it. An explicit no removes the model from a request that needs that capability; no answer yet only ranks it below one that says yes.">Declared / observed</th>
+            <th></th>
+          </tr>
         </thead>
         <tbody>
           {% for m in fleet %}
@@ -113,7 +123,17 @@
       <div class="table-scroll">
       <table class="data model-browser">
         <thead>
-          <tr><th>Model id</th><th>Server</th><th>Engine</th><th>Status</th><th>Context</th><th>Capabilities</th><th title="How this row answers a capability question (#64): what an operator declares here beats what a wire was observed doing, and both beat the engine's own answer in the Capabilities column beside it. An explicit no removes the model from a request that needs that capability; no answer yet only ranks it below one that says yes.">Declared / observed</th><th class="num">Tok/s avg ({{ speed_hours }} h)</th><th></th></tr>
+          <tr>
+            <th title="The public id a client pastes — the server's name, a slash, then the model (#207). Every row here is an id `/v1/models` answers at the selected door and account, so copying it is safe (#238).">Model id</th>
+            <th title="Which engine serves it. The same model id on two servers is two rows here, because the two machines are measured separately.">Server</th>
+            <th title="The engine family detected at that server's address. An em dash means detection has not decided, so nothing engine-specific — context, capabilities, single-model gating — is assumed about it.">Engine</th>
+            <th title="How the engine reported this model's own state: `ready`, `loading` or `unloaded` — warmth on that engine, not whether a request can reach the row. A model the server hides (#99) or the engine stopped advertising (#88) is simply absent here; look for it under All known rows.">Status</th>
+            <th title="The context window the engine publishes for this model. An em dash means it published none, so the router cannot plan a request against a limit it does not know.">Context</th>
+            <th title="What the engine itself says this model can do (#64). An operator's declaration in the next column overrides it, and an em dash means nothing was declared or observed yet.">Capabilities</th>
+            <th title="How this row answers a capability question (#64): what an operator declares here beats what a wire was observed doing, and both beat the engine's own answer in the Capabilities column beside it. An explicit no removes the model from a request that needs that capability; no answer yet only ranks it below one that says yes.">Declared / observed</th>
+            <th class="num" title="The mean of each served request's own rate for this model on this server, written prefill / decode / output. `cold` means the sample gate is not met and `no text` that too few replies were long enough to measure generation (#216) — neither is a zero.">Tok/s avg ({{ speed_hours }} h)</th>
+            <th></th>
+          </tr>
         </thead>
         <tbody>
           {% for m in concrete %}
@@ -154,7 +174,12 @@
     {% if bare %}
       <div class="table-scroll">
       <table class="data model-browser">
-        <thead><tr><th>Bare model id</th><th>Servers offering it</th><th class="num">Tok/s avg ({{ speed_hours }} h)</th><th></th></tr></thead>
+        <thead><tr>
+          <th title="The engine's own model id with no `server/` prefix. A client can request it as written, and the router resolves it across the servers that key may use — so which machine answers is the router's choice, not the client's.">Bare model id</th>
+          <th title="Every server that offers this id to the account you are viewing as. A server that is offline, switched off, or hides the model (#99) is not among them, which is why a bare id can be requestable on some machines and not others.">Servers offering it</th>
+          <th class="num" title="The same rate figure pooled across every server offering this bare id, written prefill / decode / output. Read it as a fleet average for the id, not as what any one machine does — the row above names the servers, and the same id on two machines has two different speeds. `cold` and `no text` are sample gates, not zeros (#216).">Tok/s avg ({{ speed_hours }} h)</th>
+          <th></th>
+        </tr></thead>
         <tbody>
           {% for b in bare %}
             <tr>
@@ -184,7 +209,12 @@
       <p class="muted">Request these as <code>username/profile</code>; the router picks a concrete model from the pool.</p>
       <div class="table-scroll">
       <table class="data model-browser">
-        <thead><tr><th>Profile id</th><th>Strategy</th><th>Owner</th><th></th></tr></thead>
+        <thead><tr>
+          <th title="A model id you invent rather than one an engine hosts: a client requests it and the router chooses among the concrete models behind the pool (§8). It appears on the OpenAI door only, because a pool is a router construct and no engine answers it (#163).">Profile id</th>
+          <th title="How the pool ranks its members before it dispatches: `any` prefers a model already loaded, then free capacity, then the cheapest; `fastest` prefers a loaded model, then the highest throughput, then cost; `best` and `custom` take the order you set in the pool itself, because there the list order is the ranking (§8).">Strategy</th>
+          <th title="Who created the pool, and so who may edit it. A pool shared with you can be requested but not changed (#141).">Owner</th>
+          <th></th>
+        </tr></thead>
         <tbody>
           {% for p in profiles %}
             <tr>

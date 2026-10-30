@@ -200,7 +200,7 @@ def test_server_card_model_table_shows_per_server_model_speeds():
     with TestClient(app) as c:
         _login(c)
         html = c.get("/servers").text
-    assert '<th class="num">Tok/s avg (24 h)</th>' in html
+    assert ">Tok/s avg (24 h)</th>" in html
     assert PREFILL_CELL in _row(html, f"<td>{info['model_a']}</td>")
     cold = _row(html, f"<td>{info['model_b']}</td>")
     assert "cold" in cold and PREFILL_CELL not in cold
@@ -214,7 +214,7 @@ def test_model_browser_has_speed_columns_for_concrete_and_bare_ids():
     with TestClient(app) as c:
         _login(c)
         html = c.get("/models").text
-    assert '<th class="num">Tok/s avg (24 h)</th>' in html
+    assert ">Tok/s avg (24 h)</th>" in html
     # Per (server, model) on the namespaced id, and per bare id pooled across its servers.
     assert PREFILL_CELL in _row(html, f'<code class="copyable">{info["name_a"]}/{info["model_a"]}</code>')
     assert PREFILL_CELL in _row(html, f'<code class="copyable">{info["model_a"]}</code>')

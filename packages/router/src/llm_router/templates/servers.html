@@ -557,7 +557,16 @@
             {% if server_models %}
               <table class="data">
                 <thead>
-                  <tr><th>Model</th><th>Load state</th><th>Routing</th><th>Context</th><th>Capabilities</th><th title="How this row answers a capability question (#64): what an operator declares here beats what a wire was observed doing, and both beat the engine's own answer in the Capabilities column beside it. An explicit no removes the model from a request that needs that capability; no answer yet only ranks it below one that says yes.">Declared / observed</th><th class="num">Cost in / out ($/Mtok)</th><th class="num">Tok/s avg ({{ speed_hours }} h)</th></tr>
+                  <tr>
+                    <th title="The model id as the engine advertises it; a client addresses it as this server's name, a slash, then this id. A struck-through row is one the engine stopped advertising (#88) — kept so its history stays readable, never routed to.">Model</th>
+                    <th title="How the engine reported this model's state: `ready`, `loading` or `unloaded`. That is warmth, not availability — the Routing column beside it is the second question, and a load the engine is still carrying is what the warm gate holds a slot through (#103, #211).">Load state</th>
+                    <th title="Whether the router advertises this model and dispatches to it (#99). The server's availability control can hide a model the engine has loaded and is happy to serve; hiding never removes it from the engine.">Routing</th>
+                    <th title="The context window the engine publishes for this model. An em dash means it published none, so the router cannot plan a request against a limit it does not know.">Context</th>
+                    <th title="What the engine itself says this model can do (#64). An operator's declaration in the next column overrides it, and an em dash means nothing was declared or observed yet.">Capabilities</th>
+                    <th title="How this row answers a capability question (#64): what an operator declares here beats what a wire was observed doing, and both beat the engine's own answer in the Capabilities column beside it. An explicit no removes the model from a request that needs that capability; no answer yet only ranks it below one that says yes.">Declared / observed</th>
+                    <th class="num" title="Dollars per million prompt tokens and per million completion tokens, as priced for this model on this server. Each cell's own tooltip keeps the exact stored value: rounding the printed money is a display choice, not a re-pricing. An unpriced model reads an em dash, and cost analytics then calls it unpriced rather than free.">Cost in / out ($/Mtok)</th>
+                    <th class="num" title="The mean of each served request's own rate, written prefill / decode / output. `cold` means the sample gate is not met; `no text` means too few of its replies were long enough to measure generation at all. Neither is a zero — a measured rate prints as a number (#216). The prose above this table states the gates this server used.">Tok/s avg ({{ speed_hours }} h)</th>
+                  </tr>
                 </thead>
                 <tbody>
                   {% for m in server_models %}
@@ -609,7 +618,10 @@
             {% if live_models %}
               <table class="data">
                 <thead>
-                  <tr><th>Model</th><th>Routing</th></tr>
+                  <tr>
+                    <th title="The model id on this engine, as the engine advertises it — not the public id a client pastes, which puts the server's name and a slash in front of it.">Model</th>
+                    <th title="Whether a request carrying this id reaches the engine: `routable`, or `hidden` by the server's own model availability control (#99). A hidden model is still loaded on the engine; only its owner can put it back.">Routing</th>
+                  </tr>
                 </thead>
                 <tbody>
                   {% for m in live_models %}
@@ -642,7 +654,12 @@
             <h3>Recent errors (24h)</h3>
             <table class="data server-errors">
               <thead>
-                <tr><th>Time</th><th>Model</th><th>Status</th><th>Error class</th></tr>
+                <tr>
+                  <th title="When the attempt was logged, in UTC; your browser shows local time once JavaScript runs (#40).">Time</th>
+                  <th title="The model id this failed attempt was attributed to, on this server.">Model</th>
+                  <th title="The HTTP status the attempt ended with. A `0` means the engine never answered at all — a transport failure — rather than a status a client saw (#125).">Status</th>
+                  <th title="Why it failed, in the router's terms (#125): `upstream_5xx` the engine answered 5xx, `upstream_4xx` the engine rejected the request, `transport_error` the engine never answered, `warm_probe_failed` the warm-up probe was aborted because the model load was failing, `other` an abort before dispatch.">Error class</th>
+                </tr>
               </thead>
               <tbody>
                 {% for e in errs %}
@@ -683,9 +700,8 @@
       {% endfor %}
     </details>
   {% endif %}
-  {# #140: shared fixed-position tooltip for the card's "?" badges (same affordance as #76),
-     and ui.js: tooltip wiring + remembering which settings subsections are open. #}
-  <div id="tooltip" class="tooltip" role="tooltip" hidden></div>
+  {# #140: the card's controls need no page-local script — the shared tooltip and the
+     subsection-state wiring are mounted for every page in `base.html` (#219), and the share
+     picker is the only script this page owns. #}
   <script src="/static/share-picker.js"></script>
-  <script src="/static/ui.js"></script>
 {% endblock %}

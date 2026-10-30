@@ -133,12 +133,14 @@ def test_prices_print_as_money_under_their_own_header():
         _login(c)
         page = c.get("/model-costs").text
 
-    # #203's structure: no merged cell, and every price under its own header.
+    # #203's structure: no merged cell, and every price under its own header. The label and its
+    # closing tag are what is pinned, not the whole element: #219 gave headers a `title`, and
+    # pinning the element would pin the tooltip wiring with it.
     assert 'colspan="4"' not in page
-    for header in ('<th class="num">Cost in ($/Mtok)</th>',
-                   '<th class="num">Cost cached in ($/Mtok)</th>',
-                   '<th class="num">Cost out ($/Mtok)</th>',
-                   "<th>Actions</th>"):
+    for header in ('>Cost in ($/Mtok)</th>',
+                   '>Cost cached in ($/Mtok)</th>',
+                   '>Cost out ($/Mtok)</th>',
+                   ">Actions</th>"):
         assert header in page
     assert "<th></th>" not in page
 
@@ -424,7 +426,7 @@ def test_servers_page_model_table_formats_prices():
     with TestClient(app) as c:
         _login(c)
         page = c.get(f"/servers?filter={model_id}").text
-    assert '<th class="num">Cost in / out ($/Mtok)</th>' in page
+    assert '>Cost in / out ($/Mtok)</th>' in page
     assert "1,234.5678 / 0.0025" in page
     with TestClient(app) as c:
         c.delete(f"/admin/api/v1/servers/{srv}")

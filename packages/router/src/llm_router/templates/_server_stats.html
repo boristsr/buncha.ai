@@ -32,8 +32,8 @@ are stated in the column labels. `analytics.PER_SERVER_STATS` is the matching fi
     <table class="data server-stats">
       <thead>
         <tr>
-          <th>Server</th>
-          <th>Status</th>
+          <th title="The server's label, then the slug clients address it by — the server's name, a slash, then the model (#207). A `shared` chip marks a server someone else owns: its owner's capacity, load and windowed figures stay theirs (#206).">Server</th>
+          <th title="Health as the monitor last saw it, refreshed by the live poll without a reload (#115, #120). `degraded` means the engine could not be reached, so the router takes it out of routing and retries it automatically; `disabled` means its owner took it out of rotation while everything already running or queued drains (#114, #124).">Status</th>
           <th title="Live scheduler state, not windowed: requests running now / waiting for a slot, against this server's concurrency cap.">Active / Queued</th>
           <th title="The model this server is batching right now, and whether its single-model gate (#98) is holding other models in the queue.">Serving</th>
           <th class="num" title="Every logged attempt attributed to this server in the window, failures included — the Errors column counts a slice of this same total. Out-of-queue refusals (#133) are the router's own admission decision, so no server owns that row.">Requests ({{ window_hours }} h)</th>

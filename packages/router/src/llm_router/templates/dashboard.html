@@ -22,49 +22,49 @@
   <section class="stats" id="live-state">
     {# #206: a server shared with the viewer reports no live state, so for a non-admin these
        tiles are the load on the servers they own — stated rather than implied. #}
-    <div class="stat">
+    <div class="stat" title="Requests the engines are answering right now, against each server's concurrency cap. Not a windowed count: it is the scheduler's live state, refreshed by the poll rather than by a reload (#115, #120).">
       <span class="stat-value" id="live-active-total">{{ live_active }}</span>
       <span class="stat-label">Requests in flight{% if not user.is_admin %} on your servers{% endif %}</span>
     </div>
-    <div class="stat">
+    <div class="stat" title="Requests the router is holding a slot for but has not dispatched yet: waiting behind a server's concurrency cap or a warm-model gate (#103). This is queue depth, not queue wait — the wait itself is the Avg latency tiles below and the Wait column on the Requests page.">
       <span class="stat-value" id="live-queued-total">{{ live_queued }}</span>
       <span class="stat-label">Requests queued{% if not user.is_admin %} on your servers{% endif %}</span>
     </div>
   </section>
 
   <section class="stats">
-    <div class="stat">
+    <div class="stat" title="Every attempt logged in the last 24 hours, failures included, and out-of-queue refusals included (#133). A request that failed over logs one row per engine attempt, so this counts attempts rather than client calls (#66).">
       <span class="stat-value">{{ stats.total | nsep }}</span>
       <span class="stat-label">Requests (24h)</span>
     </div>
-    <div class="stat">
+    <div class="stat" title="Failed attempts inside the same 24 hours — a slice of the Requests tile beside it, never an addition to it. Includes a transport failure where the engine never answered (#125) and refusals the router made before choosing a server (#133).">
       <span class="stat-value">{{ stats.errors | nsep }}</span>
       <span class="stat-label">Errors (24h)</span>
     </div>
-    <div class="stat">
+    <div class="stat" title="Errors over the requests beside it, over the same 24 hours: failed attempts divided by every logged attempt, not by served ones. A window of refusals (#133) moves this too, even though no engine failed.">
       <span class="stat-value">{{ '%.1f%%' % (stats.error_rate * 100) }}</span>
       <span class="stat-label">Error rate</span>
     </div>
-    <div class="stat">
+    <div class="stat" title="Mean of the engine-side total time over every logged row in the window that recorded one, failures included — a failed attempt keeps the latency it did reach. The per-server table beside it averages served requests only, so the two numbers are not the same measurement (#204). Queue wait is not inside this (#211).">
       <span class="stat-value">{{ stats.avg_latency_ms | nsep }}</span>
       <span class="stat-label">Avg latency (ms)</span>
     </div>
-    <div class="stat">
+    <div class="stat" title="Mean time to the first token over the rows that recorded one. Only a streamed reply has a separate first token; a non-streaming reply records its whole request as its TTFT, so this number sits closer to the latency tile the more traffic is non-streaming. A failed attempt records none, so failures do not enter it.">
       <span class="stat-value">{{ stats.avg_ttft_ms | nsep }}</span>
       <span class="stat-label">Avg TTFT (ms)</span>
     </div>
     {# #201: the token group. Cached/uncached input alone cannot price a window — output was
        already summed by analytics.summary() but never rendered here, so all four numbers plus
        their sum are shown, following the #112 separator convention. #}
-    <div class="stat">
+    <div class="stat" title="Prompt tokens the engines reported for the window (#201). An engine that reported no usage contributes nothing, so a busy window of engines without usage reporting reads low rather than wrong.">
       <span class="stat-value">{{ stats.prompt_tokens | nsep }}</span>
       <span class="stat-label">Input (24h)</span>
     </div>
-    <div class="stat">
+    <div class="stat" title="Of those prompt tokens, the ones an engine said it served from its own prompt cache (#66). It is a slice of the Input tile beside it, never extra volume. A window of engines that publish no cache counter reads 0 here, which is unknown rather than nothing cached (#159).">
       <span class="stat-value">{{ stats.cached_tokens | nsep }}</span>
       <span class="stat-label">Cached input (24h)</span>
     </div>
-    <div class="stat">
+    <div class="stat" title="The Input tile minus the cached tile — the prompt the engine had to compute. It is only as good as the cache counter above it: where no engine reports one, the whole prompt lands here, so a 0 cached tile and an Input-sized Uncached tile mean no reporting, not a cache miss (#66).">
       <span class="stat-value">{{ stats.uncached_tokens | nsep }}</span>
       <span class="stat-label">Uncached input (24h)</span>
     </div>
@@ -114,7 +114,12 @@
     <div class="table-scroll">
     <table class="data model-speeds">
       <thead>
-        <tr><th>Model</th><th>Server</th><th class="num">Served ({{ speed_hours }} h)</th><th class="num">Tok/s avg ({{ speed_hours }} h)</th></tr>
+        <tr>
+          <th title="The model id a client pastes — the server's name, a slash, then the model (#207). A model on two servers is two rows here, because the two machines are not comparable.">Model</th>
+          <th title="Which engine served it. Speed is measured per server, not per model, so the same model reads differently on each machine offering it.">Server</th>
+          <th class="num" title="Served requests for this model on this server in the window — the sample count the speed column beside it needs before it will print a number rather than `cold` (#216).">Served ({{ speed_hours }} h)</th>
+          <th class="num" title="The mean of each served request's own rate, written prefill / decode / output. `cold` means the sample gate is not met; `no text` means too few of its replies were long enough to measure generation at all. Neither is a zero — a measured rate prints as a number (#216).">Tok/s avg ({{ speed_hours }} h)</th>
+        </tr>
       </thead>
       <tbody>
         {% for m in model_speeds %}
@@ -136,7 +141,16 @@
   {% if recent %}
     <table class="data">
       <thead>
-        <tr><th>Time</th><th>Model</th><th>Server</th><th>Status</th><th>Error class</th><th>Latency</th><th>In / Out tok</th><th>Streamed</th></tr>
+        <tr>
+          <th title="When the attempt was logged, in UTC; your browser rewrites it to local time once JavaScript runs (#40).">Time</th>
+          <th title="The model id as the client asked for it, before the router resolved it.">Model</th>
+          <th title="The engine this attempt ran on, named where you can see that server's name; the id is always shown. An em dash means no server was chosen for this attempt.">Server</th>
+          <th title="The HTTP status this attempt ended with. A 0 is a transport failure — the engine never answered — not a status a client saw (#125).">Status</th>
+          <th title="The router's classification of the failure (#125): `upstream_5xx`, `upstream_4xx`, `transport_error`, `warm_probe_failed`, or an out-of-queue refusal class (#133). An em dash means the attempt succeeded.">Error class</th>
+          <th title="The engine's own time for this attempt, from dispatch to the completed response. This summary page leaves out the queue wait and the warm-handoff load window — the Requests page shows all three, and they add up to what the client waited (#211).">Latency</th>
+          <th title="Prompt and completion tokens as the engine reported them; an em dash means it reported none, which is not a zero (#159).">In / Out tok</th>
+          <th title="Whether the reply came back as a stream. A streamed request's latency is measured to its last chunk, so a long reply is not necessarily a slow engine.">Streamed</th>
+        </tr>
       </thead>
       <tbody>
         {% for r in recent %}

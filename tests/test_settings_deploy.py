@@ -137,9 +137,13 @@ def test_routing_settings_have_tooltips_and_help():
     with TestClient(app) as c:
         _login(c)
         html = c.get("/settings").text
-    # Shared tooltip container + reveal script are present.
+        # #219: the badge binding moved out of this page into the shared script, so the wiring is
+        # asserted as served content — no browser runs under TestClient.
+        script = c.get("/static/ui.js").text
+    # Shared tooltip container, one shared script, and that script binds the badges.
     assert 'id="tooltip"' in html
-    assert "querySelectorAll('.tip')" in html
+    assert 'src="/static/ui.js"' in html
+    assert "[data-tip]" in script
     # Each setting renders a ? badge labelled by its display name and carrying its key.
     for key in ("queue_global_depth", "upstream_read_timeout", "score_w_tps", "trust_forwarded_for",
                 "slow_response_log_ms"):

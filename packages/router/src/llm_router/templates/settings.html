@@ -14,7 +14,14 @@
   <div class="table-scroll">
     <table class="data settings-table">
       <thead>
-        <tr><th>Setting</th><th>Value</th><th>Type</th><th>Range</th><th>Env default</th><th></th></tr>
+        <tr>
+          <th title="The setting's display name, with an `overridden` chip when a stored value has replaced the environment default. Its `?` badge carries the settings key, the environment variable it falls back to, and what changing it does (#205).">Setting</th>
+          <th title="What the router is using for this key right now: the stored override if one has been saved, otherwise the environment default in the column beside it. Saving writes an override; Reset removes it and falls back.">Value</th>
+          <th title="What the control accepts — `bool`, an integer, a float, a string, or a comma-separated list. The type is what the value is parsed as before anything else reads it (§10).">Type</th>
+          <th title="The bounds this key accepts. A submitted value outside them is refused outright: the save comes back naming the key as `Invalid value for` it and nothing is written, so a mistyped number cannot quietly widen a guard. An em dash means the key declares no bounds.">Range</th>
+          <th title="The value this key takes when nothing is stored: what the process read from its environment at startup, or the built-in default if the variable was never set. Reset returns the key to exactly this (§10).">Env default</th>
+          <th></th>
+        </tr>
       </thead>
       <tbody>
         {% for f in fields %}
@@ -167,7 +174,11 @@
       <div class="table-scroll">
         <table class="data">
           <thead>
-            <tr><th>Key id</th><th>Stored keys</th><th>Status</th></tr>
+            <tr>
+              <th title="The fingerprint of an engine-key version — not a secret. It identifies which key a server's stored engine credential was encrypted under.">Key id</th>
+              <th title="How many server engine credentials are still encrypted under that version. A version can leave the environment only once this reaches zero: a row left on a dropped key cannot be decrypted, and its server answers `server_misconfigured` until the engine key is re-entered.">Stored keys</th>
+              <th title="Whether this version can still decrypt, and whether it is the one new credentials are written under. `unreadable` means its secret is no longer in the environment — re-enter those servers' engine keys, or put the retired version back in `LLM_ROUTER_ENGINE_SECRET_PREVIOUS`.">Status</th>
+            </tr>
           </thead>
           <tbody>
             {% for k in engine_keys.rows %}
@@ -370,10 +381,6 @@
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   </form>
 
-  {# #76: one shared, fixed-position tooltip reused by every setting's "?" badge, so it is
-     never clipped by a horizontally-scrolling table. #}
-  <div id="tooltip" class="tooltip" role="tooltip" hidden></div>
-
   <script>
     function resetSetting(key) {
       if (!confirm('Reset ' + key + ' to its environment default?')) return;
@@ -401,78 +408,10 @@
       form.addEventListener('change', markDirty);
     })();
 
-    // #76: setting tooltips. Each small "?" badge reveals its description on hover (desktop),
-    // focus (keyboard), and tap (touch). A single shared, fixed-position tooltip avoids clipping
-    // inside a horizontally-scrolling table. Without JS the description still shows as a native
-    // title tooltip and the "?" still signals that more info is available.
-    // #205: data-id is the identifier line (settings key · env variable) shown above the prose.
-    (function () {
-      var tip = document.getElementById('tooltip');
-      if (!tip) return;
-      var open = null;
-      function show(el) {
-        var id = el.getAttribute('data-id');
-        var text = el.getAttribute('data-tip');
-        if (!id && !text) return;
-        tip.textContent = '';
-        if (id) {
-          var head = document.createElement('div');
-          head.className = 'tooltip-id';
-          head.textContent = id;
-          tip.appendChild(head);
-        }
-        if (text) {
-          var body = document.createElement('div');
-          body.textContent = text;
-          tip.appendChild(body);
-        }
-        tip.hidden = false;
-        var r = el.getBoundingClientRect();
-        var t = tip.getBoundingClientRect();
-        var left = r.left + r.width / 2 - t.width / 2;
-        left = Math.max(8, Math.min(left, window.innerWidth - t.width - 8));
-        var top = r.top - t.height - 8;
-        if (top < 8) top = r.bottom + 8;   // flip below when there is no room above
-        tip.style.left = left + 'px';
-        tip.style.top = top + 'px';
-        el.setAttribute('aria-describedby', 'tooltip');
-        open = el;
-      }
-      function hide() {
-        tip.hidden = true;
-        if (open) open.removeAttribute('aria-describedby');
-        open = null;
-      }
-      var badges = document.querySelectorAll('.tip');
-      for (var i = 0; i < badges.length; i++) {
-        (function (el) {
-          el.removeAttribute('title');   // the JS tooltip replaces the native one (no double-up)
-          el.addEventListener('mouseenter', function () { show(el); });
-          el.addEventListener('mouseleave', hide);
-          el.addEventListener('focus', function () { show(el); });
-          el.addEventListener('blur', hide);
-          el.addEventListener('click', function (e) {
-            e.preventDefault();
-            if (open === el) hide(); else show(el);
-          });
-        })(badges[i]);
-      }
-      document.addEventListener('keydown', function (e) { if (e.key === 'Escape') hide(); });
-      window.addEventListener('scroll', hide, true);
-    })();
-
-    // #144: collapsed blocks remember their open/closed state per browser — the same
-    // localStorage contract the server-card subsections use via ui.js (fields inside a closed
-    // <details> still submit, so collapsing never drops a setting).
-    document.querySelectorAll('details[data-section]').forEach(function (d) {
-      var key = 'lr-section:' + d.getAttribute('data-section');
-      var saved = null;
-      try { saved = window.localStorage.getItem(key); } catch (e) { return; }
-      if (saved === 'open') d.open = true;
-      else if (saved === 'closed') d.open = false;
-      d.addEventListener('toggle', function () {
-        try { window.localStorage.setItem(key, d.open ? 'open' : 'closed'); } catch (e) {}
-      });
-    });
+    // #76 / #205: the "?" badges are wired by /static/ui.js, mounted for every page in
+    // base.html (#219) — hover, focus and tap through the shared fixed-position tooltip, with
+    // data-id as the identifier line above the prose. Without JS the description still shows as
+    // a native title tooltip and the "?" still signals that more info is available. #144's
+    // collapsed blocks keep their per-browser open/closed state through the same script.
   </script>
 {% endblock %}

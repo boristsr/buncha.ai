@@ -70,11 +70,11 @@
         <table class="data cost-table">
           <thead>
             <tr>
-              <th>Model</th>
-              <th class="num">Cost in ($/Mtok)</th>
-              <th class="num">Cost cached in ($/Mtok)</th>
-              <th class="num">Cost out ($/Mtok)</th>
-              <th>Actions</th>
+              <th title="This server's model id as the engine advertises it, not a public id: the table sits under its server's heading, so a client addresses it as the server's name, a slash, then this id.">Model</th>
+              <th class="num" title="Dollars per million prompt tokens for this model on this server. An unset price prints an em dash: cost analytics then report this model as unpriced rather than as free.">Cost in ($/Mtok)</th>
+              <th class="num" title="Dollars per million prompt tokens served from the engine's prompt cache (#66). Where the engine reports cached tokens, cost analytics price that slice here instead of at the full input rate; the hint beside the number is the saving against the input price.">Cost cached in ($/Mtok)</th>
+              <th class="num" title="Dollars per million completion tokens for this model on this server.">Cost out ($/Mtok)</th>
+              <th title="Per-model price editing, behind a collapsed summary so the column reads as money rather than as 47 spinners. A closed box still submits, and whether each row is open is remembered per browser.">Actions</th>
             </tr>
           </thead>
           <tbody>

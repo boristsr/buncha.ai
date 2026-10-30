@@ -53,7 +53,16 @@
   {% if active_keys %}
     <table class="data">
       <thead>
-        <tr><th>Name</th><th>Prefix</th><th>Priority</th><th>Private</th><th>Created</th><th>Last used</th><th>Status</th><th></th></tr>
+        <tr>
+          <th title="The label you gave the key. It is for you to recognise the token in a client config; the token itself is shown once, at mint, and cannot be read back.">Name</th>
+          <th title="The opening characters of the token, enough to tell two keys apart without revealing either.">Prefix</th>
+          <th title="The queue priority carried by requests that authenticate with this key (high / medium / low): it decides who is admitted first when a server's slots are contended, not which server they are routed to (§6).">Priority</th>
+          <th title="Whether this key can reach servers shared with it. `own only` routes it solely to servers its owner owns — never to a shared server, and never to another user's (§6). No key records prompt or completion text, private or not.">Private</th>
+          <th title="When the key was created, in UTC; your browser shows local time once JavaScript runs (#40).">Created</th>
+          <th title="The last request that authenticated with this key. `never` means the key has not been used since it was minted — a key nobody is using is still live and still able to route.">Last used</th>
+          <th title="Whether the key still authenticates. A revoked key stays listed so request history keeps its attribution (#80), and its sections are never mixed with active ones.">Status</th>
+          <th></th>
+        </tr>
       </thead>
       <tbody>
         {% for k in active_keys %}
@@ -89,7 +98,15 @@
     <p class="muted">Revoked keys no longer authenticate requests; they are kept so request history stays attributed.</p>
     <table class="data row-deleted">
       <thead>
-        <tr><th>Name</th><th>Prefix</th><th>Priority</th><th>Private</th><th>Created</th><th>Revoked</th><th>Status</th></tr>
+        <tr>
+          <th title="The label the key had. Revoked keys are kept so old request rows stay attributed to something recognisable (#80).">Name</th>
+          <th title="The opening characters of the token it used to carry. The token itself is gone from the router's memory and cannot be recovered.">Prefix</th>
+          <th title="The queue priority this key carried while it was live (§6). Kept for attribution only — a revoked key authenticates nothing.">Priority</th>
+          <th title="Whether this key had been restricted to its owner's own servers (§6). Kept for attribution only.">Private</th>
+          <th title="When the key was created, in UTC; your browser shows local time once JavaScript runs (#40).">Created</th>
+          <th title="When it was revoked. Its request history survives, so a row in the log still names the key that made it (#80).">Revoked</th>
+          <th title="Revoked: the token no longer authenticates anything. Requests already logged are untouched.">Status</th>
+        </tr>
       </thead>
       <tbody>
         {% for k in revoked_keys %}

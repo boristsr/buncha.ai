@@ -38,13 +38,23 @@
     <table class="data request-log">
       <thead>
         <tr>
-          <th>Time</th><th>Client IP</th><th>Key</th><th>User</th><th>Model</th>
-          <th>Server</th><th>Status</th><th>Error class</th><th>Wait (ms)</th>
+          <th title="When the router logged this attempt, in UTC — your browser rewrites it to local time once JavaScript runs (#40). A failover logs one row per engine attempt, so one client request can read as several rows here (#66).">Time</th>
+          <th title="The address the router recorded for the request. `X-Forwarded-For` is believed only when `trust_forwarded_for` is on, so behind a reverse proxy with it off this is the proxy's own address. It stays visible on a masked row (#206), because it is what an owner diagnoses an outage or an allow-list against.">Client IP</th>
+          <th title="The client key that submitted the request, written as its label and its id. The label survives a revoke or a delete — names are joined from history, so old rows stay attributable. Another account's key reads as a masked label (#206).">Key</th>
+          <th title="The account that owns that key. On a row belonging to another account that ran on a server you own, the account is masked (#206): the load it caused is yours to read, the identity is not.">User</th>
+          <th title="The model id exactly as the client asked for it, before the router resolved it — a virtual profile or an alias reads here as the client wrote it.">Model</th>
+          <th title="The engine this attempt ran on. A failover tries more than one server and logs each attempt separately (#66), so a failover pair reads as two rows; an em dash means no server was chosen for this attempt.">Server</th>
+          <th title="The HTTP status this attempt ended with. A transport failure — the engine never answered — is logged as status 0 beside its error class (#125), so a 0 here is not a status a client ever saw.">Status</th>
+          <th title="Why the attempt failed, in the router's own classification rather than the engine's wording (#125): an engine attempt reads `upstream_4xx`, `upstream_5xx`, `transport_error` or `warm_probe_failed`, an abort before dispatch groups under `other`, and a request refused before a server was picked carries its admission class (#133). An em dash means the attempt did not fail.">Error class</th>
+          <th title="Time this attempt waited for a slot under the server's concurrency cap. It is the first of three consecutive windows on the row — this wait, the load wait beside it, then the engine's own time — so the three add up to what the client waited (#211).">Wait (ms)</th>
           <th title="Warm-handoff load window on this attempt (#103, recorded by #211): milliseconds between getting a slot and dispatching to the engine, on a server that keeps one model resident. The slot is held for that whole window, so it is capacity the swap costs, not only a delay. It sits between the queue wait and the engine's own time, so Wait + Load + Total is what the client waited. An em dash means no warm gate ran on this attempt — a multi-model server, a path the gate does not cover, or a realtime turn; 0 means the gate ran and the model was already resident.">Load wait (ms)</th>
-          <th>TTFT (ms)</th>
-          <th>Total (ms)</th><th>In / Out tok</th><th>Cached / Uncached in</th>
-          <th>Prefill tok/s</th><th>Decode tok/s</th>
-          <th>Pin</th>
+          <th title="Time to the first token of the reply, measured on the engine's side: dispatch to first byte, so the queue wait above is already excluded (§11). A non-streaming reply has no separate first token, so its TTFT is recorded as the whole request; a failed attempt records none, which reads as an em dash.">TTFT (ms)</th>
+          <th title="The engine's own time for this attempt, from dispatch to the completed response — the last of the three consecutive windows (#211), so Wait + Load + Total is the client's wall time.">Total (ms)</th>
+          <th title="Prompt and completion tokens as the engine reported them. An em dash means the engine reported no usage for this attempt — a failed request, or a stream that ended before its final usage chunk — which is never a zero (#159).">In / Out tok</th>
+          <th title="Of the prompt, how many tokens the engine served from its own prompt cache and how many it had to compute (#66). An em dash means the engine publishes no cache counter, so the split is unknown rather than zero.">Cached / Uncached in</th>
+          <th title="This request's own prefill rate: prompt tokens over its time to first token. Measured on the prompt, so how long the reply was does not affect it.">Prefill tok/s</th>
+          <th title="This request's own generation rate: completion tokens over the window between the first token and the last. A reply with no measurable generation window leaves this an em dash; the windowed averages the other pages quote also exclude replies shorter than 8 tokens, because those measure scheduling rather than generation (#216).">Decode tok/s</th>
+          <th title="How this dispatch related to the (key, model) connection pin (§6.4): `hit` served by the server the pin already named, `created` established it, `renewed` had a pin but served elsewhere, `sticky` was routed by `previous_response_id` instead of the pin table. An em dash means this path records no pin.">Pin</th>
           <th title="Warmth as the router read it at the dispatch boundary, not the engine's state when the row was written (#211). An engine that publishes no native load state answers the warm gate's probe and stays 'ready' while it is still swapping; read this beside 'Load wait (ms)' — a row saying 'ready' with a seconds-long load window is the swap, not a warm engine.">Model state</th>
         </tr>
       </thead>

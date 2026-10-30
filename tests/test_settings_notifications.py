@@ -111,8 +111,12 @@ def test_advanced_block_is_collapsed_and_remembered():
     with TestClient(app) as c:
         _login(c)
         html = c.get("/settings").text
+        # #219: this page used to carry its own copy of the remember-state script. The contract now
+        # arrives with the shared ui.js, which binds every `details[data-section]` on the page.
+        script = c.get("/static/ui.js").text
     assert '<details class="settings-subsection" data-section="notifications-advanced">' in html
-    assert "lr-section:" in html
+    assert 'src="/static/ui.js"' in html
+    assert "lr-section:" in script
     anchor = html.find('data-section="notifications-advanced"')
     for key in ADVANCED:
         assert html.find(f'name="{key}"') > anchor

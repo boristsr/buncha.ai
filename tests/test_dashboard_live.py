@@ -353,5 +353,5 @@ def test_dashboard_ssr_renders_the_token_group():
     assert _tile_value(body, "Output (24h)") == "4,000"
     assert _tile_value(body, "Total tokens (24h)") == "24,000"
     # The recent-activity table carries the same numbers per row (#112's "In / Out tok" cell).
-    assert "<th>In / Out tok</th>" in body
+    assert ">In / Out tok</th>" in body
     assert "12,000 / 3,400" in body and "8,000 / 600" in body

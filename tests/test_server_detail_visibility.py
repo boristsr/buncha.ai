@@ -448,7 +448,9 @@ def test_the_owner_keeps_the_full_model_table_and_error_log():
         _login_viewer(c, info, "peer")
         html = c.get("/servers").text
     card = _card(html, info["sid"])
-    assert "<th>Load state</th>" in card and "<th>Capabilities</th>" in card
+    # The labels are pinned with their closing tag, not the whole element: #219 gave every column
+    # header a `title`, and pinning the element would pin the tooltip attribute too.
+    assert ">Load state</th>" in card and ">Capabilities</th>" in card
     assert CTX in card and "<td>tools</td>" in card and "$/Mtok" in card
     assert GONE_MODEL in card and "may be available later" in card   # the owner's discovery history
     assert "Recent errors (24h)" in card and OWNER_FAIL in card
