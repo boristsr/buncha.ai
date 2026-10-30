@@ -55,6 +55,14 @@ two apart. Everything else below is boot-only: change it in the environment and 
 move as fields are added — the registry and `config.Settings` are the truth, these numbers are a
 signpost.)
 
+The Settings page shows the 75 in cards grouped by what they govern (#205), with the rarely-tuned
+ones — warm-guard timings, score weights, the residency planner, upstream timeouts, retention
+cadence, `slow_response_log_ms` and a few more (#251) — inside one collapsed **Advanced** card at the
+bottom. That tier is presentation only: all 75 stay runtime-editable, stay listed by
+`GET /admin/api/v1/settings`, and keep their tooltip naming the key and the variable below, whether
+or not the card is open. A field that is *not* runtime-editable is env-only and appears nowhere on
+that page.
+
 Key variables:
 
 | Variable | Default | Notes |

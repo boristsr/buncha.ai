@@ -79,26 +79,36 @@ def test_settings_page_surfaces_deployment_fields():
 def test_settings_page_is_grouped_into_section_cards():
     """#68: the settings form is broken into labelled section cards, and each wide table sits
     inside a horizontal-scroll wrapper so it degrades on mobile. #205 replaced the single
-    "Routing & system" card with one card per setting group."""
+    "Routing & system" card with one card per setting group. #251 moved the wholly demoted groups
+    into one collapsed Advanced card, so those groups are sub-sections of it rather than cards."""
     _ensure_admin()
     with TestClient(app) as c:
         _login(c)
         page = c.get("/settings")
     assert page.status_code == 200
-    # Each labelled group is its own card: the original five, plus a card per routing group.
-    assert page.text.count('class="settings-section"') >= 5 + len(web_module._ROUTING_GROUPS)
-    # Every group card's table is wrapped for horizontal scroll. (Jinja escapes the '&' in a
-    # group title, hence the entity in the heading lookup.)
+    # Each labelled group is its own card — the original five plus the groups that keep a setting
+    # on the default page — and the Advanced card is one more.
+    default_groups = sum(
+        1 for _n, _t, _b, ks in web_module._ROUTING_GROUPS
+        if any(k not in web_module._ADVANCED_KEYS for k in ks)
+    )
+    assert default_groups < len(web_module._ROUTING_GROUPS), "expected a group to move wholesale"
+    assert page.text.count('class="settings-section"') >= 5 + default_groups + 1
+    # Every group's table is wrapped for horizontal scroll, wherever its heading ended up. (Jinja
+    # escapes the '&' in a group title, hence the entity in the heading lookup.)
     for _name, title, _blurb, _keys in web_module._ROUTING_GROUPS:
-        anchor = page.text.find(f"<h2>{title.replace('&', '&amp;')}</h2>")
-        assert anchor != -1 and 'class="table-scroll"' in page.text[anchor:anchor + 400]
+        escaped = title.replace("&", "&amp;")
+        anchor = max(
+            page.text.find(f"<h2>{escaped}</h2>"),
+            page.text.find(f'<h3 class="settings-subhead">{escaped}</h3>'),
+        )
+        assert anchor != -1 and 'class="table-scroll"' in page.text[anchor:anchor + 500], title
 
-    # #236: the slow-response guard sits on the Logging card beside `log_level` instead of falling
-    # through to the catch-all, so that card has no member left and must not render.
-    logging_at = page.text.find("<h2>Logging</h2>")
-    queueing_at = page.text.find("<h2>Queueing &amp; admission</h2>")
-    guard_at = page.text.find('name="slow_response_log_ms"')
-    assert logging_at < guard_at < queueing_at, "slow_response_log_ms is not in the Logging card"
+    # #236: the slow-response guard keeps its prose and a real home instead of falling through to
+    # the catch-all, so that card has no member left and must not render. #251 demoted the key into
+    # the Advanced card; `test_settings_advanced_tier.py` pins where it sits now.
+    assert page.text.find("<h2>Logging</h2>") != -1
+    assert 'name="log_level"' in page.text
     assert "<h2>Other</h2>" not in page.text
 
 

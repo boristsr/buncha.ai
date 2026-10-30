@@ -88,10 +88,17 @@ def test_notifications_section_is_a_dedicated_card():
         assert html.count(f'name="{key}" value="false"') == 1
         assert html.count(f'name="{key}" value="true"') == 1
     # The notify_* rows moved out of the routing/system run-on entirely (#205 split that run-on
-    # into named group cards): from the first group card onward no notify_* knob appears.
+    # into named group cards): from the first group heading onward no notify_* knob appears.
+    # #251 moved two whole groups into the Advanced card, where their heading is an `<h3>`, so the
+    # first heading is whichever kind each group renders — take the earliest that exists.
     groups_start = min(
-        html.find(f"<h2>{t.replace('&', '&amp;')}</h2>")
+        pos
         for _n, t, _b, _k in web_module._ROUTING_GROUPS
+        for pos in (
+            html.find(f"<h2>{t.replace('&', '&amp;')}</h2>"),
+            html.find(f'<h3 class="settings-subhead">{t.replace("&", "&amp;")}</h3>'),
+        )
+        if pos != -1
     )
     assert groups_start != -1
     assert "notify_" not in html[groups_start:]

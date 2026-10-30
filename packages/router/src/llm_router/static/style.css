@@ -441,6 +441,12 @@ button.switch:hover .switch-track { filter: brightness(1.2); }
 .settings-subsection[open] > summary { border-bottom: 1px solid var(--border); }
 .settings-subsection .substate { text-transform: none; letter-spacing: 0; font-weight: 400; }
 .settings-subsection .settings-group { border: none; margin: 0; border-radius: 0 0 10px 10px; }
+/* #251: the Advanced card's contents sit inside one collapsed block, with a sub-heading per group
+   that moved there so a demoted knob still says where it came from. The body carries the padding
+   the block itself does not have. */
+.settings-advanced-body { padding: 0.1rem 0.8rem 0.8rem; }
+.settings-subhead { margin: 0.9rem 0 0.15rem; font-size: 0.95rem; }
+.settings-advanced-body > :first-child { margin-top: 0.2rem; }
 .subcheck-row { display: flex; align-items: center; gap: 0.3rem; }
 /* #149: engine key fields ride inside the Connection section, stacked under its grid. */
 .engine-key-fields { display: flex; flex-direction: column; gap: 0.6rem; }

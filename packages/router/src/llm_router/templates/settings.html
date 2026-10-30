@@ -293,6 +293,34 @@
       </section>
     {% endfor %}
 
+    {# #251: the advanced tier. Tuning constants with researched defaults, collapsed behind one
+       control so the default page holds what an operator actually tunes. Presentation only — the
+       fields still live in the same form and post exactly like the cards above, and a closed
+       <details> still submits its inputs. State is remembered per browser on the #144 contract. #}
+    {% if advanced %}
+      <section class="settings-section">
+        <h2>Advanced</h2>
+        <p class="muted">
+          Tuning constants with researched defaults — the knobs you change to fix one measured
+          problem, not to improve the router generally. Nothing here is switched off or made
+          env-only: each control edits and takes effect immediately, exactly like the cards above.
+        </p>
+        <details class="settings-subsection" data-section="settings-advanced">
+          <summary>Show advanced settings
+            <span class="muted substate">({{ advanced_count }} tuning constants ·
+              {{ advanced | map(attribute="title") | join(" · ") }})</span>
+          </summary>
+          <div class="settings-advanced-body">
+            {% for g in advanced %}
+              <h3 class="settings-subhead">{{ g.title }}</h3>
+              {% if g.blurb %}<p class="muted">{{ g.blurb }}</p>{% endif %}
+              {{ settings_table(g.fields) }}
+            {% endfor %}
+          </div>
+        </details>
+      </section>
+    {% endif %}
+
     {# Fail-safe: a registry key that no card or group claims still has to be editable. #}
     {% if ungrouped %}
       <section class="settings-section">

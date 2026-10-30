@@ -4,7 +4,9 @@ Every runtime key gets a display name (`settings_runtime.SETTING_LABELS`), a "?"
 first line is `<key> · LLM_ROUTER_<KEY>`, and a home in a named group instead of one run-on
 "Routing & system" table. These tests pin the registry↔page contract: one badge per registered
 key, each key reachable through exactly one control, the display name where the key used to be,
-and the fail-safe card that keeps an ungrouped key editable.
+and the fail-safe card that keeps an ungrouped key editable. #251 adds the advanced tier: some keys
+move into one collapsed card at the bottom, so a group's heading may be an `<h3>` inside that card,
+which changes where a control is found but never whether it exists.
 """
 from __future__ import annotations
 
@@ -71,6 +73,23 @@ def _heading(title: str) -> str:
     return f"<h2>{_rendered(title)}</h2>"
 
 
+def _subhead(title: str) -> str:
+    """A group's heading once #251 has moved it inside the Advanced card."""
+    return f'<h3 class="settings-subhead">{_rendered(title)}</h3>'
+
+
+def _group_anchor(html: str, title: str) -> int:
+    """Where a group's title renders.
+
+    #251: a group with any setting left on the default page keeps its `<h2>` card; a group whose
+    every setting is demoted moves wholesale into the Advanced card and renders as an `<h3>` inside
+    it. A group that splits renders both — its card first, its sub-section later — so the card
+    heading is the anchor whenever it exists.
+    """
+    card = html.find(_heading(title))
+    return card if card != -1 else html.find(_subhead(title))
+
+
 # --------------------------------------------------------------------------- registry contract
 def test_every_runtime_key_has_a_display_name():
     """The label table and the runtime registry must cover the same keys, so a new knob cannot
@@ -126,39 +145,37 @@ def test_every_setting_has_a_tooltip_naming_key_and_env():
 
 # --------------------------------------------------------------------------- grouping
 def test_routing_settings_are_grouped_under_named_cards():
+    """#205's card contract, as split by #251: each group has a heading, a blurb, and every one of
+    its keys after that heading — on its own card when any key stays on the default page, or as a
+    sub-section of the Advanced card when the whole group has been demoted."""
     html = _page()
     for _name, title, blurb, keys in web_module._ROUTING_GROUPS:
-        heading = _heading(title)
-        assert heading in html
-        assert _rendered(blurb) in html
-        # The group's first key is editable inside that card, and its table is wrapped for the
-        # no-JS horizontal scroll (#68).
-        anchor = html.find(heading)
-        assert anchor < html.find(f'name="{keys[0]}"'), title
-        assert 'class="table-scroll"' in html[anchor:anchor + 400], title
+        anchor = _group_anchor(html, title)
+        assert anchor != -1, title
+        assert _rendered(blurb) in html[anchor:anchor + 600], f"{title}: blurb not under its heading"
+        # Every key of the group is editable below its heading, in one wrapped table (#68).
+        positions = [html.find(f'name="{k}"', anchor) for k in keys]
+        assert all(p > anchor for p in positions), title
+        assert 'class="table-scroll"' in html[anchor:anchor + 500], title
     assert _heading("Routing & system") not in html
 
 
-def test_both_log_knobs_share_the_logging_card_and_other_is_empty():
-    """#236: `slow_response_log_ms` had no tooltip prose and no group, so it fell through to the
-    catch-all "Other" card as its only member. It now sits beside `log_level` with a description,
-    which leaves "Other" empty — that card exists so an unclaimed key cannot vanish (#205), not
-    to host a knob nobody grouped."""
+def test_the_logging_card_describes_both_knobs_and_other_stays_empty():
+    """#236's contract survives #251: `slow_response_log_ms` has prose and a real home, so the
+    catch-all "Other" card has no member and must not render. Where it sits changed — the key is
+    now demoted into the Advanced card (its placement there is `test_settings_advanced_tier.py`) —
+    but "described, not merely present" and "Other is empty" are what #236 actually pinned."""
     html = _page()
     logging_at = html.find(_heading("Logging"))
-    next_card = html.find(_heading("Queueing & admission"))
-    assert logging_at != -1 and next_card > logging_at
-
-    card = html[logging_at:next_card]
-    assert 'name="log_level"' in card and 'name="slow_response_log_ms"' in card
-    assert "Slow response log threshold" in card
+    assert logging_at != -1
+    assert 'name="log_level"' in html[logging_at:]
 
     # The badge carries prose, not just the identifier (#205's contract: prose + key + env name).
     # Jinja escapes the apostrophe in the tooltip attribute, hence `_rendered`.
     assert _rendered(
         "Log a warning when a response's first byte takes at least this many milliseconds."
-    ) in card
-    assert "0 turns the guard off" in card
+    ) in html
+    assert "0 turns the guard off" in html
 
     assert "<h2>Other</h2>" not in html, "a default instance should leave the catch-all card empty"
 
@@ -187,11 +204,10 @@ def test_every_runtime_key_is_reachable_through_exactly_one_control():
 
 
 def test_notification_keys_do_not_leak_into_the_routing_groups():
-    """#144 owns the Notifications card; the routing groups must not duplicate its knobs."""
+    """#144 owns the Notifications card; the routing groups must not duplicate its knobs — and
+    #251's Advanced card must not pull them out of that card either."""
     html = _page()
-    first_group = min(
-        html.find(_heading(t)) for _n, t, _b, _k in web_module._ROUTING_GROUPS
-    )
+    first_group = min(_group_anchor(html, t) for _n, t, _b, _k in web_module._ROUTING_GROUPS)
     assert first_group != -1
     toggles = set(web_module._NOTIFY_TOGGLES)
     for key in web_module._NOTIFY_KEYS:

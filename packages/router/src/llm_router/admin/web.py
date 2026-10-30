@@ -3131,6 +3131,10 @@ _SETTING_HELP: dict[str, str] = {
 # registry exactly. A key in neither place still renders in the final "Other" card, so a newly
 # registered setting can never be invisible on the page. It is a fail-safe, not a home: a default
 # instance must leave it empty, so a knob nobody grouped is a gap to close (#236), not a resident.
+#
+# #251 splits each group at `_ADVANCED_KEYS` below: the keys left over keep the group's card on the
+# default page, the demoted ones render inside one collapsed "Advanced" card, and a group whose
+# every key is demoted moves there wholesale — heading and blurb included.
 _ROUTING_GROUPS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
     (
         "logging", "Logging",
@@ -3207,6 +3211,51 @@ _ROUTING_GROUPS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
     ),
 )
 
+# #251: the advanced tier — tuning constants with researched defaults rather than settings an
+# operator tunes in their first week, several of which silently degrade routing if moved. They
+# leave the *default page* and render inside one collapsed "Advanced" card at the bottom.
+#
+# Presentation only: every key below stays in `RUNTIME_SETTINGS`, stays runtime-editable with
+# identical semantics, stays in the settings shape `openapi.json` publishes, and keeps its tooltip
+# naming key and env (#205). Nothing here is env-only, and nothing is removed — a knob is hidden
+# behind a control the reader can open, not deleted from the surface.
+#
+# Each key must also be claimed by a routing group above, so a demoted key cannot fall through to
+# the "Other" fail-safe (`tests/test_settings_advanced_tier.py` asserts both).
+_ADVANCED_KEYS: frozenset[str] = frozenset({
+    # The warm guard's timing model, all derived from soak runs (#103, #180, #181). Only the kill
+    # switch `warm_guard_enabled` stays on the default page: turning the guard off must not need
+    # the reader to expand anything.
+    "warm_state_cache_s", "warm_valid_s", "warm_probe_timeout_s", "warm_probe_wait_s",
+    "warm_wait_timeout_s", "warm_cooldown_s", "warm_busy_cooldown_s", "warm_instant_failure_ms",
+    # Scoring internals: researched weights, and a wrong value quietly changes server selection.
+    # Virtual profiles ignore them entirely, which is the other reason they are not first-week
+    # knobs.
+    "score_w_tps", "score_w_lat", "score_w_err", "score_w_load", "score_w_node",
+    "node_fast_tps_threshold",
+    # The residency planner is a shadow (#165 Phase 2b): it records what it would have protected
+    # and never acts, so its pricing constants and its kill switch are internals. Its card moves
+    # wholesale, blurb included, because that blurb is what explains the numbers.
+    "conv_shadow_enabled", "conv_residency_floor_chars", "conv_residency_window_s",
+    "conv_residency_deficit_turns", "conv_residency_hold_cap_s", "conv_prefill_ms_per_kchar",
+    # Conversation identity internals: the canonical-block size and the idle expiry of an
+    # instrumented chain. `pin_ttl_s` and `conv_telemetry_enabled` stay visible.
+    "conv_block_chars", "conv_ttl_s",
+    # Admission details below the ones that answer "my users are getting 503s": family-affinity
+    # wait and the disconnect poll rate. Queue depth, factor, timeout, rate limits and
+    # `cancel_queued_on_disconnect` stay on the default page.
+    "family_affinity_max_wait_s", "client_disconnect_poll_s",
+    # Failover's pause. Probe interval, failure threshold and tunnel keepalive stay: those are the
+    # "why is my server marked degraded" knobs.
+    "failover_backoff_s",
+    # Engine wait times. Body-size limit and resumable-state TTL stay.
+    "upstream_connect_timeout", "upstream_read_timeout",
+    # The retention job's cadence. How long rows are kept is policy and stays visible.
+    "retention_interval_s",
+    # The slow-response log threshold (#221): the key this tier started with (#236).
+    "slow_response_log_ms",
+})
+
 
 @router.get("/settings")
 async def settings_page(
@@ -3242,10 +3291,25 @@ async def settings_page(
     branding = [_field(k) for k in _BRANDING_SETTINGS]
     deployment = [_field(k) for k in _DEPLOYMENT_SETTINGS]
     account = [_field(k) for k in _ACCOUNT_SETTINGS]
-    groups = [
-        {"name": name, "title": title, "blurb": blurb, "fields": [_field(k) for k in keys]}
-        for name, title, blurb, keys in _ROUTING_GROUPS
-    ]
+    # #205: one card per routing group. #251 splits each group at its advanced keys: what is left
+    # keeps its card on the default page, and the demoted keys are collected into the Advanced card
+    # in the same group order. A group whose every key is demoted moves wholesale — heading, blurb
+    # and fields — because its blurb is what explains the constants inside it.
+    groups: list[dict] = []
+    advanced: list[dict] = []
+    for name, title, blurb, keys in _ROUTING_GROUPS:
+        plain = [k for k in keys if k not in _ADVANCED_KEYS]
+        demoted = [k for k in keys if k in _ADVANCED_KEYS]
+        if plain:
+            groups.append({
+                "name": name, "title": title, "blurb": blurb,
+                "fields": [_field(k) for k in plain],
+            })
+        if demoted:
+            advanced.append({
+                "name": name, "title": title, "blurb": blurb if not plain else None,
+                "fields": [_field(k) for k in demoted],
+            })
     # Anything the cards and groups do not claim (a registry key added without a group) still has
     # to be editable, so it lands in a trailing "Other" card instead of vanishing from the page.
     claimed = {"ip_allowlist"} | set(_DEPLOYMENT_SETTINGS) | set(_ACCOUNT_SETTINGS) | set(
@@ -3267,6 +3331,7 @@ async def settings_page(
     return render(
         request, "settings.html", user=user,
         branding=branding, deployment=deployment, account=account, groups=groups,
+        advanced=advanced, advanced_count=sum(len(a["fields"]) for a in advanced),
         ungrouped=ungrouped,
         notify_toggles=notify_toggles, notify_advanced=notify_advanced,
         ip_allowlist_field=_field("ip_allowlist"),
