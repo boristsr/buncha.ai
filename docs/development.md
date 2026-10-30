@@ -203,6 +203,11 @@ The suite lives in `tests/` and runs with `asyncio_mode = "auto"` (async test fu
 
   POST a form with `csrf_token=client.cookies.get("lr_csrf")`, then `GET` the page and assert on
   substrings. Jinja auto-escapes apostrophes — assert on substrings without `'`.
+- **Page weight (#228)**: the Jinja environment in `admin/web.py` runs with `trim_blocks` +
+  `lstrip_blocks`, so a template's block-tag lines never reach the HTML. `tests/test_page_payload.py`
+  measures the four heaviest admin pages against budgets declared in that file; those numbers are review
+  tripwires, not caps — when intended content pushes a page past its budget, raise the constant rather
+  than shortening tooltips or cutting explanations to make it pass.
 - **Query-layer tests** seed rows directly through the session factory and call the `monitor.analytics`
   functions (see `tests/test_analytics_usage.py`, `tests/test_cached_tokens.py`).
 - **Proxy / streaming tests** run the router and a mock engine in one loop with uvicorn

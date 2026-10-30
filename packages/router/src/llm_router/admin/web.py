@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlencode
 
+import jinja2
 from fastapi import APIRouter, Depends, Form, Query, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
@@ -126,7 +127,20 @@ from .sharing import sharing_widen_check
 from .snippets import client_base_url, pinned_params, render_snippets, validated_base_override
 
 TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates"
-templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
+# #228: the environment is built explicitly so the two trim flags can be set. Without them Jinja keeps
+# the template source's own indentation and the newline after every block tag and writes both into the
+# HTML — measured at 20-38% of every admin page's payload (`/servers` was 185 KB with 70 KB of it
+# whitespace), bytes the browser parses for nothing. They only affect whitespace adjacent to a block tag,
+# so no visible layout changes: the repo's block tags sit between elements and never inside `<pre>`,
+# and text lines keep their own indentation. `tests/test_page_payload.py` is the payload guard.
+# Starlette accepts a pre-built `Environment` rather than extra kwargs, hence constructing one here;
+# autoescape stays on starlette's own default so escaping behaviour is unchanged.
+templates = Jinja2Templates(env=jinja2.Environment(
+    loader=jinja2.FileSystemLoader(str(TEMPLATES_DIR)),
+    autoescape=jinja2.select_autoescape(),
+    trim_blocks=True,
+    lstrip_blocks=True,
+))
 # Exposed to every template so name/username inputs can show the same validation hint.
 templates.env.globals["SLUG_HINT"] = SLUG_HINT
 # #220: templates must know whether a server's name is a generated one before offering to roll it.

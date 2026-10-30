@@ -1,0 +1,283 @@
+"""#228: what the admin pages weigh, and why that number is a prompt rather than a rule.
+
+Measured while answering #221, the four heaviest admin pages spent 20-38% of their bytes on line breaks
+followed by indentation (`/servers` measured 185 KB with 70 KB of it), and part of that is the Jinja
+engine writing the template source's own block-tag lines into the HTML. `trim_blocks` + `lstrip_blocks`
+stop the engine doing its part: on the fixture fleet below, `/servers` went from 142 KB to 124 KB,
+`/model-costs` from 52 KB to 48 KB, and every line that was nothing but indentation disappeared. What
+remains is this repo's own markup indentation — a source formatting choice, not something the engine
+adds — so this file guards the part the engine is responsible for, and keeps page weight from drifting
+back unnoticed so that a heavier page is a failed test rather than a felt pause.
+
+**Read these numbers as a tripwire, not a limit.** Growing past a budget is a legitimate outcome whenever
+the growth is content somebody asked for — a new section on a server card, a longer explanation, another
+column in a table. The correct response to a failure here is to read the diff, confirm the growth is the
+change that was intended, and **raise the constant in this file**. Do *not* shrink markup, shorten or
+drop tooltips, or cut content to make a number pass: the tooltips carry the #140 / #165 / #216
+explanations, which are worth more than the bytes they cost, and an assertion about bytes is a very poor
+reason to remove an explanation. The guard exists to make page weight *visible*, not to cap it.
+
+Two things are pinned, on the same render so the fixture is fixed:
+
+- each page stays under its review budget;
+- a page contains no line that is nothing but indentation — that is the residue `trim_blocks` +
+  `lstrip_blocks` removes, and it is measured rather than assumed because a template can put those bytes
+  back with perfectly reasonable-looking source. The other indentation in these pages is the templates'
+  own markup formatting, which is a source decision rather than an engine one, so this guard tracks the
+  part the engine writes.
+
+The fleet below is a fixed fixture (six live servers with models, prices, capabilities and a bit of
+history, plus deleted-server tombstones), seeded into the module's fresh schema, so the measured sizes
+depend on the templates and not on whatever another test module left behind.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+
+from fastapi.testclient import TestClient
+from sqlmodel import select
+
+from llm_router.admin.web import templates
+from llm_router.db import get_session_factory
+from llm_router.main import app
+from llm_router.models import (
+    ConnectMode,
+    ModelAccessMode,
+    ModelStatus,
+    NodeType,
+    RequestLog,
+    Server,
+    ServerModel,
+    ServerStatus,
+    ShareScope,
+    User,
+    utcnow,
+)
+
+ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+DEAD_ENGINE = "http://127.0.0.1:59998"
+KB = 1024
+
+# --------------------------------------------------------------------------- review budgets
+# Set from the measured payload of the fixture fleet below, with a few percent of headroom for the
+# next small feature — and, deliberately, well under what the same pages measured *before* #228 trimmed
+# template whitespace, so a regression that puts those bytes back trips here too. Raise a number when
+# intended content pushes a page past it; see the module docstring for why that is the right fix.
+# Set from the measured payload of the fixture fleet below, with a few percent of headroom for the next
+# small feature — and, deliberately, under what the same pages measured *before* #228 trimmed template
+# whitespace, so a regression that puts those bytes back trips here too. Raise a number when intended
+# content pushes a page past it; see the module docstring for why that is the right fix. Measured on the
+# fixture, after the trim: /servers 124 KB, /model-params 138 KB, /model-costs 48 KB, /settings 112 KB.
+REVIEW_BUDGETS: dict[str, int] = {
+    "/servers": 130 * KB,
+    "/model-params": 139 * KB,
+    "/model-costs": 50 * KB,
+    "/settings": 117 * KB,
+}
+
+# Lines that hold nothing but spaces or tabs, as a share of the page. That is the specific residue of a
+# `{% … %}` line written into the HTML, and after #228's trim it measures 0.0% on all four pages; the
+# same pages measured 3.1-10.6% before. Content cannot push this number up by accident, so the limit
+# stays tight — if it trips, the trim settings went backwards rather than the page gaining content.
+BLANK_LINE_SHARE_LIMIT = 0.01
+
+_NEWLINE_INDENT = re.compile(r"\n[ \t]+")
+
+
+def _login(client: TestClient) -> None:
+    client.get("/login")
+    r = client.post(
+        "/login",
+        data={"username": ADMIN_USER, "password": ADMIN_PASS,
+              "csrf_token": client.cookies.get("lr_csrf")},
+        follow_redirects=False,
+    )
+    assert r.status_code == 303
+
+
+def _admin_id() -> int:
+    async def _go() -> int:
+        async with get_session_factory()() as s:
+            row = (await s.exec(select(User).where(User.username == ADMIN_USER))).first()
+            assert row is not None and row.id is not None
+            return row.id
+
+    return asyncio.run(_go())
+
+
+def _seed_fleet() -> None:
+    """A fixed, representative fleet: live servers in the shapes the page renders, plus tombstones.
+
+    Written directly rather than through discovery (#239: the engine probe is the only writer of the
+    protocol verdict), because this fixture needs a page, not a working engine.
+    """
+    owner = _admin_id()
+
+    async def _go() -> None:
+        async with get_session_factory()() as s:
+            live = [
+                {"name": "gpu-one", "connect_mode": ConnectMode.direct,
+                 "status": ServerStatus.online, "node_type": NodeType.fast, "engine_type": "lmstudio",
+                 "engine_version": "0.9.1", "single_model_mode": True, "max_concurrent": 1,
+                 "share_scope": ShareScope.owner, "display_name": "Studio on the 3090",
+                 "protocols_json": '["openai", "anthropic"]'},
+                {"name": "box-anon", "connect_mode": ConnectMode.tunnel,
+                 "status": ServerStatus.online, "node_type": NodeType.fast, "engine_type": "omlx",
+                 "engine_version": "1.4.2", "single_model_mode": True, "max_concurrent": 2,
+                 "share_scope": ShareScope.all, "display_name": "Mac Studio pool",
+                 "protocols_json": '["openai"]'},
+                {"name": "rack-3", "connect_mode": ConnectMode.direct,
+                 "status": ServerStatus.degraded, "node_type": NodeType.slow, "engine_type": "vllm",
+                 "engine_version": "0.6.3", "single_model_mode": False, "max_concurrent": 8,
+                 "share_scope": ShareScope.specific, "display_name": None,
+                 "protocols_json": '["openai", "anthropic"]'},
+                {"name": "edge-ollama", "connect_mode": ConnectMode.tunnel,
+                 "status": ServerStatus.offline, "node_type": NodeType.auto, "engine_type": "ollama",
+                 "engine_version": "0.5.7", "single_model_mode": True, "max_concurrent": 1,
+                 "share_scope": ShareScope.owner, "display_name": "Office box",
+                 "protocols_json": "[]"},
+                {"name": "legacy-closed", "connect_mode": ConnectMode.direct,
+                 "status": ServerStatus.online, "node_type": NodeType.auto, "engine_type": "llamacpp",
+                 "engine_version": "b3900", "single_model_mode": True, "max_concurrent": 1,
+                 "share_scope": ShareScope.owner, "enabled": False, "display_name": "Kept for pricing",
+                 "protocols_json": '["openai"]'},
+                {"name": "hidden-some", "connect_mode": ConnectMode.direct,
+                 "status": ServerStatus.online, "node_type": NodeType.fast, "engine_type": "custom",
+                 "engine_version": None, "single_model_mode": False, "max_concurrent": 4,
+                 "share_scope": ShareScope.all, "model_access_mode": ModelAccessMode.allowlist,
+                 "model_selection_json": '["gpt-oss-20b"]', "display_name": "Selective gateway",
+                 "protocols_json": '["openai"]'},
+            ]
+            servers: list[Server] = []
+            for spec in live:
+                srv = Server(owner_id=owner, engine_url=DEAD_ENGINE, **spec)
+                s.add(srv)
+                await s.flush()
+                servers.append(srv)
+
+            for srv in servers:
+                for j in range(4):
+                    model_id = f"model-{srv.name}-{j}"
+                    s.add(ServerModel(
+                        server_id=srv.id, model_id=model_id,
+                        context_length=8192 + 4096 * j,
+                        capabilities_json=json.dumps({
+                            "chat": True, "streaming": True, "tools": j % 2 == 0,
+                            "vision": j == 3,
+                        }),
+                        capability_overlay_json=json.dumps({"declared": {"json_mode": j % 3 == 0}}),
+                        status=ModelStatus.ready if j else ModelStatus.unloaded,
+                        cost_in_per_mtok=0.15 if j % 2 == 0 else None,
+                        cost_out_per_mtok=0.60 if j % 2 == 0 else None,
+                        cost_cached_in_per_mtok=0.05 if j == 0 else None,
+                        params_json=json.dumps(
+                            {"temperature": 0.7, "max_tokens": 512} if j % 2 == 0 else {}
+                        ),
+                        deleted_at=utcnow() if j == 3 else None,
+                    ))
+
+            # Deleted servers render as tombstone cards inside a collapsed <details>; the live fleet
+            # this ticket measured had 49 of them against 6 live servers, so the section is part of the
+            # page weight whether or not anyone opens it.
+            for i in range(12):
+                srv = Server(
+                    owner_id=owner, name=f"retired-{i}", connect_mode=ConnectMode.direct,
+                    engine_url="", status=ServerStatus.offline, deleted_at=utcnow(),
+                )
+                s.add(srv)
+                await s.flush()
+                s.add(ServerModel(server_id=srv.id, model_id=f"model-retired-{i}"))
+
+            for i in range(12):
+                s.add(RequestLog(
+                    ts=utcnow(), model_requested=f"model-gpu-one-{i % 4}", status=200,
+                    server_id=servers[0].id, prompt_tokens=320, completion_tokens=180,
+                ))
+            await s.commit()
+
+    asyncio.run(_go())
+
+
+def _rendered_pages() -> dict[str, str]:
+    with TestClient(app) as c:
+        _login(c)
+        return {path: c.get(path).text for path in REVIEW_BUDGETS}
+
+
+def _whitespace_share(html: str) -> float:
+    """Share of bytes that are a line break followed by indentation (#228's metric)."""
+    return sum(len(m.group(0)) for m in _NEWLINE_INDENT.finditer(html)) / max(len(html), 1)
+
+
+def _blank_line_share(html: str) -> float:
+    """Share of bytes on lines that hold nothing but spaces or tabs — the engine's block-tag residue."""
+    lines = html.split("\n")
+    blank = sum(len(line) for line in lines if line and not line.strip())
+    return blank / max(len(html), 1)
+
+
+def _report(pages: dict[str, str]) -> None:
+    for path, html in pages.items():
+        print(f"{path}: {len(html):,} bytes, newline+indent {_whitespace_share(html):.1%}, "
+              f"blank-line residue {_blank_line_share(html):.1%}")
+
+
+# --------------------------------------------------------------------------- the engine's whitespace
+def test_the_jinja_environment_trims_template_whitespace():
+    """`trim_blocks` + `lstrip_blocks` are on (#228), and they actually trim.
+
+    Reverting either flag costs roughly a third of every admin page, so this is pinned on the
+    environment the pages render through rather than only inferred from payload sizes.
+    """
+    assert templates.env.trim_blocks, "trim_blocks off: the newline after every block tag is served again"
+    assert templates.env.lstrip_blocks, "lstrip_blocks off: template indentation is served again"
+
+    rendered = templates.env.from_string(
+        "<div>\n  {% if shown %}\n  <b>content</b>\n  {% endif %}\n</div>"
+    ).render(shown=True)
+    assert rendered == "<div>\n  <b>content</b>\n</div>", rendered
+
+
+# --------------------------------------------------------------------------- page weight
+def test_admin_page_payload_within_review_budget():
+    """The four heaviest admin pages stay inside their review budgets — a prompt to double-check, not
+    a cap to obey at all costs.
+
+    A failure here means one of these pages got heavier. Read the diff and ask whether that growth is the
+    content you meant to add. If it is, **raise `REVIEW_BUDGETS[...]` in this file** — do not shrink
+    markup, drop or shorten tooltips, or cut explanations to get the number back under: the tooltips carry
+    the #140 / #165 / #216 prose and are worth more than the bytes. If the growth is *not* intended, the
+    diff is the answer, and #228's whitespace regression is the first thing to look for.
+    """
+    _seed_fleet()
+    pages = _rendered_pages()
+    _report(pages)
+
+    over = [
+        f"{path}: {len(pages[path]):,} bytes, budget {REVIEW_BUDGETS[path]:,} bytes"
+        for path in REVIEW_BUDGETS
+        if len(pages[path]) > REVIEW_BUDGETS[path]
+    ]
+    assert not over, (
+        "Admin page(s) grew past their review budget:\n" + "\n".join(over)
+        + "\nRaise `REVIEW_BUDGETS[...]` in this file if this growth is intended — this guard exists to"
+        " make page weight visible, not to cap it. Do not shrink markup, drop tooltips, or cut content to"
+        " pass it. If the growth was not intended, check whether template whitespace came back (#228)."
+    )
+
+    # The specific #228 regression: the engine writing a block tag's own line into the HTML.
+    leaky = [
+        f"{path}: {_blank_line_share(pages[path]):.1%} of its bytes are lines holding only indentation"
+        for path in REVIEW_BUDGETS
+        if _blank_line_share(pages[path]) > BLANK_LINE_SHARE_LIMIT
+    ]
+    assert not leaky, (
+        "Admin page(s) are shipping engine whitespace again:\n" + "\n".join(leaky)
+        + f"\nThe limit is {BLANK_LINE_SHARE_LIMIT:.0%}, and real content does not move this number. Check"
+        " that `trim_blocks` and `lstrip_blocks` are still set on the Jinja environment in `admin/web.py`"
+        " before changing anything else."
+    )
