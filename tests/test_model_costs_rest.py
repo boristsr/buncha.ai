@@ -11,6 +11,11 @@ The approved shape (#229's answer) is one rule over both halves of the pair — 
 server must both be live — applied to the list and to every write, with `410 Gone` for a dead row and
 `404` for an id that never existed, plus a dedicated `DELETE` route as the only API clear. One test per
 behaviour, as the ticket asked.
+
+#243 then changed *who* may use it: a price is the server owner's to set, so the surface is no longer
+admin-only but ownership-scoped, with a deliberately wider read than write — an administrator lists the
+whole fleet and prices only the servers they own. The last three tests here pin that split, including
+#206's rule that a shared server contributes nothing to the grantee.
 """
 from __future__ import annotations
 
@@ -23,14 +28,49 @@ from sqlmodel import select
 
 from llm_router.db import get_session_factory
 from llm_router.main import app
-from llm_router.models import ConnectMode, Server, ServerModel, ShareScope, User, utcnow
+from llm_router.models import ConnectMode, Server, ServerModel, ServerUser, ShareScope, User, utcnow
 
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
 
 
-def _csrf(client: TestClient) -> str:
-    return client.cookies.get("lr_csrf")
+USER_PASS = "costownerpwd1"
+
+
+def _create_user(client: TestClient, username: str) -> int:
+    """A normal account to own a server, so #243's ownership rule has two actors to compare."""
+    r = client.post("/admin/api/v1/users", json={"username": username, "password": USER_PASS,
+                                                 "is_admin": False})
+    assert r.status_code == 201, r.text
+    return r.json()["id"]
+
+
+def _login_as(client: TestClient, username: str) -> None:
+    client.get("/login")
+    assert client.post("/login", data={"username": username, "password": USER_PASS,
+                                       "csrf_token": client.cookies.get("lr_csrf")},
+                       follow_redirects=False).status_code == 303
+
+
+def _seed_for(owner_id: int, server_name: str, model_id: str) -> tuple[int, int]:
+    """The same offline server plus one row, but owned by someone else (#243's foreign machine)."""
+
+    async def _go() -> tuple[int, int]:
+        async with get_session_factory()() as s:
+            server = Server(
+                owner_id=owner_id, name=server_name, connect_mode=ConnectMode.direct,
+                engine_url="http://127.0.0.1:9/", share_scope=ShareScope.owner,
+            )
+            s.add(server)
+            await s.commit()
+            await s.refresh(server)
+            row = ServerModel(server_id=server.id, model_id=model_id)
+            s.add(row)
+            await s.commit()
+            await s.refresh(row)
+            return server.id, row.id
+
+    return asyncio.run(_go())
 
 
 def _login(client: TestClient) -> None:
@@ -110,11 +150,27 @@ def _tombstone_server(server_id: int) -> None:
 
 
 def _row(client: TestClient, row_id: int, *, audit: bool = False) -> dict:
-    """The listed row for `row_id`, failing loudly when the listing does not carry it."""
+    """The listed row for `row_id`, failing loudly when the listing does not carry it.
+
+    Read as the caller in `client`, which is scoped (#243) — use :func:`_stored_price` when the point
+    of the assertion is what the database holds rather than what this caller may see.
+    """
     url = "/admin/api/v1/models?include_tombstoned=true" if audit else "/admin/api/v1/models"
     rows = {r["id"]: r for r in client.get(url).json()}
     assert row_id in rows, f"row {row_id} absent from the listing (audit={audit})"
     return rows[row_id]
+
+
+def _stored_price(row_id: int) -> float | None:
+    """The row's stored input price, straight from the database — the ground truth for a refusal."""
+
+    async def _go() -> float | None:
+        async with get_session_factory()() as s:
+            row = await s.get(ServerModel, row_id)
+            assert row is not None
+            return row.cost_in_per_mtok
+
+    return asyncio.run(_go())
 
 
 def test_the_list_hides_dead_rows_and_names_the_reason_when_asked():
@@ -233,26 +289,114 @@ def test_delete_refuses_a_dead_row_rather_than_pretending_to_clear_it():
         c.delete("/admin/api/v1/servers/" + str(srv))
 
 
-def test_a_non_admin_cannot_reach_any_of_it():
-    """The surface stays admin-only, including the new route and the audit query: a price is an operator
-    setting, and the audit list covers every server in the fleet."""
+def test_a_non_admin_sees_their_own_rows_and_nothing_else():
+    """#243 moved this surface from admin-only to ownership-scoped. A normal user lists and prices the
+    rows on servers they own; a row on somebody else's machine answers 404 for them, the same way the
+    servers API hides an object that is not theirs, and the price stays exactly where it was."""
     tag = uuid.uuid4().hex[:8]
-    srv, row = _seed(f"cost-auth-{tag}", f"auth-model-{tag}")
+    admin_srv, admin_row = _seed(f"cost-admin-{tag}", f"admin-model-{tag}")
+    user_name = f"cost-owner-{tag}"
     with TestClient(app) as c:
         _login(c)
-        c.post("/users", data={"username": f"cost-peeping-{tag}", "password": "peepingpwd1",
-                               "csrf_token": _csrf(c)}, follow_redirects=False)
+        owner_id = _create_user(c, user_name)
+        c.patch(f"/admin/api/v1/models/{admin_row}", json={"cost_in_per_mtok": 3.0})
+    own_srv, own_row = _seed_for(owner_id, f"cost-own-{tag}", f"own-model-{tag}")
+
     with TestClient(app) as u:
-        u.get("/login")
-        assert u.post("/login", data={"username": f"cost-peeping-{tag}",
-                                      "password": "peepingpwd1",
-                                      "csrf_token": u.cookies.get("lr_csrf")},
-                      follow_redirects=False).status_code == 303
-        assert u.get("/admin/api/v1/models").status_code == 403
-        assert u.get("/admin/api/v1/models?include_tombstoned=true").status_code == 403
-        assert u.delete(f"/admin/api/v1/models/{row}/cost").status_code == 403
-        assert u.patch(f"/admin/api/v1/models/{row}",
-                       json={"cost_in_per_mtok": 1.0}).status_code == 403
+        _login_as(u, user_name)
+        ids = {r["id"] for r in u.get("/admin/api/v1/models").json()}
+        assert ids == {own_row}, "an owner's listing is their own servers, not the fleet"
+        assert admin_row not in {r["id"] for r in u.get(
+            "/admin/api/v1/models?include_tombstoned=true").json()}, \
+            "the audit query is scoped the same way — it is a wider view of *your* rows"
+
+        assert u.patch(f"/admin/api/v1/models/{own_row}",
+                       json={"cost_in_per_mtok": 0.5}).status_code == 200
+        assert u.delete(f"/admin/api/v1/models/{own_row}/cost").status_code == 200
+
+        assert u.patch(f"/admin/api/v1/models/{admin_row}",
+                       json={"cost_in_per_mtok": 1.0}).status_code == 404
+        assert u.delete(f"/admin/api/v1/models/{admin_row}/cost").status_code == 404
+        assert _stored_price(admin_row) == 3.0, "the refusal wrote nothing"
+
     with TestClient(app) as c:
         _login(c)
-        c.delete("/admin/api/v1/servers/" + str(srv))
+        c.delete("/admin/api/v1/servers/" + str(admin_srv))
+        c.delete("/admin/api/v1/servers/" + str(own_srv))
+
+
+def test_an_admin_reads_every_price_but_prices_only_their_own():
+    """The split the maintainer chose: fleet-wide read (an unpriced model is a hole in cost reporting),
+    owner-only write. An admin who *can* read a foreign row is refused with 403 and the rule, because
+    pretending the row does not exist would be a lie to somebody who can see it."""
+    tag = uuid.uuid4().hex[:8]
+    admin_srv, admin_row = _seed(f"cost-adm-{tag}", f"adm-model-{tag}")
+    with TestClient(app) as c:
+        _login(c)
+        owner_id = _create_user(c, f"cost-holder-{tag}")
+    foreign_srv, foreign_row = _seed_for(owner_id, f"cost-fgn-{tag}", f"fgn-model-{tag}")
+
+    with TestClient(app) as c:
+        _login(c)
+        ids = {r["id"] for r in c.get("/admin/api/v1/models").json()}
+        assert {admin_row, foreign_row} <= ids, "an admin still reads the whole fleet"
+
+        refused = c.patch(f"/admin/api/v1/models/{foreign_row}", json={"cost_in_per_mtok": 2.5})
+        assert refused.status_code == 403
+        assert "Only the server's owner may price a model on it" in refused.json()["detail"]
+        assert c.delete(f"/admin/api/v1/models/{foreign_row}/cost").status_code == 403
+        assert _stored_price(foreign_row) is None, "a 403 wrote nothing"
+
+        assert c.patch(f"/admin/api/v1/models/{admin_row}",
+                       json={"cost_in_per_mtok": 1.25}).status_code == 200
+
+        # #229 still outranks the ownership answer for an admin: a dead row says Gone, not Forbidden.
+        _tombstone_model(foreign_row)
+        assert c.patch(f"/admin/api/v1/models/{foreign_row}",
+                       json={"cost_in_per_mtok": 9.0}).status_code == 410
+
+        c.delete("/admin/api/v1/servers/" + str(admin_srv))
+
+    async def _drop() -> None:
+        async with get_session_factory()() as s:
+            srv = await s.get(Server, foreign_srv)
+            if srv is not None:
+                srv.deleted_at = utcnow()
+                s.add(srv)
+                await s.commit()
+
+    asyncio.run(_drop())
+
+
+def test_a_shared_server_contributes_no_prices_to_the_grantee():
+    """#206's rule applied to money: sharing a server makes its models routable for someone else, not
+    priceable or even visible as an editing surface."""
+    tag = uuid.uuid4().hex[:8]
+    with TestClient(app) as c:
+        _login(c)
+        owner_id = _create_user(c, f"cost-grantor-{tag}")
+        grantee_id = _create_user(c, f"cost-grantee-{tag}")
+    srv, row = _seed_for(owner_id, f"cost-shr-{tag}", f"shr-model-{tag}")
+
+    async def _grant() -> None:
+        async with get_session_factory()() as s:
+            s.add(ServerUser(server_id=srv, user_id=grantee_id))
+            await s.commit()
+
+    asyncio.run(_grant())
+    with TestClient(app) as g:
+        _login_as(g, f"cost-grantee-{tag}")
+        assert row not in {r["id"] for r in g.get("/admin/api/v1/models").json()}
+        assert g.patch(f"/admin/api/v1/models/{row}",
+                       json={"cost_in_per_mtok": 1.0}).status_code == 404
+    assert _stored_price(row) is None
+
+    async def _drop() -> None:
+        async with get_session_factory()() as s:
+            server = await s.get(Server, srv)
+            if server is not None:
+                server.deleted_at = utcnow()
+                s.add(server)
+                await s.commit()
+
+    asyncio.run(_drop())

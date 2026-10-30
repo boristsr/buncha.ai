@@ -116,6 +116,7 @@ from .login_guard import (
 from .name_checks import email_taken, free_server_name, server_name_taken, username_taken
 from .server_authority import (
     NODE_PREFERENCE,
+    PRICE_RULE,
     ServerChanges,
     describe,
     foreign_edit_refusal,
@@ -2429,7 +2430,8 @@ async def model_costs_page(
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
 ):
-    """Per-model prices, as money, grouped by server, filtered (#217).
+    """Per-model prices, as money, grouped by server, filtered (#217), at the caller's ownership
+    scope (#243).
 
     The page used to be one undifferentiated table over every ``ServerModel`` row: measured on the live
     fleet it listed 47 rows against the 22 models that actually exist, because the rows of soft-deleted
@@ -2438,17 +2440,23 @@ async def model_costs_page(
     discount spelled out beside it. ``?q=`` matches a model id or a server name, ``?server=`` narrows to
     one server, and ``?priced=priced|unpriced`` answers the question the wall could not — which of these
     have I actually priced.
+
+    Who sees what (#243): a normal user sees and edits the rows of servers they own; an administrator
+    reads the whole fleet — an unpriced model is a hole in fleet cost reporting, so an operator has to
+    be able to see it — and edits only the rows on servers they own. A foreign server's rows are listed
+    without an editor, so the page cannot offer a write its own rule refuses.
     """
-    if (resp := await _require_admin_page(request, user)) is not None:
-        return resp
-    pairs = (
-        await db.exec(
-            select(ServerModel, Server)
-            .join(Server, Server.id == ServerModel.server_id)
-            .where(ServerModel.deleted_at.is_(None), Server.deleted_at.is_(None))
-            .order_by(Server.name, ServerModel.model_id)
-        )
-    ).all()
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    stmt = (
+        select(ServerModel, Server)
+        .join(Server, Server.id == ServerModel.server_id)
+        .where(ServerModel.deleted_at.is_(None), Server.deleted_at.is_(None))
+        .order_by(Server.name, ServerModel.model_id)
+    )
+    if not user.is_admin:
+        stmt = stmt.where(Server.owner_id == user.id)
+    pairs = list((await db.exec(stmt)).all())
     total = len(pairs)
     priced_total = sum(1 for model_row, _ in pairs if _model_priced(model_row))
     # Chip list comes from the unfiltered set and in server-name order, so narrowing to one server
@@ -2477,7 +2485,7 @@ async def model_costs_page(
             continue
         group = by_id.get(srv.id)
         if group is None:
-            group = {"server": srv, "models": [], "priced": 0}
+            group = {"server": srv, "models": [], "priced": 0, "editable": srv.owner_id == user.id}
             by_id[srv.id] = group
             groups.append(group)
         group["models"].append(view)
@@ -2540,13 +2548,27 @@ async def model_costs_update(
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
 ):
-    if (resp := await _require_admin_page(request, user)) is not None:
-        return resp
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
     validate_csrf(request, csrf_token)
     target = _costs_page_url(back_q, back_server, back_priced)
     row = await db.get(ServerModel, row_id)
     if row is None:
         return await _redirect(request, target, category="error", message="Model row not found.")
+    # #243: a price is the server owner's to set. The page hides the editor on a foreign server, and
+    # this check is what makes hiding it a rule rather than a convenience — a posted form for a row
+    # the caller does not own is refused with the same sentence the API answers with.
+    server = await db.get(Server, row.server_id)
+    if server is None or server.deleted_at is not None:
+        return await _redirect(request, target, category="error",
+                               message="That model belongs to a deleted server, so nothing can be "
+                                       "priced on it (#229).")
+    if server.owner_id != user.id:
+        return await _redirect(request, target, category="error", message=PRICE_RULE)
+    if row.deleted_at is not None:
+        return await _redirect(request, target, category="error",
+                               message="That model is no longer advertised by its engine, so nothing "
+                                       "can be priced on it (#229).")
     # #203: "Clear" is an explicit affordance (`name=clear`), so an operator does not have to
     # blank three fields to unprice a model. The blank-means-unset contract is unchanged:
     # each individual field still clears by emptying it.

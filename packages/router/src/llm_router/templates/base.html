@@ -41,12 +41,14 @@
         <a href="/keys">Keys</a>
         <a href="/models">Models</a>
         <a href="/model-params">Params</a>
+        {# #243: pricing is an owner's right, so Costs sits with Params in the signed-in nav rather
+           than behind the admin block — a normal user prices the models on their own servers. #}
+        <a href="/model-costs">Costs</a>
         <a href="/virtual">Virtual</a>
         <a href="/analytics">Analytics</a>
         <a href="/requests">Requests</a>
         {% if user.is_admin %}
           <a href="/users">Users</a>
-          <a href="/model-costs">Costs</a>
           <a href="/settings">Settings</a>
         {% endif %}
         <a href="/profile">{{ user.username }}</a>

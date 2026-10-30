@@ -715,25 +715,35 @@ schema (`ServerCreate`, `KeyCreate`, `VirtualProfileCreate`, `UserCreate`, …).
   profiles too and wipes the grant rows in both directions.
 
 ### Model prices (`/models`)
-- `GET /models` → `ModelCostOut` rows: the priceable model rows only (#229) — a row whose model is
+- `GET /models` → `ModelCostOut` rows, at the caller's read scope (#243): the rows on servers you own,
+  and every server's rows for an administrator — knowing which models are unpriced is part of fleet cost
+  reporting, while the right to *write* a price stays the owner's. A server shared with you contributes
+  nothing (#206). Only priceable rows appear (#229) — a row whose model is
   tombstoned (#88) or whose server has been deleted is not listed, matching the Costs page since #217.
   `?include_tombstoned=true` is the audit query: it adds those dead rows back, with `deleted_at` naming
   the dead model and `server_deleted_at` the dead server, so a price that outlived a model can be found.
   Both are null on every row the default listing returns. Nothing is deleted — a dead row keeps its price.
 - `PATCH /models/{row_id}` `{cost_in_per_mtok, cost_cached_in_per_mtok, cost_out_per_mtok}` (routing
   tie-breaker only; the cached price #162 discounts the cached prompt tokens — the uncached premium is
-  `in − cached`). Partial: an omitted key or a null leaves the stored value, so this route sets prices
+  `in − cached`). **The server's owner only** (#243): an administrator gets no pricing rights on a
+  machine they do not own, so a price cannot be set — or cleared — by somebody else. Partial: an
+  omitted key or a null leaves the stored value, so this route sets prices
   and never clears one. Refusals (#229): `404` for an unknown id, `410 Gone` for a tombstoned model row
   or a row on a deleted server — pricing one used to answer 200 and write money nothing routes to.
+  Refusals (#243): `403` with the rule for an administrator pricing a foreign row (they can read it, so
+  `404` would be a lie), and `404` for anyone else, which is how this API hides an object that is not
+  theirs.
 - `DELETE /models/{row_id}/cost` clears all three prices on a live row and answers it back unpriced
   (#229). It is the API's only way to unprice anything; the Costs page's *Clear* button is the other,
-  and the two do the same thing. Same `404`/`410` refusals as `PATCH`.
+  and the two do the same thing. Same `404`/`410`/`403` refusals as `PATCH`.
 - The browser surface is the **Costs** page: rows grouped under the server that hosts them, live models
   only, each price printed as money (`$1.50`, `$0.0025`) with an em dash for unpriced, and the cached
   discount stated beside it (#217). `?q=` searches a model id or a server name, `?server=` narrows to one
   server, `?priced=priced|unpriced` answers which models carry a price. Editing sits behind a per-row
   *Edit prices* summary whose fields hold the stored value verbatim, so the money formatting can never
-  reprice a sub-cent price.
+  reprice a sub-cent price. The page is an owner page now (#243): a signed-in user sees the servers they
+  own, an administrator sees the whole fleet read-only and gets an editor only on the servers they own —
+  a foreign group is labelled read-only and posts to it are refused with the same sentence.
 
 ### Model generation params (`/model-params`) (#150, #152)
 - `GET /model-params` → `ModelParamsOut` rows `{id, server_id, model, params}`: every live model on
@@ -1233,6 +1243,14 @@ has advertised onto it yet, is skipped and counted (`config_model_costs_skipped`
 rather than inventing a `ServerModel` row the engine never advertised or failing the document:
 re-import once the fleet is online and the price applies. Import reports `costs_updated` /
 `costs_skipped`.
+
+**A price entry only lands on a server the importing account owns** (#243). `POST /config` is
+admin-only and writes without asking anybody, so left alone it was a door around the strict-owner
+rule: an entry naming somebody else's server is skipped, logged (`config_model_costs_skipped`,
+carrying the rule sentence) and counted in `costs_skipped`. A version 1 entry is fleet-wide within the
+importer's own fleet for the same reason — it reaches every live row of that model id *on servers this
+account owns* and nothing else. Set a price by running the import as the owning account, or with
+`PATCH /models/{row_id}` as that owner.
 
 `model_capabilities` (#64 facts, #144 round-trip) carries the capability overlay — the deployment
 facts no engine endpoint can report, so a fleet exported without it would have to be re-declared by

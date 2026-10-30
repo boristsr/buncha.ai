@@ -28,9 +28,11 @@ Refusals are explicit rather than silently clamped: a scripted caller (an agent,
 to learn that its change did not land. Silence would leave an operator believing a limit is 8 while
 the engine is running at 1.
 
-Fields the answer does not decide are left as they are and named on the ticket: per-model generation
-defaults (`/model-params`) and per-model pricing are not ordered as reduce-versus-increase, so this
-module does not gate them.
+Fields the 2026-10-29 answer did not order stayed ungated here until the 2026-10-30 review answered
+them: per-model generation defaults (`/model-params`) remain owner-or-admin — they change generation
+quality, not how a machine is used — and now record an edit like any other foreign change. Per-model
+pricing was ordered strictly: `PRICE_RULE` below makes a row's owner the only actor who may set it,
+which is why this module carries that sentence even though prices live on model rows, not server rows.
 """
 from __future__ import annotations
 
@@ -81,6 +83,17 @@ _TOKEN_RULE = (
     "agent authenticates with, so an admin issuing a new one silently disconnects the owner's "
     "container and takes over their connection. To stop a server without taking it over, disable "
     "it or revoke its token — revocation invalidates the current token without producing a new one."
+)
+
+# Per-model pricing is ordered too, and strictly (#243's "A, strict" answer): the server's owner
+# writes, an administrator gets no extra pricing rights, and the read side stays fleet-wide so cost
+# reporting can see which models are unpriced. One sentence, so the REST refusal, the page's flash
+# and the config import's skip log cannot drift.
+PRICE_RULE = (
+    "Only the server's owner may price a model on it (#243). A price decides what a routed request is "
+    "charged and how a virtual strategy's cost tie-break ranks the row, so it belongs to the owner of "
+    "that machine. An administrator may read every price and write the rows on servers they own; to "
+    "stop a server without repricing it, disable it or take it out of rotation."
 )
 
 

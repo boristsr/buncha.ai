@@ -17,7 +17,9 @@
     Prices print as money, with the exact stored value on hover; an em dash means the model is unpriced,
     not free. Beside a cached price the row says what it saves, or 'no discount' when the two input prices
     match, and says nothing where no cached price is set. Press <em>Edit prices</em> to change a row: the
-    field holds the stored value verbatim, so a sub-cent price stays exact (#217).
+    field holds the stored value verbatim, so a sub-cent price stays exact (#217). Only the owner of a
+    server may price the models on it (#243); an administrator reads every server's prices and edits the
+    servers they own.
   </p>
 
   {# #217: the wall becomes a workable list. One link builder so a filter never drops the other
@@ -63,6 +65,15 @@
       <h3>{{ group.server.name }} <span class="muted">#{{ group.server.id }}</span>
         <span class="muted substate">{{ group.models | length }} model{{ '' if group.models | length == 1 else 's' }}
           · {{ group.priced }} priced</span></h3>
+      {% if not group.editable %}
+        {# #243: an administrator reads the whole fleet but may only price servers they own, so a
+           foreign server's rows are shown read-only and the editor is not offered at all — a form
+           that could only ever be refused would read as a broken button. #}
+        <p class="muted hint">
+          Read-only: this server belongs to another account, and only its owner sets its prices (#243).
+          Disabling it or taking it out of rotation is still available to you.
+        </p>
+      {% endif %}
       {# #203's shape is kept: one price per column under its own header, no merged cell, and the
          no-JS `.table-scroll` wrapper so a long id cannot widen the page (#68). The Server column
          is gone because each table now sits under its server's heading. #}
@@ -74,7 +85,7 @@
               <th class="num" title="Dollars per million prompt tokens for this model on this server. An unset price prints an em dash: cost analytics then report this model as unpriced rather than as free.">Cost in ($/Mtok)</th>
               <th class="num" title="Dollars per million prompt tokens served from the engine's prompt cache (#66). Where the engine reports cached tokens, cost analytics price that slice here instead of at the full input rate; the hint beside the number is the saving against the input price.">Cost cached in ($/Mtok)</th>
               <th class="num" title="Dollars per million completion tokens for this model on this server.">Cost out ($/Mtok)</th>
-              <th title="Per-model price editing, behind a collapsed summary so the column reads as money rather than as 47 spinners. A closed box still submits, and whether each row is open is remembered per browser.">Actions</th>
+              <th title="Per-model price editing, behind a collapsed summary so the column reads as money rather than as 47 spinners. A closed box still submits, and whether each row is open is remembered per browser. It appears only on servers you own (#243): an administrator reads a foreign server's prices but cannot reprice them.">Actions</th>
             </tr>
           </thead>
           <tbody>
@@ -94,6 +105,7 @@
                 </td>
                 <td class="num money" title="Stored value: {{ m.stored.out or 'unset' }}">{{ m.money.out }}</td>
                 <td class="cost-actions">
+                  {% if group.editable %}
                   {# Editing lives behind a summary so the price column can be read as money instead
                      of as 47 spinners. Fields inside a closed details still submit (ui.js notes the
                      same on the params page), and the row's state is remembered per browser. #}
@@ -129,6 +141,10 @@
                       </div>
                     </form>
                   </details>
+                  {% else %}
+                    <span class="muted" title="Only this server's owner may set its prices (#243).">
+                      owner only</span>
+                  {% endif %}
                 </td>
               </tr>
             {% endfor %}

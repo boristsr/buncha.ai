@@ -462,8 +462,10 @@ async def import_config(
     applies, so an exported fleet stays re-importable. Answers per-section counters — `settings`,
     `servers_created`, `servers_updated`, `servers_skipped`, `profiles_created`,
     `profiles_updated`, `costs_updated`, `costs_skipped`, `capabilities_updated`,
-    `capabilities_skipped`. A skipped price entry names a server this instance does not have, or a
-    model no engine has advertised onto it yet (#253): re-import once the fleet is online.
+    `capabilities_skipped`. A skipped price entry names a server this instance does not have, a
+    model no engine has advertised onto it yet (#253), or a server this account does not own (#243 —
+    a price is the server owner's to set, and this route is otherwise a door around that rule):
+    re-import once the fleet is online, with the owning account running the import.
     """
     raw = await request.body()
     try:

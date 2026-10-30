@@ -11,6 +11,12 @@ had priced, and browser spinners on a money column. These tests pin the answers:
 with an em dash for unpriced, rows grouped under their server, live rows only, search and priced/unpriced
 filters, the cached discount stated where it belongs, the exact stored value kept in the edit field (and in
 the display's `title`) so formatting can never reprice anything, and a visible result after saving.
+
+#243 changed who the page is *for*: it was an admin page, and a price is now the server owner's to set.
+A normal user sees and edits the servers they own, an administrator reads the whole fleet and gets an
+editor only on servers they own, and a post naming a foreign row is refused with the rule instead of
+silently ignored. The last three tests here pin that, plus #229's dead-row refusal finally applying to
+the page as well as the API.
 """
 from __future__ import annotations
 
@@ -24,7 +30,7 @@ from sqlmodel import select
 from llm_router import models
 from llm_router.db import get_engine, get_session_factory
 from llm_router.main import app
-from llm_router.models import ConnectMode, Server, ServerModel, ShareScope, User
+from llm_router.models import ConnectMode, Server, ServerModel, ShareScope, User, utcnow
 from llm_router.security import hash_password
 
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
@@ -98,6 +104,38 @@ def _seed_row(model_id: str, **prices) -> tuple[int, int]:
     """One server hosting one model, the server named after the model (as before #217)."""
     srv = _server(model_id)
     return srv, _model(srv, model_id, **prices)
+
+
+USER_PASS = "costpagepwd1"
+
+
+def _other_user(client: TestClient, username: str) -> int:
+    """A normal account, so the page has a foreign server to be read-only about (#243)."""
+    r = client.post("/admin/api/v1/users", json={"username": username, "password": USER_PASS,
+                                                 "is_admin": False})
+    assert r.status_code == 201, r.text
+    return r.json()["id"]
+
+
+def _server_owned_by(owner_id: int, name: str) -> int:
+    async def _go() -> int:
+        factory = get_session_factory()
+        async with factory() as session:
+            srv = Server(owner_id=owner_id, name=name, connect_mode=ConnectMode.direct,
+                         engine_url="http://127.0.0.1:9/", share_scope=ShareScope.owner)
+            session.add(srv)
+            await session.commit()
+            await session.refresh(srv)
+            return srv.id
+
+    return asyncio.run(_go())
+
+
+def _login_as(client: TestClient, username: str) -> None:
+    client.get("/login")
+    assert client.post("/login", data={"username": username, "password": USER_PASS,
+                                       "csrf_token": client.cookies.get("lr_csrf")},
+                       follow_redirects=False).status_code == 303
 
 
 def _row_prices(row_id: int) -> tuple[float | None, float | None, float | None]:
@@ -429,4 +467,108 @@ def test_servers_page_model_table_formats_prices():
     assert '>Cost in / out ($/Mtok)</th>' in page
     assert "1,234.5678 / 0.0025" in page
     with TestClient(app) as c:
+        c.delete(f"/admin/api/v1/servers/{srv}")
+
+
+# ------------------------------------------------------------------ ownership (#243)
+def test_an_owner_sees_their_own_servers_and_prices_them():
+    """The page is no longer an admin page: a signed-in user reads the servers they own and edits them.
+    A foreign server is not merely uneditable here — it is absent, the same scope the API applies."""
+    tag = uuid.uuid4().hex[:8]
+    admin_srv, admin_model = f"costpg-a-{tag}", f"pgadmin-{tag}"
+    admin_row = _model(_server(admin_srv), admin_model, cost_in=9.0)
+    with TestClient(app) as c:
+        _login(c)
+        owner_id = _other_user(c, f"costpg-owner-{tag}")
+    own_srv = _server_owned_by(owner_id, f"costpg-own-{tag}")
+    own_row = _model(own_srv, f"pgown-{tag}")
+
+    with TestClient(app) as u:
+        _login_as(u, f"costpg-owner-{tag}")
+        page = u.get("/model-costs").text
+        assert f"costpg-own-{tag}" in page and admin_srv not in page
+        assert f'action="/model-costs/{own_row}"' in page, "their own row is editable"
+        assert 'action="/model-costs/99999999"' not in page
+
+        r = u.post(f"/model-costs/{own_row}", data={"cost_in": "0.4", "csrf_token": _csrf(u)},
+                   follow_redirects=False)
+        assert r.status_code == 303
+        assert _row_prices(own_row)[0] == 0.4
+
+        # A crafted post naming the admin's row is refused rather than silently ignored: the flash
+        # says who owns it, and the stored price is untouched.
+        refused = u.post(f"/model-costs/{admin_row}", data={"cost_in": "0.1",
+                                                            "csrf_token": _csrf(u)},
+                         follow_redirects=False)
+        assert refused.status_code == 303
+        assert _row_prices(admin_row)[0] == 9.0, "a normal user's POST cannot reach a foreign row"
+        assert "may price a model on it" in u.get("/model-costs").text, \
+            "the flash carries the rule (#243); the apostrophe is HTML-escaped, so match the rest"
+    with TestClient(app) as c:
+        _login(c)
+        c.delete(f"/admin/api/v1/servers/{admin_srv}")
+    with TestClient(app) as u:
+        _login_as(u, f"costpg-owner-{tag}")
+        u.delete(f"/admin/api/v1/servers/{own_srv}")
+
+
+def test_an_admin_reads_a_foreign_server_without_being_offered_an_editor():
+    """Fleet-wide read, owner-only write: the foreign group is listed with its money and a sentence
+    saying why it cannot be priced, and the editor is not rendered at all — a button that can only be
+    refused would read as a broken control."""
+    tag = uuid.uuid4().hex[:8]
+    with TestClient(app) as c:
+        _login(c)
+        owner_id = _other_user(c, f"costpg-fgn-{tag}")
+        admin_srv, admin_row = _seed_row(f"costpg-mine-{tag}")
+    foreign_srv = _server_owned_by(owner_id, f"costpg-foreign-{tag}")
+    foreign_row = _model(foreign_srv, f"costpg-foreign-model-{tag}", cost_in=2.5)
+
+    with TestClient(app) as c:
+        _login(c)
+        page = c.get("/model-costs").text
+        assert f"costpg-foreign-{tag}" in page, "an admin still reads the fleet"
+        assert "Read-only: this server belongs to another account" in page
+        assert f'action="/model-costs/{foreign_row}"' not in page
+        assert f'action="/model-costs/{admin_row}"' in page, "their own server keeps its editor"
+        assert "owner only" in page
+
+        # The hidden form is a rule, not a convenience: a crafted post is refused and writes nothing.
+        r = c.post(f"/model-costs/{foreign_row}",
+                   data={"cost_in": "1.0", "csrf_token": _csrf(c)}, follow_redirects=False)
+        assert r.status_code == 303
+        assert _row_prices(foreign_row)[0] == 2.5
+        assert "may price a model on it" in c.get(
+            "/model-costs").text, "the flash carries the same sentence the API answers with"
+
+    with TestClient(app) as c:
+        _login(c)
+        c.delete(f"/admin/api/v1/servers/{admin_srv}")
+    with TestClient(app) as u:
+        _login_as(u, f"costpg-fgn-{tag}")
+        u.delete(f"/admin/api/v1/servers/{foreign_srv}")
+
+
+def test_the_page_refuses_a_dead_row_the_way_the_api_does():
+    """#229's rule was enforced over the API but not the page, so the two disagreed about pricing a
+    model no engine advertises. The page now refuses it too, and leaves the stored price alone."""
+    tag = uuid.uuid4().hex[:8]
+    srv, row_id = _seed_row(f"costs-dead-{tag}", cost_in=1.5)
+    with TestClient(app) as c:
+        _login(c)
+        c.get("/model-costs")
+        async def _tombstone() -> None:
+            factory = get_session_factory()
+            async with factory() as session:
+                row = await session.get(ServerModel, row_id)
+                row.deleted_at = utcnow()
+                session.add(row)
+                await session.commit()
+
+        asyncio.run(_tombstone())
+        r = c.post(f"/model-costs/{row_id}", data={"cost_in": "7.0", "csrf_token": _csrf(c)},
+                   follow_redirects=False)
+        assert r.status_code == 303
+        assert _row_prices(row_id)[0] == 1.5
+        assert "no longer advertised by its engine" in c.get("/model-costs").text
         c.delete(f"/admin/api/v1/servers/{srv}")

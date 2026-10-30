@@ -15,6 +15,9 @@ used since #144. Four rules this suite pins:
   field is what lets a reader tell the two shapes apart.
 * **An entry ahead of the fleet is skipped and counted**, not fatal and never an invented
   `ServerModel` row, exactly like the capability section.
+* **A price entry only lands on a server the importing account owns** (#243). This route is admin-only
+  and writes without asking anybody, so without that check it would be a door around the strict-owner
+  rule; a version 1 entry is fleet-wide within the importer's own fleet for the same reason.
 """
 from __future__ import annotations
 
@@ -53,10 +56,22 @@ async def _admin_id() -> int:
         return admin.id
 
 
-async def _add_server(name: str) -> int:
+async def _add_user(username: str) -> int:
+    """A normal account, so an import has somebody else's server to refuse (#243)."""
     async with get_session_factory()() as session:
-        srv = Server(owner_id=await _admin_id(), name=name, connect_mode=ConnectMode.direct,
-                     engine_url=DEAD_ENGINE)
+        user = User(username=username, password_hash=hash_password("foreignpwd1"), is_admin=False)
+        session.add(user)
+        await session.commit()
+        assert user.id is not None
+        return user.id
+
+
+async def _add_server(name: str, owner_id: int | None = None) -> int:
+    """A server and its owner. `owner_id` defaults to the bootstrap admin, who runs every import
+    here, so the default is the *allowed* case and passing an id makes it the foreign one."""
+    async with get_session_factory()() as session:
+        srv = Server(owner_id=owner_id or await _admin_id(), name=name,
+                     connect_mode=ConnectMode.direct, engine_url=DEAD_ENGINE)
         session.add(srv)
         await session.commit()
         assert srv.id is not None
@@ -368,6 +383,64 @@ def test_a_price_on_a_dead_row_is_refused_as_a_skip_not_a_write():
             assert asyncio.run(_prices(a, f"{model}-deadrow"))["in"] == 7.0
     finally:
         _drop([a, gone])
+
+
+def test_an_entry_naming_a_server_the_importer_does_not_own_is_skipped():
+    """#243's strict-owner rule would have a door around it if this route kept writing prices without
+    asking: `POST /config` is admin-only, so an entry naming another account's server is skipped and
+    counted, and the owning account's own entry still lands."""
+    suffix = uuid.uuid4().hex[:8]
+    mine, theirs = f"cfgcostmine-{suffix}", f"cfgcosttheirs-{suffix}"
+    model = f"costmodel-{suffix}"
+
+    async def _go() -> None:
+        await _ensure_tables()
+        foreign = await _add_user(f"cfgcostowner-{suffix}")
+        await _add_model(await _add_server(mine), model)
+        await _add_model(await _add_server(theirs, owner_id=foreign), model,
+                         prices={"in": 5.0, "out": 9.0})
+
+    asyncio.run(_go())
+    try:
+        with TestClient(app) as c:
+            _login(c)
+            result = _import(c, {"model_costs": [
+                {"server": mine, "model": model, "cost_in_per_mtok": 0.6},
+                {"server": theirs, "model": model, "cost_in_per_mtok": 0.6},
+            ]})
+            assert result["costs_updated"] == 1
+            assert result["costs_skipped"] == 1
+            assert asyncio.run(_prices(mine, model))["in"] == 0.6
+            assert asyncio.run(_prices(theirs, model)) == {"in": 5.0, "cached": None, "out": 9.0}, \
+                "the refused entry wrote nothing to the foreign row"
+    finally:
+        _drop([mine, theirs])
+
+
+def test_a_version_1_entry_reaches_only_the_importers_own_rows():
+    """Fleet-wide means the importer's fleet (#243): a bare-id entry prices every live row *on servers
+    this account owns*, and a twin on somebody else's machine keeps its number."""
+    suffix = uuid.uuid4().hex[:8]
+    mine, theirs = f"cfgcostv1mine-{suffix}", f"cfgcostv1theirs-{suffix}"
+    model = f"costmodel-{suffix}"
+
+    async def _go() -> None:
+        await _ensure_tables()
+        foreign = await _add_user(f"cfgcostv1owner-{suffix}")
+        await _add_model(await _add_server(mine), model, prices={"in": 0.2})
+        await _add_model(await _add_server(theirs, owner_id=foreign), model, prices={"in": 8.0})
+
+    asyncio.run(_go())
+    try:
+        with TestClient(app) as c:
+            _login(c)
+            result = _import(c, {"version": 1, "model_costs": [
+                {"model": model, "cost_in_per_mtok": 0.9}]})
+            assert result["costs_updated"] == 1
+            assert asyncio.run(_prices(mine, model))["in"] == 0.9
+            assert asyncio.run(_prices(theirs, model))["in"] == 8.0
+    finally:
+        _drop([mine, theirs])
 
 
 def test_an_older_document_without_the_section_changes_nothing():

@@ -50,6 +50,7 @@ from ..proxy.ssrf import validate_engine_url
 from ..settings_runtime import SettingPolicyError, set_runtime_setting
 from .name_checks import server_name_taken
 from .server_authority import (
+    PRICE_RULE,
     ServerChanges,
     describe,
     record_edit,
@@ -503,7 +504,9 @@ async def _apply_virtual(db: AsyncSession, section: Any, admin_id: int, result: 
         await db.commit()
 
 
-async def _apply_costs(db: AsyncSession, section: Any, result: dict[str, int]) -> None:
+async def _apply_costs(
+    db: AsyncSession, section: Any, result: dict[str, int], *, actor_id: int
+) -> None:
     """Apply the `model_costs` section (§10.1, #253).
 
     A version-2 entry names its server and writes only the row it names: a price belongs to a model
@@ -512,6 +515,12 @@ async def _apply_costs(db: AsyncSession, section: Any, result: dict[str, int]) -
     attributing its number to a server the file never named would be inventing a fact. What version 1
     no longer reaches is a tombstoned row or a row on a deleted server (#229's rule), which is the
     half of the old bug that billed a live server from a row nothing routes to.
+
+    **Prices are the importing account's to set (#243).** This route is admin-only and writes without
+    asking anybody, so without this check it would be a door around the strict-owner rule: an entry
+    naming a server the importer does not own is skipped and counted, exactly as the capability section
+    skips a server it cannot find, rather than failing the document or repricing someone else's
+    machine. A version-1 fleet-wide entry therefore reaches only the importer's own live rows.
 
     Entries are skipped rather than fatal in the two ways an import legitimately runs ahead of the
     fleet — the server is not in this instance yet, the model has not been discovered onto it yet —
@@ -538,6 +547,11 @@ async def _apply_costs(db: AsyncSession, section: Any, result: dict[str, int]) -
                             reason="unknown server")
                 result["costs_skipped"] += 1
                 continue
+            if server.owner_id != actor_id:
+                log.warning("config_model_costs_skipped", server=server_name, model=model,
+                            reason=PRICE_RULE)
+                result["costs_skipped"] += 1
+                continue
             rows = (await db.exec(select(ServerModel).where(
                 ServerModel.server_id == server.id,
                 ServerModel.model_id == model,
@@ -549,22 +563,24 @@ async def _apply_costs(db: AsyncSession, section: Any, result: dict[str, int]) -
                 result["costs_skipped"] += 1
                 continue
         else:
-            # Version 1, fleet-wide by definition. Live rows only: a tombstoned row is #229's
+            # Version 1, fleet-wide by definition — but fleet-wide means the *importer's* fleet
+            # (#243): a price is the server owner's to set, so a foreign server's rows are out of
+            # reach whatever the document's version. Live rows only: a tombstoned row is #229's
             # refusal, and a row whose server has been deleted has nothing to bill.
-            live_ids = {
+            owned_ids = {
                 s.id for s in (
                     await db.exec(select(Server).where(Server.deleted_at.is_(None)))
-                ).all() if s.id is not None
+                ).all() if s.id is not None and s.owner_id == actor_id
             }
             rows = [
                 row for row in (await db.exec(select(ServerModel).where(
                     ServerModel.model_id == model,
                     ServerModel.deleted_at.is_(None),
-                ))).all() if row.server_id in live_ids
+                ))).all() if row.server_id in owned_ids
             ]
             if not rows:
                 log.warning("config_model_costs_skipped", model=model,
-                            reason="no live row carries this model id")
+                            reason="no live row on a server this account owns carries this model id")
                 result["costs_skipped"] += 1
                 continue
         for row in rows:
@@ -648,7 +664,8 @@ async def apply_config(cfg: dict[str, Any], *, admin_id: int) -> dict[str, int]:
 
     The counts distinguish what landed from what was refused: `costs_skipped` and
     `capabilities_skipped` (#253, #144) are entries this instance could not attach a row to yet —
-    a server that is not registered here, or a model no engine has advertised onto it yet. Nothing
+    a server that is not registered here, or a model no engine has advertised onto it yet. A price
+    entry naming a server this account does not own is refused the same way (#243). Nothing
     is deleted, and re-importing once the fleet is online applies the refused entries instead.
     """
     result = {
@@ -669,7 +686,7 @@ async def apply_config(cfg: dict[str, Any], *, admin_id: int) -> dict[str, int]:
     async with factory() as db:
         await _apply_servers(db, cfg.get("servers"), admin_id, result)
         await _apply_virtual(db, cfg.get("virtual_profiles"), admin_id, result)
-        await _apply_costs(db, cfg.get("model_costs"), result)
+        await _apply_costs(db, cfg.get("model_costs"), result, actor_id=admin_id)
         await _apply_capabilities(db, cfg.get("model_capabilities"), result)
     return result
 
