@@ -376,6 +376,79 @@ def test_spike_needs_both_the_absolute_floor_and_the_relative_factor(monkeypatch
     assert cap.events == []
 
 
+def test_the_floor_is_a_per_minute_rate_whatever_the_window(monkeypatch):
+    """#235: widening the window steadies the reading instead of quietly softening the floor.
+
+    60 rows inside a 300 s window is 12 requests per minute, so a 20 rpm floor must not alert
+    on it. The old comparison tested the raw window count against `notify_spike_min_rpm`, so a
+    deliberately widened window became exactly `window / 60` times more permissive than the
+    setting's name promises — and the event's `baseline_rpm` reported a per-window count as a
+    per-minute rate. The same settings still alert once the traffic really is above the floor.
+    """
+    _ensure_tables()
+    _clear_request_logs()
+    bus = _fresh_bus(monkeypatch)
+    cap = Capture()
+    bus.register(cap)
+    detector = TrafficSpikeDetector(bus)
+
+    async def _tick() -> None:
+        await detector.tick()
+        await bus.drain()
+
+    with _settings(notify_spike_window_s=300, notify_spike_cooldown_s=0):
+        asyncio.run(_tick())  # quiet window → baseline 0/min
+        _seed_logs(60, 5)     # 60 rows over 300 s = 12 rpm, under the 20 rpm floor
+        asyncio.run(_tick())
+        assert cap.events == []  # this is what used to alert
+
+        _clear_request_logs()
+        _seed_logs(120, 5)    # 120 rows over the same window = 24 rpm: genuinely a spike
+        asyncio.run(_tick())
+        assert len(cap.events) == 1
+        spike = cap.events[0]
+        # The event still carries the raw count, which is truthful beside the window length.
+        assert (spike.requests, spike.window_s) == (120, 300)
+
+
+def test_a_runtime_window_change_leaves_the_baseline_on_one_scale(monkeypatch):
+    """#235: the baseline deque holds rates, not raw counts, because it outlives a settings edit.
+
+    `_history` is 15 windows held in memory, so counts taken over a 300 s window would be
+    averaged and then read as a per-minute baseline after the operator shortens the window —
+    a comparison wrong for up to fifteen windows after the edit. Normalising where the window
+    is appended, rather than only where it is compared, is what makes the history safe.
+    """
+    _ensure_tables()
+    _clear_request_logs()
+    bus = _fresh_bus(monkeypatch)
+    cap = Capture()
+    bus.register(cap)
+    detector = TrafficSpikeDetector(bus)
+
+    async def _tick() -> None:
+        await detector.tick()
+        await bus.drain()
+
+    with _settings(notify_spike_window_s=300, notify_spike_cooldown_s=0):
+        asyncio.run(_tick())   # quiet → 0/min recorded as the baseline
+        _seed_logs(150, 5)     # 150 rows over 300 s = 30 rpm, over the floor → spike
+        asyncio.run(_tick())
+        assert len(cap.events) == 1
+        assert cap.events[0].baseline_rpm == 0.0  # nothing earlier to compare against
+        _clear_request_logs()
+
+    with _settings(notify_spike_window_s=60, notify_spike_cooldown_s=0):
+        _seed_logs(90, 5)      # 90 rows over the new 60 s window = 90 rpm
+        asyncio.run(_tick())
+        assert len(cap.events) == 2
+        spike = cap.events[1]
+        # The carried baseline is the mean of 0/min and 30/min — not of 0 and 150 raw rows,
+        # which would have demanded 225 rpm and alerted nothing.
+        assert spike.baseline_rpm == 15.0
+        assert (spike.requests, spike.window_s) == (90, 60)
+
+
 # --------------------------------------------------------------------------- signup event
 def test_pending_signup_queues_a_registration_event(monkeypatch):
     bus = _fresh_bus(monkeypatch)

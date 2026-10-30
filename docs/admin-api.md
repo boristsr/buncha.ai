@@ -961,7 +961,11 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   switch, `notify_disabled_providers` (providers off by name), bus cadence + storm guards
   (`notify_check_interval_s`, `notify_rate_limit_per_min` — `notify_queue_max` is **not** among them:
   the bus queue is sized once at construction, so it is boot-only and a PUT naming it is refused), traffic-spike
-  detection (`notify_spike_window_s` / `_factor` / `_min_rpm` / `_cooldown_s`), event gating
+  detection (`notify_spike_window_s` / `_factor` / `_min_rpm` / `_cooldown_s`) — the detector counts log rows in
+  the trailing window and then divides that count by the window's length, so `_min_rpm` and the event's
+  `baseline_rpm` are per minute at any window rather than per window (#235): widening the window steadies the
+  reading without quietly softening the floor. The event's `requests` stays the raw count over the window, which
+  is truthful beside `window_s`. Event gating
   (`notify_status_enabled`, `notify_signup_enabled`, `notify_login_storm_enabled` (#244),
   `notify_server_edit_enabled` (#243 — notifies a server's owner when an administrator changes it),
   `notify_servers` allow-list — empty = every
