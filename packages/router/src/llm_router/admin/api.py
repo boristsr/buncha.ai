@@ -37,6 +37,7 @@ from ..schemas.admin import (
 from ..security import new_invite_code
 from ..settings_runtime import (
     RUNTIME_SETTINGS,
+    SettingPolicyError,
     clear_runtime_setting,
     defaults,
     get_runtime_overrides,
@@ -290,7 +291,7 @@ async def expire_invite(
 async def read_settings(admin: User = Depends(require_admin)) -> SettingsOut:
     """The runtime-editable settings, as three maps (admin only).
 
-    `effective` is the current value of every runtime-editable key — 75 of the router's 98 settings
+    `effective` is the current value of every runtime-editable key — 76 of the router's 99 settings
     fields; `overrides` holds only those changed at runtime, which are persisted in the database and
     therefore survive a restart; `defaults` is what a reset restores, i.e. the environment and
     startup values. Secrets and boot-only fields (the two signing secrets, the data dir, host and
@@ -315,7 +316,10 @@ async def update_settings(
 
     A key outside the runtime-editable list is 422 ``Unknown setting: <key>``, and a value of the
     wrong type or outside that key's bounds is 422 ``Invalid value for <key>: …`` — which names the
-    parameter the caller sent and never a value the router holds (#195). Secrets and boot-only
+    parameter the caller sent and never a value the router holds (#195). A value refused because of
+    **another** key's value is 422 with the pair rule's own message (#208: keyless access cannot be
+    turned on while ``rate_limit_per_ip_unauth_per_min`` is 0, nor that cap set to 0 while keyless
+    access is on). Secrets and boot-only
     fields are not writable here at all. The body is a partial merge: keys you leave out keep their
     value, and sending ``null`` for a key **clears** its runtime override so it reverts to its
     environment or startup value (#121, mirroring the Settings page's Reset). Overrides are
@@ -337,6 +341,10 @@ async def update_settings(
                 await clear_runtime_setting(key)
             else:
                 await set_runtime_setting(key, value)
+        except SettingPolicyError as exc:
+            # #208: a refused pair, not a bad value. The detail names both keys and the fix, since
+            # "Invalid value for allow_anonymous_access" would point a caller at the wrong knob.
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         except (ValueError, TypeError) as exc:
             # #195: the envelope names the parameter the caller sent, never a value the router
             # holds — `exc` text carries only what was submitted, so no secret can ride out of it.

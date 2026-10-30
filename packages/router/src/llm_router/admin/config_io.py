@@ -47,7 +47,7 @@ from ..models import (
 )
 from ..names import SLUG_HINT, is_slug
 from ..proxy.ssrf import validate_engine_url
-from ..settings_runtime import set_runtime_setting
+from ..settings_runtime import SettingPolicyError, set_runtime_setting
 from .name_checks import server_name_taken
 from .server_authority import (
     ServerChanges,
@@ -262,6 +262,13 @@ async def _apply_settings(section: Any, result: dict[str, int]) -> None:
         try:
             await set_runtime_setting(str(key), value)
             result["settings"] += 1
+        except SettingPolicyError as exc:
+            # #208's pair rule is the one refusal whose reason is worth keeping: an import that
+            # skips keyless access because the address cap is 0 is otherwise indistinguishable from
+            # a typo'd key.
+            get_logger("config").warning(
+                "config_setting_skipped", key=str(key), reason=str(exc)
+            )
         except (KeyError, ValueError, TypeError):
             get_logger("config").warning("config_setting_skipped", key=str(key))
 

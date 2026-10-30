@@ -47,7 +47,7 @@ source with **unknown names ignored** (`config.py:20-29`). A misspelled variable
 boot: it silently does nothing, so check `GET /admin/api/v1/settings` after setting one. `.env.example`
 is the annotated list of the variables an operator normally touches.
 
-Of the 98 settings fields, 75 are runtime-editable — settable on the Settings page or through
+Of the 99 settings fields, 76 are runtime-editable — settable on the Settings page or through
 `PUT /admin/api/v1/settings` with no restart — and a key outside that set is refused with
 `422 Unknown setting: <key>` (`admin/api.py`, whitelist `settings_runtime.py`).
 `GET /admin/api/v1/settings` returns exactly the runtime-editable set, so it is also how you tell the
@@ -84,6 +84,7 @@ Key variables:
 | `LLM_ROUTER_ALLOW_PRIVATE_ENGINE_URLS` | `true` | Direct-mode SSRF guard (§11, `docs/security.md`). **Runtime-editable**, and the Settings page carries it: setting it `false` closes private/loopback engine URLs without a restart. Link-local, cloud-metadata, multicast and unspecified ranges are blocked regardless. |
 | `LLM_ROUTER_ALLOW_PUBLIC_SIGNUP` | `true` | Runtime-editable. `true` lets visitors submit a signup with no invite code; `false` gates every account behind an invite code. |
 | `LLM_ROUTER_SIGNUP_AUTO_APPROVE` | `false` | Runtime-editable (#39). `true` makes a codeless signup an active account immediately instead of a pending request an admin approves. Invite codes always pre-approve either way. |
+| `LLM_ROUTER_ALLOW_ANONYMOUS_ACCESS` | `false` | Runtime-editable (#208). Serving `/v1` without a client key. Refused while `LLM_ROUTER_RATE_LIMIT_PER_IP_UNAUTH_PER_MIN` is `0`, in both directions, and the read path re-checks the pair per request so an uncapped keyless surface cannot survive a config import or a direct database edit. `docs/security.md` §7 states what a keyless caller may reach. |
 | `LLM_ROUTER_EMAIL_CHECK_DELIVERABILITY` | `true` | Boot-only. A signup email's domain must resolve (MX, or an A/AAAA per RFC 5321 §5); fails *open* on a transient DNS error so a resolver outage never blocks a genuine signup. `false` validates syntax only — the right setting for an offline deploy with no DNS. |
 | `LLM_ROUTER_CORS_ALLOW_ORIGINS` | unset | Boot-only (#118): the middleware is built at startup, so the Settings page cannot change it. Empty mounts no CORS middleware at all. See `docs/api.md` §9 for what a non-empty list grants, and `.env.example` for the JSON shape. |
 | `LLM_ROUTER_MAX_REQUEST_BODY_BYTES` | `67108864` (64 MiB) | Runtime-editable. Oversized bodies are refused with `413` before buffering; interacts with the tunnel (§5, `docs/api.md`). |

@@ -936,7 +936,7 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   override and reverts to the env/startup default — the REST counterpart of the settings page's
   per-field Reset (#121).
   Unknown keys are rejected with `422` (`admin/api.py`). The whitelist is
-  `RUNTIME_SETTINGS` (`settings_runtime.py`): **75 of the 98 settings fields**, and
+  `RUNTIME_SETTINGS` (`settings_runtime.py`): **76 of the 99 settings fields**, and
   `GET /settings` returns exactly that set, so it is also how you tell a runtime-editable key from a
   boot-only one. The families are: the notification bus below, the queue and admission guards
   (`queue_global_depth`, `queue_wait_timeout_s`, `queue_per_server_factor`,
@@ -945,7 +945,8 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   warm-handoff gate (`warm_*`, #103/#180/#181), failover
   and scoring (`failover_backoff_s`, `score_w_*`, `node_fast_tps_threshold`), access and sharing
   (`allow_public_signup`, `signup_auto_approve`, `ip_allowlist`, `trust_forwarded_for`,
-  `allow_private_engine_urls` — security-relevant and deliberately editable without a restart),
+  `allow_private_engine_urls`, `allow_anonymous_access` — security-relevant and deliberately
+  editable without a restart; keyless access is refused while the keyless address cap is 0, #208),
   the failed-sign-in guard on the admin panel (`login_fail_threshold`, `login_fail_window_s`,
   `login_backoff_max_s`, `login_ip_limit_per_min`, #244 — tightened during an incident without a
   restart, per `docs/security.md` §4),

@@ -92,6 +92,7 @@ from ..security import (
 from ..settings_runtime import (
     RUNTIME_SETTINGS,
     SETTING_LABELS,
+    SettingPolicyError,
     clear_runtime_setting,
     defaults,
     env_var_name,
@@ -3035,6 +3036,9 @@ _ROUTING_HELP: dict[str, str] = {
     "rate_limit_per_key_per_min": "Optional cap on each client key's request rate, counted as a token bucket that refills to this many requests per minute. 0 turns the limit off. A key past the cap is answered 429 + Retry-After. The check runs where the key is authenticated, so it covers every inference endpoint, and it counts per router process.",
     "rate_limit_per_ip_unauth_per_min": "Per-source-address cap on requests that carry no API key, or a key that does not resolve (#212). The address is charged before the database lookup a bad credential triggers, and gets the request back when a key turns out to be valid — so a working key is never throttled for the address it arrives from, while guessing and keyless flooding cost something. 0 turns it off; the default is deliberately generous so only a flood is capped. A capped address is answered 429 + Retry-After. Counted per router process, and the address follows the existing trust rule: X-Forwarded-For is believed only when `trust_forwarded_for` is on.",
     "rate_limit_per_ip_per_min": "Optional cap on requests from one source address once the key has authenticated. Off by default, because one address is frequently a whole office behind a NAT or a single proxy exit and everyone there shares the bucket. While it is off, an address using many keys is limited only by each key's own bucket. Checked after the per-key cap, so a legitimate client's rejection still names its key's limit. 0 turns it off; counted per router process.",
+    # #208: keyless access is an admission decision, so it sits beside the admission limits — and the
+    # refusal below is why: the cap two rows up is what makes this knob safe to turn on at all.
+    "allow_anonymous_access": "Serve inference requests that carry no API key. Off by default, and turning it on is refused while the unauthenticated address limit below is 0 — keyless traffic that no bucket bounds is exactly what this must never create. When on, a keyless request reaches only servers whose sharing is set to everyone: another account runs invisible to it, its own specifically shared servers stay private, and a virtual profile cannot be requested without an account. Such a request queues behind every request that carries a key, whatever the client tries to claim in its priority header, so it is the first traffic to time out when a server is saturated. Both doors accept it, and the realtime session does not: one keyless session would hold a server slot for minutes. Its request rows carry no key and no account, so the Requests page reads them as anonymous rather than as an unnamed account.",
     "health_check_interval_s": "How often the router probes each server's GET /v1/models to check it is alive.",
     "health_failure_threshold": "Consecutive failed health probes before a server is marked degraded and excluded from routing until it recovers.",
     "warm_guard_enabled": "On a single-model server, hold the first request for a model until the engine has it loaded: read the engine's own load state where it publishes one, otherwise send a tiny warm-up request first. Client traffic never lands in the window where the engine rejects everything, so a model still warming is refused with 503 model_warming + Retry-After instead of reaching those instant errors. Turn off to route exactly as before #103.",
@@ -3144,9 +3148,11 @@ _ROUTING_GROUPS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
     ),
     (
         "queueing", "Queueing & admission",
-        "How many requests the router holds, where they wait, and when it refuses instead of queueing.",
+        "Who may be admitted without a credential (#208), how many requests the router holds, where "
+        "they wait, and when it refuses instead of queueing.",
         (
             "queue_global_depth", "queue_per_server_factor", "queue_wait_timeout_s",
+            "allow_anonymous_access",
             "rate_limit_per_key_per_min", "rate_limit_per_ip_unauth_per_min",
             "rate_limit_per_ip_per_min", "family_affinity_max_wait_s",
             "cancel_queued_on_disconnect", "client_disconnect_poll_s",
@@ -3357,6 +3363,11 @@ async def settings_update(
             continue
         try:
             action = await set_or_clear_runtime_setting(key, form[key])
+        except SettingPolicyError as exc:
+            # #208: this refusal is about a *pair* of settings, so the flash has to say which two
+            # and what to do — "Invalid value for allow_anonymous_access" would send an operator to
+            # the wrong card.
+            return await _redirect(request, "/settings", category="error", message=str(exc))
         except (ValueError, TypeError):
             return await _redirect(request, "/settings", category="error", message=f"Invalid value for {key}.")
         if action == "set":

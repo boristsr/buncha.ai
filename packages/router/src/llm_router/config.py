@@ -226,6 +226,16 @@ class Settings(BaseSettings):
     # explicit operator choice. Address resolution follows `trust_forwarded_for`.
     rate_limit_per_ip_unauth_per_min: int = 60
     rate_limit_per_ip_per_min: int = 0
+    # Keyless access to the inference API (#208). Off by default: a request with no credential
+    # keeps answering 401 `missing_key` exactly as before. When on, such a request is admitted as
+    # an anonymous principal that can reach only servers shared with everyone — never another
+    # account's `owner` or `specific` server, never a virtual profile — and it queues below every
+    # credentialed request.
+    # It refuses to turn on while `rate_limit_per_ip_unauth_per_min` is 0, and the read path
+    # checks both again per request: keyless traffic no bucket bounds is precisely the traffic
+    # this setting must never create (#208's answer on #212). The unauthenticated address bucket is
+    # the abuse control, not an extra knob — it already charges every keyless request.
+    allow_anonymous_access: bool = False
     # Health checks (§11): probe GET /v1/models every interval; this many consecutive
     # probe failures marks a server degraded (excluded from routing) until it recovers.
     health_check_interval_s: float = 60.0

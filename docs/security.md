@@ -464,6 +464,29 @@ LLM_ROUTER_RATE_LIMIT_PER_IP_UNAUTH_PER_MIN=60   # keyless / bad-key traffic per
 LLM_ROUTER_RATE_LIMIT_PER_IP_PER_MIN=0           # credentialed traffic per address; opt-in
 ```
 
+### Keyless inference requests (`allow_anonymous_access`, #208)
+
+`allow_anonymous_access` (default **off**) is the switch for serving `/v1` without a client key.
+While it is off the answer is unchanged: `401 authentication_error / missing_key` on every HTTP door
+and on the realtime socket.
+
+The setting **cannot be turned on while `rate_limit_per_ip_unauth_per_min` is `0`**, and that cap
+cannot be set to `0` while keyless access is on: an unbounded-by-address keyless surface is exactly
+what this setting must never create. The pair is checked again where traffic is decided, not only
+where the checkbox is saved, so a database written by an older release, a direct edit, or a partial
+config import cannot leave keyless traffic running uncapped — startup logs `anonymous_access_left_off`
+and keeps answering the old `401`. The unauthenticated address bucket is the abuse control: it already
+charges every keyless request before routing is reached, so an anonymous flood pays for the same
+lookup a guessed key pays for.
+
+A refused pair is a distinct answer on both save paths: the Settings page flashes the rule in plain
+words, and `PUT /admin/api/v1/settings` returns `422` with the same message naming both keys. A config
+import skips the key and logs `config_setting_skipped` with the reason.
+
+```bash
+LLM_ROUTER_ALLOW_ANONYMOUS_ACCESS=true   # refused unless the unauthenticated address cap is above 0
+```
+
 ---
 
 ## 8. Client IP allow list

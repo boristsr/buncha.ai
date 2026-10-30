@@ -54,6 +54,9 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     # authenticated traffic (opt-in, since one address may be a whole office).
     "rate_limit_per_ip_unauth_per_min": (int, 0, 1_000_000),
     "rate_limit_per_ip_per_min": (int, 0, 1_000_000),
+    # #208: keyless /v1 access, read per request. Its own guard is not a range but a pair — see
+    # `SettingPolicyError` — because the knob is only safe beside the bucket above.
+    "allow_anonymous_access": (bool, None, None),
     "health_check_interval_s": (float, 1.0, 3600.0),
     "health_failure_threshold": (int, 1, 100),
     # Slow-response guard (#221): read per request, so the threshold can be tightened to hunt a
@@ -169,6 +172,7 @@ SETTING_LABELS: dict[str, str] = {
     "rate_limit_per_key_per_min": "Rate limit per key",
     "rate_limit_per_ip_unauth_per_min": "Rate limit per address, unauthenticated",
     "rate_limit_per_ip_per_min": "Rate limit per address",
+    "allow_anonymous_access": "Allow keyless inference requests",
     "health_check_interval_s": "Health check interval",
     "health_failure_threshold": "Health failure threshold",
     "slow_response_log_ms": "Slow response log threshold",
@@ -224,6 +228,64 @@ SETTING_LABELS: dict[str, str] = {
     "signup_auto_approve": "Auto-approve signups",
     "server_name": "Server name",
 }
+
+
+class SettingPolicyError(ValueError):
+    """A well-formed value refused because of **another** setting's value (#208).
+
+    Distinct from a `_coerce` failure, which is about one key's own type and bounds: this is a pair
+    rule, so the message has to name both keys and say what to do, and every save path surfaces it
+    as written instead of the generic "invalid value" line. It subclasses `ValueError` so a caller
+    that only distinguishes "refused" from "accepted" (the config importer, for instance) still
+    refuses it.
+    """
+
+    def __init__(self, key: str, message: str) -> None:
+        super().__init__(message)
+        self.key = key
+
+
+# The two keys #208 binds together: keyless access is only allowed while a bucket bounds it.
+ANON_KEY = "allow_anonymous_access"
+ANON_GUARD_KEY = "rate_limit_per_ip_unauth_per_min"
+
+
+def anonymous_access_allowed(settings: Any) -> bool:
+    """Whether this process may admit a request with no credential (#208).
+
+    One read for both the save-time refusal and the request path, because both must ask the same
+    question: is the knob on **and** is keyless traffic bounded by source address. A deployment
+    whose rows say "on" while the bucket is off gets False — the pair rule is enforced where the
+    traffic is decided, not only where the checkbox is saved, so an override applied by an older
+    release, a direct database edit, or a partial `POST /config` cannot leave keyless traffic
+    running uncapped.
+    """
+    return bool(getattr(settings, ANON_KEY, False)) and int(
+        getattr(settings, ANON_GUARD_KEY, 0)
+    ) > 0
+
+
+def _pair_rule(key: str, value: Any) -> None:
+    """Refuse a value that would leave anonymous access without its address cap (#208).
+
+    Reads the *other* key from the live settings object, since this is called as one key is being
+    written; the pair is checked in both directions, because clearing the cap while access is on
+    un-pairs it just as surely as turning access on with the cap already at zero.
+    """
+    settings = get_settings()
+    if key == ANON_KEY and value and int(getattr(settings, ANON_GUARD_KEY, 0)) <= 0:
+        raise SettingPolicyError(
+            key,
+            "Keyless access needs an address cap beside it. "
+            f"{ANON_GUARD_KEY} is 0, which would leave keyless traffic unlimited per source "
+            f"address. Set that limit above 0 first, then turn {ANON_KEY} on.",
+        )
+    if key == ANON_GUARD_KEY and int(value) <= 0 and getattr(settings, ANON_KEY, False):
+        raise SettingPolicyError(
+            key,
+            f"{ANON_GUARD_KEY} cannot become 0 while {ANON_KEY} is on: keyless traffic would be "
+            "unlimited per source address. Turn keyless access off first, or keep the cap above 0.",
+        )
 
 
 def _coerce(key: str, value: Any) -> Any:
@@ -298,6 +360,17 @@ async def load_runtime_settings() -> dict[str, Any]:
             continue
         setattr(settings, key, value)
         applied[key] = value
+    if overrides.get(ANON_KEY) and not anonymous_access_allowed(settings):
+        # The pair rule applied to a persisted pair (#208): a database written by an older release,
+        # a direct edit, or a partial config import can hold "on" beside an uncapped bucket. The
+        # row is left alone — the operator's intent is not silently rewritten — but this process
+        # will not serve keyless traffic until the cap is back, and it says so on every boot.
+        setattr(settings, ANON_KEY, False)
+        applied[ANON_KEY] = False
+        log.warning(
+            "anonymous_access_left_off",
+            reason=f"{ANON_GUARD_KEY} is 0, so keyless traffic would be unlimited per address",
+        )
     if applied:
         log.info("runtime_settings_loaded", count=len(applied))
     return applied
@@ -308,10 +381,15 @@ async def get_runtime_overrides() -> dict[str, Any]:
 
 
 async def set_runtime_setting(key: str, value: Any) -> Any:
-    """Validate, persist, and apply one override. Raises KeyError/ValueError on bad input."""
+    """Validate, persist, and apply one override. Raises KeyError/ValueError on bad input.
+
+    A `SettingPolicyError` — the #208 pair rule — is a `ValueError`, so every caller that already
+    refuses bad input refuses this too; the web page and the REST API surface its message.
+    """
     if key not in RUNTIME_SETTINGS:
         raise KeyError(f"Unknown or non-editable setting: {key}")
     value = _coerce(key, value)
+    _pair_rule(key, value)
     factory = get_session_factory()
     async with factory() as session:
         row = await session.get(Setting, key)
@@ -326,9 +404,15 @@ async def set_runtime_setting(key: str, value: Any) -> Any:
 
 
 async def clear_runtime_setting(key: str) -> None:
-    """Delete one override and restore that field on the cached instance to its env default."""
+    """Delete one override and restore that field on the cached instance to its env default.
+
+    The default is checked against the pair rule too (#208): an environment that sets the
+    keyless-address cap to 0 would otherwise un-pair the two keys by *removing* an override.
+    """
     if key not in RUNTIME_SETTINGS:
         raise KeyError(f"Unknown or non-editable setting: {key}")
+    restored = getattr(Settings(), key)
+    _pair_rule(key, restored)
     factory = get_session_factory()
     async with factory() as session:
         row = await session.get(Setting, key)
