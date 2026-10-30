@@ -1010,8 +1010,11 @@ async def recent_requests(
     db: AsyncSession, *, since: datetime, user_id: int | None = None, limit: int = 50,
     errors_only: bool = False, server_ids: list[int] | None = None,
 ) -> list[dict]:
-    """Per-request detail: client IP, key name, user, model, server, queue wait, total
-    time, tokens, and derived prefill/decode rates — joined so tombstoned names survive.
+    """Per-request detail: client IP, key name, user, model, server, queue wait, warm-gate load
+    window, total time, tokens, and derived prefill/decode rates — joined so tombstoned names survive.
+
+    The three timing fields (`queue_wait_ms`, `warm_gate_ms`, `latency_ms`, #211) are consecutive
+    windows on one attempt, so they add up to the client's wall time rather than overlapping.
 
     `errors_only=True` (#125) restricts the listing to failed attempts (see `_failed`).
     `server_ids` restricts it further to those servers' dispatches.
@@ -1060,6 +1063,9 @@ async def recent_requests(
             "server_id": log.server_id, "server_name": server_name,
             "status": log.status, "error_class": log.error_class,
             "queue_wait_ms": log.queue_wait_ms, "ttft_ms": log.ttft_ms,
+            # #211: the warm-handoff load window on this attempt. Read beside the queue wait and the
+            # latency: the three are consecutive, so a JIT host's load seconds stop being unattributed.
+            "warm_gate_ms": log.warm_gate_ms,
             "latency_ms": log.latency_ms, "prompt_tokens": log.prompt_tokens,
             "completion_tokens": log.completion_tokens, "pin_state": log.pin_state,
             "model_status": log.model_status, "streamed": log.streamed,

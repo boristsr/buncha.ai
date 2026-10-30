@@ -36,10 +36,13 @@
       <thead>
         <tr>
           <th>Time</th><th>Client IP</th><th>Key</th><th>User</th><th>Model</th>
-          <th>Server</th><th>Status</th><th>Error class</th><th>Wait (ms)</th><th>TTFT (ms)</th>
+          <th>Server</th><th>Status</th><th>Error class</th><th>Wait (ms)</th>
+          <th title="Warm-handoff load window on this attempt (#103, recorded by #211): milliseconds between getting a slot and dispatching to the engine, on a server that keeps one model resident. The slot is held for that whole window, so it is capacity the swap costs, not only a delay. It sits between the queue wait and the engine's own time, so Wait + Load + Total is what the client waited. An em dash means no warm gate ran on this attempt — a multi-model server, a path the gate does not cover, or a realtime turn; 0 means the gate ran and the model was already resident.">Load wait (ms)</th>
+          <th>TTFT (ms)</th>
           <th>Total (ms)</th><th>In / Out tok</th><th>Cached / Uncached in</th>
           <th>Prefill tok/s</th><th>Decode tok/s</th>
-          <th>Pin</th><th>Model state</th>
+          <th>Pin</th>
+          <th title="Warmth as the router read it at the dispatch boundary, not the engine's state when the row was written (#211). An engine that publishes no native load state answers the warm gate's probe and stays 'ready' while it is still swapping; read this beside 'Load wait (ms)' — a row saying 'ready' with a seconds-long load window is the swap, not a warm engine.">Model state</th>
         </tr>
       </thead>
       <tbody>
@@ -66,6 +69,7 @@
             {# #125: why the attempt failed (transport_error rows show status 0 here) #}
             <td>{{ r.error_class or '—' }}</td>
             <td>{{ r.queue_wait_ms | nsep }}</td>
+            <td>{{ r.warm_gate_ms | nsep }}</td>
             <td>{{ r.ttft_ms | nsep }}</td>
             <td>{{ r.latency_ms | nsep }}</td>
             {# #159: NULL token counts stay em-dashes — "the engine did not report" is never a fabricated 0 (same contract as the cached column below) #}

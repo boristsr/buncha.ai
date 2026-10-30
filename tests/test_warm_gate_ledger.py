@@ -1,0 +1,242 @@
+"""#211: the warm-handoff load window as a ledger column, end to end on the read surfaces.
+
+`proxy/router.py` stamps `RequestLog.warm_gate_ms` on each engine attempt (the capture tests are in
+`tests/test_warm_guard.py`). This file pins what the number has to *do* once it exists:
+
+* the column is nullable with no default, so rows written before #211 stay NULL — "no gate ran" — and a
+  router that has not been upgraded yet keeps inserting without it;
+* the migration chain stays single-headed, so a new revision cannot fork the schema;
+* the request-log page renders absent and zero differently, which is the #66 discipline the ticket's
+  decision 2 requires (`NULL` = no gate on this attempt, `0` = the gate ran and the model was resident);
+* `GET /analytics/requests` carries the field on every row, so a cost model can sum the three
+  consecutive windows — queue wait, load window, engine time — instead of pricing a swap at zero.
+"""
+from __future__ import annotations
+
+import asyncio
+import importlib.util
+import os
+import pathlib
+import re
+import uuid
+
+import sqlalchemy as sa
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
+from fastapi.testclient import TestClient
+from sqlalchemy import Column, Integer, MetaData, String, Table, inspect
+from sqlalchemy.engine import make_url
+from sqlalchemy.schema import CreateTable
+from sqlmodel import select
+
+from llm_router import models
+from llm_router.auth.tokens import generate_client_key, hash_token
+from llm_router.db import get_engine, get_session_factory
+from llm_router.main import app
+from llm_router.models import ClientKey, RequestLog, User, utcnow
+from llm_router.security import hash_password
+
+ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+VERSIONS_DIR = os.path.abspath(
+    os.path.join(__file__, "..", "..", "packages", "router", "alembic", "versions")
+)
+# The #211 revision and the head it extends (`docs/development.md`: one linear chain).
+GATE_REVISION = "b8d2f7a4c1e6"
+GATE_REVISION_FILE = "b8d2f7a4c1e6_warm_gate_ledger_column.py"
+PREVIOUS_HEAD = "a9c4e6b2d8f3"
+
+
+def _login(client: TestClient) -> None:
+    client.get("/login")
+    token = client.cookies.get("lr_csrf")
+    r = client.post(
+        "/login",
+        data={"username": ADMIN_USER, "password": ADMIN_PASS, "csrf_token": token},
+        follow_redirects=False,
+    )
+    assert r.status_code == 303
+
+
+def _seed_gate_rows() -> dict[str, str]:
+    """Three rows under one dedicated key: no gate (`NULL`), resident (`0`), and a real load window.
+
+    The three share every other timing column, so the only difference between the rendered rows is the
+    load window itself — the pair the ticket says must stay distinguishable, plus a seconds-scale value
+    of the kind B13 measured on `2080ti`.
+    """
+    tag = uuid.uuid4().hex[:10]
+    models_by_gate = {
+        "none": f"gate-none-{tag}",
+        "zero": f"gate-zero-{tag}",
+        "load": f"gate-load-{tag}",
+    }
+
+    async def _go() -> None:
+        engine = get_engine()
+        async with engine.begin() as conn:
+            await conn.run_sync(models.SQLModel.metadata.create_all)
+        factory = get_session_factory()
+        async with factory() as session:
+            admin = (await session.exec(
+                select(User).where(User.username == ADMIN_USER)
+            )).first()
+            if admin is None:
+                # A file that seeds before app startup must create the bootstrap admin itself
+                # (see test_admin_number_format): startup skips it once any user exists.
+                admin = User(
+                    username=ADMIN_USER, password_hash=hash_password(ADMIN_PASS), is_admin=True
+                )
+                session.add(admin)
+                await session.commit()
+                await session.refresh(admin)
+            else:
+                await session.refresh(admin)
+            key = ClientKey(
+                user_id=admin.id, name=f"gate-key-{tag}",
+                key_hash=hash_token(generate_client_key()), key_prefix="sk-lr-gate",
+            )
+            session.add(key)
+            await session.commit()
+            await session.refresh(key)
+            common = {
+                "user_id": admin.id, "key_id": key.id, "status": 200,
+                "latency_ms": 222, "ttft_ms": 11, "queue_wait_ms": 5,
+            }
+            for gate in ("none", "zero", "load"):
+                session.add(RequestLog(
+                    ts=utcnow(), model_requested=models_by_gate[gate],
+                    model_resolved=models_by_gate[gate],
+                    prompt_tokens=1, completion_tokens=1,
+                    warm_gate_ms=None if gate == "none" else (0 if gate == "zero" else 4212),
+                    **common,
+                ))
+            await session.commit()
+
+    asyncio.run(_go())
+    return models_by_gate
+
+
+def _timing_cells(html: str, model: str, gate_cell: str) -> bool:
+    """True when the row for `model` shows queue wait 5, the given load cell, then TTFT 11.
+
+    Scoping to the row keeps the assertion independent of anything else the shared test log holds, and
+    naming the three cells in order is what proves the columns are consecutive rather than overlapping.
+    """
+    row = html[html.index(model):]
+    return re.search(rf"<td>5</td>\s*<td>{re.escape(gate_cell)}</td>\s*<td>11</td>", row) is not None
+
+
+# --------------------------------------------------------------------------- schema
+def test_the_ledger_column_is_nullable_with_no_default():
+    """Existing rows must mean "no gate ran", never a 0 nobody earned (#66)."""
+    column = models.RequestLog.__table__.columns["warm_gate_ms"]
+    assert column.nullable is True
+    assert column.default is None and column.server_default is None
+
+
+def test_the_migration_is_the_single_head_of_the_chain():
+    """The new revision extends the chain rather than forking it.
+
+    Read straight off the revision files: a second head would make `alembic upgrade head` refuse to pick
+    a branch, which is exactly what two migrations written off the same head produces.
+    """
+    revisions: dict[str, str | None] = {}
+    for name in sorted(os.listdir(VERSIONS_DIR)):
+        if not name.endswith(".py"):
+            continue
+        source = pathlib.Path(VERSIONS_DIR, name).read_text(encoding="utf-8")
+        revision = re.search(r"^revision = ['\"](.+?)['\"]", source, re.M)
+        down = re.search(r"^down_revision = ['\"](.+?)['\"]", source, re.M)
+        assert revision is not None, name
+        revisions[revision.group(1)] = down.group(1) if down else None
+
+    known = set(revisions)
+    assert all(parent in known for parent in revisions.values() if parent), "a revision points off-chain"
+    heads = [rev for rev in revisions if rev not in revisions.values()]
+    assert heads == [GATE_REVISION], f"expected one head, got {heads}"
+    assert revisions[GATE_REVISION] == PREVIOUS_HEAD
+
+
+def test_a_database_written_before_the_column_upgrades_to_rows_that_read_null(tmp_path):
+    """Round-trip on the migration's own operation: a `requestlog` without the column.
+
+    The migration is a batch ALTER (`docs/development.md`), so applying it to a schema that predates
+    #211 is the case that matters — an old row must come back as absent, never as a 0 the engine never
+    earned, and a new row must be able to store a meaningful 0.
+    """
+    spec = importlib.util.spec_from_file_location(
+        "warm_gate_migration", os.path.join(VERSIONS_DIR, GATE_REVISION_FILE)
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    engine = sa.create_engine(make_url(f"sqlite:///{tmp_path / 'ledger.db'}"))
+    legacy = Table(
+        "requestlog", MetaData(),
+        Column("id", Integer, primary_key=True),
+        Column("model_requested", String, nullable=False),
+        Column("status", Integer, nullable=False),
+        Column("queue_wait_ms", Integer, nullable=True),
+        Column("latency_ms", Integer, nullable=True),
+    )
+    with engine.begin() as conn:
+        conn.execute(CreateTable(legacy))
+        conn.execute(legacy.insert().values(id=1, model_requested="old/row", status=200))
+
+    with engine.connect() as conn:
+        # The revision's own `upgrade()`, run against the pre-#211 table. `batch_alter_table` is what
+        # SQLite needs to add a column at all, so this exercises the migration body, not a hand-written
+        # ALTER.
+        with Operations.context(MigrationContext.configure(conn)):
+            module.upgrade()
+        conn.commit()
+
+    with engine.connect() as conn:
+        gate = [c for c in inspect(conn).get_columns("requestlog") if c["name"] == "warm_gate_ms"]
+        assert gate and gate[0]["nullable"] is True, "the column is missing or NOT NULL"
+        assert conn.execute(sa.text(
+            "SELECT warm_gate_ms FROM requestlog WHERE id = 1"
+        )).scalar() is None, "a pre-#211 row read back as a number"
+        conn.execute(sa.text(
+            "INSERT INTO requestlog (id, model_requested, status, warm_gate_ms)"
+            " VALUES (2, 'new/row', 200, 0)"
+        ))
+        conn.commit()
+        assert conn.execute(sa.text(
+            "SELECT warm_gate_ms FROM requestlog WHERE id = 2"
+        )).scalar() == 0, "a resident model's 0 is not distinguishable from absent"
+    engine.dispose()
+
+
+# --------------------------------------------------------------------------- the surfaces that read it
+def test_the_request_page_shows_no_gate_and_a_resident_model_differently():
+    rows = _seed_gate_rows()
+    with TestClient(app) as c:
+        _login(c)
+        page = c.get("/requests?window=1").text
+
+    assert "Load wait (ms)" in page
+    # The header explains the column, because the number is meaningless without the slot-held rule.
+    assert "milliseconds between getting a slot and dispatching" in page
+    assert _timing_cells(page, rows["none"], "—"), "NULL renders as a number instead of a dash"
+    assert _timing_cells(page, rows["zero"], "0"), "a resident model lost its 0"
+    assert _timing_cells(page, rows["load"], "4,212"), "the load window is not on the row"
+    assert not _timing_cells(page, rows["none"], "0"), "absent and zero collapse into each other"
+
+
+def test_the_analytics_api_carries_the_window_on_every_row():
+    rows = _seed_gate_rows()
+    with TestClient(app) as c:
+        _login(c)
+        payload = c.get("/admin/api/v1/analytics/requests?window=1&limit=500").json()
+
+    by_model = {row["model"]: row for row in payload}
+    assert set(rows.values()) <= set(by_model), "a seeded row is missing from the listing"
+    assert by_model[rows["none"]]["warm_gate_ms"] is None
+    assert by_model[rows["zero"]]["warm_gate_ms"] == 0
+    assert by_model[rows["load"]]["warm_gate_ms"] == 4212
+    # The three windows the ticket made additive are all present on the same row.
+    row = by_model[rows["load"]]
+    assert (row["queue_wait_ms"], row["latency_ms"]) == (5, 222)

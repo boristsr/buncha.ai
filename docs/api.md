@@ -288,7 +288,7 @@ the same conditions in the Anthropic envelope — §10.)
 | `model_not_found` | 404 | No authorized server hosts that model — or its host blocks it under the #99 availability control (§4), or a sticky chain's model was blocked after the chain was created. |
 | `model_unavailable` | 503 | Model is cached on a server the key may use, but that server is currently offline / degraded / disabled; `Retry-After` gives the next retry time (#32). |
 | `capability_not_supported` | 400 | Every authorized server answers `false` for a capability this request needs (#64, §4). `param` is `model`, the message names the capability and why the request needed it, and no engine was contacted — an engine's own opaque "unsupported task type" never tells the client which capability it lacked. |
-| `model_warming` | 503 | The warm gate (#103) refuses a request aimed at a model that is cold or mid-swap on the only server that can serve it. `Retry-After` says when to retry, and the refusal is recorded with the warming model even when the client named a virtual profile (`proxy/router.py:1289-1299`). |
+| `model_warming` | 503 | The warm gate (#103) refuses a request aimed at a model that is cold or mid-swap on the only server that can serve it. `Retry-After` says when to retry, and the refusal is recorded with the warming model even when the client named a virtual profile (`proxy/router.py:1289-1299`). The refusal row is a null-server row (#133) and carries no load window; when the gate did touch the engine before refusing, the attempt it made leaves its own `warm_probe_failed` row carrying `warm_gate_ms` — the seconds spent on the load (#211). |
 | `server_misconfigured` | 500 | A candidate's stored engine API key cannot be decrypted with any key this router accepts (#247) — so no engine was reached and the request cannot succeed until the config is fixed. The message names the server and the remedy (re-enter that server's engine key, or restore the previous `LLM_ROUTER_ENGINE_SECRET` in `LLM_ROUTER_ENGINE_SECRET_PREVIOUS`). There is deliberately **no** `Retry-After`: this is not load and not a cold model, and retrying cannot help. The attempt is recorded against that server as `error_class="decrypt_failed"`. |
 | `request_too_large` | 413 | Body over `max_request_body_bytes`. |
 | `previous_response_id_not_found` | 400 | Chain expired, never recorded, or owned by another key. |
@@ -317,6 +317,11 @@ Each refusal row records the request's own transport (#215): `streamed = 1` when
 answered on a streaming request, SSE or a realtime turn, so a refusal family that only fires on
 the streaming path stays visible to a `streamed = 1` ledger query instead of collapsing into the
 plain-HTTP half.
+When the warm gate (#103) carries such an engine through a model load, that wait is recorded per attempt
+as `warm_gate_ms` (#211) — milliseconds between the slot grant and dispatch, which is excluded from
+`latency_ms`, so `queue_wait_ms + warm_gate_ms + latency_ms` is what the client waited. The slot is held
+across the whole window, so this is also the capacity a swap occupies while everyone else waits. It is
+`null` when no gate ran on the attempt and `0` when the model was already resident.
 A request whose **client disconnects while it is still queued** is cancelled at once (#169):
 the queue slot frees for connected waiters and the requestlog records `499 client_cancelled`
 (null-server refusal row, no engine attempt). Cancellation applies only while queued — a
@@ -375,7 +380,8 @@ no socket opens only to hang.
 - Turns serialize per session: a `response.create` sent while a turn is streaming is read after
   it finishes. Idle sessions hold **no** queue slot; a turn holds one slot on its server for its
   duration, exactly like an HTTP streaming request, so it participates in the §6.2 admission
-  accounting (active/queued counters, `queue_wait_ms` in the RequestLog).
+  accounting (active/queued counters, `queue_wait_ms` in the RequestLog). A realtime turn never
+  passes the warm gate, so its rows carry `warm_gate_ms = null` (#211).
 - Failure before the first delta behaves like HTTP routing: engine 5xx / transport error →
   next candidate, then `error` `upstream_error`; an engine 4xx is relayed as its own error
   object; an engine advertising the model without a chat route gives `endpoint_not_supported`

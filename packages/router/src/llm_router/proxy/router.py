@@ -285,6 +285,12 @@ class _Ctx:
     pinned_id: int | None = None  # pin present at dispatch (None = none / sticky)
     sticky: bool = False  # served via previous_response_id, not the pin table
     queue_wait_ms: int | None = None  # time spent waiting for a slot on this attempt
+    # #211: the warm-handoff load window on this attempt (#103) — slot grant to dispatch, measured by
+    # the clock the gate already runs against. None means no gate ran (not a single-model server, not a
+    # warm-gate path, or the candidate was dropped before the gate); 0 means the gate ran and found the
+    # model resident. Reset per candidate below, so a value from a skipped candidate cannot ride onto the
+    # next server's row (#66: absent and zero mean different things).
+    warm_gate_ms: int | None = None
     # #165 Phase 1: conversation identity for the log (None when the instrument is off or the
     # body carries no canonicalizable chat messages). Instrument only — routing never reads these.
     conversation_id: str | None = None
@@ -362,6 +368,11 @@ def _log_row(ctx: _Ctx, ch: Choice, resolved: str | None, *, status: int, error_
         "streamed": streamed,
         # Routing analytics (§11): client address, queue wait, pin outcome, model warmth.
         "client_ip": ctx.principal.client_ip, "queue_wait_ms": ctx.queue_wait_ms,
+        # #211: the load window the gate spent on this attempt, so `queue_wait_ms + warm_gate_ms +
+        # latency_ms` accounts for the client's wall time. This is the residual B13 could only reach by
+        # joining an external client-side driver: on a JIT single-model host it is seconds, and the
+        # ledger had no column for it. NULL when no gate ran, 0 when the engine was already resident.
+        "warm_gate_ms": ctx.warm_gate_ms,
         "pin_state": _pin_state(ctx, ch),
         # #227: a status is recorded only when it came from a stored row. Two candidates carry a
         # synthesized `ServerModel` — the capability placeholder for a model-less endpoint (§7)
@@ -859,6 +870,10 @@ def _record_estimate(ctx: _Ctx, resolved: str | None, latency_ms: int) -> None:
         "key_priority": ctx.principal.priority, "request_priority": ctx.request_priority,
         "streamed": False, "client_ip": ctx.principal.client_ip,
         "queue_wait_ms": ctx.queue_wait_ms,
+        # Carried like the queue wait above: the attempts that failed before this estimate ran may have
+        # passed the warm gate, and that wait happened on this request. A router-side estimate has no
+        # gate of its own, so an attempt that never reached one leaves this NULL (#66).
+        "warm_gate_ms": ctx.warm_gate_ms,
         "conversation_id": ctx.conversation_id, "conv_turn_no": ctx.conv_turn_no,
         "conv_prefix_blocks": ctx.conv_prefix_blocks, "conv_chain_chars": ctx.conv_chain_chars,
     })
@@ -1156,6 +1171,9 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             raise
 
         start = time.monotonic()
+        # #211: this clock is the gate window's start, so a new candidate starts its own window. The
+        # gate below either stamps it or never runs, and a candidate dropped before the gate keeps NULL.
+        ctx.warm_gate_ms = None
 
         # Warm-handoff guard (#103): on a single-model server, the first request for a
         # model passes a native load-state read (LM Studio / Ollama publish it) or an
@@ -1179,6 +1197,12 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 _warm_probe_body(gate_engine_path, resolved),
                 endpoint.protocol,  # #163: the probe speaks the same wire as the request
             )
+            # #211: the gate's own wait, stamped while `start` still reads from the slot grant. Both
+            # outcomes carry it — a gate that dropped this candidate held the slot just as long, and its
+            # failure row is where the cost of a warming engine becomes visible per attempt. The attempt
+            # clock is reset below, so a load never inflates latency, EWMA metrics, or the instant-failure
+            # signature (#103 Tier 3).
+            ctx.warm_gate_ms = int((time.monotonic() - start) * 1000)
             if not warm_ok:
                 if warm_reason == "key_unreadable":
                     # #247: not a warmth verdict — this router cannot read the server's stored

@@ -15,7 +15,8 @@ the scheduler-level probing gate + pin-headroom rule (#122) that keeps queue gra
 re-entering the swap window, the engine-wide single-flight probe gate (#180) that
 stops two cold models' probes from colliding in one swap window, and the busy-vs-broken
 probe-cooldown split (#181). Embeddings ride the same gate
-(#154).
+(#154), and the window the gate spends carrying an engine through a load is recorded on the attempt row
+as `warm_gate_ms` (#211) — outside `latency_ms`, and NULL on any attempt where the gate did not run.
 """
 from __future__ import annotations
 
@@ -999,3 +1000,102 @@ async def test_pin_requires_usable_headroom_not_just_queue_room():
                 entry.future.exception()               # consume (no "never retrieved" noise)
         scheduler_registry.drop(sid)
         scheduler_registry.drop(sid + 1)
+
+
+# --------------------------------------------------------------------------- the load window in the ledger (#211)
+async def test_the_load_window_is_recorded_on_the_row_that_waited_for_it():
+    """#211: the gate's seconds land on the row, outside `latency_ms`.
+
+    The dispatch loop starts a clock when the slot is granted and restarts it after `ensure_warm`
+    returns, deliberately, so an engine's load cannot inflate latency or EWMA metrics (#103 Tier 3).
+    The span between those two lines is this column: before #211 it was measured and thrown away, which
+    is why B13 needed a driver outside the repo to get these seconds at all. Asserting the two columns
+    separately is the whole point of decision 2 on that ticket — queue, load and engine time are
+    consecutive, so adding them is what the client waited, and a load folded into `latency_ms` here
+    would make the sum overshoot.
+    """
+    uid = uuid.uuid4().hex[:8]
+    model = f"gate-ledger-{uid}"
+    events: list[tuple[str, str, int]] = []
+    engine_app = _make_jit_engine({model: 0.5}, events, kind="opaque")
+    engine, router, key, _sid, client = await _boot(engine_app)
+    try:
+        r = await _chat(client, key, model)
+        assert r.status_code == 200, r.text
+        served = [row for row in await _log_rows(model) if row.status == 200]
+        assert len(served) == 1
+        cold = served[0]
+        assert cold.warm_gate_ms is not None and cold.warm_gate_ms >= 400, "the load was not recorded"
+        assert cold.latency_ms is not None and cold.latency_ms < 200, "the load leaked into latency_ms"
+        assert cold.queue_wait_ms is not None
+
+        # The engine-side lie this column exists to explain: a verdict that passed the probe reads
+        # `ready` even though the engine spent half a second swapping, because that is the state at the
+        # dispatch boundary. The load window beside it is what makes the row honest (#211).
+        assert cold.model_status == "ready"
+
+        r2 = await _chat(client, key, model)  # warm verdict reused: the gate runs, finds it resident
+        assert r2.status_code == 200, r2.text
+        served = [row for row in await _log_rows(model) if row.status == 200]
+        assert len(served) == 2
+        reuse = max(served, key=lambda row: row.id or 0)
+        # A number, not NULL: "gate ran, nothing to load" and "no gate ran" are different facts (#66).
+        assert reuse.warm_gate_ms is not None
+        assert reuse.warm_gate_ms < cold.warm_gate_ms
+    finally:
+        await _teardown(client, engine, router)
+
+
+async def test_a_server_the_gate_never_runs_leaves_the_window_absent_not_zero():
+    """A multi-model server has no warm gate, so its rows must read NULL rather than 0 ms.
+
+    `single_model_mode=False` never enters the gate (`proxy/router.py`), and the candidate's window is
+    reset per attempt so nothing from an earlier candidate can ride onto this row. The model is resident
+    at engine start: the point is that nothing was gated at all, so no probe ran either — the same
+    request on a single-model server would have cost a probe before dispatching.
+    """
+    uid = uuid.uuid4().hex[:8]
+    model = f"gate-none-{uid}"
+    events: list[tuple[str, str, int]] = []
+    engine_app = _make_jit_engine(
+        {model: 0.5}, events, kind="opaque", initial_loaded={model}
+    )
+    engine, router, key, _sid, client = await _boot(engine_app, single_model_mode=False)
+    try:
+        r = await _chat(client, key, model)
+        assert r.status_code == 200, r.text
+        assert _kinds(events) == [(model, "real")], "a multi-model server ran the warm gate"
+        served = [row for row in await _log_rows(model) if row.status == 200]
+        assert len(served) == 1
+        assert served[0].warm_gate_ms is None
+    finally:
+        await _teardown(client, engine, router)
+
+
+async def test_the_gate_s_own_failed_attempt_carries_the_window_the_refusal_does_not():
+    """Per attempt, not per client request (#211 decision 2): the seconds belong to the engine attempt.
+
+    A probe that reached the engine and failed leaves a server-attributed `warm_probe_failed` row; the
+    client's 503 is the out-of-queue refusal row (#133), which has no server and no attempt, so it
+    carries no window. The wait really happened on the first row — that is the row a cost model has to
+    read, and the reason summing a request's rows is the correct total when a request warms two servers.
+    """
+    uid = uuid.uuid4().hex[:8]
+    model = f"gate-probe-{uid}"
+    events: list[tuple[str, str, int]] = []
+    engine_app = _make_jit_engine(
+        {model: 0.3}, events, kind="opaque", probe_override=(500, 0.5, False)
+    )
+    engine, router, key, _sid, client = await _boot(engine_app)
+    try:
+        r = await _chat(client, key, model)
+        assert r.status_code == 503 and r.json()["error"]["code"] == "model_warming", r.text
+        rows = await _log_rows(model)
+        attempt = [row for row in rows if row.error_class == "warm_probe_failed"]
+        refusal = [row for row in rows if row.error_class == "model_warming"]
+        assert len(attempt) == 1 and len(refusal) == 1
+        assert attempt[0].server_id is not None and attempt[0].warm_gate_ms is not None
+        assert attempt[0].warm_gate_ms >= 400  # the probe's own half-second wait on the engine
+        assert refusal[0].server_id is None and refusal[0].warm_gate_ms is None
+    finally:
+        await _teardown(client, engine, router)

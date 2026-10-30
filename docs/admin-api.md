@@ -1036,6 +1036,24 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   with `account_count` / `key_count` saying how many distinct accounts or keys it covers. In
   `requests`, each foreign row keeps its timings, tokens and `client_ip` and loses its
   `username`, `key_name` and `key_id`. See §4.4e.
+- Every `requests` row reports three **consecutive** timing columns per engine attempt, so a client's
+  wall time is attributable rather than partly unexplained (#211): `queue_wait_ms` (waiting for a slot),
+  `warm_gate_ms` (the warm-handoff gate, #103 — milliseconds between the slot grant and dispatching to
+  the engine on a single-model server) and `latency_ms` (the engine's own time). The gate runs after the
+  grant and the engine clock restarts after it, so the three windows do not overlap and
+  `queue_wait_ms + warm_gate_ms + latency_ms` is what the client waited. On a JIT one-model host
+  `warm_gate_ms` is where the engine's load seconds live: B13 measured ~5.8 s at p50 on `2080ti` that
+  neither of the other two columns accounted for. The slot is held for the whole window, so that number
+  is also time the server's concurrency cap was occupied — the reason a swap costs the requests waiting
+  behind it and not only the one that triggered it. `warm_gate_ms` is `null` when no gate ran on the
+  attempt (a multi-model server, a path the gate does not cover, a realtime turn) and `0` when the gate
+  ran and the model was already resident — the same absent-vs-zero discipline as `cached_tokens` (#66).
+  Rows are per attempt, so a failover produces one row per engine reached and summing a request's rows
+  is the correct total. One row overlaps by construction: `warm_probe_failed` is the gate's own attempt
+  and never restarts the engine clock, so its `latency_ms` covers this same window. `model_status` on
+  the same row is the warmth read **at dispatch**, not at completion: an opaque engine publishes no
+  native load state (#227 covers the ones that do), so `ready` with a large `warm_gate_ms` means the
+  engine was mid-swap.
 - `GET /analytics/refusals?window=24h` — out-of-queue refusals per model/profile (#133): count
   per refusal class and last occurrence, plus `streamed` (#215) — how many of that group arrived on
   a streaming request, so a refusal family that only fires on the SSE path cannot hide inside a

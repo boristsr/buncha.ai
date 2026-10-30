@@ -296,6 +296,11 @@ async def get_requests(
     history stays readable after a delete. This route lists every attempt in the window; the
     failed-attempt filter the Requests page offers (``errors_only``, #125) is not exposed here.
 
+    ``queue_wait_ms``, ``warm_gate_ms`` and ``latency_ms`` (#211) are three consecutive windows on the
+    same attempt — waiting for a slot, the warm gate carrying a single-model engine through a load while
+    holding that slot, and the engine's own time — so adding them gives what the client waited.
+    ``warm_gate_ms`` is null when no gate ran on the attempt and 0 when the model was already resident.
+
     A row belonging to another account that landed on a server the viewer owns keeps its timings
     and token counts — that is the owner's load picture — and loses its identities (#206):
     ``key_name`` and ``username`` become the masked labels, ``key_id`` becomes null, and ``masked``

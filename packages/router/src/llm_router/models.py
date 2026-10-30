@@ -329,7 +329,26 @@ class RequestLog(SQLModel, table=True):
     # material for pinning-effectiveness and warm-model reports.
     client_ip: str | None = None
     queue_wait_ms: int | None = None
+    # Warm-handoff load window (#211), definition as decided on that ticket:
+    # Milliseconds between slot grant and upstream dispatch on this attempt — the warm-handoff load
+    # window (#103). Excludes queue wait and engine latency; the three columns are sequential and
+    # additive per attempt. `NULL` means no gate ran on this attempt; `0` means the gate ran and the
+    # engine was already resident.
+    # The slot is held for the whole window, so this is also time the server's concurrency cap was
+    # occupied — which is what makes an interruption on a single-model host cost the requests waiting
+    # behind it, not only the one that triggered the swap. A failover produces one row per engine
+    # attempt, so a request that warmed two servers has two rows carrying two waits, and summing a
+    # request's rows is the correct total (#66: NULL stays distinct from a meaningful 0).
+    # One row does overlap by construction: `warm_probe_failed` (#103) is the gate's own attempt, and
+    # the attempt clock is not restarted for it, so its `latency_ms` spans this same window.
+    warm_gate_ms: int | None = None
     pin_state: str | None = None  # hit | created | renewed | sticky
+    # Warmth as read *at the dispatch boundary*, not as the engine's state when the row is written
+    # (#211): the gate checks or establishes this verdict, then the request runs. An engine that
+    # publishes no native load state (opaque engines — #227 covers the ones that do) answers 2xx to
+    # the probe and stays `ready` even while it is still swapping, which B13 measured as `ready` on
+    # 100% of dispatched rows while ~5.8 s at p50 of each was still load time. Read together with
+    # `warm_gate_ms`, a row saying `ready` with a seconds-long load window is self-explaining.
     model_status: str | None = None  # ready | loading | unloaded
     # Conversation identity (#165 Phase 1, instrument only — never consulted by routing): a stable
     # id for the client conversation this request continues (prefix-block fingerprint, see
