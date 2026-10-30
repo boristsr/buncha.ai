@@ -90,6 +90,33 @@ def _group_anchor(html: str, title: str) -> int:
     return card if card != -1 else html.find(_subhead(title))
 
 
+def _advanced_span(html: str) -> tuple[int, int]:
+    """The page-level Advanced card's span, from its `<h2>` to the fail-safe card after it."""
+    start = html.find("<h2>Advanced</h2>")
+    assert start != -1, "the Advanced card is not on the page"
+    tail = html.find("<h2>Other</h2>", start)
+    return start, tail if tail != -1 else len(html)
+
+
+def _routing_cards_span(html: str) -> tuple[int, int]:
+    """The routing group cards only: from the first group heading up to the Advanced card.
+
+    #251 put demoted keys — including the notification tuning numbers — inside that last card, so
+    "no notify knob inside a routing card" is measured against the cards, not the page's tail.
+    """
+    start = min(
+        pos
+        for _n, t, _b, _k in web_module._ROUTING_GROUPS
+        for pos in (
+            html.find(f"<h2>{t.replace('&', '&amp;')}</h2>"),
+            html.find(f'<h3 class="settings-subhead">{t.replace("&", "&amp;")}</h3>'),
+        )
+        if pos != -1
+    )
+    advanced = html.find("<h2>Advanced</h2>")
+    return start, advanced if advanced != -1 else len(html)
+
+
 # --------------------------------------------------------------------------- registry contract
 def test_every_runtime_key_has_a_display_name():
     """The label table and the runtime registry must cover the same keys, so a new knob cannot
@@ -204,16 +231,27 @@ def test_every_runtime_key_is_reachable_through_exactly_one_control():
 
 
 def test_notification_keys_do_not_leak_into_the_routing_groups():
-    """#144 owns the Notifications card; the routing groups must not duplicate its knobs — and
-    #251's Advanced card must not pull them out of that card either."""
+    """#144 owns the Notifications card; the routing group cards must not duplicate its knobs.
+
+    #251 moved the notification tuning numbers into the page-level Advanced card, which sits after
+    the routing cards, so the contract to hold is that no notify_* control appears *inside a routing
+    card* and that each key renders once — not that the whole page after the first card is clean.
+    """
     html = _page()
-    first_group = min(_group_anchor(html, t) for _n, t, _b, _k in web_module._ROUTING_GROUPS)
-    assert first_group != -1
+    cards_start, cards_end = _routing_cards_span(html)
+    assert cards_start != -1
+    advanced_start, _advanced_end = _advanced_span(html)
     toggles = set(web_module._NOTIFY_TOGGLES)
     for key in web_module._NOTIFY_KEYS:
         occurrences = [i for i in range(len(html)) if html.startswith(f'name="{key}"', i)]
         assert len(occurrences) == (2 if key in toggles else 1), key
-        assert all(i < first_group for i in occurrences), key
+        assert all(not cards_start <= i < cards_end for i in occurrences), \
+            f"{key} appears inside a routing group card"
+    # The two halves of the card's split: setup above every routing card, tuning below it.
+    for key in web_module._NOTIFY_SETUP:
+        assert html.find(f'name="{key}"') < cards_start, key
+    for key in web_module._NOTIFY_TUNING:
+        assert html.find(f'name="{key}"') > advanced_start, key
 
 
 def test_an_unclaimed_key_still_renders_in_other(monkeypatch):

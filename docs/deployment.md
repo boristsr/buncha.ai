@@ -57,10 +57,14 @@ signpost.)
 
 The Settings page shows the 75 in cards grouped by what they govern (#205), with the rarely-tuned
 ones — warm-guard timings, score weights, the residency planner, upstream timeouts, retention
-cadence, `slow_response_log_ms` and a few more (#251) — inside one collapsed **Advanced** card at the
+cadence, `slow_response_log_ms`, the notification bus's cadence and spike thresholds and a few more
+(#251) — inside one collapsed **Advanced** card at the
 bottom. That tier is presentation only: all 75 stay runtime-editable, stay listed by
 `GET /admin/api/v1/settings`, and keep their tooltip naming the key and the variable below, whether
-or not the card is open. A field that is *not* runtime-editable is env-only and appears nowhere on
+or not the card is open. Every group splits the same way — the off switch stays on the default page,
+the tuning constants go — so the Notifications card keeps its event switches and its two provider
+fields (`notify_disabled_providers`, `notify_servers`, which say who gets told) and loses its numbers.
+A field that is *not* runtime-editable is env-only and appears nowhere on
 that page.
 
 Key variables:

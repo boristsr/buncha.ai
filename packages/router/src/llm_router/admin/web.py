@@ -3179,7 +3179,13 @@ _NOTIFY_TOGGLES: dict[str, str] = {
     "notify_login_storm_enabled": "Failed sign-in storms (#244 guard)",
     "notify_server_edit_enabled": "Admin edits of servers you do not own (#243)",
 }
-_NOTIFY_ADVANCED: tuple[str, ...] = (
+# #251 split this card the way the tier split every other group: the switches stay where the reader
+# is already standing, the tuning constants go into the page-level Advanced card. The two text
+# fields stay on the card because they answer "who gets told", which is setup rather than tuning —
+# and because the numbers' departure empties the card's own nested collapse (#144), so the fields
+# render on the card itself instead.
+_NOTIFY_SETUP: tuple[str, ...] = ("notify_disabled_providers", "notify_servers")
+_NOTIFY_TUNING: tuple[str, ...] = (
     "notify_check_interval_s",
     "notify_rate_limit_per_min",
     "notify_spike_window_s",
@@ -3187,10 +3193,19 @@ _NOTIFY_ADVANCED: tuple[str, ...] = (
     "notify_spike_min_rpm",
     "notify_spike_cooldown_s",
     "notify_gotify_priority",
-    "notify_disabled_providers",
-    "notify_servers",
 )
-_NOTIFY_KEYS = frozenset(_NOTIFY_TOGGLES) | frozenset(_NOTIFY_ADVANCED)
+# The Notifications card's contribution to the Advanced tier: same shape as a routing group, so the
+# numbers get a sub-heading and an explanation inside that card rather than floating among unrelated
+# constants. Rendered first, because the Notifications card sits above the routing groups on the page.
+_NOTIFY_TIER: tuple[str, str, str, tuple[str, ...]] = (
+    "notifications",
+    "Notifications",
+    "How often the notification bus runs, how many events it may send a minute, what the spike "
+    "detector calls a spike, and how loud Gotify makes each event. The switches and the two "
+    "provider fields stay on the Notifications card — this is the tuning only (#251).",
+    _NOTIFY_TUNING,
+)
+_NOTIFY_KEYS = frozenset(_NOTIFY_TOGGLES) | frozenset(_NOTIFY_SETUP) | frozenset(_NOTIFY_TUNING)
 
 # Help text is looked up across every grouped card (and the routing/system table) so each field
 # renders its description.
@@ -3300,8 +3315,9 @@ _ROUTING_GROUPS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
 # naming key and env (#205). Nothing here is env-only, and nothing is removed — a knob is hidden
 # behind a control the reader can open, not deleted from the surface.
 #
-# Each key must also be claimed by a routing group above, so a demoted key cannot fall through to
-# the "Other" fail-safe (`tests/test_settings_advanced_tier.py` asserts both).
+# Each key must also be claimed by a routing group above, or by the Notifications card's
+# `_NOTIFY_TIER`, so a demoted key cannot fall through to the "Other" fail-safe
+# (`tests/test_settings_advanced_tier.py` asserts both).
 _ADVANCED_KEYS: frozenset[str] = frozenset({
     # The warm guard's timing model, all derived from soak runs (#103, #180, #181). Only the kill
     # switch `warm_guard_enabled` stays on the default page: turning the guard off must not need
@@ -3334,6 +3350,12 @@ _ADVANCED_KEYS: frozenset[str] = frozenset({
     "retention_interval_s",
     # The slow-response log threshold (#221): the key this tier started with (#236).
     "slow_response_log_ms",
+    # The notification bus's cadence, storm guard and spike thresholds (#251's answer). The master
+    # switch and the event switches stay on the Notifications card, and so do `notify_disabled_providers`
+    # and `notify_servers`: those two say who gets told, which is setup rather than tuning.
+    "notify_check_interval_s", "notify_rate_limit_per_min", "notify_spike_window_s",
+    "notify_spike_factor", "notify_spike_min_rpm", "notify_spike_cooldown_s",
+    "notify_gotify_priority",
 })
 
 
@@ -3397,7 +3419,15 @@ async def settings_page(
     ) | _NOTIFY_KEYS | {k for _, _, _, keys in _ROUTING_GROUPS for k in keys}
     ungrouped = [_field(key) for key in RUNTIME_SETTINGS if key not in claimed]
     notify_toggles = [{**_field(key), "label": label} for key, label in _NOTIFY_TOGGLES.items()]
-    notify_advanced = [_field(key) for key in _NOTIFY_ADVANCED]
+    notify_setup = [_field(key) for key in _NOTIFY_SETUP]
+    # #251: the notification tuning constants join the same collapsed card, under their own
+    # sub-heading. First in the list, because the Notifications card sits above the routing groups
+    # on the page, so the tier reads in the same top-down order as the default page.
+    notify_name, notify_title, notify_blurb, notify_tuning = _NOTIFY_TIER
+    advanced.insert(0, {
+        "name": notify_name, "title": notify_title, "blurb": notify_blurb,
+        "fields": [_field(key) for key in notify_tuning],
+    })
     # #247: the key distribution behind every stored engine credential. Counts only — the secrets
     # themselves are environment-only and are never rendered, echoed or edited here.
     engine_keys = {
@@ -3413,7 +3443,7 @@ async def settings_page(
         branding=branding, deployment=deployment, account=account, groups=groups,
         advanced=advanced, advanced_count=sum(len(a["fields"]) for a in advanced),
         ungrouped=ungrouped,
-        notify_toggles=notify_toggles, notify_advanced=notify_advanced,
+        notify_toggles=notify_toggles, notify_setup=notify_setup,
         ip_allowlist_field=_field("ip_allowlist"),
         allowlist=list(getattr(settings, "ip_allowlist", [])),
         engine_keys=engine_keys,

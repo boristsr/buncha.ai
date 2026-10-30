@@ -1,12 +1,14 @@
 """#144: a dedicated Notifications section on the Settings page.
 
 The notify_* knobs leave the routing/system run-on and get their own card: plain-words
-checkboxes (a master switch plus one per event type) for the basics, and a collapsed
-Advanced block carrying the tuning knobs (cadence, storm guard, spike thresholds, provider
-wiring). The toggles post through the *unchanged* settings_update loop via sentinel+checkbox
-pairs: a hidden "false" precedes the box and starlette's form[key] yields the later value, so
-a full-page Save stores an unchecked box as false, while partial SSR posts (as other feature
-tests make) keep touching only the keys they name.
+checkboxes (a master switch plus one per event type) for the basics, and the two provider
+fields — who is turned off by name, and which servers receive server-scoped events — on the card
+itself. #251 moved the tuning knobs (cadence, storm guard, spike thresholds) out of a nested
+collapse inside this card and into the page-level Advanced card, so the notification group follows
+the same rule as every other group: switches stay, constants go. The toggles post through the
+*unchanged* settings_update loop via sentinel+checkbox pairs: a hidden "false" precedes the box and
+starlette's form[key] yields the later value, so a full-page Save stores an unchecked box as false,
+while partial SSR posts (as other feature tests make) keep touching only the keys they name.
 """
 from __future__ import annotations
 
@@ -29,11 +31,14 @@ ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
 
 TOGGLES = ("notify_enabled", "notify_status_enabled", "notify_spike_enabled", "notify_signup_enabled")
-ADVANCED = (
+# #251 split the card's old nested collapse in two: the tuning numbers joined the page-level Advanced
+# card, and the two provider fields stayed on the card itself.
+TUNING = (
     "notify_check_interval_s", "notify_rate_limit_per_min", "notify_spike_window_s",
     "notify_spike_factor", "notify_spike_min_rpm", "notify_spike_cooldown_s",
-    "notify_gotify_priority", "notify_disabled_providers", "notify_servers",
+    "notify_gotify_priority",
 )
+SETUP = ("notify_disabled_providers", "notify_servers")
 
 
 def _ensure_admin() -> None:
@@ -68,6 +73,24 @@ def _csrf(client: TestClient) -> str:
     return client.cookies.get("lr_csrf")
 
 
+def _routing_cards(html: str) -> tuple[int, int]:
+    """The span of the routing group cards, excluding the Advanced card that follows them.
+
+    #205 gave each routing group its own `<h2>` card; #251 moved whole groups into one collapsed
+    Advanced card at the bottom, where their heading becomes an `<h3>`. So the cards are everything
+    from the first routing `<h2>` up to the Advanced card's `<h2>` — the region a notification knob
+    must never appear inside (#144).
+    """
+    start = min(
+        pos
+        for _n, t, _b, _k in web_module._ROUTING_GROUPS
+        for pos in (html.find(f"<h2>{t.replace('&', '&amp;')}</h2>"),)
+        if pos != -1
+    )
+    advanced = html.find("<h2>Advanced</h2>")
+    return start, advanced if advanced != -1 else len(html)
+
+
 # --------------------------------------------------------------------------- section layout
 def test_notifications_section_is_a_dedicated_card():
     """A sixth settings card: plain-words master + per-event checkboxes, every notify_* key
@@ -81,32 +104,29 @@ def test_notifications_section_is_a_dedicated_card():
     for words in ("All notifications", "Server status changes", "Traffic spikes",
                   "New signups awaiting approval"):
         assert words in html
-    for key in TOGGLES + ADVANCED:
+    for key in TOGGLES + SETUP + TUNING:
         assert f'name="{key}"' in html
     # Each toggle posts as a checkbox pair: hidden "false" sentinel, then the box itself.
     for key in TOGGLES:
         assert html.count(f'name="{key}" value="false"') == 1
         assert html.count(f'name="{key}" value="true"') == 1
     # The notify_* rows moved out of the routing/system run-on entirely (#205 split that run-on
-    # into named group cards): from the first group heading onward no notify_* knob appears.
-    # #251 moved two whole groups into the Advanced card, where their heading is an `<h3>`, so the
-    # first heading is whichever kind each group renders — take the earliest that exists.
-    groups_start = min(
-        pos
-        for _n, t, _b, _k in web_module._ROUTING_GROUPS
-        for pos in (
-            html.find(f"<h2>{t.replace('&', '&amp;')}</h2>"),
-            html.find(f'<h3 class="settings-subhead">{t.replace("&", "&amp;")}</h3>'),
-        )
-        if pos != -1
-    )
-    assert groups_start != -1
-    assert "notify_" not in html[groups_start:]
+    # into named group cards): no notify_* knob appears inside a routing card. #251 then moved the
+    # tuning numbers into the page-level Advanced card, which sits after every routing card, so the
+    # region to measure is the cards themselves and not the tail of the page.
+    cards_start, cards_end = _routing_cards(html)
+    assert "notify_" not in html[cards_start:cards_end]
 
 
-def test_advanced_block_is_collapsed_and_remembered():
-    """The tuning knobs sit in a collapsed details block that remembers its open/closed state
-    per browser (the localStorage contract the server-card subsections use)."""
+def test_tuning_numbers_are_collapsed_and_remembered_and_the_fields_stay_on_the_card():
+    """#144 put these nine keys in a collapsed block inside the card; #251 moved the seven numbers
+    into the page-level Advanced card, which is collapsed by default and remembers its state per
+    browser on the same localStorage contract the server-card subsections use.
+
+    What the card keeps is the two provider fields, rendered on the card itself rather than behind a
+    nested collapse: with the numbers gone there is nothing left in that block to collapse, and
+    "who gets told" is setup an operator reads while they are on this card (#251's answer).
+    """
     _ensure_admin()
     with TestClient(app) as c:
         _login(c)
@@ -114,12 +134,20 @@ def test_advanced_block_is_collapsed_and_remembered():
         # #219: this page used to carry its own copy of the remember-state script. The contract now
         # arrives with the shared ui.js, which binds every `details[data-section]` on the page.
         script = c.get("/static/ui.js").text
-    assert '<details class="settings-subsection" data-section="notifications-advanced">' in html
+    assert 'data-section="notifications-advanced"' not in html, "the card no longer nests its own collapse"
     assert 'src="/static/ui.js"' in html
     assert "lr-section:" in script
-    anchor = html.find('data-section="notifications-advanced"')
-    for key in ADVANCED:
-        assert html.find(f'name="{key}"') > anchor
+
+    advanced_at = html.find("<h2>Advanced</h2>")
+    assert advanced_at != -1
+    # The two fields an operator reads beside the switches, above every routing card.
+    for key in SETUP:
+        assert html.find(f'name="{key}"') < advanced_at
+    # The numbers, inside the collapsed tier that remembers its state.
+    collapsed_at = html.find('data-section="settings-advanced"')
+    assert advanced_at < collapsed_at, "the tier is not a collapsed details block"
+    for key in TUNING:
+        assert html.find(f'name="{key}"') > collapsed_at
 
 
 # --------------------------------------------------------------------------- post semantics

@@ -14,6 +14,10 @@ so the contracts that matter have to survive the move —
   switch, the conversation instrument, the queue-admission knobs, retention policy;
 * a group that moves wholesale keeps its blurb, because that prose is what explains its constants
   (the residency planner's "records and never acted on" is the clearest case);
+* the Notifications card is split on the same rule as every other group (#251's answer to the one
+  deviation from the ticket's list): its switches and its two provider fields stay on the card, its
+  seven tuning numbers join the tier under a "Notifications" sub-heading, and the card's own nested
+  collapse from #144 goes away because nothing is left inside it;
 * the card is collapsed by default and remembers its state on the #144 localStorage contract, and
   saving a demoted key still takes effect exactly as before — presentation, not semantics.
 """
@@ -92,10 +96,12 @@ def _advanced(html: str) -> tuple[int, int]:
 
 
 # --------------------------------------------------------------------------- membership
-def test_every_demoted_key_is_claimed_by_a_routing_group():
-    """A demoted key must live in a group, so it renders in the Advanced card rather than in the
-    ungrouped fail-safe — and a group can never lose its last key and vanish silently."""
+def test_every_demoted_key_is_claimed_by_a_group():
+    """A demoted key must live in a named group — a routing group or the Notifications card's own
+    tier entry — so it renders in the Advanced card under a heading rather than in the ungrouped
+    fail-safe, and a group can never lose its last key and vanish silently."""
     grouped = {k for _n, _t, _b, keys in web_module._ROUTING_GROUPS for k in keys}
+    grouped |= set(web_module._NOTIFY_TIER[3])
     assert set(web_module._ADVANCED_KEYS) <= grouped, "a demoted key belongs to no card"
     # The tier is a subset, not the whole surface: most keys stay on the default page.
     assert len(web_module._ADVANCED_KEYS) < len(RUNTIME_SETTINGS) // 2
@@ -118,9 +124,11 @@ def test_the_switches_an_operator_may_need_stay_on_the_default_page():
         "allow_private_engine_urls", "allow_public_signup",
     }
     assert stays & set(web_module._ADVANCED_KEYS) == set()
-    # The Notifications card owns its own knobs and already tiers them inside itself (#144); the
-    # page-level tier must not reach in and split that group.
-    assert not web_module._ADVANCED_KEYS & web_module._NOTIFY_KEYS
+    # The Notifications card follows the same rule as every other group (#251's answer): its
+    # switches and its two "who gets told" fields stay on the card, its numbers join the tier.
+    card_knobs = set(web_module._NOTIFY_TOGGLES) | set(web_module._NOTIFY_SETUP)
+    assert card_knobs & set(web_module._ADVANCED_KEYS) == set()
+    assert set(web_module._NOTIFY_TUNING) <= set(web_module._ADVANCED_KEYS)
 
 
 # --------------------------------------------------------------------------- rendering
@@ -196,6 +204,39 @@ def test_a_partially_demoted_group_keeps_its_card_and_splits_its_keys():
     assert _subhead("Warm-handoff guard") in html[start:]
     for key in ("warm_valid_s", "warm_probe_timeout_s", "warm_instant_failure_ms"):
         assert start < html.index(f'name="{key}"')
+
+
+# --------------------------------------------------------------------------- the notification split (#251's answer)
+def test_the_notification_numbers_join_the_tier_and_the_card_keeps_switches_and_fields():
+    """The maintainer's answer to the one deviation from the ticket's list (#251, comment 6685).
+
+    Notifications had exactly the same shape as every other group — two kill switches and seven
+    numbers — so keeping the numbers on the card made the tier follow two rules instead of one and
+    left Notifications the densest card on the default page. The numbers now move under their own
+    sub-heading inside the collapsed card, attributable to notifications rather than floating among
+    unrelated constants, while the switches and the two provider fields stay beside the toggles.
+    """
+    html = _page()
+    start, _end = _advanced(html)
+    heading = _subhead("Notifications")
+    assert heading in html[start:], "the numbers moved without a heading of their own"
+    anchor = html.index(heading)
+    assert _rendered("How often the notification bus runs") in html[anchor:anchor + 700], \
+        "the sub-section lost the sentence that says what these numbers tune"
+    for key in web_module._NOTIFY_TUNING:
+        assert html.count(f'name="{key}"') == 1, f"{key} rendered twice or not at all"
+        assert anchor < html.index(f'name="{key}"') < _end, f"{key} is not under its sub-heading"
+
+    # The card is where a reader decides what to hear at all: switches, then who gets told.
+    card_at = html.find("<h2>Notifications</h2>")
+    assert card_at != -1 and card_at < start
+    for key in tuple(web_module._NOTIFY_TOGGLES) + web_module._NOTIFY_SETUP:
+        assert html.find(f'name="{key}"') < start, f"{key} left the Notifications card"
+    # The card's own nested collapse (#144) is empty now, so it is gone rather than an empty shell.
+    assert 'data-section="notifications-advanced"' not in html
+    # The summary line names the groups, so the reader knows what is in the card before opening it.
+    summary = html[html.index("Show advanced settings"):html.index("Show advanced settings") + 500]
+    assert "Notifications" in summary
 
 
 # --------------------------------------------------------------------------- semantics unchanged
