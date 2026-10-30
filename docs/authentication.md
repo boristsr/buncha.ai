@@ -105,6 +105,40 @@ replacement and revoke the old row.
   (`auth/keys.py:92-107`). The optional per-key token bucket `rate_limit_per_key_per_min` is off by
   default.
 
+### No credential at all: the anonymous principal (`allow_anonymous_access`, #208)
+
+- Default **off**, so a request with no credential keeps answering `401 missing_key` on every HTTP
+  door and on the realtime socket. Turning it on is refused while
+  `rate_limit_per_ip_unauth_per_min` is `0`, and that cap is refused at `0` while the switch is on —
+  the pair rule and the reason for it are in [`security.md`](security.md) §7.
+- An admitted keyless request resolves to a principal whose `key_id`, `user_id` and `priority` are
+  all `None` and whose `is_anonymous` flag is set (`auth/keys.py`). There is deliberately no
+  reserved id or "guest" account standing in for them: a sentinel would be a key and an account
+  that some later query could match, and the point of this tier is that there is nothing to grant.
+- Every rule that needs an account therefore **refuses** the caller instead of guessing:
+  servers of scope `owner` and `specific` and privacy-mode confinement
+  (`proxy/eligibility.py:130-162`), and every virtual profile — including one whose scope is
+  `all`, because a profile is a pool, a strategy and per-member defaults its owner chose
+  (`proxy/eligibility.py`). `GET /v1/models` narrows by the same read, so a keyless
+  listing offers only the models of servers shared with everyone.
+- It queues at rank **10**, below every credentialed `(key, request)` combination, and its
+  `x-priority` header is ignored, so a keyless client cannot raise itself (`routing/priority.py`).
+  It also never takes the owner pass, because that pass belongs to an account and this caller has
+  none.
+- It holds nothing across requests: no connection pin (`routing/pins.py`), no Responses-API
+  chain — it records none, and continuing or reading one is refused exactly as another key's is —
+  and no conversation identity, which is keyed on the key and would otherwise merge every
+  stranger's turns into one conversation.
+- Its address is still gated by `ip_allowlist`, and the **unauthenticated** address bucket is its
+  only rate limit: such a request is charged and never refunded. The per-key bucket and the
+  authenticated-address bucket describe a credential, so neither applies to it.
+- The realtime socket is the one door that stays credentialed (#208's decision): a keyless session
+  would hold a server slot for minutes. A keyless upgrade is denied with `401 missing_key` exactly
+  as before.
+- Its ledger rows carry no `key_id` and no `user_id`, so per-account and per-key analytics report
+  them as anonymous traffic rather than attributing them to somebody; `docs/security.md` §7
+  carries the ledger treatment.
+
 ## 5. Tunnel tokens (`tun-…`)
 
 - The agent presents its token in the WebSocket handshake; the router looks it up against a live

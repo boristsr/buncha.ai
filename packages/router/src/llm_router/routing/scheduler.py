@@ -50,7 +50,10 @@ class QueueEntry:
     seq: int
     # Non-ordering payload (compare=False keeps the heap ordering on rank/time/seq).
     future: asyncio.Future[bool] = field(compare=False)
-    user_id: int = field(compare=False, default=0)
+    # The account whose request gets the owner pass on its own server (§6.1). ``None`` is #208's
+    # keyless caller: no account can match ``owner_id``, so it always queues behind the shared
+    # heap and never takes the owner's drain priority.
+    user_id: int | None = field(compare=False, default=None)
     cancelled: bool = field(default=False, compare=False)
     # Engine model id this waiter targets ("" = model-agnostic: capability endpoints,
     # pre-#98 callers). Only consulted by single-model servers' affinity logic.
@@ -145,6 +148,8 @@ class ServerScheduler:
         self._dispatch_next()
 
     def enqueue(self, entry: QueueEntry) -> None:
+        # The owner's heap is an account's privilege (§6.1): a keyless waiter's `user_id` is None,
+        # which matches no owner, so it always lands on the shared heap (#208).
         heap = self.owner_heap if entry.user_id == self.owner_id else self.shared_heap
         heapq.heappush(heap, entry)
         self.queued += 1
@@ -410,11 +415,14 @@ async def _watch_disconnect(
 
 
 async def acquire_slot(
-    server: Server, user_id: int, rank: int, model: str = "", family: str = "",
+    server: Server, user_id: int | None, rank: int, model: str = "", family: str = "",
     disconnect_check: Callable[[], Awaitable[bool]] | None = None,
 ) -> Slot:
     """Acquire a slot on `server`, queueing (priority-ordered) if it is saturated.
 
+    `user_id` is the caller's account, which earns it the owner pass on a server it owns (§6.1).
+    `None` is #208's keyless caller: no account, so no owner pass, and its `rank` is the keyless
+    tier below every credentialed request anyway.
     `model` is the engine model id the request targets; on a `single_model_mode` server
     a different-model request queues until the model being served drains (#98).
     `family` is that model's family ("chat"/"embed"/...; "" = unclassified): drained

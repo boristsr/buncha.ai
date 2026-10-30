@@ -350,6 +350,18 @@ def _pin_state(ctx: _Ctx, ch: Choice) -> str:
     return "hit" if ctx.pinned_id == ch.server.id else "renewed"
 
 
+def _logged_request_priority(
+    principal: KeyPrincipal, request_priority: KeyPriority | None
+) -> KeyPriority | None:
+    """What the ledger records for a request's own priority (#208): none at all when it has no key.
+
+    A keyless request's `x-priority` header is ignored, and the neutral weight it routes on exists
+    only to keep candidate scoring even-handed. Writing that as `medium` would put a priority in
+    the row that no client asked for and no key carried — the same mistake #66 refuses for tokens.
+    """
+    return None if principal.is_anonymous else request_priority
+
+
 def _log_row(ctx: _Ctx, ch: Choice, resolved: str | None, *, status: int, error_class: str | None,
              latency_ms: int, ttft_ms: int | None, streamed: bool,
              prompt_tokens: int | None = None, completion_tokens: int | None = None,
@@ -364,7 +376,8 @@ def _log_row(ctx: _Ctx, ch: Choice, resolved: str | None, *, status: int, error_
         "status": status, "error_class": error_class, "latency_ms": latency_ms, "ttft_ms": ttft_ms,
         "prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens,
         "cached_tokens": cached_tokens,
-        "key_priority": ctx.principal.priority, "request_priority": ctx.request_priority,
+        "key_priority": ctx.principal.priority,
+        "request_priority": _logged_request_priority(ctx.principal, ctx.request_priority),
         "streamed": streamed,
         # Routing analytics (§11): client address, queue wait, pin outcome, model warmth.
         "client_ip": ctx.principal.client_ip, "queue_wait_ms": ctx.queue_wait_ms,
@@ -431,7 +444,8 @@ def _record_refusal(
         "model_requested": requested, "model_resolved": model_resolved,
         "virtual_profile": virtual_profile,
         "status": status, "error_class": error_class,
-        "key_priority": principal.priority, "request_priority": request_priority,
+        "key_priority": principal.priority,
+        "request_priority": _logged_request_priority(principal, request_priority),
         "streamed": streamed, "client_ip": principal.client_ip,
         "queue_wait_ms": queue_wait_ms,
         # #165 Phase 1: refusals carry the conversation identity too — a conversation that
@@ -518,7 +532,9 @@ async def _complete_success(ctx: _Ctx, ch: Choice, resolved: str | None, start: 
     await pin_table.set(ctx.principal.key_id, ctx.requested, ch.server.id, get_settings().pin_ttl_s)
     if ctx.path in RESPONSES_FAMILY and isinstance(data, dict):
         rid = data.get("id")
-        if isinstance(rid, str) and rid and resolved:
+        # A keyless turn records no chain (#208): a response id is a capability, and recording it
+        # against no key would let any later stranger replay it and be routed to this server.
+        if isinstance(rid, str) and rid and resolved and not ctx.principal.is_anonymous:
             await sticky.record(rid, ch.server.id, ctx.principal.key_id, resolved)
 
 
@@ -780,7 +796,10 @@ async def _sticky_choices(db: AsyncSession, state: ResponseState, principal: Key
     """Hard-route a chain turn to the server holding its conversation state (§6.8). The model is
     already known to match the request (checked by ``_chain_matches``); the chain's model is
     served and the request's ``previous_response_id`` is forwarded so the engine continues it."""
-    if state.key_id is not None and state.key_id != principal.key_id:
+    # A chain belongs to the key that opened it. #208 makes that unconditional for a keyless
+    # caller: it never records a chain, so it must never continue one either — there is no
+    # identity that could own the conversation state this routes against.
+    if principal.is_anonymous or (state.key_id is not None and state.key_id != principal.key_id):
         raise OpenAIAPIError(
             400, "previous_response_id does not belong to this key", "invalid_request_error",
             code="previous_response_id_not_found", param="previous_response_id",
@@ -867,7 +886,8 @@ def _record_estimate(ctx: _Ctx, resolved: str | None, latency_ms: int) -> None:
         "virtual_profile": ctx.virtual_profile,
         "status": 200, "error_class": None, "latency_ms": latency_ms, "ttft_ms": None,
         "prompt_tokens": None, "completion_tokens": None, "cached_tokens": None,
-        "key_priority": ctx.principal.priority, "request_priority": ctx.request_priority,
+        "key_priority": ctx.principal.priority,
+        "request_priority": _logged_request_priority(ctx.principal, ctx.request_priority),
         "streamed": False, "client_ip": ctx.principal.client_ip,
         "queue_wait_ms": ctx.queue_wait_ms,
         # Carried like the queue wait above: the attempts that failed before this estimate ran may have
@@ -916,7 +936,10 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
         # resolved-model swap, #159 stream_options injection) would pollute the fingerprint.
         # Bucketed on `requested`, the model/profile name the client itself sent. Instrument
         # only: dispatch never consults it, and a failure here can never fail the request.
-        if get_settings().conv_telemetry_enabled:
+        # Keyless traffic is not instrumented (#208): the identity is keyed on the key, and every
+        # anonymous stranger hitting one model would merge into a single "conversation" whose turn
+        # counts and residency numbers describe nobody's actual chat.
+        if get_settings().conv_telemetry_enabled and not principal.is_anonymous:
             messages = payload.get("messages")
             if isinstance(messages, list) and messages and all(isinstance(m, dict) for m in messages):
                 try:
@@ -946,6 +969,11 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
     requirements = requirements_for(endpoint.protocol, path, payload)
 
     request_priority = parse_request_priority(request.headers.get("x-priority"))
+    if principal.is_anonymous:
+        # #208: a keyless client cannot raise itself. The header is dropped, so candidate scoring
+        # sees the neutral weight, and `priority_rank` answers the keyless tier for a principal
+        # with no key priority — a claimed `high` changes nothing anywhere in the router.
+        request_priority = KeyPriority.medium
     rank = priority_rank(principal.priority, request_priority)
 
     # STICKY (§6.8) for the Responses API; otherwise resolve + filter + order.
@@ -1718,10 +1746,16 @@ async def _response_target(db: AsyncSession, principal: KeyPrincipal,
     """Resolve a response id to the server that produced it (§6.8).
 
     A response owned by another key is answered as though it did not exist: the id is a
-    capability, and confirming that it exists under someone else's key would leak it.
+    capability, and confirming that it exists under someone else's key would leak it. A keyless
+    caller gets the same answer for every id (#208) — it records no chains, so it has none of
+    its own to read, and an id with no owner must not become readable by whoever guesses it.
     """
     state = await sticky.lookup(db, response_id)
-    if state is None or (state.key_id is not None and state.key_id != principal.key_id):
+    if (
+        state is None
+        or principal.is_anonymous
+        or (state.key_id is not None and state.key_id != principal.key_id)
+    ):
         raise OpenAIAPIError(
             404, f"No response with id '{response_id}'", "invalid_request_error",
             code="response_not_found", param="id",

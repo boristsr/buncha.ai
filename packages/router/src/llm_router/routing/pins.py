@@ -39,7 +39,11 @@ class PinTable:
             if deadline > now:
                 self._pins[(row.key_id, row.model)] = _Pin(row.server_id, deadline)
 
-    def get(self, key_id: int, model: str) -> int | None:
+    def get(self, key_id: int | None, model: str) -> int | None:
+        """The server pinned to (key, model). A caller with no key holds no pin (#208): the pair
+        *is* the pin's identity, so keyless strangers must not inherit each other's server."""
+        if key_id is None:
+            return None
         pin = self._pins.get((key_id, model))
         if pin is None:
             return None
@@ -48,8 +52,15 @@ class PinTable:
             return None
         return pin.server_id
 
-    async def set(self, key_id: int, model: str, server_id: int, ttl_s: int) -> None:
-        """Set/refresh a pin (TTL reset) in memory and persist it."""
+    async def set(self, key_id: int | None, model: str, server_id: int, ttl_s: int) -> None:
+        """Set/refresh a pin (TTL reset) in memory and persist it.
+
+        A caller with no key records nothing (#208): ``key_id`` is part of the row's primary key,
+        and a single ``(None, model)`` entry would pin every keyless client to whichever server the
+        last one happened to reach.
+        """
+        if key_id is None:
+            return
         self._pins[(key_id, model)] = _Pin(server_id, time.time() + ttl_s)
         try:
             factory = get_session_factory()

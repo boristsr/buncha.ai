@@ -9,7 +9,8 @@ same answer twice needs two independent bugs to break.
 
 The rules here are the router's own decisions restated, not new ones:
 
-* live servers the caller may use — share scope × privacy mode (``eligibility.authorized_servers``);
+* live servers the caller may use — share scope × privacy mode (``eligibility.authorized_servers``).
+  A keyless caller (#208) gets only the servers shared with everyone, and no profiles at all;
 * the door being served: ``protocol in parse_protocols(...)`` (#192). An unprobed server keeps the
   OpenAI floor, which is what routing would send it (#239), so "nobody has probed this engine" never
   drops its models from an OpenAI listing;
@@ -90,12 +91,16 @@ def servers_at_door(servers: list[Server], protocol: str) -> list[Server]:
 
 
 async def advertised_entries(
-    db: AsyncSession, servers: list[Server], user_id: int, protocol: str = OPENAI
+    db: AsyncSession, servers: list[Server], user_id: int | None, protocol: str = OPENAI
 ) -> list[AdvertisedEntry]:
     """Every id the wire listing presents to ``user_id`` from ``servers`` at ``protocol``.
 
     ``servers`` must already be the caller's authorized set for that door; this function adds no
     access rule of its own beyond availability (#99) and the tombstone (#88).
+
+    ``user_id`` may be ``None`` — #208's keyless caller, whose authorized set is already the
+    shared-with-everyone servers. It then sees concrete engine models only, because a virtual
+    profile needs an account to be accessible to.
     """
     entries: list[AdvertisedEntry] = []
     if servers:

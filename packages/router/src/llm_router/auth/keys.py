@@ -26,6 +26,7 @@ from ..proxy.ratelimit import (
     refund_unauthenticated_ip_rate,
 )
 from ..security import sha256_hex
+from ..settings_runtime import anonymous_access_allowed
 
 _CACHE_TTL = 60.0
 _CACHE_MAX = 4096
@@ -34,14 +35,37 @@ _cache: OrderedDict[str, tuple[float, KeyPrincipal]] = OrderedDict()
 
 @dataclass(frozen=True)
 class KeyPrincipal:
-    key_id: int
-    user_id: int
-    priority: KeyPriority
+    # A keyless request admitted under `allow_anonymous_access` (#208) has none of the first
+    # three: no key row to identify it, no account to own servers or profiles, no entitlement to
+    # queue on. Every rule that needs one of those must refuse it, not guess at it — which is why
+    # they are nullable rather than a sentinel id that could accidentally resolve.
+    key_id: int | None
+    user_id: int | None
+    priority: KeyPriority | None
     privacy_mode: bool
     is_admin: bool
     # Resolved per request (never cached): the client address for allow-list checks and
     # the RequestLog. The cached principal keeps this as None.
     client_ip: str | None = None
+    is_anonymous: bool = False
+
+
+def anonymous_principal(client_ip: str | None) -> KeyPrincipal:
+    """The caller a keyless request becomes when #208's switch is on.
+
+    Deliberately empty rather than a reserved id or a "guest" account: a sentinel would be a key
+    and an account that some future query could match, and the whole point of the anonymous tier
+    is that there is nothing to grant. Not cached — there is no lookup to make the cache save.
+    """
+    return KeyPrincipal(
+        key_id=None,
+        user_id=None,
+        priority=None,
+        privacy_mode=False,
+        is_admin=False,
+        client_ip=client_ip,
+        is_anonymous=True,
+    )
 
 
 def clear_key_cache() -> None:
@@ -120,6 +144,14 @@ async def require_client_key(
     not yet cached, so a flood has to come from that same address to disturb a key-holder, and it
     can only reach the first request per key per cache TTL. The default cap is generous for that
     reason.
+
+    A request with **no credential at all** takes one of two paths (#208): the usual
+    `401 missing_key`, or — only when `allow_anonymous_access` is on *and* the unauthenticated
+    bucket is above zero, which `anonymous_access_allowed` checks as a pair — an anonymous
+    principal. It is still charged to that bucket and never refunded, because the bucket is the
+    abuse control for keyless traffic; the allow list still gates its address; and steps 4 and 5
+    do not apply, since there is no key to cap and an "authenticated address" bucket is a bucket
+    for traffic that authenticated.
     """
     # #163 Phase 7 (docs/anthropic.md §7): Anthropic-style clients carry the credential in
     # `x-api-key`, so a router key is accepted there too and Claude Code needs zero client-side
@@ -140,24 +172,40 @@ async def require_client_key(
     if principal is None:
         check_unauthenticated_ip_rate(ip)
         if not bearer and not raw:
-            raise OpenAIAPIError(401, "Missing API key", "authentication_error", code="missing_key")
-        principal = await authenticate_client_key(raw, db)
-        if principal is None:
-            # Charged, not refunded: the lookup it triggered is the cost this bucket bounds.
-            raise OpenAIAPIError(
-                401, "Invalid API key", "authentication_error", code="invalid_api_key"
-            )
-        refund_unauthenticated_ip_rate(ip)
+            if not anonymous_access_allowed(settings):
+                raise OpenAIAPIError(401, "Missing API key", "authentication_error", code="missing_key")
+            # #208: admitted as a caller with no key and no account. The unauthenticated token is
+            # *not* refunded — a key-holder gets it back because their credential resolves, while
+            # this request is the traffic that bucket exists to bound.
+            principal = anonymous_principal(ip)
+        else:
+            principal = await authenticate_client_key(raw, db)
+            if principal is None:
+                # Charged, not refunded: the lookup it triggered is the cost this bucket bounds.
+                raise OpenAIAPIError(
+                    401, "Invalid API key", "authentication_error", code="invalid_api_key"
+                )
+            refund_unauthenticated_ip_rate(ip)
 
     # IP allow list (§11): gate the client address before any routing work. An empty list
     # allows every address; a configured list fails closed on an unknown/unmatchable one.
+    # Keyless traffic is gated here too (#208): the allow list is about the address, so a caller
+    # without a credential is no exception to it.
     if not ip_in_allowlist(ip, settings.ip_allowlist):
-        get_logger("auth").warning("client_ip_blocked", ip=ip, key_id=principal.key_id)
+        get_logger("auth").warning(
+            "client_ip_blocked", ip=ip, key_id=principal.key_id, anonymous=principal.is_anonymous
+        )
         raise OpenAIAPIError(
             403, "Source address is not in the allow list", "permission_error",
             code="ip_not_allowed",
         )
 
-    check_key_rate(principal.key_id)  # optional per-key cap (§11); no-op when disabled
-    check_authenticated_ip_rate(ip)  # optional per-address cap (#212); no-op when disabled
+    if not principal.is_anonymous:
+        # Both remaining buckets describe a credential: the key's own entitlement, and the
+        # authenticated-address cap (#212, opt-in). A keyless request is bounded by the
+        # mandatory unauthenticated bucket instead — which is why that cap is the pair rule's
+        # other half, and why inventing a second anonymous limit would only add a knob that
+        # says the same thing twice.
+        check_key_rate(principal.key_id)  # optional per-key cap (§11); no-op when disabled
+        check_authenticated_ip_rate(ip)  # optional per-address cap (#212); no-op when disabled
     return replace(principal, client_ip=ip)

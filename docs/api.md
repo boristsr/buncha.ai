@@ -27,7 +27,7 @@ see the admin REST API guide, [`docs/admin-api.md`](admin-api.md).
 | `DELETE /v1/responses/{id}` | — | Delete. Also drops the router's routing record for that id. |
 | `POST /v1/responses/{id}/cancel` | — | Cancel a background response. |
 | `POST /v1/responses/compact` | JSON | Compaction; a `previous_response_id` pins it to the owning server. |
-| `GET /v1/models` | — | Namespaced catalog: `server/model` and `username/profile`. Models blocked by a server's availability control (#99) are not listed. Every entry carries `capabilities` and `context_length` for the door being served (#64) — §4. An `anthropic-version` header selects the Anthropic-shaped listing — §10. The admin Model Browser's *Requestable now* list is the same read for the account it is viewing (#238), so an id copied off that page is an id this route lists. |
+| `GET /v1/models` | — | Namespaced catalog: `server/model` and `username/profile`. Models blocked by a server's availability control (#99) are not listed. Every entry carries `capabilities` and `context_length` for the door being served (#64) — §4. An `anthropic-version` header selects the Anthropic-shaped listing — §10. The admin Model Browser's *Requestable now* list is the same read for the account it is viewing (#238), so an id copied off that page is an id this route lists. Under `allow_anonymous_access` (#208) a keyless caller gets the narrowest answer that read can give: the models of servers shared with everyone, and no profiles. |
 | `GET /v1/models/{model}` | — | Retrieve one model. Answered from the router's catalog, not proxied, and on the caller's **door**: an `anthropic-version` header gives the Anthropic shape and Anthropic-eligible candidacy only (#192, #64) — §10. |
 | `POST /v1/images/generations` | JSON | |
 | `POST /v1/images/variations` | JSON | |
@@ -281,7 +281,7 @@ the same conditions in the Anthropic envelope — §10.)
 
 | `code` | Status | Meaning |
 |---|---|---|
-| `missing_key` | 401 | No credential at all: neither an `Authorization: Bearer` header nor `x-api-key`. A realtime socket that opens without a key is denied with the same code (`auth/keys.py:95`, `proxy/realtime.py:172`). |
+| `missing_key` | 401 | No credential at all: neither an `Authorization: Bearer` header nor `x-api-key`. A realtime socket that opens without a key is denied with the same code (`auth/keys.py`, `proxy/realtime.py`). Unchanged by #208 unless `allow_anonymous_access` is on: then a keyless **HTTP** request is admitted as an anonymous caller, while the socket still answers this code. |
 | `invalid_api_key` | 401 | The key is unknown, revoked or disabled. A socket already upgraded when the key is revoked later is closed with this code, because the key is re-checked on the turn (`auth/keys.py:98`, `proxy/realtime.py:187,291`). |
 | `ip_not_allowed` | 403 | The source address is outside `ip_allowlist`. An empty list allows every address; a configured list fails closed, including an address it cannot resolve (`auth/keys.py:104-109`). |
 | `endpoint_not_supported` | 404 | Path outside the API surface, or no authorized server implements it. |
@@ -291,8 +291,8 @@ the same conditions in the Anthropic envelope — §10.)
 | `model_warming` | 503 | The warm gate (#103) refuses a request aimed at a model that is cold or mid-swap on the only server that can serve it. `Retry-After` says when to retry, and the refusal is recorded with the warming model even when the client named a virtual profile (`proxy/router.py:1289-1299`). The refusal row is a null-server row (#133) and carries no load window; when the gate did touch the engine before refusing, the attempt it made leaves its own `warm_probe_failed` row carrying `warm_gate_ms` — the seconds spent on the load (#211). |
 | `server_misconfigured` | 500 | A candidate's stored engine API key cannot be decrypted with any key this router accepts (#247) — so no engine was reached and the request cannot succeed until the config is fixed. The message names the server and the remedy (re-enter that server's engine key, or restore the previous `LLM_ROUTER_ENGINE_SECRET` in `LLM_ROUTER_ENGINE_SECRET_PREVIOUS`). There is deliberately **no** `Retry-After`: this is not load and not a cold model, and retrying cannot help. The attempt is recorded against that server as `error_class="decrypt_failed"`. |
 | `request_too_large` | 413 | Body over `max_request_body_bytes`. |
-| `previous_response_id_not_found` | 400 | Chain expired, never recorded, or owned by another key. |
-| `response_not_found` | 404 | Unknown (or another key's) `response_id`. |
+| `previous_response_id_not_found` | 400 | Chain expired, never recorded, owned by another key, or the caller has no credential at all (#208: a keyless request records no chain and may not continue one). |
+| `response_not_found` | 404 | Unknown (or another key's) `response_id`. A keyless caller is refused every id (#208) — it owns none, and an id with no owner must not become readable by whoever guesses it. |
 | `sticky_target_unavailable` | 503 | The server that owns the response chain is offline. |
 | `queue_full` | 503 | The chosen server's queue is at `queue_per_server_factor × max_concurrent`, or the fleet-wide queue is at `queue_global_depth`. `Retry-After: 1` — this is admission pressure, not a failure (`routing/scheduler.py:439-443`). |
 | `queue_timeout` | 504 | A waiter still queued after `queue_wait_timeout_s` gives up. The same code covers both waits, plain and family-affinity-held (`routing/scheduler.py:478-490`). |
@@ -353,7 +353,9 @@ exactly like the HTTP chat path).
 **Connecting.** `ws(s)://<router>/v1/realtime?model=<id>` — the model is required at the
 handshake; an optional subprotocol `realtime.v1.lr` is echoed when offered. Auth is a client
 key: `Authorization: Bearer sk-lr-…` on the upgrade request, or `?access_token=sk-lr-…` for
-browsers that cannot set headers. The key's IP allow list and rate cap apply.
+browsers that cannot set headers. The key's IP allow list and rate cap apply. Keyless sessions are
+refused even when `allow_anonymous_access` is on (#208): one keyless session would hold a server
+slot for minutes, so the socket is the one door that switch deliberately leaves closed.
 
 Every rejection lands **before** the upgrade completes, as an HTTP denial response carrying the
 usual §7 error envelope: 401 `missing_key` / `invalid_api_key`, 403 `ip_not_allowed`,

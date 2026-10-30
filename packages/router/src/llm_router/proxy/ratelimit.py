@@ -10,7 +10,10 @@ per-minute figure, and ``0`` disables that cap entirely.
   because it is unseen or does not resolve — the lookup is the cost being bounded, so the
   charge lands before it. A request whose credential turns out valid gets its token back, and
   a credential already in the key cache is never charged at all (a cache hit costs nothing),
-  so a key-holder is not throttled for the address they come from. On by default.
+  so a key-holder is not throttled for the address they come from. On by default. When
+  ``allow_anonymous_access`` is on (#208) this bucket is also the only limiter on admitted
+  keyless traffic — such a request is charged and never refunded — which is why the two
+  settings are refused apart from each other.
 - **Per source address, authenticated** — ``Settings.rate_limit_per_ip_per_min``. Off by
   default: one address may be a whole office behind a NAT or one proxy exit, so capping
   credentialed traffic by address is an explicit operator choice.
@@ -134,13 +137,15 @@ def _consume(store: OrderedDict[str, _Bucket], ip: str, limit: int, *, code: str
     bucket.tokens -= 1.0
 
 
-def check_key_rate(key_id: int) -> None:
+def check_key_rate(key_id: int | None) -> None:
     """Consume one token for ``key_id``; raise ``429`` if the bucket is empty.
 
-    A cap of ``0`` (the default) disables enforcement and is a no-op.
+    A cap of ``0`` (the default) disables enforcement and is a no-op. ``None`` is a caller with no
+    key at all (#208): there is no bucket to charge, and the mandatory unauthenticated
+    address bucket is what bounds that traffic instead.
     """
     limit = get_settings().rate_limit_per_key_per_min
-    if limit <= 0:
+    if limit <= 0 or key_id is None:
         return
 
     now = time.monotonic()

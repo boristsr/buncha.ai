@@ -135,11 +135,22 @@ async def authorized_servers(
     `require_live=False` also returns authorized servers that are currently unavailable (offline /
     degraded / disabled). The offline-backoff path (#32) uses that to tell a model that is merely
     unreachable apart from one that is genuinely unknown.
+
+    #208: a keyless caller gets the narrowest view in the router. Every rule below except
+    ``share_scope == all`` is a grant to a *named account* — the owner's own servers, a
+    ``ServerUser`` row naming a grantee, privacy mode confining a key to its owner — and there is
+    no account to ask about, so none of them is answerable and none is guessed at. ``all`` is the
+    one scope that means "everyone", which is precisely what a keyless caller is.
     """
     servers = (await db.exec(select(Server).where(Server.deleted_at.is_(None)))).all()
     out: list[Server] = []
     for server in servers:
         if require_live and not _is_live(server):
+            continue
+        if principal.is_anonymous:
+            if server.share_scope != ShareScope.all:
+                continue
+            out.append(server)
             continue
         # A privacy-mode key never leaves its owner's servers.
         if principal.privacy_mode and server.owner_id != principal.user_id:
@@ -212,13 +223,20 @@ async def candidates_for_model(
     return cands
 
 
-async def profile_is_accessible(db: AsyncSession, user_id: int, profile: VirtualProfile) -> bool:
+async def profile_is_accessible(db: AsyncSession, user_id: int | None, profile: VirtualProfile) -> bool:
     """A profile is usable by its owner, by everyone when share_scope==all, or by specific grantees.
 
     #168 gap 2: tombstoned profiles (``deleted_at`` set) are accessible to nobody — every
     routing and listing path funnels through this check, so one guard here excludes them
     from candidate resolution, public-id lookup, and the REST/web lists alike.
+
+    #208: ``user_id`` is ``None`` for a keyless caller, and a profile is then accessible to nobody,
+    including a profile whose scope is ``all``. A profile is not a model an engine hosts — it is a
+    pool, a strategy, and per-member defaults its owner chose — so sharing it "with everyone"
+    means every *account*, not every anonymous stranger with no way to be shown what it routes to.
     """
+    if user_id is None:
+        return False
     if profile.deleted_at is not None:
         return False
     if profile.owner_id == user_id:
@@ -238,8 +256,14 @@ async def profile_is_accessible(db: AsyncSession, user_id: int, profile: Virtual
     return False
 
 
-async def accessible_profiles(db: AsyncSession, user_id: int) -> list[VirtualProfile]:
-    """Virtual profiles this user may request: own + share_scope==all + specific grants."""
+async def accessible_profiles(db: AsyncSession, user_id: int | None) -> list[VirtualProfile]:
+    """Virtual profiles this user may request: own + share_scope==all + specific grants.
+
+    ``None`` is #208's keyless caller: there is no account to own or be granted a profile, so the
+    answer is empty without reading the table at all.
+    """
+    if user_id is None:
+        return []
     out: list[VirtualProfile] = []
     stmt = select(VirtualProfile).where(VirtualProfile.deleted_at.is_(None))  # tombstones drop out (#168 gap 2)
     for profile in (await db.exec(stmt)).all():

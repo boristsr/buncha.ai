@@ -180,6 +180,9 @@ async def realtime_ws(websocket: WebSocket) -> None:
         raw_key = (websocket.query_params.get("access_token") or "").strip()
     if not raw_key:
         # No credential at all, so this is unauthenticated traffic by definition (#212).
+        # #208 deliberately leaves this refusal alone even when keyless HTTP access is on: a
+        # realtime session holds a server slot for minutes, so a keyless one would let a stranger
+        # occupy a fleet for as long as they keep the socket open.
         check_unauthenticated_ip_rate(peer_ip)
         await deny(OpenAIAPIError(401, "Missing API key", "authentication_error", code="missing_key"))
         return
