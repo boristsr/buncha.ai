@@ -11,8 +11,12 @@ than guessed (§6). This suite seeds two servers with a hand-computed turn seque
 - a *benign* server: conversations interleave but resume warm (no spike, large prompts
   cache well) -> `do-not-enforce`, no evidenced waste, `not-seen` regime;
 - a *blind* server: the same contention and large prompts with every `cached_tokens` left NULL, the
-  shape LM Studio's Chat Completions door produces (#210) -> the waste columns still decide, and the
-  regime reads `unmeasured` rather than pretending the cache was measured.
+  shape LM Studio's Chat Completions door produces (#210). No engine field says anything, so the
+  router's own telemetry decides: a residency-sized prefix that grows and is repeatedly rebuilt
+  -> `seen`, with `prefix-growth` named as the source. Beside it, three more blind-side cases:
+  growth with nothing interleaved -> `not-seen`; a server whose telemetry says collapse while its
+  engine reports an 82%-cached band -> `not-seen` from the engine's number, because the cached ratio
+  outranks the inference; and a server with neither cached counts nor continuations -> `unmeasured`.
 
 It also checks the exclusion rules (refusal and failed rows, rows with no conversation
 identity), the scoping, the REST surface, and the mining CLI's rendering — and the
@@ -49,6 +53,8 @@ from llm_router.models import (  # noqa: E402
     utcnow,
 )
 from llm_router.monitor.thrash import (  # noqa: E402
+    EVIDENCE_CACHED,
+    EVIDENCE_PREFIX,
     REGIME_NOT_SEEN,
     REGIME_SEEN,
     REGIME_UNMEASURED,
@@ -219,51 +225,110 @@ async def _seed_gates() -> dict:
         return {"jit_id": jit.id, "multi_id": multi.id, "suffix": suffix}
 
 
-async def _seed_blind() -> dict:
-    """One server whose traffic is the #210 case: contention and large prompts, but no row carries a
-    cached count, because the door it arrived on reports none.
+async def _seed_engine(name: str, engine_type: str,
+                       sequence: list[tuple[str, int, int, int, int | None, int, int]]) -> dict:
+    """One admin-owned server whose rows are given exactly as they were logged.
 
-    The turn sequence is `hot`'s shape — a large conversation interrupted twice and returning with a
-    cold-prefill spike — with every `cached_tokens` left NULL. The economics still say
-    `enforce-candidate`, so the only thing missing is the regime gate's evidence, and that is the
-    state the report must print rather than a benign verdict.
+    `sequence` entries are `(conversation, turn, chain_chars, prompt_tokens, cached_tokens, ttft_ms,
+    latency_ms)` in report order. `cached_tokens=None` is the #210 shape: the door this traffic
+    arrived on answers no cache field, so every row's cached count is NULL rather than 0.
     """
     await _ensure_tables()
     suffix = uuid.uuid4().hex[:8]
     factory = get_session_factory()
     async with factory() as s:
-        admin = User(username=f"blind-admin-{suffix}", password_hash=hash_password("blindpass123"),
+        admin = User(username=f"{name}-admin-{suffix}", password_hash=hash_password("seedpass123"),
                      is_admin=True, is_active=True)
         s.add(admin)
         await s.commit()
         await s.refresh(admin)
 
-        blind = Server(owner_id=admin.id, name=f"blind-{suffix}", connect_mode=ConnectMode.direct,
-                       engine_url=DEAD_ENGINE, share_scope=ShareScope.owner, single_model_mode=True,
-                       engine_type="lmstudio")
-        s.add(blind)
+        server = Server(owner_id=admin.id, name=f"{name}-{suffix}", connect_mode=ConnectMode.direct,
+                        engine_url=DEAD_ENGINE, share_scope=ShareScope.owner, single_model_mode=True,
+                        engine_type=engine_type)
+        s.add(server)
         await s.commit()
-        await s.refresh(blind)
+        await s.refresh(server)
 
-        # (turn, chars, prompt, ttft, latency). NULL cached: LM Studio answers the Chat Completions
-        # door with `prompt_tokens` / `completion_tokens` and nothing about its cache (#210).
-        sequence = [
-            ("big", 1, 40_000, 20_000, 5_000, 6_000),
-            ("big", 2, 41_000, 20_500, 200, 1_200),
-            ("short", 1, 500, 300, 100, 900),
-            ("big", 3, 42_000, 21_000, 4_900, 5_500),
-            ("short", 2, 600, 400, 110, 950),
-            ("big", 4, 43_000, 21_500, 4_800, 5_400),
-        ]
-        for conv, turn, chars, prompt, ttft, latency in sequence:
+        for conv, turn, chars, prompt, cached, ttft, latency in sequence:
             s.add(RequestLog(
-                user_id=admin.id, server_id=blind.id, model_requested="big", model_resolved="big",
+                user_id=admin.id, server_id=server.id, model_requested="big", model_resolved="big",
                 status=200, conversation_id=conv, conv_turn_no=turn, conv_chain_chars=chars,
-                prompt_tokens=prompt, cached_tokens=None, ttft_ms=ttft, latency_ms=latency,
+                prompt_tokens=prompt, cached_tokens=cached, ttft_ms=ttft, latency_ms=latency,
                 streamed=True,
             ))
         await s.commit()
-        return {"blind_id": blind.id, "suffix": suffix}
+        return {"server_id": server.id, "suffix": suffix}
+
+
+# The #210 shape: LM Studio answering the Chat Completions door — `prompt_tokens` and
+# `completion_tokens`, nothing about its cache. `big` grows on every turn and is interrupted on each
+# of its returns, so the router can see a residency-sized prefix rebuilt three times (+1k canonical
+# characters each) with no engine-reported cached count anywhere.
+_BLIND_SEQUENCE = [
+    ("big", 1, 40_000, 40_000, None, 20_000, 5_000),
+    ("big", 2, 41_000, 41_000, None, 200, 1_200),
+    ("short", 1, 500, 500, None, 300, 900),
+    ("big", 3, 42_000, 42_000, None, 4_900, 5_500),
+    ("short", 2, 600, 600, None, 110, 950),
+    ("big", 4, 43_000, 43_000, None, 4_800, 5_400),
+    ("short", 3, 700, 700, None, 120, 980),
+    ("big", 5, 44_000, 44_000, None, 4_950, 5_600),
+]
+
+
+async def _seed_blind() -> dict:
+    """The ticket's case: real contention, a prefix that keeps being rebuilt, and no cached field.
+
+    The turn economics still say `enforce-candidate` — 4700 + 4600 + 10 + 4750 ms of re-prefill waste
+    against one drain turn of the interrupted conversation each — so what the cached ratio cannot say
+    is the only thing the regime line is missing, and prefix growth is what says it.
+    """
+    return await _seed_engine("blind", "lmstudio", _BLIND_SEQUENCE)
+
+
+async def _seed_blind_calm() -> dict:
+    """The same absence of a cached field on traffic that never contends: growth, no rebuild.
+
+    One conversation growing turn after turn with nothing interleaved between them. The router sees
+    six residency-sized continuations, all growing, none interrupted — the cache held, so §3's
+    collapse signature is absent even though no engine field ever said so.
+    """
+    return await _seed_engine("calm-lms", "lmstudio", [
+        ("solo", turn, 39_000 + 1_000 * turn, 39_000 + 1_000 * turn, None,
+         20_000 if turn == 1 else 200 + 10 * turn, 5_000 if turn == 1 else 1_200 + 100 * turn)
+        for turn in range(1, 8)
+    ])
+
+
+async def _seed_reported() -> dict:
+    """A server that *describes* collapse in the router's telemetry and *reports* a warm cache.
+
+    `big` is interrupted twice and keeps growing, so prefix growth alone would call this collapse.
+    But every row carries an engine-reported cached count, and the 16-64k band sits at 82% cached —
+    and the maintainer's ordering says the engine's number outranks the router's inference (#210).
+    """
+    return await _seed_engine("reported", "omlx", [
+        ("big", 1, 40_000, 40_000, 0, 20_000, 5_000),
+        ("big", 2, 41_000, 41_000, 40_000, 300, 1_200),
+        ("short", 1, 500, 500, 0, 100, 900),
+        ("big", 3, 42_000, 42_000, 41_000, 4_900, 5_500),
+        ("big", 4, 43_000, 43_000, 42_000, 320, 1_300),
+        ("short", 2, 600, 600, 0, 110, 950),
+        ("big", 5, 44_000, 44_000, 43_000, 4_800, 5_400),
+        ("big", 6, 45_000, 45_000, 44_000, 330, 1_400),
+    ])
+
+
+async def _seed_solo() -> dict:
+    """Neither evidence path has anything to read: no row reports a cached count and no turn
+    continues a conversation, so the answer is `unmeasured`, not a verdict either way.
+    """
+    return await _seed_engine("solo", "unknown", [
+        ("a", 1, 40_000, 40_000, None, 20_000, 5_000),
+        ("b", 1, 41_000, 41_000, None, 20_500, 5_100),
+        ("c", 1, 42_000, 42_000, None, 21_000, 5_200),
+    ])
 
 
 def _report(server_ids: list[int] | None = None, user_id: int | None = None) -> dict:
@@ -363,28 +428,114 @@ def test_per_server_verdicts_and_regime_gate():
     assert [s["server_id"] for s in report["servers"]] == [seed["hot_id"], seed["calm_id"]]
 
 
-def test_a_server_whose_engine_reports_no_cache_is_unmeasured_not_benign():
-    """#210's bug half: an empty evidence set used to print the same answer as a measured benign one.
+def test_a_blind_server_is_decided_by_prefix_growth_where_the_engine_says_nothing():
+    """#210's whole point: LM Studio on Chat Completions reports no cache field, and the router does
+    not need it to — its own turn telemetry shows a residency-sized prefix being rebuilt.
 
-    This is the LM Studio Chat Completions shape — large prompts, real contention, and no cached count
-    on any row, because that door answers none. The waste columns still say what they say; what must
-    not happen is the regime line claiming the cache was checked.
+    The cached-ratio bands stay empty (a row with no cached count cannot evidence a ratio), so the
+    fallback decides, and the payload says which path decided it.
     """
     seed = asyncio.run(_seed_blind())
-    report = _report(server_ids=[seed["blind_id"]])
-    blind = _server(report, seed["blind_id"])
+    report = _report(server_ids=[seed["server_id"]])
+    blind = _server(report, seed["server_id"])
 
-    assert blind["thrash_regime"] == REGIME_UNMEASURED
+    assert blind["engine_type"] == "lmstudio"
     assert all(b["rows"] == 0 and b["cached_ratio"] is None for b in blind["size_bands"]), \
         "a row with no cached count must not appear as a zero-ratio row"
-    # The economics are unaffected: the gate's blindness is about the regime column only.
-    # big's two returns pay 4900-200 and 4800-200 over its warm baseline, and short's return pays
-    # 110-100 over its own: 4700 + 4600 + 10.
-    assert blind["verdict"] == "enforce-candidate" and blind["avoided_ms"] == 9310
+    assert blind["thrash_regime"] == REGIME_SEEN
+    assert blind["thrash_regime_evidence"] == EVIDENCE_PREFIX
+
+    # Hand-computed from the fixture: six continuation turns (big t2-t5, short t2-t3); four of them
+    # grew at residency size — short's two chains are below the floor, so they count as continuations
+    # only; three of those four arrived after something else had run, so their prefix was re-run, each
+    # by 1k canonical characters. The TTFT pair is the supporting number: an interrupted turn of a
+    # residency-sized chain cost ~112 ms per kchar, an uninterrupted one ~5.
+    pg = blind["prefix_growth"]
+    assert pg == {
+        "continuations": 6, "grown_turns": 4, "rebuilt_turns": 3, "rebuilt_chars": 3_000,
+        "growth_share": 0.667, "rebuild_ttft_ms_per_kchar": 112.5,
+        "continue_ttft_ms_per_kchar": 4.9, "rebuild_over_continue": 22.96,
+    }
+    # The economics are untouched by the evidence path: 4700 + 4600 + 10 + 4750 ms of re-prefill.
+    assert blind["verdict"] == "enforce-candidate" and blind["avoided_ms"] == 14_060
 
     text = cli.render_text(report)
-    assert "thrash regime: unmeasured" in text, "the CLI still prints the two-state answer"
-    assert "no cached-count rows in this window" in text
+    assert "[lmstudio]" in text, "the engine family is printed as a label, not a grouping"
+    assert "thrash regime: seen | evidence: router-derived prefix growth" in text
+    assert "3 rebuilt (+3000 chars of prefix re-run)" in text
+    assert "TTFT per kchar on rebuilt 112.5 ms vs continued 4.9 ms = 22.96x" in text
+    assert "this decided the regime" in text
+
+
+def test_a_blind_server_whose_prefix_kept_holding_is_not_seen():
+    """Under the fallback, growth alone is not collapse: a prefix that gets longer with nothing
+    interleaved between its turns means the cache held, which is §3's benign regime read from the
+    router's own telemetry instead of from the engine.
+    """
+    seed = asyncio.run(_seed_blind_calm())
+    report = _report(server_ids=[seed["server_id"]])
+    calm = _server(report, seed["server_id"])
+
+    assert calm["thrash_regime"] == REGIME_NOT_SEEN
+    assert calm["thrash_regime_evidence"] == EVIDENCE_PREFIX
+    pg = calm["prefix_growth"]
+    assert pg["continuations"] == 6 and pg["grown_turns"] == 6 and pg["rebuilt_turns"] == 0
+    assert pg["rebuilt_chars"] == 0
+    # No interrupted residency-sized turn exists, so there is no rebuild rate to print. NULL is not a
+    # rate of zero (#66), and the CLI prints it as an em dash.
+    assert pg["rebuild_ttft_ms_per_kchar"] is None and pg["rebuild_over_continue"] is None
+    assert pg["continue_ttft_ms_per_kchar"] == 5.6
+    assert calm["verdict"] == "no-contention"
+
+    text = cli.render_text(report)
+    assert "thrash regime: not-seen | evidence: router-derived prefix growth" in text
+    assert "TTFT per kchar on rebuilt — vs continued 5.6 ms" in text
+
+
+def test_the_engine_reported_cached_ratio_outranks_prefix_growth():
+    """The maintainer's ordering (#210): where an engine reports reuse, its number is the better
+    evidence and the router's inference never overrides it.
+
+    This server's telemetry describes collapse — five growing continuations, two of them rebuilt — and
+    its engine says the 16-64k band is 82% cached. The verdict follows the engine, and the report names
+    that source rather than leaving a reader to guess which fact was read.
+    """
+    seed = asyncio.run(_seed_reported())
+    report = _report(server_ids=[seed["server_id"]])
+    rank = _server(report, seed["server_id"])
+
+    assert rank["engine_type"] == "omlx"
+    assert rank["prefix_growth"]["rebuilt_turns"] == 2
+    assert rank["prefix_growth"]["growth_share"] == 0.833
+    large = next(b for b in rank["size_bands"] if b["band"] == "16-64k")
+    assert large["rows"] == 6 and large["cached_ratio"] == 0.824
+    assert rank["thrash_regime"] == REGIME_NOT_SEEN
+    assert rank["thrash_regime_evidence"] == EVIDENCE_CACHED
+    # The waste economics still say this server was expensive; it is the *regime* that the engine's
+    # own number keeps out of collapse, which is exactly why the two are separate columns.
+    assert rank["verdict"] == "enforce-candidate"
+
+    text = cli.render_text(report)
+    assert "thrash regime: not-seen | evidence: engine-reported cached ratio" in text
+    assert "this decided the regime" not in text, "only the fallback claims the regime line"
+
+
+def test_a_server_neither_path_can_read_is_unmeasured():
+    """`unmeasured` now means *both* paths came up empty, which is a stronger claim than the old
+    boolean's `no` ever made: no row carried a cached count and no turn continued a conversation.
+    """
+    seed = asyncio.run(_seed_solo())
+    report = _report(server_ids=[seed["server_id"]])
+    solo = _server(report, seed["server_id"])
+
+    assert solo["thrash_regime"] == REGIME_UNMEASURED
+    assert solo["thrash_regime_evidence"] is None
+    assert solo["prefix_growth"]["continuations"] == 0, "three first-turn conversations continue nothing"
+    assert solo["verdict"] == "no-contention"
+
+    text = cli.render_text(report)
+    assert "thrash regime: unmeasured | evidence: neither path had evidence" in text
+    assert "prefix growth:" not in text, "a server with no continuations has no growth line to print"
     assert "not as a healthy cache" in text
 
 

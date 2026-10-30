@@ -31,13 +31,16 @@ Methodology (all over served rows, chronological per (server, model_resolved)):
   only ever counted on the avoided side. The recommended floor is the smallest candidate whose
   avoided cost beats the added wait by `_ENFORCE_RATIO` — exactly §3's cost-gating rule: only
   devastating-size conversations may hold the engine.
-- **Regime gate**: cached/prompt ratio per prompt-size band, per server. A large-prompt
-  band that stays mostly uncached is the collapse signature §3 names as the condition
-  for windows to activate at all; a server whose large prompts cache well is in the
-  benign regime and would see zero benefit. The answer is a state — `seen`, `not-seen`,
-  `unmeasured` (#210) — because a band whose rows carry no cached count is skipped by the
-  arithmetic below, and reporting that empty set as `not-seen` reads to an operator as a
-  measured benign cache on exactly the doors where the engine says nothing about its cache.
+- **Regime gate**: per server, two evidence paths in a fixed order (#210). First the cached/prompt
+  ratio per prompt-size band: a large-prompt band that stays mostly uncached is the collapse
+  signature §3 names as the condition for windows to activate at all, and a server whose large
+  prompts cache well is in the benign regime and would see zero benefit. Where no large band has
+  rows to read — the engine reported no cached count on the door this traffic arrived on — the
+  router falls back to its own conversation telemetry: a residency-sized prefix that keeps growing
+  and keeps getting rebuilt. The answer is a state — `seen`, `not-seen`, `unmeasured` — and every
+  server names which path decided it, so an empty evidence set can no longer read as a measured
+  benign cache. TTFT per kilochars, split rebuild against continue, is printed beside it as a
+  supporting number and never as a trigger.
 - **Shadow replay** (Phase 2b): the `shadow_*` columns carry what the residency rule would
   have decided at each dispatch. Per server the report prices the holds it would have made
   (`saved_ms` of avoided re-prefill) against the *extra* delay they would have caused — the
@@ -70,10 +73,10 @@ _THRASH_COLS = (
     RequestLog.prompt_tokens, RequestLog.cached_tokens, RequestLog.queue_wait_ms,
     RequestLog.shadow_conv_eligible, RequestLog.shadow_hold_ms,
     RequestLog.shadow_saved_ms, RequestLog.shadow_interrupt_id,
-    RequestLog.warm_gate_ms, Server.single_model_mode,
+    RequestLog.warm_gate_ms, Server.single_model_mode, Server.engine_type,
 )
 (_SID, _SNAME, _MRES, _CONV, _TURN, _CHARS, _ST, _LAT, _TTFT, _PROMPT, _CACHED, _QUEUE,
- _SH_EL, _SH_HOLD, _SH_SAVED, _SH_INT, _GATE, _SINGLE) = range(18)
+ _SH_EL, _SH_HOLD, _SH_SAVED, _SH_INT, _GATE, _SINGLE, _ENGINE) = range(19)
 
 # Prompt-size bands (tokens) for the cached-ratio regime view. None = open-ended top band.
 _SIZE_BANDS: tuple[tuple[int, int | None], ...] = (
@@ -97,6 +100,16 @@ _ENFORCE_RATIO = 2.0
 # Prefill-rate calibration only measures residency-sized chains: a short turn's TTFT is
 # overhead-dominated, so including it would overstate the per-kchar rate the savings use.
 _PREFILL_MIN_CHARS = 4_096
+# #210's fallback evidence path, read only where the cached ratio has nothing to say: the router
+# watches a conversation's own prefix grow (Phase-1 `conv_chain_chars`) and whether an interrupted
+# turn had to rebuild it. Two sources, so the report must name which one decided the verdict.
+EVIDENCE_CACHED = "cached-ratio"      # some row in the window carried an engine-reported cached count
+EVIDENCE_PREFIX = "prefix-growth"     # inferred from the router's conversation telemetry
+# Residency-sized chains only, for the same reason as the prefill rate below: rebuilding a
+# 500-character prefix is cheap, so counting it would call every chat a collapse regime.
+_PREFIX_MIN_CHARS = _PREFILL_MIN_CHARS
+_PREFIX_MIN_REBUILTS = 2  # one rebuild is an anecdote; §3's regime is a repeated pattern
+_PREFIX_GROWTH_SHARE = 0.5  # most continuations growing: the prefix is being built, not reused
 _FLOOR_LADDER = (4_096, 8_192, 16_384, 32_768, 65_536, 131_072, 262_144)
 
 
@@ -235,26 +248,118 @@ def _size_bands(rows: list[tuple]) -> list[dict]:
     return out
 
 
-def _regime_verdict(bands: list[dict]) -> str:
-    """The regime gate's answer as a state, not a boolean (#210).
+def _prefix_evidence(rows: list[tuple]) -> dict:
+    """Prefix growth the router can see for itself (#210) — the evidence path for engines that
+    report no cached count.
 
-    §3's condition is "a large-prompt band that stays mostly uncached". The boolean could only say
-    yes or no, so a server whose large bands hold no evidence — every row skipped because the engine
-    reported no cached count — printed the same `no` as a server whose large prompts cache well.
-    Those are different facts, and only one of them is a reason not to enforce residency: an
-    unmeasured server has an evidence problem, not a benign cache.
+    Whether a row carries a cached count is a fact about the engine *and the door it answered on*:
+    LM Studio answers `cache_read_input_tokens` on the Messages door and
+    `input_tokens_details.cached_tokens` on the Responses door, and nothing on Chat Completions —
+    which is where nearly all of its traffic arrives (#210's measured table: 4 cached rows out of
+    79,599 on `box-anon`). A verdict built only on that field is therefore blind per door, and the
+    old boolean made that blindness look like a benign cache.
 
-    `#210`'s second commit adds a second evidence source beside the cached ratio; this one reads
-    only the bands, and a band whose rows carry no cached count contributes nothing to it.
+    The router does not need the engine to confess anything: Phase-1 telemetry records the canonical
+    chain per turn (`conv_chain_chars`), so it can watch a conversation's own prefix get longer and
+    know whether that turn had to *rebuild* it (the pair ran something else in between, so the KV
+    prefix was almost certainly evicted) or merely *continued* it (nothing interrupted, so the prefix
+    was still there). Repeatedly rebuilding a growing prefix is the churn §3 calls the collapse
+    regime, and this measures it without any engine field at all.
+
+    Only residency-sized chains count, for the same reason `_calibrate` and the prefill rate do: a
+    500-character turn's prefix is cheap to rebuild, and counting it would make every chat look like
+    thrash. Turn counts are per conversation, so a single-turn blast contributes nothing — that is
+    the absence of evidence, not evidence of calm.
+
+    The TTFT-per-kchar split is printed as a *supporting* number, never as a trigger (the maintainer's
+    ordering): if a rebuilt prefix really costs more per character than a continued one, the two
+    medians diverge and the reader can see the rebuild was a cold prefill. Growth alone decides.
     """
-    measured = False
-    for band in bands[_REGIME_BAND_START:]:
-        if band["rows"] < _REGIME_MIN_ROWS or band["uncached_share"] is None:
+    last_chars: dict[str, int] = {}
+    last_conv: str | None = None
+    continuations = 0   # turns with a predecessor on the same conversation
+    grown = 0           # of those, the ones whose chain got longer at residency size
+    rebuilt = 0         # of those, grown *and* interrupted: the bigger prefix was paid for again
+    rebuilt_chars = 0
+    rebuild_per_kchar: list[float] = []
+    continue_per_kchar: list[float] = []
+    for r in rows:
+        if r[_ST] >= 400 or r[_CONV] is None:
             continue
-        measured = True
-        if band["uncached_share"] >= _REGIME_UNCACHED_SHARE:
-            return REGIME_SEEN
-    return REGIME_NOT_SEEN if measured else REGIME_UNMEASURED
+        conv = r[_CONV]
+        chars = r[_CHARS]
+        previous = last_chars.get(conv)
+        if chars is not None and previous is not None:
+            # A continuation: this conversation already had a turn on this server, so `previous` is
+            # the prefix the engine had (or had, before something interrupted it).
+            interrupted = last_conv is not None and last_conv != conv
+            continuations += 1
+            # Residency-sized only: `previous` is what the prefix already cost, so a chain under the
+            # floor cannot be the devastating-size traffic §3 reserves protection windows for.
+            if chars > previous and chars >= _PREFIX_MIN_CHARS:
+                grown += 1
+                if interrupted:
+                    rebuilt += 1
+                    rebuilt_chars += chars - previous
+            if chars >= _PREFIX_MIN_CHARS and r[_TTFT] is not None:
+                (rebuild_per_kchar if interrupted else continue_per_kchar).append(
+                    r[_TTFT] * 1000.0 / chars
+                )
+            last_chars[conv] = chars
+        elif chars is not None:
+            last_chars.setdefault(conv, chars)
+        last_conv = conv
+    rebuild_rate = round(median(rebuild_per_kchar), 1) if rebuild_per_kchar else None
+    continue_rate = round(median(continue_per_kchar), 1) if continue_per_kchar else None
+    return {
+        "continuations": continuations,
+        "grown_turns": grown,
+        "rebuilt_turns": rebuilt,
+        # What those rebuilds added to the prefix, in canonical characters: the byte count the engine
+        # re-ran without ever telling us it did.
+        "rebuilt_chars": rebuilt_chars,
+        "growth_share": round(grown / continuations, 3) if continuations else None,
+        # Supporting numbers only: what a residency-sized turn cost per 1k characters when something
+        # had interrupted it, against one that had not. NULL on either side means no rows of that
+        # shape, which is not a rate of zero.
+        "rebuild_ttft_ms_per_kchar": rebuild_rate,
+        "continue_ttft_ms_per_kchar": continue_rate,
+        "rebuild_over_continue": (
+            round(rebuild_rate / continue_rate, 2)
+            if rebuild_rate and continue_rate else None
+        ),
+    }
+
+
+def _regime_state(bands: list[dict], prefix: dict) -> tuple[str, str | None]:
+    """(verdict, evidence source) — the cached ratio first, prefix growth as the fallback (#210).
+
+    The answer is a state, not the boolean it shipped as: §3's condition is "a large-prompt band
+    that stays mostly uncached", and a boolean could only say yes or no, so a server whose large
+    bands hold no evidence printed the same `no` as a server whose large prompts cache well — a
+    reading of "the cache here holds up" for a server where nothing was measured.
+
+    The maintainer's ordering of the two sources: where an engine reports reuse, its number is the
+    better evidence and prefix growth never overrides it. Where it reports nothing, the router's own
+    conversation telemetry decides instead, and the report says which of the two produced the verdict
+    so a reader can tell an engine-reported fact from a router-derived one.
+
+    Under the fallback, collapse needs *both* halves: a prefix that grows without interruption means
+    the cache held, and an interruption on a steady prefix is a prefix the engine may well be
+    reusing. Neither half alone is the churn §3 describes, so neither alone triggers.
+    """
+    measured = [b for b in bands[_REGIME_BAND_START:]
+                if b["rows"] >= _REGIME_MIN_ROWS and b["uncached_share"] is not None]
+    if measured:
+        verdict = (REGIME_SEEN
+                   if any(b["uncached_share"] >= _REGIME_UNCACHED_SHARE for b in measured)
+                   else REGIME_NOT_SEEN)
+        return verdict, EVIDENCE_CACHED
+    if prefix["continuations"] >= _REGIME_MIN_ROWS:
+        collapse = (prefix["rebuilt_turns"] >= _PREFIX_MIN_REBUILTS
+                    and (prefix["growth_share"] or 0.0) >= _PREFIX_GROWTH_SHARE)
+        return (REGIME_SEEN if collapse else REGIME_NOT_SEEN), EVIDENCE_PREFIX
+    return REGIME_UNMEASURED, None
 
 
 def _shadow_view(rows: list[tuple]) -> dict:
@@ -357,7 +462,7 @@ def _new_server(server_id: int | None, name: str | None) -> dict:
         "conversations": 0, "pairs": 0, "interruptions": 0, "evidenced_events": 0,
         "avoided_ms": 0, "added_wait_ms": 0, "swap_ms": 0, "gate_ms": 0,
         "single_model_mode": False, "cold_lat": [], "warm_lat": [],
-        "cold_per_kchar": [], "rows": [],
+        "cold_per_kchar": [], "rows": [], "engine_type": None,
     }
 
 
@@ -427,6 +532,13 @@ async def thrash_report(
             srv["rows"].append(r)
             if r[_SINGLE]:
                 srv["single_model_mode"] = True
+            if r[_ENGINE]:
+                # The engine family this server was fingerprinted as (#84/#85), printed as a label so
+                # a fleet mixing oMLX and LM Studio reads as mixed rather than silently averaged
+                # (#210). It explains *why* the evidence source is what it is: the cached count is an
+                # engine-and-door fact, so a llama.cpp-family host answering Chat Completions is the
+                # server where this label and `prefix-growth` appear together.
+                srv["engine_type"] = r[_ENGINE]
             if r[_GATE] is not None:
                 # Every load window this server paid in the window, conversation or no conversation
                 # (#211). This is the number B13 could not reach from the ledger at all, and it is
@@ -443,6 +555,8 @@ async def thrash_report(
         cold_avg = _mean(srv["cold_lat"]) if srv["cold_lat"] else None
         warm_avg = _mean(srv["warm_lat"]) if srv["warm_lat"] else None
         bands = _size_bands(srv["rows"])
+        prefix = _prefix_evidence(srv["rows"])
+        regime, evidence = _regime_state(bands, prefix)
         ratio = round(srv["avoided_ms"] / srv["added_wait_ms"], 2) if srv["added_wait_ms"] else None
         if srv["avoided_ms"] >= 1000 and ratio is not None and ratio >= _ENFORCE_RATIO:
             verdict = "enforce-candidate"
@@ -482,7 +596,13 @@ async def thrash_report(
             "thrash_multiplier": round(cold_avg / warm_avg, 2) if cold_avg and warm_avg else None,
             "cold_prefill_ms_per_kchar": round(median(srv["cold_per_kchar"]), 1) if srv["cold_per_kchar"] else None,
             "size_bands": bands,
-            "thrash_regime": _regime_verdict(bands),
+            "thrash_regime": regime,
+            # Which of the two evidence paths decided it (#210), so an engine-reported fact and a
+            # router-derived one are not the same line to a reader. NULL when nothing decided.
+            "thrash_regime_evidence": evidence,
+            "prefix_growth": prefix,
+            # A label, not a grouping: the verdict is still computed per server as Phase 3 intends.
+            "engine_type": srv["engine_type"],
             "verdict": verdict,
             "shadow": shadow,
             "recommendation": recommendation,

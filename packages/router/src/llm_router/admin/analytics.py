@@ -274,13 +274,19 @@ async def get_thrash(
 ) -> dict:
     """Conversation-thrash economics (#165 Phase 2a): cold/warm turn cost per (server, model),
     interruption events with estimated re-prefill waste, the residency-floor calibration sweep,
-    the cached-ratio regime view per server, and a per-server enforce/do-not-enforce verdict.
+    the cache-regime view per server, and a per-server enforce/do-not-enforce verdict.
 
     Each server's `thrash_regime` is a state, not a boolean (#210): `seen` is §3's collapse
-    signature, `not-seen` means the large-prompt bands were measured and cached well, and
-    `unmeasured` means the window carried too few rows with a cached count to say either — which is
-    what an engine answers on a door where it reports no cache field. Reporting that as `not-seen`
-    would read as a healthy cache, so the state is kept distinct on this API as in the CLI.
+    signature, `not-seen` means the evidence was read and the cache held, and `unmeasured` means
+    neither evidence path had anything to say. `thrash_regime_evidence` names the path that decided
+    it — `cached-ratio`, the engine's own reported cached counts per prompt-size band, or
+    `prefix-growth`, derived from the router's conversation telemetry on doors where the engine
+    reports no cache field (`prefix_growth` carries those numbers, with TTFT per kilochars as a
+    supporting figure that never decides the verdict). The cached ratio wins wherever it has rows to
+    read, so a server reporting reuse is never overruled by the router's inference. Reporting an empty
+    evidence set as `not-seen` would read as a healthy cache, so the states stay distinct here as in
+    the CLI. `engine_type` on each entry is the fingerprinted family, printed as a label: the verdict
+    remains per server.
 
     The top-level `verdict` is a sentence for the whole window and names which case it is: no
     conversation-identity rows at all, conversations that never contended (the negative proved),

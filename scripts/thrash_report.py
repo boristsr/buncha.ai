@@ -1,11 +1,15 @@
 """Conversation-thrash mining CLI (#165 Phase 2a): read the residency decision from the DB.
 
 Mines the Phase-1 conversation-identity telemetry straight out of the router's SQLite
-database — no running router needed, no engine traffic. It answers the three questions
-the #165 design puts before any enforcement: is conversation interleaving actually
-costing anything on a given server, how much does a cold re-prefill cost there, and at
-what conversation size does holding a warm conversation become worth the wait it adds
-(the floor is *calibrated*, never preset blind, §6).
+database — no running router needed, no engine traffic. It answers the questions the #165
+design puts before any enforcement: is conversation interleaving actually costing anything
+on a given server, how much does a cold re-prefill cost there, at what conversation size
+does holding a warm conversation become worth the wait it adds (the floor is *calibrated*,
+never preset blind, §6), and is the cache in the collapse regime §3 requires before
+protection windows can pay at all. That last one is read from the engine's own cached ratio
+where a row reports one and from the router's conversation telemetry where it does not —
+the two paths are named on every server line, because they are not the same kind of fact
+(#210).
 
     python -m scripts.thrash_report                       # last 24h, text report
     python -m scripts.thrash_report --window 7d --json    # machine-readable
@@ -78,6 +82,20 @@ def _fmt(value: object, suffix: str = "") -> str:
     return "—" if value is None else f"{value}{suffix}"
 
 
+def _evidence_label(evidence: str | None) -> str:
+    """Name the path that decided the regime, in wording that keeps the two apart (#210).
+
+    An engine-reported cached count and a prefix growth the router inferred from its own telemetry
+    are not the same kind of fact, so a reader who sees only `seen` cannot tell whether an engine
+    confessed to a cold cache or the router concluded it from turn shapes.
+    """
+    if evidence == thrash.EVIDENCE_CACHED:
+        return "engine-reported cached ratio"
+    if evidence == thrash.EVIDENCE_PREFIX:
+        return "router-derived prefix growth"
+    return "neither path had evidence"
+
+
 def render_text(report: dict) -> str:
     lines: list[str] = []
     ov = report["overview"]
@@ -128,8 +146,10 @@ def render_text(report: dict) -> str:
     if servers:
         lines.append("Per server:")
         for s in servers:
+            engine = s["engine_type"]
             lines.append(
-                f"  {s['server_name'] or s['server_id']}: {s['verdict']} / recommend "
+                f"  {s['server_name'] or s['server_id']}"
+                f"{'' if engine is None else f' [{engine}]'}: {s['verdict']} / recommend "
                 f"{s['recommendation']} | "
                 f"identity rows {s['identity_rows']}, conversations {s['conversations']}, "
                 f"interruptions {s['interruptions']} ({s['evidenced_events']} with waste evidence)"
@@ -149,11 +169,29 @@ def render_text(report: dict) -> str:
             bands = "  ".join(
                 f"{b['band']} {b['rows']}r cache {_fmt(b['cached_ratio'])}" for b in s["size_bands"]
             )
-            regime = s["thrash_regime"]
             lines.append(
-                f"    cached ratio by prompt size: {bands} | thrash regime: {regime}"
-                f"{'' if regime != thrash.REGIME_UNMEASURED else ' — no cached-count rows in this window'}"
+                f"    cached ratio by prompt size: {bands} | thrash regime: {s['thrash_regime']}"
+                f" | evidence: {_evidence_label(s['thrash_regime_evidence'])}"
             )
+            pg = s["prefix_growth"]
+            if pg["continuations"]:
+                # Printed on every server that continued a conversation, not only on the ones the
+                # fallback decided: the growth numbers are what a reader checks the cached ratio
+                # against, and on a blind server they are the only regime evidence there is.
+                decided = (
+                    " — this decided the regime"
+                    if s["thrash_regime_evidence"] == thrash.EVIDENCE_PREFIX else ""
+                )
+                lines.append(
+                    f"    prefix growth: {pg['continuations']} continuation turns,"
+                    f" {_fmt(pg['grown_turns'])} grew to residency size"
+                    f" ({_fmt(pg['growth_share'])} of continuations),"
+                    f" {_fmt(pg['rebuilt_turns'])} rebuilt"
+                    f" (+{pg['rebuilt_chars']} chars of prefix re-run)"
+                    f" | TTFT per kchar on rebuilt {_fmt(pg['rebuild_ttft_ms_per_kchar'], ' ms')}"
+                    f" vs continued {_fmt(pg['continue_ttft_ms_per_kchar'], ' ms')}"
+                    f" = {_fmt(pg['rebuild_over_continue'], 'x')}{decided}"
+                )
             sh = s["shadow"]
             lines.append(
                 f"    shadow residency: {sh['verdict']} | evaluated {sh['evaluated_dispatches']}"
@@ -207,12 +245,26 @@ def render_text(report: dict) -> str:
         "history. Shadow off means the counterfactual is simply unmeasured."
     )
     lines.append(
-        "Reading the regime line: 'seen' means a large-prompt band stayed mostly uncached — §3's"
-        " collapse signature, the condition for residency windows to be worth switching on at all."
-        " 'not-seen' means those bands were measured and cached well. 'unmeasured' means neither:"
-        " the window holds too few rows that carry a cached count to say anything, which is what an"
-        " engine answers on a door where it reports no cache field at all. Treat it as a gap in the"
-        " evidence, not as a healthy cache (#210)."
+        "Reading the regime line: 'seen' is §3's collapse signature — a large-prompt band that stayed"
+        " mostly uncached, or a residency-sized conversation prefix that kept growing and kept getting"
+        " rebuilt between turns. That is the condition for residency windows to be worth switching on at"
+        " all. 'not-seen' means the evidence was read and the cache is holding. 'unmeasured' means"
+        " neither path had anything to say: too few rows carried a cached count and too few turns"
+        " continued a conversation. Treat that as a gap in the evidence, not as a healthy cache (#210)."
+    )
+    lines.append(
+        "Reading the evidence tag: the cached ratio is the engine's own number and outranks everything"
+        " else, so prefix growth never overrides it. Prefix growth is the fallback for the doors where an"
+        " engine reports no cache field — LM Studio answers cache_read_input_tokens on the Messages door"
+        " and input_tokens_details.cached_tokens on the Responses door and nothing on Chat Completions,"
+        " which is where most of its traffic arrives — and it reads the router's own conversation"
+        " telemetry instead: a residency-sized prefix that keeps getting longer and keeps being"
+        " interrupted has to be re-run, whatever the engine says. The TTFT-per-kchar pair is a supporting"
+        " number only — what such a turn cost per thousand characters when something had interrupted it"
+        " against one that had not — printed so a reader can see the rebuild really was a cold prefill,"
+        " and it never decides the verdict. The [engine] tag names the family the server was"
+        " fingerprinted as; it is a label, not a grouping, so a mixed fleet reads as mixed and the"
+        " verdict stays per server (#210)."
     )
     return "\n".join(lines)
 

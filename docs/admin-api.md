@@ -1153,10 +1153,19 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   server that never runs the warm gate) and the drain cost of keeping it resident; `floor_calibration`
   sweeps conversation-size floors, each reporting the re-prefill plus swap it would have avoided
   (`avoided_ms`, split as `reprefill_ms` / `swap_ms`) against the hold wait it would add; every server
-  entry carries its prompt-size cached-ratio bands and `thrash_regime` — `seen` (a large-prompt band
-  mostly uncached), `not-seen` (those bands measured and cached well) or `unmeasured` (too few rows
-  carried a cached count to say anything, which is what a door that reports no cache field produces —
-  an evidence gap, not a healthy cache, #210) — plus `single_model_mode`, the load seconds the server
+  entry carries its prompt-size cached-ratio bands, `prefix_growth`, `engine_type` and
+  `thrash_regime` — `seen` (§3's collapse signature: a large-prompt band that stayed mostly uncached,
+  or a residency-sized prefix that kept growing and kept being rebuilt), `not-seen` (the evidence was
+  read and the cache held) or `unmeasured` (neither path had anything to read — an evidence gap, not a
+  healthy cache, #210) — and `thrash_regime_evidence` names **which** path decided it, `cached-ratio`
+  (engine-reported, and it outranks the other) or `prefix-growth` (derived from the router's own
+  conversation telemetry where the engine reports no cached count). `prefix_growth` reports
+  `continuations` (turns that continued a conversation), `grown_turns` and `growth_share` at residency
+  size, `rebuilt_turns` and `rebuilt_chars` (a grown prefix that arrived after something else had run,
+  so the engine re-ran it), and `rebuild_ttft_ms_per_kchar` / `continue_ttft_ms_per_kchar` with their
+  ratio — those last three are **supporting numbers only and never a trigger** (#210). `engine_type`
+  is a label rather than a grouping: the verdict stays per server, as Phase 3 intends,
+  plus `single_model_mode`, the load seconds the server
   paid overall (`gate_ms`, of
   which `swap_ms` belonged to interruptions), and a `verdict` of `enforce-candidate`, `do-not-enforce`
   or `no-contention`; the report's `overview` totals `warm_gate_ms` across the window — the seconds
@@ -1169,6 +1178,22 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   chat traffic in the window; an empty window says so rather than inventing a verdict. The same
   numbers are available offline against the SQLite file (WAL permits concurrent readers):
   `python -m scripts.thrash_report --window 7d [--server <name|id>] [--data-dir <dir>] [--json]`.
+
+  **Which evidence a server's regime can be read from is a fact about the engine *and the door that
+  answered it*, not a fleet-wide switch.** `cached_tokens` is captured from whatever usage shape the
+  reply carried — `prompt_tokens_details.cached_tokens` on Chat Completions,
+  `input_tokens_details.cached_tokens` on the Responses door, `cache_read_input_tokens` on the Messages
+  door (`proxy/wire.py`) — so an engine that omits it on one door yields rows the bands cannot read
+  while answering on another. Measured on the maintainer's fleet in #210 and re-measured on the same
+  database now: **oMLX** reports a cached count on its Chat Completions replies
+  (`box-anon`: 72,885 of 132,534 rows), so its regime comes from its own cached ratio; the
+  **llama.cpp / LM Studio** family answers Chat Completions with no cache field at all
+  (`box-anon`: 8 cached rows in 79,611, `2080ti`: 0 in 17,830, `5700xt`: 0 in 28,744) while
+  reporting `cache_read_input_tokens` on Messages and `input_tokens_details.cached_tokens` on
+  Responses, so nearly all of that family's traffic is read from `prefix_growth`. **Strata** hosts
+  report a cached count on the doors tested here (`apoc`: 656 of 660 rows). A server whose window holds
+  neither a readable band nor five continuation turns is `unmeasured` with `evidence: null`, and
+  reading that as a healthy cache is the mistake #210 exists to stop.
 - Shadow residency (#165 Phase 2b) rides on the same endpoint: each server entry and the report
   root carry a `shadow` block — dispatches evaluated, holds the residency rule *would* have made,
   the re-prefill (`saved_ms`) they would have avoided, and `added_delay_ms`: the hold **minus** the
