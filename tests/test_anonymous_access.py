@@ -7,9 +7,10 @@ tests below pin what follows from that: the narrowest view in the router (`all` 
 profiles), the queue tier below every credentialed request with the client's priority header
 ignored, no pin and no response chain, the mandatory address bucket as its only limit, and an
 `auth_source` marker so a server owner can tell "nobody had a key" apart from a row an older router
-left unattributed. The last group guards the tier itself (#208): it is a `KeyPriority` member so the
-rank table stays total, and no write path may mint it onto a credential — not the REST schema, not
-the admin form, not a header, and not the key page's option list.
+left unattributed. The last two groups guard the door itself (#208): the tier is a `KeyPriority`
+member so the rank table stays total and no write path may mint it onto a credential — not the REST
+schema, not the admin form, not a header, not the key page's option list — and the request size is
+bounded by a cap with no off state, refused before routing on every door that admits keyless traffic.
 """
 from __future__ import annotations
 
@@ -776,6 +777,136 @@ def test_keyless_traffic_is_bounded_by_the_address_bucket_and_by_no_other():
             assert "retry-after" in third.headers
     finally:
         ratelimit.reset_rate_limiter()
+
+
+KEYLESS_SIZE_KEY = "anonymous_max_request_body_bytes"
+GENERAL_SIZE_KEY = "max_request_body_bytes"
+
+
+def test_the_keyless_body_cap_bounds_something_and_cannot_be_turned_off():
+    """A default of unlimited would make this knob a lie (#208's decision).
+
+    The public door has no account and no quota behind it, and its rate bucket says only how often a
+    client may ask, so the size bound is the one place where "0 means off" cannot be the convention.
+    The floor is 1 MB — roughly a quarter of a million characters of prompt, past any context window —
+    and the default sits at it, strictly below the general cap so a deployment that turns the switch on
+    has a bound the moment it does.
+    """
+    assert Settings.model_fields[KEYLESS_SIZE_KEY].default == 1_048_576
+    assert Settings.model_fields[KEYLESS_SIZE_KEY].default < Settings.model_fields[GENERAL_SIZE_KEY].default, \
+        "a keyless cap at or above the general one bounds nothing"
+    value_type, low, high = RUNTIME_SETTINGS[KEYLESS_SIZE_KEY]
+    assert value_type is int
+    assert low == 1_048_576, "the cap has no off state"
+    assert high == 1_073_741_824
+
+    _ensure_admin()
+    with TestClient(app) as c:
+        _login(c)
+        for rejected in (0, 1024, 524_288):
+            r = c.put("/admin/api/v1/settings", json={KEYLESS_SIZE_KEY: rejected})
+            assert r.status_code == 422, f"{rejected} bytes would remove the bound"
+        assert KEYLESS_SIZE_KEY not in _override_rows()
+        accepted = c.put("/admin/api/v1/settings", json={KEYLESS_SIZE_KEY: 4_194_304})
+        assert accepted.status_code == 200
+        assert accepted.json()["effective"][KEYLESS_SIZE_KEY] == 4_194_304
+
+
+def test_a_keyless_body_is_capped_before_routing_and_a_key_is_not(monkeypatch):
+    """The size half of the public door's bounds, measured on the wire (#208).
+
+    Three things make this a bound rather than a hint, and all three are checked: the refusal is
+    raised where the body is read, so no queue slot is taken, no eligibility decision is made and no
+    engine is dialled; it is the same OpenAI-shaped 413 the general cap has always used, on the
+    Anthropic door too in its own envelope; and the identical body on a key is not refused at all,
+    because the tighter ceiling belongs to the keyless door rather than to the model.
+    """
+    _ensure_admin()
+    admin = _admin_id()
+    shared = _seed_server("size-shared", admin, ShareScope.all)
+    _seed_model(shared, "size-model")
+
+    dispatched: list[str] = []
+
+    async def fake_acquire(server, user_id, rank, model="", family="", disconnect_check=None):
+        dispatched.append("slot")
+        raise OpenAIAPIError(503, "stopped by test", "server_error", code="queue_full")
+
+    monkeypatch.setattr(router_module, "acquire_slot", fake_acquire)
+
+    settings = get_settings()
+    original = settings.anonymous_max_request_body_bytes
+    settings.anonymous_max_request_body_bytes = 4096
+    big = {"model": "size-model", "messages": [{"role": "user", "content": "x" * 9_000}]}
+    try:
+        with TestClient(app) as c:
+            _login(c)
+            key = c.post("/admin/api/v1/keys", json={"name": "size-key"}).json()["key"]
+
+            # The switch off keeps today's answer: no credential is refused as `missing_key`, and the
+            # size of what it carries is never looked at.
+            assert anonymous_access_allowed(settings) is False
+            off = c.post("/v1/chat/completions", json=big)
+            assert off.status_code == 401 and off.json()["error"]["code"] == "missing_key"
+
+            _enable_anonymous()
+            refused = c.post("/v1/chat/completions", json=big)
+            assert refused.status_code == 413
+            err = refused.json()["error"]
+            assert err["type"] == "invalid_request_error" and err["code"] == "request_too_large"
+            assert "4 KB limit for requests without a client key" in err["message"], \
+                "the answer must name the ceiling it hit and that a key lifts it"
+            assert dispatched == [], "refused before routing: no slot, no eligibility, no engine"
+
+            # Not chat-only: the embeddings door and the Anthropic door answer the same condition in
+            # their own envelopes.
+            embedding = c.post("/v1/embeddings", json={"model": "size-model", "input": "y" * 9_000})
+            assert embedding.status_code == 413
+            assert embedding.json()["error"]["code"] == "request_too_large"
+            anth = c.post("/v1/messages", json={"model": "size-model", "max_tokens": 8,
+                                               "messages": [{"role": "user", "content": "z" * 9_000}]})
+            assert anth.status_code == 413
+            assert anth.json()["error"]["type"] == "request_too_large"
+            assert "without a client key" in anth.json()["error"]["message"]
+
+            # The same body with a credential is routed, not refused. The engine is unreachable
+            # by design, so the answer is upstream — which is proof it got that far.
+            dispatched.clear()
+            keyed = c.post("/v1/chat/completions", json=big,
+                           headers={"Authorization": f"Bearer {key}"})
+            assert keyed.status_code != 413
+            assert dispatched == ["slot"]
+    finally:
+        settings.anonymous_max_request_body_bytes = original
+
+
+def test_raising_the_keyless_cap_past_the_general_cap_does_not_loosen_the_door():
+    """The smaller of the two caps is what binds, so the public door can never outgrow the fleet (#208).
+
+    An operator may legitimately want the keyless door to accept the same body size as everything
+    else. Setting it above `max_request_body_bytes` must therefore change nothing — and the refusal
+    has to say the general limit was hit rather than claim the keyless ceiling, or an operator
+    debugging it is sent to the wrong knob.
+    """
+    _ensure_admin()
+    shared = _seed_server("size-ceiling", _admin_id(), ShareScope.all)
+    _seed_model(shared, "size-model")
+
+    settings = get_settings()
+    originals = (settings.max_request_body_bytes, settings.anonymous_max_request_body_bytes)
+    settings.max_request_body_bytes = 8_388_608  # 8 MB
+    settings.anonymous_max_request_body_bytes = 67_108_864  # 64 MB, far past it
+    _enable_anonymous()
+    big = {"model": "size-model", "messages": [{"role": "user", "content": "x" * 9_000_000}]}
+    try:
+        with TestClient(app) as c:
+            r = c.post("/v1/chat/completions", json=big)
+            assert r.status_code == 413
+            message = r.json()["error"]["message"]
+            assert "8 MB limit" in message
+            assert "without a client key" not in message, "the general cap is the one that bound"
+    finally:
+        settings.max_request_body_bytes, settings.anonymous_max_request_body_bytes = originals
 
 
 def test_the_realtime_socket_stays_credentialed_while_the_switch_is_on():

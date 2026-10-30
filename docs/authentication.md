@@ -138,6 +138,11 @@ replacement and revoke the old row.
 - Its address is still gated by `ip_allowlist`, and the **unauthenticated** address bucket is its
   only rate limit: such a request is charged and never refunded. The per-key bucket and the
   authenticated-address bucket describe a credential, so neither applies to it.
+- Its request body is bounded by `anonymous_max_request_body_bytes` (default 1 MiB, minimum 1 MiB)
+  rather than by the general `max_request_body_bytes` (#208). The rate bucket above answers how often
+  a keyless client may ask; this answers how much one ask may cost, which nothing else on the public
+  door does. It is refused with 413 before routing, and it can be raised to — never past — the
+  ceiling a credentialed request gets.
 - The realtime socket is the one door that stays credentialed (#208's decision): a keyless session
   would hold a server slot for minutes. A keyless upgrade is denied with `401 missing_key` exactly
   as before.

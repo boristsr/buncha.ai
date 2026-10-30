@@ -112,15 +112,16 @@ def test_the_switches_an_operator_may_need_stay_on_the_default_page():
 
     Each of these is something an operator turns on or off deliberately: the warm guard's kill
     switch (#103), the conversation instrument (#165), the admission knobs that answer "my users
-    are getting 503s" (#82), the retention policy, the log level, the body-size limit, the SSRF
-    guard and the signup gates. None of them may end up behind the Advanced toggle.
+    are getting 503s" (#82), the retention policy, the log level, the body-size limits — general and
+    keyless (#208) — the SSRF guard and the signup gates. None of them may end up behind the Advanced toggle.
     """
     stays = {
         "warm_guard_enabled", "conv_telemetry_enabled", "pin_ttl_s",
         "queue_global_depth", "queue_per_server_factor", "queue_wait_timeout_s",
         "rate_limit_per_key_per_min", "cancel_queued_on_disconnect",
         "health_check_interval_s", "health_failure_threshold", "request_log_retention_days",
-        "log_level", "max_request_body_bytes", "response_state_ttl_s",
+        "log_level", "max_request_body_bytes", "anonymous_max_request_body_bytes",
+        "response_state_ttl_s",
         "allow_private_engine_urls", "allow_public_signup",
     }
     assert stays & set(web_module._ADVANCED_KEYS) == set()

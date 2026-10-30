@@ -59,6 +59,16 @@ class Settings(BaseSettings):
     # Tunneled servers need headroom: the body crosses the WebSocket in 4 MB frames, so
     # this limit, not the 16 MB frame cap, is what bounds a request.
     max_request_body_bytes: int = 64 * 1024 * 1024
+    # A tighter bound for traffic that arrives with no credential (#208). The public door is the
+    # only surface with no account behind it, and its abuse control is a per-address rate bucket
+    # (#212), which limits how *often* a client asks and never how much each ask costs. This is the
+    # size half of that. It applies only to a request admitted as anonymous under
+    # `allow_anonymous_access`, and only as the smaller of the two: raising it above
+    # `max_request_body_bytes` loosens nothing, because the cap above still binds. The default
+    # bounds something on purpose — 1 MB is roughly a quarter of a million characters of prompt,
+    # far past any context window — so a keyless caller cannot make the router buffer an image or
+    # an audio upload it has no credential to authorize.
+    anonymous_max_request_body_bytes: int = 1 * 1024 * 1024
     # Upstream-key drain cadence (#247): how often the background pass rewrites stored engine
     # credentials onto the active engine key. Boot-only — the loop reads it once at startup, and
     # the Settings page's "re-encrypt now" action does not wait for it.

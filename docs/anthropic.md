@@ -54,7 +54,8 @@ forwarded **unchanged and unparsed**: `system`, `tools`, `tool_choice`, `tempera
 seen. Deep validation (`tool_use` block shape, thinking budgets, …) is the engine's job — the router's
 envelope check exists only to fail fast on bodies that cannot be requests. Malformed JSON or a missing
 required key → 400 in the Anthropic envelope (§7). The existing body cap (`max_request_body_bytes`, 64 MB)
-applies.
+applies, and a caller with no credential is held to the tighter keyless cap instead (#208) — refused with
+413 in this envelope too, since both doors report the same code.
 
 **Model field asymmetry** (deliberate): engine-side, the forwarded body carries the *resolved concrete id*
 (the engine must receive a model it hosts — same as the OpenAI wire today). Client-side, the success

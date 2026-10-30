@@ -3141,7 +3141,8 @@ _ROUTING_HELP: dict[str, str] = {
     "retention_interval_s": "How often the retention job runs to prune old request logs, metrics, and expired routing state.",
     "upstream_connect_timeout": "Maximum seconds to open a connection to an upstream engine before giving up.",
     "upstream_read_timeout": "Maximum seconds to wait for data from an upstream engine once connected. Raise for slow or very large generations.",
-    "max_request_body_bytes": "Largest request body accepted. Checked against Content-Length before buffering, so an oversized request is rejected with 413 instead of read into memory.",
+    "max_request_body_bytes": "Largest request body accepted. Checked against Content-Length before buffering, so an oversized request is rejected with 413 instead of read into memory. A request that arrives with no client key is held to the tighter `anonymous_max_request_body_bytes` instead (#208); raising that one past this limit loosens nothing, because this limit still binds.",
+    "anonymous_max_request_body_bytes": "Largest request body accepted from a caller with no client key (#208). Applies only while keyless access is on, and only where it is smaller than `max_request_body_bytes`, which still binds. Checked against Content-Length before the body is buffered and refused with 413 before routing, queue admission or any engine call, so an oversized keyless upload costs the fleet nothing. The smallest value is 1 MB, roughly a quarter of a million characters of prompt, because the per-address bucket for keyless traffic limits how often a client may ask and never how large one ask is; a request carrying a key is held to `max_request_body_bytes`.",
     "score_w_tps": "How much a server's throughput (tokens/sec) moves its routing score; higher favours faster servers. Factors are compared only between the servers competing for this request, so the weights are relative and need not sum to 1, and a factor nothing has measured scores neutral. A warm model still beats a cold one whatever the weights say.",
     "score_w_lat": "How much a server's recent latency moves its routing score; lower latency scores better. Same relative scale as the other weights, and neutral when latency has not been measured yet or only one server is competing.",
     "score_w_err": "How much a server's recent error rate is held against its routing score; higher penalises flaky servers more. The rate covers the last hour, a server's own refusal of a bad request does not count against it, and a server with nothing recorded yet counts as error-free.",
@@ -3249,12 +3250,13 @@ _ROUTING_GROUPS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
     ),
     (
         "queueing", "Queueing & admission",
-        "Who may be admitted without a credential (#208), how many requests the router holds, where "
-        "they wait, and when it refuses instead of queueing.",
+        "Who may be admitted without a credential (#208) and what such a request may send, how many "
+        "requests the router holds, where they wait, and when it refuses instead of queueing.",
         (
             "queue_global_depth", "queue_per_server_factor", "queue_wait_timeout_s",
             "allow_anonymous_access",
             "rate_limit_per_key_per_min", "rate_limit_per_ip_unauth_per_min",
+            "anonymous_max_request_body_bytes",
             "rate_limit_per_ip_per_min", "family_affinity_max_wait_s",
             "cancel_queued_on_disconnect", "client_disconnect_poll_s",
         ),

@@ -47,7 +47,7 @@ source with **unknown names ignored** (`config.py:20-29`). A misspelled variable
 boot: it silently does nothing, so check `GET /admin/api/v1/settings` after setting one. `.env.example`
 is the annotated list of the variables an operator normally touches.
 
-Of the 99 settings fields, 76 are runtime-editable — settable on the Settings page or through
+Of the 100 settings fields, 77 are runtime-editable — settable on the Settings page or through
 `PUT /admin/api/v1/settings` with no restart — and a key outside that set is refused with
 `422 Unknown setting: <key>` (`admin/api.py`, whitelist `settings_runtime.py`).
 `GET /admin/api/v1/settings` returns exactly the runtime-editable set, so it is also how you tell the
@@ -92,6 +92,7 @@ Key variables:
 | `LLM_ROUTER_EMAIL_CHECK_DELIVERABILITY` | `true` | Boot-only. A signup email's domain must resolve (MX, or an A/AAAA per RFC 5321 §5); fails *open* on a transient DNS error so a resolver outage never blocks a genuine signup. `false` validates syntax only — the right setting for an offline deploy with no DNS. |
 | `LLM_ROUTER_CORS_ALLOW_ORIGINS` | unset | Boot-only (#118): the middleware is built at startup, so the Settings page cannot change it. Empty mounts no CORS middleware at all. See `docs/api.md` §9 for what a non-empty list grants, and `.env.example` for the JSON shape. |
 | `LLM_ROUTER_MAX_REQUEST_BODY_BYTES` | `67108864` (64 MiB) | Runtime-editable. Oversized bodies are refused with `413` before buffering; interacts with the tunnel (§5, `docs/api.md`). |
+| `LLM_ROUTER_ANONYMOUS_MAX_REQUEST_BODY_BYTES` | `1048576` (1 MiB) | Runtime-editable (#208). The body cap for a request that arrives with **no client key**, enforced before routing on every door that accepts keyless traffic. Applies only while `LLM_ROUTER_ALLOW_ANONYMOUS_ACCESS` is on, and only where it is smaller than `LLM_ROUTER_MAX_REQUEST_BODY_BYTES`, which still binds. Its range has no `0`: the smallest accepted value is 1 MiB, because the keyless address cap limits how often a client may ask and never how large one ask is. `docs/security.md` §7. |
 | `LLM_ROUTER_BACKOFF_BASE_S` / `_MAX_S` | `1.0` / `300.0` | Boot-only offline backoff (#32): a request for a model cached only on an unavailable server gets `503` + `Retry-After`, starting at the base and doubling per consecutive failed health probe up to the cap (~5 minutes), until the server is healthy again. |
 | `LLM_ROUTER_NOTIFY_QUEUE_MAX` | `1000` | Boot-only by design (#110): the notification bus queue is sized once at construction, so `PUT /settings` refuses it. Everything else about notifications is a runtime `notify_*` setting (§5 of `docs/admin-api.md`). |
 | `LLM_ROUTER_NOTIFY_GOTIFY_URL` / `LLM_ROUTER_NOTIFY_GOTIFY_TOKEN` | unset | Gotify provider (#111): app URL + app token, **env-only** — the provider registers at boot only when both are set, and the token never becomes a runtime setting or page/REST-visible value. |

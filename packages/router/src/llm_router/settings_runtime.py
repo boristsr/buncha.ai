@@ -57,6 +57,12 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     # #208: keyless /v1 access, read per request. Its own guard is not a range but a pair — see
     # `SettingPolicyError` — because the knob is only safe beside the bucket above.
     "allow_anonymous_access": (bool, None, None),
+    # #208's size half: the byte cap for a request that arrives with no credential, read per
+    # request. The lower bound is 1 MB rather than 0 on purpose — a rate bucket says how often a
+    # keyless client may ask, never how much one ask may cost, and this cap exists so that answer
+    # always exists. It can be raised to (and past) `max_request_body_bytes` below; past that point
+    # the general cap is what binds.
+    "anonymous_max_request_body_bytes": (int, 1_048_576, 1_073_741_824),
     "health_check_interval_s": (float, 1.0, 3600.0),
     "health_failure_threshold": (int, 1, 100),
     # Slow-response guard (#221): read per request, so the threshold can be tightened to hunt a
@@ -173,6 +179,7 @@ SETTING_LABELS: dict[str, str] = {
     "rate_limit_per_ip_unauth_per_min": "Rate limit per address, unauthenticated",
     "rate_limit_per_ip_per_min": "Rate limit per address",
     "allow_anonymous_access": "Allow keyless inference requests",
+    "anonymous_max_request_body_bytes": "Keyless request body cap",
     "health_check_interval_s": "Health check interval",
     "health_failure_threshold": "Health failure threshold",
     "slow_response_log_ms": "Slow response log threshold",

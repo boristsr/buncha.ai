@@ -111,6 +111,21 @@ is read, so an oversized request is refused with 413 instead of being buffered i
            "type": "invalid_request_error", "param": null, "code": "request_too_large"}}
 ```
 
+A request that arrives with **no client key** is held to `anonymous_max_request_body_bytes`
+(default **1 MiB**, runtime-editable) instead — #208's size bound on the public door, and the
+router's only request-size limit that differs by caller. It applies only while
+`allow_anonymous_access` is on, and only where it is smaller than the general cap: raising it past
+`max_request_body_bytes` loosens nothing, since that one still binds. It is checked at the same point,
+before eligibility, queue admission and any engine call, so an oversized keyless upload costs the fleet
+nothing; the message says which ceiling was hit, because presenting a credential really does lift it:
+
+```json
+{"error": {"message": "Request body exceeds the 1 MB limit for requests without a client key",
+           "type": "invalid_request_error", "param": null, "code": "request_too_large"}}
+```
+
+The realtime socket is credential-only, so its frames are bounded by the general cap alone (#208).
+
 Tunneled servers carry bodies as a run of 4 MB `req_data` frames (§4), so this setting — not
 the 16 MB tunnel frame cap — is what bounds a request. Before frame chunking, a single
 base64 frame capped tunneled bodies at roughly 12 MB and going past it dropped the whole
@@ -309,7 +324,7 @@ the same conditions in the Anthropic envelope — §10.)
 | `capability_not_supported` | 400 | Every authorized server answers `false` for a capability this request needs (#64, §4). `param` is `model`, the message names the capability and why the request needed it, and no engine was contacted — an engine's own opaque "unsupported task type" never tells the client which capability it lacked. |
 | `model_warming` | 503 | The warm gate (#103) refuses a request aimed at a model that is cold or mid-swap on the only server that can serve it. `Retry-After` says when to retry, and the refusal is recorded with the warming model even when the client named a virtual profile (`proxy/router.py:1289-1299`). The refusal row is a null-server row (#133) and carries no load window; when the gate did touch the engine before refusing, the attempt it made leaves its own `warm_probe_failed` row carrying `warm_gate_ms` — the seconds spent on the load (#211). |
 | `server_misconfigured` | 500 | A candidate's stored engine API key cannot be decrypted with any key this router accepts (#247) — so no engine was reached and the request cannot succeed until the config is fixed. The message names the server and the remedy (re-enter that server's engine key, or restore the previous `LLM_ROUTER_ENGINE_SECRET` in `LLM_ROUTER_ENGINE_SECRET_PREVIOUS`). There is deliberately **no** `Retry-After`: this is not load and not a cold model, and retrying cannot help. The attempt is recorded against that server as `error_class="decrypt_failed"`. |
-| `request_too_large` | 413 | Body over `max_request_body_bytes`. |
+| `request_too_large` | 413 | Body over the ceiling that applies to this caller: `max_request_body_bytes`, or the tighter `anonymous_max_request_body_bytes` for a request with no credential (#208). The message names which one. Refused before routing, so no slot is taken and no engine is dialled. |
 | `previous_response_id_not_found` | 400 | Chain expired, never recorded, owned by another key, or the caller has no credential at all (#208: a keyless request records no chain and may not continue one). |
 | `response_not_found` | 404 | Unknown (or another key's) `response_id`. A keyless caller is refused every id (#208) — it owns none, and an id with no owner must not become readable by whoever guesses it. |
 | `sticky_target_unavailable` | 503 | The server that owns the response chain is offline. |

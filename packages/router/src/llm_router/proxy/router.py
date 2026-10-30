@@ -927,25 +927,74 @@ async def _sticky_choices(db: AsyncSession, state: ResponseState, principal: Key
 
 
 # --------------------------------------------------------------------------- dispatch
-def _body_too_large(limit: int) -> OpenAIAPIError:
+def _fmt_cap(limit: int) -> str:
+    """The cap in the unit a reader reads it in: MB at or above 1 MB, KB below it (§7).
+
+    Both caps are whole-MiB settings at their documented bounds, but `max_request_body_bytes` can be
+    set lower from the environment, and a message that rounds a 4 KiB limit up to "1 MB" tells the
+    client a ceiling three orders of magnitude larger than the one it hit.
+    """
+    if limit >= 1_048_576:
+        return f"{max(1, limit // 1_048_576)} MB"
+    return f"{max(1, limit // 1024)} KB"
+
+
+def _body_too_large(limit: int, *, anonymous: bool) -> OpenAIAPIError:
+    """The refusal for a body over the ceiling that applies to *this* request.
+
+    The two doors say different things on purpose (#208). A keyless caller is told the limit is the
+    keyless one, because presenting a credential really does lift it; without that the answer reads
+    like a hard ceiling on the model and the client gives up. The shape stays OpenAI's
+    (`invalid_request_error`, `request_too_large`, 413) — the Anthropic door maps to the same code
+    and status (§7), so both doors say the same thing in their own envelope.
+    """
+    cap = _fmt_cap(limit)
+    if anonymous:
+        return OpenAIAPIError(
+            413, f"Request body exceeds the {cap} limit for requests without a client key",
+            "invalid_request_error", code="request_too_large",
+        )
     return OpenAIAPIError(
-        413, f"Request body exceeds the {max(1, limit // 1_048_576)} MB limit",
+        413, f"Request body exceeds the {cap} limit",
         "invalid_request_error", code="request_too_large",
     )
 
 
-async def _read_body(request: Request) -> bytes:
+def _body_limit(principal: KeyPrincipal) -> tuple[int, bool]:
+    """(byte ceiling, whether the keyless cap is what set it) for this request.
+
+    Taking the smaller of the two is what makes the public door never looser than the credentialed
+    one, whatever an operator sets (`anonymous_max_request_body_bytes` can be raised past
+    `max_request_body_bytes` and simply stops mattering there). The second half is honesty about the
+    message: a keyless caller is only told "the keyless limit" when that cap is the one it hit, so a
+    request refused by the general ceiling does not claim a tighter door than it was refused at.
+
+    Read per request, so a Settings edit applies to the next one without a restart.
+    """
+    general = get_settings().max_request_body_bytes
+    if principal.is_anonymous:
+        keyless = get_settings().anonymous_max_request_body_bytes
+        if keyless < general:
+            return keyless, True
+    return general, False
+
+
+async def _read_body(request: Request, principal: KeyPrincipal) -> bytes:
     """Read the request body with the size cap enforced *before* buffering it (§7): an
     oversized Content-Length is refused outright instead of being pulled into memory. The
     chunked-transfer case (no Content-Length) is caught by the post-read check.
+
+    The limit is the caller's, not a constant (#208): a request admitted with no credential is
+    held to the tighter of the two caps, and the refusal is raised here — before eligibility,
+    queue admission and any engine call — so an oversized keyless body costs the fleet nothing.
     """
-    limit = get_settings().max_request_body_bytes
+    limit, by_keyless_cap = _body_limit(principal)
     announced = request.headers.get("content-length")
     if announced and announced.isdigit() and int(announced) > limit:
-        raise _body_too_large(limit)
+        raise _body_too_large(limit, anonymous=by_keyless_cap)
     raw = await request.body()
     if len(raw) > limit:
-        raise _body_too_large(limit)
+        raise _body_too_large(limit, anonymous=by_keyless_cap)
     return raw
 
 
@@ -993,7 +1042,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
     endpoint = _ENDPOINTS[path]
     wire = wire_for(endpoint.protocol)  # #192 Seam B: per-protocol wire knowledge (proxy.wire)
     engine_path = wire.upstream_path(path)  # a pass-through pair: identical to the client path
-    raw_body = await _read_body(request)
+    raw_body = await _read_body(request, principal)
     # The client's content-type decides the body kind, so a JSON body posted to a
     # multipart-capable endpoint (some engines accept base64 images that way) still works;
     # only when it says nothing do we fall back to what the endpoint is declared to take.

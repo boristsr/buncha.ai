@@ -977,7 +977,7 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   override and reverts to the env/startup default — the REST counterpart of the settings page's
   per-field Reset (#121).
   Unknown keys are rejected with `422` (`admin/api.py`). The whitelist is
-  `RUNTIME_SETTINGS` (`settings_runtime.py`): **76 of the 99 settings fields**, and
+  `RUNTIME_SETTINGS` (`settings_runtime.py`): **77 of the 100 settings fields**, and
   `GET /settings` returns exactly that set, so it is also how you tell a runtime-editable key from a
   boot-only one. The families are: the notification bus below, the queue and admission guards
   (`queue_global_depth`, `queue_wait_timeout_s`, `queue_per_server_factor`,
@@ -991,7 +991,8 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   the failed-sign-in guard on the admin panel (`login_fail_threshold`, `login_fail_window_s`,
   `login_backoff_max_s`, `login_ip_limit_per_min`, #244 — tightened during an incident without a
   restart, per `docs/security.md` §4),
-  body size (`max_request_body_bytes`), retention and response state, and the instance `server_name`.
+  body size (`max_request_body_bytes`, and the tighter cap on keyless traffic
+  `anonymous_max_request_body_bytes`, #208), retention and response state, and the instance `server_name`.
   Boot-only by design, refused as unknown keys: the two secrets and their helpers —
   `session_secret`, `engine_secret`, `engine_secret_previous` and the retired `secret_key` alias, plus
   `session_epoch` and `engine_key_migrate_interval_s` (#247) — `data_dir`, `host`, `port`, `app_name`,

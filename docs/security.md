@@ -479,6 +479,16 @@ and keeps answering the old `401`. The unauthenticated address bucket is the abu
 charges every keyless request before routing is reached, so an anonymous flood pays for the same
 lookup a guessed key pays for.
 
+That bucket limits how **often** a keyless client may ask. It says nothing about how large one ask is,
+so the size half is `anonymous_max_request_body_bytes` (default **1 MiB**, and it cannot be set below
+that): the ceiling for a request that arrives with no credential, enforced on every HTTP door that
+accepts keyless traffic. It is checked against `Content-Length` before the body is buffered and
+against its real length before routing, so an oversized keyless upload is refused with 413 without
+taking a queue slot, consulting eligibility or dialling an engine. It binds only where it is smaller
+than `max_request_body_bytes`, which still applies to everything — the public door can be raised to
+the credentialed ceiling but never above it, and there is no value that removes the bound. The realtime
+socket is credential-only, so this cap never applies to it.
+
 A refused pair is a distinct answer on both save paths: the Settings page flashes the rule in plain
 words, and `PUT /admin/api/v1/settings` returns `422` with the same message naming both keys. A config
 import skips the key and logs `config_setting_skipped` with the reason.
@@ -506,6 +516,7 @@ em dash.
 
 ```bash
 LLM_ROUTER_ALLOW_ANONYMOUS_ACCESS=true   # refused unless the unauthenticated address cap is above 0
+LLM_ROUTER_ANONYMOUS_MAX_REQUEST_BODY_BYTES=1048576   # default; 1 MiB is its lowest accepted value
 ```
 
 ---
