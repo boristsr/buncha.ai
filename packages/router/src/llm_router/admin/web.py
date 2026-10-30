@@ -2836,8 +2836,14 @@ async def model_params_apply(
 
 
 # --------------------------------------------------------------------------- model browser (§6.5)
+# One sentence, so the inventory's reason cell and the note above it cannot drift (#238's answer).
+_PREVIEW_ACCESS_REASON = (
+    "not requestable by this account — the sharing that decides it is on the Servers page"
+)
+
+
 def _unrequestable_reasons(
-    server: Server, row: ServerModel, door: str, *, routable: set[int]
+    server: Server, row: ServerModel, door: str, *, routable: set[int], preview: bool = False
 ) -> list[str]:
     """Why this row is not requestable at ``door``, in the order the router would refuse it (#238).
 
@@ -2847,12 +2853,18 @@ def _unrequestable_reasons(
     is the whole point of the column. ``routable`` is the set of servers a request from this account
     could actually reach — the inventory deliberately shows servers outside it, which is why access
     needs naming here rather than being enforced by the query.
+
+    ``preview`` is the admin viewing-as case (#238's answer): the page states that an id is or is not
+    requestable for that account, and stops there. A share scope or a grantee list is not restated
+    here, because the Servers page already shows both for a server the caller does not own (#141 lets
+    an admin narrow that sharing, which is why they can see it); repeating it on a model listing is
+    what made the preview read like a sharing report rather than a diagnostic.
     """
     reasons: list[str] = []
     if row.deleted_at is not None:
         reasons.append("the engine no longer advertises it (#88)")
     if server.id not in routable:
-        reasons.append("not shared with this account")
+        reasons.append(_PREVIEW_ACCESS_REASON if preview else "not shared with this account")
     if not server.enabled:
         reasons.append("switched off by its operator (#33)")
     elif not is_live(server):
@@ -2926,7 +2938,9 @@ async def models_page(
     only thing that ever distinguishes a key from its owner, because sharing and profile access are
     per user and never per key. ``as_user`` renders another account's view, for an admin only; it is a
     read-only diagnostic that changes no share state (#141, #243), and a non-admin passing it is
-    ignored.
+    ignored. In that preview mode the page answers *is this id requestable for that account* and stops
+    there: a row's reason names no share scope and no grantee, because the Servers page already shows
+    both for a foreign server (#238's answer).
     """
     if user is None:
         return RedirectResponse("/login", status_code=303)
@@ -2971,7 +2985,9 @@ async def models_page(
         ).all() if server_by_id else []
         for sm in sorted(rows, key=lambda r: (server_by_id[r.server_id].name, r.model_id)):
             server = server_by_id[sm.server_id]
-            reasons = _unrequestable_reasons(server, sm, door, routable=routable)
+            reasons = _unrequestable_reasons(
+                server, sm, door, routable=routable, preview=identity.id != user.id
+            )
             fleet.append({
                 "public_id": public_id(server.name, sm.model_id),
                 "server": server.name,

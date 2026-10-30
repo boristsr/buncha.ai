@@ -57,6 +57,18 @@
     <p class="muted">{{ notice }}</p>
   {% endif %}
 
+  {% if viewing_as_other %}
+    {# #238's answer to "may an admin preview another account's list?": yes, and it answers routability
+       only. The share scope and grantee list that produced that answer are deliberately not restated
+       here — the Servers page already shows both for a server the caller does not own (#141, which also
+       lets an admin narrow it), so the preview stops reading like a sharing report. #}
+    <p class="muted">
+      Previewing {{ identity_label }}'s access: every id below is marked requestable for that account
+      or not, and nothing here describes how those servers are shared. The sharing itself is on the
+      Servers page.
+    </p>
+  {% endif %}
+
   {% if view == 'all' %}
     <h2>All known model rows</h2>
     <p class="muted">

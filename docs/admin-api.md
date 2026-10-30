@@ -896,7 +896,13 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   profile ids, because that is what a client on that wire actually gets (#163).
 - **Identity** (`?as_user=<username>`) renders another account's view, for an admin only: a read-only
   diagnostic for "why can't this user request `server/model`?" that changes no share state (#141, #243)
-  and exposes no secret material. A non-admin passing it is ignored.
+  and exposes no secret material. A non-admin passing it is ignored. **A preview answers routability
+  only** (#238's answer): the page says each id is requestable for that account or not, and a refusal
+  on a server the previewed account may not reach reads "not requestable by this account — the sharing
+  that decides it is on the Servers page" instead of naming a share scope or a grantee. Nothing is
+  hidden by that: the Servers page already shows a foreign server's scope and its grantee list, which
+  is where an admin narrows sharing (#141). Read as your own account the wording stays the explicit
+  one, because there the account being described is the reader.
 - **Privacy preview** (`?privacy=on`) narrows to servers the identity owns. Privacy mode is the only
   thing that ever distinguishes a key from the account owning it — sharing and profile access are per
   account, never per key — so this one toggle reproduces any privacy-mode key's narrower list without

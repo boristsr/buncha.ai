@@ -19,7 +19,8 @@ What this suite pins:
   that ever distinguishes a key from the account owning it, since sharing and profile access are per
   account;
 * the identity picker is an admin diagnostic: it renders another account's view, changes no share
-  state (#141, #243), and reveals nothing to a non-admin who passes it.
+  state (#141, #243), and reveals nothing to a non-admin who passes it — and a preview answers
+  routability only, so a refusal never describes sharing between two other accounts (#238's answer).
 """
 from __future__ import annotations
 
@@ -448,3 +449,43 @@ def test_the_inventory_is_the_accounts_own_scope_for_a_user_and_the_fleet_for_an
         fleet = c.get("/models?view=all").text
         assert f"mb-carol-{tag}/private-{tag}" in fleet
         assert "not shared with this account" in _fleet_row(fleet, f"mb-carol-{tag}/private-{tag}")
+
+
+# --------------------------------------------------------------------------- the preview's scope (#238's answer)
+def test_a_preview_of_another_account_says_routable_or_not_and_names_no_sharing():
+    """The answer to "may an admin preview another account's list?" is that the preview is a routability
+    answer, not a sharing report (#238).
+
+    A refusal on somebody else's server used to be labelled *"not shared with this account"*, which on a
+    preview describes a relationship between two other people. The row keeps its answer and loses the
+    relationship: the page says the id is not requestable for that account and points at the Servers
+    page, where an admin already reads a foreign server's scope and grantee list (#141). The admin's own
+    view keeps the old wording — there the account being described is the reader's own.
+    """
+    tag = uuid.uuid4().hex[:8]
+    theirs = f"mb-carol-{tag}"
+    mine = f"mb-mine-{tag}"
+    with TestClient(app) as c:
+        _login(c)
+        # A second operator, so the preview has an admin account to render: a normal account's inventory
+        # never contains a server it may not reach, so the access reason only ever appears for an admin
+        # (the fleet view) or under the privacy toggle.
+        carol = _create_user(c, theirs, "carolpassword1")
+        op = c.post("/admin/api/v1/users", json={"username": f"mb-op-{tag}",
+                                                 "password": "oppassword1", "is_admin": True})
+        assert op.status_code in (200, 201), op.text
+        _seed_model(_seed_server(theirs, carol), f"kept-{tag}")  # owner scope: nobody else routes here
+        _seed_model(_seed_server(mine, _admin_id()), f"own-{tag}")
+
+        preview = c.get(f"/models?as_user=mb-op-{tag}&view=all").text
+        row = _fleet_row(preview, f"{theirs}/kept-{tag}")
+        assert "not requestable by this account" in row
+        assert "shared with" not in row, "a preview must not describe sharing between two other accounts"
+        assert f"{mine}/own-{tag}" in preview, "the other operator's own rows are still listed"
+        assert "Previewing mb-op-" in preview and "on the Servers page" in preview
+
+        # The same inventory read as the reader's own account: the account being described is the reader,
+        # so naming the rule that refused the row is the diagnostic they came for.
+        own = c.get("/models?view=all").text
+        assert "not shared with this account" in _fleet_row(own, f"{theirs}/kept-{tag}")
+        assert "Previewing" not in own
