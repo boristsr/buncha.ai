@@ -59,8 +59,6 @@ class Settings(BaseSettings):
     # Tunneled servers need headroom: the body crosses the WebSocket in 4 MB frames, so
     # this limit, not the 16 MB frame cap, is what bounds a request.
     max_request_body_bytes: int = 64 * 1024 * 1024
-    # Model discovery cadence (§6.6): on connect/reconnect + every N seconds.
-    discovery_interval_seconds: int = 300
     # Upstream-key drain cadence (#247): how often the background pass rewrites stored engine
     # credentials onto the active engine key. Boot-only — the loop reads it once at startup, and
     # the Settings page's "re-encrypt now" action does not wait for it.
@@ -232,7 +230,11 @@ class Settings(BaseSettings):
     # probe failures marks a server degraded (excluded from routing) until it recovers.
     health_check_interval_s: float = 60.0
     health_failure_threshold: int = 3
-    discovery_interval_s: float = 300.0
+    # Model discovery (#232) has no interval of its own: it rides the cycle above, since each
+    # health probe is `GET /v1/models` and therefore *is* discovery. `discovery_interval_s` and
+    # `discovery_interval_seconds` existed here and in the boot block with nothing reading
+    # either, so setting one changed nothing; both are deleted rather than wired up, and
+    # `docs/deployment.md` now states the cadence that actually runs.
     # Slow-response guard (#221): an HTTP response whose first byte takes longer than this is logged
     # as `slow_response` with the path, status and duration. The admin pages and REST endpoints have no
     # per-request log of their own, so without it a handler regression is only ever a pause someone

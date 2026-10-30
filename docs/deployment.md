@@ -47,7 +47,7 @@ source with **unknown names ignored** (`config.py:20-29`). A misspelled variable
 boot: it silently does nothing, so check `GET /admin/api/v1/settings` after setting one. `.env.example`
 is the annotated list of the variables an operator normally touches.
 
-Of the 100 settings fields, 75 are runtime-editable — settable on the Settings page or through
+Of the 98 settings fields, 75 are runtime-editable — settable on the Settings page or through
 `PUT /admin/api/v1/settings` with no restart — and a key outside that set is refused with
 `422 Unknown setting: <key>` (`admin/api.py`, whitelist `settings_runtime.py`).
 `GET /admin/api/v1/settings` returns exactly the runtime-editable set, so it is also how you tell the
@@ -156,6 +156,28 @@ launch ignores them:
 - The landing page's repository link is the source-level constant `REPO_URL` (`config.py:15`),
   deliberately **not** an environment variable: it describes the codebase, so a fork repoints it in
   source and a running instance cannot be talked into pointing somewhere else.
+
+
+### Model discovery has no interval of its own (#232)
+
+There is no `LLM_ROUTER_DISCOVERY_INTERVAL_S` or `LLM_ROUTER_DISCOVERY_INTERVAL_SECONDS`, and there is
+nothing to set: model discovery runs **on connect/reconnect** (a direct server's create, and a tunnel
+agent's first connection) and **on the health cycle** — `LLM_ROUTER_HEALTH_CHECK_INTERVAL_S`, default
+**60 seconds**, runtime-editable on the Settings page — because the health probe is `GET /v1/models`
+per server and therefore *is* discovery. That cycle refreshes the model catalog, the engine fingerprint,
+each model's load state, and the context length and capability flags a family publishes natively; what
+it deliberately does not redo each cycle is listed in `docs/admin-api.md` §4.5.
+
+To re-discover right now, without waiting for the next cycle — after loading or unloading a model, or
+swapping a GGUF — use `POST /admin/api/v1/servers/{id}/refresh` (the **"Refresh models"** button on the
+Servers page), which re-detects the engine family and re-reads every advertised model regardless of the
+cadence.
+
+The two dead names were removed rather than wired up: neither had a reader, neither was runtime-editable,
+and neither appeared in `.env.example`, so an operator who set one was changing nothing while the
+settings shape published at `/openapi.json` implied otherwise. `pydantic-settings` ignores unknown
+variable names, so an existing deployment that still sets `LLM_ROUTER_DISCOVERY_INTERVAL_SECONDS` boots
+normally — the variable is simply unused.
 
 
 ### Volume permissions (non-root container)
@@ -352,7 +374,8 @@ secret first would orphan it.
 - `GET /readyz` — readiness: `503` once shutdown has begun, so front proxies stop sending
   new traffic while the app drains.
 - On `SIGTERM`/`SIGINT` the lifespan sets a draining flag, stops the background loops started at
-  startup (health checks + model discovery, the metrics snapshot, the request-log writer, retention
+  startup (the health-discovery loop — one loop, since probing a server's `GET /v1/models` is also
+  model discovery (#232) — the metrics snapshot, the request-log writer, retention
   pruning, the notification bus, and the upstream-key drain, #247), flushes buffered request logs to
   SQLite, and disposes the engine pool. Give orchestrators a **≥ 30s** stop grace period so
   in-flight inference and SSE streams can complete.

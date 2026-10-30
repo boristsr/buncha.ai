@@ -936,7 +936,7 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   override and reverts to the env/startup default — the REST counterpart of the settings page's
   per-field Reset (#121).
   Unknown keys are rejected with `422` (`admin/api.py`). The whitelist is
-  `RUNTIME_SETTINGS` (`settings_runtime.py`): **75 of the 100 settings fields**, and
+  `RUNTIME_SETTINGS` (`settings_runtime.py`): **75 of the 98 settings fields**, and
   `GET /settings` returns exactly that set, so it is also how you tell a runtime-editable key from a
   boot-only one. The families are: the notification bus below, the queue and admission guards
   (`queue_global_depth`, `queue_wait_timeout_s`, `queue_per_server_factor`,
