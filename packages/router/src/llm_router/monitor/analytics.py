@@ -12,7 +12,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta
 from typing import Any, cast
 
-from sqlalchemy import ColumnElement, case, func, or_
+from sqlalchemy import ColumnElement, and_, case, func, or_
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -26,6 +26,7 @@ from ..models import (
     User,
     utcnow,
 )
+from ..proxy.route_gaps import GAP_ERROR_CLASSES
 from ..routing.metrics import metrics_registry
 from ..routing.scheduler import scheduler_registry
 
@@ -126,23 +127,86 @@ def _failed(conds: list) -> list:
     refusal class (#133), so this predicate counts them too — outage windows and refusal
     load enter every window aggregate here. Per-server views deliberately exclude the
     null-server rows: a refusal was the router's admission decision, not the server's fault.
+
+    This is the *did it fail* predicate, and it stays that way: the error-class listing and the
+    refusal counts are built on it, and a route gap really is a failed attempt. The columns an
+    operator judges a machine by use `_faults` instead (#234 below).
     """
     conds.append(or_(RequestLog.status >= 400, RequestLog.error_class.is_not(None)))
     return conds
 
 
+# #234: an engine's "no such route" answer is capability vocabulary, not a fault. Routing has
+# always excluded it from the server's health verdict (`_record_failure(..., count_error=False)`),
+# and the promise in that comment and `docs/api.md` §5 was "not counted in the server's error
+# rate" — which the ledger broke, because every error aggregate counted the gap row. Every
+# aggregate here now splits the two: `errors` are faults, `unsupported` are route gaps, so an
+# operator's error column answers "is this server failing?" and a chat-only host asked for speech
+# does not move it. `upstream_4xx` stays a fault on purpose (proxy/router.py §7): a server that
+# rejects half its traffic must not read healthier than one that serves it.
+_GAP_ROWS = RequestLog.error_class.in_(GAP_ERROR_CLASSES)
+_NOT_GAP = or_(RequestLog.error_class.is_(None), RequestLog.error_class.not_in(GAP_ERROR_CLASSES))
+
+
+def _is_gap(error_class: str | None) -> bool:
+    """Python-side twin of `_GAP_ROWS`, for the aggregates that bucket rows in memory."""
+    return error_class in GAP_ERROR_CLASSES
+
+
+def _is_fault(status: int, error_class: str | None) -> bool:
+    """Python-side twin of `_faults`: #125's failed row, minus #234's gap rows."""
+    return (status >= 400 or error_class is not None) and not _is_gap(error_class)
+
+
+def _faults(conds: list) -> list:
+    """Add the *fault* predicate (#234): `_failed` minus the rows whose engine said "no such route"."""
+    conds.append(and_(or_(RequestLog.status >= 400, RequestLog.error_class.is_not(None)), _NOT_GAP))
+    return conds
+
+
+def _unsupported(conds: list) -> list:
+    """Add the route-gap predicate (#234): attempts an engine answered "no such route" to."""
+    conds.append(_GAP_ROWS)
+    return conds
+
+
+# The same two predicates as 1/0 `case` expressions, for the grouped views that sum per row in one
+# query (`usage_by_*`, and the per-server table on the Servers page). Both live here so a grouped
+# aggregate cannot quietly use the old `status >= 400 or error_class IS NOT NULL` shape and put the
+# gap rows back into a server's fault count (#234).
+_FAULT_FLAG = case(
+    (and_(or_(RequestLog.status >= 400, RequestLog.error_class.is_not(None)), _NOT_GAP), 1),
+    else_=0,
+)
+_GAP_FLAG = case((_GAP_ROWS, 1), else_=0)
+
+
 async def summary(db: AsyncSession, *, since: datetime, user_id: int | None = None) -> dict:
-    """Totals, error rate, average latency/TTFT and token totals over the window."""
+    """Totals, fault rate, average latency/TTFT and token totals over the window.
+
+    `errors` are faults (#125's failed rows minus #234's route gaps), `unsupported` are the route
+    gaps, and `error_rate` is faults over all rows — a chat-only server asked for a route it does
+    not have moves `unsupported`, never the rate.
+    """
     conds = _window([], since, user_id)
     total = await db.scalar(select(func.count()).select_from(RequestLog).where(*conds)) or 0
-    # #125: the error count follows `_failed` so a status-0 transport failure (engine never
-    # answered) counts like an upstream 5xx instead of hiding in the percentage.
+    # #125: the error count follows `_faults` so a status-0 transport failure (engine never
+    # answered) counts like an upstream 5xx instead of hiding in the percentage. #234: it is
+    # `_faults` rather than `_failed` — an engine's "no such route" answer is capability
+    # vocabulary and is reported as `unsupported` beside it, never as a fault.
     errors = await db.scalar(
-        select(func.count()).select_from(RequestLog).where(*_failed(list(conds)))
+        select(func.count()).select_from(RequestLog).where(*_faults(list(conds)))
+    ) or 0
+    # #234: the third reading an operator needs. A chat-only host asked for speech is not failing;
+    # it is missing a route, and that is a fact about the fleet worth counting on its own.
+    unsupported = await db.scalar(
+        select(func.count()).select_from(RequestLog).where(*_unsupported(list(conds)))
     ) or 0
     # #133: the capacity-loss headline — refusals the router answered before selecting a
     # server (null-server rows; see `_failed`). They are already inside `errors`; this
     # count separates them, so an outage window reads as refusals rather than engine faults.
+    # Refusals stay on `_failed` rather than `_faults`: a refusal is by definition not a route gap
+    # (it has no server and no gap class), so the two predicates agree here (#234).
     refusals = await db.scalar(
         select(func.count()).select_from(RequestLog).where(
             *_failed(list(conds)), RequestLog.server_id.is_(None),
@@ -165,7 +229,10 @@ async def summary(db: AsyncSession, *, since: datetime, user_id: int | None = No
     cached_tok = await db.scalar(select(func.coalesce(func.sum(RequestLog.cached_tokens), 0)).where(*conds)) or 0
     return {
         "total": int(total),
+        # #234: `errors` are faults, `unsupported` are the engine's "no such route" answers.
+        # They are disjoint, and `errors + unsupported` is #125's failed count.
         "errors": int(errors),
+        "unsupported": int(unsupported),
         "refusals": int(refusals),
         # #215: of those refusals, how many arrived on a streaming request (SSE or realtime).
         # `refusals - refusals_streamed` is the plain-HTTP half.
@@ -186,30 +253,43 @@ async def summary(db: AsyncSession, *, since: datetime, user_id: int | None = No
 async def usage_over_time(
     db: AsyncSession, *, since: datetime, user_id: int | None = None, bucket_hours: int = 1
 ) -> list[dict]:
-    """Request and error counts bucketed by hour over the window (for a bar chart)."""
+    """Request, fault and route-gap counts bucketed by hour over the window (for a bar chart).
+
+    #234: `errors` are faults (`_is_fault` — #125's failed rows minus the gap rows), so a window in
+    which the fleet was asked for a route it lacks does not read as an outage; `unsupported` carries
+    that separately.
+    """
     conds = _window([], since, user_id)
     rows = (await db.exec(select(RequestLog.ts, RequestLog.status, RequestLog.error_class).where(*conds))).all()
-    buckets: dict[datetime, dict[str, int]] = defaultdict(lambda: {"count": 0, "errors": 0})
+    buckets: dict[datetime, dict[str, int]] = defaultdict(
+        lambda: {"count": 0, "errors": 0, "unsupported": 0}
+    )
     for ts, status, cls in rows:
         key = ts.replace(minute=0, second=0, microsecond=0)
         if bucket_hours > 1:
             key = key.replace(hour=(key.hour // bucket_hours) * bucket_hours)
         buckets[key]["count"] += 1
-        if status >= 400 or cls is not None:  # #125: transport failures count as errors too
+        if _is_gap(cls):  # #234: capability vocabulary, counted beside the faults, not among them
+            buckets[key]["unsupported"] += 1
+        elif status >= 400 or cls is not None:  # #125: transport failures count as errors too
             buckets[key]["errors"] += 1
-    return [{"bucket": k, "count": v["count"], "errors": v["errors"]} for k, v in sorted(buckets.items())]
+    return [
+        {"bucket": k, "count": v["count"], "errors": v["errors"], "unsupported": v["unsupported"]}
+        for k, v in sorted(buckets.items())
+    ]
 
 
 async def minute_series(
     db: AsyncSession, *, minutes: int, user_id: int | None = None
 ) -> list[dict]:
-    """Per-minute throughput/errors/latency buckets for the last `minutes` minutes (#120).
+    """Per-minute throughput/faults/route-gaps/latency buckets for the last `minutes` minutes (#120).
 
-    Errors use the #125 predicate (status >= 400 **or** a recorded error_class, which also
-    captures status-0 transport failures). Unlike ``usage_over_time`` this back-fills empty
-    minutes with zero buckets: a graph needs a continuous timeline, and the final bucket is the
-    (partial) current minute, which is what makes the dashboard graph live. Timestamps are
-    tz-aware on both sides (UTCDateTime returns aware values on read, see models.utcnow).
+    Errors use `_is_fault` — #125's predicate (status >= 400 **or** a recorded error_class, which also
+    captures status-0 transport failures) minus #234's route gaps, which are reported as
+    ``unsupported`` beside them. Unlike ``usage_over_time`` this back-fills empty minutes with zero
+    buckets: a graph needs a continuous timeline, and the final bucket is the (partial) current
+    minute, which is what makes the dashboard graph live. Timestamps are tz-aware on both sides
+    (UTCDateTime returns aware values on read, see models.utcnow).
     """
     last = utcnow().replace(second=0, microsecond=0)
     first = last - timedelta(minutes=minutes - 1)
@@ -220,7 +300,7 @@ async def minute_series(
         ).where(*conds))
     ).all()
     buckets = {
-        last - timedelta(minutes=offset): [0, 0, 0.0, 0]  # count, errors, latency_sum, latency_n
+        last - timedelta(minutes=offset): [0, 0, 0, 0.0, 0]  # count, errors, gaps, lat_sum, lat_n
         for offset in range(minutes)
     }
     for ts, status, cls, lat in rows:
@@ -228,17 +308,22 @@ async def minute_series(
         if bucket is None:
             continue  # row outside the aligned bucket timeline (e.g. future-skewed ts)
         bucket[0] += 1
-        if status >= 400 or cls is not None:
+        if _is_gap(cls):
+            bucket[2] += 1
+        elif status >= 400 or cls is not None:
             bucket[1] += 1
         if lat is not None:
-            bucket[2] += lat
-            bucket[3] += 1
+            bucket[3] += lat
+            bucket[4] += 1
     return [
         {
             "minute": k,
             "count": v[0],
             "errors": v[1],
-            "avg_latency_ms": round(v[2] / v[3], 1) if v[3] else None,
+            # #234: reported beside `errors` so the dashboard line can show a capability gap as the
+            # fact it is, instead of drawing it as engine trouble.
+            "unsupported": v[2],
+            "avg_latency_ms": round(v[3] / v[4], 1) if v[4] else None,
         }
         for k, v in sorted(buckets.items())
     ]
@@ -251,7 +336,8 @@ async def usage_by_server(
     # #133: null-server rows are out-of-queue refusals, not a server's load. They enter
     # the fleet views (summary, timeline, errors_by_class) and never a per-server table.
     conds.append(RequestLog.server_id.is_not(None))
-    err = case((or_(RequestLog.status >= 400, RequestLog.error_class.is_not(None)), 1), else_=0)
+    # #234: `errors` are faults (`_FAULT_FLAG`), route gaps are the `unsupported` count beside them.
+    err = _FAULT_FLAG
     rows = (
         await db.exec(
             select(
@@ -259,6 +345,7 @@ async def usage_by_server(
                 Server.name,
                 func.count(),
                 func.sum(err),
+                func.sum(_GAP_FLAG),
                 func.avg(RequestLog.latency_ms),
             )
             .outerjoin(Server, RequestLog.server_id == Server.id)
@@ -274,9 +361,12 @@ async def usage_by_server(
             "server_name": name,
             "count": int(cnt),
             "errors": int(errs or 0),
+            # #234: attempts this engine answered "no such route" to — a capability fact about the
+            # host, deliberately not folded into `errors` above.
+            "unsupported": int(uns or 0),
             "avg_latency_ms": round(avg, 1) if avg is not None else None,
         }
-        for sid, name, cnt, errs, avg in rows
+        for sid, name, cnt, errs, uns, avg in rows
     ]
 
 
@@ -317,7 +407,7 @@ async def usage_by_user(
     is not assumed to have been keyless.
     """
     conds = _window([], since, user_id)
-    err = case((or_(RequestLog.status >= 400, RequestLog.error_class.is_not(None)), 1), else_=0)
+    err = _FAULT_FLAG  # #234: faults only; route gaps are the `unsupported` sum below
     # Both branches are SQL *expressions*; SQLModel types a mapped attribute as its value type,
     # so the plain-column arm needs narrowing to the column-element type the `case` arm has.
     uid_expr: ColumnElement[Any]
@@ -345,6 +435,7 @@ async def usage_by_user(
                 name_expr,
                 func.count(),
                 func.sum(err),
+                func.sum(_GAP_FLAG),
                 func.coalesce(func.sum(RequestLog.prompt_tokens), 0),
                 func.coalesce(func.sum(RequestLog.completion_tokens), 0),
                 func.coalesce(func.sum(RequestLog.cached_tokens), 0),
@@ -372,6 +463,9 @@ async def usage_by_user(
             "account_count": int(accounts or 0),
             "count": int(cnt),
             "errors": int(errs or 0),
+            # #234: an account's route-gap attempts, kept out of `errors` so the error figure says
+            # "this account's requests failed", not "this account asked for a route nobody has".
+            "unsupported": int(uns or 0),
             "prompt_tokens": int(ptok or 0),
             "completion_tokens": int(ctok or 0),
             "total_tokens": int((ptok or 0) + (ctok or 0)),
@@ -379,7 +473,7 @@ async def usage_by_user(
             "uncached_tokens": int(ptok or 0) - int(cached or 0),
             "avg_latency_ms": round(avg, 1) if avg is not None else None,
         }
-        for uid, username, cnt, errs, ptok, ctok, cached, avg, accounts in rows
+        for uid, username, cnt, errs, uns, ptok, ctok, cached, avg, accounts in rows
     ]
 
 
@@ -400,7 +494,7 @@ async def usage_by_key(
     strangers used their engine, and a masked row would promise a key that was never presented.
     """
     conds = _window([], since, user_id)
-    err = case((or_(RequestLog.status >= 400, RequestLog.error_class.is_not(None)), 1), else_=0)
+    err = _FAULT_FLAG  # #234: faults only; route gaps are the `unsupported` sum below
     kid_expr: ColumnElement[Any]
     name_expr: ColumnElement[Any]
     if user_id is None:
@@ -424,6 +518,7 @@ async def usage_by_key(
                 name_expr,
                 func.count(),
                 func.sum(err),
+                func.sum(_GAP_FLAG),
                 func.coalesce(func.sum(RequestLog.prompt_tokens), 0),
                 func.coalesce(func.sum(RequestLog.completion_tokens), 0),
                 func.coalesce(func.sum(RequestLog.cached_tokens), 0),
@@ -448,6 +543,9 @@ async def usage_by_key(
             "key_count": int(keys or 0),
             "count": int(cnt),
             "errors": int(errs or 0),
+            # #234: this key's route-gap attempts, out of `errors`. A key whose client keeps asking
+            # a chat-only host for speech shows up here, not as a failing key.
+            "unsupported": int(uns or 0),
             "prompt_tokens": int(ptok or 0),
             "completion_tokens": int(ctok or 0),
             "total_tokens": int((ptok or 0) + (ctok or 0)),
@@ -455,7 +553,7 @@ async def usage_by_key(
             "uncached_tokens": int(ptok or 0) - int(cached or 0),
             "avg_latency_ms": round(avg, 1) if avg is not None else None,
         }
-        for kid, name, cnt, errs, ptok, ctok, cached, avg, keys in rows
+        for kid, name, cnt, errs, uns, ptok, ctok, cached, avg, keys in rows
     ]
 
 
@@ -707,13 +805,18 @@ def _routing_metrics(rows: list[tuple]) -> dict:
     """Pin/warmth effectiveness and latency/throughput breakdown over request rows.
 
     Effectiveness is measured over *served* dispatches (status < 400) so a failed pinned
-    attempt does not masquerade as a warm hit.
+    attempt does not masquerade as a warm hit. `errors` are faults and `unsupported` are route
+    gaps (#234), so every view built here — fleet, per-server, per-model, per-(server,model) —
+    quotes the same two numbers the fleet aggregates do.
     """
     served = [r for r in rows if r[_ST] < 400]
     # #204: the failed-attempt count and token totals join the same report. Errors follow
-    # `_failed`'s predicate, so a status-0 transport failure (error_class set, engine never
-    # answered) counts here exactly as it does in the fleet aggregates.
-    errors = sum(1 for r in rows if r[_ST] >= 400 or r[_ERRCLS] is not None)
+    # `_faults`'s predicate, so a status-0 transport failure (error_class set, engine never
+    # answered) counts here exactly as it does in the fleet aggregates. #234: the gap-shaped
+    # classes are the `unsupported` count beside it, so a per-server row's error figure answers
+    # "is this engine failing?" — a chat-only host asked for speech moves `unsupported` only.
+    errors = sum(1 for r in rows if _is_fault(r[_ST], r[_ERRCLS]))
+    unsupported = sum(1 for r in rows if _is_gap(r[_ERRCLS]))
     pin = {"hit": 0, "created": 0, "renewed": 0, "sticky": 0}
     warm = {"ready": 0, "loading": 0, "unloaded": 0}
     for r in served:
@@ -730,6 +833,8 @@ def _routing_metrics(rows: list[tuple]) -> dict:
         # longer needs `usage_by_server` alongside the routing report to answer "how many
         # requests, how many failed, how many tokens?". Rates are over all attributed rows.
         "errors": errors,
+        # #234: capability vocabulary, never folded into `errors` above or into `error_rate`.
+        "unsupported": unsupported,
         "error_rate": round(errors / len(rows), 3) if rows else None,
         "prompt_tokens": sum(r[_PROMPT] or 0 for r in rows),
         "completion_tokens": sum(r[_COMPL] or 0 for r in rows),
@@ -973,7 +1078,7 @@ PER_SERVER_STATS: tuple[str, ...] = (
     # live queue + serving state (in-memory, no window)
     "active", "queued", "max_concurrent", "serving_model", "single_model_mode", "status",
     # windowed counts
-    "requests", "errors", "error_rate", "prompt_tokens", "completion_tokens",
+    "requests", "errors", "unsupported", "error_rate", "prompt_tokens", "completion_tokens",
     # windowed averages over served dispatches
     "avg_ttft_ms", "avg_latency_ms", "avg_queue_wait_ms", "pin_hit_rate", "warm_ready_rate",
     # windowed average tokens/sec, gated on a minimum sample count (speed_report, #86). The
@@ -995,7 +1100,8 @@ PER_SERVER_STATS: tuple[str, ...] = (
 # filed to remove. A row the viewer does not own therefore withholds the whole windowed set:
 # dashes everywhere rather than a partial, differently-measured picture of someone else's engine.
 WINDOWED_SERVER_FIELDS: tuple[str, ...] = (
-    "requests", "served", "errors", "error_rate", "prompt_tokens", "completion_tokens",
+    "requests", "served", "errors", "unsupported", "error_rate", "prompt_tokens",
+    "completion_tokens",
     "avg_queue_wait_ms", "avg_ttft_ms", "avg_latency_ms", "pin_hit_rate", "warm_ready_rate",
     "prefill_tps", "decode_tps", "output_tps", "speed_samples",
     "speed_decode_samples", "speed_output_samples",
@@ -1043,6 +1149,8 @@ async def server_rollup(
             "requests": r.get("requests", 0),
             "served": r.get("served", 0),
             "errors": r.get("errors", 0),
+            # #234: beside `errors`, and withheld with the rest of the windowed set (#206).
+            "unsupported": r.get("unsupported", 0),
             "error_rate": r.get("error_rate"),
             "prompt_tokens": r.get("prompt_tokens", 0),
             "completion_tokens": r.get("completion_tokens", 0),

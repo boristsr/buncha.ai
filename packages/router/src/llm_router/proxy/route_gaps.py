@@ -35,6 +35,15 @@ import time
 # upgrade is tried again on its own without an operator forcing a re-probe.
 GAP_TTL_S = 900
 
+# The ledger classes that mean "this engine has no such route" rather than "this engine is broken",
+# spelled once here so routing writes and analytics reads cannot drift apart (#234). Both are failover
+# triggers, neither is a health signal (`count_error=False`), and the analytics views that group by
+# server count them as that server's `unsupported` number instead of its `errors` — a chat-only host
+# asked for speech is not a failing host.
+GAP_ENDPOINT = "unsupported_endpoint"      # the engine answered 404 / 405 / 406 / 501 (§7)
+GAP_ERROR_BODY = "unsupported_error_body"  # #231: a 200 whose top-level body is an `error` object
+GAP_ERROR_CLASSES = frozenset({GAP_ENDPOINT, GAP_ERROR_BODY})
+
 
 class RouteGapTable:
     """Which upstream routes each server has answered "no such route" for, this process lifetime."""

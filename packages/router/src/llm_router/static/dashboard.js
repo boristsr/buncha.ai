@@ -35,15 +35,24 @@
       n + " min \u2192 now</text>");
     series.forEach(function (b, i) {
       var x = i * slot + (slot - bw) / 2;
+      var eh = 0;
       if (b.count) {
         var h = b.count / scale * PLOT;
         out.push('<rect class="graph-count" x="' + x.toFixed(1) + '" y="' + (BASE - h).toFixed(1) +
           '" width="' + bw.toFixed(1) + '" height="' + h.toFixed(1) + '" rx="1"/>');
       }
       if (b.errors) {
-        var eh = b.errors / scale * PLOT;
+        eh = b.errors / scale * PLOT;
         out.push('<rect class="graph-error" x="' + x.toFixed(1) + '" y="' + (BASE - eh).toFixed(1) +
           '" width="' + bw.toFixed(1) + '" height="' + eh.toFixed(1) + '" rx="1"/>');
+      }
+      // #234: a route gap is not a fault. Same slice as the server-side SVG, stacked above the
+      // red one, so the live poll and the first paint draw the same minute identically.
+      var gaps = b.unsupported || 0;
+      if (gaps) {
+        var gh = gaps / scale * PLOT;
+        out.push('<rect class="graph-gap" x="' + x.toFixed(1) + '" y="' + (BASE - eh - gh).toFixed(1) +
+          '" width="' + bw.toFixed(1) + '" height="' + gh.toFixed(1) + '" rx="1"/>');
       }
     });
     if (maxLat) {
@@ -59,7 +68,7 @@
         out.push('<circle class="graph-latency-dot" cx="' + xy[0] + '" cy="' + xy[1] + '" r="2.5"/>');
       }
     }
-    var aria = "Requests per minute, errors, and mean latency over the last " + n + " minutes";
+    var aria = "Requests per minute, faults, route gaps, and mean latency over the last " + n + " minutes";
     fig.innerHTML = '<svg viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="' + aria + '">' +
       out.join("") + "</svg>";
   }

@@ -619,9 +619,9 @@ _GRAPH_LAT_H = 124.0  # latency line uses its own scale, just below the label ro
 
 def _hour_graph_svg(series: list[dict]) -> str:
     """Inline SVG of the last hour (#120): bars = requests per minute (red fraction stacked
-    at the baseline = failures), dashed line = mean latency on its own scale. Rendered
-    server-side so the graph exists without JavaScript; the polling script replaces it with
-    the fresh series from the analytics dashboard endpoint.
+    at the baseline = faults, amber fraction above it = route gaps, #234), dashed line = mean
+    latency on its own scale. Rendered server-side so the graph exists without JavaScript; the
+    polling script replaces it with the fresh series from the analytics dashboard endpoint.
     """
     n = len(series)
     if not n:
@@ -640,6 +640,7 @@ def _hour_graph_svg(series: list[dict]) -> str:
     parts.append(f'<text class="graph-axis" x="{_GRAPH_W - 2}" y="14" text-anchor="end">last {n} min → now</text>')
     for i, b in enumerate(series):
         x = i * slot + (slot - bw) / 2
+        eh = 0.0  # the fault slice's height: the gap slice stacks above it, so it needs a value
         if b["count"]:
             h = b["count"] / scale * _GRAPH_PLOT_H
             parts.append(
@@ -652,6 +653,17 @@ def _hour_graph_svg(series: list[dict]) -> str:
                 f'<rect class="graph-error" x="{x:.1f}" y="{_GRAPH_BASE - eh:.1f}" '
                 f'width="{bw:.1f}" height="{eh:.1f}" rx="1"/>'
             )
+        # #234: an engine's "no such route" answer is not a fault, so it no longer rides inside the
+        # red slice. It gets its own slice stacked above the failures: a minute in which the fleet
+        # was asked for a route nobody has stays visible instead of disappearing from the graph, and
+        # it no longer reads as engine trouble.
+        gaps = b.get("unsupported", 0)
+        if gaps:
+            gh = gaps / scale * _GRAPH_PLOT_H
+            parts.append(
+                f'<rect class="graph-gap" x="{x:.1f}" y="{_GRAPH_BASE - eh - gh:.1f}" '
+                f'width="{bw:.1f}" height="{gh:.1f}" rx="1"/>'
+            )
     lat_pts = [
         (i * slot + slot / 2, _GRAPH_BASE - b["avg_latency_ms"] / max_lat * _GRAPH_LAT_H)
         for i, b in enumerate(series)
@@ -663,7 +675,7 @@ def _hour_graph_svg(series: list[dict]) -> str:
     elif lat_pts:
         x, y = lat_pts[0]
         parts.append(f'<circle class="graph-latency-dot" cx="{x:.1f}" cy="{y:.1f}" r="2.5"/>')
-    aria = f"Requests per minute, errors, and mean latency over the last {n} minutes"
+    aria = f"Requests per minute, faults, route gaps, and mean latency over the last {n} minutes"
     return (
         f'<svg viewBox="0 0 {_GRAPH_W} {_GRAPH_H}" role="img" aria-label="{aria}">'
         + "".join(parts)

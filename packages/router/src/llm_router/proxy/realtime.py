@@ -68,6 +68,7 @@ from .ratelimit import (
     check_unauthenticated_ip_rate,
     refund_unauthenticated_ip_rate,
 )
+from .route_gaps import GAP_ENDPOINT
 from .router import (
     _MAX_ATTEMPTS,
     _UNSUPPORTED,
@@ -504,7 +505,7 @@ async def _run_turn(session: _Session, msg: dict[str, Any]) -> bool:
                 # candidate — a capability gap is not a health signal (§7).
                 await resp.aclose()
                 await client.aclose()
-                _record_failure(ctx, ch, resolved, resp.status_code, "unsupported_endpoint",
+                _record_failure(ctx, ch, resolved, resp.status_code, GAP_ENDPOINT,
                                 start, count_error=False)
                 slot.release()
                 missing_endpoint = True

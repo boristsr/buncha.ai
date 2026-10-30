@@ -297,6 +297,8 @@ a.active { color: var(--accent); font-weight: 700; }
 .bar-col { flex: 1 1 0; min-width: 4px; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; }
 .bar-ok { width: 100%; background: var(--success); border-radius: 2px 2px 0 0; }
 .bar-err { width: 100%; background: var(--error); border-radius: 2px 2px 0 0; }
+/* #234: route gaps get their own band (amber, above the faults) rather than a share of the red one. */
+.bar-gap { width: 100%; background: var(--warn); border-radius: 2px 2px 0 0; }
 .chart-legend { margin-top: 0.4rem; font-size: 0.8rem; }
 
 /* Admin CRUD pages (§10.1) */
@@ -877,6 +879,10 @@ main.wide .graph svg { max-height: 300px; }
 .graph-legend { margin-top: 0.35rem; font-size: 0.82rem; }
 .graph-count { fill: var(--accent); }
 .graph-error { fill: var(--error); }
+/* #234: an engine's "no such route" answer, drawn in the degraded amber rather than the fault red,
+   stacked above the fault slice. Its own colour is the point: a chat-only host asked for speech must
+   not read as an outage, and it must not vanish from the graph either. */
+.graph-gap { fill: var(--warn); }
 .graph-latency { stroke: var(--success); stroke-width: 1.5; stroke-dasharray: 4 3; }
 .graph-latency-dot { fill: var(--success); }
 .graph-peak { fill: var(--muted); font-size: 11px; }

@@ -546,8 +546,8 @@ the grantee. It does not make it theirs to inspect. One rule, `analytics.sees_se
 - **Withheld (arrives as `null`, never `0`)**: `connect_mode`, `node_type`, `max_concurrent`,
   `single_model_mode`, `serving_model`, `owner_id`, `owner`, `active`, `queued`, `ewma_ttfb_ms`,
   `ewma_latency_ms`, `ewma_tps`, `error_rate_1h` — plus every windowed aggregate (`requests`,
-  `errors`, `error_rate`, tokens, latency means, pin/warm rates, tokens/sec). `owned` on the row
-  says which case applies.
+  `errors`, `unsupported`, `error_rate`, tokens, latency means, pin/warm rates, tokens/sec). `owned`
+  on the row says which case applies.
   `null` rather than `0` because an unknown load must not read as an idle engine.
   `connect_mode` joined that list under #194: whether the router reaches an engine directly or
   through a tunnel agent says how the machine is wired up, and routing does not need it. The
@@ -1025,6 +1025,18 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   scope; admins see everything. `summary` reports `refusals` separately from `errors` (#133), and
   `refusals_streamed` splits that half by transport (#215): how many refusals arrived on a streaming
   request (SSE or realtime), with `refusals - refusals_streamed` the plain-HTTP half.
+  **`errors` and `unsupported` are two numbers, everywhere** (#234). `errors` is what failed and is
+  somebody's fault — an engine's own 4xx or 5xx (`upstream_4xx` stays counted: a server that rejects
+  half its traffic must not read healthier than one that serves it), a transport failure where the
+  engine never answered (#125), a failed warm-up probe, and the router's own refusals (#133).
+  `unsupported` is the attempts an engine answered *"no such route"* to — `unsupported_endpoint`
+  (404/405/406/501) and `unsupported_error_body` (#231) — which routing already keeps out of a
+  server's health verdict, so a chat-only host asked for speech moves `unsupported` alone and leaves
+  `error_rate` untouched. The two are disjoint and together are #125's failed count; both are slices
+  of `requests`, never additions to it. The per-server views (`/servers`, `/routing/servers`, and the
+  Servers page's rollup, which merges them) carry `unsupported` beside `errors`, and it is withheld
+  from a viewer who does not own the server, like every other windowed field (#206). `error_class`
+  listings still show the gap classes, because each such row really is a failed attempt.
   In `/live` and `/dashboard`, a server merely shared with the viewer (#206) reports `owned: false`
   and `null` for every withheld field, and the in-flight / queued tiles sum only the servers the
   caller owns. See §4.4e for the rule (`analytics.sees_server_detail()`, owner-or-admin), the

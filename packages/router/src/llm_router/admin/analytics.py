@@ -177,6 +177,9 @@ async def get_dashboard(
                 "minute": b["minute"].isoformat(),
                 "count": b["count"],
                 "errors": b["errors"],
+                # #234: route gaps travel beside the faults so the polled graph draws the same
+                # three slices the server-side SVG does.
+                "unsupported": b["unsupported"],
                 "avg_latency_ms": b["avg_latency_ms"],
             }
             for b in series
@@ -192,17 +195,21 @@ async def get_routing(
     db: AsyncSession = Depends(session_scope),
 ) -> dict:
     """Fleet routing effectiveness for one window: request and error counts with the error rate,
-    token totals, pinning effectiveness (hits, renewals, creations, sticky, hit rate), warm-model
-    effectiveness (ready, loading, unloaded, ready rate), and the latency and throughput averages
-    (queue wait, time to first token, generation span, total latency, prefill/decode/output tok/s).
+    the route-gap count beside them (#234), token totals, pinning effectiveness (hits, renewals,
+    creations, sticky, hit rate), warm-model effectiveness (ready, loading, unloaded, ready rate),
+    and the latency and throughput averages (queue wait, time to first token, generation span, total
+    latency, prefill/decode/output tok/s).
 
     Two denominators coexist on purpose. Counts, rates and token totals cover every attributed row,
     including out-of-queue refusals — a refusal is a failure of the router's own, not an engine
-    fault, so it belongs in the error total (#125, #133). The pin and warm rates and every average
-    are measured over *served* rows only (status below 400), so a failed pinned attempt cannot
-    masquerade as a warm hit. The generation averages honour the text floor (#216): a reply under
-    8 completion tokens contributes nothing, so a fleet of probe-shaped replies reports no rate
-    rather than a scheduling number dressed up as throughput.
+    fault, so it belongs in the error total (#125, #133). `errors` are faults and `unsupported` is
+    the engine's "no such route" answer, and the error rate counts only the former: routing already
+    excludes that answer from a server's health verdict, so an error column that counted it would
+    contradict the verdict and read a chat-only host asked for speech as a failing host (#234). The
+    pin and warm rates and every average are measured over *served* rows only (status below 400), so
+    a failed pinned attempt cannot masquerade as a warm hit. The generation averages honour the text
+    floor (#216): a reply under 8 completion tokens contributes nothing, so a fleet of probe-shaped
+    replies reports no rate rather than a scheduling number dressed up as throughput.
     """
     return await analytics.routing_report(db, since=_since(window), user_id=_scope(user))
 

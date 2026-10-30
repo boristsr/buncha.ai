@@ -182,7 +182,7 @@ def test_minute_series_buckets_backfills_and_prunes_out_of_window():
         assert series[i]["minute"] - series[i - 1]["minute"] == timedelta(minutes=1)
     # Exact buckets (looked up by value, so a minute rollover during the test can't flake).
     assert by_minute[floor] == {
-        "minute": floor, "count": 2, "errors": 0, "avg_latency_ms": 200.0,
+        "minute": floor, "count": 2, "errors": 0, "unsupported": 0, "avg_latency_ms": 200.0,
     }
     b3 = by_minute[floor - timedelta(minutes=3)]
     assert b3["count"] == 1 and b3["errors"] == 1 and b3["avg_latency_ms"] == 900.0
@@ -191,7 +191,7 @@ def test_minute_series_buckets_backfills_and_prunes_out_of_window():
     # A zero minute sits between the seeded ones (back-filled, not omitted).
     empty = by_minute[floor - timedelta(minutes=2)]
     assert empty == {"minute": floor - timedelta(minutes=2), "count": 0, "errors": 0,
-                     "avg_latency_ms": None}
+                     "unsupported": 0, "avg_latency_ms": None}
     assert floor - timedelta(minutes=61) not in by_minute
     # The window is exactly the requested number of buckets ending at the current minute.
     assert series[-1]["minute"] >= floor
@@ -225,26 +225,65 @@ def test_minute_series_scopes_to_own_requests_and_owned_servers():
 # --------------------------------------------------------------------------- graph builder
 def test_hour_graph_svg_renders_bars_errors_and_latency_line():
     series = [
-        {"count": 0, "errors": 0, "avg_latency_ms": None},
-        {"count": 4, "errors": 2, "avg_latency_ms": 120.0},
-        {"count": 2, "errors": 0, "avg_latency_ms": 60.0},
+        {"count": 0, "errors": 0, "unsupported": 0, "avg_latency_ms": None},
+        {"count": 4, "errors": 2, "unsupported": 1, "avg_latency_ms": 120.0},
+        {"count": 2, "errors": 0, "unsupported": 0, "avg_latency_ms": 60.0},
     ]
     svg = _hour_graph_svg(series)
     assert svg.startswith('<svg viewBox="0 0 600 170"')
     assert svg.count('class="graph-count"') == 2  # the zero minute renders no bar
     assert svg.count('class="graph-error"') == 1  # red slice only where attempts failed
+    # #234: a route gap is not a fault, so it gets its own amber slice rather than a share of the
+    # red one — and it stays visible on the graph instead of vanishing from it.
+    assert svg.count('class="graph-gap"') == 1
+    gap = re.search(r'class="graph-gap"[^>]*\sy="([0-9.]+)"', svg)
+    err = re.search(r'class="graph-error"[^>]*\sy="([0-9.]+)"', svg)
+    assert gap and err
+    assert float(gap.group(1)) < float(err.group(1))  # stacked above the red slice, not over it
     assert 'class="graph-latency"' in svg and "polyline" in svg  # >=2 timed minutes → line
     assert "peak 4 req/min" in svg and "latency ≤ 120 ms" in svg
     assert "last 3 min → now" in svg
+    assert "faults, route gaps" in svg  # the aria says what the three slices are
 
-    single = _hour_graph_svg([{"count": 1, "errors": 1, "avg_latency_ms": 33.0}])
+    single = _hour_graph_svg([{"count": 1, "errors": 1, "unsupported": 0, "avg_latency_ms": 33.0}])
     assert 'class="graph-latency-dot"' in single and "polyline" not in single
+    assert 'class="graph-gap"' not in single  # a minute with no gaps draws no gap slice
     assert _hour_graph_svg([]) == ""
-    idle = _hour_graph_svg([{"count": 0, "errors": 0, "avg_latency_ms": None}] * 3)
+    idle = _hour_graph_svg([{"count": 0, "errors": 0, "unsupported": 0, "avg_latency_ms": None}] * 3)
     assert "graph-count" not in idle and "peak 0 req/min" in idle  # scale fallback, no /0
 
 
 # --------------------------------------------------------------------------- endpoint
+def test_minute_series_counts_a_route_gap_as_unsupported_not_as_an_error():
+    """#234: an engine's "no such route" answer leaves the fault bucket on its own.
+
+    The dashboard graph draws the two in different colours, so the bucket split is what keeps a
+    chat-only host being asked for speech from reading as engine trouble on the live timeline.
+    """
+    _ensure_schema()
+    uid = _ensure_user(f"gap-{uuid.uuid4().hex[:8]}", "pw-gap-123")
+    sid = _seed_server(uid, "gap-owner")
+    floor = _anchor().replace(second=0, microsecond=0)
+    _seed_logs([
+        {"user_id": uid, "server_id": sid, "model_requested": "m",
+         "ts": floor - timedelta(minutes=4), "status": 404, "latency_ms": 20.0,
+         "error_class": "unsupported_endpoint"},
+        # #231's second gap class rides the same rule, even though its status is a success.
+        {"user_id": uid, "server_id": sid, "model_requested": "m",
+         "ts": floor - timedelta(minutes=5), "status": 200, "latency_ms": 30.0,
+         "error_class": "unsupported_error_body"},
+        {"user_id": uid, "server_id": sid, "model_requested": "m",
+         "ts": floor - timedelta(minutes=6), "status": 500, "latency_ms": 700.0,
+         "error_class": "upstream_5xx"},
+    ])
+    by_minute = {b["minute"]: b for b in _minute_series(uid)}
+    for offset, want in ((4, 1), (5, 1)):
+        b = by_minute[floor - timedelta(minutes=offset)]
+        assert (b["count"], b["errors"], b["unsupported"]) == (1, 0, want), offset
+    faulted = by_minute[floor - timedelta(minutes=6)]
+    assert (faulted["count"], faulted["errors"], faulted["unsupported"]) == (1, 1, 0)
+
+
 def test_dashboard_endpoint_payload_totals_and_live_state():
     admin_id = _ensure_admin()
     sid = _seed_server(admin_id, "live-dash")
@@ -281,7 +320,8 @@ def test_dashboard_endpoint_payload_totals_and_live_state():
             assert data["totals"] == {"active": 2, "queued": 3}
             series = data["series"]
             assert len(series) == 60
-            assert all(set(b) == {"minute", "count", "errors", "avg_latency_ms"} for b in series)
+            assert all(set(b) == {"minute", "count", "errors", "unsupported",
+                                  "avg_latency_ms"} for b in series)
             datetime.fromisoformat(series[0]["minute"])
             datetime.fromisoformat(series[-1]["minute"])
             # The seeded request (ts built on this test's `floor`) must land in the polled

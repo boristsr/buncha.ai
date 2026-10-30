@@ -37,11 +37,15 @@
       <span class="stat-value">{{ stats.total | nsep }}</span>
       <span class="stat-label">Requests (24h)</span>
     </div>
-    <div class="stat" title="Failed attempts inside the same 24 hours — a slice of the Requests tile beside it, never an addition to it. Includes a transport failure where the engine never answered (#125) and refusals the router made before choosing a server (#133).">
+    <div class="stat" title="Failed attempts inside the same 24 hours that are somebody's fault — a slice of the Requests tile beside it, never an addition to it. Includes a transport failure where the engine never answered (#125) and refusals the router made before choosing a server (#133). An engine's &quot;no such route&quot; answer is not here; it is the tile beside it (#234).">
       <span class="stat-value">{{ stats.errors | nsep }}</span>
       <span class="stat-label">Errors (24h)</span>
     </div>
-    <div class="stat" title="Errors over the requests beside it, over the same 24 hours: failed attempts divided by every logged attempt, not by served ones. A window of refusals (#133) moves this too, even though no engine failed.">
+    <div class="stat" title="Attempts an engine answered &quot;no such route&quot; to — 404, 405, 406 or 501 on a route it does not mount, or a 200 whose body is an error object (#231). The router failed over to a server that could answer and did not mark that host unhealthy for it (#234). Also a slice of the Requests tile, and excluded from the error rate beside it.">
+      <span class="stat-value">{{ stats.unsupported | nsep }}</span>
+      <span class="stat-label">Unsupported routes (24h)</span>
+    </div>
+    <div class="stat" title="Errors over the requests beside it, over the same 24 hours: failed attempts divided by every logged attempt, not by served ones. A window of refusals (#133) moves this too, even though no engine failed. Route gaps are out of the numerator (#234), so a fleet asked for a route it lacks does not read as a failing fleet.">
       <span class="stat-value">{{ '%.1f%%' % (stats.error_rate * 100) }}</span>
       <span class="stat-label">Error rate</span>
     </div>
@@ -81,8 +85,9 @@
   <h2>Last hour</h2>
   <figure class="graph" id="hour-graph">{{ graph_svg | safe }}</figure>
   <p class="muted graph-legend">
-    Bars: requests per minute (red = failed attempts) · dashed line: mean latency, own scale ·
-    minute buckets include the current (partial) minute.
+    Bars: requests per minute (red = faults, amber = attempts an engine answered "no such route" to,
+    which the router failed over rather than treating as a failure of that server (#234)) · dashed
+    line: mean latency, own scale · minute buckets include the current (partial) minute.
   </p>
 
   <h2>Servers</h2>

@@ -88,7 +88,7 @@ from .eligibility import (
 from .errors import OpenAIAPIError
 from .protocols import ANTHROPIC, OPENAI, parse_protocols
 from .requirements import Requirements, requirements_for
-from .route_gaps import route_gaps
+from .route_gaps import GAP_ENDPOINT, GAP_ERROR_BODY, route_gaps
 from .transport import build_client
 from .wire import (
     RESPONSES_FAMILY,
@@ -152,11 +152,10 @@ _WARM_GATE_PATHS = frozenset({"/v1/chat/completions", "/v1/completions", "/v1/em
 # (`{"error": "Unexpected endpoint or method. (POST /v1/messages/count_tokens)"}`) — a route the
 # engine does not have, wearing a success status. `_UNSUPPORTED` cannot see that, so on this route
 # only the shape is read: a JSON object whose top level carries an `error` key. It is recorded under
-# its own class so the ledger says which kind of gap this was (#234 groups the gap-shaped classes),
-# while the row's `status` stays the engine's real 200 — the truth is that the engine lied, not that
-# the router failed. The shape is matched, never a vendor's wording, and no other route is touched:
-# engine bodies ride byte-for-byte (§7), LM Studio's error bodies included.
-_GAP_ERROR_BODY = "unsupported_error_body"
+# its own class (`GAP_ERROR_BODY`, so the ledger says which kind of gap this was; #234 groups the
+# gap-shaped classes) while the row's `status` stays the engine's real 200 — the truth is that the
+# engine lied, not that the router failed. The shape is matched, never a vendor's wording, and no
+# other route is touched: engine bodies ride byte-for-byte (§7), LM Studio's error bodies included.
 
 
 def _answers_no_route_in_a_success_status(resp: httpx.Response) -> bool:
@@ -1352,7 +1351,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                     body = await resp.aread()  # the engine has no such route: try the next server
                     await resp.aclose()
                     await client.aclose()
-                    _record_failure(ctx, ch, resolved, resp.status_code, "unsupported_endpoint",
+                    _record_failure(ctx, ch, resolved, resp.status_code, GAP_ENDPOINT,
                                     start, count_error=False)
                     slot.release()
                     missing_endpoint = True
@@ -1405,7 +1404,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 # The engine advertises this model but has no such route: fail over rather
                 # than serve the failure, and do not treat it as a health signal (§7).
                 await client.aclose()
-                _record_failure(ctx, ch, resolved, resp.status_code, "unsupported_endpoint",
+                _record_failure(ctx, ch, resolved, resp.status_code, GAP_ENDPOINT,
                                 start, count_error=False)
                 slot.release()
                 missing_endpoint = True
@@ -1438,7 +1437,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 # The row keeps the engine's real status: it answered 200 and was technically
                 # unsuccessful, which is the fact an operator needs to see on the Requests page.
                 # Not a health signal (§7), and it spends no fault attempt (#233's gap rule).
-                _record_failure(ctx, ch, resolved, resp.status_code, _GAP_ERROR_BODY,
+                _record_failure(ctx, ch, resolved, resp.status_code, GAP_ERROR_BODY,
                                 start, count_error=False)
                 slot.release()
                 missing_endpoint = True

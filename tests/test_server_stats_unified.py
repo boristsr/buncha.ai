@@ -43,9 +43,9 @@ TOKENS_CELL = "3,000 / 300"
 
 # Column order of the shared table, so a test can quote a cell by position.
 COLS = (
-    "Server", "Status", "Active / Queued", "Serving", "Requests", "Errors", "In / Out tok",
-    "Queue / TTFT / Latency avg", "Tok/s avg", "TTFT / Latency (EWMA)", "Tok/s (EWMA)",
-    "Pin · Warm",
+    "Server", "Status", "Active / Queued", "Serving", "Requests", "Errors", "Unsupported",
+    "In / Out tok", "Queue / TTFT / Latency avg", "Tok/s avg", "TTFT / Latency (EWMA)",
+    "Tok/s (EWMA)", "Pin · Warm",
 )
 
 
@@ -76,16 +76,18 @@ def _seed(tag: str) -> dict:
     B — enabled, single-model mode, *no* traffic in the window: a row of zeroes, not a missing row.
     C — disabled, one status-0 row carrying `error_class` (the engine never answered): it must
         count as an error even though `status >= 400` would miss it.
+    D — enabled, one served request plus one 404 route-gap attempt (#234): its Errors cell and error
+        rate stay at zero while the Unsupported column says the engine has no such route.
     Refusal — `server_id IS NULL` (#133): the router's admission decision, nobody's load.
     """
     admin_id = _ensure_admin()
-    names = {k: f"stat-{k}-{tag}" for k in ("a", "b", "c")}
+    names = {k: f"stat-{k}-{tag}" for k in ("a", "b", "c", "d")}
 
     async def _go() -> dict[str, int]:
         factory = get_session_factory()
         async with factory() as session:
             ids: dict[str, int] = {}
-            specs = (("a", True, False), ("b", True, True), ("c", False, False))
+            specs = (("a", True, False), ("b", True, True), ("c", False, False), ("d", True, False))
             for key, enabled, single_model in specs:
                 srv = Server(owner_id=admin_id, name=names[key], connect_mode=ConnectMode.direct,
                              engine_url="http://127.0.0.1:9/", enabled=enabled,
@@ -112,6 +114,18 @@ def _seed(tag: str) -> dict:
             session.add(RequestLog(
                 ts=now, model_requested=names["c"], user_id=admin_id, server_id=ids["c"],
                 status=0, error_class="transport_error",
+            ))
+            # #234: D served one request and was asked once for a route it does not mount. The gap
+            # attempt is a failed attempt in the ledger, but it is D's *capability* number, not a
+            # fault — its error rate must stay at the served-request rate, not fall to 50%.
+            session.add(RequestLog(
+                ts=now, model_requested=names["d"], model_resolved=names["d"], user_id=admin_id,
+                server_id=ids["d"], status=200, latency_ms=400, prompt_tokens=10,
+                completion_tokens=5, streamed=False,
+            ))
+            session.add(RequestLog(
+                ts=now, model_requested=names["d"], user_id=admin_id, server_id=ids["d"],
+                status=404, error_class="unsupported_endpoint", latency_ms=30,
             ))
             # Out-of-queue refusal: never attributed to a server (#133).
             session.add(RequestLog(
@@ -194,7 +208,7 @@ def test_all_three_pages_use_the_same_column_labels():
     assert heads["dashboard"] == heads["servers"] == heads["analytics"]
     labels = heads["dashboard"]
     assert [lab.split(" (")[0] for lab in labels[:4]] == list(COLS[:4])
-    for label in ("Requests (24 h)", "Errors (24 h)", "In / Out tok (24 h)",
+    for label in ("Requests (24 h)", "Errors (24 h)", "Unsupported (24 h)", "In / Out tok (24 h)",
                   "Queue / TTFT / Latency avg (ms)", "Tok/s avg (24 h)",
                   "TTFT / Latency (EWMA ms)", "Tok/s (EWMA)", "Pin · Warm"):
         assert label in labels, label
@@ -203,6 +217,9 @@ def test_all_three_pages_use_the_same_column_labels():
     for phrase in ("mean of per-request rates", "live estimate over the last few requests",
                    "fewer than 3 served requests", "Out-of-queue refusals"):
         assert phrase in legend[:1500], phrase
+    # #234: the legend names the two failure columns and says which one a route gap belongs to.
+    assert ('<strong>Unsupported</strong> counts the attempts an engine answered "no such route" to'
+            in pages["dashboard"])
 
 
 def test_analytics_no_longer_splits_a_server_across_two_tables():
@@ -292,6 +309,34 @@ def test_out_of_queue_refusals_are_not_a_servers_count():
     assert (entry["prompt_tokens"], entry["completion_tokens"]) == (3000, 300)
 
 
+def test_a_route_gap_is_the_servers_unsupported_column_not_its_error_count():
+    """#234: an engine's "no such route" answer is that server's capability number, not a fault.
+
+    Server D served one request and was answered 404 once for a route it does not mount. Its Errors
+    column and error rate describe the served request only; the new column carries the gap, so an
+    operator reading the error column is not told a chat-only host is broken. REST reports the same
+    pair in both per-server views, so an agent and the page agree.
+    """
+    info = _seed(uuid.uuid4().hex[:8])
+    pages = _pages(info)
+    for name, html in pages.items():
+        cells = _row(html, info["d"])
+        assert cells[COLS.index("Requests")] == "2", name      # both attempts are in the total
+        assert cells[COLS.index("Errors")] == "0 0.0%", name   # the gap moves neither count nor rate
+        assert cells[COLS.index("Unsupported")] == "1", name
+        # A server nobody asked for a missing route reads a zero, not a dash: this is measured.
+        assert _row(html, info["a"])[COLS.index("Unsupported")] == "0", name
+    with TestClient(app) as c:
+        _login(c)
+        routing = next(s for s in c.get("/admin/api/v1/analytics/routing/servers?window=24h").json()
+                       if s["server_id"] == info["d"])
+        usage = next(s for s in c.get("/admin/api/v1/analytics/servers?window=24h").json()
+                     if s["server_id"] == info["d"])
+    assert (routing["requests"], routing["errors"], routing["error_rate"]) == (2, 0, 0.0)
+    assert routing["unsupported"] == 1
+    assert (usage["count"], usage["errors"], usage["unsupported"]) == (2, 0, 1)
+
+
 # --------------------------------------------------------------------------- filters + hooks
 def test_servers_page_stats_table_follows_its_filters():
     """The stats table must describe the servers the page's cards actually show."""
@@ -326,10 +371,11 @@ def test_rollup_carries_every_documented_stat():
 
     rows = asyncio.run(_go())
     by_id = {r["id"]: r for r in rows}
-    for key in ("a", "b", "c"):
+    for key in ("a", "b", "c", "d"):
         assert set(analytics.PER_SERVER_STATS) <= set(by_id[info[key]]), key
     a = by_id[info["a"]]
     assert a["requests"] == 4 and a["errors"] == 1 and a["error_rate"] == 0.25
+    assert a["unsupported"] == 0  # nothing was asked for a route it lacks (#234)
     assert a["prompt_tokens"] == 3000 and a["completion_tokens"] == 300
     assert (a["avg_queue_wait_ms"], a["avg_ttft_ms"], a["avg_latency_ms"]) == (250.0, 500.0, 5500.0)
     assert (a["prefill_tps"], a["decode_tps"], a["output_tps"]) == (2000.0, 20.0, 18.2)

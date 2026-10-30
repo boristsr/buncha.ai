@@ -262,6 +262,134 @@ def test_server_owner_sees_all_traffic_on_their_servers():
     assert sum(1 for r in mine if r["username"] == info["guest"]) == 0
 
 
+# --------------------------------------------------------------------------- #234: gaps are not faults
+def _seed_faults_and_gaps() -> dict:
+    """One server whose rows separate the two kinds of failed attempt (#234).
+
+    All one account's rows on one server it owns, all in the window (scoped to that account, so no
+    other test's rows join in):
+      served 200 · `upstream_5xx` 500 · `upstream_4xx` 400 · `unsupported_endpoint` 404 ·
+      `unsupported_error_body` 200 (#231) · plus one out-of-queue refusal on a null server (#133).
+
+    Faults are therefore 3 (5xx, 4xx, refusal) and route gaps 2 — and the per-server view sees
+    faults 2 and gaps 2, because a refusal belongs to the router rather than to an engine.
+    """
+    tag = uuid.uuid4().hex[:10]
+    owner = f"gap-owner-{tag}"
+    info: dict = {}
+
+    async def _go() -> None:
+        engine = get_engine()
+        async with engine.begin() as conn:
+            await conn.run_sync(models.SQLModel.metadata.create_all)
+        factory = get_session_factory()
+        async with factory() as session:
+            u = User(username=owner, password_hash=hash_password("passw0rd123"), is_admin=False)
+            session.add(u)
+            await session.commit()
+            await session.refresh(u)
+            owner_id = u.id
+            assert owner_id is not None
+
+            srv = Server(owner_id=owner_id, name=f"gap-{tag}", connect_mode=ConnectMode.direct,
+                         engine_url="http://127.0.0.1:1")
+            session.add(srv)
+            await session.commit()
+            await session.refresh(srv)
+
+            key = ClientKey(user_id=owner_id, name=f"gap-key-{tag}",
+                            key_hash=hash_token(generate_client_key()), key_prefix="sk-lr-gap")
+            session.add(key)
+            await session.commit()
+            await session.refresh(key)
+
+            model = f"gap-{tag}"
+
+            def log(status: int, error_class: str | None, server_id: int | None) -> RequestLog:
+                return RequestLog(
+                    ts=utcnow(), model_requested=model, model_resolved=model,
+                    user_id=owner_id, key_id=key.id, server_id=server_id, status=status,
+                    latency_ms=100, error_class=error_class,
+                )
+
+            session.add_all([
+                log(200, None, srv.id),
+                log(500, "upstream_5xx", srv.id),
+                log(400, "upstream_4xx", srv.id),   # §7: an engine's rejection stays a fault
+                log(404, "unsupported_endpoint", srv.id),
+                log(200, "unsupported_error_body", srv.id),
+                log(503, "queue_full", None),
+            ])
+            await session.commit()
+            info.update(server_id=srv.id, key_name=key.name, model=model, owner_id=owner_id)
+
+    asyncio.run(_go())
+    return info
+
+
+def test_faults_and_route_gaps_split_in_every_aggregate():
+    """#234: `errors` answers "is this failing?", `unsupported` answers "does the route exist?".
+
+    One seeding, every view: the split has to hold in the totals, the timeline, both account-grouped
+    views and both per-server routing views, or the pages and the REST contract disagree about which
+    kind of failed attempt a number is.
+    """
+    info = _seed_faults_and_gaps()
+    since = utcnow() - timedelta(hours=1)
+    uid = info["owner_id"]
+
+    s = _run(lambda db: analytics.summary(db, since=since, user_id=uid))
+    assert s["total"] == 6 and s["errors"] == 3 and s["unsupported"] == 2
+    assert s["refusals"] == 1  # still inside `errors`: a refusal is the router's own failure (#133)
+    assert s["error_rate"] == 0.5  # faults over all rows; the two gaps do not move it
+
+    buckets = _run(lambda db: analytics.usage_over_time(db, since=since, user_id=uid))
+    assert sum(b["count"] for b in buckets) == 6
+    assert sum(b["errors"] for b in buckets) == 3
+    assert sum(b["unsupported"] for b in buckets) == 2
+
+    servers = _run(lambda db: analytics.usage_by_server(db, since=since, user_id=uid, limit=1000))
+    row = next(r for r in servers if r["server_id"] == info["server_id"])
+    assert row["count"] == 5 and row["errors"] == 2 and row["unsupported"] == 2
+
+    users = _run(lambda db: analytics.usage_by_user(db, since=since, user_id=uid, limit=1000))
+    mine = next(r for r in users if r["user_id"] == uid)
+    assert mine["count"] == 6 and mine["errors"] == 3 and mine["unsupported"] == 2
+
+    keys = _run(lambda db: analytics.usage_by_key(db, since=since, user_id=uid, limit=1000))
+    mine_key = next(r for r in keys if r["key_name"] == info["key_name"])
+    assert mine_key["count"] == 6 and mine_key["errors"] == 3 and mine_key["unsupported"] == 2
+
+    fleet = _run(lambda db: analytics.routing_report(db, since=since, user_id=uid))
+    assert fleet["errors"] == 3 and fleet["unsupported"] == 2 and fleet["error_rate"] == 0.5
+    per_server = _run(lambda db: analytics.routing_by_server(db, since=since, user_id=uid,
+                                                             limit=1000))
+    r = next(x for x in per_server if x["server_id"] == info["server_id"])
+    # Served is 2 rather than 1: #231's lied-200 attempt carries the engine's real success status, so
+    # it is a served dispatch by status even though the router read it as a gap (#234 counts it as a
+    # gap in `unsupported`, and never in `errors`).
+    assert (r["requests"], r["served"], r["errors"], r["unsupported"], r["error_rate"]) == (
+        5, 2, 2, 2, 0.4,
+    )
+
+
+def test_route_gaps_are_still_listed_as_failed_attempts_by_class():
+    """The bound on #234: excluding the gap classes from `errors` does not hide the rows (#125).
+
+    `errors_by_class` is the "what failed and why" view, and a gap really is a failed attempt, so it
+    stays there with its own class — that is what makes the split a vocabulary change rather than a
+    loss of information.
+    """
+    info = _seed_faults_and_gaps()
+    rows = _run(lambda db: analytics.errors_by_class(
+        db, since=utcnow() - timedelta(hours=1), user_id=info["owner_id"]))
+    by_class = {r["error_class"]: r for r in rows}
+    assert by_class["unsupported_endpoint"]["count"] == 1
+    assert by_class["unsupported_error_body"]["count"] == 1
+    assert by_class["upstream_4xx"]["count"] == 1
+    assert by_class["queue_full"]["count"] == 1
+
+
 # --------------------------------------------------------------------------- SSR + REST surfaces
 def test_analytics_page_renders_by_user_and_by_key_sections():
     _seed()

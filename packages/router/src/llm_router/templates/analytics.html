@@ -20,8 +20,11 @@
   <section class="stats">
     <div class="stat"><span class="stat-value">{{ stats.total | nsep }}</span><span class="stat-label">Requests</span></div>
     <div class="stat"><span class="stat-value">{{ stats.errors | nsep }}</span><span class="stat-label">Errors</span></div>
+    {# #234: a capability fact, not a fault. Kept beside `Errors` and inside `Requests`: a chat-only
+       host asked for speech is a server that cannot do speech, not a server that is failing. #}
+    <div class="stat" title="Attempts an engine answered &quot;no such route&quot; to — 404, 405, 406 or 501, or a 200 whose body is an error object (#231). The router failed over to a server that could answer, and the host is not marked unhealthy for it (#234). These rows are inside the Requests tile, not on top of it."><span class="stat-value">{{ stats.unsupported | nsep }}</span><span class="stat-label">Unsupported routes</span></div>
     <div class="stat"><span class="stat-value">{{ stats.refusals | nsep }}</span><span class="stat-label">Refused pre-dispatch</span></div>
-    <div class="stat"><span class="stat-value">{{ '%.1f%%' % (stats.error_rate * 100) }}</span><span class="stat-label">Error rate</span></div>
+    <div class="stat" title="Errors over all logged attempts. Route gaps are excluded from the numerator (#234), so this reads as how often the fleet actually failed."><span class="stat-value">{{ '%.1f%%' % (stats.error_rate * 100) }}</span><span class="stat-label">Error rate</span></div>
     <div class="stat"><span class="stat-value">{{ stats.avg_latency_ms | nsep }}</span><span class="stat-label">Avg latency (ms)</span></div>
     <div class="stat"><span class="stat-value">{{ stats.avg_ttft_ms | nsep }}</span><span class="stat-label">Avg TTFT (ms)</span></div>
     <div class="stat"><span class="stat-value">{{ stats.prompt_tokens | nsep }}</span><span class="stat-label">Prompt tokens</span></div>
@@ -35,14 +38,17 @@
     {% set max_count = series | map(attribute='count') | max %}
     <div class="chart">
       {% for b in series %}
-        <div class="bar-col" data-utc="{{ b.bucket | iso_utc }}" data-suffix="{{ b.count | nsep }} req, {{ b.errors | nsep }} err" title="{{ b.bucket.strftime('%Y-%m-%d %H:%M') }} — {{ b.count | nsep }} req, {{ b.errors | nsep }} err">
+        <div class="bar-col" data-utc="{{ b.bucket | iso_utc }}" data-suffix="{{ b.count | nsep }} req, {{ b.errors | nsep }} err, {{ b.unsupported | nsep }} no-route" title="{{ b.bucket.strftime('%Y-%m-%d %H:%M') }} — {{ b.count | nsep }} req, {{ b.errors | nsep }} err, {{ b.unsupported | nsep }} no-route">
+          <div class="bar-gap" style="height: {{ (b.unsupported / max_count * 100) if max_count else 0 }}%"></div>
           <div class="bar-err" style="height: {{ (b.errors / max_count * 100) if max_count else 0 }}%"></div>
-          <div class="bar-ok" style="height: {{ ((b.count - b.errors) / max_count * 100) if max_count else 0 }}%"></div>
+          <div class="bar-ok" style="height: {{ ((b.count - b.errors - b.unsupported) / max_count * 100) if max_count else 0 }}%"></div>
         </div>
       {% endfor %}
     </div>
     <p class="muted chart-legend">
-      Each bar is one hour (green = served, red = errored). Peak: {{ max_count | nsep }} req/hour.
+      Each bar is one hour (green = served, red = faults, amber = attempts an engine answered
+      &#8220;no such route&#8221; to — a capability gap the router failed over, not a failure of that
+      server (#234)). Peak: {{ max_count | nsep }} req/hour.
     </p>
   {% else %}
     <p class="muted">No requests in this window.</p>
@@ -82,8 +88,9 @@
     <table class="data">
       <thead><tr>
         <th title="The account behind these requests. An `anonymous` row presented no credential at all (#208) or was never attributed to an account by an older router; a masked row is everything other accounts ran on servers you own (#206), counted rather than named.">User</th>
-        <th title="Logged attempts in the window, failures included. The Errors column beside it is a slice of this count, never an addition to it.">Requests</th>
-        <th title="Attempts the router logged as a failure on this account's rows: anything answered 400 or above, or carrying a failure class — an engine's own 4xx or 5xx, a transport failure where the engine never answered, or a refusal the router made before picking a server (#133). A slice of the Requests column, never an addition to it.">Errors</th>
+        <th title="Logged attempts in the window, failures included. The Errors and Unsupported columns beside it are slices of this count, never an addition to it.">Requests</th>
+        <th title="Attempts the router logged as a failure on this account's rows: anything answered 400 or above, or carrying a failure class — an engine's own 4xx or 5xx, a transport failure where the engine never answered, or a refusal the router made before picking a server (#133). An engine's &#8220;no such route&#8221; answer is not here; it is the Unsupported column beside it (#234). A slice of the Requests column, never an addition to it.">Errors</th>
+        <th title="Attempts on this account's rows that an engine answered &#8220;no such route&#8221; to (#234). The router kept walking to a server that could answer, so the request usually succeeded anyway; this column says how often the client asked for something the fleet cannot do.">Unsupported</th>
         <th title="Prompt tokens as the engines reported them. A group where no engine reported usage reads 0 rather than an em dash, because the sum has nothing to add — 0 is therefore 'nothing reported', not a claim that the prompts were empty (#159).">Prompt tokens</th>
         <th title="Of those prompt tokens, the ones an engine served from its own prompt cache (#66). A 0 here means no engine on this account's path published a cache counter, which is unknown rather than 'nothing was cached' (#159).">Cached input</th>
         <th title="Prompt tokens that had to be computed: the prompt total minus the cached slice. Where no engine reported a cached count, the whole prompt lands here (#66).">Uncached input</th>
@@ -97,6 +104,7 @@
             <td>{% if row.anonymous %}<span class="muted" title="Requests that presented no credential (#208), or that an older router left unattributed: no account ran them, so there is no name to show. This load still landed on a server you can see.">anonymous</span>{% elif row.masked %}<span class="muted" title="Everything that ran on your servers from accounts other than yours (#206): the load is yours to read, the accounts are not.">{{ row.username }} · {{ row.account_count }} account(s)</span>{% elif row.username or row.user_id is not none %}{{ row.username or '' }} <span class="muted">#{{ row.user_id }}</span>{% endif %}</td>
             <td>{{ row.count | nsep }}</td>
             <td>{{ row.errors | nsep }}</td>
+            <td>{{ row.unsupported | nsep }}</td>
             <td>{{ row.prompt_tokens | nsep }}</td>
             <td>{{ row.cached_tokens | nsep }}</td>
             <td>{{ row.uncached_tokens | nsep }}</td>
@@ -116,8 +124,9 @@
     <table class="data">
       <thead><tr>
         <th title="The client key these requests authenticated with, by label and id. A masked row is other accounts' keys used on servers you own (#206): their labels stay theirs. An `anonymous` row carried no key — keyless traffic admitted under #208, or a row an older router left unattributed.">API key</th>
-        <th title="Logged attempts in the window, failures included; Errors beside it is a slice of this count.">Requests</th>
-        <th title="Attempts the router logged as a failure on this key's rows: anything answered 400 or above, or carrying a failure class — an engine's own 4xx or 5xx, a transport failure where the engine never answered, or a refusal the router made before picking a server (#133). A slice of the Requests column.">Errors</th>
+        <th title="Logged attempts in the window, failures included; Errors and Unsupported beside it are slices of this count.">Requests</th>
+        <th title="Attempts the router logged as a failure on this key's rows: anything answered 400 or above, or carrying a failure class — an engine's own 4xx or 5xx, a transport failure where the engine never answered, or a refusal the router made before picking a server (#133). An engine's &#8220;no such route&#8221; answer is not here; it is the Unsupported column beside it (#234). A slice of the Requests column.">Errors</th>
+        <th title="Attempts on this key's rows that an engine answered &#8220;no such route&#8221; to (#234): what this client asked for that the fleet cannot serve.">Unsupported</th>
         <th title="Prompt tokens as the engines reported them. A key whose engines reported no usage reads 0 rather than an em dash — 0 is 'nothing reported', not a claim that the prompts were empty (#159).">Prompt tokens</th>
         <th title="Of those prompt tokens, the ones served from an engine's prompt cache (#66). A 0 here means no engine on this key's path published a cache counter, which is unknown rather than 'nothing was cached' (#159).">Cached input</th>
         <th title="Prompt tokens that had to be computed: the prompt total minus the cached slice. Where no engine reported a cached count, the whole prompt lands here (#66).">Uncached input</th>
@@ -131,6 +140,7 @@
             <td>{% if row.anonymous %}<span class="muted" title="Requests that presented no key (#208), or that an older router left without one. There is no key to name, and no key's cap governed this traffic.">anonymous</span>{% elif row.masked %}<span class="muted" title="Keys other accounts used on your servers (#206): their labels are theirs, the load they caused on your engine is yours.">{{ row.key_name }} · {{ row.key_count }} key(s)</span>{% elif row.key_name or row.key_id is not none %}{{ row.key_name or '' }} <span class="muted">#{{ row.key_id }}</span>{% endif %}</td>
             <td>{{ row.count | nsep }}</td>
             <td>{{ row.errors | nsep }}</td>
+            <td>{{ row.unsupported | nsep }}</td>
             <td>{{ row.prompt_tokens | nsep }}</td>
             <td>{{ row.cached_tokens | nsep }}</td>
             <td>{{ row.uncached_tokens | nsep }}</td>
@@ -155,7 +165,11 @@
     <code>model_unavailable</code>, <code>model_warming</code> — as rows with no server: the router
     refused them before selecting one, so they count in the window totals, this table and the hour
     chart above, but never in a per-server breakdown. Any other class the router logs appears here as
-    it is logged, and a row with no class groups under 'other'.
+    it is logged, and a row with no class groups under 'other'. The two gap-shaped classes —
+    <code>unsupported_endpoint</code> and <code>unsupported_error_body</code> (#231) — are listed here
+    because each really is a failed attempt, but they are counted in the <strong>Unsupported</strong>
+    tile and column above rather than in <strong>Errors</strong>: an engine that has no speech route is
+    not a failing engine (#234).
   </p>
   {% if error_classes %}
     <table class="data">

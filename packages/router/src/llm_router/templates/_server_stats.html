@@ -36,8 +36,9 @@ are stated in the column labels. `analytics.PER_SERVER_STATS` is the matching fi
           <th title="Health as the monitor last saw it, refreshed by the live poll without a reload (#115, #120). `degraded` means the engine could not be reached, so the router takes it out of routing and retries it automatically; `disabled` means its owner took it out of rotation while everything already running or queued drains (#114, #124).">Status</th>
           <th title="Live scheduler state, not windowed: requests running now / waiting for a slot, against this server's concurrency cap.">Active / Queued</th>
           <th title="The model this server is batching right now, and whether its single-model gate (#98) is holding other models in the queue.">Serving</th>
-          <th class="num" title="Every logged attempt attributed to this server in the window, failures included — the Errors column counts a slice of this same total. Out-of-queue refusals (#133) are the router's own admission decision, so no server owns that row.">Requests ({{ window_hours }} h)</th>
-          <th class="num" title="Failed attempts over the same window — anything the router logged as a failure against this server: an engine's own 4xx or 5xx, a transport failure where the engine never answered, or a failed warm-up probe.">Errors ({{ window_hours }} h)</th>
+          <th class="num" title="Every logged attempt attributed to this server in the window, failures included — the Errors and Unsupported columns beside it are slices of this same total, never an addition to it. Out-of-queue refusals (#133) are the router's own admission decision, so no server owns that row.">Requests ({{ window_hours }} h)</th>
+          <th class="num" title="Failed attempts over the same window that are this server's fault: an engine's own 4xx or 5xx, a transport failure where the engine never answered, or a failed warm-up probe. A chat-only host asked for speech is not failing, so its &#8220;no such route&#8221; answers are the Unsupported column beside it instead (#234).">Errors ({{ window_hours }} h)</th>
+          <th class="num" title="Attempts this engine answered &#8220;no such route&#8221; to — 404, 405, 406 or 501 on a route it does not mount, or a 200 whose body is an error object (#231). The router fails over to a server that can answer, and the host is not demoted or marked degraded for it (#234). These rows are inside the Requests total and outside the Errors one: a server that cannot do speech is a fine server for chat.">Unsupported ({{ window_hours }} h)</th>
           <th class="num" title="Prompt and completion tokens served in the window.">In / Out tok ({{ window_hours }} h)</th>
           <th class="num" title="Averaged over served requests only, so a failed attempt's partial latency cannot pull the numbers down. Written queue wait / TTFT (time to first token) / total latency, in milliseconds.">Queue / TTFT / Latency avg (ms)</th>
           <th class="num" title="Each request's own rate is worked out first, then these are averaged over the window, written prefill / decode / output. Below {{ min_samples }} served requests the cell reads cold, and a request whose reply was shorter than {{ min_text_tokens }} tokens measures no generation at all (#216).">Tok/s avg ({{ window_hours }} h)</th>
@@ -98,6 +99,10 @@ are stated in the column labels. `analytics.PER_SERVER_STATS` is the matching fi
                 {% if not detail %}—{% else %}{{ s.errors | nsep }}
                 <span class="muted">{{ '%.1f%%' % (s.error_rate * 100) if s.error_rate is not none else '—' }}</span>{% endif %}
               </td>
+              {#- #234: a capability fact beside the fault count, deliberately not merged into it —
+                  the rate above stays the server's fault rate, so a chat-only host asked for speech
+                  reads clean on the column an operator judges a machine by. -#}
+              <td class="num">{{ '—' if not detail else s.unsupported | nsep }}</td>
               <td class="num">{% if not detail %}—{% else %}{{ s.prompt_tokens | nsep }} / {{ s.completion_tokens | nsep }}{% endif %}</td>
               <td class="num">{% if not detail %}—{% else %}{{ s.avg_queue_wait_ms | nsep }} / {{ s.avg_ttft_ms | nsep }} / {{ s.avg_latency_ms | nsep }}{% endif %}</td>
               {#- #216: the triple names its missing gate instead of printing three dashes; the
@@ -135,5 +140,10 @@ are stated in the column labels. `analytics.PER_SERVER_STATS` is the matching fi
     On a server shared with you (#206) its owner's capacity, load and windowed numbers are
     withheld: live cells read <em>not shown to you</em> and measured columns read an em dash — a
     figure kept from you, never a zero claiming an idle engine.
+    <strong>Errors</strong> counts the attempts that failed and are the engine's or the router's fault
+    (an engine's own 4xx or 5xx, a transport failure where it never answered, a failed warm-up probe);
+    <strong>Unsupported</strong> counts the attempts an engine answered "no such route" to (#234).
+    Both are slices of the Requests column, and a server's error rate is Errors over Requests, so a
+    chat-only host asked for speech moves Unsupported alone — routing never demotes it for that.
   </p>
 {% endmacro %}
