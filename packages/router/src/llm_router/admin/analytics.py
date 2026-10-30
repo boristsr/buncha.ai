@@ -109,6 +109,10 @@ async def get_users(
     ``username`` becomes "another user", ``user_id`` becomes null, ``masked`` is true, and
     ``account_count`` says how many accounts that bucket covers. The owner keeps the requests,
     errors, tokens and mean latency — who those accounts are is not theirs to read.
+
+    Keyless traffic (#208) is its own row instead of that bucket: ``anonymous`` is true, ``user_id``
+    is null and ``account_count`` is 0, because a request admitted with no credential belongs to no
+    account — an owner still has to see it, since it ran on their engine.
     """
     return await analytics.usage_by_user(db, since=_since(window), user_id=_scope(user), limit=limit)
 
@@ -127,6 +131,10 @@ async def get_keys(
     — ``key_name`` becomes "another user's key", ``key_id`` becomes null, ``masked`` is true, and
     ``key_count`` says how many keys it covers. A server owner keeps the load numbers; another
     tenant's key label is not theirs to read.
+
+    Keyless traffic (#208) is its own row instead of that bucket: ``anonymous`` is true and
+    ``key_count`` is 0, because no key was ever presented — the owner sees the load without being
+    told a key exists that isn't theirs.
     """
     return await analytics.usage_by_key(db, since=_since(window), user_id=_scope(user), limit=limit)
 
@@ -306,5 +314,9 @@ async def get_requests(
     ``key_name`` and ``username`` become the masked labels, ``key_id`` becomes null, and ``masked``
     marks the row. ``client_ip`` stays, because it is what an owner diagnoses an outage or an IP
     allow list against.
+
+    A keyless row (#208) is the opposite case: there is no identity on it to withhold. ``anonymous``
+    is true, ``masked`` is false, and ``auth_source`` carries the ledger's own marker — ``"key"`` or
+    ``"anonymous"`` — while null means the row predates the column and says nothing about either.
     """
     return await analytics.recent_requests(db, since=_since(window), user_id=_scope(user), limit=limit)

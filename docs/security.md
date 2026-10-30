@@ -483,6 +483,26 @@ A refused pair is a distinct answer on both save paths: the Settings page flashe
 words, and `PUT /admin/api/v1/settings` returns `422` with the same message naming both keys. A config
 import skips the key and logs `config_setting_skipped` with the reason.
 
+What an admitted keyless request can reach is the narrowest view the router has, because every
+access rule except `share_scope = all` is a grant to a *named account* and there is no account to
+ask about: only servers shared with everyone, no virtual profiles (not even one shared with
+everyone — a profile is a pool its owner chose), queue rank 10 below every credentialed request with
+its `x-priority` header ignored, no connection pin, no Responses-API chain, no conversation
+identity, and no owner pass. The realtime socket stays credentialed: a keyless session would hold a
+server slot for minutes. [`authentication.md`](authentication.md) §4 lists each of these with the
+file that enforces it.
+
+What it leaves behind is deliberately attributable. Every ledger row now records `auth_source`,
+`"key"` or `"anonymous"`; a keyless row also has `key_id`, `user_id` and `request_priority` null —
+the last because the header it sent was ignored, so writing the neutral weight would put a priority
+in the row no client asked for. Rows written before the column existed stay null, meaning "not
+recorded" rather than either answer, so an old deployment's history is never counted as keyless
+traffic. Analytics therefore reports keyless traffic as its own **anonymous** row to every viewer,
+including the owner of the server it ran on: folding it into #206's masked bucket would say
+"another user · 0 account(s)", which invents an account that does not exist while hiding load the
+owner must see. The Requests page renders the same word in its Key and User columns instead of an
+em dash.
+
 ```bash
 LLM_ROUTER_ALLOW_ANONYMOUS_ACCESS=true   # refused unless the unauthenticated address cap is above 0
 ```

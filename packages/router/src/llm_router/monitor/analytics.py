@@ -16,7 +16,16 @@ from sqlalchemy import ColumnElement, case, func, or_
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from ..models import ClientKey, RequestLog, Server, ServerUser, ShareScope, User, utcnow
+from ..models import (
+    AUTH_SOURCE_ANONYMOUS,
+    ClientKey,
+    RequestLog,
+    Server,
+    ServerUser,
+    ShareScope,
+    User,
+    utcnow,
+)
 from ..routing.metrics import metrics_registry
 from ..routing.scheduler import scheduler_registry
 
@@ -68,6 +77,24 @@ OTHER_KEY = "another user's key"
 # Request/user/key ids are primary keys starting at 1, so 0 is a safe SQL sentinel for "the bucket
 # of everyone who is not me" — it can never collide with a real id.
 _OTHER_BUCKET = 0
+
+# Traffic with no identity behind it at all (#208): a keyless request admitted under
+# `allow_anonymous_access` carries no key and no account, so it belongs to no one. A server owner
+# must still see it — it is load on their engine — but folding it into the masked bucket above
+# claims "another user · 0 account(s)", i.e. that an account exists when none does. It gets its own
+# row instead, labelled this. -1 is as safe a sentinel as 0 for the same reason.
+ANONYMOUS_LABEL = "anonymous"
+_ANON_BUCKET = -1
+
+
+def is_anonymous_row(log: RequestLog) -> bool:
+    """True when a ledger row is known keyless traffic (#208).
+
+    Read off the marker, not off a NULL identity: a row an older router wrote with no attribution
+    means "not recorded", which is neither an account nor a keyless stranger. The marker is the only
+    answer that lets a server owner tell the two apart.
+    """
+    return log.auth_source == AUTH_SOURCE_ANONYMOUS
 
 
 def is_foreign_row(row_user_id: int | None, viewer_id: int | None) -> bool:
@@ -281,6 +308,13 @@ async def usage_by_user(
     latency, and `account_count` = how many distinct accounts the bucket covers) without learning who
     those accounts are. A NULL ``user_id`` (a request made under a cached principal) surfaces as
     an anonymous row, and only for admins.
+
+    #208: keyless traffic — a request admitted with no credential — has no account to group by, so
+    it is reported as its own anonymous row (`anonymous` = True) for every viewer. Folding it into
+    the masked bucket would report "another user" with `account_count` 0, which invents an account
+    that does not exist; the owner still needs the count, because that traffic ran on their engine.
+    Rows written before #208 existed carry no marker and keep their old grouping: an unattributed row
+    is not assumed to have been keyless.
     """
     conds = _window([], since, user_id)
     err = case((or_(RequestLog.status >= 400, RequestLog.error_class.is_not(None)), 1), else_=0)
@@ -292,8 +326,18 @@ async def usage_by_user(
         uid_expr, name_expr = (cast("ColumnElement[Any]", RequestLog.user_id),
                                cast("ColumnElement[Any]", User.username))
     else:
-        uid_expr = case((RequestLog.user_id == user_id, RequestLog.user_id), else_=_OTHER_BUCKET)
-        name_expr = case((RequestLog.user_id == user_id, User.username), else_=OTHER_USER)
+        # The keyless arm comes first: such a row has no account for the mask to name, and it is
+        # the viewer's load either way — the marker, not a NULL, is what says so (#208).
+        uid_expr = case(
+            (RequestLog.auth_source == AUTH_SOURCE_ANONYMOUS, _ANON_BUCKET),
+            (RequestLog.user_id == user_id, RequestLog.user_id),
+            else_=_OTHER_BUCKET,
+        )
+        name_expr = case(
+            (RequestLog.auth_source == AUTH_SOURCE_ANONYMOUS, ANONYMOUS_LABEL),
+            (RequestLog.user_id == user_id, User.username),
+            else_=OTHER_USER,
+        )
     rows = (
         await db.exec(
             select(
@@ -316,10 +360,15 @@ async def usage_by_user(
     ).all()
     return [
         {
-            # The sentinel id is reported as None: a masked row must not be linkable to an account.
-            "user_id": None if uid == _OTHER_BUCKET else uid,
+            # Both sentinels are reported as None: a masked row must not be linkable to an account,
+            # and an anonymous row has no account to link to either (#208).
+            "user_id": None if uid in (_OTHER_BUCKET, _ANON_BUCKET) else uid,
             "username": username,
             "masked": uid == _OTHER_BUCKET,
+            # True for keyless traffic (#208) and, for an admin, for any row with no account behind
+            # it — the template has always rendered that as "anonymous", so the flag makes the
+            # rendering decision explicit rather than inferred from a missing name.
+            "anonymous": uid == _ANON_BUCKET or uid is None,
             "account_count": int(accounts or 0),
             "count": int(cnt),
             "errors": int(errs or 0),
@@ -345,6 +394,10 @@ async def usage_by_key(
     how many distinct keys it covers). A server owner keeps the load numbers; another tenant's key *label*
     is not theirs to read. A NULL ``key_id`` (a request with no key attribution) surfaces as an
     anonymous row, and only for admins.
+
+    #208: a keyless request is *known* to have carried no key, so it gets its own anonymous row
+    (`anonymous` = True) for every viewer instead of the masked one — the owner needs to see that
+    strangers used their engine, and a masked row would promise a key that was never presented.
     """
     conds = _window([], since, user_id)
     err = case((or_(RequestLog.status >= 400, RequestLog.error_class.is_not(None)), 1), else_=0)
@@ -354,8 +407,16 @@ async def usage_by_key(
         kid_expr, name_expr = (cast("ColumnElement[Any]", RequestLog.key_id),
                                cast("ColumnElement[Any]", ClientKey.name))
     else:
-        kid_expr = case((RequestLog.user_id == user_id, RequestLog.key_id), else_=_OTHER_BUCKET)
-        name_expr = case((RequestLog.user_id == user_id, ClientKey.name), else_=OTHER_KEY)
+        kid_expr = case(
+            (RequestLog.auth_source == AUTH_SOURCE_ANONYMOUS, _ANON_BUCKET),
+            (RequestLog.user_id == user_id, RequestLog.key_id),
+            else_=_OTHER_BUCKET,
+        )
+        name_expr = case(
+            (RequestLog.auth_source == AUTH_SOURCE_ANONYMOUS, ANONYMOUS_LABEL),
+            (RequestLog.user_id == user_id, ClientKey.name),
+            else_=OTHER_KEY,
+        )
     rows = (
         await db.exec(
             select(
@@ -378,9 +439,12 @@ async def usage_by_key(
     ).all()
     return [
         {
-            "key_id": None if kid == _OTHER_BUCKET else kid,
+            "key_id": None if kid in (_OTHER_BUCKET, _ANON_BUCKET) else kid,
             "key_name": name,
             "masked": kid == _OTHER_BUCKET,
+            # No key on this row: keyless traffic (#208), or a legacy row the router never
+            # attributed to one. Either way the label says "anonymous", never a key someone else owns.
+            "anonymous": kid == _ANON_BUCKET or kid is None,
             "key_count": int(keys or 0),
             "count": int(cnt),
             "errors": int(errs or 0),
@@ -1024,7 +1088,12 @@ async def recent_requests(
     loses its identities (#206): `key_name`/`username` become `OTHER_KEY`/`OTHER_USER` and
     `key_id` becomes None, so the row cannot be linked back to a stranger's key. `masked` says
     which rows are masked; `client_ip` stays, because diagnosing a server is what an owner needs
-    it for."""
+    it for.
+
+    #208: a keyless request is `masked` False and `anonymous` True, and carries its `auth_source`
+    marker. It has no identity to withhold and nobody's account to name — masking it would tell a
+    server owner "another user" ran on their engine when the true answer is that no credential was
+    presented."""
     conds = _window([], since, user_id)
     if errors_only:
         conds = _failed(conds)
@@ -1054,11 +1123,15 @@ async def recent_requests(
         # #206: another account's row keeps its timings and token counts — that is the server
         # owner's load picture — while the account and key behind it stay that account's own.
         foreign = is_foreign_row(log.user_id, user_id)
+        anonymous = is_anonymous_row(log)
         out.append({
             "id": log.id, "ts": log.ts,
             "client_ip": log.client_ip, "key_id": None if foreign else log.key_id,
             "key_name": OTHER_KEY if foreign else key_name,
-            "username": OTHER_USER if foreign else username, "masked": foreign,
+            "username": OTHER_USER if foreign else username, "masked": foreign and not anonymous,
+            # #208: the marker is the only way to tell "nobody had a key" apart from an older row
+            # the router never attributed. Such a row is nobody's identity, so it is never masked.
+            "anonymous": anonymous, "auth_source": log.auth_source,
             "model": log.model_requested, "model_resolved": log.model_resolved,
             "server_id": log.server_id, "server_name": server_name,
             "status": log.status, "error_class": log.error_class,

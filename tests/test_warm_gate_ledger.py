@@ -45,6 +45,9 @@ VERSIONS_DIR = os.path.abspath(
 GATE_REVISION = "b8d2f7a4c1e6"
 GATE_REVISION_FILE = "b8d2f7a4c1e6_warm_gate_ledger_column.py"
 PREVIOUS_HEAD = "a9c4e6b2d8f3"
+# #208's `auth_source` column is the chain's head now. The check below is about staying
+# single-headed, not about which ticket wrote the last revision, so it names the head it expects.
+HEAD_REVISION = "e7b2d5a8c3f1"
 
 
 def _login(client: TestClient) -> None:
@@ -154,8 +157,9 @@ def test_the_migration_is_the_single_head_of_the_chain():
     known = set(revisions)
     assert all(parent in known for parent in revisions.values() if parent), "a revision points off-chain"
     heads = [rev for rev in revisions if rev not in revisions.values()]
-    assert heads == [GATE_REVISION], f"expected one head, got {heads}"
+    assert heads == [HEAD_REVISION], f"expected one head, got {heads}"
     assert revisions[GATE_REVISION] == PREVIOUS_HEAD
+    assert revisions[HEAD_REVISION] == GATE_REVISION, "#208 did not extend #211's revision"
 
 
 def test_a_database_written_before_the_column_upgrades_to_rows_that_read_null(tmp_path):

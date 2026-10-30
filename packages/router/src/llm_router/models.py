@@ -297,6 +297,13 @@ class ServerEdit(SQLModel, table=True):
     at: datetime = Field(default_factory=utcnow)
 
 
+# The ledger's own vocabulary for `RequestLog.auth_source` (#208). Plain strings, the same way
+# `pin_state`, `model_status` and `error_class` store theirs: the column records which credential a
+# request arrived with, and a value must be addable later without re-typing every row.
+AUTH_SOURCE_KEY = "key"                # authenticated with a client key
+AUTH_SOURCE_ANONYMOUS = "anonymous"    # no credential, admitted under allow_anonymous_access
+
+
 class RequestLog(SQLModel, table=True):
     __table_args__ = (
         Index("ix_requestlog_ts", "ts"),
@@ -307,6 +314,12 @@ class RequestLog(SQLModel, table=True):
     ts: datetime = Field(default_factory=utcnow)
     key_id: int | None = Field(default=None, foreign_key="clientkey.id")
     user_id: int | None = Field(default=None, foreign_key="user.id")
+    # How the request authenticated (#208): `key` or `anonymous` (see the constants above). NULL is
+    # a third answer, "not recorded" — every row written before this column existed — so an old row
+    # is never counted as keyless traffic. Without this column a keyless request is indistinguishable
+    # from an unattributed one, and a server owner cannot tell "who ran this on my machine" apart from
+    # "nobody had a key" (#66's absent-is-not-a-value discipline, applied to an identity).
+    auth_source: str | None = None
     server_id: int | None = Field(default=None, foreign_key="server.id")
     model_requested: str
     model_resolved: str | None = None

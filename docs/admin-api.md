@@ -1037,6 +1037,12 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   with `account_count` / `key_count` saying how many distinct accounts or keys it covers. In
   `requests`, each foreign row keeps its timings, tokens and `client_ip` and loses its
   `username`, `key_name` and `key_id`. See §4.4e.
+  Keyless traffic (#208) is a third kind, not a masked one: `anonymous: true`, `masked: false`,
+  `user_id`/`key_id` null and `account_count`/`key_count` `0`. An owner must see it — it ran on
+  their engine — and a masked row would claim an account exists when no credential was presented.
+  Every `requests` row also carries `auth_source`, the ledger's own marker for how the request
+  authenticated: `"key"`, `"anonymous"`, or `null` on a row written before the column existed,
+  which is neither answer.
 - Every `requests` row reports three **consecutive** timing columns per engine attempt, so a client's
   wall time is attributable rather than partly unexplained (#211): `queue_wait_ms` (waiting for a slot),
   `warm_gate_ms` (the warm-handoff gate, #103 — milliseconds between the slot grant and dispatching to

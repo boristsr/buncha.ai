@@ -81,7 +81,7 @@
   {% if by_user %}
     <table class="data">
       <thead><tr>
-        <th title="The account behind these requests. `anonymous` is traffic that authenticated with a key no account owns or a key that no longer resolves; a masked row is everything other accounts ran on servers you own (#206), counted rather than named.">User</th>
+        <th title="The account behind these requests. An `anonymous` row presented no credential at all (#208) or was never attributed to an account by an older router; a masked row is everything other accounts ran on servers you own (#206), counted rather than named.">User</th>
         <th title="Logged attempts in the window, failures included. The Errors column beside it is a slice of this count, never an addition to it.">Requests</th>
         <th title="Attempts the router logged as a failure on this account's rows: anything answered 400 or above, or carrying a failure class — an engine's own 4xx or 5xx, a transport failure where the engine never answered, or a refusal the router made before picking a server (#133). A slice of the Requests column, never an addition to it.">Errors</th>
         <th title="Prompt tokens as the engines reported them. A group where no engine reported usage reads 0 rather than an em dash, because the sum has nothing to add — 0 is therefore 'nothing reported', not a claim that the prompts were empty (#159).">Prompt tokens</th>
@@ -94,7 +94,7 @@
       <tbody>
         {% for row in by_user %}
           <tr>
-            <td>{% if row.masked %}<span class="muted" title="Everything that ran on your servers from accounts other than yours (#206): the load is yours to read, the accounts are not.">{{ row.username }} · {{ row.account_count }} account(s)</span>{% elif row.username or row.user_id is not none %}{{ row.username or '' }} <span class="muted">#{{ row.user_id }}</span>{% else %}anonymous{% endif %}</td>
+            <td>{% if row.anonymous %}<span class="muted" title="Requests that presented no credential (#208), or that an older router left unattributed: no account ran them, so there is no name to show. This load still landed on a server you can see.">anonymous</span>{% elif row.masked %}<span class="muted" title="Everything that ran on your servers from accounts other than yours (#206): the load is yours to read, the accounts are not.">{{ row.username }} · {{ row.account_count }} account(s)</span>{% elif row.username or row.user_id is not none %}{{ row.username or '' }} <span class="muted">#{{ row.user_id }}</span>{% endif %}</td>
             <td>{{ row.count | nsep }}</td>
             <td>{{ row.errors | nsep }}</td>
             <td>{{ row.prompt_tokens | nsep }}</td>
@@ -115,7 +115,7 @@
   {% if by_key %}
     <table class="data">
       <thead><tr>
-        <th title="The client key these requests authenticated with, by label and id. A masked row is other accounts' keys used on servers you own (#206): their labels stay theirs. An `anonymous` row carried no key that resolves.">API key</th>
+        <th title="The client key these requests authenticated with, by label and id. A masked row is other accounts' keys used on servers you own (#206): their labels stay theirs. An `anonymous` row carried no key — keyless traffic admitted under #208, or a row an older router left unattributed.">API key</th>
         <th title="Logged attempts in the window, failures included; Errors beside it is a slice of this count.">Requests</th>
         <th title="Attempts the router logged as a failure on this key's rows: anything answered 400 or above, or carrying a failure class — an engine's own 4xx or 5xx, a transport failure where the engine never answered, or a refusal the router made before picking a server (#133). A slice of the Requests column.">Errors</th>
         <th title="Prompt tokens as the engines reported them. A key whose engines reported no usage reads 0 rather than an em dash — 0 is 'nothing reported', not a claim that the prompts were empty (#159).">Prompt tokens</th>
@@ -128,7 +128,7 @@
       <tbody>
         {% for row in by_key %}
           <tr>
-            <td>{% if row.masked %}<span class="muted" title="Keys other accounts used on your servers (#206): their labels are theirs, the load they caused on your engine is yours.">{{ row.key_name }} · {{ row.key_count }} key(s)</span>{% elif row.key_name or row.key_id is not none %}{{ row.key_name or '' }} <span class="muted">#{{ row.key_id }}</span>{% else %}anonymous{% endif %}</td>
+            <td>{% if row.anonymous %}<span class="muted" title="Requests that presented no key (#208), or that an older router left without one. There is no key to name, and no key's cap governed this traffic.">anonymous</span>{% elif row.masked %}<span class="muted" title="Keys other accounts used on your servers (#206): their labels are theirs, the load they caused on your engine is yours.">{{ row.key_name }} · {{ row.key_count }} key(s)</span>{% elif row.key_name or row.key_id is not none %}{{ row.key_name or '' }} <span class="muted">#{{ row.key_id }}</span>{% endif %}</td>
             <td>{{ row.count | nsep }}</td>
             <td>{{ row.errors | nsep }}</td>
             <td>{{ row.prompt_tokens | nsep }}</td>

@@ -49,7 +49,17 @@ from ..config import get_settings
 from ..db import session_scope
 from ..engine_keys import EngineKeyUnreadable, misconfigured_error
 from ..genparams import stored_params
-from ..models import KeyPriority, ModelStatus, ResponseState, Server, ServerModel, User, utcnow
+from ..models import (
+    AUTH_SOURCE_ANONYMOUS,
+    AUTH_SOURCE_KEY,
+    KeyPriority,
+    ModelStatus,
+    ResponseState,
+    Server,
+    ServerModel,
+    User,
+    utcnow,
+)
 from ..names import public_id, split_prefixed
 from ..routing import sticky, warmth
 from ..routing.conversation import ConvIdentity, conversation_registry
@@ -350,6 +360,17 @@ def _pin_state(ctx: _Ctx, ch: Choice) -> str:
     return "hit" if ctx.pinned_id == ch.server.id else "renewed"
 
 
+def _logged_auth_source(principal: KeyPrincipal) -> str:
+    """Which credential the request arrived with (#208), on every row this path writes.
+
+    Stated positively rather than left to `key_id IS NULL`: a keyless request is *known* to have had
+    no credential, while rows an older router wrote leave the column NULL and mean "not recorded".
+    Without the distinction a keyless request looks like an unattributed one, and a server owner
+    cannot tell "who ran this on my machine" apart from "nobody had a key".
+    """
+    return AUTH_SOURCE_ANONYMOUS if principal.is_anonymous else AUTH_SOURCE_KEY
+
+
 def _logged_request_priority(
     principal: KeyPrincipal, request_priority: KeyPriority | None
 ) -> KeyPriority | None:
@@ -372,6 +393,7 @@ def _log_row(ctx: _Ctx, ch: Choice, resolved: str | None, *, status: int, error_
         # the refusal rows below; the column default is only a backstop for un-stamped rows.
         "ts": utcnow(),
         "key_id": ctx.principal.key_id, "user_id": ctx.principal.user_id, "server_id": ch.server.id,
+        "auth_source": _logged_auth_source(ctx.principal),  # #208: keyless traffic is named, not blank
         "model_requested": ctx.requested, "model_resolved": resolved, "virtual_profile": ctx.virtual_profile,
         "status": status, "error_class": error_class, "latency_ms": latency_ms, "ttft_ms": ttft_ms,
         "prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens,
@@ -441,6 +463,7 @@ def _record_refusal(
     enqueue_log({
         "ts": utcnow(),
         "key_id": principal.key_id, "user_id": principal.user_id, "server_id": None,
+        "auth_source": _logged_auth_source(principal),  # #208: keyless traffic is named, not blank
         "model_requested": requested, "model_resolved": model_resolved,
         "virtual_profile": virtual_profile,
         "status": status, "error_class": error_class,
@@ -882,6 +905,7 @@ def _record_estimate(ctx: _Ctx, resolved: str | None, latency_ms: int) -> None:
     enqueue_log({
         "ts": utcnow(),
         "key_id": ctx.principal.key_id, "user_id": ctx.principal.user_id, "server_id": None,
+        "auth_source": _logged_auth_source(ctx.principal),  # #208: keyless traffic is named, not blank
         "model_requested": ctx.requested, "model_resolved": resolved,
         "virtual_profile": ctx.virtual_profile,
         "status": 200, "error_class": None, "latency_ms": latency_ms, "ttft_ms": None,
@@ -1803,6 +1827,7 @@ async def _relay(request: Request, principal: KeyPrincipal, server: Server, meth
         enqueue_log({
             "ts": utcnow(),  # #155: stamped at completion, not at the later bulk flush
             "key_id": principal.key_id, "user_id": principal.user_id, "server_id": server.id,
+            "auth_source": _logged_auth_source(principal),  # #208: keyless traffic is named, not blank
             "model_requested": label, "model_resolved": resolved_model, "virtual_profile": None,
             "status": status, "error_class": None if status < 400 else "upstream_4xx",
             "latency_ms": int((time.monotonic() - start) * 1000), "ttft_ms": None,

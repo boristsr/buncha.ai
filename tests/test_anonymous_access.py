@@ -1,34 +1,53 @@
-"""Keyless inference access (#208): the switch, its address cap, and what a keyless caller may do.
+"""Keyless inference access (#208): the switch, its address cap, what a keyless caller may reach,
+and what it leaves in the ledger.
 
 The switch ships **off**, so a deployment's default answer to a request with no credential is
 today's `401 missing_key`. When it is on, the caller it admits has no key and no account, and the
 tests below pin what follows from that: the narrowest view in the router (`all` servers, no
 profiles), the queue tier below every credentialed request with the client's priority header
-ignored, no pin and no response chain, and the mandatory address bucket as its only limit.
+ignored, no pin and no response chain, the mandatory address bucket as its only limit, and an
+`auth_source` marker so a server owner can tell "nobody had a key" apart from a row an older router
+left unattributed.
 """
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import json
 import os
+import uuid
+from collections.abc import Callable
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
+import sqlalchemy as sa
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
 from fastapi.testclient import TestClient
+from sqlalchemy import Column, Integer, MetaData, String, Table, inspect
+from sqlalchemy.engine import make_url
+from sqlalchemy.schema import CreateTable
 from sqlmodel import select
 from structlog.testing import capture_logs
 
 from llm_router import models
 from llm_router.admin.config_io import _apply_settings
 from llm_router.auth.keys import KeyPrincipal, anonymous_principal
+from llm_router.auth.tokens import generate_client_key, hash_token
 from llm_router.config import Settings, get_settings
 from llm_router.db import get_engine, get_session_factory
 from llm_router.main import app
 from llm_router.models import (
+    AUTH_SOURCE_ANONYMOUS,
+    AUTH_SOURCE_KEY,
+    ClientKey,
     ConnectionPin,
     ConnectMode,
     KeyPriority,
+    RequestLog,
     Server,
     ServerModel,
     ServerUser,
@@ -37,13 +56,16 @@ from llm_router.models import (
     User,
     VirtualProfile,
     VirtualStrategy,
+    utcnow,
 )
+from llm_router.monitor import analytics
 from llm_router.proxy import ratelimit
 from llm_router.proxy import realtime as realtime_module
 from llm_router.proxy import router as router_module
 from llm_router.proxy.eligibility import authorized_servers, resolve_candidates_full
 from llm_router.proxy.errors import OpenAIAPIError
 from llm_router.routing import sticky
+from llm_router.routing.log_writer import flush_logs
 from llm_router.routing.pins import pin_table
 from llm_router.routing.priority import ANONYMOUS_RANK, priority_rank
 from llm_router.routing.scheduler import QueueEntry, ServerScheduler
@@ -61,6 +83,9 @@ from llm_router.settings_runtime import (
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
 DEAD_ENGINE = "http://127.0.0.1:59999"  # live-by-status, unreachable-by-address (§6.5 candidate)
+VERSIONS_DIR = os.path.abspath(
+    os.path.join(__file__, "..", "..", "packages", "router", "alembic", "versions")
+)
 
 
 # --------------------------------------------------------------------------- helpers
@@ -636,3 +661,280 @@ def test_the_realtime_socket_stays_credentialed_while_the_switch_is_on():
     source = Path(realtime_module.__file__).read_text()
     assert "anonymous_principal" not in source
     assert "anonymous_access_allowed" not in source
+
+
+# --------------------------------------------------------------------------- what it leaves behind
+def _login_as(client: TestClient, username: str, password: str) -> None:
+    client.get("/login")
+    r = client.post(
+        "/login",
+        data={"username": username, "password": password,
+              "csrf_token": client.cookies.get("lr_csrf") or ""},
+        follow_redirects=False,
+    )
+    assert r.status_code == 303
+
+
+def _seed_log(server_id: int | None, *, auth_source: str | None, model: str,
+              user_id: int | None = None, key_id: int | None = None) -> None:
+    """One ledger row written the way the request path would, minus the engine hop.
+
+    `auth_source=None` is deliberate in one test below: it is what every row written before #208
+    exists looks like, so a test can say "history is not reinterpreted" rather than assume it.
+    """
+    async def _go() -> None:
+        async with get_session_factory()() as s:
+            s.add(RequestLog(
+                ts=utcnow(), model_requested=model, model_resolved=model,
+                user_id=user_id, key_id=key_id, server_id=server_id, status=200,
+                latency_ms=120, prompt_tokens=5, completion_tokens=7,
+                auth_source=auth_source, client_ip="203.0.113.9",
+            ))
+            await s.commit()
+
+    asyncio.run(_go())
+
+
+def _seed_key(user_id: int, name: str) -> int:
+    """A key row, written the way minting would (`admin/keys.py`) so a ledger row can point at it."""
+    async def _go() -> int:
+        async with get_session_factory()() as s:
+            key = ClientKey(user_id=user_id, name=name,
+                            key_hash=hash_token(generate_client_key()), key_prefix="sk-lr-anon")
+            s.add(key)
+            await s.commit()
+            await s.refresh(key)
+            assert key.id is not None
+            return key.id
+
+    return asyncio.run(_go())
+
+
+def _log_rows(model: str) -> list[RequestLog]:
+    async def _go() -> list[RequestLog]:
+        async with get_session_factory()() as s:
+            return list((await s.exec(
+                select(RequestLog).where(RequestLog.model_requested == model)
+            )).all())
+
+    return asyncio.run(_go())
+
+
+def _analytics_rows(fn: Callable[..., Any], user_id: int | None) -> list[dict]:
+    """One of the analytics reads, over a window wide enough for rows stamped just now."""
+    async def _go() -> list[dict]:
+        async with get_session_factory()() as s:
+            rows: list[dict] = await fn(s, since=utcnow() - timedelta(hours=1),
+                                        user_id=user_id, limit=1000)
+            return rows
+
+    return asyncio.run(_go())
+
+
+def _table_after(html: str, heading: str) -> str:
+    """One page table, so a "renders as anonymous" assertion is about that column and not the page."""
+    start = html.index(heading)
+    return html[start:html.index("</table>", start)]
+
+
+def _request_row(html: str, model: str) -> str:
+    """The request-log row for `model`, from its `<tr>` up to its model cell."""
+    start = html.index(f"<td>{model}</td>")
+    return html[html.rindex("<tr>", 0, start):start]
+
+
+def test_the_ledger_column_is_nullable_with_no_default():
+    """A row written before #208 must mean "not recorded", never either answer (#66's discipline
+    applied to an identity): an old deployment's history is not keyless traffic."""
+    column = models.SQLModel.metadata.tables["requestlog"].columns["auth_source"]
+    assert column.nullable is True
+    assert column.default is None and column.server_default is None
+
+
+def test_a_keyless_request_is_written_to_the_ledger_as_anonymous():
+    """End to end: what the four log sites record for a caller with no credential.
+
+    The engine here is a dead address, so the row is a real dispatch attempt rather than a dict
+    built by hand — the same path a served request takes. `request_priority` is null as well: the
+    client's `x-priority` was ignored, and the neutral weight the request routed on exists only for
+    candidate scoring (#66 refuses writing a value no client asked for)."""
+    _ensure_admin()
+    admin = _admin_id()
+    shared = _seed_server("ledger-shared", admin, ShareScope.all)
+    _seed_model(shared, "ledger-model")
+    body = {"model": "ledger-model", "messages": [{"role": "user", "content": "hi"}]}
+
+    with TestClient(app) as c:
+        _login(c)
+        _enable_anonymous()
+        c.post("/v1/chat/completions", json=body, headers={"x-priority": "high"})
+        raw = c.post("/admin/api/v1/keys", json={"name": "ledger-key"}).json()["key"]
+        c.post("/v1/chat/completions", json=body, headers={"Authorization": f"Bearer {raw}"})
+    asyncio.run(flush_logs())
+
+    rows = _log_rows("ledger-model")
+    anon = [r for r in rows if r.auth_source == AUTH_SOURCE_ANONYMOUS]
+    keyed = [r for r in rows if r.auth_source == AUTH_SOURCE_KEY]
+    assert anon and keyed, "one of the two requests left no ledger row"
+    assert {r.auth_source for r in rows} == {AUTH_SOURCE_ANONYMOUS, AUTH_SOURCE_KEY}
+    assert all(r.key_id is None and r.user_id is None for r in anon)
+    assert all(r.request_priority is None for r in anon), \
+        "the ignored header must not be recorded as a priority nobody asked for"
+    assert all(r.user_id == admin and r.key_id is not None for r in keyed)
+    # A credentialed request that sent no header records the default weight; the keyless one above
+    # sent `x-priority: high` and records nothing, because that header was ignored, not neutral.
+    assert {r.request_priority for r in keyed} == {KeyPriority.medium}
+
+
+def test_an_owner_sees_keyless_traffic_as_anonymous_not_as_another_user():
+    """The reason the marker exists.
+
+    A keyless row has no account, so before #208 it fell into #206's masked bucket and an owner read
+    it as "another user · 0 account(s)" — a claim that an account exists, and an anonymous stranger's
+    load hiding inside their own. The marker makes it its own row for every viewer instead, with the
+    figures the owner still needs."""
+    _ensure_admin()
+    tag = uuid.uuid4().hex[:8]
+    owner_name, owner_pass = f"anon-owner-{tag}", f"anon-owner-pass-{tag}"
+    with TestClient(app) as c:
+        _login(c)
+        owner = _create_user(c, owner_name, owner_pass)
+
+    server = _seed_server(f"ledger-owned-{tag}", owner, ShareScope.all)
+    key_id = _seed_key(owner, f"ledger-owner-key-{tag}")
+    _seed_log(server, auth_source=AUTH_SOURCE_ANONYMOUS, model=f"keyless-{tag}")
+    _seed_log(server, auth_source=AUTH_SOURCE_KEY, model=f"keyed-{tag}",
+              user_id=owner, key_id=key_id)
+
+    users = _analytics_rows(analytics.usage_by_user, owner)
+    anon = [r for r in users if r["anonymous"]]
+    assert [r["count"] for r in anon] == [1] and [r["user_id"] for r in anon] == [None]
+    assert not any(r["masked"] and r["account_count"] == 0 for r in users), \
+        "keyless traffic collapsed into a masked bucket with no account inside it"
+    own = next(r for r in users if not r["anonymous"] and not r["masked"])
+    assert own["username"] == owner_name and own["count"] == 1
+
+    keys = _analytics_rows(analytics.usage_by_key, owner)
+    assert [r["count"] for r in keys if r["anonymous"]] == [1]
+    assert not any(r["masked"] and r["key_count"] == 0 for r in keys)
+    assert [r["key_id"] for r in keys if r["anonymous"]] == [None], \
+        "an anonymous key row must not point at a key id"
+
+    rows = _analytics_rows(analytics.recent_requests, owner)
+    mine = next(r for r in rows if r["model"] == f"keyless-{tag}")
+    assert mine["anonymous"] is True and mine["masked"] is False
+    assert mine["auth_source"] == AUTH_SOURCE_ANONYMOUS
+    assert mine["client_ip"] == "203.0.113.9"  # the address is still how an owner diagnoses a source
+    keyed = next(r for r in rows if r["model"] == f"keyed-{tag}")
+    assert keyed["anonymous"] is False and keyed["auth_source"] == AUTH_SOURCE_KEY
+
+
+def test_a_row_from_before_the_marker_is_not_relabelled_as_keyless():
+    """NULL means "not recorded", and that is a third answer (#66).
+
+    Relabeling unattributed history as keyless would tell an operator their deployment had been
+    serving strangers when all the rows say is that an older router wrote them without attribution.
+    """
+    _ensure_admin()
+    tag = uuid.uuid4().hex[:8]
+    owner_name, owner_pass = f"anon-legacy-{tag}", f"anon-legacy-pass-{tag}"
+    with TestClient(app) as c:
+        _login(c)
+        owner = _create_user(c, owner_name, owner_pass)
+
+    server = _seed_server(f"ledger-legacy-{tag}", owner, ShareScope.all)
+    _seed_log(server, auth_source=None, model=f"legacy-{tag}")
+
+    users = _analytics_rows(analytics.usage_by_user, owner)
+    assert not any(r["anonymous"] for r in users), "a pre-#208 row was read as keyless traffic"
+    masked = next(r for r in users if r["masked"])
+    assert masked["username"] == analytics.OTHER_USER  # today's answer for such a row, unchanged
+
+    row = next(r for r in _analytics_rows(analytics.recent_requests, owner)
+               if r["model"] == f"legacy-{tag}")
+    assert row["anonymous"] is False and row["auth_source"] is None
+
+
+def test_the_analytics_and_requests_pages_say_anonymous_rather_than_blank():
+    """Both read surfaces: the aggregate rows and the per-attempt row."""
+    _ensure_admin()
+    tag = uuid.uuid4().hex[:8]
+    model = f"shown-{tag}"
+    server = _seed_server(f"ledger-shown-{tag}", _admin_id(), ShareScope.all)
+    _seed_log(server, auth_source=AUTH_SOURCE_ANONYMOUS, model=model)
+
+    with TestClient(app) as c:
+        _login(c)
+        analytics_page = c.get("/analytics?window=24").text
+        requests_page = c.get("/requests?window=24").text
+        rest = c.get("/admin/api/v1/analytics/requests?window=24h&limit=500").json()
+
+    for heading in ("<h2>By user</h2>", "<h2>By API key</h2>"):
+        table = _table_after(analytics_page, heading)
+        assert '">anonymous</span>' in table, heading
+        assert "no account ran them" in table or "presented no key" in table, heading
+    row = _request_row(requests_page, model)
+    assert row.count(">anonymous</span>") == 2, "the key and user cells do not both say anonymous"
+    assert "—" not in row, "a keyless row still reads as an unrecorded identity"
+
+    payload = next(r for r in rest if r["model"] == model)
+    assert payload["anonymous"] is True and payload["masked"] is False
+    assert payload["auth_source"] == AUTH_SOURCE_ANONYMOUS
+
+
+# --------------------------------------------------------------------------- the migration
+REVISION_FILE = "e7b2d5a8c3f1_auth_source_ledger_column.py"
+
+
+def test_a_database_written_before_the_column_upgrades_to_rows_that_read_null(tmp_path):
+    """The migration's own `upgrade()` against a `requestlog` that predates #208.
+
+    `batch_alter_table` is what SQLite needs to add a column at all, so this runs the revision body
+    rather than a hand-written ALTER: an old row must come back as null — no answer recorded — and a
+    new row must be able to store either marker, with null and `"anonymous"` staying distinct.
+    """
+    spec = importlib.util.spec_from_file_location(
+        "auth_source_migration", os.path.join(VERSIONS_DIR, REVISION_FILE)
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    engine = sa.create_engine(make_url(f"sqlite:///{tmp_path / 'ledger.db'}"))
+    legacy = Table(
+        "requestlog", MetaData(),
+        Column("id", Integer, primary_key=True),
+        Column("model_requested", String, nullable=False),
+        Column("status", Integer, nullable=False),
+        Column("key_id", Integer, nullable=True),
+        Column("user_id", Integer, nullable=True),
+    )
+    with engine.begin() as conn:
+        conn.execute(CreateTable(legacy))
+        conn.execute(legacy.insert().values(id=1, model_requested="old/row", status=200))
+
+    with engine.connect() as conn:
+        with Operations.context(MigrationContext.configure(conn)):
+            module.upgrade()
+        conn.commit()
+
+    with engine.connect() as conn:
+        column = [c for c in inspect(conn).get_columns("requestlog") if c["name"] == "auth_source"]
+        assert column and column[0]["nullable"] is True, "the column is missing or NOT NULL"
+        assert conn.execute(sa.text(
+            "SELECT auth_source FROM requestlog WHERE id = 1"
+        )).scalar() is None, "a pre-#208 row read back as a marker"
+        conn.execute(sa.text(
+            "INSERT INTO requestlog (id, model_requested, status, auth_source)"
+            " VALUES (2, 'keyless/row', 200, 'anonymous')"
+        ))
+        conn.commit()
+        assert conn.execute(sa.text(
+            "SELECT auth_source FROM requestlog WHERE id = 2"
+        )).scalar() == AUTH_SOURCE_ANONYMOUS
+        assert conn.execute(sa.text(
+            "SELECT auth_source FROM requestlog WHERE id = 2"
+        )).scalar() != conn.execute(sa.text(
+            "SELECT auth_source FROM requestlog WHERE id = 1"
+        )).scalar(), "a keyless row is indistinguishable from an unrecorded one"
+    engine.dispose()
