@@ -93,6 +93,14 @@ def test_settings_page_is_grouped_into_section_cards():
         anchor = page.text.find(f"<h2>{title.replace('&', '&amp;')}</h2>")
         assert anchor != -1 and 'class="table-scroll"' in page.text[anchor:anchor + 400]
 
+    # #236: the slow-response guard sits on the Logging card beside `log_level` instead of falling
+    # through to the catch-all, so that card has no member left and must not render.
+    logging_at = page.text.find("<h2>Logging</h2>")
+    queueing_at = page.text.find("<h2>Queueing &amp; admission</h2>")
+    guard_at = page.text.find('name="slow_response_log_ms"')
+    assert logging_at < guard_at < queueing_at, "slow_response_log_ms is not in the Logging card"
+    assert "<h2>Other</h2>" not in page.text
+
 
 def test_settings_page_has_floating_save_bar():
     """#74: the settings form ships a floating Save bar (hidden until a change) plus the
@@ -123,11 +131,14 @@ def test_routing_settings_have_tooltips_and_help():
     assert 'id="tooltip"' in html
     assert "querySelectorAll('.tip')" in html
     # Each setting renders a ? badge labelled by its display name and carrying its key.
-    for key in ("queue_global_depth", "upstream_read_timeout", "score_w_tps", "trust_forwarded_for"):
+    for key in ("queue_global_depth", "upstream_read_timeout", "score_w_tps", "trust_forwarded_for",
+                "slow_response_log_ms"):
         assert f'aria-label="More about {SETTING_LABELS[key]} ({key})"' in html
     # The help text itself is rendered (representative phrases from distinct settings).
     assert "rejected with 413" in html
     assert "leftmost X-Forwarded-For" in html
+    # #236: the one key that used to render with no prose now describes what turning it does.
+    assert "takes at least this many milliseconds" in html
     # One ? badge per registered runtime setting.
     assert html.count('class="tip"') == len(RUNTIME_SETTINGS)
 

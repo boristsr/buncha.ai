@@ -2994,10 +2994,13 @@ _BRANDING_SETTINGS: dict[str, str] = {
     "server_name": "Your instance name. Shown before the project name in the header and on the public landing page, so you can brand the server as your own. Leave blank to show just “LLM Router”.",
 }
 
-# Routing & system settings (#76): a short description for each knob that is not already grouped
-# into a dedicated card. Surfaced in the settings table as a tooltip behind a small "?" badge.
+# Routing & system settings (#76): a short description for each knob the routing cards own
+# (`_ROUTING_GROUPS` below). Surfaced in the settings table as a tooltip behind a small "?" badge.
 _ROUTING_HELP: dict[str, str] = {
     "log_level": "Python logging level for the router process (DEBUG, INFO, WARNING, ERROR, CRITICAL). Applies to newly written log lines.",
+    # The slow-response guard (#221) sits beside the verbosity knob: both are about what the router
+    # says out loud about itself, and neither is about inference.
+    "slow_response_log_ms": "Log a warning when a response's first byte takes at least this many milliseconds. Covers the admin pages, the admin REST API, static files and the health endpoints — deliberately not inference, where the request log already records every duration and a slow first byte is the engine working. 0 turns the guard off.",
     "queue_global_depth": "Maximum requests the router holds in its queue across all servers at once, whichever server each one is waiting on. Past that many, a new request is refused instead of queued. The per-server factor below bounds each server's own share.",
     "queue_per_server_factor": "How many requests may wait on one server: its queue limit is this many times the server's own slot count. A server whose queue reaches that limit counts as saturated, and the next request for it is refused rather than queued.",
     "queue_wait_timeout_s": "How long a request may sit in a server's queue waiting for a free slot before the router gives up and answers a queue-timeout error. The wait is for a slot on the server already chosen: when it expires the router does not try another one.",
@@ -3112,12 +3115,14 @@ _SETTING_HELP: dict[str, str] = {
 # snake_case key. Each group below becomes its own card on the page. The partition must claim every
 # key that no dedicated card owns — tests/test_settings_page_labels.py asserts the two cover the
 # registry exactly. A key in neither place still renders in the final "Other" card, so a newly
-# registered setting can never be invisible on the page.
+# registered setting can never be invisible on the page. It is a fail-safe, not a home: a default
+# instance must leave it empty, so a knob nobody grouped is a gap to close (#236), not a resident.
 _ROUTING_GROUPS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
     (
         "logging", "Logging",
-        "Verbosity of the router's own log output.",
-        ("log_level",),
+        "What the router writes about itself: how much detail its log lines carry, and when it says "
+        "out loud that a response took too long to start (#221).",
+        ("log_level", "slow_response_log_ms"),
     ),
     (
         "queueing", "Queueing & admission",

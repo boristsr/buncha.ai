@@ -139,6 +139,40 @@ def test_routing_settings_are_grouped_under_named_cards():
     assert _heading("Routing & system") not in html
 
 
+def test_both_log_knobs_share_the_logging_card_and_other_is_empty():
+    """#236: `slow_response_log_ms` had no tooltip prose and no group, so it fell through to the
+    catch-all "Other" card as its only member. It now sits beside `log_level` with a description,
+    which leaves "Other" empty — that card exists so an unclaimed key cannot vanish (#205), not
+    to host a knob nobody grouped."""
+    html = _page()
+    logging_at = html.find(_heading("Logging"))
+    next_card = html.find(_heading("Queueing & admission"))
+    assert logging_at != -1 and next_card > logging_at
+
+    card = html[logging_at:next_card]
+    assert 'name="log_level"' in card and 'name="slow_response_log_ms"' in card
+    assert "Slow response log threshold" in card
+
+    # The badge carries prose, not just the identifier (#205's contract: prose + key + env name).
+    # Jinja escapes the apostrophe in the tooltip attribute, hence `_rendered`.
+    assert _rendered(
+        "Log a warning when a response's first byte takes at least this many milliseconds."
+    ) in card
+    assert "0 turns the guard off" in card
+
+    assert "<h2>Other</h2>" not in html, "a default instance should leave the catch-all card empty"
+
+
+def test_no_runtime_key_is_left_unclaimed_by_the_cards():
+    """Every runtime key is either in a routing group or owned by a dedicated card (notifications,
+    the allow list, deployment, account signup). A key in neither place still renders, but only as
+    a fail-safe — this is the assertion that caught #236's gap."""
+    claimed = set(web_module._SETTING_HELP) | {
+        k for _n, _t, _b, ks in web_module._ROUTING_GROUPS for k in ks
+    }
+    assert [k for k in RUNTIME_SETTINGS if k not in claimed] == []
+
+
 def test_every_runtime_key_is_reachable_through_exactly_one_control():
     """No key may be dropped by the grouping, nor rendered twice (a duplicate would post twice).
 
