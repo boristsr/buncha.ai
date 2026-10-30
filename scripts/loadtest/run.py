@@ -1,9 +1,11 @@
 """CLI for the router OpenAI-endpoint load tests (#92-#101): every request style the router serves.
 
-Modes: list / probe / random / stress / soak / batchsoak / features / reasoning / realtime.
+Modes: list / probe / random / stress / soak / batchsoak / features / reasoning / realtime / secprobe.
 Auth + connection settings are shared by every subcommand. The base URL and client key come from CLI
 flags or the ``LLM_ROUTER_BASE_URL`` / ``LLM_ROUTER_API_KEY`` environment variables; a key can also be
-read from a file (``--key-file``) so it never lands in shell history.
+read from a file (``--key-file``) so it never lands in shell history. One mode needs no key:
+``secprobe`` (#195) sends only GETs and HEADs to prove no HTTP path serves a config file, so it runs
+against any instance the operator administers without minting a credential.
 """
 from __future__ import annotations
 
@@ -20,6 +22,12 @@ from .commands import CHAT_PROMPT, cmd_list, cmd_probe, cmd_random, cmd_soak, cm
 from .features import cmd_features
 from .realtime import _RealtimeConnection, cmd_realtime
 from .reasoning import DEFAULT_EFFORTS, DEFAULT_KNOB, REASONING_PROMPT, cmd_reasoning
+from .secprobe import cmd_secprobe
+
+# #195: one mode needs no client key, because it authenticates nothing and generates nothing — it only
+# GETs and HEADs the paths a scraper hunts. Requiring a key there would make the security pass depend on
+# minting a credential against the instance being tested.
+KEYLESS_MODES = frozenset({"secprobe"})
 
 
 def _pct_arg(text: str) -> float:
@@ -257,6 +265,32 @@ def _build_parser() -> argparse.ArgumentParser:
         help="SSE inter-chunk stall guard after the first byte, seconds (0 disables) (#134, default 30s)",
     )
 
+    p_sec = sub.add_parser(
+        "secprobe", parents=[common],
+        help="security probe (#195): GET/HEAD only, no key, no inference — proves no path serves "
+             ".env, .git, the database or another config file on a live instance",
+    )
+    p_sec.add_argument(
+        "--probe-timeout", type=float, default=10.0,
+        help="per-request timeout, seconds (default 10: this mode never waits on inference)",
+    )
+    p_sec.add_argument(
+        "--path", dest="extra_paths", action="append", default=[], metavar="PATH",
+        help="repeatable: probe one more path than the built-in battery, e.g. "
+             "--path '/.env.production.local' or --path '/server-status'",
+    )
+    p_sec.add_argument(
+        "--no-head", dest="head_pass", action="store_false",
+        help="skip the HEAD pass over the battery (it doubles the request count; the GET pass is the "
+             "one that reads bodies)",
+    )
+    p_sec.set_defaults(head_pass=True)
+    p_sec.add_argument(
+        "--json-out", help="append one JSON record for the run to this file: per-verdict counts and every "
+                           "finding, so a security pass leaves a machine-readable artifact in the report "
+                           "instead of only console text (#195)",
+    )
+
     return parser
 
 
@@ -390,6 +424,13 @@ class _Tee:
 
 def _execute(args: argparse.Namespace, api_key: str, json_file: Any = None) -> int:
     try:
+        if args.command in KEYLESS_MODES:
+            # secprobe owns its own plain httpx client: no key to carry, no model pool to size, and no
+            # inference transport to reuse (#195).
+            return asyncio.run(cmd_secprobe(
+                args.base_url, request_timeout=args.probe_timeout, verify=not args.insecure,
+                extra_paths=tuple(args.extra_paths), head_pass=args.head_pass, json_file=json_file,
+            ))
         return asyncio.run(_run(args, api_key, json_file))
     except KeyboardInterrupt:
         return 130
@@ -402,8 +443,9 @@ def main(argv: list[str] | None = None) -> int:
     if getattr(args, "stream_pct", None) is not None and args.stream:
         parser.error("--stream and --stream-pct are mutually exclusive: choose one transport policy")
     api_key = _resolve_api_key(args)
-    if api_key is None:
-        parser.error("no client key: pass --api-key, --key-file, or set LLM_ROUTER_API_KEY")
+    if api_key is None and args.command not in KEYLESS_MODES:
+        parser.error("no client key: pass --api-key, --key-file, or set LLM_ROUTER_API_KEY "
+                     "(secprobe is the one mode that needs none — it asks for no inference, #195)")
     json_path = getattr(args, "json_out", None)
     if not args.out and not json_path:
         return _execute(args, api_key)

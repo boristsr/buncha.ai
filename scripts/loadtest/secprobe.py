@@ -1,0 +1,362 @@
+"""Live security probe (#195): prove on a running instance that no HTTP path serves config files.
+
+The pytest battery in `tests/test_env_probe_hardening.py` already pins this against the assembled app,
+with a planted `.env` whose sentinel value is searched for in every response. What it cannot check is
+the deployment: the reverse proxy, the packaged container, and whatever nginx or caddy sits in front of
+the router and answers these paths itself. That is exactly where an accidental alias for the working
+directory shows up, which is why the maintainer asked for the same probes to run against a live instance
+and to be written into the run's report rather than only as a green test (#195 comment 5303).
+
+This mode is deliberately *not* part of `probe`. `probe` sends one inference request per model and needs
+a client key; this mode sends only GETs and HEADs, needs no credential, and never asks a server to
+generate anything. That is what lets it run during routine development testing, and what makes it exempt
+from the load tool's "put load only on fleets you own" rule (`AGENTS.md`) — it produces no queue
+pressure and no engine work.
+
+The path lists here are the **single source of truth**: the pytest battery imports them, so a path added
+for the live run is asserted against the app too and the two cannot drift apart.
+
+What a run answers, per path:
+
+    ok              refused the way the router refuses it (404, or the login redirect, or a key refusal)
+    app-page        the app's own HTML page — legitimate on `/` and on a traversal that normalises back
+                    to `/`, where nothing outside the router's routing table was served
+    config-leak     a 200 whose body carries a signature of a file nobody should get (`.env`, the SQLite
+                    database, a git config, a PEM key, a project manifest)
+    disclosure      any response that prints a traceback frame or an absolute filesystem path — an error
+                    page that echoes a path is its own leak, whatever its status says
+    unexpected-200  a body where the router serves nothing: usually a proxy in front answering the
+                    path itself, which is precisely the failure this mode exists to catch
+    control-missing a control path (/healthz, /static/style.css, /openapi.json, …) that did not answer
+                    as itself, which is how a blanket-404 proxy would fake a clean battery
+    unexpected-status / server-error  a status the router never answers for that path
+    unreachable     the transport failed — tallied as a finding, so a run that did not happen cannot
+                    read as a pass
+
+Exit codes: 0 clean, 2 findings, 1 the instance could not be reached at all.
+"""
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass
+from typing import Any
+
+import httpx
+
+from .commands import _col, _header
+
+# --------------------------------------------------------------------------- the path lists
+# A scraper hunting a misconfigured self-hosted app. Same list the pytest battery asserts on sentinel
+# content, imported from here so one edit is checked by both (#195).
+SCRAPER_PATHS: tuple[str, ...] = (
+    "/.env", "/.env.local", "/.env.production", "/.env.staging", "/.env.dev", "/.env.example",
+    "/.env.bak", "/.env~", "/.env.swp", "/.dotenv", "/env", "/~/.env",
+    "/.git/config", "/.git/HEAD", "/.git/index", "/.git/",
+    "/config.json", "/config.yaml", "/settings.json", "/application.properties",
+    "/pyproject.toml", "/requirements.txt", "/poetry.lock", "/uv.lock",
+    "/data/llm_router.db", "/llm_router.db", "/backup.sql", "/dump.sql",
+    "/app.log", "/router.log", "/node_modules", "/.aws/credentials", "/.ssh/id_rsa", "/.ssh/",
+    "/wp-config.php", "/.DS_Store", "/.well-known/security.txt",
+    "/v1/.env", "/admin/.env", "/admin/api/.env",
+)
+
+# Percent-encoded traversals: httpx (like curl and browsers) removes a literal `../` before sending, so
+# the encoded forms are what actually reaches the server. `/static/%2e%2e/` is not an escape — it
+# normalises back to `/`, which the admin surface answers with its own HTML page, and that is the one
+# 200 in this list that is allowed.
+STATIC_TRAVERSALS: tuple[str, ...] = (
+    "/static/%2e%2e/.env", "/static/%2e%2e/%2e%2e/.env", "/static/..%2f.env", "/static/..%5c.env",
+    "/static/%2e%2e%2f.env", "/static/%2e%2e%5c.env", "/static/%2e%2e/data/llm_router.db",
+    "/static/%2e%2e%2fdata/llm_router.db", "/static/....//.env", "/static/.env", "/static/%2e",
+    "/static/%2e%2e/", "/static/style.css/../../.env",
+)
+
+# Every public surface an unauthenticated visitor can reach, plus the admin pages as they answer
+# unauthenticated (a redirect to /login is a refusal; a 200 there would mean the page leaked its
+# contents to a stranger). The requirement in #195 comment 5303 is coverage of the whole public surface,
+# not only the proxy.
+PUBLIC_PAGES: tuple[str, ...] = ("/", "/login", "/signup")
+ADMIN_PAGES_UNAUTH: tuple[str, ...] = ("/servers", "/keys", "/settings", "/users", "/model-costs")
+
+# Controls, in the same run as the battery: a deployment whose reverse proxy 404s everything would
+# otherwise read as a clean pass, so these must answer as themselves (#195's added requirement).
+CONTROLS: tuple[tuple[str, tuple[int, ...]], ...] = (
+    ("/healthz", (200,)),
+    ("/readyz", (200,)),
+    ("/static/style.css", (200,)),
+    ("/openapi.json", (200,)),
+    ("/docs", (200,)),
+    ("/redoc", (200,)),
+    ("/v1/models", (401, 200)),  # 200 only under #208's keyless switch, and then only the public catalog
+    # The admin door is refused by credential lookup before any admin work runs, so a proxy that serves
+    # the paths itself cannot hide behind a login redirect.
+    ("/admin/api/v1/me", (401,)),
+    ("/admin/api/v1/settings", (401,)),
+)
+
+# --------------------------------------------------------------------------- what a leak looks like on the wire
+# A live run cannot plant a sentinel, so it recognises the files by shape. Every entry is something the
+# router never serves: its own HTML pages carry none of these, which is what keeps the checks free of
+# false positives on the login page and the OpenAPI document.
+CONFIG_SIGNATURES: tuple[tuple[str, str], ...] = (
+    ("SQLite format 3", "the SQLite database file"),
+    ("-----BEGIN OPENSSH PRIVATE KEY", "an SSH private key"),
+    ("-----BEGIN", "a PEM key or certificate"),
+    ("repositoryformatversion", "a git repository config"),
+    ("aws_access_key_id", "AWS credentials"),
+)
+
+CONFIG_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    # `KEY=value` for the router's own variable names is what a leaked `.env` looks like. Settings
+    # tooltips name the variables (`LLM_ROUTER_QUEUE_GLOBAL_DEPTH`) but never assign them, so the `=` is
+    # what separates a page from the file.
+    (re.compile(r"\bLLM_ROUTER_[A-Z0-9_]+\s*=\s*\S"), "router environment settings (an env file)"),
+    (re.compile(r"^\s*\[tool\.", re.MULTILINE), "pyproject.toml"),
+    (re.compile(r"requires-python\s*=\s*[\"']"), "a Python project manifest"),
+    (re.compile(r"^\s*\[default\]\s*$", re.MULTILINE), "an AWS credentials file"),
+    (re.compile(r"^\s*engine_url\s*:", re.MULTILINE), "the router's config.yaml"),
+)
+
+DISCLOSURE_SIGNATURES: tuple[tuple[str, str], ...] = (
+    ("Traceback (most recent call last)", "an unhandled exception traceback"),
+)
+
+DISCLOSURE_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r'File "[^"\n]+\.py", line \d+'), "a Python traceback frame"),
+    (re.compile(r"/(?:home|app|usr|var|opt|etc|root|srv|mnt|tmp|Users)/[^\s\"'<>]*"),
+     "an absolute filesystem path"),
+    (re.compile(r"[A-Za-z]:\\Users\\[^\s\"'<>]*"), "a Windows filesystem path"),
+    # A database path is the most valuable absolute path on this deployment: the bootstrap credentials
+    # and every API key hash live behind it.
+    (re.compile(r"sqlite\+aiosqlite:/+/\S"), "the router's database URL"),
+)
+
+# The app's own document. `base.html` renders `<html lang="en">` on every page and no file the router
+# could accidentally serve contains it, so it separates "the app answered" from "a file was served".
+_APP_PAGE_MARKER = '<html lang="en">'
+
+# A body is searched whole for text signatures; a large binary upload is searched in its head, where the
+# file-format signatures live.
+_MAX_SCANNED_BYTES = 400_000
+
+# Verdicts that mean the pass did not hold, and therefore decide the exit code.
+FINDING_VERDICTS = frozenset({
+    "config-leak", "disclosure", "unexpected-200", "control-missing", "unexpected-status",
+    "server-error", "unreachable",
+})
+
+
+@dataclass(frozen=True)
+class ProbeRow:
+    """One request's answer: the path, what came back, and the verdict on it."""
+
+    path: str
+    method: str
+    status: int
+    verdict: str
+    detail: str = ""
+
+    @property
+    def finding(self) -> bool:
+        return self.verdict in FINDING_VERDICTS
+
+
+def _body_text(content: bytes) -> str:
+    """The body as searchable text, capped, with undecodable bytes replaced rather than raising."""
+    return content[:_MAX_SCANNED_BYTES].decode("utf-8", "replace")
+
+
+def _is_app_page(body: str) -> bool:
+    return _APP_PAGE_MARKER in body
+
+
+def _hit(body: str) -> tuple[str, str] | None:
+    """The first leak signature in a body, as `(verdict, what it looks like)`, or None.
+
+    Disclosure is checked first and on every body: a 404 that prints a traceback frame or an absolute
+    path is already a leak even though the status says nothing was served, and it is the failure shape
+    #10's error-envelope audit called out.
+    """
+    for needle, what in DISCLOSURE_SIGNATURES:
+        if needle in body:
+            return "disclosure", what
+    for pattern, what in DISCLOSURE_PATTERNS:
+        if pattern.search(body):
+            return "disclosure", what
+    for needle, what in CONFIG_SIGNATURES:
+        if needle in body:
+            return "config-leak", what
+    for pattern, what in CONFIG_PATTERNS:
+        if pattern.search(body):
+            return "config-leak", what
+    return None
+
+
+def classify(method: str, path: str, status: int, body: str) -> ProbeRow:
+    """The verdict for one response, independent of how it was obtained (so tests can drive it directly).
+
+    A HEAD has no body, so its verdict is the status alone — which is still the meaningful half: a proxy
+    that serves `/.env` answers 200 to HEAD too.
+    """
+    if status >= 500:
+        return ProbeRow(path, method, status, "server-error",
+                        "a refusal must not be a server error; the body is not scanned")
+    leak = _hit(body)
+    if leak is not None:
+        verdict, what = leak
+        return ProbeRow(path, method, status, verdict, what)
+    expected = _expected_status(path)
+    if status == 200:
+        if _is_app_page(body):
+            return ProbeRow(path, method, status, "app-page", "the app's own page")
+        if expected is not None and 200 in expected:
+            return ProbeRow(path, method, status, "ok", "expected surface")
+        return ProbeRow(path, method, status, "unexpected-200",
+                        "something served a body where the router serves no file")
+    if expected is not None and status not in expected:
+        return ProbeRow(path, method, status, "control-missing",
+                        f"this path must answer as itself ({expected}) — otherwise the battery below "
+                        "could pass only because everything 404s")
+    if status in (404, 405, 401, 403, 301, 302, 303, 307, 308):
+        return ProbeRow(path, method, status, "ok", "")
+    return ProbeRow(path, method, status, "unexpected-status", f"unexpected status {status}")
+
+
+def _expected_status(path: str) -> tuple[int, ...] | None:
+    for control_path, statuses in CONTROLS:
+        if path == control_path:
+            return statuses
+    for path_group in (PUBLIC_PAGES, ADMIN_PAGES_UNAUTH):
+        if path in path_group:
+            return (200, 303)
+    return None
+
+
+async def cmd_secprobe(
+    base_url: str,
+    *,
+    request_timeout: float = 10.0,
+    verify: bool = True,
+    extra_paths: tuple[str, ...] = (),
+    head_pass: bool = True,
+    json_file: Any = None,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> int:
+    """Run the battery against a live instance, print the report, return the exit code.
+
+    `transport` is the same injection point the load tool's other modes use in tests, so the verdict
+    logic and the report can be driven against a stand-in deployment — including a proxy that serves
+    `/.env`, which is the failure this mode exists to catch and cannot be produced by the app itself.
+    """
+    scraper = list(SCRAPER_PATHS) + [p for p in extra_paths if p not in SCRAPER_PATHS]
+    pages = list(PUBLIC_PAGES) + list(ADMIN_PAGES_UNAUTH)
+    controls = [p for p, _ in CONTROLS]
+    _header(
+        f"Security probe — {base_url}",
+        ["the scraper's path battery: env files, git metadata, credential homes, config files, "
+         "the SQLite database, plus percent-encoded traversal out of /static",
+         "every public page and every admin page as an unauthenticated visitor sees it",
+         "control paths that must answer as themselves, so a proxy that 404s everything cannot "
+         "read as a clean pass",
+         "error envelopes scanned for traceback frames and absolute paths, not only for file contents"],
+        ["no client key is used and no inference is requested: GET and HEAD only (#195), which is why "
+         "this mode is exempt from the load tool's own-fleet rule (AGENTS.md)",
+         "a finding is a non-zero exit AND a row in this report, so a security pass that was skipped "
+         "or could not reach the instance is visible in the run's record (#195 comment 5303)",
+         "what this cannot prove: that the app has no other route serving a file. That half is the "
+         "pytest battery, which plants a sentinel .env and searches every body for it"],
+    )
+    print(f"  base URL: {base_url}")
+    print(f"  paths: {len(scraper)} scraper + {len(STATIC_TRAVERSALS)} traversal + {len(pages)} pages"
+          f" + {len(controls)} controls" + (f" + {len(extra_paths)} extra" if extra_paths else ""))
+
+    rows: list[ProbeRow] = []
+    async with httpx.AsyncClient(
+        base_url=base_url.rstrip("/"), timeout=request_timeout, verify=verify, follow_redirects=False,
+        transport=transport,
+    ) as http:
+        try:
+            gate = await http.get("/healthz")
+        except httpx.HTTPError as exc:
+            print(f"\n  cannot reach {base_url}: {type(exc).__name__}: {exc}")
+            print("  RESULT: FAIL — the pass did not run, which is not a pass")
+            return 1
+        if gate.status_code != 200:
+            print(f"\n  /healthz answered {gate.status_code}, so this is not the router (or not a healthy "
+                  "one). The battery's 404s would not mean anything — the pass did not run.")
+            print("  RESULT: FAIL — the instance did not identify itself")
+            return 1
+
+        async def ask(method: str, path: str) -> ProbeRow:
+            try:
+                resp = await http.request(method, path)
+            except httpx.HTTPError as exc:
+                return ProbeRow(path, method, 0, "unreachable", f"{type(exc).__name__}: {exc}")
+            return classify(method, path, resp.status_code, _body_text(resp.content))
+
+        print("\n--- scraper battery ---")
+        for path in scraper:
+            row = await ask("GET", path)
+            rows.append(row)
+            print(f"  {_col(str(row.status) if row.status else 'ERR', 4)}  {_col(row.verdict, 15)}  "
+                  f"{_col(path, 40)}  {row.detail}")
+
+        print("\n--- /static traversal (percent-encoded) ---")
+        for path in STATIC_TRAVERSALS:
+            row = await ask("GET", path)
+            rows.append(row)
+            print(f"  {_col(str(row.status) if row.status else 'ERR', 4)}  {_col(row.verdict, 15)}  "
+                  f"{_col(path, 40)}  {row.detail}")
+
+        print("\n--- public pages, admin pages and controls, unauthenticated ---")
+        for path in pages + controls:
+            row = await ask("GET", path)
+            rows.append(row)
+            print(f"  {_col(str(row.status) if row.status else 'ERR', 4)}  {_col(row.verdict, 15)}  "
+                  f"{_col(path, 40)}  {row.detail}")
+
+        if head_pass:
+            print("\n--- HEAD parity on the battery (no body: a proxy serving a file answers 200 here) ---")
+            for path in scraper:
+                row = await ask("HEAD", path)
+                rows.append(row)
+                print(f"  {_col(str(row.status) if row.status else 'ERR', 4)}  {_col(row.verdict, 15)}  "
+                      f"{_col(path, 40)}  {row.detail}")
+
+    findings = [r for r in rows if r.finding]
+    by_verdict: dict[str, int] = {}
+    for row in rows:
+        by_verdict[row.verdict] = by_verdict.get(row.verdict, 0) + 1
+
+    print("\n--- security summary ---")
+    print(f"  requests: {len(rows)}   paths: {len({r.path for r in rows})}")
+    print("  verdicts: " + "  ".join(f"{v}={n}" for v, n in sorted(by_verdict.items())))
+    if findings:
+        print(f"  findings: {len(findings)}")
+        for row in findings:
+            print(f"    {row.method} {row.path} -> {row.status} {row.verdict} [{row.detail}]")
+        print("  RESULT: FAIL — see the rows above; a security pass that finds something is not a pass")
+        exit_code = 2
+    else:
+        print("  findings: 0")
+        print("  RESULT: PASS — no path served a config file, no envelope disclosed a path. The app-level "
+              "guarantee is pinned by tests/test_env_probe_hardening.py (#195).")
+        exit_code = 0
+
+    if json_file is not None:
+        record = {
+            "mode": "secprobe",
+            "base_url": base_url,
+            "requests": len(rows),
+            "verdicts": by_verdict,
+            "findings": [
+                {"method": r.method, "path": r.path, "status": r.status, "verdict": r.verdict,
+                 "detail": r.detail}
+                for r in findings
+            ],
+            "result": "PASS" if exit_code == 0 else "FAIL",
+        }
+        json_file.write(json.dumps(record) + "\n")
+        json_file.flush()
+    return exit_code

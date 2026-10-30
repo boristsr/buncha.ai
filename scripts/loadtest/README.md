@@ -21,6 +21,10 @@ name the feature each run exercised**. It is built for two jobs from the dev-app
 - **#101 — realtime sessions:** a **realtime** mode that drives the router's WebSocket
   `/v1/realtime` turn protocol (#100) — open/close, concurrent sessions, sustained load with
   reconnects — and lines realtime sessions up against plain-HTTP and SSE request styles.
+- **#195 — security probe:** a **secprobe** mode that GETs and HEADs the paths a scraper hunts
+  (`.env`, `.git/config`, the SQLite file, config manifests) plus every public and admin surface, and
+  writes a verdict for each one. It sends no inference and needs no client key, so it can run against
+  any instance you administer — see "Security probe" below.
 
 Only `httpx` is used (already a router dependency); the `realtime` mode additionally uses the
 `websockets` client (already a workspace dependency — the same one the router's own realtime
@@ -79,6 +83,7 @@ API instead: `POST /admin/api/v1/keys` (`{"name": …, "priority": "high"}`, key
 | `features` | Single-feature matrix: short / long / image / tools / queue, on both transports | 1-per-model or N-at-one-model |
 | `reasoning` | Reasoning-effort comparison: same question × each effort, per model, both transports | 1 baseline + 1-per-effort-per-model |
 | `realtime` | Realtime websocket sessions on `/v1/realtime`: style comparison, concurrent sessions, sustained sessions + reconnects | 1-per-model-per-style, N-at-one-model, held sessions |
+| `secprobe` | Security probe (#195): the scraper's path battery, every public and admin surface unauthenticated, and control paths that must answer as themselves; verdicts written to the report | **none** — GET/HEAD only, no credential, no inference |
 
 `probe`, `stress` and `soak` use a **route-flip fallback**: the `/v1/models` *list*
 carries no capability flags, so the tool guesses chat-vs-embedding from the model id (and the owning
@@ -112,6 +117,11 @@ failures are terminal too: the request never reached a route to misclassify.
                         no shell redirection needed, so a reclaimed console cannot eat the report
 --insecure              skip TLS verification (for https servers)
 ```
+
+`secprobe` is the one mode that needs **no client key** (#195): it asks for no inference, so a security
+pass never depends on minting a credential against the instance under test. Its own flags are
+`--probe-timeout SECONDS` (default 10 — it never waits on a completion), `--path PATH` (repeatable, adds
+to the battery), `--no-head`, and `--json-out PATH`.
 
 Stress:   `--requests N` (default 200)  `--concurrency N` (default 16)
           `--stream-pct PCT` (#126): ~PCT% of chat requests ride SSE, the rest JSON
@@ -765,6 +775,55 @@ The fixture itself is covered by `tests/test_fake_engine.py` (shape + one router
 discovery, echoed usage in the requestlog, streamed reassembly). The 4–6-instance throughput /
 priority measurement plan from #166 runs against a router instance as part of a load session.
 
+## Security probe (`secprobe`, #195)
+
+Everything else in this tool puts load on inference. `secprobe` proves a different thing on the same
+base URL: **no HTTP path serves a config file** — the `.env` the router reads at startup, its `.git`
+directory, the SQLite database, `config.yaml`, a project manifest, a PEM key. Scrapers hunt exactly those
+paths, and the guarantee can break in the *deployment* while the app is still correct: a reverse proxy in
+front with an alias for the working directory, or a static handler added in front of the router.
+
+```bash
+uv run python -m scripts.loadtest secprobe --base-url https://router.example
+uv run python -m scripts.loadtest secprobe --base-url http://127.0.0.1:8000 \
+    --out secprobe.txt --json-out secprobe.jsonl          # written evidence for the run's record
+uv run python -m scripts.loadtest secprobe --base-url https://staging.example \
+    --path '/server-status' --path '/phpmyadmin/index.php' # your front end's own paths, added
+```
+
+Four sections are printed, and every row is a verdict rather than just a status code:
+
+| Verdict | Means |
+|---|---|
+| `ok` | refused the way the router refuses (404, a login redirect, a key refusal), or an expected surface answering 200 |
+| `app-page` | the app's own HTML page — legitimate on `/` and on `/static/%2e%2e/`, which normalises back to `/` |
+| `config-leak` | a body carrying a file's shape: `SQLite format 3`, `-----BEGIN`, a git config, AWS credentials, `LLM_ROUTER_…=`, `[tool.pytest]` |
+| `disclosure` | a traceback frame or an absolute filesystem path in any response, whatever its status says — an error page that echoes a path is its own leak |
+| `unexpected-200` | a body where the router serves nothing: usually your proxy answering the path itself |
+| `control-missing` | `/healthz`, `/static/style.css`, `/openapi.json`, … did not answer as itself |
+| `server-error` / `unexpected-status` / `unreachable` | the router refused with a 5xx, or the request never landed |
+
+**A pass has to be earned.** The run starts by fetching `/healthz`; if that is not a 200 the run stops
+and says *the pass did not run*, and a proxy that answers 404 to everything trips `control-missing` for
+the same reason — a deployment nobody reached, or a front end that 404s everything, must never read as a
+green security pass. Exit codes: **0** clean, **2** findings (each one also printed as a row and written
+to `--json-out`), **1** the instance could not be identified.
+
+`--json-out` appends one JSON record per run — request count, per-verdict counts, every finding, and
+`result: PASS|FAIL` — which is what the routine security review (#105) and the live penetration run
+(#106) attach to their record, so a security pass that was skipped is visible (#195 comment 5303).
+
+**It sends no inference and needs no key**, which is why `AGENTS.md`'s "put load only on fleets you own"
+rule exempts it: 110 GET/HEAD requests against an instance you administer generate no queue pressure and
+no engine work. What it still should not do is run against somebody else's server — the battery asks for
+their `.env` path, and even when refused that is a probe of their deployment.
+
+The path battery is **one list** (`scripts/loadtest/secprobe.py`), imported by
+`tests/test_env_probe_hardening.py`. That test is the app-level half — it plants a sentinel `.env` and
+searches every response for it, so a regression that starts serving the working tree fails on content.
+`secprobe` is the deployment half, and it recognises files by shape because a live instance has no
+planted sentinel to look for.
+
 ## What each run is for
 
 - **`probe`** — breadth: does every advertised model answer on its correct route? Failures point at a
@@ -788,6 +847,8 @@ priority measurement plan from #166 runs against a router instance as part of a 
   N concurrent sessions share a busy model politely, and do held sessions survive and reconnect?
   Watch the style-comparison table (realtime vs stream vs http latency and TTFB),
   `sessions_dropped`, and `reconnects_failed`.
+- **`secprobe`** — not load: is any path on this deployment serving a config file, or leaking a path in
+  an error? Watch the `findings:` block and the `RESULT:` line, and keep `--json-out` with the run.
 
 ## Relationship to the admin API
 

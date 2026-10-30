@@ -124,6 +124,21 @@ envelopes — each response searched for a sentinel value planted in the app's w
 A later change that mounts the working tree therefore fails on leaked **content**, not on a status
 code that happens to have changed.
 
+The same battery runs against a **live deployment**, which is where this guarantee actually breaks: not
+in the app, but in a proxy or static handler in front of it that answers these paths itself. That is
+`scripts/loadtest`'s `secprobe` mode (#195), and it is the step the routine security review (#105) and
+the live penetration run (#106) execute:
+
+```bash
+uv run python -m scripts.loadtest secprobe --base-url "$BASE" --json-out secprobe.jsonl
+```
+
+It sends GET and HEAD only — no client key, no inference — and prints a verdict per path plus a
+`RESULT: PASS|FAIL` line, exiting non-zero on any finding. `--json-out` writes the record an operator
+attaches to the run, so a security pass that was skipped is visible rather than assumed
+(#195 comment 5303). Both halves read one path list, so a path added for a live run is asserted against
+the app too.
+
 ### Wiping secrets on deletion
 
 Deleting a server, user, or (since #168 gap 2) virtual profile is a **soft tombstone** (§16.8),
@@ -617,7 +632,9 @@ For a hostile-admin or multi-tenant deployment:
 7. Configure `ip_allowlist` to restrict `/v1` to known client ranges (and set
    `trust_forwarded_for=true` when behind a reverse proxy).
 8. Run the router as the non-root container user (uid/gid `10001`) with a dedicated data volume.
-9. Probe the live deployment for a served env file — `curl -s -o /dev/null -w '%{http_code}\n'
-   "$BASE/.env"` must print `404`, as must `/.git/config` and `/data/llm_router.db`. The same
-   battery runs in the test suite (#195); a proxy or static handler in front of the router is the
-   thing that can break it.
+9. Probe the live deployment for a served env file with the load tool's security mode —
+   `uv run python -m scripts.loadtest secprobe --base-url "$BASE" --json-out secprobe.jsonl` — which
+   runs the whole battery (env files, `.git/config`, `data/llm_router.db`, credential homes, `/static`
+   traversal), every public and admin surface unauthenticated, and the error envelopes, then writes a
+   written result and exits non-zero on any finding (#195). A proxy or static handler in front of the
+   router is the thing that can break this, and the app's own test suite cannot see it.

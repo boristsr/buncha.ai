@@ -34,7 +34,11 @@ development guide: [`docs/development.md`](docs/development.md).
    and reconcile them with the requestlog, safe kill patterns, and a worked queue-stress example. The
    tool speaks the **client-key proxy** surface; `mint_key` mints one only on the machine holding the
    router's database, so against a remote router mint with `POST /admin/api/v1/keys` instead. Put load
-   only on fleets you own.
+   only on fleets you own. **`secprobe` (#195) is the exception: it needs no credential and puts no
+   load.** It sends GET and HEAD only, so it produces no queue pressure and no engine work — that is what
+   lets the security pass run against a deployment you administer but have no reason to load. It is still
+   a probe of that deployment's paths, so never run it against a server somebody else owns without their
+   permission.
 
 ## Two different APIs — do not confuse them
 

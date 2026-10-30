@@ -25,6 +25,8 @@ status code that happens to have changed.
 from __future__ import annotations
 
 import os
+import pathlib
+import sys
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -32,9 +34,18 @@ from fastapi.testclient import TestClient
 from llm_router.config import get_settings
 from llm_router.main import app as router_app
 
+REPO = pathlib.Path(__file__).resolve().parents[1]
+if str(REPO) not in sys.path:
+    sys.path.insert(0, str(REPO))
+
+# The path battery has ONE list, owned by the load-test tool and imported here (#195). The tool runs the
+# same paths against a live deployment — where a reverse proxy in front of the router can answer them
+# itself — and this file asserts them against the app with planted content. Keeping the list on the tool
+# side is what makes a path added for a live run asserted here too; a copy in each file drifts.
+from scripts.loadtest.secprobe import CONTROLS, SCRAPER_PATHS, STATIC_TRAVERSALS  # noqa: E402
+
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
-REPO = Path(__file__).resolve().parents[1]
 
 # Written into the app's working directory below. Anything that ends up in a response body means the
 # working tree is being served.
@@ -49,30 +60,15 @@ SECRETS = (
 )
 
 # What a scraper hunting a misconfigured self-hosted app asks for, plus the paths that would matter
-# if this app ever started serving its own working tree.
-SCRAPER_PATHS = (
-    "/.env", "/.env.local", "/.env.production", "/.env.staging", "/.env.dev", "/.env.example",
-    "/.env.bak", "/.env~", "/.env.swp", "/.dotenv", "/env", "/~/.env",
-    "/.git/config", "/.git/HEAD", "/.git/index", "/.git/",
-    "/config.json", "/config.yaml", "/settings.json", "/application.properties",
-    "/pyproject.toml", "/requirements.txt", "/poetry.lock", "/uv.lock",
-    "/data/llm_router.db", "/llm_router.db", "/backup.sql", "/dump.sql",
-    "/app.log", "/router.log", "/node_modules", "/.aws/credentials", "/.ssh/id_rsa", "/.ssh/",
-    "/wp-config.php", "/.DS_Store", "/.well-known/security.txt",
-    "/v1/.env", "/admin/.env", "/admin/api/.env",
-)
-
+# if this app ever started serving its own working tree — imported above as SCRAPER_PATHS.
+#
 # Percent-encoded traversals: httpx (like curl and browsers) removes a literal `../` from the path
 # before sending, so the encoded forms are the ones that actually reach the server. `/static/%2e%2e/`
-# is not an escape — it normalises back to `/`, which the SSR surface answers with its own HTML page.
-STATIC_TRAVERSALS = (
-    "/static/%2e%2e/.env", "/static/%2e%2e/%2e%2e/.env", "/static/..%2f.env", "/static/..%5c.env",
-    "/static/%2e%2e%2f.env", "/static/%2e%2e%5c.env", "/static/%2e%2e/data/llm_router.db",
-    "/static/%2e%2e%2fdata/llm_router.db", "/static/....//.env", "/static/.env", "/static/%2e",
-    "/static/%2e%2e/", "/static/style.css/../../.env",
-)
-
-PUBLIC_SURFACES = ("/openapi.json", "/docs", "/redoc")
+# is not an escape — it normalises back to `/`, which the SSR surface answers with its own HTML page
+# (imported above as STATIC_TRAVERSALS).
+#
+# The surfaces that ARE public: the control paths the tool expects to answer 200 on a live instance.
+PUBLIC_SURFACES = tuple(path for path, statuses in CONTROLS if statuses == (200,))
 
 
 def _login(client: TestClient) -> None:
