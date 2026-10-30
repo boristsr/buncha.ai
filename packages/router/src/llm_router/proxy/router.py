@@ -1091,6 +1091,14 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
     last_error: httpx.HTTPError | None = None
     last_failure: tuple[int, dict[str, str], bytes, str] | None = None
     missing_endpoint = False
+    # Both of these are assigned inside the candidate loop, and the loop can skip every candidate
+    # without dispatching anything (#233's gap memory does exactly that, before the slot is grabbed).
+    # The exits below then need a value, so they are initialized with the walk's other accumulators.
+    # Nothing dispatched means nothing resolved: an estimate row records `model_resolved` as NULL
+    # rather than inventing one (#66). And a walk with no attempt has no attempt clock, so the
+    # dispatch phase is its honest latency — any queue wait is logged separately on `queue_wait_ms`.
+    resolved: str | None = None
+    start = time.monotonic()
     # #233: candidates skipped because this process already knows they have no such route. If nothing
     # else answered, the honest reply is still `endpoint_not_supported`, not a transport failure.
     gap_skipped = False

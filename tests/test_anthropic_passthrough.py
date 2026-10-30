@@ -77,6 +77,7 @@ from llm_router.main import app as router_app
 from llm_router.models import ClientKey, ConnectMode, KeyPriority, RequestLog, Server, ServerModel, User, VirtualProfile
 from llm_router.proxy.errors import OpenAIAPIError
 from llm_router.proxy.protocols import ANTHROPIC, KNOWN_PROTOCOLS, OPENAI
+from llm_router.proxy.route_gaps import route_gaps
 from llm_router.proxy.router import (
     _COUNT_TOKENS,
     _DROP_REQUEST_HEADERS,
@@ -1033,6 +1034,39 @@ async def _run_count_estimate() -> None:
         await _shutdown((server, task))
 
 
+async def _run_count_all_candidates_known_gaps() -> None:
+    """Reproduction (#252): a count request where every candidate is *already known* to lack the route.
+    The first request's 404 is remembered (#233), so the second skips every candidate before dispatching
+    anything and falls through to §9's estimate — which needs `resolved` and the attempt clock, and
+    nothing was ever dispatched. Before the fix this raised `UnboundLocalError` and answered 500."""
+    port = _free_port()
+    engine = _Engine()  # no count route at all: FastAPI's own 404, so the gap is noted
+    server, task = await _start(engine.app, port)
+    route_gaps.clear()
+    try:
+        admin = await _admin_id()
+        await _seed_server(admin, port, name="apx-allgap", protocols=[ANTHROPIC],
+                           models=["apx-allgap-count"])
+        principal, _raw = await _seed_principal(admin, "apx-key-allgap")
+        body = {"model": "apx-allgap-count",
+                "messages": [{"role": "user", "content": "how long is this?"}]}
+        first = await _dispatch(principal, _COUNT_TOKENS, body)
+        assert first.status_code == 200 and json.loads(bytes(first.body))["estimated"] is True
+        second = await _dispatch(principal, _COUNT_TOKENS, body)  # every candidate skipped
+        assert second.status_code == 200
+        assert json.loads(bytes(second.body))["estimated"] is True
+        assert engine.hit("POST", "/v1/messages/count_tokens") == 1  # the second one never went out
+        rows = await _rows("apx-allgap-count")
+        assert [r.status for r in rows] == [404, 200, 200]  # attempt, estimate, estimate
+        assert [r.server_id for r in rows] == [rows[0].server_id, None, None]
+        assert rows[1].model_requested == rows[2].model_requested == "apx-allgap-count"
+        # Nothing was dispatched, so nothing resolved: the estimate credits no server and invents no id.
+        assert rows[2].model_resolved is None
+    finally:
+        route_gaps.clear()
+        await _shutdown((server, task))
+
+
 async def _run_count_warms_via_messages() -> None:
     """§9 warm-gate detail: a count does no inference and never loads a JIT model, so on a
     single-model server the gate's 1-token probe rides the Messages generation route and the
@@ -1495,6 +1529,12 @@ def test_count_tokens_served_by_the_engine():
 
 def test_count_tokens_estimate_fallback():
     asyncio.run(_run_count_estimate())
+
+
+def test_count_tokens_estimate_when_every_candidate_is_a_known_gap():
+    """#252: the second count request skips every candidate (#233's memory) and reaches §9's estimate
+    without ever dispatching — that must answer the estimate, not crash on an unset attempt clock."""
+    asyncio.run(_run_count_all_candidates_known_gaps())
 
 
 def test_count_tokens_warms_the_model_via_messages_route():
