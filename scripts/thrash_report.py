@@ -29,6 +29,7 @@ from sqlmodel import select
 
 from llm_router.db import dispose_engine, get_session_factory
 from llm_router.models import Server, utcnow
+from llm_router.monitor import thrash
 from llm_router.monitor.thrash import thrash_report
 
 _WINDOW_HOURS = {"1h": 1, "24h": 24, "7d": 168, "30d": 720}
@@ -148,8 +149,11 @@ def render_text(report: dict) -> str:
             bands = "  ".join(
                 f"{b['band']} {b['rows']}r cache {_fmt(b['cached_ratio'])}" for b in s["size_bands"]
             )
-            lines.append(f"    cached ratio by prompt size: {bands} | "
-                         f"thrash regime seen: {'yes' if s['thrash_regime_seen'] else 'no'}")
+            regime = s["thrash_regime"]
+            lines.append(
+                f"    cached ratio by prompt size: {bands} | thrash regime: {regime}"
+                f"{'' if regime != thrash.REGIME_UNMEASURED else ' — no cached-count rows in this window'}"
+            )
             sh = s["shadow"]
             lines.append(
                 f"    shadow residency: {sh['verdict']} | evaluated {sh['evaluated_dispatches']}"
@@ -201,6 +205,14 @@ def render_text(report: dict) -> str:
         "'worth-enforcing' means the saving beats the extra wait by the enforce ratio; the "
         "per-server recommendation says enforce only where that agrees with the measured "
         "history. Shadow off means the counterfactual is simply unmeasured."
+    )
+    lines.append(
+        "Reading the regime line: 'seen' means a large-prompt band stayed mostly uncached — §3's"
+        " collapse signature, the condition for residency windows to be worth switching on at all."
+        " 'not-seen' means those bands were measured and cached well. 'unmeasured' means neither:"
+        " the window holds too few rows that carry a cached count to say anything, which is what an"
+        " engine answers on a door where it reports no cache field at all. Treat it as a gap in the"
+        " evidence, not as a healthy cache (#210)."
     )
     return "\n".join(lines)
 

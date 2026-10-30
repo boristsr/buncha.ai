@@ -276,6 +276,12 @@ async def get_thrash(
     interruption events with estimated re-prefill waste, the residency-floor calibration sweep,
     the cached-ratio regime view per server, and a per-server enforce/do-not-enforce verdict.
 
+    Each server's `thrash_regime` is a state, not a boolean (#210): `seen` is §3's collapse
+    signature, `not-seen` means the large-prompt bands were measured and cached well, and
+    `unmeasured` means the window carried too few rows with a cached count to say either — which is
+    what an engine answers on a door where it reports no cache field. Reporting that as `not-seen`
+    would read as a healthy cache, so the state is kept distinct on this API as in the CLI.
+
     The top-level `verdict` is a sentence for the whole window and names which case it is: no
     conversation-identity rows at all, conversations that never contended (the negative proved),
     contention with no floor that pays for the hold, or thrash with waste and a recommended floor.

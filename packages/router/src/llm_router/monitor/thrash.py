@@ -34,7 +34,10 @@ Methodology (all over served rows, chronological per (server, model_resolved)):
 - **Regime gate**: cached/prompt ratio per prompt-size band, per server. A large-prompt
   band that stays mostly uncached is the collapse signature §3 names as the condition
   for windows to activate at all; a server whose large prompts cache well is in the
-  benign regime and would see zero benefit.
+  benign regime and would see zero benefit. The answer is a state — `seen`, `not-seen`,
+  `unmeasured` (#210) — because a band whose rows carry no cached count is skipped by the
+  arithmetic below, and reporting that empty set as `not-seen` reads to an operator as a
+  measured benign cache on exactly the doors where the engine says nothing about its cache.
 - **Shadow replay** (Phase 2b): the `shadow_*` columns carry what the residency rule would
   have decided at each dispatch. Per server the report prices the holds it would have made
   (`saved_ms` of avoided re-prefill) against the *extra* delay they would have caused — the
@@ -81,6 +84,14 @@ _BAND_LABELS = ("<1k", "1-4k", "4-16k", "16-64k", ">64k")
 _REGIME_BAND_START = 2
 _REGIME_MIN_ROWS = 5  # a ratio over fewer rows than this proves nothing
 _REGIME_UNCACHED_SHARE = 0.5  # large-prompt rows more than half uncached = collapse
+# #210: three states, not a boolean. An unevidenced band is not a benign measurement — on an engine
+# that reports no cached count every band holds zero rows, and the old `False` printed as
+# "regime seen: no", which an operator reads as "the cache is holding up here". That is the
+# opposite of what an empty evidence set means, and it is the half of this ticket that is worth
+# fixing even before any new signal exists.
+REGIME_SEEN = "seen"
+REGIME_NOT_SEEN = "not-seen"
+REGIME_UNMEASURED = "unmeasured"
 # Calibration: the avoided re-prefill must beat the added hold wait by this factor.
 _ENFORCE_RATIO = 2.0
 # Prefill-rate calibration only measures residency-sized chains: a short turn's TTFT is
@@ -224,13 +235,26 @@ def _size_bands(rows: list[tuple]) -> list[dict]:
     return out
 
 
-def _regime_seen(bands: list[dict]) -> bool:
-    """True when a large-prompt band is mostly uncached — the thrash regime signature."""
+def _regime_verdict(bands: list[dict]) -> str:
+    """The regime gate's answer as a state, not a boolean (#210).
+
+    §3's condition is "a large-prompt band that stays mostly uncached". The boolean could only say
+    yes or no, so a server whose large bands hold no evidence — every row skipped because the engine
+    reported no cached count — printed the same `no` as a server whose large prompts cache well.
+    Those are different facts, and only one of them is a reason not to enforce residency: an
+    unmeasured server has an evidence problem, not a benign cache.
+
+    `#210`'s second commit adds a second evidence source beside the cached ratio; this one reads
+    only the bands, and a band whose rows carry no cached count contributes nothing to it.
+    """
+    measured = False
     for band in bands[_REGIME_BAND_START:]:
-        if band["rows"] >= _REGIME_MIN_ROWS and band["uncached_share"] is not None \
-                and band["uncached_share"] >= _REGIME_UNCACHED_SHARE:
-            return True
-    return False
+        if band["rows"] < _REGIME_MIN_ROWS or band["uncached_share"] is None:
+            continue
+        measured = True
+        if band["uncached_share"] >= _REGIME_UNCACHED_SHARE:
+            return REGIME_SEEN
+    return REGIME_NOT_SEEN if measured else REGIME_UNMEASURED
 
 
 def _shadow_view(rows: list[tuple]) -> dict:
@@ -458,7 +482,7 @@ async def thrash_report(
             "thrash_multiplier": round(cold_avg / warm_avg, 2) if cold_avg and warm_avg else None,
             "cold_prefill_ms_per_kchar": round(median(srv["cold_per_kchar"]), 1) if srv["cold_per_kchar"] else None,
             "size_bands": bands,
-            "thrash_regime_seen": _regime_seen(bands),
+            "thrash_regime": _regime_verdict(bands),
             "verdict": verdict,
             "shadow": shadow,
             "recommendation": recommendation,

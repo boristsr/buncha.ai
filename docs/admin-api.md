@@ -1153,8 +1153,11 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   server that never runs the warm gate) and the drain cost of keeping it resident; `floor_calibration`
   sweeps conversation-size floors, each reporting the re-prefill plus swap it would have avoided
   (`avoided_ms`, split as `reprefill_ms` / `swap_ms`) against the hold wait it would add; every server
-  entry carries its prompt-size cached-ratio bands, whether a thrash regime was seen (a large-prompt
-  band mostly uncached), `single_model_mode`, the load seconds the server paid overall (`gate_ms`, of
+  entry carries its prompt-size cached-ratio bands and `thrash_regime` — `seen` (a large-prompt band
+  mostly uncached), `not-seen` (those bands measured and cached well) or `unmeasured` (too few rows
+  carried a cached count to say anything, which is what a door that reports no cache field produces —
+  an evidence gap, not a healthy cache, #210) — plus `single_model_mode`, the load seconds the server
+  paid overall (`gate_ms`, of
   which `swap_ms` belonged to interruptions), and a `verdict` of `enforce-candidate`, `do-not-enforce`
   or `no-contention`; the report's `overview` totals `warm_gate_ms` across the window — the seconds
   B13 could not attribute at all. The swap term is priced from observed rows rather than a constant,

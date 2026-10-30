@@ -9,7 +9,10 @@ than guessed (§6). This suite seeds two servers with a hand-computed turn seque
   protected conversation -> `enforce-candidate`, waste-evidenced interruptions, a large
   prompt band that stays mostly uncached, and a recommended floor at the ladder's bottom;
 - a *benign* server: conversations interleave but resume warm (no spike, large prompts
-  cache well) -> `do-not-enforce`, no evidenced waste, no thrash regime.
+  cache well) -> `do-not-enforce`, no evidenced waste, `not-seen` regime;
+- a *blind* server: the same contention and large prompts with every `cached_tokens` left NULL, the
+  shape LM Studio's Chat Completions door produces (#210) -> the waste columns still decide, and the
+  regime reads `unmeasured` rather than pretending the cache was measured.
 
 It also checks the exclusion rules (refusal and failed rows, rows with no conversation
 identity), the scoping, the REST surface, and the mining CLI's rendering — and the
@@ -45,7 +48,12 @@ from llm_router.models import (  # noqa: E402
     User,
     utcnow,
 )
-from llm_router.monitor.thrash import thrash_report  # noqa: E402
+from llm_router.monitor.thrash import (  # noqa: E402
+    REGIME_NOT_SEEN,
+    REGIME_SEEN,
+    REGIME_UNMEASURED,
+    thrash_report,
+)
 from llm_router.security import hash_password  # noqa: E402
 
 DEAD_ENGINE = "http://127.0.0.1:59996"
@@ -211,6 +219,53 @@ async def _seed_gates() -> dict:
         return {"jit_id": jit.id, "multi_id": multi.id, "suffix": suffix}
 
 
+async def _seed_blind() -> dict:
+    """One server whose traffic is the #210 case: contention and large prompts, but no row carries a
+    cached count, because the door it arrived on reports none.
+
+    The turn sequence is `hot`'s shape — a large conversation interrupted twice and returning with a
+    cold-prefill spike — with every `cached_tokens` left NULL. The economics still say
+    `enforce-candidate`, so the only thing missing is the regime gate's evidence, and that is the
+    state the report must print rather than a benign verdict.
+    """
+    await _ensure_tables()
+    suffix = uuid.uuid4().hex[:8]
+    factory = get_session_factory()
+    async with factory() as s:
+        admin = User(username=f"blind-admin-{suffix}", password_hash=hash_password("blindpass123"),
+                     is_admin=True, is_active=True)
+        s.add(admin)
+        await s.commit()
+        await s.refresh(admin)
+
+        blind = Server(owner_id=admin.id, name=f"blind-{suffix}", connect_mode=ConnectMode.direct,
+                       engine_url=DEAD_ENGINE, share_scope=ShareScope.owner, single_model_mode=True,
+                       engine_type="lmstudio")
+        s.add(blind)
+        await s.commit()
+        await s.refresh(blind)
+
+        # (turn, chars, prompt, ttft, latency). NULL cached: LM Studio answers the Chat Completions
+        # door with `prompt_tokens` / `completion_tokens` and nothing about its cache (#210).
+        sequence = [
+            ("big", 1, 40_000, 20_000, 5_000, 6_000),
+            ("big", 2, 41_000, 20_500, 200, 1_200),
+            ("short", 1, 500, 300, 100, 900),
+            ("big", 3, 42_000, 21_000, 4_900, 5_500),
+            ("short", 2, 600, 400, 110, 950),
+            ("big", 4, 43_000, 21_500, 4_800, 5_400),
+        ]
+        for conv, turn, chars, prompt, ttft, latency in sequence:
+            s.add(RequestLog(
+                user_id=admin.id, server_id=blind.id, model_requested="big", model_resolved="big",
+                status=200, conversation_id=conv, conv_turn_no=turn, conv_chain_chars=chars,
+                prompt_tokens=prompt, cached_tokens=None, ttft_ms=ttft, latency_ms=latency,
+                streamed=True,
+            ))
+        await s.commit()
+        return {"blind_id": blind.id, "suffix": suffix}
+
+
 def _report(server_ids: list[int] | None = None, user_id: int | None = None) -> dict:
     async def _go() -> dict:
         await _ensure_tables()
@@ -288,7 +343,7 @@ def test_per_server_verdicts_and_regime_gate():
     assert hot["interruptions"] == 3 and hot["evidenced_events"] == 3
     assert hot["avoided_ms"] == 9300 and hot["added_wait_ms"] == 3400
     assert hot["avoided_over_added"] == 2.74
-    assert hot["thrash_regime_seen"] is True
+    assert hot["thrash_regime"] == REGIME_SEEN
     large = next(b for b in hot["size_bands"] if b["band"] == "16-64k")
     assert large["rows"] == 5
     # 39k of 105k prompt tokens served from cache: the large band stays mostly uncached,
@@ -300,12 +355,37 @@ def test_per_server_verdicts_and_regime_gate():
     assert calm["evidenced_events"] == 0 and calm["avoided_ms"] == 0 and calm["added_wait_ms"] == 0
     assert calm["avoided_over_added"] is None
     # Large prompts mostly cached: the collapse signature is absent, so windows would stay off.
-    assert calm["thrash_regime_seen"] is False
+    assert calm["thrash_regime"] == REGIME_NOT_SEEN
     mid = next(b for b in calm["size_bands"] if b["band"] == "4-16k")
     assert mid["rows"] == 6 and mid["cached_ratio"] == 0.656
 
     # The thrashing server ranks first by waste.
     assert [s["server_id"] for s in report["servers"]] == [seed["hot_id"], seed["calm_id"]]
+
+
+def test_a_server_whose_engine_reports_no_cache_is_unmeasured_not_benign():
+    """#210's bug half: an empty evidence set used to print the same answer as a measured benign one.
+
+    This is the LM Studio Chat Completions shape — large prompts, real contention, and no cached count
+    on any row, because that door answers none. The waste columns still say what they say; what must
+    not happen is the regime line claiming the cache was checked.
+    """
+    seed = asyncio.run(_seed_blind())
+    report = _report(server_ids=[seed["blind_id"]])
+    blind = _server(report, seed["blind_id"])
+
+    assert blind["thrash_regime"] == REGIME_UNMEASURED
+    assert all(b["rows"] == 0 and b["cached_ratio"] is None for b in blind["size_bands"]), \
+        "a row with no cached count must not appear as a zero-ratio row"
+    # The economics are unaffected: the gate's blindness is about the regime column only.
+    # big's two returns pay 4900-200 and 4800-200 over its warm baseline, and short's return pays
+    # 110-100 over its own: 4700 + 4600 + 10.
+    assert blind["verdict"] == "enforce-candidate" and blind["avoided_ms"] == 9310
+
+    text = cli.render_text(report)
+    assert "thrash regime: unmeasured" in text, "the CLI still prints the two-state answer"
+    assert "no cached-count rows in this window" in text
+    assert "not as a healthy cache" in text
 
 
 def test_floor_calibration_is_measured_not_preset():
