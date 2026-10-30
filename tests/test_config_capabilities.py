@@ -6,8 +6,8 @@ export/import cycle would mean re-declaring the fleet by hand, which is exactly 
 document exists to avoid. Two rules this suite pins:
 
 * **The entry names its server.** A declared tag is about a model *on one box*; the same bare id
-  hosted elsewhere is a different deployment with different facts, so unlike per-model prices this
-  section is not aggregated across servers.
+  hosted elsewhere is a different deployment with different facts — the same rule per-model prices
+  follow since #253 made a price per `(server, model)` too.
 * **Only the operator's words are exported.** Discovery's probe owns `embedding` inside a door's
   observation map and re-derives it every fingerprint cycle, so the document must not carry it: an
   import that wrote it would read as a human claim, and the next probe overwrites or withdraws it

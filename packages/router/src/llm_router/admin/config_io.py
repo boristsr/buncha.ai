@@ -58,7 +58,13 @@ from .server_authority import (
 )
 from .sharing import sharing_widen_check
 
-CONFIG_VERSION = 1
+# #253: version 2 gives a model price the server it belongs to. Version 1 collected prices by bare
+# model id across every server hosting that id, so two hosts of one id could export only one
+# number — whichever row was read last won, and a tombstoned row could be that winner — and the
+# importer wrote that single number onto every row carrying the id, live rows included. A version-1
+# document is still read as fleet-wide, because it has no server to attribute its number to and
+# inventing one would be worse: the version field is what tells a reader which shape a file is.
+CONFIG_VERSION = 2
 
 
 def _load_yaml(settings) -> dict[str, Any] | None:
@@ -205,20 +211,34 @@ async def build_config(db: AsyncSession) -> dict[str, Any]:
         for p in profiles
     ]
 
-    # Per-model price (§10.1): aggregate across servers hosting the same model id.
-    costs: dict[str, dict[str, float]] = {}
-    for row in (await db.exec(select(ServerModel))).all():
+    # Per-model price (§10.1, #253): one entry per (server, model) row, not one per model id. Two
+    # hosts of the same id may price it differently — one box may be a cheaper GPU, or an engine
+    # with a prompt-cache discount — so the entry names its server, exactly like the capability
+    # section below. Tombstoned rows are skipped (#229's rule) and a row on a deleted server is
+    # skipped with it, because there is nothing to restore it onto: either one used to be able to
+    # win the merge and then bill a live server a price nobody set on it.
+    costs_out: list[dict[str, Any]] = []
+    for row in (await db.exec(
+        select(ServerModel).where(ServerModel.deleted_at.is_(None))
+    )).all():
+        name = names.get(row.server_id)
+        if name is None:
+            continue
         if (row.cost_in_per_mtok is None and row.cost_cached_in_per_mtok is None
                 and row.cost_out_per_mtok is None):
             continue
-        entry = costs.setdefault(row.model_id, {})
+        entry: dict[str, Any] = {"server": name, "model": row.model_id}
         if row.cost_in_per_mtok is not None:
             entry["cost_in_per_mtok"] = row.cost_in_per_mtok
         if row.cost_cached_in_per_mtok is not None:
             entry["cost_cached_in_per_mtok"] = row.cost_cached_in_per_mtok
         if row.cost_out_per_mtok is not None:
             entry["cost_out_per_mtok"] = row.cost_out_per_mtok
-    costs_out = [{"model": m, **v} for m, v in sorted(costs.items())]
+        costs_out.append(entry)
+    # Sorted by (server, model) so a round-trip is byte-stable. A bare engine model id may itself
+    # contain a `/` (`meta-llama/Llama-3.2-3B`), which is why the entry carries the server as a
+    # separate key rather than a `server/model` public id.
+    costs_out.sort(key=lambda e: (str(e["server"]), str(e["model"])))
 
     # Capability declarations (#64, #144): the operator's overlay, per (server, model) row —
     # a tag about a model on one box says nothing about another box hosting the same id, so
@@ -484,6 +504,21 @@ async def _apply_virtual(db: AsyncSession, section: Any, admin_id: int, result: 
 
 
 async def _apply_costs(db: AsyncSession, section: Any, result: dict[str, int]) -> None:
+    """Apply the `model_costs` section (§10.1, #253).
+
+    A version-2 entry names its server and writes only the row it names: a price belongs to a model
+    *on one box*, so the same id hosted elsewhere keeps its own number. A version-1 entry carries no
+    server and therefore stays fleet-wide — that is what a document written before #253 means, and
+    attributing its number to a server the file never named would be inventing a fact. What version 1
+    no longer reaches is a tombstoned row or a row on a deleted server (#229's rule), which is the
+    half of the old bug that billed a live server from a row nothing routes to.
+
+    Entries are skipped rather than fatal in the two ways an import legitimately runs ahead of the
+    fleet — the server is not in this instance yet, the model has not been discovered onto it yet —
+    logged and counted exactly like the capability section, so re-importing once the server is online
+    applies the price instead of inventing a `ServerModel` row the engine never advertised.
+    """
+    log = get_logger("config")
     for entry in section or []:
         if not isinstance(entry, dict):
             continue
@@ -493,7 +528,45 @@ async def _apply_costs(db: AsyncSession, section: Any, result: dict[str, int]) -
         cin = entry.get("cost_in_per_mtok")
         ccached = entry.get("cost_cached_in_per_mtok")
         cout = entry.get("cost_out_per_mtok")
-        rows = (await db.exec(select(ServerModel).where(ServerModel.model_id == model))).all()
+        server_name = str(entry.get("server") or "").strip()
+        if server_name:
+            server = (await db.exec(select(Server).where(
+                Server.name == server_name, Server.deleted_at.is_(None)
+            ))).first()
+            if server is None:
+                log.warning("config_model_costs_skipped", server=server_name, model=model,
+                            reason="unknown server")
+                result["costs_skipped"] += 1
+                continue
+            rows = (await db.exec(select(ServerModel).where(
+                ServerModel.server_id == server.id,
+                ServerModel.model_id == model,
+                ServerModel.deleted_at.is_(None),
+            ))).all()
+            if not rows:
+                log.warning("config_model_costs_skipped", server=server_name, model=model,
+                            reason="model not discovered yet; re-import once the server is online")
+                result["costs_skipped"] += 1
+                continue
+        else:
+            # Version 1, fleet-wide by definition. Live rows only: a tombstoned row is #229's
+            # refusal, and a row whose server has been deleted has nothing to bill.
+            live_ids = {
+                s.id for s in (
+                    await db.exec(select(Server).where(Server.deleted_at.is_(None)))
+                ).all() if s.id is not None
+            }
+            rows = [
+                row for row in (await db.exec(select(ServerModel).where(
+                    ServerModel.model_id == model,
+                    ServerModel.deleted_at.is_(None),
+                ))).all() if row.server_id in live_ids
+            ]
+            if not rows:
+                log.warning("config_model_costs_skipped", model=model,
+                            reason="no live row carries this model id")
+                result["costs_skipped"] += 1
+                continue
         for row in rows:
             if cin is not None:
                 row.cost_in_per_mtok = float(cin)
@@ -502,9 +575,8 @@ async def _apply_costs(db: AsyncSession, section: Any, result: dict[str, int]) -
             if cout is not None:
                 row.cost_out_per_mtok = float(cout)
             db.add(row)
-        if rows:
-            await db.commit()
-            result["costs_updated"] += len(rows)
+        await db.commit()
+        result["costs_updated"] += len(rows)
 
 
 async def _apply_capabilities(
@@ -572,7 +644,13 @@ async def _apply_capabilities(
 
 
 async def apply_config(cfg: dict[str, Any], *, admin_id: int) -> dict[str, int]:
-    """Apply an imported config document. Additive/idempotent; returns per-section counts."""
+    """Apply an imported config document. Additive/idempotent; returns per-section counts.
+
+    The counts distinguish what landed from what was refused: `costs_skipped` and
+    `capabilities_skipped` (#253, #144) are entries this instance could not attach a row to yet —
+    a server that is not registered here, or a model no engine has advertised onto it yet. Nothing
+    is deleted, and re-importing once the fleet is online applies the refused entries instead.
+    """
     result = {
         "settings": 0,
         "servers_created": 0,
@@ -581,6 +659,7 @@ async def apply_config(cfg: dict[str, Any], *, admin_id: int) -> dict[str, int]:
         "profiles_created": 0,
         "profiles_updated": 0,
         "costs_updated": 0,
+        "costs_skipped": 0,
         "capabilities_updated": 0,
         "capabilities_skipped": 0,
     }

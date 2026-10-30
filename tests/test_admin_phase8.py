@@ -344,7 +344,7 @@ def test_config_export_import_json_and_yaml():
         exported = c.get("/admin/api/v1/config?format=json")
         assert exported.status_code == 200
         doc = exported.json()
-        assert doc["version"] == 1
+        assert doc["version"] == 2, "#253: a price now carries its server, which the version field says"
         assert doc["settings"].get("queue_per_server_factor") == 11
         assert any(s["name"] == server for s in doc["servers"])
         assert any(p["name"] == profile for p in doc["virtual_profiles"])
@@ -354,7 +354,7 @@ def test_config_export_import_json_and_yaml():
         as_yaml = c.get("/admin/api/v1/config?format=yaml")
         assert as_yaml.status_code == 200
         assert "application/x-yaml" in as_yaml.headers["content-type"]
-        assert yaml.safe_load(as_yaml.text)["version"] == 1
+        assert yaml.safe_load(as_yaml.text)["version"] == 2
 
         # Import a YAML document that adds a profile and updates a setting.
         new_profile = f"cfgvp2-{uuid.uuid4().hex[:8]}"

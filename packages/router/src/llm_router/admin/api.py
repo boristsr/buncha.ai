@@ -425,12 +425,14 @@ async def export_config(
     """Export the declarative config surface — as JSON, or YAML with ``?format=yaml`` (admin only).
 
     The document carries `version`, the runtime `settings` overrides, `servers`, `virtual_profiles`,
-    `model_costs` and `model_capabilities`. It is deliberately **not** a backup and carries no
-    secrets: no tunnel tokens, upstream engine keys, client keys, admin tokens, passwords, request
-    history or discovered-model rows. Tombstoned servers and profiles are excluded so an
-    export-then-import round trip cannot resurrect something that was deleted. Two fields are for the
-    reader only: a profile's `owner` and `share_scope` are written here and ignored on import, and
-    an imported profile belongs to the account that runs the import (§6).
+    `model_costs` and `model_capabilities`. Version 2 (#253) gives a price its server: `model_costs`
+    entries are per `(server, model)`, so two hosts of one model id keep their own numbers. It is
+    deliberately **not** a backup and carries no secrets: no tunnel tokens, upstream engine keys,
+    client keys, admin tokens, passwords, request history or discovered-model rows. Tombstoned servers
+    and profiles are excluded so an export-then-import round trip cannot resurrect something that was
+    deleted, and a price on a tombstoned row or a deleted server is excluded with it (#229). Two fields
+    are for the reader only: a profile's `owner` and `share_scope` are written here and ignored on
+    import, and an imported profile belongs to the account that runs the import (§6).
     """
     cfg = await build_config(db)
     if format == "yaml":
@@ -459,7 +461,9 @@ async def import_config(
     bound is logged as `config_server_field_skipped` and skipped while the rest of the entry still
     applies, so an exported fleet stays re-importable. Answers per-section counters — `settings`,
     `servers_created`, `servers_updated`, `servers_skipped`, `profiles_created`,
-    `profiles_updated`, `costs_updated`, `capabilities_updated`, `capabilities_skipped`.
+    `profiles_updated`, `costs_updated`, `costs_skipped`, `capabilities_updated`,
+    `capabilities_skipped`. A skipped price entry names a server this instance does not have, or a
+    model no engine has advertised onto it yet (#253): re-import once the fleet is online.
     """
     raw = await request.body()
     try:

@@ -1151,24 +1151,24 @@ Bulk, idempotent, **additive** configuration — ideal for declarative agent wor
 - `GET /config?format=json|yaml` — export the config surface (never secrets or ephemeral state).
 - `POST /config?format=json|yaml` — apply a config document. Creates missing entries and updates
   mutable fields; **never deletes**. Three behaviours an agent has to know before it trusts an import:
-  - **tunnel tokens are minted only when a server row is created** (`admin/config_io.py:329-331`). An
+  - **tunnel tokens are minted only when a server row is created** (`_apply_servers`). An
     import that matches an existing server updates fields and leaves its token alone — the opposite of
     "regenerated on import", which would silently cut a connected agent. Exports never carry a token
     (secrets are excluded), so a migrated instance must connect with `connect-instructions` plus a
     `regenerate-token` call.
-  - **a profile's `owner` and `share_scope` are export-only.** The export writes both
-    (`config_io.py:194-196`); the import creates the profile under the account doing the import and
-    applies only `strategy` and `entries` (`config_io.py:391-414`). Re-importing someone else's export
+  - **a profile's `owner` and `share_scope` are export-only.** `build_config` writes both; the import
+    creates the profile under the account doing the import and applies only `strategy` and
+    `entries` (`_apply_virtual`). Re-importing someone else's export
     into a multi-user instance does not recreate their ownership or their sharing.
-  - **an import-created server defaults `max_concurrent` to 8** (`config_io.py:310`) while
+  - **an import-created server defaults `max_concurrent` to 8** (`_apply_servers`) while
     `POST /servers` defaults it to 1 (`schemas/admin.py:140`). Pass the field explicitly when a fleet
     is being declared.
 
-Document shape (`version: 1`):
+Document shape (`version: 2`):
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "settings": { "signup_auto_approve": true },
   "servers": [
     {"name": "gpu1", "display_name": "Studio Mac", "connect_mode": "tunnel",
@@ -1181,7 +1181,7 @@ Document shape (`version: 1`):
     {"name": "fast-pool", "owner": "admin", "strategy": "fastest",
      "share_scope": "all", "entries": ["gpu1/llama-3.1-8b"]}
   ],
-  "model_costs": [ {"model": "gpu1/llama-3.1-8b", "cost_in_per_mtok": 0.1, "cost_cached_in_per_mtok": 0.02, "cost_out_per_mtok": 0.3} ],
+  "model_costs": [ {"server": "gpu1", "model": "llama-3.1-8b", "cost_in_per_mtok": 0.1, "cost_cached_in_per_mtok": 0.02, "cost_out_per_mtok": 0.3} ],
   "model_capabilities": [
     {"server": "gpu1", "model": "llama-3.1-8b",
      "declared": {"tools": true, "structured_output": false},
@@ -1193,7 +1193,7 @@ Document shape (`version: 1`):
 Profile entries are only partly declarative. `strategy` and `entries` are applied (a present
 `entries` list replaces the pool); `owner` and `share_scope` are **export-only** — a created
 profile belongs to the account running the import with the default scope, and an updated one
-keeps the sharing it already has (`config_io.py:391-414`). Set sharing through
+keeps the sharing it already has (`_apply_virtual`). Set sharing through
 `PATCH /virtual/{id}` or the page, which enforce the ownership and narrowing rules (#141).
 
 Server entries carry the #99 availability control: `model_access_mode` (`blocklist` |
@@ -1214,11 +1214,31 @@ round-trips as free text — export always includes it (`null` when the server h
 present key applies it (`""` clears it), an absent key leaves the server's label alone, so an
 import of an older export never strips a label the instance has since acquired.
 
+`model_costs` (#253, version 2) carries a price per **`(server, model)` row**, not per model id.
+Each entry names its `server` and the bare engine `model` — the same shape as the capability section
+below, and for the same reason: a price is a fact about a deployment on one box, so two hosts of one
+id may legitimately differ (a cheaper GPU, or an engine with a prompt-cache discount). Version 1
+collected entries by bare model id across every server hosting that id, which meant one number per id
+wherever it was hosted — whichever row was read last won the merge — and the import wrote that single
+number onto every row carrying the id, including a row nobody had priced. **A version 1 document is
+still read**, and read as fleet-wide: it has no server to attribute its number to, so inventing one
+would misstate more than applying it everywhere does. What version 1 no longer reaches is a tombstoned
+model row and a row on a deleted server, which is the half of the bug that billed a live server from a
+row nothing routes to (#229's rule). Export skips both, and skips a row whose three prices are all
+unset, so an export carries only prices somebody actually set. Entries are sorted by
+`(server, model)` to keep a round trip byte-stable. A bare engine id may itself contain a `/`
+(`meta-llama/Llama-3.2-3B`), which is why the entry carries the server as its own key instead of a
+`server/model` public id. An entry naming a server this instance does not have, or a model no engine
+has advertised onto it yet, is skipped and counted (`config_model_costs_skipped`, `costs_skipped`)
+rather than inventing a `ServerModel` row the engine never advertised or failing the document:
+re-import once the fleet is online and the price applies. Import reports `costs_updated` /
+`costs_skipped`.
+
 `model_capabilities` (#64 facts, #144 round-trip) carries the capability overlay — the deployment
 facts no engine endpoint can report, so a fleet exported without it would have to be re-declared by
 hand. Each entry names **both** its server and the bare engine `model`, because a declaration is
 about a model on one box: the same id hosted elsewhere is a different deployment with different
-facts, so unlike prices this section is never aggregated across servers. A present scope **replaces**
+facts, the same rule prices follow since #253. A present scope **replaces**
 that scope, exactly as `PATCH /model-capabilities/{row_id}` does — `declared: {}` clears the
 operator's tags back to "inherit the engine's answer" — and an omitted scope is left alone. Export
 only ever carries the **operator's** words: discovery owns the `embedding` key inside a door's
