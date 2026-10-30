@@ -17,6 +17,16 @@ stops two cold models' probes from colliding in one swap window, and the busy-vs
 probe-cooldown split (#181). Embeddings ride the same gate
 (#154), and the window the gate spends carrying an engine through a load is recorded on the attempt row
 as `warm_gate_ms` (#211) — outside `latency_ms`, and NULL on any attempt where the gate did not run.
+
+#226: engine, router and client all run on one event loop in this process, so a CPU-saturated
+machine delays every hop equally. Sequences here are therefore established by rendezvous — a load
+parked on an event until the test releases it — and by explicit settings with headroom, never by a
+wall-clock window: a scheduling stall of the size a loaded box produces (B6's own signature) would
+otherwise read as an engine verdict or reorder a request that was only waiting for the loop.
+Under that saturation the reproduction also caught a product race: a request queued behind a load
+and granted on the drain was admitted by the cached native read that predates the swap, dispatching
+real traffic into the window the gate exists to shield — `warmth` now forgets a cached `LOADED`
+for any model its own swap inference or Tier-3 demote says left the engine.
 """
 from __future__ import annotations
 
@@ -143,7 +153,10 @@ async def _create_server(
     return server_id
 
 
-async def _wait_models(server_id: int, timeout_s: float = 10.0) -> bool:
+async def _wait_models(server_id: int, timeout_s: float = 30.0) -> bool:
+    """Hang guard for discovery, not a timing assertion (#226): under suite load the health check
+    and model listing share the starved loop with everything else, and a 10 s bound turned a slow
+    boot into a failed test that had nothing to do with the warm guard."""
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout_s
     factory = get_session_factory()
@@ -226,6 +239,11 @@ def _make_jit_engine(
     serve_cold_real: bool = False,           # real traffic JIT-loads instead of refusing
     busy_probe_refusal: bool = False,        # a mid-swap engine refuses every new request,
     # probes included, in milliseconds — the B6 probe-vs-probe collision signature (#180)
+    park_load: dict[str, asyncio.Event] | None = None,  # model -> gate: that model's load opens
+    # only when the test releases it, so "a load is in flight" is a fact the test controls rather
+    # than a duration it hopes the machine respects (#226)
+    park_entered: asyncio.Event | None = None,  # signalled the moment a parked load begins, so a
+    # test can dispatch alongside it without racing a sleep for the probe's arrival
 ) -> FastAPI:
     """Mock single-resident-model engine. `is_probe` is decided by the router's internal
     1-token warmup payload (`_warm_probe_body` in proxy/router.py): content "warmup"
@@ -238,6 +256,7 @@ def _make_jit_engine(
         states[m] = LOADING  # the engine is already mid-swap before the router ever looks
     external_until: dict[str, float] = {}
     aborts = set(abort_first or ())
+    parks = dict(park_load or {})
     resident: str | None = next(iter(initial_loaded), None) if initial_loaded else None
     load_lock = asyncio.Lock()
 
@@ -360,6 +379,11 @@ def _make_jit_engine(
             async with load_lock:
                 if states[model] == NOT_LOADED:
                     states[model] = LOADING
+                    park = parks.get(model)
+                    if park is not None:  # the load stays open until the test releases it (#226)
+                        if park_entered is not None:
+                            park_entered.set()
+                        await park.wait()
                     await asyncio.sleep(loads[model])
                     _load(model)
                     if model in aborts:  # reports ready, then aborts the load anyway
@@ -656,8 +680,11 @@ async def test_second_probe_queued_behind_the_gate_gives_up_as_probe_busy():
     uid = uuid.uuid4().hex[:8]
     ma, mb = f"c1w-a-{uid}", f"c1w-b-{uid}"
     events: list[tuple[str, str, int]] = []
+    holding = asyncio.Event()   # the in-flight probe's load stays open until the test releases it…
+    entered = asyncio.Event()   # …and the waiter's bound therefore races only the bound (#226)
     engine_app = _make_jit_engine(
-        {ma: 0.8, mb: 0.8}, events, kind="opaque", busy_probe_refusal=True
+        {ma: 0.8, mb: 0.8}, events, kind="opaque", busy_probe_refusal=True,
+        park_load={ma: holding}, park_entered=entered,
     )
     engine, router, _key, sid, client = await _boot(engine_app, max_concurrent=2)
     try:
@@ -674,40 +701,68 @@ async def test_second_probe_queued_behind_the_gate_gives_up_as_probe_busy():
             return verdict, loop.time() - t0
 
         with _settings(warm_probe_wait_s=0.3):
-            (va, ta), (vb, tb) = await asyncio.gather(_probe_timed(ma), _probe_timed(mb))
-        # Exactly one probe ran; the other gave up behind the gate without touching the engine.
-        assert {va[1], vb[1]} == {"probed", "probe_busy"}, (va, vb)
-        t_busy, t_probed = (ta, tb) if va[1] == "probe_busy" else (tb, ta)
-        assert 0.25 <= t_busy < 0.6 < t_probed, (ta, tb)  # the bound fired, not the 45 s default
-        # Only the winner reached the engine: one collision-free probe, no refusals.
-        assert len(events) == 1 and events[0][1:] == ("probe", 200), events
-        assert events[0][0] == (mb if va[1] == "probe_busy" else ma), events
+            task_a = asyncio.create_task(_probe_timed(ma))
+            # A hang guard, not a timing bound: the parked load is held until this test lets go.
+            await asyncio.wait_for(entered.wait(), timeout=20)
+            (vb, tb) = await _probe_timed(mb)  # queued behind the parked probe…
+            # …and it gave up at the bound, which is all the wall time here is allowed to prove.
+            assert vb == (False, "probe_busy"), vb
+            assert 0.3 <= tb < 45.0, tb  # the bound fired, not the shipped 45 s default
+            assert not events, events  # the loser never touched the busy engine
+            holding.set()
+            (va, ta) = await task_a
+        # Exactly one probe ran, collision-free, and the waiter gave up while it was still open.
+        assert va[1] == "probed", va
+        assert len(events) == 1 and events[0] == (ma, "probe", 200), events
+        assert tb < ta, (ta, tb)
     finally:
         await _teardown(client, engine, router)
 
 
-async def test_warm_dispatches_are_not_gated_by_a_probe_holding_the_engine():
-    """#180 gates probes only, never dispatch: B6 served warm-model traffic alongside
-    in-flight loads with zero engine faults, and gating the resident model would starve
-    good traffic through every single load."""
+async def test_warm_traffic_queues_behind_a_load_and_rechecks_on_the_drain():
+    """#180 gates probes only, never dispatch: traffic for the resident model is refused
+    by no gate — on a busy single-model server it queues behind the load (#98's drain
+    rule) and is served when it drains. #226's reproduction showed the drain grant is the
+    dangerous moment: the cached native read predates the swap, still spells the resident
+    model `LOADED`, and admits the queued request's dispatch straight into the swap window
+    (the load-average-81 failure: warm traffic answered 500 "model is loading").
+    `warmth` must therefore forget a cached LOADED for any model its own swap inference
+    evicted. The load is parked on an event so the queue, the swap and the drain happen in
+    this order whatever the machine's scheduling does — no sleep, no elapsed assertion."""
     uid = uuid.uuid4().hex[:8]
     warm, cold = f"c1h-{uid}", f"c1g-{uid}"
     events: list[tuple[str, str, int]] = []
+    holding = asyncio.Event()   # the cold load stays open until the test releases it…
+    entered = asyncio.Event()   # …and the probe's arrival is a fact, not a sleep race
     engine_app = _make_jit_engine(
-        {warm: 0.02, cold: 0.8}, events, kind="lmstudio", initial_loaded={warm}
+        {warm: 0.02, cold: 0.02}, events, kind="lmstudio", initial_loaded={warm},
+        park_load={cold: holding}, park_entered=entered,
     )
     engine, router, key, _sid, client = await _boot(engine_app, max_concurrent=2)
     try:
-        task_warm = asyncio.create_task(_chat(client, key, warm))
-        await asyncio.sleep(0.05)  # the cold model's probe starts while the warm request is served
+        r0 = await _chat(client, key, warm)       # resident model: served, verdict learned
+        assert r0.status_code == 200, r0.text
         task_cold = asyncio.create_task(_chat(client, key, cold))
-        r_warm, r_cold = await asyncio.gather(task_warm, task_cold)
-        assert r_warm.status_code == 200 and r_cold.status_code == 200, (r_warm.text, r_cold.text)
-        # The resident model finished while the cold model's probe was still carrying its load.
-        i_warm = next(i for i, ev in enumerate(events) if ev == (warm, "real", 200))
-        i_probe = next(i for i, ev in enumerate(events) if ev == (cold, "probe", 200))
-        assert i_warm < i_probe, events
-        assert r_warm.elapsed.total_seconds() < 0.4 < r_cold.elapsed.total_seconds()
+        # A hang guard, not a timing bound: the parked load is held until this test lets go,
+        # and the warm request therefore queues while the engine is verifiably mid-load.
+        await asyncio.wait_for(entered.wait(), timeout=20)
+        task_warm = asyncio.create_task(_chat(client, key, warm))
+        holding.set()
+        r_cold, r_warm = await asyncio.gather(task_cold, task_warm)
+        assert r_cold.status_code == 200, r_cold.text
+        # The drain must not ride the stale verdict into the swap window. Without #226's
+        # cache correction this is the 500: dispatch admitted on a cached read that predates
+        # the swap, engine has already evicted the model.
+        assert r_warm.status_code == 200, r_warm.text
+        assert _kinds(events) == [
+            (warm, "real"),    # resident before anything else arrived
+            (cold, "probe"),   # the parked load completed after the release
+            (cold, "real"),
+            (warm, "probe"),   # drained behind the load, re-verified: the cached LOADED is gone
+            (warm, "real"),
+        ], events
+        assert not [ev for ev in events if ev[1] == "real" and ev[2] >= 400], events
+        # Client traffic never landed in the swap window — the guard's whole contract.
     finally:
         await _teardown(client, engine, router)
 
@@ -736,10 +791,15 @@ async def test_instant_probe_failure_takes_the_short_busy_cooldown_and_reprobes_
     )
     engine, router, key, _sid, client = await _boot(engine_app, max_concurrent=1)
     try:
-        with _settings(warm_busy_cooldown_s=0.4):
+        # Explicit knobs with headroom (#226): the probe refusal is answered in milliseconds by
+        # the mock, but a saturated box adds its scheduling delay on top of that round trip, and
+        # the default 150 ms boundary would read the *machine's* stall as a slow load failure —
+        # the full 30 s cooldown instead of the short one this test exists to prove. The gap the
+        # sequence relies on is the router's own cooldown (1 s), not scheduling luck.
+        with _settings(warm_busy_cooldown_s=1.0, warm_instant_failure_ms=800):
             r1 = await _chat(client, key, cold)
             r2 = await _chat(client, key, cold)  # immediate retry: still inside the short cooldown
-            await asyncio.sleep(0.55)
+            await asyncio.sleep(1.3)
             r3 = await _chat(client, key, cold)  # cooldown expired: a second probe must reach the engine
         for r in (r1, r2, r3):
             assert r.status_code == 503 and r.json()["error"]["code"] == "model_warming", r.text
@@ -797,8 +857,11 @@ async def test_fast_4xx_probe_is_inconclusive_real_request_still_served():
     )
     engine, router, key, _sid, client = await _boot(engine_app)
     try:
-        r1 = await _chat(client, key, model)
-        r2 = await _chat(client, key, model)
+        # `warm_instant_failure_ms` widened with headroom (#226), so the classification below
+        # measures the engine's ~instant refusal and not a scheduling stall on a loaded machine.
+        with _settings(warm_instant_failure_ms=800):
+            r1 = await _chat(client, key, model)
+            r2 = await _chat(client, key, model)
         assert r1.status_code == 200 and r2.status_code == 200, (r1.text, r2.text)
         assert _kinds(events) == [
             (model, "probe"), (model, "real"),   # refused probe → real served anyway
@@ -846,8 +909,12 @@ async def test_instant_upstream_5xx_demotes_warm_verdict_for_recheck():
     engine_app = _make_jit_engine({model: 0.35}, events, kind="opaque", abort_first={model})
     engine, router, key, _sid, client = await _boot(engine_app)
     try:
-        r1 = await _chat(client, key, model)
-        r2 = await _chat(client, key, model)
+        # Tier 3's demote hook keys on `latency_ms <= warm_instant_failure_ms`; with headroom
+        # (#226) a saturated loop cannot delay the 500 past the boundary and skip the demote,
+        # which would leave r2 riding the stale warm verdict into a second swap-window 500.
+        with _settings(warm_instant_failure_ms=800):
+            r1 = await _chat(client, key, model)
+            r2 = await _chat(client, key, model)
         assert r1.status_code == 500 and "error" in r1.json(), r1.text  # passthrough
         assert r2.status_code == 200, r2.text
         assert _kinds(events) == [

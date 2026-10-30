@@ -15,6 +15,10 @@ that first request:
   other models: serving X means the engine swapped away from them), an instant upstream
   5xx demotes the model so the next arrival re-checks before sending real traffic.
 
+Both inferences also correct the cached native read (#226): a cached `LOADED` for a model
+this module just learned was swapped out is a lie that admits real traffic into the swap
+window, which is the one thing the gate exists to prevent.
+
 While a probe is in flight the scheduler's probing gate (#98's per-server queue) blocks
 slot grants for that model, so same-model waiters queue through the load instead of
 landing in it. The gate is per model, but the swap window is per engine: warm probes are
@@ -88,6 +92,27 @@ def reset() -> None:
     _probe_gates.clear()
 
 
+def _forget_native(server_id: int, models: list[str]) -> None:
+    """Correct a cached native read for models the router *knows* are no longer resident (#226).
+
+    A cached `LOADED` is the answer that admits real traffic past the gate without a fresh read.
+    When the swap inference evicts a model (serving X on a single-model engine) or a Tier-3
+    instant refusal demotes one, that cached claim predates the swap and is a lie — leaving it in
+    place is how a request queued behind a load got its drain grant dispatched straight into the
+    swap window (the load-average-81 500 this ticket reproduces). Only models the router itself
+    observed leaving the engine are rewritten; the entry's fetch time is untouched, so the
+    engine's next real read still arrives on the `warm_state_cache_s` schedule.
+    """
+    entry = _native.get(server_id)
+    if entry is None or entry[1] is None:
+        return  # opaque engine: no native map to correct
+    fetched, states = entry
+    _native[server_id] = (
+        fetched,
+        {m: (NOT_LOADED if m in models else s) for m, s in states.items()},
+    )
+
+
 def _confirm(server_id: int, model: str, single_model: bool) -> list[str]:
     """Mark `model` warm; return the models the swap inference evicted."""
     settings = get_settings()
@@ -101,6 +126,7 @@ def _confirm(server_id: int, model: str, single_model: bool) -> list[str]:
     evicted = [k[1] for k in _warm if k[0] == server_id and k[1] != model]
     for key in [k for k in _warm if k[0] == server_id and k[1] != model]:
         _warm.pop(key, None)
+    _forget_native(server_id, evicted)  # #226: the cached read must not contradict this
     return evicted
 
 
@@ -164,6 +190,10 @@ def demote(server_id: int, model: str) -> None:
     """Router hook (Tier 3): an instant upstream 5xx is the swap-window signature —
     forget the warm verdict so the next arrival re-checks (or probes) first."""
     _warm.pop((server_id, model), None)
+    # #226: without this the cached native read would answer the *next* arrival with the
+    # same LOADED that just produced the 500, re-admitting it into the window until the
+    # cache expires — the refusal storm the guard exists to prevent, repeated on a lie.
+    _forget_native(server_id, [model])
     # #227 rule 4: the refusal proves the model was not resident enough to serve — that is what
     # the column is for. It does not prove a load is in progress, so this stores `unloaded` and
     # not `loading`: an engine that 500s instantly for some other reason must not be recorded
