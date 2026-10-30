@@ -1194,8 +1194,9 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             # #233: this engine has already answered "no such route" for this path, and the answer is
             # remembered in memory. Skipping it before the slot is grabbed costs no queue time, no
             # engine round trip and no requestlog row, and leaves the fault budget for servers that
-            # could answer. The fingerprint cycle forgets it (#64's cadence) and so does `GAP_TTL_S`,
-            # so an engine that gained the route in an upgrade is tried again on its own.
+            # could answer. Nothing ages it out (#233, maintainer's decision): the engine verdict being
+            # re-derived is what drops it — with a different family or version, or because an operator
+            # pressed Refresh models — so a steady server keeps the answer and keeps not asking.
             gap_skipped = True
             continue
         resolved = ch.model if requested is not None else None

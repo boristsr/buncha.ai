@@ -1,6 +1,6 @@
-"""In-memory memory of "this engine answered: no such route" (#233).
+"""In-memory memory of "this engine answered: no such route" (#233, #234).
 
-An engine that does not mount ``/v1/audio/speech`` says so with a 404. Until now that answer went into
+An engine that does not mount ``/v1/audio/speech`` says so with a 404. Until #233 that answer went into
 the request log and was then forgotten, so every later request for that route on that server paid the
 round trip again — and with the two-attempt budget two such engines could spend the whole budget and
 never reach a third that did implement the route. Nothing else in the router can carry the fact: the
@@ -17,28 +17,24 @@ So this is a convenience memory, not a fact, and it is deliberately small:
   gave. A refusal the router raised records nothing;
 * read to skip a candidate before its slot is grabbed, so a known gap costs no queue time and no
   engine round trip;
-* forgotten on the engine-fingerprint cycle — the same cadence that re-derives the engine family,
-  #192's protocol claim and #64's door observations — because that is the moment the engine's
-  deployment, and therefore its route table, is re-derived;
-* also aged out by a TTL. A fingerprint cycle is rare (first discovery, or an operator's forced
-  refresh), and an engine upgrade can add a route without anyone noticing, so the memory must not be
-  the reason a working server stays excluded indefinitely;
+* **kept until something says the engine's route table may have moved** — the maintainer's decision on
+  #233 (2026-10-30), replacing the 15-minute timeout this module first shipped with. A gap is dropped
+  when the engine verdict is re-derived and the engine family or version actually changed
+  (``forgotten_version``), when a forced re-probe re-derives it with nothing changed
+  (``forgotten_refresh``: an operator's *Refresh models*, or a tunnel agent reconnecting to its engine
+  and re-probing), when the server row is deleted (``forgotten_reset``), and when that path answers
+  with something other than a gap (``route_answered``). Nothing ages out on a clock;
 * kept *un-believed* rather than silently deleted: every drop records why it happened, so the attempt
   row that rediscovery produces can say whether the router had never tried this pair or had known and
-  forgotten (#234 Part 2). That is what turns the Requests page into the answer to "why was this sent
+  forgot it (#234 Part 2). That is what turns the Requests page into the answer to "why was this sent
   to a host that cannot do it";
 * never written to disk. A restart forgets everything — the gaps and the reasons they were forgotten,
-  since a new process has no history to explain (#234 Part 2). That is the point: this is routing load
-  shaving, not an observation worth a schema change (#248 decides where that lives).
+  since a new process has no history to explain (#234 Part 2). #248 decides where the durable version
+  lives, and #254 records what to watch now that nothing ages out on a clock.
 """
 from __future__ import annotations
 
 import time
-
-# How long one engine's "no such route" answer is believed. Long enough that a chatty client hitting
-# the same gap repeatedly stops paying for it, short enough that an engine which gained the route in an
-# upgrade is tried again on its own without an operator forcing a re-probe.
-GAP_TTL_S = 900
 
 # The ledger classes that mean "this engine has no such route" rather than "this engine is broken",
 # spelled once here so routing writes and analytics reads cannot drift apart (#234). Both are failover
@@ -63,11 +59,16 @@ GAP_KNOWN = "known"                          # the answer arrived while this att
 GAP_NEVER_TRIED = "never_tried"              # this server has never answered "no such route" on this path
 GAP_ROUTE_ANSWERED = "route_answered"        # its last answer on this path was something else: the route
                                              # was there and is gone again (an engine change, not our memory)
-GAP_FORGOT_FINGERPRINT = "forgotten_fingerprint"  # the engine-fingerprint cycle dropped the memory
-GAP_FORGOT_TTL = "forgotten_ttl"             # GAP_TTL_S aged it out: the engine may have gained the route
+GAP_FORGOT_VERSION = "forgotten_version"     # a re-fingerprint reported a different engine family or
+                                             # version (#87): the deployment moved, so its route table
+                                             # may have moved with it
+GAP_FORGOT_REFRESH = "forgotten_refresh"     # a forced re-probe re-derived the engine verdict and found
+                                             # the same engine: an operator's Refresh models, or a tunnel
+                                             # agent reconnecting. The memory went because it was asked
+                                             # to, not because anything moved
 GAP_FORGOT_RESET = "forgotten_reset"         # the server row was deleted, so its memory went with it
-GAP_REASONS = frozenset({GAP_KNOWN, GAP_NEVER_TRIED, GAP_ROUTE_ANSWERED, GAP_FORGOT_FINGERPRINT,
-                         GAP_FORGOT_TTL, GAP_FORGOT_RESET})
+GAP_REASONS = frozenset({GAP_KNOWN, GAP_NEVER_TRIED, GAP_ROUTE_ANSWERED, GAP_FORGOT_VERSION,
+                         GAP_FORGOT_REFRESH, GAP_FORGOT_RESET})
 
 
 class RouteGapTable:
@@ -88,41 +89,39 @@ class RouteGapTable:
         """Record an engine's own "no such route" answer for ``path`` on ``server_id``.
 
         Re-learning a gap also clears the *forgotten* marker for that pair: from now on the router
-        knows again, so a later expiry reports `forgotten_ttl` afresh rather than repeating an older
-        reason (#66 — one row states one fact, not the history of how it got there).
+        knows again, so a later drop reports its own reason afresh rather than repeating an older one
+        (#66 — one row states one fact, not the history of how it got there).
         """
         self._by_server.setdefault(server_id, {})[path] = now if now is not None else time.monotonic()
         self._forgotten.get(server_id, {}).pop(path, None)
 
-    def has(self, server_id: int, path: str, *, now: float | None = None,
-            ttl_s: int | None = None) -> bool:
+    def has(self, server_id: int, path: str) -> bool:
         """Whether this server is currently known to have no ``path``.
 
-        ``now`` / ``ttl_s`` are injectable so expiry is testable without waiting; production callers
-        pass neither and get the wall clock plus ``GAP_TTL_S``.
-
-        An entry that ages out is moved to the forgotten ledger with `forgotten_ttl`, which is what
-        lets the next attempt on that pair say that the router knew and stopped believing it — the
-        re-probe is deliberate, not an accident of memory.
+        There is no clock on this answer (#233, maintainer's decision 2026-10-30): an entry stands
+        until an event drops it — a changed engine verdict, a forced re-probe, a deleted server row, or
+        the path answering with something else. A skipped candidate logs no row, so the drop reason is
+        what the next attempt reports through :meth:`why_unknown`.
         """
-        gaps = self._by_server.get(server_id)
-        if not gaps:
-            return False
-        seen = gaps.get(path)
-        if seen is None:
-            return False
-        current = now if now is not None else time.monotonic()
-        if current - seen > (ttl_s if ttl_s is not None else GAP_TTL_S):
-            self._drop(server_id, path, GAP_FORGOT_TTL, current)
-            return False
-        return True
+        return path in (self._by_server.get(server_id) or {})
 
-    def forget(self, server_id: int, *, reason: str = GAP_FORGOT_FINGERPRINT,
-               now: float | None = None) -> None:
-        """Drop everything believed about one server: its engine was just re-fingerprinted."""
+    def forget(self, server_id: int, *, reason: str = GAP_FORGOT_REFRESH,
+               now: float | None = None) -> int:
+        """Drop everything believed about one server, and return how many pairs went.
+
+        Called from the discovery cycle (#233): the engine verdict is being re-derived, which is the
+        only moment its route table can honestly be said to have moved. ``reason`` says which kind of
+        re-derivation this was — :data:`GAP_FORGOT_VERSION` when the detected family or version differs
+        from the stored one, :data:`GAP_FORGOT_REFRESH` when it did not and somebody simply asked for
+        a fresh probe. The count exists so the cycle can log that it cleared something; zero is the
+        ordinary case and records nothing.
+        """
         current = now if now is not None else time.monotonic()
+        dropped = 0
         for path in list(self._by_server.get(server_id, {})):
             self._drop(server_id, path, reason, current)
+            dropped += 1
+        return dropped
 
     def clear(self) -> None:
         """Drop everything this process believes, forgotten markers included.
@@ -152,8 +151,7 @@ class RouteGapTable:
         self._forgotten.setdefault(server_id, {})[path] = (
             GAP_ROUTE_ANSWERED, now if now is not None else time.monotonic())
 
-    def why_unknown(self, server_id: int, path: str, *, now: float | None = None,
-                    ttl_s: int | None = None) -> str:
+    def why_unknown(self, server_id: int, path: str) -> str:
         """Why this pair was not being skipped at dispatch — the attempt row's `gap_reason` (#234).
 
         Read *before* the gap answer is `note`d, so it describes the router's state at the moment it
@@ -161,11 +159,8 @@ class RouteGapTable:
         it while this attempt was in flight — which is the honest reading of a row that says the engine
         was asked anyway.
         """
-        current = now if now is not None else time.monotonic()
-        limit = ttl_s if ttl_s is not None else GAP_TTL_S
-        seen = (self._by_server.get(server_id) or {}).get(path)
-        if seen is not None:
-            return GAP_FORGOT_TTL if current - seen > limit else GAP_KNOWN
+        if path in (self._by_server.get(server_id) or {}):
+            return GAP_KNOWN
         marker = (self._forgotten.get(server_id) or {}).get(path)
         if marker is not None:
             return marker[0]

@@ -328,7 +328,9 @@ class RequestLog(SQLModel, table=True):
     error_class: str | None = None
     # Why the router asked a server that had no such route (#234 Part 2): see `proxy.route_gaps`'s
     # `GAP_REASONS` — `never_tried`, `route_answered` (its last answer on that path was not a gap),
-    # `forgotten_fingerprint`, `forgotten_ttl`, `forgotten_reset`, or `known`. Populated only on a
+    # `forgotten_version` (a re-fingerprint reported a different engine family or version),
+    # `forgotten_refresh` (a forced re-probe found the same engine), `forgotten_reset`, or `known`.
+    # Populated only on a
     # gap-shaped `error_class`, so NULL means either "this attempt is not a route gap" or "written by a
     # router that did not record it" — the two are not distinguishable from the row alone, and neither
     # is a value to invent (#66). A candidate whose gap was remembered is skipped before dispatch and

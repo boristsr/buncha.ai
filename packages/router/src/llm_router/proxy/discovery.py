@@ -30,7 +30,7 @@ from .engine_fingerprint import fingerprint_engine
 from .engine_state import load_state_from
 from .engines import ProbeCache, adapter_for, enriches, normalize_capabilities
 from .protocols import ANTHROPIC, detect_protocols, probe_door_capabilities
-from .route_gaps import GAP_FORGOT_FINGERPRINT, route_gaps
+from .route_gaps import GAP_FORGOT_REFRESH, GAP_FORGOT_VERSION, route_gaps
 from .transport import build_client
 
 _READY = {"ready", "loaded", "running", "online"}
@@ -240,6 +240,8 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
         if server is None:
             return False
         cached_engine = server.engine_type
+        # #233: the stored verdict is also what decides whether a re-derivation *moved* the engine.
+        cached_version = server.engine_version
         need_fingerprint = force_reprobe or cached_engine in (None, EngineType.unknown.value)
         cached_rows = (
             await session.exec(select(ServerModel).where(ServerModel.server_id == server_id))
@@ -299,10 +301,26 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
             engine_type, engine_version, router_signals = await fingerprint_engine(client, entries, probe)
             # #233: the route-gap memory is probe-owned in the same sense as the two columns below —
             # it is an engine's answer about its own route table, which changes when its deployment
-            # changes and never between those events. So this cadence is what forgets it: an engine
-            # upgraded into having /v1/audio/speech is tried again as soon as it is re-fingerprinted,
-            # rather than staying skipped until somebody forces a refresh.
-            route_gaps.forget(server_id, reason=GAP_FORGOT_FINGERPRINT)
+            # changes and never between those events. Nothing on this table ages out on a clock (the
+            # maintainer's decision on #233 replaced the 15-minute timeout): this cycle is what drops
+            # it, and the reason says which kind of re-derivation this was. A detected family or version
+            # that differs from the stored one means the deployment moved and its route table may have
+            # moved with it; a re-probe that found the same engine means an operator pressed *Refresh
+            # models*, or a tunnel agent reconnected and re-read its engine, and the memory goes because
+            # it was asked to. Ordinary health cycles never fingerprint a known engine, so a steady
+            # server keeps its gaps and stops paying for the round trip.
+            engine_moved = engine_type != cached_engine or engine_version != cached_version
+            dropped = route_gaps.forget(
+                server_id,
+                reason=GAP_FORGOT_VERSION if engine_moved else GAP_FORGOT_REFRESH,
+            )
+            if dropped:
+                log.info(
+                    "discovery_gap_memory_cleared", server_id=server_id, dropped=dropped,
+                    reason=GAP_FORGOT_VERSION if engine_moved else GAP_FORGOT_REFRESH,
+                    engine_type=engine_type, engine_version=engine_version,
+                    stored_engine=cached_engine, stored_version=cached_version,
+                )
             # #192: the same cycle records which *wire protocols* the origin itself answers.
             # Routing is same-protocol pass-through, so this set decides which clients may
             # use this server at all (the eligibility filter's protocol half). The probes are

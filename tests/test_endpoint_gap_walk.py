@@ -36,7 +36,7 @@ from llm_router.main import app as router_app
 from llm_router.models import ClientKey, ConnectMode, KeyPriority, RequestLog, Server, ShareScope, User
 from llm_router.proxy.discovery import discover_server
 from llm_router.proxy.route_gaps import (
-    GAP_FORGOT_FINGERPRINT,
+    GAP_FORGOT_REFRESH,
     GAP_NEVER_TRIED,
     GAP_ROUTE_ANSWERED,
     route_gaps,
@@ -288,11 +288,11 @@ async def test_a_fault_still_costs_first_candidate_plus_one_failover():
         await _shutdown(*engines, router)
 
 
-async def test_a_known_gap_is_skipped_for_every_client_until_the_engine_is_re_fingerprinted():
+async def test_a_known_gap_is_skipped_for_every_client_until_the_engine_is_re_probed():
     """The memory is per server, not per client: a second key with no pin is served without ever asking
     the incapable host, so no slot, no round trip and no attempt row are spent. Forgetting it is the
-    engine-fingerprint cycle — a forced re-probe is what an operator presses after an upgrade — and a
-    re-probed server is asked again."""
+    forced re-probe — what an operator presses after an upgrade (#233 dropped the timeout, so nothing
+    else clears it) — and a re-probed server is asked again."""
     gap_port, good_port, router_port = (_free_port() for _ in range(3))
     engines = [await _start(chat_only_app, gap_port), await _start(tts_app, good_port)]
     router = await _start(router_app, router_port)
@@ -318,7 +318,7 @@ async def test_a_known_gap_is_skipped_for_every_client_until_the_engine_is_re_fi
         assert len(_served(rows)) == 2
         assert all(r.server_id == good_id for r in _served(rows))
 
-        # The fingerprint cycle forgets it, so an engine upgraded into having the route is asked again.
+        # A forced re-probe clears it, so an engine upgraded into having the route is asked again.
         await discover_server(gap_id, force_reprobe=True)
         assert not route_gaps.has(gap_id, SPEECH)
 
@@ -328,7 +328,9 @@ async def test_a_known_gap_is_skipped_for_every_client_until_the_engine_is_re_fi
         assert len(gaps) == 2
         # #234 Part 2: the row says the router *had* known and the re-probe dropped it, which is the
         # difference between "we asked a host we never asked" and "we asked because the engine changed".
-        assert gaps[1].gap_reason == GAP_FORGOT_FINGERPRINT
+        # The mock engine reports the same floor verdict on both cycles, so this is a re-probe rather
+        # than an engine change — see tests/test_gap_invalidation_events.py for the version half.
+        assert gaps[1].gap_reason == GAP_FORGOT_REFRESH
     finally:
         route_gaps.clear()
         await _shutdown(*engines, router)
