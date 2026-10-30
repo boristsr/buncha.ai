@@ -558,11 +558,12 @@ the grantee. It does not make it theirs to inspect. One rule, `analytics.sees_se
   /admin/api/v1/servers/{foreign_id}` keeps its `404` (`_get_owned`), so a grantee cannot read a
   foreign server's settings, engine URL, key state or model list through the API at all.
 - **Web pages:** the dashboard, Servers and Analytics render a non-owned row's live cells as
-  `not shown to you` and its measured columns as an em dash, tag it `shared` **without the owner's
-  username**, and drop its `single-model` badge. A foreign server's model list is reduced to the
-  ids plus `routable` / `hidden` — no load state, context length, capabilities, cost or
-  tokens/sec — and its *Recent errors (24h)* table is not rendered. An **admin** sees all of it,
-  including which user owns the server (`shared · <username>`), because admins act on the fleet.
+  `not shown to you` and its measured columns as `*` (#230 — an em dash is reserved for "nothing in
+  the window to measure", so a withheld figure cannot read as an unmeasured one), tag it `shared`
+  **without the owner's username**, and drop its `single-model` badge. A foreign server's model list
+  is reduced to the ids plus `routable` / `hidden` — no load state, context length, capabilities,
+  cost or tokens/sec — and its *Recent errors (24h)* table is not rendered. An **admin** sees all of
+  it, including which user owns the server (`shared · <username>`), because admins act on the fleet.
 - **Other tenants in a server owner's window:** an owner's analytics scope includes requests other
   accounts made on their servers, because the counts, tokens and timings *are* their load. What is
   theirs is the traffic; what is not is the identity behind it (#206). `/analytics/users` and

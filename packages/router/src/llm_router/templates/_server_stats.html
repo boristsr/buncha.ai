@@ -25,6 +25,18 @@ are stated in the column labels. `analytics.PER_SERVER_STATS` is the matching fi
 {% macro speed_entry(prefill, decode, output, samples, decode_samples, output_samples, min_samples, min_text_tokens, window_hours) %}{% if samples < min_samples %}<span class="muted" title="Needs {{ min_samples }} served requests in the last {{ window_hours }} h before an average is worth showing — this group has {{ samples }}. One quick request cannot rank a server, and an engine that merely has no traffic is not a slow one (#216).">cold</span>{% else %}{{ prefill | nsep }} / {{ rate_or_reason(decode, decode_samples, min_samples, min_text_tokens, window_hours) }} / {{ rate_or_reason(output, output_samples, min_samples, min_text_tokens, window_hours) }}{% endif %}{% endmacro %}
 {% macro speed_cell(sp, min_samples, min_text_tokens, window_hours) %}{{ speed_entry(sp.prefill_tps if sp else none, sp.decode_tps if sp else none, sp.output_tps if sp else none, sp.samples if sp else 0, sp.decode_samples if sp else 0, sp.output_samples if sp else 0, min_samples, min_text_tokens, window_hours) }}{% endmacro %}
 
+{# #230: a figure kept from the reader gets its own marker, `*`, and the em dash keeps exactly one
+   meaning — "there is nothing to measure here yet".
+
+   Before this, a grantee's withheld windowed cells printed the same em dash as an unmeasured rate on
+   an owned row, so one glyph carried two opposite statements and only the legend said which was
+   which. `cold`, `no text` and `not shown to you` already had their own words for the same reason
+   (#216, #230); the numeric cells were the last ones without one. A marker rather than a phrase
+   because these columns are narrow and right-aligned: prose in nine cells would widen the table and
+   make a quiet own server look like a shared one. The tooltip says the reason on the spot, and the
+   legend names both markers so the page cannot disagree with itself. #}
+{% macro withheld() %}<span class="muted" title="Not shown to you (#206): this figure is part of how someone else's engine is running, so the router does not send it to you. It is withheld, not zero, and not a rate the window failed to measure.">*</span>{% endmacro %}
+
 {% macro stats_table(server_rows, window_hours, min_samples, min_text_tokens, only=None) %}
   {# `only` restricts the table to a set of server ids (the Servers page renders the stats of the
      servers its filters actually left visible, so the table and the cards below it always agree). #}
@@ -94,24 +106,24 @@ are stated in the column labels. `analytics.PER_SERVER_STATS` is the matching fi
                   <span class="muted" title="Not shown to you (#206): which model someone else's engine is batching right now, and whether its queue is gated (#98).">not shown to you</span>
                 {% endif %}
               </td>
-              <td class="num">{{ '—' if not detail else s.requests | nsep }}</td>
+              <td class="num">{% if not detail %}{{ withheld() }}{% else %}{{ s.requests | nsep }}{% endif %}</td>
               <td class="num">
-                {% if not detail %}—{% else %}{{ s.errors | nsep }}
+                {% if not detail %}{{ withheld() }}{% else %}{{ s.errors | nsep }}
                 <span class="muted">{{ '%.1f%%' % (s.error_rate * 100) if s.error_rate is not none else '—' }}</span>{% endif %}
               </td>
               {#- #234: a capability fact beside the fault count, deliberately not merged into it —
                   the rate above stays the server's fault rate, so a chat-only host asked for speech
                   reads clean on the column an operator judges a machine by. -#}
-              <td class="num">{{ '—' if not detail else s.unsupported | nsep }}</td>
-              <td class="num">{% if not detail %}—{% else %}{{ s.prompt_tokens | nsep }} / {{ s.completion_tokens | nsep }}{% endif %}</td>
-              <td class="num">{% if not detail %}—{% else %}{{ s.avg_queue_wait_ms | nsep }} / {{ s.avg_ttft_ms | nsep }} / {{ s.avg_latency_ms | nsep }}{% endif %}</td>
+              <td class="num">{% if not detail %}{{ withheld() }}{% else %}{{ s.unsupported | nsep }}{% endif %}</td>
+              <td class="num">{% if not detail %}{{ withheld() }}{% else %}{{ s.prompt_tokens | nsep }} / {{ s.completion_tokens | nsep }}{% endif %}</td>
+              <td class="num">{% if not detail %}{{ withheld() }}{% else %}{{ s.avg_queue_wait_ms | nsep }} / {{ s.avg_ttft_ms | nsep }} / {{ s.avg_latency_ms | nsep }}{% endif %}</td>
               {#- #216: the triple names its missing gate instead of printing three dashes; the
-                  withheld case keeps an em dash, which is a different statement (#206). -#}
-              <td class="num">{% if not detail %}—{% else %}{{ speed_entry(s.prefill_tps, s.decode_tps, s.output_tps, s.speed_samples, s.speed_decode_samples, s.speed_output_samples, min_samples, min_text_tokens, window_hours) }}{% endif %}</td>
-              <td class="num">{% if not detail %}—{% else %}{{ s.ewma_ttfb_ms | nsep }} / {{ s.ewma_latency_ms | nsep }}{% endif %}</td>
-              <td class="num">{{ '—' if not detail else s.ewma_tps | nsep }}</td>
+                  withheld case reads `*` (#230), which is a different statement again (#206). -#}
+              <td class="num">{% if not detail %}{{ withheld() }}{% else %}{{ speed_entry(s.prefill_tps, s.decode_tps, s.output_tps, s.speed_samples, s.speed_decode_samples, s.speed_output_samples, min_samples, min_text_tokens, window_hours) }}{% endif %}</td>
+              <td class="num">{% if not detail %}{{ withheld() }}{% else %}{{ s.ewma_ttfb_ms | nsep }} / {{ s.ewma_latency_ms | nsep }}{% endif %}</td>
+              <td class="num">{% if not detail %}{{ withheld() }}{% else %}{{ s.ewma_tps | nsep }}{% endif %}</td>
               <td class="num">
-                {% if not detail %}—{% else %}{{ '%.0f%%' % (s.pin_hit_rate * 100) if s.pin_hit_rate is not none else '—' }}
+                {% if not detail %}{{ withheld() }}{% else %}{{ '%.0f%%' % (s.pin_hit_rate * 100) if s.pin_hit_rate is not none else '—' }}
                 / {{ '%.0f%%' % (s.warm_ready_rate * 100) if s.warm_ready_rate is not none else '—' }}{% endif %}
               </td>
             </tr>
@@ -138,8 +150,10 @@ are stated in the column labels. `analytics.PER_SERVER_STATS` is the matching fi
     number, 0.0 included. A server with no traffic shows zeroes rather than vanishing: silence is a
     fact about it. Out-of-queue refusals are counted fleet-wide, never against a server.
     On a server shared with you (#206) its owner's capacity, load and windowed numbers are
-    withheld: live cells read <em>not shown to you</em> and measured columns read an em dash — a
-    figure kept from you, never a zero claiming an idle engine.
+    withheld: live cells read <em>not shown to you</em> and measured columns read <strong>*</strong>,
+    which is a figure kept from you and never a zero claiming an idle engine. An em dash means only
+    the other thing — nothing in the window to measure, or nothing loaded (#230) — so the two
+    statements cannot read as one another.
     <strong>Errors</strong> counts the attempts that failed and are the engine's or the router's fault
     (an engine's own 4xx or 5xx, a transport failure where it never answered, a failed warm-up probe);
     <strong>Unsupported</strong> counts the attempts an engine answered "no such route" to (#234).

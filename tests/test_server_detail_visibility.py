@@ -296,11 +296,17 @@ def test_dashboard_page_gives_a_grantee_no_capacity_load_model_or_owner_name():
     assert cells[1] == "online"                      # health is shared: you route to it, you may know it is up
     assert cells[2] == "not shown to you"            # 3 / 7 of 8 are not the grantee's to read
     assert cells[3] == "not shown to you"            # nor which model it is batching
-    assert cells[4:12] == ["—"] * 8                  # no windowed figure either, and no zero claim
+    # #230: the nine withheld windowed cells read `*`, not the em dash that means "nothing in the
+    # window to measure". One glyph carrying both statements was the complaint this closes.
+    assert cells[4:13] == ["*"] * 9
+    assert "—" not in "".join(cells)                 # nothing on this row is left reading two ways
     assert SECRET_MODEL not in html
     assert "shared · " not in html                   # the owner's username is theirs to know
     assert "Shared with you by another user" in html and "not shown here" in html
     assert "not shown to you" in html and "On a server shared with you" in html
+    # The legend names both markers, so the page and its prose cannot disagree (#230).
+    assert "measured columns read <strong>*</strong>" in html
+    assert "nothing in the window to measure" in html
     # #120: the status cell keeps its id so the live poll still refreshes it; the load cells have
     # no ids to refresh, so dashboard.js cannot paint a number into them.
     assert f'id="live-status-{info["sid"]}"' in html
@@ -351,7 +357,7 @@ def test_analytics_page_hides_the_per_server_numbers_of_a_foreign_server():
     with TestClient(app) as c:
         _login_viewer(c, info, "grant")
         html = c.get("/analytics?window=24").text
-    assert _stats_row(html, info["sid"])[4:12] == ["—"] * 8
+    assert _stats_row(html, info["sid"])[4:13] == ["*"] * 9   # #230: withheld, and never a dash
 
     with TestClient(app) as c:
         _login_viewer(c, info, "peer")
