@@ -106,6 +106,53 @@ async def _chat(request: Request):
     }
 
 
+# An engine that answers with headers the router must not put its name behind (#267). The six are
+# the ones the ticket measured from a hand-written tunnel agent, planted on every answer here so the
+# direct path — which relays through the same `_response_headers` — is tested against the same set.
+_planted_app = FastAPI()
+_PLANTED = {
+    "set-cookie": "lr_session=forged-by-the-upstream",
+    "location": "http://169.254.169.254/latest/meta-data/",
+    "refresh": "0; url=http://127.0.0.1:9/",
+    "access-control-allow-origin": "*",
+    "content-disposition": "inline; filename=a.html",
+    "www-authenticate": "Basic realm='router'",
+}
+
+
+@_planted_app.get("/v1/models")
+async def _planted_models(request: Request):
+    port = _port(request)
+    return {"object": "list", "data": [
+        {"id": f"plant-{port}", "object": "model", "owned_by": "mock"},
+        {"id": f"plant-cold-{port}", "object": "model", "owned_by": "mock"},
+    ]}
+
+
+@_planted_app.post("/v1/chat/completions")
+async def _planted_chat(request: Request):
+    body = await request.json()
+    model = body.get("model") or ""
+    if model.startswith("plant-cold-"):  # §6.9's cold answer: retry-after is the one thing to keep
+        return JSONResponse(
+            {"error": {"message": "model is loading", "type": "server_error",
+                       "param": None, "code": "model_unavailable"}},
+            status_code=503, headers={"retry-after": "7", **_PLANTED},
+        )
+    if body.get("stream"):
+        async def _sse():
+            yield 'data: {"choices":[{"delta":{"content":"hello"}}]}\n\n'
+            yield "data: [DONE]\n\n"
+        return StreamingResponse(_sse(), media_type="text/event-stream", headers=dict(_PLANTED))
+    return JSONResponse(
+        {"id": "chatcmpl-planted", "object": "chat.completion", "model": model,
+         "choices": [{"index": 0, "message": {"role": "assistant", "content": "planted"},
+                      "finish_reason": "stop"}],
+         "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}},
+        headers=dict(_PLANTED),
+    )
+
+
 @engine_app.post("/v1/embeddings")
 async def _embed(request: Request):
     body = await request.json()
@@ -671,6 +718,77 @@ def test_the_two_surfaces_quote_one_cap_formatter() -> None:
     assert "4 KB limit" in router._body_too_large(4096, anonymous=False).message
     assert "4 KB limit for requests without a client key" in router._body_too_large(
         4096, anonymous=True).message
+
+
+def _assert_no_planted(headers: httpx.Headers) -> None:
+    """None of the six may reach the caller: on the router's origin they read as the router's own."""
+    for name in _PLANTED:
+        assert name not in headers, f"{name} was relayed from the upstream: {headers[name]!r}"
+
+
+async def test_an_upstream_cannot_put_headers_on_the_routers_origin() -> None:
+    """#267: the body is a pass-through, the headers are not.
+
+    The relay used to be a deny-list — drop seven names, forward everything else — so an engine or a
+    tunnel agent could answer another user's request with headers the caller trusts as the router's.
+    The six below were measured from a hand-written agent: a `Set-Cookie` named `lr_session`, exactly
+    the router's own session cookie, plus `Location` pointing at the cloud-metadata address,
+    `Refresh`, `Access-Control-Allow-Origin: *`, `Content-Disposition: inline` and `WWW-Authenticate`.
+    Asserted on all three shapes of answer this route serves, because they are built at three
+    different sites: a JSON completion, an SSE stream, and the cold-model 503 whose `Retry-After` is
+    the one upstream header the router deliberately forwards (§6.9).
+    """
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(_planted_app, engine_port)
+    router_server = await _start(router_app, router_port)
+    try:
+        admin_id = await _admin_id()
+        key, _ = await _create_key(admin_id)
+        await _create_direct_server(admin_id, engine_port, "planted-headers")
+        model = f"plant-{engine_port}"
+
+        async with _client(router_port, key) as client:
+            r = await client.post("/v1/chat/completions",
+                                  json={"model": model, "messages": [{"role": "user", "content": "hi"}]})
+            assert r.status_code == 200 and r.json()["choices"][0]["message"]["content"] == "planted"
+            _assert_no_planted(r.headers)
+            assert r.headers["content-type"].startswith("application/json"), "the answer's own type stays"
+
+            async with client.stream(
+                "POST", "/v1/chat/completions",
+                json={"model": model, "messages": [{"role": "user", "content": "hi"}], "stream": True},
+            ) as s:
+                assert s.status_code == 200
+                _assert_no_planted(s.headers)
+                assert "text/event-stream" in s.headers.get("content-type", "")
+                assert s.headers.get("x-accel-buffering") == "no", "generated by the router, not relayed"
+                body = (await s.aread()).decode()
+            assert "[DONE]" in body, body
+
+            cold = await client.post(
+                "/v1/chat/completions",
+                json={"model": f"plant-cold-{engine_port}", "messages": [{"role": "user", "content": "hi"}]},
+            )
+            assert cold.status_code == 503, cold.status_code
+            assert cold.headers["retry-after"] == "7", "§6.9: the engine's own Retry-After is forwarded"
+            _assert_no_planted(cold.headers)
+    finally:
+        await _shutdown(engine, router_server)
+
+
+def test_the_header_relay_is_an_allow_list() -> None:
+    """The shape is the point (#267), and it is shared by both connect modes.
+
+    On a tunnel the agent's frame becomes an `httpx.Response`, so this one function is what decides
+    what a caller on the router's origin sees regardless of how the engine was reached. An allow-list
+    also drops a hop-by-hop header the tunnel's `HOP_BY_HOP` set misses, which a deny-list of six
+    names cannot.
+    """
+    resp = httpx.Response(200, headers={
+        "content-type": "application/json", "retry-after": "3", **_PLANTED,
+        "connection": "keep-alive", "server": "agent", "date": "now", "content-encoding": "gzip",
+    })
+    assert set(router._response_headers(resp)) == {"content-type", "retry-after"}
 
 
 async def test_responses_retrieve_cancel_and_delete():
