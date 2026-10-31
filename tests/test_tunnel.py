@@ -224,3 +224,30 @@ async def test_user_delete_closes_live_tunnel_socket():
                 await asyncio.wait_for(task, timeout=5)
             except (TimeoutError, asyncio.CancelledError, Exception):
                 pass
+
+
+def test_the_router_sets_the_tunnel_frame_cap_on_its_own_server(monkeypatch) -> None:
+    """#268: the documented frame cap has to be the router's limit, not the ASGI server's default.
+
+    `tunnel/protocol.py` declares `MAX_MESSAGE_BYTES` and `docs/api.md` tells operators it bounds a
+    tunneled connection, but nothing passed it to the server: the limit that actually held was
+    uvicorn's own `ws_max_size`, which equals the constant today by coincidence. A deployment started
+    with `--ws-max-size 64MB` therefore removed the documented cap without saying so, and what was
+    left refusing an oversized frame was the *reading peer's* limit — the agent's `max_size` — which
+    is not a boundary, since a hand-written agent chooses its own framing. Asserting the kwarg is
+    what keeps that from drifting back: the value must come from the protocol module.
+    """
+    from llm_router import main as main_module
+    from llm_router.tunnel.protocol import MAX_MESSAGE_BYTES
+
+    captured: dict = {}
+
+    def fake_run(target: str, **kwargs: object) -> None:
+        captured["target"] = target
+        captured.update(kwargs)
+
+    monkeypatch.setattr(main_module.uvicorn, "run", fake_run)
+    main_module.run()
+
+    assert captured["ws_max_size"] == MAX_MESSAGE_BYTES == 16 * 1024 * 1024
+    assert captured["target"] == "llm_router.main:app"

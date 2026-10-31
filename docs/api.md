@@ -135,6 +135,12 @@ the 16 MB tunnel frame cap — is what bounds a request. Before frame chunking, 
 base64 frame capped tunneled bodies at roughly 12 MB and going past it dropped the whole
 WebSocket, killing every other request multiplexed on it.
 
+The router sets that frame cap itself: `main.py`'s `run()` passes `ws_max_size=MAX_MESSAGE_BYTES`
+to uvicorn (#268), so the limit is the tunnel protocol's constant rather than whatever the ASGI
+server defaults to. A deployment that raises the server's default does not silently lift the
+documented cap, and the agent's own client limit is not what enforces it — a hand-written agent
+chooses its own framing.
+
 ---
 
 ## 4. Model resolution

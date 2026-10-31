@@ -46,6 +46,7 @@ from .routing.metrics import metrics_snapshot_loop
 from .routing.pins import pin_table
 from .settings_runtime import load_runtime_settings
 from .tunnel import endpoint as tunnel_endpoint
+from .tunnel.protocol import MAX_MESSAGE_BYTES
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -254,6 +255,14 @@ def run() -> None:
         host=settings.host,
         port=settings.port,
         log_level=settings.log_level.lower(),
+        # The tunnel's frame cap (§4) has to be this server's own receive limit (#268). Until now
+        # the limit that held was uvicorn's default `ws_max_size`, which happens to equal
+        # MAX_MESSAGE_BYTES today: a deployment started with `--ws-max-size 64MB`, or by any harness
+        # that sets it, silently removed the documented cap, and the only thing left refusing an
+        # oversized frame was the *peer's* own limit — the agent's `max_size` in
+        # `llm_agent/client.py:118`, which is not a boundary because a hand-written agent chooses its
+        # own framing. Naming the constant here makes the protocol the single source of the limit.
+        ws_max_size=MAX_MESSAGE_BYTES,
     )
 
 
