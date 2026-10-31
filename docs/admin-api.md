@@ -977,8 +977,14 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   PUT **merges** key-by-key; only the keys in the body are touched. A key sent as `null` drops its
   override and reverts to the env/startup default — the REST counterpart of the settings page's
   per-field Reset (#121).
-  Unknown keys are rejected with `422` (`admin/api.py`). The whitelist is
-  `RUNTIME_SETTINGS` (`settings_runtime.py`): **77 of the 100 settings fields**, and
+  Unknown keys are rejected with `422` (`admin/api.py`). A rejected write changes **nothing** (#259):
+  the whole payload is validated against the state it would produce before any key is written, so a
+  `422` means the settings are exactly as they were — including the pair rule, which is checked
+  against that merged result and so accepts `{"allow_anonymous_access": true,
+  "rate_limit_per_ip_unauth_per_min": 30}` in one write however the keys are ordered. The Settings
+  page posts the same document to `POST /settings` and behaves the same way: one refused field flashes
+  and saves no field. The whitelist is `RUNTIME_SETTINGS` (`settings_runtime.py`):
+  **77 of the 100 settings fields**, and
   `GET /settings` returns exactly that set, so it is also how you tell a runtime-editable key from a
   boot-only one. The families are: the notification bus below, the queue and admission guards
   (`queue_global_depth`, `queue_wait_timeout_s`, `queue_per_server_factor`,

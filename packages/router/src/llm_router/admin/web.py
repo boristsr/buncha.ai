@@ -94,12 +94,12 @@ from ..settings_runtime import (
     RUNTIME_SETTINGS,
     SETTING_LABELS,
     SettingPolicyError,
+    apply_runtime_settings,
     clear_runtime_setting,
     defaults,
     env_var_name,
     get_runtime_overrides,
     reset_runtime_settings,
-    set_or_clear_runtime_setting,
 )
 from ..tunnel.registry import registry
 from .cascade import deactivate_user, disable_owner_servers, owner_account_active, tombstone_profile, tombstone_server
@@ -3483,23 +3483,28 @@ async def settings_update(
         return resp
     validate_csrf(request, csrf_token)
     form = await request.form()
-    updated = cleared = 0
-    for key in RUNTIME_SETTINGS:
-        if key not in form:
-            continue
-        try:
-            action = await set_or_clear_runtime_setting(key, form[key])
-        except SettingPolicyError as exc:
-            # #208: this refusal is about a *pair* of settings, so the flash has to say which two
-            # and what to do — "Invalid value for allow_anonymous_access" would send an operator to
-            # the wrong card.
-            return await _redirect(request, "/settings", category="error", message=str(exc))
-        except (ValueError, TypeError):
-            return await _redirect(request, "/settings", category="error", message=f"Invalid value for {key}.")
-        if action == "set":
-            updated += 1
-        else:
-            cleared += 1
+    # The page posts the cards that are visible, so the candidate keys are the whitelist intersected
+    # with the form: `csrf_token` is not a setting, and a checkbox left off is absent and keeps its
+    # value. `clear_when_default` is the page's own rule (#259's staging kept it): a value equal to the
+    # env default drops the override so the field follows the environment again, as Reset does.
+    values = {key: form[key] for key in RUNTIME_SETTINGS if key in form}
+    try:
+        actions = await apply_runtime_settings(values, clear_when_default=True)
+    except SettingPolicyError as exc:
+        # #208: this refusal is about a *pair* of settings, so the flash has to say which two
+        # and what to do — "Invalid value for allow_anonymous_access" would send an operator to the
+        # wrong card. Nothing else on the page moved either (#259): the document is refused as a whole.
+        return await _redirect(request, "/settings", category="error", message=str(exc))
+    except (ValueError, TypeError) as exc:
+        key = getattr(exc, "key", None)
+        return await _redirect(
+            request,
+            "/settings",
+            category="error",
+            message=f"Invalid value for {key}." if key else "Invalid value.",
+        )
+    updated = sum(1 for action in actions.values() if action == "set")
+    cleared = sum(1 for action in actions.values() if action == "cleared")
     parts = []
     if updated:
         parts.append(f"updated {updated} setting(s)")

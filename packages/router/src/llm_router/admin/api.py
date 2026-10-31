@@ -37,11 +37,12 @@ from ..schemas.admin import (
 from ..security import new_invite_code
 from ..settings_runtime import (
     RUNTIME_SETTINGS,
+    BadSettingValueError,
     SettingPolicyError,
-    clear_runtime_setting,
+    UnknownSettingError,
+    apply_runtime_settings,
     defaults,
     get_runtime_overrides,
-    set_runtime_setting,
 )
 from .config_io import apply_config, build_config
 
@@ -324,31 +325,29 @@ async def update_settings(
     value, and sending ``null`` for a key **clears** its runtime override so it reverts to its
     environment or startup value (#121, mirroring the Settings page's Reset). Overrides are
     persisted and applied to the live settings object, so a change takes effect on the next request
-    without a restart. The response is the same three maps as ``GET /settings``, read back after the
-    write — that is the confirmation that a value landed and was coerced as expected.
+    without a restart. **A refused write changes nothing** (#259): the whole payload is validated
+    against the state it would produce before any key is written, so a 422 means the settings are
+    exactly as they were — including the pair rule, which is checked against the merged result and so
+    accepts ``{keyless access on, address cap 30}`` in one write however the keys are ordered. The
+    response is the same three maps as ``GET /settings``, read back after the write — that is the
+    confirmation that a value landed and was coerced as expected.
     """
     from ..config import get_settings
 
-    for key, value in payload.items():
-        if key not in RUNTIME_SETTINGS:
-            raise HTTPException(status_code=422, detail=f"Unknown setting: {key}")
-        try:
-            if value is None:
-                # #121: PUT merges, so removing an override needs an explicit signal — a
-                # `null` value drops it and the key reverts to its env/startup default,
-                # mirroring the settings page's Reset action. Idempotent: clearing a key
-                # that carries no override is a no-op.
-                await clear_runtime_setting(key)
-            else:
-                await set_runtime_setting(key, value)
-        except SettingPolicyError as exc:
-            # #208: a refused pair, not a bad value. The detail names both keys and the fix, since
-            # "Invalid value for allow_anonymous_access" would point a caller at the wrong knob.
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-        except (ValueError, TypeError) as exc:
-            # #195: the envelope names the parameter the caller sent, never a value the router
-            # holds — `exc` text carries only what was submitted, so no secret can ride out of it.
-            raise HTTPException(status_code=422, detail=f"Invalid value for {key}: {exc}") from exc
+    try:
+        await apply_runtime_settings(payload)
+    except UnknownSettingError as exc:
+        raise HTTPException(status_code=422, detail=f"Unknown setting: {exc.key}") from exc
+    except SettingPolicyError as exc:
+        # #208: a refused pair, not a bad value. The detail names both keys and the fix, since
+        # "Invalid value for allow_anonymous_access" would point a caller at the wrong knob.
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except BadSettingValueError as exc:
+        # #195: the envelope names the parameter the caller sent, never a value the router
+        # holds — `exc` text carries only what was submitted, so no secret can ride out of it.
+        raise HTTPException(status_code=422, detail=f"Invalid value for {exc.key}: {exc}") from exc
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(status_code=422, detail=f"Invalid value: {exc}") from exc
 
     settings = get_settings()
     overrides = await get_runtime_overrides()

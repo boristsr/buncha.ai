@@ -8,9 +8,15 @@ port, bootstrap credentials) are deliberately excluded. The agent-command knobs 
 URL, agent image, container name) only shape the generated docker command, and the
 ``allow_private_engine_urls`` SSRF guard is read per request, so all four are safe to
 override live and reset back to their env/default value.
+
+Whole documents are written atomically (#259): ``apply_runtime_settings`` validates every
+key against a staging copy of the effective settings and only then writes, so a refused
+write leaves nothing live. The single-key helpers below stay for the surfaces that act on
+one key at a time — the per-field Reset and the config importer's tolerant skip.
 """
 from __future__ import annotations
 
+import copy
 import json
 import re
 from typing import Any
@@ -252,6 +258,33 @@ class SettingPolicyError(ValueError):
         self.key = key
 
 
+class UnknownSettingError(KeyError):
+    """A key outside `RUNTIME_SETTINGS` (#259).
+
+    It carries the key, because the two admin surfaces word this refusal differently — the REST
+    envelope says `Unknown setting: <key>` while the page says `Invalid value for <key>.` — and a
+    caller that validated a whole document at once has no `key` variable left in scope. A `KeyError`
+    subclass so every existing `except KeyError` on a settings write keeps catching it.
+    """
+
+    def __init__(self, key: str) -> None:
+        super().__init__(f"Unknown or non-editable setting: {key}")
+        self.key = key
+
+
+class BadSettingValueError(ValueError):
+    """One key's own value refused: wrong type, or outside that key's bounds (#259).
+
+    Carries the key because the underlying error does not name it — `int("abc")` says what Python
+    could not parse, not which setting the caller got wrong — and both surfaces have to name the
+    setting (#195's envelope names the parameter the caller sent, never a value the router holds).
+    """
+
+    def __init__(self, key: str, message: str) -> None:
+        super().__init__(message)
+        self.key = key
+
+
 # The two keys #208 binds together: keyless access is only allowed while a bucket bounds it.
 ANON_KEY = "allow_anonymous_access"
 ANON_GUARD_KEY = "rate_limit_per_ip_unauth_per_min"
@@ -272,14 +305,16 @@ def anonymous_access_allowed(settings: Any) -> bool:
     ) > 0
 
 
-def _pair_rule(key: str, value: Any) -> None:
+def _pair_rule(key: str, value: Any, *, view: Any = None) -> None:
     """Refuse a value that would leave anonymous access without its address cap (#208).
 
-    Reads the *other* key from the live settings object, since this is called as one key is being
-    written; the pair is checked in both directions, because clearing the cap while access is on
-    un-pairs it just as surely as turning access on with the cap already at zero.
+    The *other* key is read from ``view``, which defaults to the live settings object: that is what a
+    single-key writer is about to change, so it is the state the pair has to survive.
+    `apply_runtime_settings` (#259) passes its staging copy instead, so a document that moves both
+    keys is judged on the result it produces rather than on the half of it already applied — which is
+    also what makes a write of `{access on, cap 30}` legal whatever order the two keys arrive in.
     """
-    settings = get_settings()
+    settings = get_settings() if view is None else view
     if key == ANON_KEY and value and int(getattr(settings, ANON_GUARD_KEY, 0)) <= 0:
         raise SettingPolicyError(
             key,
@@ -339,6 +374,52 @@ def defaults() -> dict[str, Any]:
     return {key: getattr(fresh, key) for key in RUNTIME_SETTINGS}
 
 
+# Staging sentinel: this key ends up with **no** override, following the environment (#259).
+# `None` cannot be the sentinel, because `public_url` is legitimately None when an operator blanks it.
+_NO_OVERRIDE = object()
+
+
+def _stage(values: dict[str, Any], *, clear_when_default: bool) -> dict[str, Any]:
+    """Coerce a whole settings document onto a staging copy of the effective settings (#259).
+
+    Returns what each key holds afterwards — a value, or `_NO_OVERRIDE` for a key left without an
+    override. Nothing is written and the live object is untouched: an unknown key, a bad value and a
+    pair-rule refusal all surface here, before any row or field moves.
+
+    ``clear_when_default`` is the Settings page's rule, kept from its old per-key helper: a value
+    equal to the env default *drops* the override so the field follows the environment again. The REST
+    API does not do that — there `null` is the explicit signal to drop it (#121) — so a `null` stages
+    as `_NO_OVERRIDE` and any other value stages as itself, even when it happens to equal the default.
+    """
+    staged = copy.copy(get_settings())
+    env = Settings()
+    out: dict[str, Any] = {}
+    for key, value in values.items():
+        if key not in RUNTIME_SETTINGS:
+            raise UnknownSettingError(key)
+        if value is None and not clear_when_default:
+            resolved = getattr(env, key)
+            out[key] = _NO_OVERRIDE
+        else:
+            try:
+                coerced = _coerce(key, value)
+            except (ValueError, TypeError) as exc:
+                raise BadSettingValueError(key, str(exc)) from exc
+            if clear_when_default and coerced == getattr(env, key):
+                out[key] = _NO_OVERRIDE
+            else:
+                out[key] = coerced
+            resolved = coerced
+        setattr(staged, key, resolved)
+
+    # Every key is staged, so the pair rule sees the merged result and one refusal refuses the whole
+    # document. Passing the staged value names the direction of the rule — turning access on beside an
+    # uncapped bucket reads differently from taking the cap away while access is on (#208).
+    for key in out:
+        _pair_rule(key, getattr(staged, key), view=staged)
+    return out
+
+
 async def _read_rows() -> dict[str, Any]:
     factory = get_session_factory()
     async with factory() as session:
@@ -391,10 +472,12 @@ async def set_runtime_setting(key: str, value: Any) -> Any:
     """Validate, persist, and apply one override. Raises KeyError/ValueError on bad input.
 
     A `SettingPolicyError` — the #208 pair rule — is a `ValueError`, so every caller that already
-    refuses bad input refuses this too; the web page and the REST API surface its message.
+    refuses bad input refuses this too; the web page and the REST API surface its message. Whole
+    documents go through `apply_runtime_settings` instead (#259); this stays for the surfaces that
+    genuinely act on one key — the config importer, which skips a refused key and keeps going.
     """
     if key not in RUNTIME_SETTINGS:
-        raise KeyError(f"Unknown or non-editable setting: {key}")
+        raise UnknownSettingError(key)
     value = _coerce(key, value)
     _pair_rule(key, value)
     factory = get_session_factory()
@@ -417,7 +500,7 @@ async def clear_runtime_setting(key: str) -> None:
     keyless-address cap to 0 would otherwise un-pair the two keys by *removing* an override.
     """
     if key not in RUNTIME_SETTINGS:
-        raise KeyError(f"Unknown or non-editable setting: {key}")
+        raise UnknownSettingError(key)
     restored = getattr(Settings(), key)
     _pair_rule(key, restored)
     factory = get_session_factory()
@@ -429,17 +512,48 @@ async def clear_runtime_setting(key: str) -> None:
     setattr(get_settings(), key, getattr(Settings(), key))
 
 
-async def set_or_clear_runtime_setting(key: str, value: Any) -> str:
-    """Coerce ``value``; if it equals the env/default value, drop any override so the field
-    follows the environment, otherwise persist it as an override. Returns 'set' or 'cleared'."""
-    if key not in RUNTIME_SETTINGS:
-        raise KeyError(f"Unknown or non-editable setting: {key}")
-    coerced = _coerce(key, value)
-    if coerced == getattr(Settings(), key):
-        await clear_runtime_setting(key)
-        return "cleared"
-    await set_runtime_setting(key, coerced)
-    return "set"
+async def apply_runtime_settings(
+    values: dict[str, Any], *, clear_when_default: bool = False
+) -> dict[str, str]:
+    """Validate a whole settings document, then write it and apply it. Returns key → set/cleared.
+
+    Atomicity is the point (#259). The REST route and the Settings page used to walk the document key
+    by key and apply each key as they validated it, so a payload refused on a *later* key left the
+    earlier ones persisted and live while answering that the write failed: an operator who mistyped one
+    key name ended up with keyless inference switched on, and a caller told "keyless access needs an
+    address cap beside it" ended up with the cap deleted. Both are security knobs, and every page,
+    script and operator already reads a non-2xx settings write as "nothing changed".
+
+    Here every key is coerced and every pair rule is run against one merged view first, all rows are
+    written in a single transaction, and the live settings object is updated only after that commit —
+    so a refusal, including a database error part-way through, moves nothing.
+
+    ``clear_when_default`` is the Settings page's rule (see `_stage`); the REST API keeps `null` as the
+    only way to drop an override (#121).
+    """
+    staged = _stage(values, clear_when_default=clear_when_default)
+    if staged:
+        factory = get_session_factory()
+        async with factory() as session:
+            for key, value in staged.items():
+                row = await session.get(Setting, key)
+                if value is _NO_OVERRIDE:
+                    if row is not None:
+                        await session.delete(row)
+                    continue
+                if row is None:
+                    row = Setting(key=key, value_json=json.dumps(value))
+                else:
+                    row.value_json = json.dumps(value)
+                session.add(row)
+            await session.commit()
+
+        settings = get_settings()
+        env = Settings()
+        for key, value in staged.items():
+            setattr(settings, key, getattr(env, key) if value is _NO_OVERRIDE else value)
+
+    return {key: ("cleared" if value is _NO_OVERRIDE else "set") for key, value in staged.items()}
 
 
 async def reset_runtime_settings() -> None:
