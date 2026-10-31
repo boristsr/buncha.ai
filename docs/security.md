@@ -404,8 +404,11 @@ Two tiers:
 
 * **Always blocked**, regardless of policy — link-local (`169.254.0.0/16`, which includes the
   `169.254.169.254` cloud-metadata endpoint; `fe80::/10`), the Alibaba metadata address
-  `100.100.100.200`, multicast, `0.0.0.0/8`, and the unspecified address. These are never a
-  legitimate engine target.
+  `100.100.100.200`, AWS's IMDS-over-IPv6 address `fd00:ec2::254` (#262), multicast, `0.0.0.0/8`,
+  and the unspecified address. These are never a legitimate engine target. The AWS address is worth
+  calling out: it is a unique-local address, so the policy tier below would *permit* it under the
+  default posture, and only this list refuses it. AWS documents that one endpoint rather than a
+  range, so the list blocks that one address and leaves the rest of `fc00::/7` to the policy tier.
 * **Private / loopback** (`127/8`, `10/8`, `172.16/12`, `192.168/16`, `::1`, `fc00::/7`) —
   permitted by default because this is a self-hosted router that dials your own engines.
 

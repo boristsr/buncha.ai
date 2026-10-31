@@ -187,6 +187,55 @@ def test_ssrf_blocks_metadata_even_when_private_allowed():
         validate_engine_url("http://169.254.169.254/latest/meta-data/", allow_private=True)
 
 
+def test_ssrf_blocks_aws_ipv6_metadata_even_when_private_allowed() -> None:
+    """#262: IMDS over IPv6 is refused whatever the operator has set.
+
+    `fd00:ec2::254` is a unique-local address, so Python reports it as *private* and the policy tier
+    permits it under the default `allow_private_engine_urls=True` — the same reason a LAN engine is
+    permitted. The always-blocked set is therefore the only thing that can refuse it, and the IPv4
+    metadata address and the Alibaba one were already refused by name. AWS documents this endpoint
+    by address, so it is refused by address too.
+    """
+    for url in ("http://[fd00:ec2::254]/latest/meta-data/", "https://[fd00:ec2::254]/latest/meta-data/",
+                "https://[FD00:EC2::254]/"):  # a literal IPv6 is case-insensitive; the guard must match anyway
+        for allow_private in (True, False):
+            with pytest.raises(ValueError, match="blocked"):
+                validate_engine_url(url, allow_private=allow_private)
+
+
+def test_ssrf_blocks_only_the_aws_metadata_address_not_the_ula_family() -> None:
+    """A neighbour inside `fd00::/8` stays a policy-tier decision.
+
+    A site running its engine on unique-local addressing is exactly what
+    `allow_private_engine_urls=True` exists for, so the block has to be the endpoint AWS documents,
+    not a subnet that would also swallow someone's LAN. This is the assertion that keeps a future
+    "block the whole range" change from silently breaking self-hosted engines.
+    """
+    validate_engine_url("http://[fd00:ec2::1]:8000", allow_private=True)
+    validate_engine_url("http://[fd00:1234:5678::1]:8000", allow_private=True)
+    with pytest.raises(ValueError, match="private/loopback"):
+        validate_engine_url("http://[fd00:1234:5678::1]:8000", allow_private=False)
+
+
+def test_ssrf_guard_rejects_aws_ipv6_metadata_url_via_api() -> None:
+    """The refusal has to land on the create surface: `POST /servers` is `require_user`, so any
+    signed-in account can otherwise register the address and make the router dial it itself
+    (`admin/servers.py`'s first health check doubles as model discovery)."""
+    _ensure_admin()
+    with TestClient(app) as c:
+        _login(c)
+        r = c.post(
+            "/admin/api/v1/servers",
+            json={
+                "name": "imds6",
+                "connect_mode": "direct",
+                "engine_url": "http://[fd00:ec2::254]/latest/meta-data/",
+            },
+        )
+        assert r.status_code == 422
+        assert "blocked" in r.json()["detail"].lower()
+
+
 def test_ssrf_blocks_private_and_loopback_when_hardened():
     with pytest.raises(ValueError):
         validate_engine_url("http://127.0.0.1:8000", allow_private=False)

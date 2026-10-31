@@ -11,8 +11,11 @@ cloud instance-metadata endpoint. This module validates a URL before it is store
 Two tiers of addresses are distinguished:
 
 * **always blocked** — link-local (``169.254.0.0/16`` / ``fe80::/10``, which includes the
-  ``169.254.169.254`` metadata endpoint), the Alibaba metadata address, unspecified,
-  multicast and reserved ranges. These are never a legitimate engine target.
+  ``169.254.169.254`` metadata endpoint), the Alibaba metadata address, AWS's IMDS-over-IPv6 address
+  ``fd00:ec2::254`` (#262), unspecified, multicast and reserved ranges. These are never a legitimate
+  engine target. The AWS address is worth calling out: it is a unique-local address, so
+  ``is_private`` is True and the policy tier would otherwise *permit* it under the default
+  ``allow_private_engine_urls=True`` — only the always-blocked set refuses it.
 * **private / loopback** — ``10/8``, ``127/8``, ``172.16/12``, ``192.168/16``, ``::1``,
   ``fc00::/7``. Because this is a self-hosted router that dials your own engines, these
   are permitted by default (``allow_private_engine_urls=True``). Set that flag False to
@@ -38,6 +41,12 @@ _ALWAYS_BLOCK_NETS = [
 _ALWAYS_BLOCK_IPS = {
     ipaddress.ip_address("100.100.100.200"),  # Alibaba Cloud metadata
     ipaddress.ip_address("::"),  # IPv6 unspecified
+    # AWS's IMDS over IPv6, the counterpart of 169.254.169.254 on a Nitro instance in an
+    # IPv6-enabled subnet (#262). AWS documents this one address rather than a range, so this is the
+    # one address — not a subnet that would also swallow a site's own unique-local engines. It
+    # matters precisely because it is a ULA address: `is_private` is True, so the policy tier
+    # *permits* it under the default `allow_private_engine_urls=True`, and only this set refuses it.
+    ipaddress.ip_address("fd00:ec2::254"),
 }
 
 
