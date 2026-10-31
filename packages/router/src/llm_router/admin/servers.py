@@ -31,7 +31,7 @@ from ..names import SLUG_HINT, is_slug, public_id
 from ..proxy.discovery import discover_server
 from ..proxy.eligibility import model_is_available
 from ..proxy.protocols import stored_protocols
-from ..proxy.ssrf import validate_engine_url
+from ..proxy.ssrf import EngineUrlVerdict, note_insecure_transport, validate_engine_url
 from ..schemas.admin import (
     ServerConnectOut,
     ServerCreate,
@@ -99,6 +99,10 @@ def _to_out(server: Server, model_count: int) -> ServerOut:
         deleted=server.deleted_at is not None,
         engine_type=server.engine_type,
         engine_version=server.engine_version,
+        # #284: plain HTTP to a public engine, reported so a scripted fleet audit can find these rows
+        # without parsing the URL (and without the guard's DNS lookup). Warning state, not a verdict
+        # about whether the server works.
+        insecure_transport=server.insecure_transport,
         # #139: makes a refusal self-explaining on the API: engine_type "llm_router" + this flag
         # False is the refused shape (model_count 0, held degraded); True is the override in effect.
         allow_nested_router=server.allow_nested_router,
@@ -160,10 +164,14 @@ async def _get_owned(
     return server
 
 
-def _validate_direct_url(engine_url: str) -> None:
-    """SSRF-guard a direct-mode engine URL; surface violations as a 422 (§11)."""
+def _validate_direct_url(engine_url: str) -> EngineUrlVerdict:
+    """SSRF-guard a direct-mode engine URL; surface violations as a 422 (§11).
+
+    Returns the guard's verdict (#284): it already carries whether the URL is plain HTTP to a public
+    address, which the caller stores as the server's badge rather than re-deriving from the string.
+    """
     try:
-        validate_engine_url(engine_url, allow_private=get_settings().allow_private_engine_urls)
+        return validate_engine_url(engine_url, allow_private=get_settings().allow_private_engine_urls)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -184,6 +192,12 @@ async def create_server(
     and the create's health check doubles as model discovery, so a direct server is routable at once
     unless discovery refused it (#139).
 
+        A `direct` row whose URL is plain HTTP to a public address is saved with `insecure_transport` true
+    (#284): prompts, answers and the engine key then travel unencrypted to that address, which is a
+    legitimate choice for a deployment that terminates TLS elsewhere, so it is badged in the response,
+    on the card and in the log rather than refused. Tunnel rows never carry it, and a private or
+    loopback engine never does — the router terminates TLS for its own clients.
+
     `name` is optional: omitted or blank generates a `<Verb>-<Creature>` slug (#207), and a supplied
     name must be a slug that no active server and no live account username claims — a collision is 409,
     never a second row nobody can address as `<name>/<model>`. `display_name` is free-text decoration
@@ -200,8 +214,9 @@ async def create_server(
     (#62).
     """
     settings = get_settings()
+    verdict: EngineUrlVerdict | None = None
     if payload.connect_mode == ConnectMode.direct:
-        _validate_direct_url(payload.engine_url)  # SSRF guard (§11)
+        verdict = _validate_direct_url(payload.engine_url)  # SSRF guard (§11)
     # #207: a name the caller did not supply is generated (`Galloping-Goliath`), not the literal
     # "server" that collided on the second registration. A supplied name is checked against both
     # halves of the shared `<prefix>/<rest>` namespace — an active server's name and a live
@@ -219,6 +234,9 @@ async def create_server(
         display_name=payload.display_name,
         connect_mode=payload.connect_mode,
         engine_url=payload.engine_url,
+        # #284: the guard's verdict, stored so the badge costs no DNS lookup at render time. A tunnel
+        # row never carries it: its `engine_url` is what the agent dials on the engine's own machine.
+        insecure_transport=verdict.insecure_transport if verdict is not None else False,
         max_concurrent=payload.max_concurrent,
         node_type=payload.node_type,
         share_scope=payload.share_scope,
@@ -253,6 +271,11 @@ async def create_server(
     db.add(server)
     await db.commit()
     await db.refresh(server)
+
+    # #284: once, at save — the exposure is a property of the row as saved, and saying it on every
+    # proxied request would bury the log. Named by host, not by URL: the URL gets copied around.
+    if verdict is not None:
+        note_insecure_transport(server.name, verdict, carries_key=bool(server.engine_api_key_enc))
 
     # Generate the command after the row exists so the container name can carry the id.
     if payload.connect_mode == ConnectMode.tunnel:
@@ -460,7 +483,8 @@ async def update_server(
 
     Two edits re-probe a direct engine: an `engine_url` change and a #139 override flip both force a full
     discovery, so a cached verdict — a nested-router refusal, stale context lengths — cannot follow the
-    server onto a new URL. `enabled: true` is refused 409 while the owner's account is inactive (#142).
+    server onto a new URL. An `engine_url` change also recomputes `insecure_transport` (#284), so moving
+    to `https://` clears the badge and moving back to `http://` on a public host sets it again. `enabled: true` is refused 409 while the owner's account is inactive (#142).
     An accepted foreign edit records an audit row and notifies the owner (#243 D); read it back at
     `GET /{id}/edits`. Returns the server in the list's shape.
     """
@@ -504,6 +528,7 @@ async def update_server(
             if target_error is not None:
                 raise HTTPException(status_code=422, detail=target_error)
     url_changed = False
+    url_verdict: EngineUrlVerdict | None = None  # #284: badged after the write actually lands
     override_changed = False  # #139: a flip of the nested-router override drives the re-probe too
     if payload.name is not None:
         new_name = payload.name.strip()
@@ -525,7 +550,12 @@ async def update_server(
         server.display_name = payload.display_name or None
     if payload.engine_url is not None and payload.engine_url != server.engine_url:
         if server.connect_mode == ConnectMode.direct:
-            _validate_direct_url(payload.engine_url)  # SSRF guard (§11)
+            verdict = _validate_direct_url(payload.engine_url)  # SSRF guard (§11)
+            # #284: the badge follows the URL, so http→https clears it and https→http sets it. A
+            # tunnel row keeps False: its URL is dialed locally, so the scheme says nothing about
+            # what the router puts on a public path.
+            server.insecure_transport = verdict.insecure_transport
+            url_verdict = verdict
         server.engine_url = payload.engine_url
         url_changed = True
     if payload.max_concurrent is not None:
@@ -574,6 +604,12 @@ async def update_server(
         )
     db.add(server)
     await db.commit()
+
+    # #284: logged after the commit, because the exposure is a fact about the saved row and a later
+    # refusal in this handler must not leave a warning about an edit that never happened. Key state is
+    # read afterwards too — the same request may have just set or cleared the engine key.
+    if url_verdict is not None:
+        note_insecure_transport(server.name, url_verdict, carries_key=bool(server.engine_api_key_enc))
 
     if payload.share_user_ids is not None:
         await db.exec(delete(ServerUser).where(ServerUser.server_id == server_id))

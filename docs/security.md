@@ -643,6 +643,25 @@ the SSR page, and is skipped (with a warning) during config import.
 
 > Set `LLM_ROUTER_ALLOW_PRIVATE_ENGINE_URLS=false` if untrusted users can register servers.
 
+**Plain HTTP to a public engine is badged, not refused (#284).** The guard's own address
+classification decides a second thing at save time: a `direct` row whose scheme is not `https` and
+whose host resolved outside the private/loopback tier stores `insecure_transport = true`, because the
+prompt, the answer and — when the row has an engine key — that key's `Authorization` header then
+travel unencrypted across the public internet. It is a **warning**: dialing a public engine over HTTP
+is a legitimate choice for a deployment that terminates TLS on its own leg, and refusing it would
+break those operators. Two exclusions follow from that. A **tunnel** row is never badged — the router
+dials nothing at that URL, the agent does, on the engine's own machine, and the leg that could be
+plaintext is the router's own public URL, which is `LLM_ROUTER_PUBLIC_URL`'s business (#283). A
+**loopback or LAN** engine is never badged either, because TLS termination for the router's own
+clients is part of what this product does, and warning on every self-hosted row would be noise. The
+verdict is stored rather than derived from the URL so a page render costs no DNS lookup, and it is
+recomputed on every save that re-validates `engine_url`: `http` → `https` clears it, the reverse sets
+it. Rows written before the column existed are backfilled where the host is a literal public address;
+a host written as a name is badged at its next save, since only the guard's resolver can classify it.
+The badge appears on the Servers page (beside `key set`), in that server's Connection settings, on
+`ServerOut.insecure_transport`, and once in the log as `engine_url_insecure` — naming the server and
+the host, not the whole URL, and never per request.
+
 ---
 
 ## 7. Optional rate caps: per key, and per source address
@@ -863,6 +882,12 @@ settable key (`session_secret`, `engine_secret`, `engine_secret_previous` and th
   [`deployment.md`](deployment.md#optional-standalone-tls-tls-profile).
 * Behind a proxy, set `LLM_ROUTER_PUBLIC_URL` so generated agent commands use `wss://` and the
   correct host.
+* **The router's own outbound leg to a direct engine is only as private as its URL (#284).** TLS on
+  the client-facing side does not encrypt `engine_url`; a `direct` row on plain `http://` to a public
+  address sends prompts, answers and the engine key in the clear, and the router badges it as
+  `insecure_transport` rather than refusing it (§6). Use `https://` on the engine URL, or tunnel mode,
+  where the agent dials the engine locally. An engine on `localhost` or your LAN is deliberately
+  unwarned.
 
 ---
 

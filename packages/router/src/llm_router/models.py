@@ -191,6 +191,17 @@ class Server(SQLModel, table=True):
     engine_url: str
     tunnel_token_hash: str | None = Field(default=None, unique=True, index=True, repr=False)
     engine_api_key_enc: str | None = Field(default=None, repr=False)
+    # Plain HTTP to a public engine (#284): the SSRF guard's verdict, stored because the guard has
+    # already resolved the address at save time and a page render must not pay for DNS to answer a
+    # badge. True only for a `direct` row whose scheme is not `https` and whose host resolved outside
+    # the private/loopback tier. Both exclusions are deliberate: a `tunnel` row's `engine_url` is what
+    # the agent dials on the engine's own machine, so the scheme there describes nothing the router
+    # sends (#283), and an engine on loopback or the LAN is the normal self-hosted shape — the router
+    # terminates TLS for its own clients. Warning state only, never a routing rule or a refusal, and
+    # not an input field: it is recomputed by every save that re-validates `engine_url`. Rows written
+    # before this column existed are backfilled for literal public addresses; a host given as a name
+    # carries False until its next save, because only DNS can classify it.
+    insecure_transport: bool = False
     status: ServerStatus = ServerStatus.offline
     # Engine fingerprint (#87): which inference engine family this endpoint runs, detected from
     # the shape of its model/version endpoints. Drives which engine-specific probes discovery uses

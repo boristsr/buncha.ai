@@ -46,7 +46,7 @@ from ..models import (
     VirtualStrategy,
 )
 from ..names import SLUG_HINT, is_slug
-from ..proxy.ssrf import validate_engine_url
+from ..proxy.ssrf import EngineUrlVerdict, note_insecure_transport, validate_engine_url
 from ..settings_runtime import SettingPolicyError, set_runtime_setting
 from .name_checks import server_name_taken
 from .server_authority import (
@@ -362,13 +362,17 @@ async def _apply_servers(db: AsyncSession, section: Any, admin_id: int, result: 
                 result["servers_skipped"] += 1
                 continue
             engine_url = str(entry.get("engine_url") or "http://127.0.0.1:8000")
+            # #284: the entry's transport verdict is stored with the row, so an imported fleet shows
+            # the same badge as one registered through the API or the form.
+            entry_verdict: EngineUrlVerdict | None = None
             if connect_mode == ConnectMode.direct:
                 try:
-                    validate_engine_url(engine_url, allow_private=allow_private)
+                    verdict = validate_engine_url(engine_url, allow_private=allow_private)
                 except ValueError as exc:  # SSRF guard (§11): skip the unsafe row
                     log.warning("config_server_skipped", name=name, reason=str(exc))
                     result["servers_skipped"] += 1
                     continue
+                entry_verdict = verdict
             server = Server(
                 owner_id=admin_id,
                 name=name,
@@ -376,6 +380,9 @@ async def _apply_servers(db: AsyncSession, section: Any, admin_id: int, result: 
                 display_name=_display_name_entry(entry),
                 connect_mode=connect_mode,
                 engine_url=engine_url,
+                # #284: warning state from the guard above; an exported entry carries no engine key,
+                # so the log line says the row has none rather than implying a leaked credential.
+                insecure_transport=bool(entry_verdict and entry_verdict.insecure_transport),
                 max_concurrent=int(entry.get("max_concurrent") or 8),
                 node_type=NodeType(entry.get("node_type", NodeType.auto.value)),
                 share_scope=ShareScope(entry.get("share_scope", ShareScope.owner.value)),
@@ -399,6 +406,8 @@ async def _apply_servers(db: AsyncSession, section: Any, admin_id: int, result: 
                 server.tunnel_token_hash = hash_token(generate_tunnel_token())
             db.add(server)
             await db.commit()
+            if entry_verdict is not None:
+                note_insecure_transport(name, entry_verdict, carries_key=False)
             result["servers_created"] += 1
         else:
             proposed = _entry_changes(entry, name, log)
@@ -412,15 +421,20 @@ async def _apply_servers(db: AsyncSession, section: Any, admin_id: int, result: 
             before = await snapshot(db, existing)
             actor = await db.get(User, admin_id)
             allowed_scope: ShareScope | None = None  # whatever the #141 rule below actually applied
+            url_verdict: EngineUrlVerdict | None = None  # #284: badged after the entry actually lands
 
             if allowed.engine_url is not None and allowed.engine_url != existing.engine_url:
                 if connect_mode == ConnectMode.direct:
                     try:
-                        validate_engine_url(allowed.engine_url, allow_private=allow_private)
+                        verdict = validate_engine_url(allowed.engine_url, allow_private=allow_private)
                     except ValueError as exc:  # SSRF guard (§11): skip the unsafe update
                         log.warning("config_server_skipped", name=name, reason=str(exc))
                         result["servers_skipped"] += 1
                         continue
+                    existing.insecure_transport = verdict.insecure_transport  # #284
+                    # Logged after the commit below, with the key as it stands afterwards — an import
+                    # may have just set or cleared it, and the line is about the saved row.
+                    url_verdict = verdict
                 existing.engine_url = allowed.engine_url
             if allowed.max_concurrent is not None:
                 existing.max_concurrent = allowed.max_concurrent
@@ -464,6 +478,10 @@ async def _apply_servers(db: AsyncSession, section: Any, admin_id: int, result: 
                 existing.model_selection_json = json.dumps(allowed.model_selection)
             db.add(existing)
             await db.commit()
+            # #284: logged after the commit — an entry that applied no other change still saved this
+            # verdict, and the key is read afterwards because the row may have just gained or lost one.
+            if url_verdict is not None:
+                note_insecure_transport(name, url_verdict, carries_key=bool(existing.engine_api_key_enc))
             result["servers_updated"] += 1
             # #243 D: whatever of this entry landed on someone else's server is recorded, including
             # a share narrowing #141 allowed; the fields it refused are in the log line above.

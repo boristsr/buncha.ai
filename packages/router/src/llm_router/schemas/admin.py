@@ -239,6 +239,13 @@ class ServerOut(BaseModel):
     # has probed the endpoint. None until the first successful probe.
     engine_type: str | None = None
     engine_version: str | None = None
+    # Plain HTTP to a public engine (#284): true on a `direct` row whose URL is not `https` and whose
+    # host resolved outside the private/loopback tier, so its prompts, answers and engine key travel
+    # unencrypted. A warning state, not a fault: the row still routes. Tunnel rows are always false —
+    # their `engine_url` is dialed locally by the agent (#283) — and so is a loopback or LAN engine,
+    # which is the shape this router terminates TLS for. Read-only: it is the save-time guard's
+    # verdict, recomputed whenever `engine_url` changes, and never an input field.
+    insecure_transport: bool = False
     # Confirm-routable signal (#61): *available* models on this server (counted after the #99
     # availability mode), and whether it can currently serve at least one of them
     # (enabled + live + has models + not deleted).

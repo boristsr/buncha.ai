@@ -207,6 +207,10 @@ button.link { background: none; color: var(--fg); padding: 0; font-weight: 400; 
 /* #247: the key-distribution table on the Settings page marks a key id whose rows this router
    can no longer read — the one status an operator has to act on, not only notice. */
 .tag-danger { background: rgba(255, 107, 107, 0.16); color: var(--error); }
+/* #284: an acceptable configuration that is not optimal — plain HTTP to a public engine. Amber, the
+   degraded-state colour, not red: the row works, and marking it as a fault would read as a refusal
+   to operators who deliberately terminate TLS on their own leg. */
+.tag-warn { background: rgba(255, 179, 71, 0.15); color: var(--warn); }
 ul.flash { list-style: none; padding-left: 0; }
 pre.cmd {
   background: var(--well); border: 1px solid var(--border); border-radius: 8px;

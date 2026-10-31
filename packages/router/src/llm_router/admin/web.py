@@ -81,7 +81,7 @@ from ..proxy.eligibility import (
 from ..proxy.engines import CAP_KEYS
 from ..proxy.errors import OpenAIAPIError
 from ..proxy.protocols import ANTHROPIC, OPENAI, parse_protocols, stored_protocols
-from ..proxy.ssrf import validate_engine_url
+from ..proxy.ssrf import EngineUrlVerdict, note_insecure_transport, validate_engine_url
 from ..security import (
     MIN_PASSWORD_LEN,
     hash_password,
@@ -1400,9 +1400,10 @@ async def servers_register(
     engine_url = engine_url.strip() or "http://127.0.0.1:8000"
     mode = ConnectMode.direct if connect_mode == "direct" else ConnectMode.tunnel
 
+    verdict: EngineUrlVerdict | None = None
     if mode == ConnectMode.direct:
         try:
-            validate_engine_url(engine_url, allow_private=get_settings().allow_private_engine_urls)
+            verdict = validate_engine_url(engine_url, allow_private=get_settings().allow_private_engine_urls)
         except ValueError as exc:  # SSRF guard (§11)
             return await _redirect(
                 request, "/servers", category="error", message=f"Unsafe engine URL: {exc}"
@@ -1418,6 +1419,9 @@ async def servers_register(
         display_name=display_name.strip() or None,
         connect_mode=mode,
         engine_url=engine_url,
+        # #284: the guard's own verdict, stored so the card's badge costs no DNS lookup. A tunnel row
+        # never carries it — its engine_url is what the agent dials on the engine's machine.
+        insecure_transport=verdict.insecure_transport if verdict is not None else False,
         # #139: engine_url may deliberately be another router when the box is checked; unchecked
         # (the default) means a detected nesting gets refused the moment discovery probes it.
         allow_nested_router=(allow_nested_router or "").strip().lower() in {"on", "true", "1", "yes"},
@@ -1432,6 +1436,9 @@ async def servers_register(
     await db.refresh(server)
 
     if mode == ConnectMode.direct:
+        # #284: once per save, not per request — the exposure is a property of the row as saved.
+        if verdict is not None:
+            note_insecure_transport(server.name, verdict, carries_key=bool(engine_key))
         await discover_server(server.id)
         command = None
     else:
@@ -1554,13 +1561,16 @@ async def servers_update(
     before = await snapshot(db, server)
 
     url_changed = url_form != server.engine_url
+    url_verdict: EngineUrlVerdict | None = None
     if url_changed and server.connect_mode == ConnectMode.direct:
         try:
-            validate_engine_url(url_form, allow_private=get_settings().allow_private_engine_urls)
+            url_verdict = validate_engine_url(url_form, allow_private=get_settings().allow_private_engine_urls)
         except ValueError as exc:  # SSRF guard (§11)
             return await _redirect(
                 request, "/servers", category="error", message=f"Unsafe engine URL: {exc}"
             )
+        # #284: the badge follows the URL, so `http` → `https` clears it and the reverse sets it.
+        server.insecure_transport = url_verdict.insecure_transport
     new_name = name_form
     # Grandfathered names (e.g. ones with spaces) may stay; a new/changed name must be a slug.
     if new_name != server.name and not is_slug(new_name):
@@ -1602,6 +1612,12 @@ async def servers_update(
         server.engine_api_key_enc = encrypt_engine_key(key_form) if key_form else None
     db.add(server)
     await db.commit()
+
+    # #284: after the commit, so a refusal further down this handler cannot leave a warning about an
+    # edit that never landed; the key is read afterwards because the same form may have just set or
+    # cleared it.
+    if url_verdict is not None:
+        note_insecure_transport(server.name, url_verdict, carries_key=bool(server.engine_api_key_enc))
 
     # Share grants back share_scope == specific. Replace the grant rows for that scope;
     # clear them for owner/all so stale grants never linger. The owner always has access,

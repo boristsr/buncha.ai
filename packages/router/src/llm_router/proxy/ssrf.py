@@ -24,6 +24,13 @@ Two tiers of addresses are distinguished:
   are permitted by default (``allow_private_engine_urls=True``). Set that flag False to
   harden a hostile-admin / multi-tenant deployment, and they are rejected too.
 
+Validation also **reports what the address means for the transport** (#284). Plain HTTP to an
+address outside the private/loopback tier carries prompts, answers and the engine's API key in the
+clear across the public internet, so the guard hands back an :class:`EngineUrlVerdict` that the save
+surfaces store as ``Server.insecure_transport`` and badge. That is a warning, never a refusal:
+dialing a public engine over HTTP is a legitimate choice for a deployment that terminates TLS on
+its own leg, and refusing it would break those operators.
+
 Callers translate the raised :class:`ValueError` into the right surface (REST ``422``,
 SSR flash, or a skipped import row).
 """
@@ -31,9 +38,12 @@ from __future__ import annotations
 
 import ipaddress
 import socket
+from dataclasses import dataclass
 from urllib.parse import urlparse
 
 import httpx
+
+from ..logging_config import get_logger
 
 # Addresses that are never a legitimate inference-engine target, regardless of policy.
 _ALWAYS_BLOCK_NETS = [
@@ -67,12 +77,60 @@ def _private_or_loopback(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> b
     return ip.is_private or ip.is_loopback
 
 
-def validate_engine_url(url: str, *, allow_private: bool = True) -> None:
+@dataclass(frozen=True)
+class EngineUrlVerdict:
+    """What the save-time guard learned while it resolved a direct-mode engine URL.
+
+    Returned by :func:`validate_engine_url` so the answer about the address — which the guard has
+    already paid a DNS lookup for — survives the call instead of being discarded (#284). A URL that
+    fails validation raises, so a verdict always describes a URL the router is willing to dial.
+
+    ``public`` is the guard's own policy-tier classification inverted: an address that is *not*
+    private or loopback. Reusing that tier rather than a second definition of "internal" keeps the
+    badge and the SSRF rule describing the same row — an engine the guard treats as someone's LAN is
+    not warned about, and one it treats as external is.
+    """
+
+    scheme: str
+    host: str
+    public: bool
+
+    @property
+    def insecure_transport(self) -> bool:
+        """Plain HTTP to a public address: the prompt, the answer and the engine key ride in the clear."""
+        return self.scheme != "https" and self.public
+
+
+def note_insecure_transport(server_name: str, verdict: EngineUrlVerdict, *, carries_key: bool) -> None:
+    """Log once, at save, that a direct row dials a public engine over plain HTTP (#284).
+
+    Not per request: the exposure is a property of the row as saved, and a warning line on every
+    proxied call would bury the rest of the log. The host is named rather than the whole URL because
+    the URL is copied into exports and audit rows; nothing here repeats it.
+    """
+    if not verdict.insecure_transport:
+        return
+    # Fetched per call rather than held at module level: `configure_logging()` caches bound loggers
+    # and the app's lifespan re-runs it on every start (`admin/login_guard.py` documents that trap).
+    get_logger("proxy").warning(
+        "engine_url_insecure",
+        server=server_name,
+        host=verdict.host,
+        scheme=verdict.scheme,
+        carries_engine_key=carries_key,
+    )
+
+
+def validate_engine_url(url: str, *, allow_private: bool = True) -> EngineUrlVerdict:
     """Validate a direct-mode engine URL. Raises :class:`ValueError` if unsafe.
 
     ``allow_private`` mirrors ``Settings.allow_private_engine_urls``: when True (the
     default for a self-hosted router) private / loopback targets are permitted; when
     False they are rejected. Always-blocked ranges are rejected either way.
+
+    On success it returns an :class:`EngineUrlVerdict` describing the scheme and whether the host
+    resolved outside the private/loopback tier (#284) — the save surfaces store that as
+    ``Server.insecure_transport`` so the badge needs no DNS lookup at render time.
 
     This is a **save-time** guard, so a row written before it refused something keeps working
     unchanged — the router still dials it, and discovery and the edit record report its URL without
@@ -132,3 +190,8 @@ def validate_engine_url(url: str, *, allow_private: bool = True) -> None:
                 f"engine_url resolves to a private/loopback address ({ip}); "
                 "set LLM_ROUTER_ALLOW_PRIVATE_ENGINE_URLS=true to permit self-hosted engines"
             )
+
+    # #284: the transport may dial any of the addresses this host resolves to, so a single answer
+    # outside the private tier is enough for a request to leave the machine in the clear.
+    public = any(not _private_or_loopback(ipaddress.ip_address(info[4][0])) for info in infos)
+    return EngineUrlVerdict(scheme=parsed.scheme, host=host, public=public)

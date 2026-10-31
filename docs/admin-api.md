@@ -176,7 +176,7 @@ when a live **account** owns it (#207). A server registered without a name gets 
 | `name` | string \| null | `null` → generated | slug charset, unique among active servers **and live usernames** (#207); omitted or blank gets a generated `<Verb>-<Creature>` name, e.g. `Galloping-Goliath` |
 | `display_name` | string \| null | `null` | free-text label shown in the UI and analytics (#207, see 4.1a). Not a slug, not unique, never an id |
 | `connect_mode` | `tunnel` \| `direct` | `tunnel` | how the router reaches the engine |
-| `engine_url` | string | `http://127.0.0.1:8000` | the engine's OpenAI base URL. No credentials in it: `user:password@host` is a 422, and the engine's credential belongs in `upstream_api_key`, which is encrypted at rest (#275) |
+| `engine_url` | string | `http://127.0.0.1:8000` | the engine's OpenAI base URL. No credentials in it: `user:password@host` is a 422, and the engine's credential belongs in `upstream_api_key`, which is encrypted at rest (#275). Plain `http://` to a **public** address is accepted and badged — see `insecure_transport` below and `docs/security.md` §6 (#284) |
 | `max_concurrent` | int 1–64 | `1` | concurrency cap on this engine |
 | `node_type` | `fast` \| `slow` \| `auto` | `auto` | node class for routing |
 | `share_scope` | `owner` \| `specific` \| `all` | `owner` | who may use it |
@@ -248,6 +248,7 @@ The response is a `ServerCreated` — the server plus two **shown-once** secrets
   "model_access_mode": "blocklist", "model_selection": [],
   "single_model_mode": false,
   "allow_nested_router": false,
+  "insecure_transport": false,
   "protocols": [],
   "created_at": "2026-10-16T18:40:00Z", "last_seen_at": null,
   "tunnel_token": "tun-…",
@@ -262,7 +263,11 @@ What "live" means depends on `connect_mode`:
 - **Direct mode** — the router dials `engine_url` itself. On create it runs an immediate
   health check that doubles as **model discovery**, so the response already reflects
   reachability and the model catalog is populated. `engine_url` is SSRF-guarded and refuses a URL
-  that carries credentials (`http://user:pass@engine/…` → 422, #275).
+  that carries credentials (`http://user:pass@engine/…` → 422, #275). A URL that is plain `http://`
+  to a **public** address is *not* refused — it answers prompts, and carries the engine key, in the
+  clear — and comes back as `insecure_transport: true` (#284), the same badge the Servers page shows.
+  Loopback, LAN and `https://` targets report `false`, and tunnel rows always do because the agent
+  dials `engine_url` locally (#283). `PATCH` recomputes it: moving to `https://` clears the badge.
 - **Tunnel mode** — the server row is created and a tunnel token minted, but the engine
   only becomes routable once the **agent process connects**. Run the returned
   `docker_command` on the inference host; the agent makes a single outbound WSS
