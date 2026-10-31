@@ -639,5 +639,15 @@ def test_the_documented_numbers_are_the_shipped_ones():
     deployment = (root / "docs" / "deployment.md").read_text()
     assert "One replica is also what makes the rate guards hold (#244)" in deployment
 
+    # The deployment table's own row, which is the copy an operator actually reads before setting the
+    # variables. It drifted once — the threshold stayed `10` and the delay stayed "growing" after the
+    # shipped numbers became 3 and doubling — so the row is asserted rather than the surrounding prose.
+    env_row = next(line for line in deployment.splitlines()
+                   if line.startswith("| `LLM_ROUTER_LOGIN_FAIL_THRESHOLD`"))
+    assert "`3` / `900` / `60` / `60`" in env_row
+    assert "doubling" in env_row and "growing to the cap" not in env_row
+
     env = (root / ".env.example").read_text()
     assert "LLM_ROUTER_LOGIN_FAIL_THRESHOLD=3" in env
+    assert "growing to the cap" not in env
+    assert "doubling per extra failure" in env
