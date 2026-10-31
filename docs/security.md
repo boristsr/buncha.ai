@@ -409,6 +409,20 @@ REST surface needs no throttle — `lr-admin-…` tokens are 256-bit random. `/p
 the current password, but only for a request that already holds a session, so it is not an
 unauthenticated guessing surface.
 
+**The MCP port is a third surface and now has its own credential (#272).** `llm-router-mcp` presents
+`LLM_ROUTER_ADMIN_TOKEN` to the router, but nothing used to authenticate the clients connecting to
+*it*, while its tools are admin-API calls and `create_server` / `regenerate_token` return shown-once
+tunnel tokens — so any local process (and anyone reaching a `0.0.0.0` bind) could register a tunnel
+server, take its token, or re-mint another owner's agent token and disconnect that agent. The HTTP
+transports now refuse to start without `LLM_ROUTER_MCP_AUTH_TOKEN`, answer `401` with
+`WWW-Authenticate: Bearer` to a caller whose header is not exactly that token, and pass
+`transport_security` to the SDK explicitly: the SDK enables its Host/Origin checks only when the bind
+string is literally `127.0.0.1`, `localhost` or `::1`, so every other bind — `0.0.0.0`, `127.0.0.2` —
+used to answer any `Host` and any `Origin`. A wildcard bind additionally requires
+`LLM_ROUTER_MCP_ALLOWED_HOSTS`, because a Host check over `0.0.0.0` cannot be written without knowing
+which names serve the port. stdio keeps its trust model: its caller is the harness that spawned the
+process and can already read the environment.
+
 ---
 
 ## 5. Log redaction
@@ -732,3 +746,7 @@ For a hostile-admin or multi-tenant deployment:
    traversal), every public and admin surface unauthenticated, and the error envelopes, then writes a
    written result and exits non-zero on any finding (#195). A proxy or static handler in front of the
    router is the thing that can break this, and the app's own test suite cannot see it.
+10. If the MCP server runs over HTTP rather than stdio, give it its own inbound credential
+    (`LLM_ROUTER_MCP_AUTH_TOKEN`, #272) and a `LLM_ROUTER_MCP_ALLOWED_HOSTS` list for any wildcard
+    bind. Without the first the process refuses to start, which is the point: its tools mint tunnel
+    tokens.

@@ -11,23 +11,43 @@ rules all apply unchanged. The agent never sees the router's internals — just 
 
 ## Run it
 
-The MCP server needs two environment variables:
+The MCP server needs two environment variables to reach the router, and — on the HTTP transports —
+one more to guard itself:
 
 | Variable | Meaning | Default |
 |---|---|---|
 | `LLM_ROUTER_BASE_URL` | Router instance to talk to | `http://localhost:8000` |
 | `LLM_ROUTER_ADMIN_TOKEN` | An admin API token (see [admin-api.md](admin-api.md#2-authentication)) | — (required) |
+| `LLM_ROUTER_MCP_AUTH_TOKEN` | **Inbound** credential: the bearer token every HTTP client must present (#272) | — (required for `streamable-http` / `sse`, unused for stdio) |
+| `LLM_ROUTER_MCP_ALLOWED_HOSTS` | Host/Origin allow-list — comma-separated, e.g. `router.example:8081`. Required when `--host` is `0.0.0.0` or `::`, because a wildcard bind cannot be Host-checked without knowing which names serve the port | loopback names, or the bound address |
+
+**The trust model in one sentence: stdio trusts the local harness that spawned the process (it can
+already read the environment, so the admin token is in the same place); the HTTP transports
+authenticate their caller and refuse to start without `LLM_ROUTER_MCP_AUTH_TOKEN` (#272).** This
+matters because every tool is an admin-API call and two of them — `create_server` and
+`regenerate_token` — return shown-once tunnel tokens: an unauthenticated MCP port used to hand any
+local process, and anyone who could reach a `0.0.0.0` bind, the operator's powers.
 
 ```bash
 export LLM_ROUTER_ADMIN_TOKEN=lr-admin-…      # mint one per admin-api.md
-uv run llm-router-mcp                          # stdio (default)
-uv run llm-router-mcp --transport streamable-http --port 8081   # HTTP; endpoint /mcp
-uv run llm-router-mcp --transport sse --host 0.0.0.0 --port 8081  # SSE transport
+uv run llm-router-mcp                          # stdio (default) — no inbound credential
+export LLM_ROUTER_MCP_AUTH_TOKEN=$(openssl rand -hex 24)   # what clients send back
+uv run llm-router-mcp --transport streamable-http --port 8081      # HTTP; endpoint /mcp
+LLM_ROUTER_MCP_ALLOWED_HOSTS=router.example:8081 \
+  uv run llm-router-mcp --transport sse --host 0.0.0.0 --port 8081  # SSE, reachable from the network
 ```
 
 `--transport` takes `stdio` (default), `streamable-http` or `sse`; the two HTTP transports also
 accept `--host` (default `127.0.0.1`) and `--port` (default `8081`, deliberately not the router's
-`8000`). HTTP binds loopback unless you ask for otherwise (`server.py:214-223`).
+`8000`). The flags are parsed in `server.py:233-250`; the guarded app is built in
+`server.py:252-277` on top of `http_guard.py`. Two things the SDK does **not** do for you: it has no
+credential hook for these transports, and its DNS-rebinding protection is switched on only when the
+bind string is literally `127.0.0.1`, `localhost` or `::1` — every other bind, `0.0.0.0` included,
+used to answer any `Host` and any `Origin`. `http_guard.py` therefore passes `transport_security`
+explicitly, so a foreign `Host` is 421 whatever was bound, and wraps the app in the bearer check.
+A remote bind prints one line naming that the endpoint is reachable from the network and which hosts
+are accepted. `:*` in `LLM_ROUTER_MCP_ALLOWED_HOSTS` accepts any `Host` and leaves the bearer token as
+the only guard — a browser caller is still refused, because that pattern has no matchable origin form.
 
 > **Least privilege.** Mint the token for a dedicated **operator** account
 > (`POST /admin/api/v1/tokens` with `user_id` + `expires_in_days`, admin-only — see
@@ -54,9 +74,15 @@ accept `--host` (default `127.0.0.1`) and `--port` (default `8081`, deliberately
 ### Streamable HTTP (remote agent harness)
 
 ```bash
-LLM_ROUTER_ADMIN_TOKEN=lr-admin-… uv run llm-router-mcp --transport streamable-http --port 8081
+LLM_ROUTER_ADMIN_TOKEN=lr-admin-… LLM_ROUTER_MCP_AUTH_TOKEN=…random… \
+  uv run llm-router-mcp --transport streamable-http --port 8081
 # MCP endpoint: http://127.0.0.1:8081/mcp
+# Clients must send: Authorization: Bearer $LLM_ROUTER_MCP_AUTH_TOKEN
 ```
+
+Mint the inbound token yourself (e.g. `openssl rand -hex 24`) and keep it separate from the admin
+token: it guards the MCP port, not the router, so rotating it cuts off MCP clients and nothing else
+(#272).
 
 ### OpenCode
 
@@ -80,15 +106,23 @@ Local (stdio) — OpenCode spawns the MCP server itself:
 }
 ```
 
-Remote (streamable HTTP) — start the server once (e.g. next to the router) and connect:
+Remote (streamable HTTP) — start the server once (e.g. next to the router) and connect. The
+bearer token the server demands (#272) goes in `headers`:
 
 ```json
 {
   "mcp": {
-    "llm-router": { "type": "remote", "url": "http://127.0.0.1:8081/mcp" }
+    "llm-router": {
+      "type": "remote",
+      "url": "http://127.0.0.1:8081/mcp",
+      "headers": { "Authorization": "Bearer {env:LLM_ROUTER_MCP_AUTH_TOKEN}" }
+    }
   }
 }
 ```
+
+The client needs the same value the server was started with, so export it in the shell that runs
+the agent as well.
 
 For the remote variant the environment variables are set on the `llm-router-mcp` process
 itself, not in `opencode.json`. Either way the agent then has the tools below — a bundled

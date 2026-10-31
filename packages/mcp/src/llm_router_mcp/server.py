@@ -1,10 +1,12 @@
 """MCP server exposing the LLM Router admin API as agent tools (#62).
 
 Runs over **stdio** (Claude Desktop / local agent harnesses) or **streamable HTTP** (remote
-agent harnesses). Auth reuses a single admin API token supplied via ``LLM_ROUTER_ADMIN_TOKEN``;
-the router it talks to is ``LLM_ROUTER_BASE_URL`` (default ``http://localhost:8000``). Every
-tool is a thin wrapper over the documented admin REST API, so ownership, SSRF guards, and the
-shown-once secret rules all apply unchanged.
+agent harnesses). Two credentials, two directions: ``LLM_ROUTER_ADMIN_TOKEN`` is what this server
+presents **to the router** (``LLM_ROUTER_BASE_URL``, default ``http://localhost:8000``), and
+``LLM_ROUTER_MCP_AUTH_TOKEN`` is what a client must present **to this server** on the HTTP
+transports (#272) — stdio trusts the local harness that spawned it, an HTTP endpoint refuses to
+start without its own credential. Every tool is a thin wrapper over the documented admin REST
+API, so ownership, SSRF guards, and the shown-once secret rules all apply unchanged.
 
 Typical agent flow to bring a server online:
   create_server → (run the returned docker_command on the host) → poll get_server until
@@ -18,6 +20,12 @@ from typing import Any
 from mcp.server.mcpserver import MCPServer
 
 from .client import RouterClient
+from .http_guard import (
+    LOOPBACK_HOSTS,
+    allowed_hosts_from_env,
+    build_http_app,
+    caller_token,
+)
 
 INSTRUCTIONS = (
     "Configure and operate an LLM Router instance. A server is either 'tunnel' (an agent "
@@ -222,10 +230,16 @@ def build_server(client: RouterClient) -> MCPServer:
     return mcp
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         prog="llm-router-mcp",
         description="LLM Router admin MCP server (stdio or streamable HTTP).",
+        epilog=(
+            "Environment: LLM_ROUTER_BASE_URL, LLM_ROUTER_ADMIN_TOKEN (outbound, required), "
+            "LLM_ROUTER_MCP_AUTH_TOKEN (inbound: the bearer credential HTTP callers must present — "
+            "required for --transport streamable-http/sse, unused for stdio), "
+            "LLM_ROUTER_MCP_ALLOWED_HOSTS (Host/Origin allow-list, required for a wildcard --host)."
+        ),
     )
     parser.add_argument("--transport", choices=["stdio", "streamable-http", "sse"], default="stdio")
     parser.add_argument("--host", default="127.0.0.1", help="Bind host for HTTP transports.")
@@ -233,14 +247,34 @@ def main() -> None:
         "--port", type=int, default=8081,
         help="Bind port for HTTP transports (default 8081, to avoid the router's 8000).",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     client = RouterClient.from_env()
     mcp = build_server(client)
     if args.transport == "stdio":
         mcp.run(transport="stdio")
-    else:
-        mcp.run(transport=args.transport, host=args.host, port=args.port)
+        return
+
+    # #272: the HTTP transports used to start open — no caller credential, and a non-loopback bind
+    # also switched the SDK's Host/Origin check off. Build the app here (`mcp.run()` cannot wrap it)
+    # so the bearer check sits in front of it, and always pass transport_security explicitly.
+    token = caller_token(args.host)
+    app = build_http_app(
+        mcp, transport=args.transport, host=args.host, token=token,
+        allowed_hosts=allowed_hosts_from_env(),
+    )
+    if args.host not in LOOPBACK_HOSTS:
+        hosts = allowed_hosts_from_env() or [f"{args.host}:*", "127.0.0.1:*"]
+        print(
+            f"[llm-router-mcp] {args.transport} on {args.host}:{args.port} is reachable from the "
+            f"network. Every call needs 'Authorization: Bearer $LLM_ROUTER_MCP_AUTH_TOKEN'; "
+            f"Host/Origin checks accept {', '.join(hosts)}.",
+            flush=True,
+        )
+
+    import uvicorn
+
+    uvicorn.run(app, host=args.host, port=args.port)
 
 
 if __name__ == "__main__":  # pragma: no cover
