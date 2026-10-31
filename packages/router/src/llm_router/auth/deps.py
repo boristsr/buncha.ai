@@ -41,6 +41,22 @@ async def get_current_user(
             # header, it does not fall back to the session cookie.
             if token.expires_at is not None and token.expires_at <= utcnow():
                 return None
+            user = await db.get(User, token.user_id)
+            # #288: an opt-in password change retired this account's bearer credentials, and this
+            # token was minted before that stamp. Checked before any bookkeeping write, because
+            # stamping `last_used_at` on a refused token would put a use in its history that never
+            # authenticated. The caller is holding a token that really exists, so naming the reason
+            # is not an oracle — and it needs the mint route rather than a mystery, since the
+            # credential it is sending is exactly the one that has to be re-minted.
+            if user is not None and user.credentials_invalidated_at is not None \
+                    and token.created_at <= user.credentials_invalidated_at:
+                raise HTTPException(
+                    status_code=401,
+                    detail="Admin API token retired by a password change. "
+                           "Mint a new one with POST /admin/api/v1/tokens.",
+                )
+            if user is None or not user.is_active:
+                return None
             token.last_used_at = utcnow()
             db.add(token)
             # #183: commit this #60 bookkeeping write immediately. FastAPI holds this
@@ -52,9 +68,7 @@ async def get_current_user(
             # is locked"). Committing here releases the writer slot before the handler
             # runs; the factory's expire_on_commit=False keeps `token` usable.
             await db.commit()
-            user = await db.get(User, token.user_id)
-            if user is not None and user.is_active:
-                return user
+            return user
         # A Bearer header was present but invalid: do not fall back to the cookie.
         return None
 

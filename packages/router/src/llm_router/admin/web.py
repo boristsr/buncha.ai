@@ -104,6 +104,7 @@ from ..settings_runtime import (
 from ..tunnel.registry import registry
 from .body_guard import MAX_ADMIN_BODY_BYTES, announced_body_too_large, human_body_limit
 from .cascade import deactivate_user, disable_owner_servers, owner_account_active, tombstone_profile, tombstone_server
+from .credential_revocation import invalidate_credentials, latest_revolutions
 from .keys import last_used_by_key
 from .login_guard import (
     charge_login_address,
@@ -583,10 +584,16 @@ async def signup_submit(
 
 # --------------------------------------------------------------------------- profile
 @router.get("/profile")
-async def profile(request: Request, user: User | None = Depends(get_current_user)):
+async def profile(request: Request, user: User | None = Depends(get_current_user),
+                  db: AsyncSession = Depends(session_scope)):
     if user is None:
         return RedirectResponse("/login", status_code=303)
-    return render(request, "profile.html", user=user, errors=[])
+    # #288: an administrator can stop this account's tokens and keys without touching its password,
+    # so the account has to be able to read that it happened — the notification is not a surface a
+    # user who switched channels off can come back to, and the sign-out means they land here first.
+    revoked = await latest_revolutions(db, [user.id] if user.id is not None else [])
+    return render(request, "profile.html", user=user, errors=[],
+                  revoked=revoked.get(user.id))
 
 
 @router.post("/profile/password")
@@ -595,6 +602,10 @@ async def profile_password(
     current_password: str = Form(...),
     new_password: str = Form(...),
     confirm_password: str = Form(default=""),
+    # A checkbox: the browser sends the field only when ticked, so presence is the tick (#288).
+    # Unticked is the default, and that is the point — routine password hygiene must not stop
+    # inference clients that were handed a key months ago.
+    require_reauthentication: str | None = Form(default=None),
     csrf_token: str = Form(...),
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
@@ -611,7 +622,8 @@ async def profile_password(
     elif new_password != confirm_password:
         errors.append("New passwords do not match.")
     if errors:
-        return render(request, "profile.html", user=user, errors=errors, status_code=422)
+        return render(request, "profile.html", user=user, errors=errors, status_code=422,
+                      revoked=(await latest_revolutions(db, [user.id] if user.id is not None else [])).get(user.id))
 
     user.password_hash = hash_password(new_password)
     # #276: the change is also the revocation. Every browser that signed in before this moment is
@@ -621,10 +633,36 @@ async def profile_password(
     user.sessions_invalidated_at = utcnow()
     db.add(user)
     await db.commit()
-    response = await _redirect(request, "/profile", category="success",
-                               message="Password updated. Sign in again to continue.")
+    message = "Password updated. Sign in again to continue."
+    if require_reauthentication is not None:
+        # #288: the opt-in half. `actor=user` records nothing — an account retiring its own
+        # credentials has nobody to announce it to — and the counts come back as the flash, because
+        # "I ticked it" is not the same information as "here is what stopped".
+        tokens, keys = await invalidate_credentials(db, user, actor=user)
+        message += _reauthentication_note(tokens, keys)
+    response = await _redirect(request, "/profile", category="success", message=message)
     clear_session_cookie(response)  # the cookie this request just made dead; stop sending it
     return response
+
+
+def _reauthentication_note(tokens: int, keys: int) -> str:
+    """What #288's tick actually stopped, spelled out — including when it stopped nothing.
+
+    A tick that reports nothing reads like a failed change, and a tick that reports a number the
+    operator cannot act on reads like a threat. The cache caveat is here for the same reason: a
+    client key resolves through a 60-second cache, so a client that still works for a minute after
+    the change is the documented window, not evidence that the revocation did not take.
+    """
+    if tokens == 0 and keys == 0:
+        return (" No admin API token or client key was issued before this change, so nothing else "
+                "stopped.")
+    parts = []
+    if tokens:
+        parts.append(f"{tokens} admin API token{'s' if tokens != 1 else ''}")
+    if keys:
+        parts.append(f"{keys} client key{'s' if keys != 1 else ''}")
+    return (f" Invalidated {' and '.join(parts)}. Scripts and inference clients stop with 401 until "
+            "you mint new credentials; a key already cached can keep working for up to 60 seconds.")
 
 
 # --------------------------------------------------------------------------- dashboard
@@ -1932,6 +1970,10 @@ async def users_page(
             invite_users.setdefault(inv_code, []).append(uname)
     return render(request, "users.html", user=user, users=users, pending=pending,
                   invites=invites, invite_users=invite_users, deleted=deleted, now=utcnow(),
+                  # #288: an admin's credential revocation on another account is listed here, so the
+                  # act that stopped somebody else's scripts is visible where the account is managed
+                  # rather than only in the notification the owner received.
+                  revocations=await latest_revolutions(db, [u.id for u in users if u.id is not None]),
                   # #244: the failed-sign-in guard's state is shown here, so a guessing run is a
                   # row an admin can read and clear rather than a line they have to grep for.
                   guard_rows=sign_in_guard_rows(),

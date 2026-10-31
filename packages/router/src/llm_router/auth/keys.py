@@ -106,6 +106,14 @@ async def authenticate_client_key(raw: str, db: AsyncSession) -> KeyPrincipal | 
     user = await db.get(User, key.user_id)
     if user is None or not user.is_active:
         return None
+    # #288: an opt-in password change retired this account's bearer credentials, and this key was
+    # minted before that stamp. The row is kept, so its statistics and its RequestLog attribution
+    # survive — only the credential stops. The refusal answer stays the generic one: a caller who
+    # holds a key that once worked can already tell it stopped working, and a door that announces
+    # "this key was revoked" to whoever presents it is a revocation oracle for guesses that land on
+    # a real hash. The person who ticked the box gets the counts from the change response instead.
+    if user.credentials_invalidated_at is not None and key.created_at <= user.credentials_invalidated_at:
+        return None
 
     principal = KeyPrincipal(
         key_id=key.id,

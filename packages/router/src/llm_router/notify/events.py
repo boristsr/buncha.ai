@@ -16,6 +16,9 @@ delivers them:
   a sustained guessing run notifies once instead of on every attempt.
 - ``server_edited_by_admin``: an administrator changed a server owned by someone else (#243 D),
   naming the actor and what changed. The durable copy of the same fact is the ``serveredit`` row.
+- ``credentials_invalidated_by_admin``: an administrator retired another account's admin tokens and
+  inference keys by resetting its password with the opt-in box ticked (#288), naming the actor and
+  counting what stopped. The durable copy of the same fact is the ``accountedit`` row.
 
 Provider-facing contract: every event satisfies the ``NotifyEvent`` protocol
 (``event_name``, ``payload()``, ``headline()``). Providers code against the protocol,
@@ -158,3 +161,39 @@ class ServerEditedByAdmin:
 
     def headline(self) -> str:
         return f"'{self.server_name}' changed by admin '{self.actor_name}': {'; '.join(self.changes)}"
+
+
+@dataclass(frozen=True)
+class CredentialsInvalidatedByAdmin:
+    """An administrator retired somebody else's bearer credentials (#288).
+
+    Resetting another account's password with "require all clients to login again" ticked stops
+    every admin API token and inference key that account had issued — scripts and inference clients
+    start answering 401, and only the owner can re-mint them. The owner is the audience, so the
+    event names who acted and counts what stopped, in the same plain wording as the `accountedit`
+    row it accompanies. It carries no key prefix, no hash, and no invented reason: a notification
+    tells the owner what happened, not which credential to recreate first.
+    """
+
+    username: str
+    actor_name: str
+    tokens: int
+    keys: int
+
+    @property
+    def event_name(self) -> str:
+        return "credentials_invalidated_by_admin"
+
+    def payload(self) -> dict[str, object]:
+        return {
+            "username": self.username,
+            "actor_name": self.actor_name,
+            "tokens": self.tokens,
+            "keys": self.keys,
+        }
+
+    def headline(self) -> str:
+        return (
+            f"'{self.username}': {self.tokens} admin token(s) and {self.keys} client key(s) "
+            f"invalidated by admin '{self.actor_name}'"
+        )

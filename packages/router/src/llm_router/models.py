@@ -142,6 +142,13 @@ class User(SQLModel, table=True):
     # attacker copied before it must stop working. Nullable: an account that never rotated a
     # password has no stamp, and no old cookie to refuse.
     sessions_invalidated_at: datetime | None = None
+    # #288: the bearer half of a password change, and deliberately opt-in. Set only when the
+    # change was made with "require all clients to login again" ticked, because an inference key
+    # or an agent's admin token is a credential that was handed to somebody else and killing it
+    # on routine password hygiene breaks working clients. A token or key whose `created_at` is
+    # earlier than this is refused: the row survives, so per-key statistics (#168) and
+    # `RequestLog.key_id` attribution stay intact. Nullable, like #276's column.
+    credentials_invalidated_at: datetime | None = None
     # Soft-delete tombstone (§16.8): set instead of hard-deleting so request history
     # keeps its user attribution. Anonymized on delete (username/email/password wiped).
     deleted_at: datetime | None = Field(default=None, index=True)
@@ -313,7 +320,9 @@ class ServerEdit(SQLModel, table=True):
     server_id: int = Field(foreign_key="server.id", index=True)
     actor_id: int = Field(foreign_key="user.id", index=True)
     actor_name: str
-    changes_json: str = Field(default="[]", sa_column=Column(Text))
+    # Not-null with a default, like `serveredit.changes_json`'s intent: a history row that carries no
+    # description would be unreadable to the owner it is meant for.
+    changes_json: str = Field(default="[]", sa_column=Column(Text, nullable=False))
     at: datetime = Field(default_factory=utcnow)
 
 
@@ -493,6 +502,34 @@ class AdminApiToken(SQLModel, table=True):
     last_used_at: datetime | None = None
     # #60: optional hard expiry; the auth layer rejects the token once it is in the past.
     expires_at: datetime | None = None
+
+
+class AccountEdit(SQLModel, table=True):
+    """An administrator's revocation of someone else's credentials (#288, following #243's answer D).
+
+    Ticking "require all clients to login again" while resetting another account's password stops
+    that account's tokens and inference keys — the blast radius of revoking a tunnel token, done by
+    somebody who does not own them. The affected owner has to learn who did it and what stopped, so
+    the row names the actor and counts what the stamp retired. One row per foreign revocation: an
+    account rotating its own password has nobody to tell, and #276's browser half is not an
+    administrator act at all.
+
+    `actor_name` is the username **at the time of the act**, copied rather than joined, so an
+    account renamed or deleted afterwards cannot rewrite history. `changes_json` holds plain
+    sentences for the owner rather than for a parser, and carries no credential material: the counts
+    are what the owner needs, and a hash or prefix would only be a leak.
+    """
+
+    __tablename__ = "accountedit"
+    __table_args__ = (Index("ix_accountedit_user_at", "user_id", "at"),)
+    id: int | None = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="user.id", index=True)
+    actor_id: int = Field(foreign_key="user.id", index=True)
+    actor_name: str
+    # Not-null with a default, like `serveredit.changes_json`'s intent: a history row that carries no
+    # description would be unreadable to the owner it is meant for.
+    changes_json: str = Field(default="[]", sa_column=Column(Text, nullable=False))
+    at: datetime = Field(default_factory=utcnow)
 
 
 class ResponseState(SQLModel, table=True):

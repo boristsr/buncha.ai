@@ -55,7 +55,19 @@
         {% for u in active_users %}
           <tr>
             <td>{{ u.id }}</td>
-            <td>{{ u.username }}</td>
+            <td>{{ u.username }}
+              {# #288: an admin's opt-in revocation is the one thing about an account that stops other
+              people's programs, so it is marked where the account is managed and not only in the
+              notification its owner received. #}
+              {% set revoked = revocations.get(u.id) %}
+              {% if revoked %}
+                <span class="tag" title="{{ revoked.actor_name }} (an administrator) invalidated this
+                  account's admin API tokens and client keys on
+                  {{ revoked.at.strftime('%Y-%m-%d %H:%M') }}: {{ revoked.changes | join('; ') }}. Their
+                  scripts and inference clients answer 401 until they mint new credentials. The rows are
+                  kept, so request history and per-key statistics still read.">credentials revoked</span>
+              {% endif %}
+            </td>
             <td>{{ u.email if u.email else '—' }}</td>
             <td>{{ 'yes' if u.is_admin else 'no' }}</td>
             <td>

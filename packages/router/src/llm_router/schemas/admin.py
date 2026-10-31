@@ -564,6 +564,12 @@ class UserUpdate(BaseModel):
     is_admin: bool | None = None
     is_active: bool | None = None
     password: str | None = Field(default=None, min_length=MIN_PASSWORD_LEN, max_length=256)
+    # #288: the opt-in bearer half of a password change — "require all clients to log in again".
+    # Absent means today's behaviour, so no existing script changes meaning: an admin resetting a
+    # password for hygiene must not stop inference clients the owner handed out. It is refused
+    # without `password` rather than ignored, because a caller that sent it expects credentials to
+    # stop, and a PATCH that quietly did nothing is the worse answer.
+    require_reauthentication: bool = False
 
 
 class UserOut(BaseModel):
@@ -574,6 +580,25 @@ class UserOut(BaseModel):
     is_active: bool
     created_at: datetime
     deleted: bool = False  # soft-deleted tombstone (§16.8)
+    # #288: reported only by the PATCH that retired bearer credentials, and the counts are what that
+    # box did — "I ticked it" is not the information an operator needs. Every other read of this
+    # model answers null: nothing was revoked by a GET, and a zero here would claim an act happened.
+    tokens_invalidated: int | None = None
+    keys_invalidated: int | None = None
+
+
+class CredentialRevocationOut(BaseModel):
+    """One recorded administrator revocation of an account's credentials (#288, #243 D's shape).
+
+    The actor is named as their username **at the time of the act**, so an account renamed or deleted
+    afterwards cannot rewrite the history. Nothing credential-shaped is ever reported: the counts
+    inside `changes` are what the owner needs to know what to re-mint.
+    """
+
+    id: int
+    actor_name: str
+    at: datetime
+    changes: list[str]
 
 
 class PendingSignupOut(BaseModel):

@@ -9,6 +9,18 @@
     </ul>
   {% endif %}
   <h2>Change password</h2>
+  {% if revoked %}
+    {# #288: an administrator can stop this account's bearer credentials without its owner doing
+       anything, and the sign-out that follows lands on this page — so the fact belongs here, not
+       only on a notification channel the account may have switched off. #}
+    <p class="flash flash-error">
+      <strong>{{ revoked.actor_name }}</strong> (an administrator) invalidated this account's
+      credentials on
+      <time class="ts" datetime="{{ revoked.at | iso_utc }}">{{ revoked.at.strftime('%Y-%m-%d %H:%M') }}</time>:
+      {{ revoked.changes | join('; ') }}. Mint a new client key on the Keys page, and a new admin API
+      token through <code>POST /admin/api/v1/tokens</code>, then hand the new values back out.
+    </p>
+  {% endif %}
   <form method="post" action="/profile/password" class="card">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label>Current password
@@ -24,9 +36,21 @@
              minlength="{{ MIN_PASSWORD_LEN }}" title="At least {{ MIN_PASSWORD_LEN }} characters">
       <small class="hint">Re-enter the new password to check for typos.</small>
     </label>
+    {# #288: opt-in, and worded for what it does rather than for "log in again" — a client key is not
+       a login, and nobody can re-login a script. Off by default, so ordinary password hygiene cannot
+       quietly break inference clients that were handed a key months ago. #}
+    <label class="checkbox">
+      <input type="checkbox" name="require_reauthentication">
+      Require all clients to log in again
+    </label>
+    <small class="hint">Also invalidates every admin API token and client key issued before this
+      change. Scripts and inference clients stop with 401 until you mint new credentials and hand them
+      out. Browsers are signed out either way, and a key the router has already cached can keep working
+      for up to 60 seconds after the change.</small>
     <button type="submit">Update password</button>
     <p class="hint">Changing the password signs this browser out as well, and refuses every browser
       session issued before the change — that is what makes it the step to take when an account has
-      been reached by somebody else. Client keys and admin API tokens are not affected.</p>
+      been reached by somebody else. Admin API tokens and client keys keep working unless you tick the
+      box above.</p>
   </form>
 {% endblock %}

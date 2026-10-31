@@ -918,7 +918,8 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
 
 ### Users (`/users`) — admin only
 - `GET /users` (add `?deleted=active|deleted|all`; the default `all` includes tombstones),
-  `POST /users` `{username, password, email, is_admin}`, `GET/PATCH /users/{id}`.
+  `POST /users` `{username, password, email, is_admin}`, `GET/PATCH /users/{id}`,
+  `GET /users/{id}/edits` (#288).
 - Pending signups: `GET /users/pending`, `POST /users/pending/{id}/approve`, `DELETE /users/pending/{id}`.
 - **Account disable / delete semantics — answer of record (#142, revisited 2026-10-26).**
   *Disable* is a credential **and** fleet kill-switch: sessions die immediately (cookies re-check
@@ -967,6 +968,24 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   (`NULL` cut-off). Bearer credentials are deliberately untouched here: admin tokens and client keys are
   not tied to the password, and retiring them is #288's opt-in checkbox. `docs/security.md` §2 states
   the same rules for operators.
+- **`require_reauthentication` — the opt-in bearer half (#288).** `PATCH /users/{id}` with
+  `{"password": …, "require_reauthentication": true}` (default `false`, so no existing script changes
+  meaning) also stamps `credentials_invalidated_at`: every admin API token and client key that account
+  created *before* the reset stops — tokens answer `401` with a detail naming `POST /admin/api/v1/tokens`,
+  keys answer `401 invalid_api_key`. Nothing is deleted, so per-key statistics and `RequestLog.key_id`
+  attribution survive. The response reports `tokens_invalidated` and `keys_invalidated` (null on every
+  other read of `UserOut`), which is the difference between "I ticked it" and "here is what stopped".
+  Sent without `password` it is `422`: a caller that asked for reauthentication must not get a 200 that
+  revoked nothing. The acting worker's key cache is flushed, so the stop is immediate there; other
+  workers of a multi-worker deployment stay bounded by the key lookup's ≤60 s TTL, the same note #168
+  keeps honest for the disable path. The Profile page carries the same option as a checkbox, and browsers
+  are signed out either way (#276).
+- **`GET /users/{id}/edits` — the record of a foreign revocation (#288, #243's rule for an
+  administrator's blast radius).** An administrator who stops somebody else's tokens and keys breaks that
+  account's scripts, so the act is stored (`accountedit`: actor's username at the time of the act, when,
+  and the counts) and notified to the owner. Newest first, and an empty list means nobody ever revoked
+  this account's credentials. No credential material is ever reported — a key prefix on a history row
+  would only be a leak.
 
 ### Invite codes (`/invite-codes`) — admin only
 - `POST /invite-codes` `{name, max_uses, expires_in_days}`, `GET /invite-codes`,

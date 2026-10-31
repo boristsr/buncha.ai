@@ -46,6 +46,7 @@ ADMIN_OPS = [
     ("get", "/admin/api/v1/keys/{key_id}/snippets"),  # #123
     ("get", "/admin/api/v1/virtual"),
     ("get", "/admin/api/v1/users"),
+    ("get", "/admin/api/v1/users/{user_id}/edits"),  # #288
     ("get", "/admin/api/v1/models"),
     ("delete", "/admin/api/v1/models/{row_id}/cost"),  # #229
     ("post", "/admin/api/v1/invite-codes/{code}/expire"),  # #240

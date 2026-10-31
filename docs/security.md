@@ -164,6 +164,41 @@ One deliberate non-stamp: logging in re-hashes the stored password when the hash
 algorithm change (`needs_rehash`). That writes a better hash of the *same* password, so stamping there
 would evict the account's other browsers for a bookkeeping upgrade.
 
+### Retiring tokens and inference keys too — only on request (#288)
+
+The browser half above is safe to do on every password change: a cookie belongs to the account holding
+it. An admin API token and a client key are not that account's browser — they are credentials handed to
+scripts, agents and inference clients, and stopping them while somebody does ordinary password hygiene
+breaks working programs with no warning and no way to "log in again" (a script cannot re-authenticate
+itself; only the owner can mint a replacement key). So the bearer half is **opt-in at the moment of the
+change**:
+
+- the Profile page's change-password form carries **"Require all clients to log in again"**, off by
+  default;
+- `PATCH /admin/api/v1/users/{id}` carries the same option as `require_reauthentication` (default
+  `false`), and answers how many tokens and keys it retired.
+
+Ticked, `user.credentials_invalidated_at` is stamped, and every admin API token and client key that
+account created **before** that stamp is refused at its resolution point — `auth/deps.py` for tokens,
+`auth/keys.py` for keys. Nothing is deleted: the rows survive, so per-key statistics and
+`RequestLog.key_id` attribution keep working (#168's reason for keeping revoked keys). A token answers
+`401` with a detail naming `POST /admin/api/v1/tokens`; a key answers the usual `401 invalid_api_key`,
+because a door that announces "this key was revoked" to whoever presents it is a revocation oracle.
+
+Client keys resolve through a 60-second cache, so the change path calls `clear_key_cache()` and the
+acting worker stops serving a retired key immediately — the same #168 pattern as the disable path. Other
+workers of a multi-worker deployment stay bounded by that TTL. Admin tokens are read from the database
+per request, so they die on the next request.
+
+An administrator resetting **somebody else's** account with the box ticked has the blast radius of
+revoking a tunnel token, so it follows #243: an `accountedit` row naming the actor and counting what
+stopped (read it at `GET /admin/api/v1/users/{id}/edits`), a notification to the owner, and a line on
+that account's Profile page. A self-inflicted change records nothing, because there is nobody to tell.
+
+Deliberately absent: a boot-time equivalent of `LLM_ROUTER_SESSION_EPOCH`. There is no cookie to force,
+and a stamp written at startup would silently invalidate credentials on every restart. No new setting
+either — the option belongs to the one form that changes a password.
+
 ### The env file is never a file surface (#195)
 
 The router reads `LLM_ROUTER_*` values from a `.env` in its working directory at startup

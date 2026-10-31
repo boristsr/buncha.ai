@@ -418,7 +418,7 @@ the same conditions in the Anthropic envelope — §10.)
 | `code` | Status | Meaning |
 |---|---|---|
 | `missing_key` | 401 | No credential at all: neither an `Authorization: Bearer` header nor `x-api-key`. A realtime socket that opens without a key is denied with the same code (`auth/keys.py`, `proxy/realtime.py`). Unchanged by #208 unless `allow_anonymous_access` is on: then a keyless **HTTP** request is admitted as an anonymous caller, while the socket still answers this code. |
-| `invalid_api_key` | 401 | The key is unknown, revoked or disabled. A socket already upgraded when the key is revoked later is closed with this code, because the key is re-checked on the turn (`auth/keys.py:98`, `proxy/realtime.py:187,291`). |
+| `invalid_api_key` | 401 | The key is unknown, revoked, disabled, or retired by a password change that required all clients to log in again (#288 — mint a new key, a script cannot re-authenticate itself). A socket already upgraded when the key is revoked later is closed with this code, because the key is re-checked on the turn (`auth/keys.py:98`, `proxy/realtime.py:187,291`). |
 | `ip_not_allowed` | 403 | The source address is outside `ip_allowlist`. An empty list allows every address; a configured list fails closed, including an address it cannot resolve (`auth/keys.py:104-109`). |
 | `endpoint_not_supported` | 404 | Path outside the API surface, or no authorized server implements it. |
 | `model_not_found` | 404 | No authorized server hosts that model — or its host blocks it under the #99 availability control (§4), or a sticky chain's model was blocked after the chain was created. |

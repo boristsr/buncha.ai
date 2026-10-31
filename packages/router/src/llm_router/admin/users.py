@@ -18,9 +18,16 @@ from ..auth.deps import require_admin
 from ..auth.keys import clear_key_cache
 from ..db import session_scope
 from ..models import PendingSignup, User, utcnow
-from ..schemas.admin import PendingSignupOut, UserCreate, UserOut, UserUpdate
+from ..schemas.admin import (
+    CredentialRevocationOut,
+    PendingSignupOut,
+    UserCreate,
+    UserOut,
+    UserUpdate,
+)
 from ..security import hash_password
 from .cascade import deactivate_user, disable_owner_servers
+from .credential_revocation import invalidate_credentials, revocation_history
 from .name_checks import email_taken, username_taken
 
 router = APIRouter(prefix="/admin/api/v1/users", tags=["admin-users"])
@@ -217,8 +224,11 @@ async def update_user(
     409. `password` applies the same strength rule as creation (#237), takes effect on the next sign-in,
     and **signs that account's browsers out** (#276): cookies issued before the reset are refused from
     their next request, which is what makes a reset the evict-the-attacker step. Nothing about the
-    previous credential is reported. Bearer credentials are not touched — admin tokens and client keys
-    are not tied to the password, which is #288's open question.
+    previous credential is reported. Bearer credentials stop only if you ask: `require_reauthentication`
+    (#288) retires every admin API token and client key that account issued before this moment, and the
+    response says how many of each — an inference client cannot re-login itself, so a routine reset must
+    not stop one. When the account is somebody else's, the act is recorded and the owner is notified
+    (#243's rule for an administrator's blast radius); read it back at `GET /users/{id}/edits`.
 
     Two refusals protect the router from itself: clearing `is_admin` or `is_active` on the only active
     admin is 409, because a router nobody can administer cannot be operated (§10.4). Deactivating is a
@@ -264,13 +274,51 @@ async def update_user(
         user.password_hash = hash_password(payload.password)
         # #276: a reset is the evict-the-attacker path, so it signs the account's browsers out at
         # the same moment. An administrator resetting somebody else's password is deliberately not
-        # required to warn the owner first: #243's announce-the-blast-radius rule is #288's job for
-        # bearer credentials, and here the only consequence is that the owner must sign in again.
+        # required to warn the owner first: the only consequence of *this* half is that the owner has
+        # to sign in again. The bearer half below is the one with a blast radius, and it announces
+        # itself (#243).
         user.sessions_invalidated_at = utcnow()
+    elif payload.require_reauthentication:
+        # A caller that sent the flag expects credentials to stop. Answering 200 while retiring
+        # nothing would leave it believing an agent's token or a fleet of inference keys was dead.
+        raise HTTPException(
+            status_code=422,
+            detail="require_reauthentication applies to a password reset; send `password` as well.",
+        )
     db.add(user)
     await db.commit()
+
+    counts: tuple[int, int] | None = None
+    if payload.password and payload.require_reauthentication:
+        # #288. `actor=admin` records and notifies only when this is a foreign account; resetting your
+        # own password has nobody to announce it to. The key cache is flushed inside, because keys
+        # resolve through a ≤60 s cache and a ticked box that still serves a client reads as a failed
+        # revocation (#168's pattern; other workers stay bounded by the TTL, §13).
+        counts = await invalidate_credentials(db, user, actor=admin)
     await db.refresh(user)
-    return _to_out(user)
+    out = _to_out(user)
+    if counts is not None:
+        out.tokens_invalidated, out.keys_invalidated = counts
+    return out
+
+
+@router.get("/{user_id}/edits", response_model=list[CredentialRevocationOut])
+async def user_edits(
+    user_id: int,
+    admin: User = Depends(require_admin),
+    db: AsyncSession = Depends(session_scope),
+) -> list[CredentialRevocationOut]:
+    """The recorded credential revocations on an account, newest first (#288; admin only).
+
+    An administrator stopping another account's tokens and keys is an act that breaks that account's
+    scripts, so it has to be readable after the fact — the notification is a channel the owner may
+    have switched off, and the account's own Profile page shows only the latest one. Rows name the
+    actor as their username at the time of the act and carry the counts, never credential material.
+    A tombstoned account still answers, because the history outlives the account. An empty list means
+    nobody ever revoked this account's credentials: the ordinary case.
+    """
+    rows = await revocation_history(db, user_id)
+    return [CredentialRevocationOut(**row) for row in rows]
 
 
 @router.delete("/{user_id}", status_code=204)
