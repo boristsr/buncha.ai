@@ -407,7 +407,10 @@ def test_the_revision_extends_the_head_and_is_additive():
     assert "server_default='0'" in source  # existing rows start unbadged, then backfilled
     assert "connect_mode = 'direct'" in source  # tunnel rows are out of scope
     assert "deleted_at IS NULL" in source  # tombstones have no engine URL left to classify
-    assert "drop_column('insecure_transport')" in source
+    # #257 converted every revision to the guarded helpers, so the drop is spelled with its table
+    # and the presence check; what the assertion still owes is that the downgrade removes the column.
+    assert "add_column_if_missing('server'" in source
+    assert "drop_column_if_present('server', 'insecure_transport')" in source
 
 
 def test_the_column_defaults_to_unbadged():
