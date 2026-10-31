@@ -44,6 +44,7 @@ from ..settings_runtime import (
     defaults,
     get_runtime_overrides,
 )
+from .body_guard import MAX_ADMIN_BODY_BYTES, announced_body_too_large, human_body_limit
 from .config_io import apply_config, build_config
 
 router = APIRouter(prefix="/admin/api/v1", tags=["admin-api"])
@@ -467,7 +468,21 @@ async def import_config(
     a price is the server owner's to set, and this route is otherwise a door around that rule):
     re-import once the fleet is online, with the owning account running the import.
     """
+    # #258: the document used to be read without any bound and handed straight to `yaml.safe_load`,
+    # which is where size actually costs CPU and memory. An admin sent it, so this is hygiene rather
+    # than a door — but a YAML bomb is still an out-of-memory router, and §7's proxy cap says nothing
+    # about this route. Refused before the read, on the caller's own ceiling for admin documents.
+    if announced_body_too_large(request):
+        raise HTTPException(
+            status_code=413,
+            detail=f"Config document exceeds the {human_body_limit(MAX_ADMIN_BODY_BYTES)} import limit",
+        )
     raw = await request.body()
+    if len(raw) > MAX_ADMIN_BODY_BYTES:  # chunked transfer: nothing was announced
+        raise HTTPException(
+            status_code=413,
+            detail=f"Config document exceeds the {human_body_limit(MAX_ADMIN_BODY_BYTES)} import limit",
+        )
     try:
         cfg = yaml.safe_load(raw) if format == "yaml" else json.loads(raw)
     except Exception as exc:

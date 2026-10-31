@@ -2066,7 +2066,12 @@ async def _relay(request: Request, principal: KeyPrincipal, server: Server, meth
     table.
     """
     start = time.monotonic()
-    body = await request.body()
+    # #258: `/v1` is bounded end to end. This read used to be a bare `request.body()`, so §7's ceiling
+    # — which every dispatch path enforces through `_read_body` — stopped short of the relay routes,
+    # and a reader of `docs/api.md` had no way to know. `POST /v1/responses/{id}/cancel` can carry a
+    # body, the router buffers it and forwards it verbatim, and on a tunnel server it also travels the
+    # frame path (§5). Same ceiling as any other request from this caller, keyless cap included.
+    body = await _read_body(request, principal)
     try:
         client = build_client(server)
     except EngineKeyUnreadable as exc:

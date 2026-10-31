@@ -130,6 +130,18 @@ nothing; the message says which ceiling was hit, because presenting a credential
 
 The realtime socket is credential-only, so its frames are bounded by the general cap alone (#208).
 
+**Which doors enforce it.** Every `/v1` route reads its body through one function, so the ceiling above
+covers all of them: the chat, completions, embeddings, responses and compaction doors, the Anthropic
+door and its token-count route, the capability endpoints (images, audio, moderations) and the
+Responses-API state routes (§6.8) — including `POST /v1/responses/{id}/cancel`, which can carry a body
+and forwards it to the owning engine (#258). No `/v1` route reads a body anywhere else. The **admin**
+surfaces are separate and bounded separately, by a fixed 2 MiB rather than this setting:
+`POST /admin/api/v1/config` answers 413 with `Config document exceeds the 2 MB import limit` before the
+document reaches `yaml.safe_load`, and `POST /settings` and `POST /model-params/{row_id}` redirect with
+a flash naming the same limit. Those three sit behind a session, a CSRF token and — for the import — an
+admin, so this is resource hygiene rather than a door an outsider can knock on; the reason it is a
+constant and not a setting is that nothing an operator would tune lives there.
+
 Tunneled servers carry bodies as a run of 4 MB `req_data` frames (§4), so this setting — not
 the 16 MB tunnel frame cap — is what bounds a request. Before frame chunking, a single
 base64 frame capped tunneled bodies at roughly 12 MB and going past it dropped the whole

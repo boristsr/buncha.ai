@@ -684,6 +684,16 @@ settable key (`session_secret`, `engine_secret`, `engine_secret_previous` and th
 * `/healthz` is a liveness probe and stays `200` while draining.
 * `/readyz` returns `503 draining` once a SIGTERM begins the drain, so the orchestrator stops
   sending new traffic while in-flight streams finish.
+* **Request bodies are bounded on every surface, not only on `/v1`** (#258). The proxy cap
+  (`max_request_body_bytes`, tightened to `anonymous_max_request_body_bytes` for keyless traffic) is
+  enforced in the one function every `/v1` door uses, so the Responses-API relay routes are covered by
+  it as well as the dispatch doors. The admin surfaces read bodies through Starlette instead, and they
+  are bounded by a fixed 2 MiB: the config import is refused with 413 before `yaml.safe_load` sees it —
+  an unbounded YAML document is an out-of-memory router — and the two large forms refuse an oversized
+  submission before the form is parsed, since Starlette buffers a form (including any file field) with
+  no limit of its own. The senders are accounts the router already trusts, so this is memory hygiene and
+  a boundary rule — a bound belongs to the surface, so the next admin route that reads a body cannot
+  skip it by accident.
 * Failover only happens **before the first byte**; once a stream has started it is not retried,
   which avoids duplicate side effects.
 * An engine does not get to size the router's memory on the reads where the router must **hold** an

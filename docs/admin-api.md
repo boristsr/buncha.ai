@@ -1227,6 +1227,9 @@ Bulk, idempotent, **additive** configuration — ideal for declarative agent wor
 - `GET /config?format=json|yaml` — export the config surface (never secrets or ephemeral state).
 - `POST /config?format=json|yaml` — apply a config document. Creates missing entries and updates
   mutable fields; **never deletes**. Three behaviours an agent has to know before it trusts an import:
+  - **the document is capped at 2 MiB** (#258), refused with 413 `Config document exceeds the 2 MB
+    import limit` before it is read, so an oversized or crafted document never reaches `yaml.safe_load`.
+    A fleet export is a few hundred KB, so a real import is nowhere near the bound.
   - **tunnel tokens are minted only when a server row is created** (`_apply_servers`). An
     import that matches an existing server updates fields and leaves its token alone — the opposite of
     "regenerated on import", which would silently cut a connected agent. Exports never carry a token

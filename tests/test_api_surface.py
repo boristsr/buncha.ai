@@ -10,7 +10,8 @@ engine's own answer means:
 - an engine that advertises a model but has no such route fails over, and that gap is
   neither pinned to nor counted against the server
 - any other upstream 4xx is forwarded verbatim: no pin, no success/failure verdict
-- an oversized body is refused before it is buffered
+- an oversized body is refused before it is buffered, on the dispatch doors and on the Responses-API
+  relay routes alike (#258 — one ceiling for every `/v1` body read)
 - a tunneled request body bigger than one 16 MB frame survives, and the tunnel survives
 - stream twins of the failure-path rules (#126): a capability gap and an upstream refusal behave
   identically for `stream: true` requests — the pre-first-delta boundary holds
@@ -862,6 +863,47 @@ async def _create_other_user() -> int:
         await session.commit()
         await session.refresh(user)
         return user.id
+
+
+async def test_the_responses_relay_routes_share_the_body_ceiling():
+    """#258: §7's ceiling used to stop short of these routes.
+
+    `_relay` read its body with a bare ``request.body()`` while every dispatch door enforces the cap in
+    ``_read_body`` — so a reader of `docs/api.md` §3 had no way to tell that `POST
+    /v1/responses/{id}/cancel`, which can carry a body that the router buffers and forwards verbatim (and
+    that travels the tunnel frame path on a tunnel server), was unbounded. It now takes the same ceiling
+    as any other request from this caller, and the engine must not see the refused one.
+    """
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(engine_app, engine_port)
+    router = await _start(router_app, router_port)
+    settings = get_settings()
+    original = settings.max_request_body_bytes
+    try:
+        admin_id = await _admin_id()
+        key, _ = await _create_key(admin_id)
+        await _create_direct_server(admin_id, engine_port, name="relay")
+        settings.max_request_body_bytes = 4096
+        try:
+            async with _client(router_port, key) as client:
+                created = await client.post("/v1/responses",
+                                            json={"model": f"relay/chat-{engine_port}", "input": "hi"})
+                assert created.status_code == 200, created.text
+                rid = created.json()["id"]
+
+                big = await client.post(f"/v1/responses/{rid}/cancel", json={"reason": "x" * 8000})
+                assert big.status_code == 413, big.text
+                assert big.json()["error"]["code"] == "request_too_large"
+                assert "4 KB limit" in big.json()["error"]["message"]
+                assert _STORE[engine_port][rid]["status"] == "completed", "the engine never got it"
+
+                ok = await client.post(f"/v1/responses/{rid}/cancel")
+                assert ok.status_code == 200, ok.text
+                assert ok.json()["status"] == "cancelled"
+        finally:
+            settings.max_request_body_bytes = original
+    finally:
+        await _shutdown(engine, router)
 
 
 async def test_tunnel_carries_a_body_larger_than_one_frame():

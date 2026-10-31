@@ -102,6 +102,7 @@ from ..settings_runtime import (
     reset_runtime_settings,
 )
 from ..tunnel.registry import registry
+from .body_guard import MAX_ADMIN_BODY_BYTES, announced_body_too_large, human_body_limit
 from .cascade import deactivate_user, disable_owner_servers, owner_account_active, tombstone_profile, tombstone_server
 from .keys import last_used_by_key
 from .login_guard import (
@@ -2740,6 +2741,14 @@ async def model_params_update(
 ):
     if user is None:
         return RedirectResponse("/login", status_code=303)
+    # #258: Starlette buffers a form — including any file field — with no limit, and this route only
+    # reads a handful of fields. Refuse an oversized submission before the form is read, the same way
+    # the proxy refuses a body (§7).
+    if announced_body_too_large(request):
+        return await _redirect(
+            request, "/model-params", category="error",
+            message=f"Submission exceeds the {human_body_limit(MAX_ADMIN_BODY_BYTES)} form limit.",
+        )
     form = await request.form()
     validate_csrf(request, str(form.get("csrf_token") or ""))
     found = await _visible_model_row(db, user, row_id)
@@ -3476,13 +3485,20 @@ async def settings_page(
 @router.post("/settings")
 async def settings_update(
     request: Request,
-    csrf_token: str = Form(...),
     user: User | None = Depends(get_current_user),
 ):
+    # The CSRF token is read from the form rather than declared as a `Form(...)` parameter on purpose
+    # (#258): a declared form parameter makes FastAPI parse — and therefore buffer — the body before
+    # this handler runs, which would put the size check below the thing it exists to bound.
     if (resp := await _require_admin_page(request, user)) is not None:
         return resp
-    validate_csrf(request, csrf_token)
+    if announced_body_too_large(request):
+        return await _redirect(
+            request, "/settings", category="error",
+            message=f"Submission exceeds the {human_body_limit(MAX_ADMIN_BODY_BYTES)} form limit.",
+        )
     form = await request.form()
+    validate_csrf(request, str(form.get("csrf_token") or ""))
     # The page posts the cards that are visible, so the candidate keys are the whitelist intersected
     # with the form: `csrf_token` is not a setting, and a checkbox left off is absent and keeps its
     # value. `clear_when_default` is the page's own rule (#259's staging kept it): a value equal to the
