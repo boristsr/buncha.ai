@@ -447,6 +447,7 @@ async def import_config(
     request: Request,
     format: str = "json",
     acknowledge_posture: bool = False,
+    restore: bool = False,
     admin: User = Depends(require_admin),
 ) -> dict:
     """Apply a config document: additive, idempotent, and never destructive (admin only).
@@ -465,8 +466,9 @@ async def import_config(
     applies, so an exported fleet stays re-importable. Answers per-section counters — `settings`,
     `servers_created`, `servers_updated`, `servers_skipped`, `profiles_created`,
     `profiles_updated`, `costs_updated`, `costs_skipped`, `capabilities_updated`,
-    `capabilities_skipped`, `posture_applied`, `posture_skipped`, `posture_changed`. A skipped price
-    entry names a server this instance does not have, a model no engine has advertised onto it yet
+    `capabilities_skipped`, `posture_applied`, `posture_skipped`, `posture_changed`,
+    `restore_applied`, `restore_rows`. A skipped price entry names a server this instance does not
+    have, a model no engine has advertised onto it yet
     (#253), or a server this account does not own (#243 —
     a price is the server owner's to set, and this route is otherwise a door around that rule):
     re-import once the fleet is online, with the owning account running the import.
@@ -484,6 +486,27 @@ async def import_config(
     travels with the artifact it loosens. The forced path applies the rows, returns
     `posture_applied` and `posture_changed` (each key with its old and new value), logs
     `config_posture_changed`, and emits a `config_posture_changed` notification event.
+
+    **Restoring a backup across the owner boundary: `?restore=true` (#286).** An import that obeys
+    #243's reduce-only rule cannot put a broken configuration back — a foreign server's raised
+    `max_concurrent`, revealed hidden model, opened nested-router gate, preferred node and **price**
+    are exactly the fields a restore has to write, and a restore that skipped them would leave the
+    broken half of the fleet broken. `restore=true` lifts that gate for servers the caller does not
+    own, and nothing else. It is a query parameter rather than a document field, as `format` and
+    `acknowledge_posture` are, so the permission never travels inside the artifact it loosens. It does
+    **not** imply `acknowledge_posture`: a restore is not a licence to take `cookie_secure`,
+    `allow_private_engine_urls` or `trust_forwarded_for` off their protected value, and an operator who
+    means both says both. It writes no secret an export never carried — no engine URL, no engine key, no
+    tunnel token minted or cleared on an update, no client key — and it still refuses a widening share
+    scope (#141), an unknown server, and a model no engine has advertised onto a server yet.
+
+    Because it is a door around an ownership rule, it is loud in three places: every foreign row it
+    writes records itself in that server's history with `source=config_restore` (#285) so the owner's
+    trail reads "restored from a config document" rather than an unexplained raise, each owner gets
+    `server_edited_by_admin` as #243 D requires, and the response reports `restore_applied` with
+    `restore_rows` — one entry per recorded row, naming the server, whether it is a server field, a
+    price or a capability overlay, and the same sentences the owner reads. One `config_import_restore_applied`
+    warning line names the actor, the number of foreign servers moved and the number of price rows.
     """
     # #258: the document used to be read without any bound and handed straight to `yaml.safe_load`,
     # which is where size actually costs CPU and memory. An admin sent it, so this is hygiene rather
@@ -506,4 +529,6 @@ async def import_config(
         raise HTTPException(status_code=422, detail=f"Invalid {format} config: {exc}") from exc
     if not isinstance(cfg, dict):
         raise HTTPException(status_code=422, detail="Config document must be an object")
-    return await apply_config(cfg, admin_id=admin.id, acknowledge_posture=acknowledge_posture)
+    return await apply_config(
+        cfg, admin_id=admin.id, acknowledge_posture=acknowledge_posture, restore=restore
+    )

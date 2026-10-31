@@ -351,10 +351,23 @@ class ServerEdit(SQLModel, table=True):
 # a new surface can be added without re-typing existing rows. Only the surfaces that actually write a
 # trail row are listed here: an account-disable cascade that records nothing today would add
 # `cascade` together with the row it should write, rather than as a constant nobody passes.
+#
+# `config_restore` is a fourth value rather than a note inside `config_import`'s rows because the two
+# say different things about the same document (#286): an ordinary import obeys #243's reduce-only rule
+# and skips what it may not write, while a restore declares that it is putting a broken configuration
+# back and therefore *does* write across the owner boundary. An owner reading "by a config import"
+# beside a raised concurrency cap would conclude the router let an import raise a foreign server, which
+# is not the rule and not what happened.
 EDIT_SOURCE_REST = "rest"                      # the /admin/api/v1 REST route
 EDIT_SOURCE_WEB = "web"                        # the SSR admin panel's form posts
 EDIT_SOURCE_CONFIG_IMPORT = "config_import"    # a config document imported through config_io
-EDIT_SOURCES = (EDIT_SOURCE_REST, EDIT_SOURCE_WEB, EDIT_SOURCE_CONFIG_IMPORT)
+EDIT_SOURCE_CONFIG_RESTORE = "config_restore"  # a config document imported with ?restore=true (#286)
+EDIT_SOURCES = (
+    EDIT_SOURCE_REST,
+    EDIT_SOURCE_WEB,
+    EDIT_SOURCE_CONFIG_IMPORT,
+    EDIT_SOURCE_CONFIG_RESTORE,
+)
 
 # How each surface is said to a person reading the trail (#285). Kept beside the constants so the
 # notification, the server card and the trail page cannot invent three wordings for one row. An
@@ -363,6 +376,7 @@ EDIT_SOURCE_LABELS = {
     EDIT_SOURCE_REST: "over the API",
     EDIT_SOURCE_WEB: "from the admin panel",
     EDIT_SOURCE_CONFIG_IMPORT: "by a config import",
+    EDIT_SOURCE_CONFIG_RESTORE: "restored from a config document",
 }
 
 

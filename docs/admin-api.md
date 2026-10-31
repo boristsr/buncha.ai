@@ -306,7 +306,7 @@ picked the filter, or a deleted row reads as a server that went missing.
 | Rotate tunnel token | `POST /servers/{id}/regenerate-token` | returns a new `ServerCreated` with a fresh `tunnel_token` + `docker_command`. **Owner-only** (#243 A): on a server the caller does not own it answers `403` — minting a token re-credentials someone else's machine and drops their live agent. `revoke` below stays the admin's lever for stopping a server without taking it over |
 | Take offline now | `POST /servers/{id}/revoke` | drops the live tunnel connection |
 | Soft-delete | `DELETE /servers/{id}` (204) | tombstone: anonymizes the server but keeps its analytics |
-| Read who changed it | `GET /servers/{id}/edits` (#243 D) | the administrator edits this server received while its owner was not in the room, newest first: `{id, actor_name, at, source, changes}` where `changes` are plain sentences (`"max concurrent 8 to 3"`, `"hid 2 model(s): …"`) and `source` is the surface the write arrived on (#285) — `rest`, `web` or `config_import`, or `null` for a row written before #285 recorded one, which the router reports rather than guessing. Per-model changes appear here too, naming the model (`"changed model 'alpha' defaults: temperature 0.2 → 0.7"`), because the trail is the owner's only view of what happened on their machine while they were away. Owner-or-admin only — a grantee gets `404` — and a tombstoned server still answers, since a deleted server's history is what its owner needs afterwards. `limit` 1–200, default 50. The same rows are rendered for the owner as a page — the panel route `GET /servers/{id}/edits`, with no `/admin/api/v1` prefix (#285) |
+| Read who changed it | `GET /servers/{id}/edits` (#243 D) | the administrator edits this server received while its owner was not in the room, newest first: `{id, actor_name, at, source, changes}` where `changes` are plain sentences (`"max concurrent 8 to 3"`, `"hid 2 model(s): …"`) and `source` is the surface the write arrived on (#285) — `rest`, `web`, `config_import` or `config_restore` (#286: a config import declared as a backup restore), or `null` for a row written before #285 recorded one, which the router reports rather than guessing. Per-model changes appear here too, naming the model (`"changed model 'alpha' defaults: temperature 0.2 → 0.7"`), because the trail is the owner's only view of what happened on their machine while they were away. Owner-or-admin only — a grantee gets `404` — and a tombstoned server still answers, since a deleted server's history is what its owner needs afterwards. `limit` 1–200, default 50. The same rows are rendered for the owner as a page — the panel route `GET /servers/{id}/edits`, with no `/admin/api/v1` prefix (#285) |
 
 `PATCH` example (rename + open sharing to specific users + set an upstream key):
 
@@ -1311,6 +1311,9 @@ Bulk, idempotent, **additive** configuration — ideal for declarative agent wor
     `allow_private_engine_urls` and `trust_forwarded_for` are refused when a document would move them
     the lax way, unless the call acknowledges it. That refusal is the only case where an import
     declines a row it could legally write, so it is spelled out below.
+  - **an import may not raise anything on a server you do not own** (#243), and it can never write a
+    price on one — unless the call declares a restore with `?restore=true` (#286), which is the one
+    documented exception and is spelled out below with what it still refuses.
 
 **The document carries security posture (#279).** `GET /config` exports the runtime settings this
 router runs with, and three of those keys are not tuning: their value decides what the router accepts
@@ -1466,6 +1469,53 @@ put a fleet's declarations back — a refusal would break the operation, while a
 explainable afterwards. The counters do not distinguish the two cases; `admin_edited_foreign_server` in
 the log and the owner's trail do.
 
+**Restoring a backup across the owner boundary: `?restore=true` (#286).** An import that obeys #243
+cannot put a broken configuration back: the fields an operator broke are exactly the fields the import
+refuses on somebody else's server — a raised `max_concurrent`, a revealed hidden model, an opened
+nested-router gate, a preferred node and a **price**, which #243 reserves for that server's owner. A
+config document is the thing you re-apply when you broke a configuration and want the request history,
+users and keys to survive; a full database file restore rolls all of those back too, and is its own
+procedure (#287). So the import gains a declared restore:
+
+```bash
+curl -s -X POST "${AUTH[@]}" -H "Content-Type: application/json" \
+  "$BASE/admin/api/v1/config?restore=true" -d "$BACKUP"
+```
+
+It is a **query parameter, never a document field** — the same reason as `acknowledge_posture` above: a
+document is the artifact people paste between machines, so the permission to override ownership must
+not travel inside the thing it overrides. It lifts exactly two rules, for servers the caller does not
+own: #243's reduce-only gate and `PRICE_RULE`. Everything else still refuses:
+
+- **`acknowledge_posture` is not implied** (#279). Restoring a config is not a licence to take
+  `cookie_secure`, `allow_private_engine_urls` or `trust_forwarded_for` off their protected value; an
+  operator who means both says both, and a restore that also loosens a protection is two decisions.
+- **No secret is restored**, because an export never carried one: no engine URL re-point, no engine key,
+  no client key, and **no tunnel token minted or cleared on an update** — the create-only rule above
+  holds under the flag, so a restore cannot cut a connected agent.
+- **Sharing stays narrowing-only** (#141). A widened `share_scope` is still skipped, since making a
+  foreign server readable by more people repairs nothing.
+- **Nothing is invented.** A server this instance does not have, or a model no engine has advertised
+  onto it, is still a skip and still counted, with or without the flag.
+
+Because the flag is a documented door around an ownership rule, it is loud in three places:
+
+- `restore_applied` and `restore_rows` in the response — one entry per recorded trail row, naming the
+  server, whether it is `server fields`, a `model price` or a `capability overlay`, and the same
+  sentences the owner reads. Both keys are always present, so `restore_applied: 0` means "nothing
+  crossed an owner boundary", including for an import that never asked for a restore.
+- each foreign row records itself in that server's edit history with `source=config_restore` (#285), so
+  the owner's trail reads "restored from a config document" beside `max concurrent 2 to 8` rather than
+  showing an unexplained raise, and `server_edited_by_admin` reaches the owner as #243 D requires.
+- one `config_import_restore_applied` warning line per call, naming the actor, how many foreign servers
+  moved and how many price rows were written — so a restore run by mistake is findable in the log by
+  who ran it.
+
+A capability entry needs no lifting: that section has never refused a foreign server (#273), so the flag
+changes only the surface its rows record and adds them to `restore_rows`. A restore of the importing
+account's own fleet writes no trail row and reports `restore_applied: 0`, because an owner's own change
+needs telling to nobody.
+
 **A new server's name is validated on import** (#207): it must be a slug and must not be an
 active server's name or a live account's username. A violating entry is skipped and logged
 (`config_server_skipped`, counted in `servers_skipped`) instead of creating a row whose name
@@ -1490,7 +1540,9 @@ The same builder seeds the system on first boot from `data/config.yaml` — exce
 5. Gate with `enable`/`disable`; rotate with `regenerate-token`; remove with `DELETE`.
 6. For bulk/declarative setup, use `POST /config` (additive) instead of many single calls — and read
    its counters, because a refused row is reported rather than silently dropped. That includes the
-   three posture keys it will not loosen without `?acknowledge_posture=true` (#279).
+   three posture keys it will not loosen without `?acknowledge_posture=true` (#279), and the
+   owner-boundary rule it will not cross unless you declare `?restore=true` for a backup (#286) — in
+   which case read `restore_rows` before you consider the import finished.
 7. Treat every `*_token` / `key` / `docker_command` secret as shown-once — store it at creation.
 8. If an engine cannot report a capability its endpoint does not carry — a vLLM launch flag, or an
    oMLX host that publishes nothing — declare it with `PATCH /model-capabilities/{row_id}`;

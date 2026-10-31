@@ -36,6 +36,7 @@ from ..db import get_session_factory
 from ..logging_config import get_logger
 from ..models import (
     EDIT_SOURCE_CONFIG_IMPORT,
+    EDIT_SOURCE_CONFIG_RESTORE,
     ConnectMode,
     ModelAccessMode,
     NodeType,
@@ -58,10 +59,13 @@ from ..settings_runtime import (
 )
 from .name_checks import server_name_taken
 from .server_authority import (
+    PRICE_FIELDS,
     PRICE_RULE,
+    RESTORE_RULE,
     ServerChanges,
     describe,
     describe_capability_changes,
+    describe_price_changes,
     record_edit,
     snapshot,
     split_import_changes,
@@ -295,6 +299,10 @@ def import_result(*, model_sections: bool = True) -> dict[str, Any]:
     counter from existing in one path and being missing in the other: `_apply_settings` increments
     the #279 posture counters on every key it inspects, so a partial document would raise mid-import
     rather than report a skip.
+
+    `restore_applied` and `restore_rows` are also always present (#286), for an import that never asked
+    for a restore as much as for one that restored nothing: a missing key would read to a script as
+    "this router does not report restores" rather than as the answer "no foreign row was written".
     """
     result: dict[str, Any] = {
         "settings": 0,
@@ -309,6 +317,12 @@ def import_result(*, model_sections: bool = True) -> dict[str, Any]:
         "posture_applied": 0,
         "posture_skipped": 0,
         "posture_changed": {},
+        # #286: what a `?restore=true` import wrote across the owner boundary, and on which servers.
+        # Always present, including for an import that did not ask for a restore and for a restore that
+        # changed no foreign row — an absent key would make "nothing was restored" indistinguishable
+        # from "this router does not report it", which is the reading a script has to get right.
+        "restore_applied": 0,
+        "restore_rows": [],
     }
     if model_sections:
         result["costs_updated"] = 0
@@ -403,7 +417,29 @@ def _entry_changes(entry: dict[str, Any], name: str, log) -> ServerChanges:
     )
 
 
-async def _apply_servers(db: AsyncSession, section: Any, admin_id: int, result: dict[str, int]) -> None:
+def _note_restore(
+    result: dict[str, Any], *, kind: str, server: str, changes: list[str], model: str | None = None
+) -> None:
+    """One foreign row this import wrote *because* the caller declared a restore (#286).
+
+    Called only when the flag was set and the write landed on a server somebody else owns and actually
+    moved something, so the list stays empty for an ordinary import and for a restore confined to the
+    importer's own fleet. `changes` is the same sentence list the trail row carries: the response and
+    the owner's history then say the thing once, in the same words, instead of each inventing a shape.
+
+    The `kind` label is what makes the list readable without a schema — a server's settings, a price
+    and a capability declaration are three different things an operator may want to undo separately,
+    and a bare list of sentences does not say which.
+    """
+    row: dict[str, Any] = {"kind": kind, "server": server, "changes": list(changes)}
+    if model is not None:
+        row["model"] = model
+    result["restore_rows"].append(row)
+
+
+async def _apply_servers(
+    db: AsyncSession, section: Any, admin_id: int, result: dict[str, int], *, restore: bool = False
+) -> None:
     log = get_logger("config")
     allow_private = get_settings().allow_private_engine_urls
     for entry in section or []:
@@ -488,8 +524,13 @@ async def _apply_servers(db: AsyncSession, section: Any, admin_id: int, result: 
             # #243: an import may only REDUCE a server owned by somebody else, and never re-point or
             # re-credential it. Like #141's share rule the entry is applied field by field — a
             # refused field is logged and skipped rather than failing the whole import, because a
-            # fleet export has to stay re-importable.
-            allowed, refused = await split_import_changes(db, existing, admin_id, proposed)
+            # fleet export has to stay re-importable. `restore` (#286) lifts the reduce-only half of
+            # that split for a document its operator declares to be a backup; the credential half is
+            # not lifted, an export never carried either value, and the log line below still names
+            # whatever was refused.
+            allowed, refused = await split_import_changes(
+                db, existing, admin_id, proposed, restore=restore
+            )
             for reason in refused:
                 log.warning("config_server_field_skipped", name=name, reason=reason)
             before = await snapshot(db, existing)
@@ -559,14 +600,22 @@ async def _apply_servers(db: AsyncSession, section: Any, admin_id: int, result: 
             result["servers_updated"] += 1
             # #243 D: whatever of this entry landed on someone else's server is recorded, including
             # a share narrowing #141 allowed; the fields it refused are in the log line above.
+            # #286: an entry applied under `?restore=true` records itself as a restore rather than as
+            # an import, because the two say different things about the same raise — an owner reading
+            # "by a config import" beside a concurrency that went *up* would conclude #243 had been
+            # broken, when what happened is that somebody restored a backup across the owner boundary.
+            summary = describe(before, replace(allowed, share_scope=allowed_scope))
+            foreign = existing.owner_id != admin_id
             if actor is not None:
                 await record_edit(
                     db,
                     existing,
                     actor,
-                    describe(before, replace(allowed, share_scope=allowed_scope)),
-                    source=EDIT_SOURCE_CONFIG_IMPORT,
+                    summary,
+                    source=EDIT_SOURCE_CONFIG_RESTORE if restore else EDIT_SOURCE_CONFIG_IMPORT,
                 )
+            if restore and foreign and summary:
+                _note_restore(result, kind="server fields", server=name, changes=summary)
 
 
 async def _apply_virtual(db: AsyncSession, section: Any, admin_id: int, result: dict[str, int]) -> None:
@@ -598,7 +647,7 @@ async def _apply_virtual(db: AsyncSession, section: Any, admin_id: int, result: 
 
 
 async def _apply_costs(
-    db: AsyncSession, section: Any, result: dict[str, int], *, actor_id: int
+    db: AsyncSession, section: Any, result: dict[str, Any], *, actor_id: int, restore: bool = False
 ) -> None:
     """Apply the `model_costs` section (§10.1, #253).
 
@@ -615,12 +664,30 @@ async def _apply_costs(
     skips a server it cannot find, rather than failing the document or repricing someone else's
     machine. A version-1 fleet-wide entry therefore reaches only the importer's own live rows.
 
+    **`?restore=true` lifts that rule and says so out loud (#286).** A config document is what an
+    operator re-applies when they broke a configuration, and a restore that could not reprice a foreign
+    model would leave the broken half of the fleet broken while the history, users and keys survive —
+    the trade the maintainer accepted for a backup. So under the flag a foreign row is written, recorded
+    in that server's edit history with the `config_restore` surface naming the three numbers that moved,
+    announced to its owner as every foreign write is, and listed in the response's `restore_rows`. The
+    row still has to exist: a price is not invented here any more than it is without the flag, so an
+    entry naming a model no engine has advertised onto the server yet stays a skip.
+
     Entries are skipped rather than fatal in the two ways an import legitimately runs ahead of the
     fleet — the server is not in this instance yet, the model has not been discovered onto it yet —
     logged and counted exactly like the capability section, so re-importing once the server is online
     applies the price instead of inventing a `ServerModel` row the engine never advertised.
     """
     log = get_logger("config")
+    # Live servers read once: the version-1 branch needs to know which servers a fleet-wide entry may
+    # reach, and a restore needs each foreign server's name and owner to record what it repriced. A
+    # deleted server is absent from this map for both reasons, as #229's rule already excludes its rows.
+    live = {
+        s.id: s
+        for s in (await db.exec(select(Server).where(Server.deleted_at.is_(None)))).all()
+        if s.id is not None
+    }
+    actor: User | None = None
     for entry in section or []:
         if not isinstance(entry, dict):
             continue
@@ -640,7 +707,7 @@ async def _apply_costs(
                             reason="unknown server")
                 result["costs_skipped"] += 1
                 continue
-            if server.owner_id != actor_id:
+            if server.owner_id != actor_id and not restore:
                 log.warning("config_model_costs_skipped", server=server_name, model=model,
                             reason=PRICE_RULE)
                 result["costs_skipped"] += 1
@@ -656,27 +723,38 @@ async def _apply_costs(
                 result["costs_skipped"] += 1
                 continue
         else:
-            # Version 1, fleet-wide by definition — but fleet-wide means the *importer's* fleet
-            # (#243): a price is the server owner's to set, so a foreign server's rows are out of
-            # reach whatever the document's version. Live rows only: a tombstoned row is #229's
-            # refusal, and a row whose server has been deleted has nothing to bill.
-            owned_ids = {
-                s.id for s in (
-                    await db.exec(select(Server).where(Server.deleted_at.is_(None)))
-                ).all() if s.id is not None and s.owner_id == actor_id
+            # Version 1, fleet-wide by definition — but without a restore, fleet-wide means the
+            # *importer's* fleet (#243): a price is the server owner's to set, so a foreign server's
+            # rows are out of reach whatever the document's version. `restore` widens that to every
+            # live server, which is the whole point of the flag (#286). Live rows only: a tombstoned
+            # row is #229's refusal, and a row whose server has been deleted has nothing to bill.
+            reachable = {
+                sid for sid, srv in live.items() if restore or srv.owner_id == actor_id
             }
             rows = [
                 row for row in (await db.exec(select(ServerModel).where(
                     ServerModel.model_id == model,
                     ServerModel.deleted_at.is_(None),
-                ))).all() if row.server_id in owned_ids
+                ))).all() if row.server_id in reachable
             ]
             if not rows:
-                log.warning("config_model_costs_skipped", model=model,
-                            reason="no live row on a server this account owns carries this model id")
+                log.warning(
+                    "config_model_costs_skipped",
+                    model=model,
+                    reason=(
+                        "no live server carries this model id"
+                        if restore
+                        else "no live row on a server this account owns carries this model id"
+                    ),
+                )
                 result["costs_skipped"] += 1
                 continue
+        # Per server, because a trail row belongs to one server: a version-1 entry that reprices the
+        # same id on three machines writes three history lines, and each of those three owners has to
+        # see the one that landed on theirs.
+        foreign_lines: dict[int, list[str]] = {}
         for row in rows:
+            before = {key: getattr(row, key) for key, _ in PRICE_FIELDS}
             if cin is not None:
                 row.cost_in_per_mtok = float(cin)
             if ccached is not None:
@@ -684,12 +762,26 @@ async def _apply_costs(
             if cout is not None:
                 row.cost_out_per_mtok = float(cout)
             db.add(row)
+            if restore:
+                srv = live.get(row.server_id)
+                if srv is not None and srv.owner_id != actor_id:
+                    after = {key: getattr(row, key) for key, _ in PRICE_FIELDS}
+                    foreign_lines.setdefault(row.server_id, []).extend(
+                        describe_price_changes(before, after, model=model)
+                    )
         await db.commit()
         result["costs_updated"] += len(rows)
+        for server_id, sentences in foreign_lines.items():
+            if actor is None:
+                actor = await db.get(User, actor_id)
+            srv = live[server_id]
+            if actor is not None:
+                await record_edit(db, srv, actor, sentences, source=EDIT_SOURCE_CONFIG_RESTORE)
+            _note_restore(result, kind="model price", server=srv.name, model=model, changes=sentences)
 
 
 async def _apply_capabilities(
-    db: AsyncSession, section: Any, result: dict[str, int], *, actor_id: int
+    db: AsyncSession, section: Any, result: dict[str, Any], *, actor_id: int, restore: bool = False
 ) -> None:
     """Apply the `model_capabilities` section (#64 facts, #144 round-trip).
 
@@ -709,6 +801,13 @@ async def _apply_capabilities(
     line naming the scope and the flags, plus the usual `server_edited_by_admin` notice — the same
     sentence the REST PATCH writes, and nothing is recorded for the importer's own servers or for an
     entry that changed no flag.
+
+    `restore` (#286) changes only the *surface* that line records, not what is applied: this section has
+    never refused a foreign server, so there is nothing for the flag to lift here. It still matters to
+    the owner, because a declaration that came back from a backup and a declaration that arrived from an
+    ordinary import are different answers to "who else can change my model's capability tags, and how?".
+    Rows a restore wrote are therefore listed in the response's `restore_rows` as well, so one call's
+    whole cross-owner footprint reads in one place.
 
     Entries are skipped rather than fatal, in the two ways an import legitimately runs ahead of the
     fleet: the server is not in this instance yet, or the model has not been discovered onto it yet.
@@ -773,11 +872,21 @@ async def _apply_capabilities(
         if summary and actor is None:
             actor = await db.get(User, actor_id)
         if summary and actor is not None:
-            await record_edit(db, server, actor, summary, source=EDIT_SOURCE_CONFIG_IMPORT)
+            await record_edit(
+                db,
+                server,
+                actor,
+                summary,
+                source=EDIT_SOURCE_CONFIG_RESTORE if restore else EDIT_SOURCE_CONFIG_IMPORT,
+            )
+        if restore and server.owner_id != actor_id:
+            _note_restore(
+                result, kind="capability overlay", server=server_name, model=model, changes=summary
+            )
 
 
 async def apply_config(
-    cfg: dict[str, Any], *, admin_id: int, acknowledge_posture: bool = False
+    cfg: dict[str, Any], *, admin_id: int, acknowledge_posture: bool = False, restore: bool = False
 ) -> dict[str, Any]:
     """Apply an imported config document. Additive/idempotent; returns per-section counts.
 
@@ -801,6 +910,24 @@ async def apply_config(
     Settings are applied before the server entries on purpose: an imported row is validated against
     the guard as it stands, so forcing `allow_private_engine_urls` on is what lets a document's
     private-address engines be admitted at all, and refusing it is what keeps them skipped.
+
+    `restore` (#286) is a separate declaration from `acknowledge_posture`, and neither implies the
+    other: restoring a backup is not a licence to take a protection off, and loosening a protection is
+    not a licence to reprice someone else's models. With it, the importer's foreign-server entries stop
+    being reduced to what #243 allows — a raised `max_concurrent`, a revealed hidden model, an opened
+    nested-router gate, a preferred node and a **price** all land — because a config document is what an
+    operator re-applies after breaking a configuration while the request history, users and keys have to
+    survive. What it deliberately does not lift: an engine URL or engine key (an export never carried
+    either), a minted or cleared tunnel token, a widened share scope (#141), a posture loosening
+    (#279), or anything about a server the document cannot name yet.
+
+    Because that is a door around an ownership rule, it is loud. Every foreign row it writes records
+    itself with the `config_restore` surface so the owner's trail says "restored from a config document"
+    rather than showing an unexplained raise, `server_edited_by_admin` reaches each owner as #243 D
+    requires, the response reports `restore_applied` and `restore_rows` (one entry per recorded trail
+    row, naming the server, the kind of row and the sentences the owner reads), and one
+    `config_import_restore_applied` warning line names the actor, how many foreign servers moved and
+    how many price rows were written.
     """
     result = import_result()
     # Settings first (each override manages its own session), then the rest in one session.
@@ -808,19 +935,40 @@ async def apply_config(
     factory = get_session_factory()
     actor_name: str | None = None
     async with factory() as db:
-        await _apply_servers(db, cfg.get("servers"), admin_id, result)
+        await _apply_servers(db, cfg.get("servers"), admin_id, result, restore=restore)
         await _apply_virtual(db, cfg.get("virtual_profiles"), admin_id, result)
-        await _apply_costs(db, cfg.get("model_costs"), result, actor_id=admin_id)
-        await _apply_capabilities(db, cfg.get("model_capabilities"), result, actor_id=admin_id)
-        if result["posture_changed"]:
-            # The event names who did it, so a notice about someone else's machine losing a
-            # protection is attributable rather than anonymous. Same account the server sections
-            # already act as, read once here because nothing else in this path needs the row.
+        await _apply_costs(db, cfg.get("model_costs"), result, actor_id=admin_id, restore=restore)
+        await _apply_capabilities(
+            db, cfg.get("model_capabilities"), result, actor_id=admin_id, restore=restore
+        )
+        if result["posture_changed"] or result["restore_rows"]:
+            # The event and the restore log line both name who did it, so a notice about someone
+            # else's machine losing a protection, or being restored across its owner boundary, is
+            # attributable rather than anonymous. Same account the server sections already act as,
+            # read once here because nothing else in this path needs the row.
             actor = await db.get(User, admin_id)
             actor_name = actor.username if actor is not None else f"id {admin_id}"
     if result["posture_changed"]:
         emit(ConfigPostureChanged(actor_name=actor_name or f"id {admin_id}",
                                   changes=dict(result["posture_changed"])))
+    if result["restore_rows"]:
+        # One line per import, not per row (#286): the flag is the operator saying "put this backup
+        # back", and the fact worth keeping is who ran it and how far it reached. The rows themselves
+        # are already durable in each server's history; this is the operator's own audit trail of the
+        # call, so a restore that was run by mistake can be found in the log by who ran it.
+        result["restore_applied"] = len(result["restore_rows"])
+        log = get_logger("config")
+        log.warning(
+            "config_import_restore_applied",
+            actor_name=actor_name or f"id {admin_id}",
+            actor_id=admin_id,
+            foreign_servers=len({row["server"] for row in result["restore_rows"]}),
+            price_rows=sum(1 for row in result["restore_rows"] if row["kind"] == "model price"),
+            # The rule itself, beside the rows: a reader of this line has to be able to tell what the
+            # flag was allowed to lift from what it still refused, without opening the source.
+            rule=RESTORE_RULE,
+            rows=result["restore_rows"],
+        )
     return result
 
 

@@ -122,6 +122,29 @@ CAPABILITY_RULE = (
     "and the trail is what makes a restore explainable after the fact."
 )
 
+# What `?restore=true` on the bulk import means (#286, the maintainer's answer A). One sentence so the
+# route's docstring, the OpenAPI schema, the log line and the two guides cannot word the exception four
+# ways — this is the documented door around #243's owner boundary, and a reader of any of those surfaces
+# has to get the same statement of what it lifts and what it still refuses.
+RESTORE_RULE = (
+    "A config import with ?restore=true re-applies a document across the owner boundary (#286): it "
+    "raises a foreign server's concurrency, reveals hidden models, opens the nested-router gate, "
+    "prefers a node and writes prices that #243 otherwise reserves for the server's owner. It is a "
+    "query parameter, never a document field, so the permission does not travel inside the artifact it "
+    "loosens. It does not imply ?acknowledge_posture=true (#279), does not re-point an engine URL or "
+    "touch an engine key, mints no tunnel token on an update, and never widens sharing. Every foreign "
+    "row it writes is recorded with source 'config_restore' and announced to the owner."
+)
+
+# The three price columns, in the order a trail sentence reads them (#286). Named here rather than in
+# `config_io` because the history wording and the analytics page must call the same thing by the same
+# name, and because this module already owns `PRICE_RULE` — the rule a restore lifts.
+PRICE_FIELDS: tuple[tuple[str, str], ...] = (
+    ("cost_in_per_mtok", "in"),
+    ("cost_cached_in_per_mtok", "cached in"),
+    ("cost_out_per_mtok", "out"),
+)
+
 
 def token_mint_refusal(server: Server, actor_id: int) -> str | None:
     """A refusal when a non-owner asks for a brand-new tunnel token (`regenerate-token`).
@@ -299,7 +322,7 @@ async def availability_refusal(
 
 
 async def split_import_changes(
-    db: AsyncSession, server: Server, actor_id: int, changes: ServerChanges
+    db: AsyncSession, server: Server, actor_id: int, changes: ServerChanges, *, restore: bool = False
 ) -> tuple[ServerChanges, list[str]]:
     """Partition a bulk-config entry into what an admin may apply to a foreign server (#243).
 
@@ -311,6 +334,16 @@ async def split_import_changes(
 
     The two #99 fields travel as a pair: mode and selection only mean something together, and
     checking them separately could let a widening selection through under an unchanged mode.
+
+    `restore` (#286, the maintainer's answer A on this ticket) lifts the monotonic-down gate and the
+    availability gate: a config document is what an operator re-applies when they broke a
+    configuration, and a restore that could only lower a foreign server would leave the broken half of
+    the fleet broken while the request history, users and keys stay intact — which is the trade the
+    maintainer accepted for a backup, on condition the write is loud. What it does **not** lift is the
+    credential gate below: an engine URL and an engine key decide what the router talks to on somebody
+    else's hardware, an export never carried either, and a restore repairs configuration rather than
+    credentials. #141's share rule is likewise untouched — it is a different rule, about who may read
+    the server, and widening it is not a repair of anything.
     """
     if server.owner_id == actor_id:
         return changes, []
@@ -342,6 +375,11 @@ async def split_import_changes(
         refused.append(credential)
         for field in ("engine_url", "upstream_api_key"):
             keep[field] = None
+
+    if restore:
+        # Everything the reduce-only gate would have refused is kept, including the #99 pair: the
+        # caller said this document is the state they want back. The refusals above stay refused.
+        return ServerChanges(**keep), refused
 
     # Checked field by field, so one over-reach does not take the entry's other reductions with it.
     for field in ("max_concurrent", "node_type", "single_model_mode", "allow_nested_router"):
@@ -597,6 +635,40 @@ def _overlay_scope_sentence(
     if removed:
         parts.append(f"removed {', '.join(removed[:5])}")
     return f"changed the {noun} of model '{model}': " + "; ".join(parts)
+
+
+def _price(value: float | None) -> str:
+    """One price column as a history line says it (#286): `unpriced` is a fact, not a zero.
+
+    A row with no stored number contributes nothing to the tie-breaker (§6.5), so saying `0` would
+    describe a different server than the one the owner has: an unpriced model is priced by nobody,
+    and a model priced at 0 was priced deliberately.
+    """
+    return "unpriced" if value is None else f"{value:g}"
+
+
+def describe_price_changes(before: dict[str, float | None], after: dict[str, float | None],
+                           *, model: str) -> list[str]:
+    """What moved in one model's price, in words the owner can read (#286).
+
+    A restore is the only way an administrator's write can reach a foreign row — #243 prices are
+    strictly the owner's — so this sentence is what turns that lift from an invisible reprice into an
+    attributable one: which of the three columns moved, from what to what, on which model. The unit is
+    named once per sentence rather than after every number, because all three columns share it and an
+    owner reading "in 0.5 → 1, cached in 0.1 → 0.2 USD/Mtok" still has to know what the numbers mean.
+
+    A column the document did not name is not a change, and a row whose numbers already matched produces
+    nothing at all: re-applying a document that matches the fleet is not an event worth announcing, the
+    same rule `describe_param_changes` and `record_edit` apply to a no-op.
+    """
+    moved = [
+        f"{label} {_price(before.get(key))} → {_price(after.get(key))}"
+        for key, label in PRICE_FIELDS
+        if before.get(key) != after.get(key)
+    ]
+    if not moved:
+        return []
+    return [f"changed model '{model}' prices: {', '.join(moved)} USD/Mtok"]
 
 
 def params_applied_summary(model: str, moved: list[str]) -> list[str]:

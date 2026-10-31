@@ -32,6 +32,8 @@ from llm_router.db import get_engine, get_session_factory
 from llm_router.main import app
 from llm_router.models import (
     EDIT_SOURCE_CONFIG_IMPORT,
+    EDIT_SOURCE_CONFIG_RESTORE,
+    EDIT_SOURCE_LABELS,
     EDIT_SOURCE_REST,
     EDIT_SOURCE_WEB,
     EDIT_SOURCES,
@@ -273,6 +275,33 @@ def test_a_config_import_records_the_import_as_its_surface(monkeypatch):
         assert "by a config import" in notices[0].headline()
 
 
+def _call_sites(text: str, marker: str = "record_edit(") -> list[str]:
+    """Every call to `marker` in a module's source, read through to its matching close paren.
+
+    Whole calls, not lines: a site that picks its surface per branch (#286 — an import records an
+    ordinary document as `config_import` and a declared restore as `config_restore`) passes both
+    constants inside one wrapped call, and a line-by-line scan would report a missing writer.
+    """
+    sites: list[str] = []
+    for start in range(len(text) - len(marker)):
+        if text[start:start + len(marker)] != marker:
+            continue
+        if text[max(0, start - 10):start].endswith(("async def ", "def ")):
+            continue  # the definition, not a use of it
+        depth = 0
+        end = start + len(marker) - 1
+        while end < len(text):
+            if text[end] == "(":
+                depth += 1
+            elif text[end] == ")":
+                depth -= 1
+                if depth == 0:
+                    break
+            end += 1
+        sites.append(text[start:end + 1])
+    return sites
+
+
 def test_every_surface_in_the_vocabulary_has_a_writer():
     """A constant nobody passes is a vocabulary that lies about what the router can record.
 
@@ -284,15 +313,24 @@ def test_every_surface_in_the_vocabulary_has_a_writer():
         "EDIT_SOURCE_REST": EDIT_SOURCE_REST,
         "EDIT_SOURCE_WEB": EDIT_SOURCE_WEB,
         "EDIT_SOURCE_CONFIG_IMPORT": EDIT_SOURCE_CONFIG_IMPORT,
+        "EDIT_SOURCE_CONFIG_RESTORE": EDIT_SOURCE_CONFIG_RESTORE,
     }
     assert set(names.values()) == set(EDIT_SOURCES), "a vocabulary entry nobody even named"
-    texts = {
-        module: (root / module).read_text()
-        for module in ("servers.py", "web.py", "config_io.py", "model_params.py",
-                       "model_capabilities.py")
-    }
-    written = {value for name, value in names.items() if f"source={name}" in "".join(texts.values())}
+    written: set[str] = set()
+    for module in ("servers.py", "web.py", "config_io.py", "model_params.py",
+                   "model_capabilities.py"):
+        for call in _call_sites((root / module).read_text()):
+            written.update(value for name, value in names.items() if name in call)
     assert written == set(EDIT_SOURCES), f"vocabulary {EDIT_SOURCES} vs writers {sorted(written)}"
+
+
+def test_every_surface_in_the_vocabulary_has_prose_to_say_it():
+    """A value the ledger accepts but has no wording for prints a raw identifier on the trail (#285).
+
+    Checked as an exact match in both directions: a surface nobody can say, and a wording for a surface
+    the ledger refuses to store, are both the same kind of drift.
+    """
+    assert set(EDIT_SOURCES) == set(EDIT_SOURCE_LABELS)
 
 
 # --------------------------------------------------------------------------- the write refuses a made-up value

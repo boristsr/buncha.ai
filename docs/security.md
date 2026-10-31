@@ -389,13 +389,30 @@ settings form and the bulk config import (`admin/server_authority.py`):
   once, opening the gate, or making a hidden model routable all spend someone else's hardware on
   someone else's decision. The refusal names every offending field and writes nothing at all, rather
   than applying the half it likes.
+- **Restoring a backup is the one documented exception to that, and it must be declared** (#286):
+  `POST /admin/api/v1/config?restore=true` re-applies a config document across the owner boundary — it
+  raises a foreign server's concurrency, reveals hidden models, opens the nested-router gate, prefers a
+  node, and writes prices this section otherwise reserves for the server's owner. The reason is the use
+  case: a config document is what an operator re-applies after breaking a configuration, and they need
+  the request history, users and keys to survive it — which a full database restore cannot offer, since
+  it rolls all three back (#287). A restore that could only *lower* a foreign server would leave the
+  broken half of the fleet broken, so the maintainer's answer is a flag rather than a loosened rule. It
+  lifts those two rules and nothing else: no engine URL and no engine key (#243 A above), no tunnel
+  token minted or cleared on an update, no widened share scope (#141), and no posture loosening — it
+  does not imply `?acknowledge_posture=true` (#279), so an operator who means both says both. It is a
+  query parameter rather than a document field, so the permission never travels inside the artifact it
+  overrides. And it is loud: every foreign row it writes records itself as `config_restore` (#285) so
+  the owner's trail reads "restored from a config document" rather than an unexplained raise, notifies
+  that owner, and appears in the response's `restore_rows` beside one `config_import_restore_applied`
+  log line naming the actor, the foreign servers and the price rows.
 - **A protocol pin is nobody's to set on a foreign engine** (#192, #239): the set is what the engine's
   own probe reports, and pinning a dialect it does not speak produces failures charged to its owner.
 - **Every accepted foreign edit leaves a record.** Who, when, and what in plain sentences
   (`"max concurrent 8 to 3"`, `"hid 2 model(s): …"`), stored in a `serveredit` row with the actor's
   username copied so a later rename or account deletion cannot rewrite history; no credential or
   token is ever stored in it. Each row also names the **surface** the write arrived on — `rest`,
-  `web` or `config_import` (#285) — because the same verb is reachable from more than one of them
+  `web`, `config_import` or `config_restore` (#285, and #286 for the restore) — because the same verb is
+  reachable from more than one of them
   (revoke, delete and a forced re-probe all exist on both the API and the panel), and "an admin
   revoked its tunnel token" is a different story depending on which. `record_edit` requires the value
   and refuses one outside that vocabulary, so the column cannot drift into free text; rows written
