@@ -14,7 +14,11 @@ Create Date: 2026-10-21 09:00:00.000000
 from __future__ import annotations
 
 import sqlalchemy as sa
-from alembic import op
+
+from llm_router.schema_migrations import (
+    add_column_if_missing,
+    drop_column_if_present,
+)
 
 revision = 'f6a1d3c8b5e2'
 down_revision = 'c4e7a2f8d1b3'
@@ -23,17 +27,13 @@ depends_on = None
 
 
 def upgrade() -> None:
-    with op.batch_alter_table('servermodel') as batch_op:
-        batch_op.add_column(
-            sa.Column(
-                'params_json',
-                sa.Text(),
-                nullable=False,
-                server_default='{}',
-            )
-        )
+    add_column_if_missing('servermodel', sa.Column(
+        'params_json',
+        sa.Text(),
+        nullable=False,
+        server_default='{}',
+        ))
 
 
 def downgrade() -> None:
-    with op.batch_alter_table('servermodel') as batch_op:
-        batch_op.drop_column('params_json')
+    drop_column_if_present('servermodel', 'params_json')

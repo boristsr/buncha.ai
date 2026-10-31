@@ -13,7 +13,11 @@ Create Date: 2026-10-18 09:30:00.000000
 from __future__ import annotations
 
 import sqlalchemy as sa
-from alembic import op
+
+from llm_router.schema_migrations import (
+    add_column_if_missing,
+    drop_column_if_present,
+)
 
 revision = 'c9e2f4a7b1d8'
 down_revision = 'f5a9c3b7e1d2'
@@ -22,14 +26,12 @@ depends_on = None
 
 
 def upgrade() -> None:
-    with op.batch_alter_table('server', schema=None) as batch_op:
-        batch_op.add_column(sa.Column('engine_type', sa.String(), nullable=True))
-        batch_op.add_column(sa.Column('engine_version', sa.String(), nullable=True))
-        batch_op.add_column(sa.Column('engine_detected_at', sa.DateTime(), nullable=True))
+    add_column_if_missing('server', sa.Column('engine_type', sa.String(), nullable=True))
+    add_column_if_missing('server', sa.Column('engine_version', sa.String(), nullable=True))
+    add_column_if_missing('server', sa.Column('engine_detected_at', sa.DateTime(), nullable=True))
 
 
 def downgrade() -> None:
-    with op.batch_alter_table('server', schema=None) as batch_op:
-        batch_op.drop_column('engine_detected_at')
-        batch_op.drop_column('engine_version')
-        batch_op.drop_column('engine_type')
+    drop_column_if_present('server', 'engine_detected_at')
+    drop_column_if_present('server', 'engine_version')
+    drop_column_if_present('server', 'engine_type')

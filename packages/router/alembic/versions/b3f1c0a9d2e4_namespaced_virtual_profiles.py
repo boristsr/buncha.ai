@@ -15,7 +15,18 @@ from __future__ import annotations
 
 import sqlalchemy as sa
 import sqlmodel
-from alembic import op
+
+from llm_router.schema_migrations import (
+    add_column_if_missing,
+    create_foreign_key_if_missing,
+    create_index_if_missing,
+    create_table_if_missing,
+    create_unique_constraint_if_missing,
+    drop_column_if_present,
+    drop_constraint_if_present,
+    drop_index_if_present,
+    drop_table_if_present,
+)
 
 revision = 'b3f1c0a9d2e4'
 down_revision = '7d2e4a9c1b60'
@@ -24,19 +35,16 @@ depends_on = None
 
 
 def upgrade() -> None:
-    with op.batch_alter_table('virtual_profile', schema=None) as batch_op:
-        batch_op.add_column(sa.Column('owner_id', sa.Integer(), nullable=False, server_default='1'))
-        batch_op.add_column(
-            sa.Column('share_scope', sqlmodel.sql.sqltypes.AutoString(), nullable=False,
-                      server_default='owner')
-        )
-        batch_op.drop_index('ix_virtual_profile_name')
-        batch_op.create_unique_constraint('uq_virtual_profile_owner_name', ['owner_id', 'name'])
-        batch_op.create_foreign_key('fk_virtual_profile_owner_id', 'user', ['owner_id'], ['id'])
+    add_column_if_missing('virtual_profile', sa.Column('owner_id', sa.Integer(), nullable=False, server_default='1'))
+    add_column_if_missing('virtual_profile', sa.Column('share_scope', sqlmodel.sql.sqltypes.AutoString(), nullable=False,
+        server_default='owner'))
+    drop_index_if_present('ix_virtual_profile_name', 'virtual_profile')
+    create_unique_constraint_if_missing('uq_virtual_profile_owner_name', 'virtual_profile', ['owner_id', 'name'])
+    create_foreign_key_if_missing('fk_virtual_profile_owner_id', 'virtual_profile', ['owner_id'], 'user', ['id'])
 
-    op.create_index('ix_virtual_profile_name', 'virtual_profile', ['name'], unique=False)
+    create_index_if_missing('ix_virtual_profile_name', 'virtual_profile', ['name'], unique=False)
 
-    op.create_table('profile_user',
+    create_table_if_missing('profile_user',
     sa.Column('profile_id', sa.Integer(), nullable=False),
     sa.Column('user_id', sa.Integer(), nullable=False),
     sa.ForeignKeyConstraint(['profile_id'], ['virtual_profile.id'], ),
@@ -46,10 +54,9 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.drop_index('ix_virtual_profile_name', table_name='virtual_profile')
-    op.drop_table('profile_user')
-    with op.batch_alter_table('virtual_profile', schema=None) as batch_op:
-        batch_op.drop_constraint('fk_virtual_profile_owner_id', type_='foreignkey')
-        batch_op.drop_constraint('uq_virtual_profile_owner_name', type_='unique')
-        batch_op.drop_column('share_scope')
-        batch_op.drop_column('owner_id')
+    drop_index_if_present('ix_virtual_profile_name', 'virtual_profile')
+    drop_table_if_present('profile_user')
+    drop_constraint_if_present('fk_virtual_profile_owner_id', 'virtual_profile', type_='foreignkey')
+    drop_constraint_if_present('uq_virtual_profile_owner_name', 'virtual_profile', type_='unique')
+    drop_column_if_present('virtual_profile', 'share_scope')
+    drop_column_if_present('virtual_profile', 'owner_id')

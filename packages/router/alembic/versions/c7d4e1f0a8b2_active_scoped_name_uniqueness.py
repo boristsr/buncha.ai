@@ -21,6 +21,11 @@ from __future__ import annotations
 import sqlalchemy as sa
 from alembic import op
 
+from llm_router.schema_migrations import (
+    create_index_if_missing,
+    drop_index_if_present,
+)
+
 revision = 'c7d4e1f0a8b2'
 down_revision = 'b3f1c0a9d2e4'
 branch_labels = None
@@ -47,20 +52,16 @@ def upgrade() -> None:
     _assert_no_active_dupes('user', 'username')
 
     # user.username: global unique -> active-scoped unique.
-    op.execute('DROP INDEX ix_user_username')
-    op.execute(
-        'CREATE UNIQUE INDEX ix_user_username_active ON "user" (username) '
-        'WHERE deleted_at IS NULL'
-    )
+    drop_index_if_present('ix_user_username', 'user')
+    create_index_if_missing('ix_user_username_active', 'user', ['username'],
+        unique=True, partial_where='deleted_at IS NULL')
 
     # server.name: no index -> active-scoped unique.
-    op.execute(
-        'CREATE UNIQUE INDEX ix_server_name_active ON server (name) '
-        'WHERE deleted_at IS NULL'
-    )
+    create_index_if_missing('ix_server_name_active', 'server', ['name'],
+        unique=True, partial_where='deleted_at IS NULL')
 
 
 def downgrade() -> None:
-    op.execute('DROP INDEX ix_server_name_active')
-    op.execute('DROP INDEX ix_user_username_active')
-    op.execute('CREATE UNIQUE INDEX ix_user_username ON "user" (username)')
+    drop_index_if_present('ix_server_name_active', 'server')
+    drop_index_if_present('ix_user_username_active', 'user')
+    create_index_if_missing('ix_user_username', 'user', ['username'], unique=True)

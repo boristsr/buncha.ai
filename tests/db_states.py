@@ -97,6 +97,25 @@ def revision_of(path: Path) -> str | None:
         return None if row is None else str(row)
 
 
+def tables_of(path: Path) -> set[str]:
+    """Every table in the file, lower-cased — `base` should leave only Alembic's own row."""
+    if not path.exists():
+        return set()
+    with sync_engine(path) as engine, engine.connect() as conn:
+        return {name.lower() for name in sa.inspect(conn).get_table_names()}
+
+
+def columns_of(path: Path, table: str) -> set[str]:
+    with sync_engine(path) as engine, engine.connect() as conn:
+        return {column["name"] for column in sa.inspect(conn).get_columns(table)}
+
+
+def indexes_of(path: Path, table: str) -> set[str]:
+    """Index names, including the partial unique indexes #142's pattern builds with raw SQL."""
+    with sync_engine(path) as engine, engine.connect() as conn:
+        return {index["name"] for index in sa.inspect(conn).get_indexes(table)}
+
+
 @contextmanager
 def isolated_database(tmp_path: Path):
     """Point the app at this directory and yield the database file it will actually open.

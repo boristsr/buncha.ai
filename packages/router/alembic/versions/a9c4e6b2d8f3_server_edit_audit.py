@@ -20,6 +20,13 @@ from __future__ import annotations
 import sqlalchemy as sa
 from alembic import op
 
+from llm_router.schema_migrations import (
+    create_index_if_missing,
+    create_table_if_missing,
+    drop_index_if_present,
+    drop_table_if_present,
+)
+
 revision = 'a9c4e6b2d8f3'
 down_revision = 'f7b3c9d1e5a2'
 branch_labels = None
@@ -27,7 +34,7 @@ depends_on = None
 
 
 def upgrade() -> None:
-    op.create_table(
+    create_table_if_missing(
         'serveredit',
         sa.Column('id', sa.Integer(), nullable=False),
         sa.Column('server_id', sa.Integer(), nullable=False),
@@ -39,13 +46,13 @@ def upgrade() -> None:
         sa.ForeignKeyConstraint(['server_id'], ['server.id'], ),
         sa.PrimaryKeyConstraint('id'),
     )
-    op.create_index('ix_serveredit_actor_id', 'serveredit', ['actor_id'], unique=False)
-    op.create_index('ix_serveredit_server_at', 'serveredit', ['server_id', 'at'], unique=False)
-    op.create_index(op.f('ix_serveredit_server_id'), 'serveredit', ['server_id'], unique=False)
+    create_index_if_missing('ix_serveredit_actor_id', 'serveredit', ['actor_id'], unique=False)
+    create_index_if_missing('ix_serveredit_server_at', 'serveredit', ['server_id', 'at'], unique=False)
+    create_index_if_missing(op.f('ix_serveredit_server_id'), 'serveredit', ['server_id'], unique=False)
 
 
 def downgrade() -> None:
-    op.drop_index(op.f('ix_serveredit_server_id'), table_name='serveredit')
-    op.drop_index('ix_serveredit_server_at', table_name='serveredit')
-    op.drop_index('ix_serveredit_actor_id', table_name='serveredit')
-    op.drop_table('serveredit')
+    drop_index_if_present(op.f('ix_serveredit_server_id'), 'serveredit')
+    drop_index_if_present('ix_serveredit_server_at', 'serveredit')
+    drop_index_if_present('ix_serveredit_actor_id', 'serveredit')
+    drop_table_if_present('serveredit')

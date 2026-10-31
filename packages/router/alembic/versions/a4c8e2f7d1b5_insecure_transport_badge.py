@@ -28,6 +28,11 @@ from urllib.parse import urlparse
 import sqlalchemy as sa
 from alembic import op
 
+from llm_router.schema_migrations import (
+    add_column_if_missing,
+    drop_column_if_present,
+)
+
 revision = 'a4c8e2f7d1b5'
 down_revision = 'fa7b2c9e4d15'
 branch_labels = None
@@ -55,10 +60,7 @@ def _plain_http_to_public_literal(url: str) -> bool:
 def upgrade() -> None:
     # server_default backfills every existing row to False (the #139 / #98 precedent), so the column
     # is NOT NULL with no ambiguity between the migration's rows and the ORM's new ones.
-    with op.batch_alter_table('server') as batch_op:
-        batch_op.add_column(
-            sa.Column('insecure_transport', sa.Boolean(), nullable=False, server_default='0')
-        )
+    add_column_if_missing('server', sa.Column('insecure_transport', sa.Boolean(), nullable=False, server_default='0'))
 
     conn = op.get_bind()
     direct = conn.execute(
@@ -72,5 +74,4 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    with op.batch_alter_table('server') as batch_op:
-        batch_op.drop_column('insecure_transport')
+    drop_column_if_present('server', 'insecure_transport')

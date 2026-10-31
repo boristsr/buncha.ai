@@ -27,6 +27,15 @@ from __future__ import annotations
 import sqlalchemy as sa
 from alembic import op
 
+from llm_router.schema_migrations import (
+    add_column_if_missing,
+    create_index_if_missing,
+    create_table_if_missing,
+    drop_column_if_present,
+    drop_index_if_present,
+    drop_table_if_present,
+)
+
 revision = 'fa7b2c9e4d15'
 down_revision = 'f9b4d6e0a2c3'
 branch_labels = None
@@ -34,10 +43,9 @@ depends_on = None
 
 
 def upgrade() -> None:
-    with op.batch_alter_table('user', schema=None) as batch_op:
-        batch_op.add_column(sa.Column('credentials_invalidated_at', sa.DateTime(), nullable=True))
+    add_column_if_missing('user', sa.Column('credentials_invalidated_at', sa.DateTime(), nullable=True))
 
-    op.create_table(
+    create_table_if_missing(
         'accountedit',
         sa.Column('id', sa.Integer(), nullable=False),
         sa.Column('user_id', sa.Integer(), nullable=False),
@@ -49,15 +57,14 @@ def upgrade() -> None:
         sa.ForeignKeyConstraint(['user_id'], ['user.id'], ),
         sa.PrimaryKeyConstraint('id'),
     )
-    op.create_index(op.f('ix_accountedit_actor_id'), 'accountedit', ['actor_id'], unique=False)
-    op.create_index(op.f('ix_accountedit_user_id'), 'accountedit', ['user_id'], unique=False)
-    op.create_index('ix_accountedit_user_at', 'accountedit', ['user_id', 'at'], unique=False)
+    create_index_if_missing(op.f('ix_accountedit_actor_id'), 'accountedit', ['actor_id'], unique=False)
+    create_index_if_missing(op.f('ix_accountedit_user_id'), 'accountedit', ['user_id'], unique=False)
+    create_index_if_missing('ix_accountedit_user_at', 'accountedit', ['user_id', 'at'], unique=False)
 
 
 def downgrade() -> None:
-    op.drop_index('ix_accountedit_user_at', table_name='accountedit')
-    op.drop_index(op.f('ix_accountedit_user_id'), table_name='accountedit')
-    op.drop_index(op.f('ix_accountedit_actor_id'), table_name='accountedit')
-    op.drop_table('accountedit')
-    with op.batch_alter_table('user', schema=None) as batch_op:
-        batch_op.drop_column('credentials_invalidated_at')
+    drop_index_if_present('ix_accountedit_user_at', 'accountedit')
+    drop_index_if_present(op.f('ix_accountedit_user_id'), 'accountedit')
+    drop_index_if_present(op.f('ix_accountedit_actor_id'), 'accountedit')
+    drop_table_if_present('accountedit')
+    drop_column_if_present('user', 'credentials_invalidated_at')

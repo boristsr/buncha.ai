@@ -19,6 +19,13 @@ from __future__ import annotations
 import sqlalchemy as sa
 from alembic import op
 
+from llm_router.schema_migrations import (
+    add_column_if_missing,
+    create_index_if_missing,
+    drop_column_if_present,
+    drop_index_if_present,
+)
+
 revision = 'e2a7c9b4d1f0'
 down_revision = 'c7d4e1f0a8b2'
 branch_labels = None
@@ -46,15 +53,13 @@ def _assert_no_active_email_dupes() -> None:
 
 
 def upgrade() -> None:
-    op.add_column('pending_signup', sa.Column('email', sa.String(), nullable=True))
+    add_column_if_missing('pending_signup', sa.Column('email', sa.String(), nullable=True))
 
     _assert_no_active_email_dupes()
-    op.execute(
-        'CREATE UNIQUE INDEX ix_user_email_active ON "user" (email) '
-        'WHERE deleted_at IS NULL AND email IS NOT NULL'
-    )
+    create_index_if_missing('ix_user_email_active', 'user', ['email'], unique=True,
+        partial_where='deleted_at IS NULL AND email IS NOT NULL')
 
 
 def downgrade() -> None:
-    op.execute('DROP INDEX ix_user_email_active')
-    op.drop_column('pending_signup', 'email')
+    drop_index_if_present('ix_user_email_active', 'user')
+    drop_column_if_present('pending_signup', 'email')

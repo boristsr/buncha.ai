@@ -14,7 +14,11 @@ Create Date: 2026-10-16 18:40:00.000000
 from __future__ import annotations
 
 import sqlalchemy as sa
-from alembic import op
+
+from llm_router.schema_migrations import (
+    add_column_if_missing,
+    drop_column_if_present,
+)
 
 revision = 'b7d3f0a1c9e4'
 down_revision = 'a1f3c7e9b042'
@@ -23,16 +27,10 @@ depends_on = None
 
 
 def upgrade() -> None:
-    with op.batch_alter_table('server') as batch_op:
-        batch_op.add_column(
-            sa.Column('backoff_attempt', sa.Integer(), nullable=False, server_default='0')
-        )
-        batch_op.add_column(
-            sa.Column('backoff_until', sa.DateTime(), nullable=True)
-        )
+    add_column_if_missing('server', sa.Column('backoff_attempt', sa.Integer(), nullable=False, server_default='0'))
+    add_column_if_missing('server', sa.Column('backoff_until', sa.DateTime(), nullable=True))
 
 
 def downgrade() -> None:
-    with op.batch_alter_table('server') as batch_op:
-        batch_op.drop_column('backoff_until')
-        batch_op.drop_column('backoff_attempt')
+    drop_column_if_present('server', 'backoff_until')
+    drop_column_if_present('server', 'backoff_attempt')

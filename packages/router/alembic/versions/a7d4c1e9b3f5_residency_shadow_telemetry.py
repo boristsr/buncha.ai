@@ -20,7 +20,11 @@ from __future__ import annotations
 
 import sqlalchemy as sa
 import sqlmodel
-from alembic import op
+
+from llm_router.schema_migrations import (
+    add_column_if_missing,
+    drop_column_if_present,
+)
 
 revision = 'a7d4c1e9b3f5'
 down_revision = 'c6f2a9d4e1b8'
@@ -29,16 +33,14 @@ depends_on = None
 
 
 def upgrade() -> None:
-    with op.batch_alter_table('requestlog', schema=None) as batch_op:
-        batch_op.add_column(sa.Column('shadow_conv_eligible', sa.Boolean(), nullable=True))
-        batch_op.add_column(sa.Column('shadow_hold_ms', sa.Integer(), nullable=True))
-        batch_op.add_column(sa.Column('shadow_saved_ms', sa.Integer(), nullable=True))
-        batch_op.add_column(sa.Column('shadow_interrupt_id', sqlmodel.sql.sqltypes.AutoString(), nullable=True))
+    add_column_if_missing('requestlog', sa.Column('shadow_conv_eligible', sa.Boolean(), nullable=True))
+    add_column_if_missing('requestlog', sa.Column('shadow_hold_ms', sa.Integer(), nullable=True))
+    add_column_if_missing('requestlog', sa.Column('shadow_saved_ms', sa.Integer(), nullable=True))
+    add_column_if_missing('requestlog', sa.Column('shadow_interrupt_id', sqlmodel.sql.sqltypes.AutoString(), nullable=True))
 
 
 def downgrade() -> None:
-    with op.batch_alter_table('requestlog', schema=None) as batch_op:
-        batch_op.drop_column('shadow_interrupt_id')
-        batch_op.drop_column('shadow_saved_ms')
-        batch_op.drop_column('shadow_hold_ms')
-        batch_op.drop_column('shadow_conv_eligible')
+    drop_column_if_present('requestlog', 'shadow_interrupt_id')
+    drop_column_if_present('requestlog', 'shadow_saved_ms')
+    drop_column_if_present('requestlog', 'shadow_hold_ms')
+    drop_column_if_present('requestlog', 'shadow_conv_eligible')

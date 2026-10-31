@@ -13,7 +13,11 @@ Create Date: 2026-10-16 17:20:00.000000
 from __future__ import annotations
 
 import sqlalchemy as sa
-from alembic import op
+
+from llm_router.schema_migrations import (
+    add_column_if_missing,
+    drop_column_if_present,
+)
 
 revision = 'a1f3c7e9b042'
 down_revision = 'e2a7c9b4d1f0'
@@ -24,12 +28,8 @@ depends_on = None
 def upgrade() -> None:
     # server_default backfills every existing server to enabled (1); the ORM supplies the
     # default for new rows, so the column stays NOT NULL with no ambiguity for either path.
-    with op.batch_alter_table('server') as batch_op:
-        batch_op.add_column(
-            sa.Column('enabled', sa.Boolean(), nullable=False, server_default=sa.text('1'))
-        )
+    add_column_if_missing('server', sa.Column('enabled', sa.Boolean(), nullable=False, server_default=sa.text('1')))
 
 
 def downgrade() -> None:
-    with op.batch_alter_table('server') as batch_op:
-        batch_op.drop_column('enabled')
+    drop_column_if_present('server', 'enabled')

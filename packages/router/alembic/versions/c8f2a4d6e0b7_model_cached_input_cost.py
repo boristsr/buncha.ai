@@ -14,7 +14,11 @@ Create Date: 2026-10-22 13:20:00.000000
 from __future__ import annotations
 
 import sqlalchemy as sa
-from alembic import op
+
+from llm_router.schema_migrations import (
+    add_column_if_missing,
+    drop_column_if_present,
+)
 
 revision = 'c8f2a4d6e0b7'
 down_revision = 'b7c9e4f2a6d1'
@@ -23,10 +27,8 @@ depends_on = None
 
 
 def upgrade() -> None:
-    with op.batch_alter_table('servermodel') as batch_op:
-        batch_op.add_column(sa.Column('cost_cached_in_per_mtok', sa.Float(), nullable=True))
+    add_column_if_missing('servermodel', sa.Column('cost_cached_in_per_mtok', sa.Float(), nullable=True))
 
 
 def downgrade() -> None:
-    with op.batch_alter_table('servermodel') as batch_op:
-        batch_op.drop_column('cost_cached_in_per_mtok')
+    drop_column_if_present('servermodel', 'cost_cached_in_per_mtok')

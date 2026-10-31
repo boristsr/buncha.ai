@@ -8,7 +8,11 @@ Create Date: 2026-10-30 22:40:00.000000
 from __future__ import annotations
 
 import sqlalchemy as sa
-from alembic import op
+
+from llm_router.schema_migrations import (
+    add_column_if_missing,
+    drop_column_if_present,
+)
 
 revision = 'e7b2d5a8c3f1'
 down_revision = 'b8d2f7a4c1e6'
@@ -22,10 +26,8 @@ def upgrade() -> None:
     # answer: a row written before keyless access existed must never be counted as keyless traffic,
     # the same absent-is-not-a-value rule #66 applies to the token columns. Rows written by a router
     # that has not been upgraded yet insert without the column and keep that meaning.
-    with op.batch_alter_table('requestlog', schema=None) as batch_op:
-        batch_op.add_column(sa.Column('auth_source', sa.String(), nullable=True))
+    add_column_if_missing('requestlog', sa.Column('auth_source', sa.String(), nullable=True))
 
 
 def downgrade() -> None:
-    with op.batch_alter_table('requestlog', schema=None) as batch_op:
-        batch_op.drop_column('auth_source')
+    drop_column_if_present('requestlog', 'auth_source')

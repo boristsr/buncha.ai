@@ -14,7 +14,11 @@ Create Date: 2026-10-16 10:05:00.000000
 from __future__ import annotations
 
 import sqlalchemy as sa
-from alembic import op
+
+from llm_router.schema_migrations import (
+    add_column_if_missing,
+    drop_column_if_present,
+)
 
 revision = 'f5a9c3b7e1d2'
 down_revision = 'd4e8f2a6c0b1'
@@ -23,10 +27,8 @@ depends_on = None
 
 
 def upgrade() -> None:
-    with op.batch_alter_table('requestlog', schema=None) as batch_op:
-        batch_op.add_column(sa.Column('cached_tokens', sa.Integer(), nullable=True))
+    add_column_if_missing('requestlog', sa.Column('cached_tokens', sa.Integer(), nullable=True))
 
 
 def downgrade() -> None:
-    with op.batch_alter_table('requestlog', schema=None) as batch_op:
-        batch_op.drop_column('cached_tokens')
+    drop_column_if_present('requestlog', 'cached_tokens')

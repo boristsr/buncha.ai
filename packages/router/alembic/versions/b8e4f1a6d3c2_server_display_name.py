@@ -17,7 +17,11 @@ Create Date: 2026-10-28 02:40:00.000000
 from __future__ import annotations
 
 import sqlalchemy as sa
-from alembic import op
+
+from llm_router.schema_migrations import (
+    add_column_if_missing,
+    drop_column_if_present,
+)
 
 revision = 'b8e4f1a6d3c2'
 down_revision = 'a7d4c1e9b3f5'
@@ -26,10 +30,8 @@ depends_on = None
 
 
 def upgrade() -> None:
-    with op.batch_alter_table('server', schema=None) as batch_op:
-        batch_op.add_column(sa.Column('display_name', sa.String(), nullable=True))
+    add_column_if_missing('server', sa.Column('display_name', sa.String(), nullable=True))
 
 
 def downgrade() -> None:
-    with op.batch_alter_table('server', schema=None) as batch_op:
-        batch_op.drop_column('display_name')
+    drop_column_if_present('server', 'display_name')

@@ -21,7 +21,11 @@ Create Date: 2026-10-22 09:20:00.000000
 from __future__ import annotations
 
 import sqlalchemy as sa
-from alembic import op
+
+from llm_router.schema_migrations import (
+    add_column_if_missing,
+    drop_column_if_present,
+)
 
 revision = 'b7c9e4f2a6d1'
 down_revision = 'f6a1d3c8b5e2'
@@ -32,12 +36,8 @@ depends_on = None
 def upgrade() -> None:
     # server_default backfills every existing server to False; the ORM supplies the
     # default for new rows, so the column stays NOT NULL with no ambiguity for either path.
-    with op.batch_alter_table('server') as batch_op:
-        batch_op.add_column(
-            sa.Column('allow_nested_router', sa.Boolean(), nullable=False, server_default='0')
-        )
+    add_column_if_missing('server', sa.Column('allow_nested_router', sa.Boolean(), nullable=False, server_default='0'))
 
 
 def downgrade() -> None:
-    with op.batch_alter_table('server') as batch_op:
-        batch_op.drop_column('allow_nested_router')
+    drop_column_if_present('server', 'allow_nested_router')

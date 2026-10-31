@@ -14,7 +14,13 @@ Create Date: 2026-10-16 19:30:00.000000
 from __future__ import annotations
 
 import sqlalchemy as sa
-from alembic import op
+
+from llm_router.schema_migrations import (
+    add_column_if_missing,
+    create_foreign_key_if_missing,
+    drop_column_if_present,
+    drop_constraint_if_present,
+)
 
 revision = 'd4e8f2a6c0b1'
 down_revision = 'b7d3f0a1c9e4'
@@ -23,16 +29,12 @@ depends_on = None
 
 
 def upgrade() -> None:
-    with op.batch_alter_table('admin_api_token') as batch_op:
-        batch_op.add_column(sa.Column('created_by', sa.Integer(), nullable=True))
-        batch_op.add_column(sa.Column('expires_at', sa.DateTime(), nullable=True))
-        batch_op.create_foreign_key(
-            'fk_admin_api_token_created_by_user', 'user', ['created_by'], ['id']
-        )
+    add_column_if_missing('admin_api_token', sa.Column('created_by', sa.Integer(), nullable=True))
+    add_column_if_missing('admin_api_token', sa.Column('expires_at', sa.DateTime(), nullable=True))
+    create_foreign_key_if_missing('fk_admin_api_token_created_by_user', 'admin_api_token', ['created_by'], 'user', ['id'])
 
 
 def downgrade() -> None:
-    with op.batch_alter_table('admin_api_token') as batch_op:
-        batch_op.drop_constraint('fk_admin_api_token_created_by_user', type_='foreignkey')
-        batch_op.drop_column('expires_at')
-        batch_op.drop_column('created_by')
+    drop_constraint_if_present('fk_admin_api_token_created_by_user', 'admin_api_token', type_='foreignkey')
+    drop_column_if_present('admin_api_token', 'expires_at')
+    drop_column_if_present('admin_api_token', 'created_by')

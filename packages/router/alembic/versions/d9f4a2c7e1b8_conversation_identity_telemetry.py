@@ -9,7 +9,11 @@ from __future__ import annotations
 
 import sqlalchemy as sa
 import sqlmodel
-from alembic import op
+
+from llm_router.schema_migrations import (
+    add_column_if_missing,
+    drop_column_if_present,
+)
 
 revision = 'd9f4a2c7e1b8'
 down_revision = 'c8f2a4d6e0b7'
@@ -21,16 +25,14 @@ def upgrade() -> None:
     # #165 Phase 1: conversation identity columns, all nullable with no server default —
     # existing rows stay NULL ("not measured") and a not-yet-upgraded router keeps
     # inserting without them (#66: NULL is never a fabricated 0).
-    with op.batch_alter_table('requestlog', schema=None) as batch_op:
-        batch_op.add_column(sa.Column('conversation_id', sqlmodel.sql.sqltypes.AutoString(), nullable=True))
-        batch_op.add_column(sa.Column('conv_turn_no', sa.Integer(), nullable=True))
-        batch_op.add_column(sa.Column('conv_prefix_blocks', sa.Integer(), nullable=True))
-        batch_op.add_column(sa.Column('conv_chain_chars', sa.Integer(), nullable=True))
+    add_column_if_missing('requestlog', sa.Column('conversation_id', sqlmodel.sql.sqltypes.AutoString(), nullable=True))
+    add_column_if_missing('requestlog', sa.Column('conv_turn_no', sa.Integer(), nullable=True))
+    add_column_if_missing('requestlog', sa.Column('conv_prefix_blocks', sa.Integer(), nullable=True))
+    add_column_if_missing('requestlog', sa.Column('conv_chain_chars', sa.Integer(), nullable=True))
 
 
 def downgrade() -> None:
-    with op.batch_alter_table('requestlog', schema=None) as batch_op:
-        batch_op.drop_column('conv_chain_chars')
-        batch_op.drop_column('conv_prefix_blocks')
-        batch_op.drop_column('conv_turn_no')
-        batch_op.drop_column('conversation_id')
+    drop_column_if_present('requestlog', 'conv_chain_chars')
+    drop_column_if_present('requestlog', 'conv_prefix_blocks')
+    drop_column_if_present('requestlog', 'conv_turn_no')
+    drop_column_if_present('requestlog', 'conversation_id')

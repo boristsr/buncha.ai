@@ -8,7 +8,11 @@ Create Date: 2026-10-30 14:10:00.000000
 from __future__ import annotations
 
 import sqlalchemy as sa
-from alembic import op
+
+from llm_router.schema_migrations import (
+    add_column_if_missing,
+    drop_column_if_present,
+)
 
 revision = 'b8d2f7a4c1e6'
 down_revision = 'a9c4e6b2d8f3'
@@ -21,10 +25,8 @@ def upgrade() -> None:
     # Nullable with no server default, so every pre-existing row stays NULL — "no gate ran on this
     # attempt", never a 0 the engine never earned (#66). Rows written by a router that has not been
     # upgraded yet insert without the column and keep that same meaning.
-    with op.batch_alter_table('requestlog', schema=None) as batch_op:
-        batch_op.add_column(sa.Column('warm_gate_ms', sa.Integer(), nullable=True))
+    add_column_if_missing('requestlog', sa.Column('warm_gate_ms', sa.Integer(), nullable=True))
 
 
 def downgrade() -> None:
-    with op.batch_alter_table('requestlog', schema=None) as batch_op:
-        batch_op.drop_column('warm_gate_ms')
+    drop_column_if_present('requestlog', 'warm_gate_ms')

@@ -18,7 +18,11 @@ Create Date: 2026-10-30 02:20:00.000000
 from __future__ import annotations
 
 import sqlalchemy as sa
-from alembic import op
+
+from llm_router.schema_migrations import (
+    create_table_if_missing,
+    drop_table_if_present,
+)
 
 revision = 'f7b3c9d1e5a2'
 down_revision = 'e6a2b9d4c7f1'
@@ -27,7 +31,7 @@ depends_on = None
 
 
 def upgrade() -> None:
-    op.create_table(
+    create_table_if_missing(
         'sessionepoch',
         sa.Column('id', sa.Integer(), nullable=False),
         sa.Column('epoch', sa.Integer(), nullable=False, server_default='0'),
@@ -38,4 +42,4 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.drop_table('sessionepoch')
+    drop_table_if_present('sessionepoch')

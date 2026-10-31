@@ -114,6 +114,19 @@ test world is built from the models and stamped at the chain head (`tests/confte
 exercise the *model* while the migration keeps the *dev/production* database in sync. Keep both
 consistent: a model change needs a matching migration.
 
+**A revision never assumes the database is exactly what its predecessor left.** Write every change
+through [`llm_router.schema_migrations`](../packages/router/src/llm_router/schema_migrations.py) —
+`create_table_if_missing`, `add_column_if_missing`, `create_index_if_missing` (with `partial_where`
+for #142's partial unique indexes, which Alembic cannot express), `create_unique_constraint_if_missing`,
+`create_foreign_key_if_missing`, and their `*_if_present` counterparts — instead of `op.create_table`,
+`op.add_column`, `op.create_index`, `batch_op.*`, or raw `CREATE`/`DROP INDEX`. Each one reads the
+live schema, applies only what is missing, and prints `#257 skipped …` when it declines to touch an
+object that is already there. That is what makes `upgrade head` able to repair a database rather than
+die on it: a release applied as "tables yes, columns no" used to abort the upgrade with
+`table sessionepoch already exists`, leaving no way back (#257). `tests/test_migration_recovery.py`
+pins both halves — `base` and back, and the repair of a forward-filled file — and one test there
+asserts that no revision calls an unguarded Alembic operation.
+
 ## Repo layout
 
 ```

@@ -15,7 +15,11 @@ Create Date: 2026-10-19 09:00:00.000000
 from __future__ import annotations
 
 import sqlalchemy as sa
-from alembic import op
+
+from llm_router.schema_migrations import (
+    add_column_if_missing,
+    drop_column_if_present,
+)
 
 revision = 'a3d7e1c9f4b2'
 down_revision = 'e8c4f1b6a3d0'
@@ -24,26 +28,20 @@ depends_on = None
 
 
 def upgrade() -> None:
-    with op.batch_alter_table('server') as batch_op:
-        batch_op.add_column(
-            sa.Column(
-                'model_access_mode',
-                sa.Enum('blocklist', 'allowlist', 'disabled', name='modelaccessmode'),
-                nullable=False,
-                server_default='blocklist',
-            )
-        )
-        batch_op.add_column(
-            sa.Column(
-                'model_selection_json',
-                sa.Text(),
-                nullable=False,
-                server_default='[]',
-            )
-        )
+    add_column_if_missing('server', sa.Column(
+        'model_access_mode',
+        sa.Enum('blocklist', 'allowlist', 'disabled', name='modelaccessmode'),
+        nullable=False,
+        server_default='blocklist',
+        ))
+    add_column_if_missing('server', sa.Column(
+        'model_selection_json',
+        sa.Text(),
+        nullable=False,
+        server_default='[]',
+        ))
 
 
 def downgrade() -> None:
-    with op.batch_alter_table('server') as batch_op:
-        batch_op.drop_column('model_selection_json')
-        batch_op.drop_column('model_access_mode')
+    drop_column_if_present('server', 'model_selection_json')
+    drop_column_if_present('server', 'model_access_mode')

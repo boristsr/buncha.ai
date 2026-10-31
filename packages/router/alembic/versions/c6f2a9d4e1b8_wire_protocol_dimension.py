@@ -20,7 +20,11 @@ Create Date: 2026-10-26 09:00:00.000000
 from __future__ import annotations
 
 import sqlalchemy as sa
-from alembic import op
+
+from llm_router.schema_migrations import (
+    add_column_if_missing,
+    drop_column_if_present,
+)
 
 revision = 'c6f2a9d4e1b8'
 down_revision = 'e3a8b1c4f7d2'
@@ -31,12 +35,8 @@ depends_on = None
 def upgrade() -> None:
     # server_default backfills every existing server to "[]"; the ORM supplies the default
     # for new rows, so the column stays NOT NULL with no ambiguity for either path.
-    with op.batch_alter_table('server') as batch_op:
-        batch_op.add_column(
-            sa.Column('protocols_json', sa.Text(), nullable=False, server_default='[]')
-        )
+    add_column_if_missing('server', sa.Column('protocols_json', sa.Text(), nullable=False, server_default='[]'))
 
 
 def downgrade() -> None:
-    with op.batch_alter_table('server') as batch_op:
-        batch_op.drop_column('protocols_json')
+    drop_column_if_present('server', 'protocols_json')

@@ -21,7 +21,11 @@ Create Date: 2026-10-31 12:00:00.000000
 from __future__ import annotations
 
 import sqlalchemy as sa
-from alembic import op
+
+from llm_router.schema_migrations import (
+    add_column_if_missing,
+    drop_column_if_present,
+)
 
 revision = 'f9b4d6e0a2c3'
 down_revision = 'f8a2c5d9b3e1'
@@ -30,10 +34,8 @@ depends_on = None
 
 
 def upgrade() -> None:
-    with op.batch_alter_table('user', schema=None) as batch_op:
-        batch_op.add_column(sa.Column('sessions_invalidated_at', sa.DateTime(), nullable=True))
+    add_column_if_missing('user', sa.Column('sessions_invalidated_at', sa.DateTime(), nullable=True))
 
 
 def downgrade() -> None:
-    with op.batch_alter_table('user', schema=None) as batch_op:
-        batch_op.drop_column('sessions_invalidated_at')
+    drop_column_if_present('user', 'sessions_invalidated_at')
