@@ -321,6 +321,23 @@ def test_the_startup_gate_is_documented_for_contributors():
     assert "stamped at the chain head" in development, "the test world's shape is documented too"
 
 
+def test_the_refusal_and_its_fix_are_documented():
+    """§6 and §9 are what an operator reads during the outage, so they have to describe the gate.
+
+    Part 3's claim is these two sections: the refusal with its command, the three cases the message
+    distinguishes, and the restart order that was already right. The live failure that produced this
+    ticket stays quoted, because it is the sentence an operator searches for.
+    """
+    deployment = (REPO / "docs" / "deployment.md").read_text()
+    assert "A database behind the code refuses to boot" in deployment
+    assert "refuses to boot" in deployment
+    assert "#257 skipped" in deployment, "the line an operator greps a migration's output for"
+    assert "schema_ahead_of_code" in deployment, "a schema ahead of the code is a different answer"
+    assert "uv run alembic -c packages/router/alembic.ini upgrade head" in deployment
+    assert "does not run migrations" in deployment
+    assert "no such column: server.allow_nested_router" in deployment
+
+
 def test_the_bootstrap_trap_is_documented_as_repaired_not_replayed():
     """§6 tells operators how an unstamped database gets well. Once the gate stamps it at boot, the
     prose has to describe the boot rather than a manual `stamp head` (#109's doc-currency rule)."""

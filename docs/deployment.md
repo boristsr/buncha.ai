@@ -334,10 +334,17 @@ connection type *direct* and the engine's public URL, and the router dials them 
 ## 6. Migrations
 
 The container entrypoint runs `alembic upgrade head` before starting the router
-(`LLM_ROUTER_RUN_MIGRATIONS=1` by default). Alembic is the production schema-migration path;
-the app also runs an idempotent `create_all` at startup, but `create_all` never `ALTER`s an
-existing table, so cross-release upgrades rely on the entrypoint step. To skip migrations
-(e.g. a read-only replica), set `LLM_ROUTER_RUN_MIGRATIONS=0`.
+(`LLM_ROUTER_RUN_MIGRATIONS=1` by default). Alembic is the production schema-migration path: the
+app adds no schema of its own to an existing database. At startup
+[`schema_gate.ensure_schema`](../packages/router/src/llm_router/schema_gate.py) creates the tables
+and stamps the revision **only when the database file is empty**, and otherwise checks what is there
+and refuses to boot when a table or a column this build needs is missing (#257). The old
+unconditional `create_all` created a release's new *tables* while leaving its new *columns* absent,
+because `create_all` never `ALTER`s an existing table — so a skewed deployment looked healthy and
+then failed per request. Cross-release upgrades rely on the entrypoint step. To skip migrations
+(e.g. a read-only replica), set `LLM_ROUTER_RUN_MIGRATIONS=0`; with them skipped, a build whose
+schema is ahead of the file refuses to start (see the refusal below) rather than serving pages that
+fail.
 
 Run migrations manually against a mounted data dir:
 
@@ -355,24 +362,67 @@ abort the container before the app starts, so a bad migration surfaces as a fail
 than a half-migrated schema. Migrations complete in about a second, well inside the image's
 20 s healthcheck start period.
 
-**Bootstrap trap.** A database built by the app's `create_all` — from running `llm-router`
+A revision does not assume the database is exactly what its predecessor left: each change is
+written through [`schema_migrations`](../packages/router/src/llm_router/schema_migrations.py)
+helpers that apply only what is missing (#257). So `upgrade head` repairs a database whose newer
+tables already exist instead of dying on the first one with `table sessionepoch already exists`, and
+`downgrade` leaves an object it cannot find alone. Every object it declines to touch is printed as
+`#257 skipped create_table on sessionepoch: already present`; an upgrade that did nothing is
+therefore distinguishable from one that fixed the schema.
+
+**Bootstrap trap.** A database built by the app's startup code — from running `llm-router`
 directly against a production data dir, or from a container booted once with
-`LLM_ROUTER_RUN_MIGRATIONS=0` — has every table but no `alembic_version`. The next
-migration-enabled boot replays the baseline `create_table` and dies with
-`table modelpair already exists` (exit 1). Bring such a database under migration management by
-stamping it once, before any normal boot:
+`LLM_ROUTER_RUN_MIGRATIONS=0` — has every table but no `alembic_version`. That is now repaired at
+boot: when the file holds every table and column this build needs and carries no revision row,
+startup stamps it at the chain head and logs one `schema_unstamped` warning line, instead of the
+next migration-enabled boot replaying the baseline `create_table` and dying with
+`table modelpair already exists`. It is stamped, not migrated: nothing is added and no row is
+touched.
+
+Stamp by hand only when the file is *not* what this build expects — an older schema you want to
+bring under migration management at its own revision rather than at head, which is the case the
+gate cannot judge as complete:
 
 ```bash
 docker compose run --rm router alembic -c packages/router/alembic.ini stamp head
 ```
 
-(`stamp head` is correct for a database created by the current code; for an older schema, stamp
-the revision matching that release instead.)
+(`stamp head` claims the schema matches the current code. For an older schema, stamp the revision
+matching that release instead, then `upgrade head` to bring it forward.)
+
+### A database behind the code refuses to boot
+
+A router that serves a schema behind its build answers `/healthz` and then 500s on the first query
+that names a newer column — and because the analytics routes that break are the ones whose non-admin
+query names it (#106), operators read that as a permissions bug. Startup now fails first, with the
+whole fix in the message: the revision in the database, the revision this build needs, the command to
+run, and the database file to run it against.
+
+```bash
+# container: migrate the mounted volume, then start normally
+docker compose run --rm router alembic -c packages/router/alembic.ini upgrade head
+# bare metal: same command from the repo root, against ./data by default
+uv run alembic -c packages/router/alembic.ini upgrade head
+```
+
+The three cases the message distinguishes, and what each one means:
+
+- **Behind head** — the stamped revision is on this build's chain and older than its head. Run
+  `upgrade head`; the tolerant revisions (#257) apply the columns it is missing and skip the tables
+  that already exist. Startup does not migrate anything itself: a refusal changes no data.
+- **A missing table or column** — the forward-filled state above, caught even when the stamped
+  revision looks fine, and named table by table. `upgrade head` repairs it.
+- **A revision this build has never heard of** — the database comes from a *newer* build, so the
+  answer is to upgrade the build, not the database; `upgrade head` would send you the wrong way. A
+  schema with extra columns the models do not describe is only warned about (`schema_ahead_of_code`)
+  and served: the app never reads them, and §6's downgrade path is the way back.
 
 Upgrades are forward-only: the entrypoint never runs `downgrade`, so rolling back an image
-against a volume that already carries a newer schema is not supported. Keep the service at one
-replica — SQLite is single-writer, and because the entrypoint migrates before the app starts, a
-redeploy (old task stops, new task starts) never has concurrent-migration exposure.
+against a volume that already carries a newer schema is not supported — that is the case the refusal
+above reports rather than repairing, and the rollback path is to stamp the older release's revision
+by hand. Keep the service at one replica — SQLite is single-writer, and because the entrypoint
+migrates before the app starts, a redeploy (old task stops, new task starts) never has
+concurrent-migration exposure.
 
 **One replica is also what makes the rate guards hold (#244).** The failed-sign-in guard
 (`admin/login_guard.py`), the `/v1` per-key and per-address buckets (`proxy/ratelimit.py`) and the
@@ -449,11 +499,13 @@ Run it behind your own nginx/caddy/Traefik for TLS, and set `LLM_ROUTER_PUBLIC_U
 ### Manual (non-container) restarts
 
 The container entrypoint runs `alembic upgrade head` before the app starts (§6), so container
-redeploys can never boot schema-skewed. A **bare `llm-router` launch does not run migrations**: its
-`create_all` only creates missing *tables* and never adds a *column* to an existing one. Restarting a
-manual deploy onto a build whose schema is ahead of the live DB boots healthy-looking, then errors
-every health cycle (`OperationalError: no such column: server.allow_nested_router` — seen live
-2026-10-22 with the #139 column) while servers sit degraded. The safe restart order:
+redeploys can never boot schema-skewed. A **bare `llm-router` launch does not run migrations**, and
+since #257 it cannot boot skewed either: startup compares the file with what the build needs and
+refuses, naming the current revision, the revision it wants, and the command. Before that it was the
+worst kind of failure — `create_all` added the missing *tables* and no *column*, so a restart onto a
+build whose schema was ahead booted healthy-looking and then errored every health cycle
+(`OperationalError: no such column: server.allow_nested_router` — seen live 2026-10-22 with the #139
+column) while servers sat degraded. The safe restart order is unchanged:
 
 ```bash
 lsof -ti:8000 -sTCP:LISTEN | xargs -r kill     # kill only the listener: bare -ti:8000 also matches
@@ -461,6 +513,12 @@ lsof -ti:8000 -sTCP:LISTEN | xargs -r kill     # kill only the listener: bare -t
 uv run alembic -c packages/router/alembic.ini upgrade head   # BEFORE launching the new build
 uv run llm-router
 ```
+
+If the refusal names a revision this build's chain does not contain, the database is from a newer
+build than the code you are starting (§6's refusal cases) — restore the newer image rather than
+migrating the file backwards. `upgrade head` is safe to run against a file that is already at head
+(a clean no-op) and repairs one that an older build's startup half-brought forward, so it is always
+the right step before a restart (#257).
 
 Then confirm the first health cycle (it probes one `health_check_interval_s` after boot) logs clean —
 `health_recovered` / `discovery_ok` per online server, no schema errors.
