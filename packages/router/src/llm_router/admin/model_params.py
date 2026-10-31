@@ -25,7 +25,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from ..auth.deps import require_user
 from ..db import session_scope
 from ..genparams import KNOWN_PARAM_FIELDS, ParamsError, parse_params_json, stored_params
-from ..models import Server, ServerModel, User
+from ..models import EDIT_SOURCE_REST, Server, ServerModel, User
 from ..schemas.admin import ModelParamFieldOut, ModelParamsCopy, ModelParamsOut, ModelParamsUpdate
 from .server_authority import describe_param_changes, params_applied_summary, record_edit
 
@@ -131,8 +131,11 @@ async def update_model_params(
     db.add(row)
     await db.commit()
     await db.refresh(row)
-    await record_edit(db, server, user,
-                      describe_param_changes(before, stored_params(row), model=row.model_id))
+    await record_edit(
+        db, server, user,
+        describe_param_changes(before, stored_params(row), model=row.model_id),
+        source=EDIT_SOURCE_REST,
+    )
     return _to_out(row)
 
 
@@ -164,6 +167,7 @@ async def copy_model_params(
     await record_edit(
         db, target_server, user,
         describe_param_changes(before, stored_params(target), model=target.model_id),
+        source=EDIT_SOURCE_REST,
         action=f"copied the defaults of '{source.model_id}' on '{source_server.name}' onto "
                f"model '{target.model_id}'",
     )
@@ -202,5 +206,5 @@ async def apply_model_params_to_server(
         if before != stored_params(other):
             moved.append(other.model_id)
     await db.commit()
-    await record_edit(db, server, user, params_applied_summary(row.model_id, moved))
+    await record_edit(db, server, user, params_applied_summary(row.model_id, moved), source=EDIT_SOURCE_REST)
     return {"model": row.model_id, "server_id": row.server_id, "updated": len(others)}

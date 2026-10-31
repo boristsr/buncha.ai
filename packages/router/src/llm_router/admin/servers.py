@@ -26,7 +26,16 @@ from ..command import container_name, generate_docker_command, tunnel_ws_url
 from ..config import get_settings
 from ..db import session_scope
 from ..engine_keys import encrypt_engine_key
-from ..models import ConnectMode, ModelAccessMode, Server, ServerModel, ServerStatus, ServerUser, User
+from ..models import (
+    EDIT_SOURCE_REST,
+    ConnectMode,
+    ModelAccessMode,
+    Server,
+    ServerModel,
+    ServerStatus,
+    ServerUser,
+    User,
+)
 from ..names import SLUG_HINT, is_slug, public_id
 from ..proxy.discovery import discover_server
 from ..proxy.eligibility import model_is_available
@@ -629,7 +638,7 @@ async def update_server(
         await db.refresh(server)
     # #243 D: an accepted change to someone else's server leaves a record and a notification. The
     # snapshot was taken before the write, so the summary states old → new rather than guessing.
-    await record_edit(db, server, user, describe(before, changes))
+    await record_edit(db, server, user, describe(before, changes), source=EDIT_SOURCE_REST)
     return _to_out(server, await _model_count(db, server))
 
 
@@ -696,7 +705,7 @@ async def revoke_server(
     await _close_live(server_id)
     # #243 D: revocation is deliberately still an admin lever — it stops a server without taking it
     # over — so it is recorded, and the owner learns their machine was switched off.
-    await record_edit(db, server, user, [], action="revoked its tunnel token: its agent can no longer connect")
+    await record_edit(db, server, user, [], source=EDIT_SOURCE_REST, action="revoked its tunnel token: its agent can no longer connect")
     return _to_out(server, await _model_count(db, server))
 
 
@@ -745,7 +754,7 @@ async def _set_enabled(server_id: int, user: User, db: AsyncSession, enabled: bo
     # A repeated disable of an already-disabled server changed nothing, so it announces nothing.
     if not enabled and was_enabled:
         await record_edit(
-            db, server, user, [], action="took it out of rotation (#194): only its owner can put it back"
+            db, server, user, [], source=EDIT_SOURCE_REST, action="took it out of rotation (#194): only its owner can put it back"
         )
     return _to_out(server, await _model_count(db, server))
 
@@ -831,7 +840,7 @@ async def refresh_server(
     # capabilities, tombstoned models, the observed protocol set — so it is recorded even though no
     # operator setting was edited.
     await record_edit(
-        db, server, user, [], action="forced a model re-probe (#81): the engine's answers rewrote its model rows"
+        db, server, user, [], source=EDIT_SOURCE_REST, action="forced a model re-probe (#81): the engine's answers rewrote its model rows"
     )
     return _to_out(server, await _model_count(db, server))
 
@@ -863,5 +872,5 @@ async def delete_server(
     # #243 D: deletion is an admin lever an owner cannot undo and cannot see coming, so it is the
     # most important foreign action to record. The row survives the tombstone (analytics keeps the
     # server), and `/edits` stays readable with `include_deleted`, so this is findable afterwards.
-    await record_edit(db, server, user, [], action="deleted the server (tombstone, #168)")
+    await record_edit(db, server, user, [], source=EDIT_SOURCE_REST, action="deleted the server (tombstone, #168)")
     return Response(status_code=204)

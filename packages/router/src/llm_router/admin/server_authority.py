@@ -50,6 +50,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from ..capabilities import DECLARED_SCOPE, PROTOCOLS_SCOPE
 from ..logging_config import get_logger, redact_url
 from ..models import (
+    EDIT_SOURCES,
     ModelAccessMode,
     NodeType,
     Server,
@@ -58,6 +59,7 @@ from ..models import (
     ServerUser,
     ShareScope,
     User,
+    edit_source_label,
 )
 from ..notify import ServerEditedByAdmin, emit
 from ..proxy.eligibility import model_is_available
@@ -612,7 +614,13 @@ def params_applied_summary(model: str, moved: list[str]) -> list[str]:
 
 
 async def record_edit(
-    db: AsyncSession, server: Server, actor: User, summary: list[str], action: str | None = None
+    db: AsyncSession,
+    server: Server,
+    actor: User,
+    summary: list[str],
+    *,
+    source: str,
+    action: str | None = None,
 ) -> None:
     """Record an administrator's accepted change to someone else's server, and announce it (#243 D).
 
@@ -620,11 +628,21 @@ async def record_edit(
     changed the server was not the person who owns it. `action` names something the field-by-field
     summary cannot express — revoke, delete, a forced re-probe.
 
+    `source` is which surface the write arrived on (#285), required rather than defaulted so a new
+    write path cannot add an anonymous trail row: the row is the owner's only evidence of what
+    happened, and "an admin edited it" without the surface is the reading the ticket exists to kill.
+    A value outside `models.EDIT_SOURCES` is refused here rather than stored, so the vocabulary stays
+    machine-readable and a typo surfaces in the test that introduced it.
+
     The actor's username is copied into the row rather than joined: an account renamed or deleted
     later must not rewrite history, and the point of the record is who did it *then*. The notification
     is fire-and-forget (`emit` never raises): an owner who has notifications switched off still gets
     the durable row, and a broken bus must not fail the admin's write.
     """
+    if source not in EDIT_SOURCES:
+        raise ValueError(
+            f"unknown edit source {source!r}; the ledger accepts {', '.join(EDIT_SOURCES)}"
+        )
     if server.owner_id == actor.id:
         return
     changes = list(summary)
@@ -637,6 +655,7 @@ async def record_edit(
         actor_id=actor.id,
         actor_name=actor.username,
         changes_json=json.dumps(changes),
+        source=source,
     )
     db.add(row)
     await db.commit()
@@ -646,6 +665,7 @@ async def record_edit(
         server_name=server.name,
         actor_id=actor.id,
         actor_name=actor.username,
+        source=source,
         changes=changes,
     )
     emit(
@@ -654,6 +674,7 @@ async def record_edit(
             server_name=server.name,
             actor_name=actor.username,
             changes=changes,
+            source=source,
         )
     )
 
@@ -666,6 +687,9 @@ def _row_out(row: ServerEdit) -> dict[str, Any]:
     return {
         "id": row.id,
         "actor_name": row.actor_name,
+        "source": row.source,
+        # Rendered once here so the card and the trail page (#285) cannot word the same row twice.
+        "source_label": edit_source_label(row.source),
         "at": row.at,
         "changes": [str(c) for c in changes],
     }

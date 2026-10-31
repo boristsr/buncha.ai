@@ -334,7 +334,43 @@ class ServerEdit(SQLModel, table=True):
     # Not-null with a default, like `serveredit.changes_json`'s intent: a history row that carries no
     # description would be unreadable to the owner it is meant for.
     changes_json: str = Field(default="[]", sa_column=Column(Text, nullable=False))
+    # Which surface the write arrived on (#285). Nullable, and NULL means *not recorded*: a row
+    # written before this column existed cannot be reconstructed, and inferring one would put words
+    # in the ledger that nobody wrote (#66's discipline). Every write from here on supplies it.
+    #
+    # This is the *surface*, not the verb — `action` already says what happened ("deleted the server
+    # (tombstone, #168)"), and the same verb is reachable from several surfaces (revoking the agent
+    # credential, deleting a server and forcing a re-probe all exist on both the REST API and the
+    # panel). Storing the surface keeps both halves readable; a single field that mixed them would
+    # have to drop one.
+    source: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     at: datetime = Field(default_factory=utcnow)
+
+
+# The ledger's vocabulary for `serveredit.source` (#285), plain strings like `AUTH_SOURCE_*` above so
+# a new surface can be added without re-typing existing rows. Only the surfaces that actually write a
+# trail row are listed here: an account-disable cascade that records nothing today would add
+# `cascade` together with the row it should write, rather than as a constant nobody passes.
+EDIT_SOURCE_REST = "rest"                      # the /admin/api/v1 REST route
+EDIT_SOURCE_WEB = "web"                        # the SSR admin panel's form posts
+EDIT_SOURCE_CONFIG_IMPORT = "config_import"    # a config document imported through config_io
+EDIT_SOURCES = (EDIT_SOURCE_REST, EDIT_SOURCE_WEB, EDIT_SOURCE_CONFIG_IMPORT)
+
+# How each surface is said to a person reading the trail (#285). Kept beside the constants so the
+# notification, the server card and the trail page cannot invent three wordings for one row. An
+# unknown or missing value is said as its own name rather than guessed at.
+EDIT_SOURCE_LABELS = {
+    EDIT_SOURCE_REST: "over the API",
+    EDIT_SOURCE_WEB: "from the admin panel",
+    EDIT_SOURCE_CONFIG_IMPORT: "by a config import",
+}
+
+
+def edit_source_label(source: str | None) -> str:
+    """The wording for one trail row's surface (#285), never a guess when the row does not say."""
+    if not source:
+        return "source not recorded"
+    return EDIT_SOURCE_LABELS.get(source, source)
 
 
 # The ledger's own vocabulary for `RequestLog.auth_source` (#208). Plain strings, the same way

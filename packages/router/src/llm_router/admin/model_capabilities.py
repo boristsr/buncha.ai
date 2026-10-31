@@ -38,7 +38,7 @@ from ..capabilities import (
     validate_protocol_map,
 )
 from ..db import session_scope
-from ..models import Server, ServerModel, User
+from ..models import EDIT_SOURCE_REST, Server, ServerModel, User
 from ..schemas.admin import (
     CapabilityFieldOut,
     ModelCapabilitiesOut,
@@ -157,7 +157,9 @@ async def update_model_capabilities(
     # #273: an accepted write by somebody who is not the server's owner stops being silent, like a
     # params retune before it (#243 D). Rights are unchanged — owner-or-admin stays right, see
     # `CAPABILITY_RULE` — so the control is this record and the notice that goes with it.
-    await record_edit(db, server, user,
-                      describe_capability_changes(before, overlay_scopes(stored),
-                                                  model=row.model_id))
+    await record_edit(
+        db, server, user,
+        describe_capability_changes(before, overlay_scopes(stored), model=row.model_id),
+        source=EDIT_SOURCE_REST,
+    )
     return _to_out(row, server)

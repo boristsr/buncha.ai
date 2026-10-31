@@ -37,6 +37,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
+from ..models import edit_source_label
+
 
 @runtime_checkable
 class NotifyEvent(Protocol):
@@ -153,6 +155,9 @@ class ServerEditedByAdmin:
     server_name: str
     actor_name: str
     changes: list[str]
+    # Which surface the write came in through (#285). Optional so an event constructed before this
+    # field existed still renders; the headline only says it when the row says it.
+    source: str | None = None
 
     @property
     def event_name(self) -> str:
@@ -163,11 +168,18 @@ class ServerEditedByAdmin:
             "server_id": self.server_id,
             "server_name": self.server_name,
             "actor_name": self.actor_name,
+            "source": self.source,
             "changes": list(self.changes),
         }
 
     def headline(self) -> str:
-        return f"'{self.server_name}' changed by admin '{self.actor_name}': {'; '.join(self.changes)}"
+        # #285: the surface is part of what the owner needs to read — "changed over the API" and
+        # "changed from the admin panel" are different stories about who else can do it again.
+        via = f" {edit_source_label(self.source)}" if self.source else ""
+        return (
+            f"'{self.server_name}' changed by admin '{self.actor_name}'{via}: "
+            f"{'; '.join(self.changes)}"
+        )
 
 
 @dataclass(frozen=True)

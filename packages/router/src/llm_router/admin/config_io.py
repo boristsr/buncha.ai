@@ -35,6 +35,7 @@ from ..config import get_settings
 from ..db import get_session_factory
 from ..logging_config import get_logger
 from ..models import (
+    EDIT_SOURCE_CONFIG_IMPORT,
     ConnectMode,
     ModelAccessMode,
     NodeType,
@@ -564,6 +565,7 @@ async def _apply_servers(db: AsyncSession, section: Any, admin_id: int, result: 
                     existing,
                     actor,
                     describe(before, replace(allowed, share_scope=allowed_scope)),
+                    source=EDIT_SOURCE_CONFIG_IMPORT,
                 )
 
 
@@ -771,7 +773,7 @@ async def _apply_capabilities(
         if summary and actor is None:
             actor = await db.get(User, actor_id)
         if summary and actor is not None:
-            await record_edit(db, server, actor, summary)
+            await record_edit(db, server, actor, summary, source=EDIT_SOURCE_CONFIG_IMPORT)
 
 
 async def apply_config(

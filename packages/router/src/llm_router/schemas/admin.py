@@ -340,13 +340,16 @@ class ServerEditOut(BaseModel):
     `changes` is a list of short sentences written for the server's owner, not for a parser —
     "max concurrent 8 to 3", "hid 2 model(s): llama-3-8b, qwen-2-7b". `actor_name` is the username
     the actor had *at that moment*, copied into the audit row so a later rename or account deletion
-    cannot rewrite the record. Nothing here is a secret: no engine URL credential, no tunnel token.
+    cannot rewrite the record. `source` is the surface the write arrived on (#285) — `rest`, `web`
+    or `config_import` — and `None` for rows written before the ledger recorded one. Nothing here is
+    a secret: no engine URL credential, no tunnel token.
     """
 
     id: int
     actor_name: str
     at: datetime
     changes: list[str]
+    source: str | None = None
 
 
 class ServerModelAvailabilityOut(BaseModel):

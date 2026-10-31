@@ -1,0 +1,352 @@
+"""#285: an audit row says which surface wrote it, and a row that never said so stays unsaid.
+
+#243 D made an administrator's change to someone else's server visible — a `serveredit` row, a
+notification, a line on the card — but every row read the same way ("admin 'root' changed this
+server"), so an owner could not tell a settings change made over the REST API from an agent
+credential revoked from the admin panel. `serveredit.source` records the **surface** the write
+arrived on, while the existing `action` text keeps saying **what happened**; the two together are
+what makes a trail row readable.
+
+Pinned here:
+* each of the three surfaces writes its own value — `rest`, `web`, `config_import` — so no value in
+  the vocabulary is a constant nobody passes;
+* `GET /servers/{id}/edits` reports it, and the notification payload and headline say it too;
+* a value outside the vocabulary is refused at the write, so the column cannot drift into free text;
+* a row written before the column existed reports `None` and is said as "source not recorded" — the
+  router does not invent a surface for a row nobody wrote one into (#66's discipline).
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import pathlib
+import uuid
+
+from fastapi.testclient import TestClient
+from sqlmodel import select
+
+from llm_router import models
+from llm_router.admin.server_authority import edit_history, record_edit
+from llm_router.db import get_engine, get_session_factory
+from llm_router.main import app
+from llm_router.models import (
+    EDIT_SOURCE_CONFIG_IMPORT,
+    EDIT_SOURCE_REST,
+    EDIT_SOURCE_WEB,
+    EDIT_SOURCES,
+    ConnectMode,
+    ModelStatus,
+    Server,
+    ServerEdit,
+    ServerModel,
+    User,
+    edit_source_label,
+)
+from llm_router.notify.manager import NotificationManager
+from llm_router.security import hash_password
+
+ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+USER_PASS = "passw0rd123"
+DEAD_ENGINE = "http://127.0.0.1:59999"
+
+
+# --------------------------------------------------------------------------- helpers
+def _ensure_tables() -> None:
+    async def _go() -> None:
+        async with get_engine().begin() as conn:
+            await conn.run_sync(models.SQLModel.metadata.create_all)
+        async with get_session_factory()() as session:
+            admin = (await session.exec(select(User).where(User.username == ADMIN_USER))).first()
+            if admin is None:
+                session.add(User(username=ADMIN_USER, password_hash=hash_password(ADMIN_PASS),
+                                 is_admin=True))
+                await session.commit()
+
+    asyncio.run(_go())
+
+
+def _login(client: TestClient) -> None:
+    client.get("/login")
+    r = client.post("/login", data={"username": ADMIN_USER, "password": ADMIN_PASS,
+                                    "csrf_token": client.cookies.get("lr_csrf")},
+                    follow_redirects=False)
+    assert r.status_code == 303
+
+
+def _create_user(client: TestClient, username: str) -> int:
+    r = client.post("/admin/api/v1/users",
+                    json={"username": username, "password": USER_PASS, "is_admin": False})
+    assert r.status_code == 201, r.text
+    return r.json()["id"]
+
+
+def _seed_server(owner_id: int) -> tuple[int, str]:
+    """A foreign direct-mode server with one ready model, plus its name for a config document.
+
+    Written straight to the database so the test's surface under test is the *write* being recorded,
+    not whatever route happened to create the row.
+    """
+    name = f"src-{uuid.uuid4().hex[:10]}"
+
+    async def _go() -> tuple[int, str]:
+        async with get_session_factory()() as session:
+            srv = Server(owner_id=owner_id, name=name, connect_mode=ConnectMode.direct,
+                         engine_url=DEAD_ENGINE, max_concurrent=8)
+            session.add(srv)
+            await session.commit()
+            await session.refresh(srv)
+            session.add(ServerModel(server_id=srv.id, model_id="alpha", status=ModelStatus.ready))
+            await session.commit()
+            assert srv.id is not None
+            return srv.id, srv.name
+
+    return asyncio.run(_go())
+
+
+def _model_row(server_id: int) -> int:
+    async def _go() -> int:
+        async with get_session_factory()() as session:
+            row = (await session.exec(
+                select(ServerModel).where(ServerModel.server_id == server_id)
+            )).first()
+            assert row is not None and row.id is not None
+            return row.id
+
+    return asyncio.run(_go())
+
+
+def _edit_rows(server_id: int) -> list[ServerEdit]:
+    async def _go() -> list[ServerEdit]:
+        async with get_session_factory()() as session:
+            return list((await session.exec(
+                select(ServerEdit).where(ServerEdit.server_id == server_id).order_by(ServerEdit.id)
+            )).all())
+
+    return asyncio.run(_go())
+
+
+def _sources(server_id: int) -> list[str | None]:
+    return [row.source for row in _edit_rows(server_id)]
+
+
+def _row(server_id: int) -> Server:
+    async def _go() -> Server:
+        async with get_session_factory()() as session:
+            return await session.get(Server, server_id)
+
+    return asyncio.run(_go())
+
+
+class Capture:
+    """A notification provider that records what the bus delivered."""
+
+    name = "capture"
+    enabled = True
+
+    def __init__(self) -> None:
+        self.events = []
+
+    async def send(self, event) -> None:
+        # The protocol is structural (#110): any object with event_name/payload/headline.
+        self.events.append(event)
+
+    async def available(self) -> bool:
+        return True
+
+
+def _fresh_bus(monkeypatch) -> tuple[NotificationManager, Capture]:
+    bus = NotificationManager()
+    cap = Capture()
+    bus.register(cap)
+    monkeypatch.setattr("llm_router.notify.manager._MANAGER", bus)
+    return bus, cap
+
+
+def _notices(bus: NotificationManager, cap: Capture) -> list:
+    asyncio.run(bus.drain())
+    return [e for e in cap.events if e.event_name == "server_edited_by_admin"]
+
+
+def _csrf(client: TestClient) -> str:
+    client.get("/servers")
+    return client.cookies.get("lr_csrf")
+
+
+# --------------------------------------------------------------------------- one value per surface
+def test_a_rest_edit_records_the_api_as_its_surface(monkeypatch):
+    """The REST route writes `rest` on both a field change and an action-only row."""
+    _ensure_tables()
+    bus, cap = _fresh_bus(monkeypatch)
+    owner = f"own-rest-{uuid.uuid4().hex[:8]}"
+    with TestClient(app) as c:
+        _login(c)
+        uid = _create_user(c, owner)
+        sid, _name = _seed_server(uid)
+
+        assert c.patch(f"/admin/api/v1/servers/{sid}", json={"max_concurrent": 2}).status_code == 200
+        assert c.post(f"/admin/api/v1/servers/{sid}/disable").status_code == 200
+        assert c.post(f"/admin/api/v1/servers/{sid}/refresh").status_code in (200, 502)
+        assert _sources(sid) == [EDIT_SOURCE_REST, EDIT_SOURCE_REST], \
+            "a field change and an action-only row both name the surface"
+
+        trail = c.get(f"/admin/api/v1/servers/{sid}/edits").json()
+        assert [row["source"] for row in trail] == [EDIT_SOURCE_REST, EDIT_SOURCE_REST], \
+            "the API's own trail must carry the value, not only the database row"
+
+        notices = _notices(bus, cap)
+        assert [e.payload()["source"] for e in notices] == [EDIT_SOURCE_REST, EDIT_SOURCE_REST]
+        assert "over the API" in notices[0].headline()
+
+
+def test_a_panel_form_post_records_the_panel_as_its_surface(monkeypatch):
+    """The SSR routes are separate handlers, so each leg needs its own check; the delete leg is the
+    one whose row an owner can only ever read after the fact."""
+    _ensure_tables()
+    bus, cap = _fresh_bus(monkeypatch)
+    owner = f"own-web-{uuid.uuid4().hex[:8]}"
+    with TestClient(app) as c:
+        _login(c)
+        uid = _create_user(c, owner)
+        sid, name = _seed_server(uid)
+
+        assert c.post(
+            f"/servers/{sid}",
+            data={"csrf_token": _csrf(c), "name": name, "display_name": "", "engine_url": "",
+                  "max_concurrent": "3", "node_type": "auto", "share_scope": "owner",
+                  "model_access_mode": "blocklist"},
+            follow_redirects=False,
+        ).status_code == 303
+        assert _row(sid).max_concurrent == 3
+        assert c.post(f"/servers/{sid}/delete",
+                      data={"csrf_token": _csrf(c)}, follow_redirects=False).status_code == 303
+        assert _sources(sid) == [EDIT_SOURCE_WEB, EDIT_SOURCE_WEB]
+
+        notices = _notices(bus, cap)
+        assert [e.payload()["source"] for e in notices] == [EDIT_SOURCE_WEB, EDIT_SOURCE_WEB]
+        assert "from the admin panel" in notices[1].headline()
+
+
+def test_a_config_import_records_the_import_as_its_surface(monkeypatch):
+    """A document must not be an invisible write: its rows say where they came from (#273's path)."""
+    _ensure_tables()
+    bus, cap = _fresh_bus(monkeypatch)
+    owner = f"own-imp-{uuid.uuid4().hex[:8]}"
+    with TestClient(app) as c:
+        _login(c)
+        uid = _create_user(c, owner)
+        sid, name = _seed_server(uid)
+
+        r = c.post("/admin/api/v1/config?format=json",
+                   json={"servers": [{"name": name, "max_concurrent": 5}]})
+        assert r.status_code == 200, r.text
+        assert _sources(sid) == [EDIT_SOURCE_CONFIG_IMPORT]
+
+        notices = _notices(bus, cap)
+        assert notices[0].payload()["source"] == EDIT_SOURCE_CONFIG_IMPORT
+        assert "by a config import" in notices[0].headline()
+
+
+def test_every_surface_in_the_vocabulary_has_a_writer():
+    """A constant nobody passes is a vocabulary that lies about what the router can record.
+
+    Derived from the source of the write modules rather than from a hand-written list, so adding a
+    surface without a call site — or a call site without a surface — fails here.
+    """
+    root = pathlib.Path(__file__).resolve().parents[1] / "packages/router/src/llm_router/admin"
+    names = {
+        "EDIT_SOURCE_REST": EDIT_SOURCE_REST,
+        "EDIT_SOURCE_WEB": EDIT_SOURCE_WEB,
+        "EDIT_SOURCE_CONFIG_IMPORT": EDIT_SOURCE_CONFIG_IMPORT,
+    }
+    assert set(names.values()) == set(EDIT_SOURCES), "a vocabulary entry nobody even named"
+    texts = {
+        module: (root / module).read_text()
+        for module in ("servers.py", "web.py", "config_io.py", "model_params.py",
+                       "model_capabilities.py")
+    }
+    written = {value for name, value in names.items() if f"source={name}" in "".join(texts.values())}
+    assert written == set(EDIT_SOURCES), f"vocabulary {EDIT_SOURCES} vs writers {sorted(written)}"
+
+
+# --------------------------------------------------------------------------- the write refuses a made-up value
+def test_record_edit_refuses_a_surface_that_is_not_in_the_vocabulary():
+    """Keeping the column machine-readable is what makes it filterable and reportable later (#285)."""
+    _ensure_tables()
+
+    async def _go() -> None:
+        async with get_session_factory()() as session:
+            owner = User(username=f"own-vocab-{uuid.uuid4().hex[:8]}",
+                         password_hash=hash_password(USER_PASS))
+            session.add(owner)
+            await session.commit()
+            await session.refresh(owner)
+            admin = (await session.exec(select(User).where(User.username == ADMIN_USER))).first()
+            srv = Server(owner_id=owner.id, name=f"vocab-{uuid.uuid4().hex[:8]}",
+                         connect_mode=ConnectMode.direct, engine_url=DEAD_ENGINE)
+            session.add(srv)
+            await session.commit()
+            await session.refresh(srv)
+            try:
+                await record_edit(session, srv, admin, ["lowered its cap"], source="rest ")
+            except ValueError as exc:
+                assert "unknown edit source" in str(exc) and "rest" in str(exc)
+            else:
+                raise AssertionError("an unknown surface must not be stored as if it were one")
+            assert not (await session.exec(
+                select(ServerEdit).where(ServerEdit.server_id == srv.id)
+            )).first()
+
+    asyncio.run(_go())
+
+
+# --------------------------------------------------------------------------- rows that never said
+def test_a_row_written_before_the_column_existed_says_so_rather_than_guessing():
+    """NULL is an honest "not recorded"; the trail, the API and the label all report it as such."""
+    _ensure_tables()
+
+    async def _seed_legacy(owner_id: int, actor_id: int, server_id: int) -> None:
+        async with get_session_factory()() as session:
+            session.add(ServerEdit(server_id=server_id, actor_id=actor_id, actor_name="root",
+                                   changes_json=json.dumps(["lowered the cap"])))
+            await session.commit()
+
+    owner = f"own-legacy-{uuid.uuid4().hex[:8]}"
+    with TestClient(app) as c:
+        _login(c)
+        uid = _create_user(c, owner)
+        sid, _name = _seed_server(uid)
+        admin_id = _edit_owner_uid()
+        asyncio.run(_seed_legacy(uid, admin_id, sid))
+
+        assert _sources(sid) == [None]
+        trail = c.get(f"/admin/api/v1/servers/{sid}/edits").json()
+        assert len(trail) == 1 and trail[0]["source"] is None
+
+        rows = _history(sid)
+        assert rows[0]["source"] is None
+        assert rows[0]["source_label"] == "source not recorded"
+
+    assert edit_source_label(None) == "source not recorded"
+    assert edit_source_label("") == "source not recorded"
+    # A value the vocabulary has no label for is still said by its own name, not swallowed.
+    assert edit_source_label("future_surface") == "future_surface"
+
+
+def _edit_owner_uid() -> int:
+    async def _go() -> int:
+        async with get_session_factory()() as session:
+            row = (await session.exec(select(User).where(User.username == ADMIN_USER))).first()
+            assert row is not None and row.id is not None
+            return row.id
+
+    return asyncio.run(_go())
+
+
+def _history(server_id: int) -> list[dict]:
+    async def _go() -> list[dict]:
+        async with get_session_factory()() as session:
+            return await edit_history(session, server_id)
+
+    return asyncio.run(_go())

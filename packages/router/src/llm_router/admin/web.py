@@ -37,6 +37,7 @@ from ..genparams import (
     stored_params,
 )
 from ..models import (
+    EDIT_SOURCE_WEB,
     ClientKey,
     ConnectMode,
     EngineType,
@@ -1642,7 +1643,7 @@ async def servers_update(
         await discover_server(server.id, force_reprobe=True)
     # #243 D: an admin's accepted reduction of someone else's server is recorded and announced, with
     # the old → new values read from the snapshot taken before the write.
-    await record_edit(db, server, user, describe(before, changes))
+    await record_edit(db, server, user, describe(before, changes), source=EDIT_SOURCE_WEB)
     return await _redirect(request, "/servers", category="success", message="Server updated.")
 
 
@@ -1718,6 +1719,7 @@ async def servers_roll_name(
     # client addressing the old `<server>/<model>` id.
     await record_edit(
         db, server, user, [f"renamed '{old}' to '{server.name}'"],
+        source=EDIT_SOURCE_WEB,
         action="its public model ids are now " + f"{server.name}/<model>, so clients using {old}/<model> must change",
     )
     # The name is the `<server>/` half of every public model id, so the flash has to say what broke
@@ -1771,7 +1773,7 @@ async def servers_set_enabled(
     # writes a row: a second disable announces nothing.
     if not want_enabled and was_enabled:
         await record_edit(
-            db, server, user, [], action="took it out of rotation (#194): only its owner can put it back"
+            db, server, user, [], source=EDIT_SOURCE_WEB, action="took it out of rotation (#194): only its owner can put it back"
         )
     return await _redirect(request, "/servers", category="success", message=f"Server {state}.")
 
@@ -1814,7 +1816,7 @@ async def servers_refresh(
         # tombstoned models, the observed protocol set), so an admin doing it on someone else's
         # engine is recorded even though no setting was edited.
         await record_edit(
-            db, server, user, [], action="forced a model re-probe (#81): the engine's answers rewrote its model rows"
+            db, server, user, [], source=EDIT_SOURCE_WEB, action="forced a model re-probe (#81): the engine's answers rewrote its model rows"
         )
         return await _redirect(request, "/servers", category="success", message=f"Models refreshed for {server.name}.")
     return await _redirect(
@@ -1839,7 +1841,7 @@ async def servers_delete(
     await tombstone_server(db, server.id)  # #168 gap 1: tombstone now also closes the live tunnel socket
     await db.commit()
     # #243 D: an admin deleting someone else's server is the least recoverable foreign action there is.
-    await record_edit(db, server, user, [], action="deleted the server (tombstone, #168)")
+    await record_edit(db, server, user, [], source=EDIT_SOURCE_WEB, action="deleted the server (tombstone, #168)")
     return await _redirect(request, "/servers", category="success", message="Server deleted.")
 
 
@@ -2884,8 +2886,11 @@ async def model_params_update(
     await db.commit()
     # The owner's own save records nothing; an administrator's does (#243 D), so the server card can
     # say who retuned a model's defaults.
-    await record_edit(db, srv, user,
-                      describe_param_changes(before, stored_params(row), model=row.model_id))
+    await record_edit(
+        db, srv, user,
+        describe_param_changes(before, stored_params(row), model=row.model_id),
+        source=EDIT_SOURCE_WEB,
+    )
     return await _redirect(request, "/model-params", category="success",
                            message=f"Params updated for {srv.name} · {row.model_id}.")
 
@@ -2929,6 +2934,7 @@ async def model_params_copy(
     await record_edit(
         db, srv, user,
         describe_param_changes(before, stored_params(row), model=row.model_id),
+        source=EDIT_SOURCE_WEB,
         action=f"copied the defaults of '{source[0].model_id}' on '{source[1].name}' onto "
                f"model '{row.model_id}'",
     )
@@ -2976,7 +2982,7 @@ async def model_params_apply(
     # Applying across a server overwrites every other model's defaults on someone's machine at once,
     # so an administrator doing it to a foreign server is recorded (#243 D). Nothing moved, nothing
     # is recorded.
-    await record_edit(db, srv, user, params_applied_summary(row.model_id, moved))
+    await record_edit(db, srv, user, params_applied_summary(row.model_id, moved), source=EDIT_SOURCE_WEB)
     return await _redirect(request, "/model-params", category="success",
                            message=f"Applied these params to {len(others)} other model(s) "
                                    f"on {srv.name}.")
