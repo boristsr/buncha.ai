@@ -32,6 +32,13 @@ duration (§6.2) — an idle session consumes no capacity, and every realtime tu
 same active/queued counters, EWMA metrics, and RequestLog as an HTTP streaming request.
 Failover only ever happens before the first byte, exactly as on the HTTP surface (§7).
 
+Bounds (#270): `realtime_max_sessions_per_key` and `realtime_max_sessions_per_ip` cap how many
+sockets one key or one address may hold open at once, refused before the upgrade is accepted with
+429 `realtime_session_limit_exceeded` / `_ip`; `realtime_max_queued_events` caps how many events a
+session may bank while its turn runs, answered with an `error` event and the excess frame dropped.
+An idle socket still has no idle timeout of its own — the caps are what make the accumulation
+finite, and #270 deliberately does not add a timer that would cut a client's paused conversation.
+
 Auth is a client key on the upgrade request: ``Authorization: Bearer sk-lr-…``, or
 ``?access_token=sk-lr-…`` for browsers that cannot set headers on a WebSocket. The query form is
 scrubbed from the ASGI scope as soon as it is read, so the credential never reaches uvicorn's access
@@ -43,6 +50,8 @@ cleanly; it does not open and hang.
 """
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 import time
 import uuid
@@ -71,6 +80,7 @@ from .ratelimit import (
     check_unauthenticated_ip_rate,
     refund_unauthenticated_ip_rate,
 )
+from .realtime_sessions import check_session_capacity, session_closed, session_opened
 from .route_gaps import GAP_ENDPOINT, route_gaps
 from .router import (
     _MAX_ATTEMPTS,
@@ -108,6 +118,7 @@ class _Session:
     session_id: str
     defaults: dict[str, Any] = field(default_factory=dict)  # session.update 'session' overrides
     turns: int = 0
+    dropped: int = 0  # events refused for a full backlog (#270) — recorded on the close line
 
 
 # --------------------------------------------------------------------------- events
@@ -281,9 +292,22 @@ async def realtime_ws(websocket: WebSocket) -> None:
             await deny(exc)
             return
 
+    # #270: bounded *before* the upgrade, as every other handshake refusal is. A realtime socket
+    # outlives every request this router serves, and before this the operator's only lever was the
+    # per-key request rate — which charges one token per handshake, so it capped how often a key
+    # opened a session and never how many stayed open.
+    try:
+        check_session_capacity(principal.key_id, peer_ip)
+    except OpenAIAPIError as exc:
+        await deny(exc)
+        return
+
     offered = {p.strip() for p in websocket.headers.get("sec-websocket-protocol", "").split(",") if p.strip()}
     subprotocol = next((p for p in _ACCEPTED_SUBPROTOCOLS if p in offered), None)
     await websocket.accept(subprotocol=subprotocol)
+    # Reserved only now: a handshake refused above spent no slot, and one that dies between the check
+    # and the accept still spends none.
+    session_opened(principal.key_id, peer_ip)
 
     session = _Session(
         websocket=websocket, raw_key=raw_key, model=requested,
@@ -296,9 +320,19 @@ async def realtime_ws(websocket: WebSocket) -> None:
         "id": session.session_id, "model": session.model, "protocol": PROTOCOL,
     })
 
+    # #270: reading and running are separate tasks now. Turns still serialize — the worker takes one
+    # event at a time and only then runs it — but the socket is read continuously, which is what makes
+    # the backlog *countable*: with the read inside the loop, frames sent during a turn sat in the
+    # transport's own buffer, where nothing could count them or refuse one (#106 banked 120 in 0.00 s).
+    queue: asyncio.Queue[str | None] = asyncio.Queue(maxsize=max(1, settings.realtime_max_queued_events))
+    reader = asyncio.create_task(_read_events(session, queue, log))
     try:
         while True:
-            raw = await websocket.receive_text()
+            raw = await queue.get()
+            if raw is None:
+                # The client closed — possibly while a turn was running, which is the case the reader
+                # exists to notice. Only the turn already dispatched has finished (§6.2).
+                break
             if len(raw.encode("utf-8")) > settings.max_request_body_bytes:
                 # The same body cap as the HTTP surface (§7); the session survives a bad frame.
                 # The ceiling is quoted with the shared formatter (#271): this door enforced
@@ -324,9 +358,9 @@ async def realtime_ws(websocket: WebSocket) -> None:
             if etype == "session.update":
                 keep_open = await _session_update(session, msg)
             elif etype == "response.create":
-                # Turns serialize per session: the receive loop only runs the next event
-                # after the current turn finishes, so a response.create sent during a turn
-                # waits its turn (queue accounting arbitrates across sessions, §6.2).
+                # Turns serialize per session: the worker runs one event and only then takes the next,
+                # so a response.create sent during a turn waits its turn (queue accounting arbitrates
+                # across sessions, §6.2). What waits is bounded — see `_read_events` (#270).
                 session.turns += 1
                 keep_open = await _run_turn(session, msg)
             else:
@@ -340,7 +374,53 @@ async def realtime_ws(websocket: WebSocket) -> None:
     except WebSocketDisconnect:
         pass
     finally:
-        log.info("realtime_session_close", session_id=session.session_id, turns=session.turns)
+        # The reader is the task blocked on the socket once the worker stops, so it goes first, and the
+        # slot is returned here rather than in a turn's `finally`: a session that dies mid-turn, or
+        # whose client vanishes, must not hold one (#270).
+        reader.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await reader
+        session_closed(principal.key_id, peer_ip)
+        log.info("realtime_session_close", session_id=session.session_id, turns=session.turns,
+                 dropped=session.dropped)
+
+
+async def _read_events(session: _Session, queue: asyncio.Queue[str | None], log: Any) -> None:
+    """Read frames off the socket into the session's bounded backlog (#270).
+
+    Runs as its own task so the backlog is something the router can see and refuse: while a turn is
+    executing, this keeps reading, and a frame past `realtime_max_queued_events` is answered with an
+    `error` event and **dropped** rather than queued. Dropping is the right half of the deal — the
+    accepted events still run in order, so a client that floods itself is told about the excess it
+    keeps sending instead of having a turn it never asked for banked and billed later.
+
+    The sentinel on the way out tells the worker to stop. It waits on a full queue on purpose: the
+    worker drains, takes it, and ends the session; if the worker has already stopped it cancels this
+    task instead, and the `finally` in the handler suppresses that.
+    """
+    limit = get_settings().realtime_max_queued_events
+    try:
+        while True:
+            raw = await session.websocket.receive_text()
+            try:
+                queue.put_nowait(raw)
+            except asyncio.QueueFull:
+                session.dropped += 1
+                log.info("realtime_backlog_full", session_id=session.session_id, limit=limit,
+                         dropped=session.dropped)
+                with contextlib.suppress(Exception):
+                    # A socket that has already gone answers with nothing; the next read raises and the
+                    # session ends normally.
+                    await _send_error(session, OpenAIAPIError(
+                        429,
+                        f"Too many events queued: this session already has {limit} waiting for its "
+                        "turn to finish. Wait for the current turn, then send again.",
+                        "rate_limit_error", code="realtime_queue_full",
+                    ))
+    except WebSocketDisconnect:
+        pass
+    finally:
+        await queue.put(None)
 
 
 # --------------------------------------------------------------------------- session

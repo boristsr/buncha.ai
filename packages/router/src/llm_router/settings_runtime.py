@@ -60,6 +60,14 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     # authenticated traffic (opt-in, since one address may be a whole office).
     "rate_limit_per_ip_unauth_per_min": (int, 0, 1_000_000),
     "rate_limit_per_ip_per_min": (int, 0, 1_000_000),
+    # #270: live realtime sockets, counted per key and per address. The lower bound is 0 for both
+    # (off), but the key one ships above 0 — a bound a deployment has to switch on protects nobody,
+    # which is the whole complaint the ticket came from. The queue bound is bounded below by 1: a
+    # bound of 0 would mean refusing every second event in a conversation, which is not a bound but
+    # a broken session.
+    "realtime_max_sessions_per_key": (int, 0, 10_000),
+    "realtime_max_sessions_per_ip": (int, 0, 10_000),
+    "realtime_max_queued_events": (int, 1, 10_000),
     # #208: keyless /v1 access, read per request. Its own guard is not a range but a pair — see
     # `SettingPolicyError` — because the knob is only safe beside the bucket above.
     "allow_anonymous_access": (bool, None, None),
@@ -184,6 +192,9 @@ SETTING_LABELS: dict[str, str] = {
     "rate_limit_per_key_per_min": "Rate limit per key",
     "rate_limit_per_ip_unauth_per_min": "Rate limit per address, unauthenticated",
     "rate_limit_per_ip_per_min": "Rate limit per address",
+    "realtime_max_sessions_per_key": "Realtime sessions per key",
+    "realtime_max_sessions_per_ip": "Realtime sessions per address",
+    "realtime_max_queued_events": "Realtime queued events per session",
     "allow_anonymous_access": "Allow keyless inference requests",
     "anonymous_max_request_body_bytes": "Keyless request body cap",
     "health_check_interval_s": "Health check interval",

@@ -276,13 +276,14 @@ def test_live_and_dashboard_rest_return_the_trimmed_rows():
         payload = c.get("/admin/api/v1/analytics/dashboard").json()
         # The server carries 3 active and 7 queued in the registry; a grantee's tiles sum only
         # the servers they own, so the withheld row contributes nothing.
-        assert payload["totals"] == {"active": 0, "queued": 0}
+        assert payload["totals"] == {"active": 0, "queued": 0, "realtime": 0}
         assert next(s for s in payload["servers"] if s["id"] == info["sid"])["active"] is None
 
     with TestClient(app) as c:
         _login_viewer(c, info, "peer")
         totals = c.get("/admin/api/v1/analytics/dashboard").json()["totals"]
-        assert totals == {"active": LIVE["active"], "queued": LIVE["queued"]}
+        assert totals == {"active": LIVE["active"], "queued": LIVE["queued"],
+                       "realtime": 0}
 
 
 # --------------------------------------------------------------------------- the pages

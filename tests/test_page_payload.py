@@ -72,13 +72,15 @@ KB = 1024
 # grew past their old budget, and the growth is the prose the ticket asked for — the columns an
 # operator on a tablet could not read — rather than markup churn. /model-params is unchanged: it
 # already had its own tooltip copy (#170), which #219 folded into the shared one.
-# /settings is 138.1 KB now (#208 added the keyless body cap: one row, its tooltip, and the sentence
-# in the general cap's tooltip pointing at it), so its budget moved from 138 KB to 141 KB.
+# It moved to 141 KB for #208 (the keyless body cap: one row, its tooltip, and the sentence in the
+# general cap's tooltip pointing at it), and it is 143.5 KB (146,950 bytes) after #270 added three
+# realtime bounds rows to the Queueing card — those tooltips are the ticket's own explanation of what a
+# held-open socket costs the fleet, so the budget moves to 144 KB rather than the prose being shortened.
 REVIEW_BUDGETS: dict[str, int] = {
     "/servers": 140 * KB,
     "/model-params": 139 * KB,
     "/model-costs": 56 * KB,
-    "/settings": 141 * KB,
+    "/settings": 144 * KB,
 }
 
 # Lines that hold nothing but spaces or tabs, as a share of the page. That is the specific residue of a

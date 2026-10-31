@@ -26,6 +26,7 @@ from ..models import (
     User,
     utcnow,
 )
+from ..proxy.realtime_sessions import live_sessions_per_key
 from ..proxy.route_gaps import GAP_ERROR_CLASSES
 from ..routing.metrics import metrics_registry
 from ..routing.scheduler import scheduler_registry
@@ -741,6 +742,43 @@ async def server_status(db: AsyncSession, *, user_id: int | None, is_admin: bool
                 row[key] = None
         out.append(row)
     return out
+
+
+async def realtime_session_rows(db: AsyncSession, *, user_id: int | None, is_admin: bool) -> list[dict]:
+    """Live realtime sockets per client key (#270), newest-load first.
+
+    These are load the scheduler's counters cannot show: an idle session holds no slot and queues
+    nothing, so the in-flight and queued tiles can read empty while a key is holding several sockets
+    open on the fleet. Showing them per key is what makes the cap's effect visible to an operator and
+    tells them which key to revoke.
+
+    Scoped by key **ownership**, not by server: a realtime session belongs to a key, and a key that is
+    somebody else's is not this viewer's to name (#206's rule — the identity behind a figure is
+    withheld, so a foreign key's rows are dropped rather than masked). A non-admin's total therefore
+    counts only their own keys' sessions.
+    """
+    counts = live_sessions_per_key()
+    if not counts:
+        return []
+    keys = list((await db.exec(select(ClientKey).where(ClientKey.id.in_(list(counts))))).all())
+    owner_ids = {k.user_id for k in keys}
+    owners = (
+        {u.id: u.username for u in (await db.exec(select(User).where(User.id.in_(owner_ids)))).all()}
+        if owner_ids else {}
+    )
+    rows = [
+        {
+            "key_id": k.id,
+            "key_name": k.name,
+            "owner_id": k.user_id,
+            "owner": owners.get(k.user_id),
+            "sessions": counts.get(k.id, 0),
+        }
+        for k in keys
+        if counts.get(k.id, 0) > 0 and (is_admin or k.user_id == user_id)
+    ]
+    rows.sort(key=lambda r: (-r["sessions"], str(r["key_name"])))
+    return rows
 
 
 # --------------------------------------------------------------------------- routing analytics (§11)

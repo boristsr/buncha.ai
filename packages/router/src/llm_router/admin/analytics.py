@@ -154,7 +154,8 @@ async def get_dashboard(
     db: AsyncSession = Depends(session_scope),
 ) -> dict:
     """One poll payload for the live dashboard (#120): live per-server state, the in-flight and
-    queued totals, and the per-minute graph series for the last `minutes` minutes.
+    queued totals, the live realtime sockets per key (#270), and the per-minute graph series for the
+    last `minutes` minutes.
 
     The SSR page renders the same numbers on first paint; ``static/dashboard.js`` polls this
     endpoint every few seconds so the page updates without a manual refresh. Totals are summed
@@ -165,13 +166,18 @@ async def get_dashboard(
     """
     servers = await analytics.server_status(db, user_id=user.id, is_admin=user.is_admin)
     series = await analytics.minute_series(db, minutes=minutes, user_id=_scope(user))
+    # #270: realtime sockets ride beside the scheduler's counters rather than inside them — an idle
+    # session takes no slot, so the two totals below can read 0 while a key holds four open.
+    realtime = await analytics.realtime_session_rows(db, user_id=user.id, is_admin=user.is_admin)
     return {
         "servers": servers,
         "totals": {
             # `is not None` rather than `or 0`: a withheld figure must not become a load number.
             "active": sum(s["active"] for s in servers if s["active"] is not None),
             "queued": sum(s["queued"] for s in servers if s["queued"] is not None),
+            "realtime": sum(r["sessions"] for r in realtime),
         },
+        "realtime": realtime,
         "series": [
             {
                 "minute": b["minute"].isoformat(),

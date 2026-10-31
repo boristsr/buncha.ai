@@ -819,6 +819,9 @@ async def dashboard(
     # returns to the polling script. A server shared with the viewer carries no live figures
     # (#206), so it contributes nothing: for a non-admin the tiles mean "on your servers".
     live_series = await analytics.minute_series(db, minutes=60, user_id=scope)
+    # #270: live realtime sockets, per key. They are not scheduler state — an idle session holds no
+    # slot and queues nothing — so they render beside the two live tiles rather than inside them.
+    live_realtime = await analytics.realtime_session_rows(db, user_id=user.id, is_admin=user.is_admin)
     # id → name for every server (including tombstoned ones) so recent activity can label
     # a server by name even after it is deleted; friendly names are not unique, so the id
     # is always shown alongside.
@@ -834,6 +837,8 @@ async def dashboard(
         speed_min_text_tokens=analytics.SPEED_MIN_TEXT_TOKENS,
         live_active=sum(s["active"] for s in servers if s["active"] is not None),
         live_queued=sum(s["queued"] for s in servers if s["queued"] is not None),
+        live_realtime=sum(r["sessions"] for r in live_realtime),
+        live_realtime_keys=live_realtime,
         graph_svg=_hour_graph_svg(live_series),
     )
 
@@ -3139,6 +3144,12 @@ _ROUTING_HELP: dict[str, str] = {
     "rate_limit_per_key_per_min": "Optional cap on each client key's request rate, counted as a token bucket that refills to this many requests per minute. 0 turns the limit off. A key past the cap is answered 429 + Retry-After. The check runs where the key is authenticated, so it covers every inference endpoint, and it counts per router process.",
     "rate_limit_per_ip_unauth_per_min": "Per-source-address cap on requests that carry no API key, or a key that does not resolve (#212). The address is charged before the database lookup a bad credential triggers, and gets the request back when a key turns out to be valid — so a working key is never throttled for the address it arrives from, while guessing and keyless flooding cost something. 0 turns it off; the default is deliberately generous so only a flood is capped. A capped address is answered 429 + Retry-After. Counted per router process, and the address follows the existing trust rule: X-Forwarded-For is believed only when `trust_forwarded_for` is on.",
     "rate_limit_per_ip_per_min": "Optional cap on requests from one source address once the key has authenticated. Off by default, because one address is frequently a whole office behind a NAT or a single proxy exit and everyone there shares the bucket. While it is off, an address using many keys is limited only by each key's own bucket. Checked after the per-key cap, so a legitimate client's rejection still names its key's limit. 0 turns it off; counted per router process.",
+    # #270: a realtime socket is not a request. The rate limit above charges one token per handshake,
+    # so a key can keep opening sessions that stay open; these two cap how many sessions exist at once
+    # instead, and the third bounds what a session may bank while its turn is running.
+    "realtime_max_sessions_per_key": "How many realtime sockets one client key may hold open at once. A realtime session is not a request: an idle one asks for nothing, but the router carries its task and buffers until the client closes it, and every turn it later asks for takes a slot on a real server for its whole duration. The request rate limit does not cover this — it charges one token per handshake, so a key limited to 4 requests/minute could still open 4 new sessions every minute forever. A socket past this cap is refused before the upgrade is accepted, with 429 `realtime_session_limit_exceeded`, which is a different code from the rate-limit refusal so a client can tell the two apart. 0 turns it off; counted per router process.",
+    "realtime_max_sessions_per_ip": "The same cap applied per source address. Off by default, for the reason the authenticated request cap is off: one address is often a whole office behind one exit. Turning it on is what bounds idle sockets accumulated by many keys that share a NAT — the per-key cap alone does not. Refused with the same 429 and code; counted per router process.",
+    "realtime_max_queued_events": "How many events one realtime session may bank while its current turn is still running. Turns run one at a time, so frames sent during a turn wait — and each one waiting is a later engine request that will take a queue slot and be billed to that key. The WebSocket's own flow control bounds the bytes of what waits, never the count, so this is the count. A session that floods itself is answered with an `error` event and its excess frame dropped; the accepted events still run, and the session keeps serving. Generous by design: the point is a stated bound the client can read, not a throttle.",
     # #208: keyless access is an admission decision, so it sits beside the admission limits — and the
     # refusal below is why: the cap two rows up is what makes this knob safe to turn on at all.
     "allow_anonymous_access": "Serve inference requests that carry no API key. Off by default, and turning it on is refused while the unauthenticated address limit below is 0 — keyless traffic that no bucket bounds is exactly what this must never create. When on, a keyless request reaches only servers whose sharing is set to everyone: another account runs invisible to it, its own specifically shared servers stay private, and a virtual profile cannot be requested without an account. Such a request queues behind every request that carries a key, whatever the client tries to claim in its priority header, so it is the first traffic to time out when a server is saturated. Both doors accept it, and the realtime session does not: one keyless session would hold a server slot for minutes. Its request rows carry no key and no account, so the Requests page reads them as anonymous rather than as an unnamed account.",
@@ -3268,7 +3279,9 @@ _ROUTING_GROUPS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
     (
         "queueing", "Queueing & admission",
         "Who may be admitted without a credential (#208) and what such a request may send, how many "
-        "requests the router holds, where they wait, and when it refuses instead of queueing.",
+        "requests the router holds, where they wait, and when it refuses instead of queueing — plus "
+        "the realtime sockets and the turn backlog that hold a server slot without ever being a "
+        "request (#270).",
         (
             "queue_global_depth", "queue_per_server_factor", "queue_wait_timeout_s",
             "allow_anonymous_access",
@@ -3276,6 +3289,8 @@ _ROUTING_GROUPS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
             "anonymous_max_request_body_bytes",
             "rate_limit_per_ip_per_min", "family_affinity_max_wait_s",
             "cancel_queued_on_disconnect", "client_disconnect_poll_s",
+            "realtime_max_sessions_per_key", "realtime_max_sessions_per_ip",
+            "realtime_max_queued_events",
         ),
     ),
     (

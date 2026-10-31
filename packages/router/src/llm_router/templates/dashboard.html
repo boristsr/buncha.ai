@@ -30,7 +30,20 @@
       <span class="stat-value" id="live-queued-total">{{ live_queued }}</span>
       <span class="stat-label">Requests queued{% if not user.is_admin %} on your servers{% endif %}</span>
     </div>
+    <div class="stat" title="Realtime sockets open right now (#270). Not scheduler state: an idle session holds no slot and queues nothing, so the two tiles beside it can read 0 while a key is holding several sockets open — and every turn one of them later asks for takes a slot for its whole duration. Refused at the handshake past `realtime_max_sessions_per_key` (and `realtime_max_sessions_per_ip` when set).">
+      <span class="stat-value" id="live-realtime-total">{{ live_realtime }}</span>
+      <span class="stat-label">Realtime sessions{% if not user.is_admin %} from your keys{% endif %}</span>
+    </div>
   </section>
+
+  {% if live_realtime_keys %}
+    <p class="muted" id="live-realtime-keys">
+      Realtime sessions by key:<span id="live-realtime-keys-text">
+      {%- for r in live_realtime_keys %} {{ r.key_name }} ({{ r.sessions }}){% if not loop.last %},{% endif %}{% endfor -%}</span>
+    </p>
+  {% else %}
+    <p class="muted" id="live-realtime-keys" hidden>Realtime sessions by key:<span id="live-realtime-keys-text"></span></p>
+  {% endif %}
 
   <section class="stats">
     <div class="stat" title="Every attempt logged in the last 24 hours, failures included, and out-of-queue refusals included (#133). A request that failed over logs one row per engine attempt, so this counts attempts rather than client calls (#66).">

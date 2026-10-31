@@ -564,6 +564,48 @@ LLM_ROUTER_RATE_LIMIT_PER_IP_UNAUTH_PER_MIN=60   # keyless / bad-key traffic per
 LLM_ROUTER_RATE_LIMIT_PER_IP_PER_MIN=0           # credentialed traffic per address; opt-in
 ```
 
+### Realtime sessions are not requests, so they need their own caps (#270)
+
+The buckets above count *requests*, and a realtime socket is not one. A session is admitted at the
+handshake and then lives until the **client** closes it: an idle one sends nothing, asks for nothing,
+and holds a task, buffers, and an authenticated identity in the router the whole time. #106's pass
+opened 400 idle sessions from one key with no refusal (+33 MB RSS, file descriptors 16 → 415), and
+the request buckets could not see it — `rate_limit_per_key_per_min` charges one token per handshake,
+so a key capped at 4 requests/minute could still open 4 sessions every minute forever.
+
+Two more settings count sockets instead of knocks, both checked **before** `websocket.accept()` so a
+refusal is an HTTP denial with the normal error envelope rather than a socket that opens and closes:
+
+| Setting | Counts | Default |
+|---|---|---|
+| `realtime_max_sessions_per_key` | live sockets per client key | `8` |
+| `realtime_max_sessions_per_ip` | live sockets per source address | off (`0`) |
+| `realtime_max_queued_events` | events one session banks while its turn runs | `32` |
+
+The per-key cap ships above zero for the same reason the unauthenticated bucket does: a bound a
+deployment has to switch on protects nobody. The per-address one is off, for the #212 reason that one
+address is frequently a whole office behind one exit — turning it on is what bounds sockets
+accumulated by many keys sharing a NAT, which the per-key cap alone cannot do.
+
+The refusal is `429` with type `rate_limit_error` and a **code of its own**
+(`realtime_session_limit_exceeded`, `…_ip`) and **no `Retry-After`**: the two refusals need opposite
+remedies, and a slot frees when a session closes rather than when a clock refills, so a client that
+slept on the header would be waiting for nothing. The slot is returned from the handler's `finally`,
+so a session that dies mid-turn or whose client vanishes does not keep one.
+
+The third bound is the other accumulation: turns serialize per session, so a `response.create` sent
+during a turn waits, and each waiting one is a later engine request that takes a queue slot and is
+billed to the key. The socket's flow control bounds the *bytes* of what waits (106 measured 30 MB of
+unread frames at +1 MB RSS) but never the count. The router now reads the socket continuously into a
+bounded backlog and drops the excess, answering it with an `error` event
+(`realtime_queue_full`); the events already accepted still run in order. #106 banked 120 turns in
+0.00 s under the old read-inside-the-loop shape.
+
+Deliberately absent: an **idle timeout** on a realtime socket. The caps make the accumulation finite,
+and a timer would cut a client's paused conversation — a mid-call user thinking is indistinguishable
+from an abuser holding a socket. Both counters are process-local like the rate buckets, and all three
+settings are runtime-editable. `docs/api.md` §8 states the same bounds to clients.
+
 ### Keyless inference requests (`allow_anonymous_access`, #208)
 
 `allow_anonymous_access` (default **off**) is the switch for serving `/v1` without a client key.
@@ -734,19 +776,23 @@ For a hostile-admin or multi-tenant deployment:
 3. Set `LLM_ROUTER_COOKIE_SECURE=true` and serve only over TLS.
 4. Seed the bootstrap admin (no generated console password) and require strong passwords.
 5. Set a non-zero `LLM_ROUTER_RATE_LIMIT_PER_KEY_PER_MIN`.
-6. Leave the failed-sign-in guard on (`LLM_ROUTER_LOGIN_FAIL_THRESHOLD`, `_WINDOW_S`,
+6. Keep the realtime socket caps on (`LLM_ROUTER_REALTIME_MAX_SESSIONS_PER_KEY`, shipped at 8,
+   and `LLM_ROUTER_REALTIME_MAX_SESSIONS_PER_IP` where one address means many keys, #270). A
+   realtime session is not a request: the buckets above charge one token per handshake and never
+   bound how many sockets stay open, and an idle socket asks for nothing while the router carries it.
+7. Leave the failed-sign-in guard on (`LLM_ROUTER_LOGIN_FAIL_THRESHOLD`, `_WINDOW_S`,
    `_BACKOFF_MAX_S`, `_IP_LIMIT_PER_MIN`, #244) and read the Users page's **Failed sign-ins** panel
    after any restart or deploy — it is where a run against the panel shows up.
-7. Configure `ip_allowlist` to restrict `/v1` to known client ranges (and set
+8. Configure `ip_allowlist` to restrict `/v1` to known client ranges (and set
    `trust_forwarded_for=true` when behind a reverse proxy).
-8. Run the router as the non-root container user (uid/gid `10001`) with a dedicated data volume.
-9. Probe the live deployment for a served env file with the load tool's security mode —
+9. Run the router as the non-root container user (uid/gid `10001`) with a dedicated data volume.
+10. Probe the live deployment for a served env file with the load tool's security mode —
    `uv run python -m scripts.loadtest secprobe --base-url "$BASE" --json-out secprobe.jsonl` — which
    runs the whole battery (env files, `.git/config`, `data/llm_router.db`, credential homes, `/static`
    traversal), every public and admin surface unauthenticated, and the error envelopes, then writes a
    written result and exits non-zero on any finding (#195). A proxy or static handler in front of the
    router is the thing that can break this, and the app's own test suite cannot see it.
-10. If the MCP server runs over HTTP rather than stdio, give it its own inbound credential
+11. If the MCP server runs over HTTP rather than stdio, give it its own inbound credential
     (`LLM_ROUTER_MCP_AUTH_TOKEN`, #272) and a `LLM_ROUTER_MCP_ALLOWED_HOSTS` list for any wildcard
     bind. Without the first the process refuses to start, which is the point: its tools mint tunnel
     tokens.

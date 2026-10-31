@@ -78,6 +78,18 @@
     if (el) el.textContent = data.totals.active;
     el = document.getElementById("live-queued-total");
     if (el) el.textContent = data.totals.queued;
+    // #270: realtime sockets are not scheduler state, so the two tiles above can read 0 while a key
+    // holds several open. The per-key line is what makes the cap's effect readable.
+    el = document.getElementById("live-realtime-total");
+    if (el) el.textContent = data.totals.realtime == null ? 0 : data.totals.realtime;
+    var keys = document.getElementById("live-realtime-keys");
+    var keysText = document.getElementById("live-realtime-keys-text");
+    if (keys && keysText) {
+      keysText.textContent = (data.realtime || [])
+        .map(function (r) { return r.key_name + " (" + r.sessions + ")"; })
+        .join(", ");
+      keys.hidden = !(data.realtime || []).length;
+    }
     (data.servers || []).forEach(function (s) {
       // #206: a server merely shared with this viewer carries no live figures. The SSR cell has
       // no id to find, so it keeps the page's own withheld-figure text; if a figure ever arrives

@@ -250,6 +250,25 @@ class Settings(BaseSettings):
     # explicit operator choice. Address resolution follows `trust_forwarded_for`.
     rate_limit_per_ip_unauth_per_min: int = 60
     rate_limit_per_ip_per_min: int = 0
+    # Realtime session bounds (#270). A realtime socket is not a request: an idle one asks for
+    # nothing, but the router carries its task, buffers and identity until the *client* decides to
+    # close it, and every turn that socket later asks for takes a slot on a real server for its whole
+    # duration (§6.2). Nothing bounded either half before this: #106's pass opened 400 idle sessions
+    # from one key with no refusal (+33 MB RSS, 16 → 415 file descriptors), and the per-key rate
+    # bucket charges one token per handshake, so a key limited to 4/min can still open 4 sessions
+    # every minute forever. Checked *before* `websocket.accept()`; the refusal is 429 with its own
+    # code so a client can tell "too many sessions" from "out of request budget".
+    realtime_max_sessions_per_key: int = 8
+    # The per-address variant, off by default for the #212 reason: one address is often a whole
+    # office behind one exit. Turning it on is what bounds idle accumulation across many keys that
+    # share a NAT — the per-key cap alone does not.
+    realtime_max_sessions_per_ip: int = 0
+    # How many events a session may bank while its current turn is running (§8). Turns serialize per
+    # session, so frames sent during a turn wait; the WebSocket's own flow control bounds their
+    # *bytes* (#106 measured 30 MB of unread frames at +1 MB RSS) but never their count, and each
+    # banked turn is a later engine request that gets billed. Deliberately generous: this is a
+    # stated bound plus an error event to the flooding client, not a throttle.
+    realtime_max_queued_events: int = 32
     # Keyless access to the inference API (#208). Off by default: a request with no credential
     # keeps answering 401 `missing_key` exactly as before. When on, such a request is admitted as
     # an anonymous principal that can reach only servers shared with everyone — never another

@@ -984,7 +984,7 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   "rate_limit_per_ip_unauth_per_min": 30}` in one write however the keys are ordered. The Settings
   page posts the same document to `POST /settings` and behaves the same way: one refused field flashes
   and saves no field. The whitelist is `RUNTIME_SETTINGS` (`settings_runtime.py`):
-  **77 of the 101 settings fields**, and
+  **80 of the 104 settings fields**, and
   `GET /settings` returns exactly that set, so it is also how you tell a runtime-editable key from a
   boot-only one. The families are: the notification bus below, the queue and admission guards
   (`queue_global_depth`, `queue_wait_timeout_s`, `queue_per_server_factor`,
@@ -997,7 +997,10 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   editable without a restart; keyless access is refused while the keyless address cap is 0, #208),
   the failed-sign-in guard on the admin panel (`login_fail_threshold`, `login_fail_window_s`,
   `login_backoff_max_s`, `login_ip_limit_per_min`, #244 — tightened during an incident without a
-  restart, per `docs/security.md` §4),
+  restart, per `docs/security.md` §4), the realtime session and backlog bounds
+  (`realtime_max_sessions_per_key`, `realtime_max_sessions_per_ip`, `realtime_max_queued_events`,
+  #270 — how many sockets one key or one address holds open, and what one session may bank while its
+  turn runs),
   body size (`max_request_body_bytes`, and the tighter cap on keyless traffic
   `anonymous_max_request_body_bytes`, #208), retention and response state, and the instance `server_name`.
   Boot-only by design, refused as unknown keys: the two secrets and their helpers —

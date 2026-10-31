@@ -13,6 +13,8 @@ Exercises the client-facing turn protocol end to end against a mock engine:
   turn skips it instead of asking again.
 - a key revoked mid-session ends the session (1008), not the socket hanging.
 - the credential a browser puts in the upgrade URL never reaches uvicorn's access log (#269).
+- session bounds (#270): how many sockets one key or one address may hold open, refused before
+  the upgrade; and what one session may bank while its turn runs, refused as an error event.
 """
 from __future__ import annotations
 
@@ -21,6 +23,7 @@ import json
 import logging
 import os
 import socket
+from pathlib import Path
 
 import uvicorn
 from fastapi import FastAPI, Request
@@ -33,7 +36,7 @@ from websockets.typing import Subprotocol
 
 from llm_router.auth.keys import clear_key_cache
 from llm_router.auth.tokens import generate_client_key, hash_token
-from llm_router.config import get_settings
+from llm_router.config import Settings, get_settings
 from llm_router.db import get_session_factory
 from llm_router.main import app as router_app
 from llm_router.models import (
@@ -53,9 +56,15 @@ from llm_router.proxy import ratelimit, realtime
 from llm_router.proxy.body_limit import ANSWER_TOO_LARGE
 from llm_router.proxy.discovery import discover_server
 from llm_router.proxy.realtime import _CHAT_PATH
+from llm_router.proxy.realtime_sessions import (
+    live_session_total,
+    live_sessions_per_key,
+    reset_live_sessions,
+)
 from llm_router.proxy.route_gaps import GAP_NEVER_TRIED, route_gaps
 from llm_router.routing.log_writer import flush_logs
 from llm_router.routing.scheduler import scheduler_registry
+from llm_router.settings_runtime import RUNTIME_SETTINGS
 
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
 
@@ -996,4 +1005,203 @@ async def test_realtime_revoked_key_ends_the_session_immediately():
             else:
                 raise AssertionError("expected the session to close with 1008")
     finally:
+        await _shutdown(engine, router)
+
+
+# --------------------------------------------------------------------------- session bounds (#270)
+def test_the_shipped_session_bounds_are_the_documented_defaults() -> None:
+    """The numbers #270 decided on, pinned against what the docs and the registry say.
+
+    Per key **8**, per address **0** (off, for the #212 reason that one address is often a whole
+    office behind one exit), queued events per session **32**. A bound that ships off protects
+    nobody, which is the exact complaint the ticket came from, so the per-key default being above
+    zero is itself the assertion. The queue bound's *lower* bound of 1 matters too: 0 would refuse
+    every second event in a conversation, i.e. a broken session rather than a bounded one.
+    """
+    fields = Settings.model_fields
+    assert fields["realtime_max_sessions_per_key"].default == 8
+    assert fields["realtime_max_sessions_per_ip"].default == 0
+    assert fields["realtime_max_queued_events"].default == 32
+    for key in ("realtime_max_sessions_per_key", "realtime_max_sessions_per_ip",
+                "realtime_max_queued_events"):
+        assert key in RUNTIME_SETTINGS, f"{key} must be runtime-editable"
+    assert RUNTIME_SETTINGS["realtime_max_queued_events"][1] == 1
+    assert RUNTIME_SETTINGS["realtime_max_sessions_per_ip"][1] == 0
+
+    doc = (Path(__file__).resolve().parents[1] / "docs" / "api.md").read_text()
+    bounds = doc.split("## 8. Realtime sessions")[1].split("## 9.")[0]
+    assert "realtime_max_sessions_per_key` (default **8**" in bounds
+    assert "realtime_max_sessions_per_ip` is the per-address variant, **off by default**" in bounds
+    assert "realtime_max_queued_events` (default **32**" in bounds
+    # No idle timeout, deliberately: the caps are what make the accumulation finite.
+    assert "no idle timeout" in bounds
+
+
+async def test_a_second_socket_past_the_per_key_cap_is_refused_before_the_upgrade():
+    """#270's headline: a key that keeps sockets open used to be limited only by how *often* it
+    could knock — the per-key request bucket charges one token per handshake, so 4 requests/minute
+    still meant 4 new sessions a minute forever. Now the count itself is capped, and closing one
+    returns the slot."""
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(engine_app, engine_port)
+    router = await _start(router_app, router_port)
+    settings = get_settings()
+    prev = settings.realtime_max_sessions_per_key
+    settings.realtime_max_sessions_per_key = 1
+    try:
+        admin_id = await _admin_id()
+        key, key_id = await _create_key(admin_id)
+        await _create_direct_server(admin_id, engine_port, "rt-cap")
+        model = f"rt-{engine_port}"
+        reset_live_sessions()
+
+        ws = await _connect(router_port, model, key)
+        async with ws:
+            assert (await _recv(ws))["type"] == "session.created"
+            assert live_sessions_per_key() == {key_id: 1}
+
+            status, err, headers = await _denial(router_port, model, key)
+            assert (status, err["code"]) == (429, "realtime_session_limit_exceeded")
+            assert err["type"] == "rate_limit_error", err  # readable in the error histogram
+            # No Retry-After: a slot frees when a session closes, not when a clock refills. A client
+            # that slept on this header would wait for nothing.
+            assert "retry-after" not in headers, dict(headers)
+            assert "(1)" in err["message"], err["message"]
+            # The refused handshake spent nothing.
+            assert live_session_total() == 1
+
+        # The socket is closed, so the slot is free again — nothing had to time out.
+        assert live_session_total() == 0
+        ws2 = await _connect(router_port, model, key)
+        async with ws2:
+            assert (await _recv(ws2))["type"] == "session.created"
+    finally:
+        settings.realtime_max_sessions_per_key = prev
+        reset_live_sessions()
+        await _shutdown(engine, router)
+
+
+async def test_a_session_dying_mid_turn_returns_its_slot():
+    """The release lives in the handler's `finally`, not in a turn's: a client that vanishes
+    mid-stream must not keep a slot that no live socket occupies."""
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(engine_app, engine_port)
+    router = await _start(router_app, router_port)
+    settings = get_settings()
+    prev = settings.realtime_max_sessions_per_key
+    settings.realtime_max_sessions_per_key = 1
+    try:
+        admin_id = await _admin_id()
+        key, _ = await _create_key(admin_id)
+        await _create_direct_server(admin_id, engine_port, "rt-dying")
+        model = f"rt-slow-{engine_port}"  # ~0.7 s of stream, so the turn is still running
+        reset_live_sessions()
+
+        ws = await _connect(router_port, model, key)
+        await ws.send(json.dumps({"type": "response.create", "input": "one"}))
+        await asyncio.sleep(0.15)
+        assert live_session_total() == 1
+        await ws.close()  # abandons the in-flight turn
+        for _ in range(100):
+            if live_session_total() == 0:
+                break
+            await asyncio.sleep(0.05)
+        assert live_session_total() == 0, "the slot outlived the socket"
+
+        ws2 = await _connect(router_port, model, key)
+        async with ws2:
+            assert (await _recv(ws2))["type"] == "session.created"
+    finally:
+        settings.realtime_max_sessions_per_key = prev
+        reset_live_sessions()
+        await _shutdown(engine, router)
+
+
+async def test_the_per_address_cap_bounds_sockets_across_keys_sharing_one_address():
+    """The per-address half is off by default and opt-in: two different keys from one NAT used to
+    accumulate sockets without any shared bound, and the per-key cap alone cannot see that."""
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(engine_app, engine_port)
+    router = await _start(router_app, router_port)
+    settings = get_settings()
+    prev_ip = settings.realtime_max_sessions_per_ip
+    prev_key = settings.realtime_max_sessions_per_key
+    settings.realtime_max_sessions_per_ip = 1
+    settings.realtime_max_sessions_per_key = 5  # so the address bucket is the one that bites
+    try:
+        admin_id = await _admin_id()
+        key_a, _ = await _create_key(admin_id)
+        key_b, _ = await _create_key(admin_id)
+        await _create_direct_server(admin_id, engine_port, "rt-addr-cap")
+        model = f"rt-{engine_port}"
+        reset_live_sessions()
+
+        ws = await _connect(router_port, model, key_a)
+        async with ws:
+            assert (await _recv(ws))["type"] == "session.created"
+            status, err, _headers = await _denial(router_port, model, key_b)
+            assert (status, err["code"]) == (429, "realtime_session_limit_exceeded_ip")
+            assert err["type"] == "rate_limit_error"
+            assert "source address" in err["message"], err["message"]
+        reset_live_sessions()
+    finally:
+        settings.realtime_max_sessions_per_ip = prev_ip
+        settings.realtime_max_sessions_per_key = prev_key
+        reset_live_sessions()
+        await _shutdown(engine, router)
+
+
+async def test_a_session_that_floods_itself_is_told_and_still_serves():
+    """The turn backlog used to be unlimited: #106 banked 120 `response.create` frames in 0.00 s
+    while one turn ran, and every banked frame is a later engine request that takes a queue slot
+    and is billed to the key. Now the excess is refused as an error event and dropped, while the
+    events already accepted still run in order."""
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(engine_app, engine_port)
+    router = await _start(router_app, router_port)
+    settings = get_settings()
+    prev = settings.realtime_max_queued_events
+    settings.realtime_max_queued_events = 1  # read when the session opens, so set it before
+    try:
+        admin_id = await _admin_id()
+        key, _ = await _create_key(admin_id)
+        await _create_direct_server(admin_id, engine_port, "rt-flood")
+        model = f"rt-slow-{engine_port}"
+
+        async with await _connect(router_port, model, key) as ws:
+            await _recv(ws)
+            await ws.send(json.dumps({"type": "response.create", "input": "one"}))
+            await asyncio.sleep(0.12)  # turn 1 is mid-stream, so what follows queues or drops
+            for i in range(6):
+                await ws.send(json.dumps({"type": "response.create", "input": f"flood {i}"}))
+
+            events: list[dict] = []
+            completed = 0
+            async with asyncio.timeout(25):
+                while completed < 2:
+                    ev = await _recv(ws)
+                    events.append(ev)
+                    if ev["type"] == "response.completed":
+                        completed += 1
+
+            errors = [e for e in events if e["type"] == "error"]
+            assert errors, "a flooded session must be told, not silently truncated"
+            assert all(e["error"]["code"] == "realtime_queue_full" for e in errors), errors
+            assert errors[0]["error"]["type"] == "rate_limit_error", errors[0]
+            assert "1 waiting" in errors[0]["error"]["message"], errors[0]
+
+            # Accepted events ran, in order; the dropped ones never became turns.
+            assert len([e for e in events if e["type"] == "response.created"]) == 2, events
+            assert _text(events) == "slowstreamslowstream", _text(events)
+
+            # The session survives its own flood.
+            events = await _turn(ws, input="after the flood", model=f"rt-{engine_port}")
+            assert events[-1]["type"] == "response.completed"
+            assert _text(events) == "Hello there"
+
+        # Billing proof: seven frames sent, two engine requests logged.
+        rows = await _log_rows(model)
+        assert len(rows) == 2, [r.model_requested for r in rows]
+    finally:
+        settings.realtime_max_queued_events = prev
         await _shutdown(engine, router)

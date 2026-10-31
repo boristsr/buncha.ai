@@ -511,8 +511,34 @@ closed.
 Every rejection lands **before** the upgrade completes, as an HTTP denial response carrying the
 usual §7 error envelope: 401 `missing_key` / `invalid_api_key`, 403 `ip_not_allowed`,
 400 (no `model` param), 404 `model_not_found` (unknown *or blocked* under #99), 503
-`model_unavailable` + `Retry-After`. A session that cannot exist fails the handshake cleanly;
-no socket opens only to hang.
+`model_unavailable` + `Retry-After`, 429 `realtime_session_limit_exceeded` /
+`realtime_session_limit_exceeded_ip` (#270, see **Bounds** below). A session that cannot exist fails
+the handshake cleanly; no socket opens only to hang.
+
+**Bounds (#270).** Two things used to accumulate without a bound, and neither is a request the §7
+limits could see.
+
+- `realtime_max_sessions_per_key` (default **8**, runtime-editable) caps how many sockets one key
+  holds open at once; `realtime_max_sessions_per_ip` is the per-address variant, **off by default**
+  for the #212 reason that one address is often a whole office behind one exit. A socket past the cap
+  is refused before `accept()` with 429 and the codes above — `rate_limit_error`, so the dashboard's
+  error histogram still reads normally, but a code of its own because the remedy is different: close a
+  session, don't wait. There is deliberately **no `Retry-After`**, since a slot frees when a session
+  closes rather than when a clock refills. The per-key request cap does not cover this: it charges one
+  token per handshake, so a key capped at 4 requests/minute could still open 4 sessions a minute
+  forever (#106's pass opened 400 idle sessions with no refusal). An idle socket has no idle timeout
+  of its own: the caps are what make the accumulation finite, and a timer would cut a client's paused
+  conversation.
+- `realtime_max_queued_events` (default **32**, runtime-editable) caps what one session may bank while
+  its turn is running. Turns serialize, so frames sent during a turn wait — and each waiting one is a
+  later engine request that takes a queue slot and is billed to that key. The socket's own flow
+  control bounds the *bytes* of what waits (30 MB of unread frames cost +1 MB) but never the count, so
+  the router now reads the socket continuously into a bounded backlog: a frame past the limit is
+  answered with an `error` event (`code: realtime_queue_full`, type `rate_limit_error`) and **dropped**,
+  while the events already accepted still run in order. A client that floods itself is told, rather
+  than having turns it never asked for queued and run later. Generous by design: a stated bound, not a
+  throttle. Both bounds apply to the session opened after the edit, and both are counted per router
+  process.
 
 **Events** (JSON text frames; every frame carries a `type`):
 

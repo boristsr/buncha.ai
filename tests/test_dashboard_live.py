@@ -2,9 +2,10 @@
 
 Covers the per-minute graph series (``minute_series``), the polling payload
 (``GET /admin/api/v1/analytics/dashboard``), the server-side SVG builder, and the SSR
-dashboard's live tiles / graph / live-updated table cells. RequestLog rows seeded by other
-tests stay out of the exact assertions by using fresh users and servers (the conftest
-fixture tombstones leftover servers after every test).
+dashboard's live tiles / graph / live-updated table cells — including the live realtime
+sockets a key is holding open, which is load the scheduler's counters cannot show (#270).
+RequestLog rows seeded by other tests stay out of the exact assertions by using fresh users
+and servers (the conftest fixture tombstones leftover servers after every test).
 """
 from __future__ import annotations
 
@@ -19,10 +20,12 @@ from sqlmodel import select
 
 from llm_router import models
 from llm_router.admin.web import _hour_graph_svg
+from llm_router.auth.tokens import hash_token
 from llm_router.db import get_engine, get_session_factory
 from llm_router.main import app
-from llm_router.models import ConnectMode, RequestLog, Server, User, utcnow
+from llm_router.models import ClientKey, ConnectMode, RequestLog, Server, User, utcnow
 from llm_router.monitor import analytics
+from llm_router.proxy.realtime_sessions import reset_live_sessions, session_opened
 from llm_router.routing.scheduler import scheduler_registry
 from llm_router.security import hash_password
 
@@ -112,6 +115,22 @@ def _seed_server(owner_id: int, name: str) -> int:
     return asyncio.run(_go())
 
 
+def _seed_key(owner_id: int, name: str) -> int:
+    """A client key row, so a live realtime session (#270) has an owner to attribute to."""
+
+    async def _go() -> int:
+        factory = get_session_factory()
+        async with factory() as session:
+            key = ClientKey(user_id=owner_id, name=name, key_hash=hash_token(name),
+                            key_prefix="sk-lr-test")
+            session.add(key)
+            await session.commit()
+            await session.refresh(key)
+            return key.id
+
+    return asyncio.run(_go())
+
+
 def _seed_logs(rows: list[dict]) -> None:
     """Insert RequestLog rows exactly as given (ts must be explicit for bucket math)."""
 
@@ -141,9 +160,10 @@ def _anchor() -> datetime:
 
 
 def _tile_value(body: str, label: str) -> str:
-    """The value rendered in the stat tile labelled `label` (#201 token group)."""
+    """The value rendered in the stat tile labelled `label` (#201 token group). The attribute
+    tolerates the id-bearing live tiles (#120, #270), which are the ones dashboard.js refreshes."""
     m = re.search(
-        r'<span class="stat-value">([^<]+)</span>\s*<span class="stat-label">' + re.escape(label) + "</span>",
+        r'<span class="stat-value"[^>]*>([^<]+)</span>\s*<span class="stat-label">' + re.escape(label) + "</span>",
         body,
     )
     assert m, f"stat tile {label!r} not rendered"
@@ -311,13 +331,13 @@ def test_dashboard_endpoint_payload_totals_and_live_state():
             r = c.get("/admin/api/v1/analytics/dashboard")
             assert r.status_code == 200
             data = r.json()
-            assert set(data) == {"servers", "totals", "series"}
+            assert set(data) == {"servers", "totals", "realtime", "series"}
             # Only this test's server is active (conftest tombstones leftovers), so the
             # server list and the summed totals can be asserted exactly.
             assert [s["id"] for s in data["servers"]] == [sid]
             mine = data["servers"][0]
             assert mine["active"] == 2 and mine["queued"] == 3  # live scheduler state
-            assert data["totals"] == {"active": 2, "queued": 3}
+            assert data["totals"] == {"active": 2, "queued": 3, "realtime": 0}
             series = data["series"]
             assert len(series) == 60
             assert all(set(b) == {"minute", "count", "errors", "unsupported",
@@ -395,3 +415,86 @@ def test_dashboard_ssr_renders_the_token_group():
     # The recent-activity table carries the same numbers per row (#112's "In / Out tok" cell).
     assert ">In / Out tok</th>" in body
     assert "12,000 / 3,400" in body and "8,000 / 600" in body
+
+
+# --------------------------------------------------------------------------- realtime sessions (#270)
+def test_the_dashboard_shows_live_realtime_sessions_per_key():
+    """A realtime session is not scheduler state: an idle socket holds no slot and queues nothing,
+    so the two tiles beside it can read 0 while a key is holding several sockets open on the fleet.
+    The payload and the SSR page both show that load per key — which is also the answer to
+    "which key do I revoke".
+    """
+    admin_id = _ensure_admin()
+    name = f"rt-live-{uuid.uuid4().hex[:8]}"
+    key_id = _seed_key(admin_id, name)
+    reset_live_sessions()
+    try:
+        session_opened(key_id, "127.0.0.1")
+        session_opened(key_id, "127.0.0.1")
+        with TestClient(app) as c:
+            _login(c)
+            data = c.get("/admin/api/v1/analytics/dashboard").json()
+            assert data["totals"]["realtime"] == 2
+            assert [r["key_id"] for r in data["realtime"]] == [key_id]
+            row = data["realtime"][0]
+            assert row["key_name"] == name and row["sessions"] == 2
+            assert row["owner"] == ADMIN_USER
+
+            body = c.get("/").text
+            assert _tile_value(body, "Realtime sessions") == "2"
+            assert 'id="live-realtime-keys" hidden' not in body  # there is something to list
+            assert f"{name} (2)" in body
+            assert 'src="/static/dashboard.js"' in body  # the poll refreshes both
+    finally:
+        reset_live_sessions()
+
+
+def test_a_viewer_sees_only_their_own_keys_realtime_sessions():
+    """#206's rule applied to the new figure: the identity behind a load number is withheld, so a
+    foreign key's sessions are dropped from the rows rather than masked — a non-admin's tile counts
+    only what their own keys are holding, and says so in its label."""
+    admin_id = _ensure_admin()
+    uname = f"rt-viewer-{uuid.uuid4().hex[:8]}"
+    uid = _ensure_user(uname, "pw-rt-123")
+    foreign = f"rt-foreign-{uuid.uuid4().hex[:8]}"
+    own = f"rt-own-{uuid.uuid4().hex[:8]}"
+    foreign_id, own_id = _seed_key(admin_id, foreign), _seed_key(uid, own)
+    _seed_server(uid, "rt-viewer-server")
+    reset_live_sessions()
+    try:
+        session_opened(foreign_id, "127.0.0.1")
+        session_opened(own_id, "127.0.0.1")
+        session_opened(own_id, "127.0.0.1")
+        with TestClient(app) as c:
+            _login(c)
+            admin = c.get("/admin/api/v1/analytics/dashboard").json()
+            assert admin["totals"]["realtime"] == 3
+            assert len(admin["realtime"]) == 2
+            assert {r["key_id"] for r in admin["realtime"]} == {foreign_id, own_id}
+            # busiest first, so the tile and the list agree about who to look at
+            assert admin["realtime"][0]["key_id"] == own_id
+
+        with TestClient(app) as c:
+            _login_as(c, uname, "pw-rt-123")
+            mine = c.get("/admin/api/v1/analytics/dashboard").json()
+            assert mine["totals"]["realtime"] == 2
+            assert [r["key_id"] for r in mine["realtime"]] == [own_id]
+            body = c.get("/").text
+            assert _tile_value(body, "Realtime sessions from your keys") == "2"
+            assert foreign not in body
+    finally:
+        reset_live_sessions()
+
+
+def test_the_dashboard_payload_is_empty_of_realtime_state_when_nothing_is_open():
+    """The tile and the per-key line exist without sessions — a zero, not a missing figure, and no
+    empty list pretending to be load."""
+    _ensure_admin()
+    reset_live_sessions()
+    with TestClient(app) as c:
+        _login(c)
+        data = c.get("/admin/api/v1/analytics/dashboard").json()
+        assert data["realtime"] == [] and data["totals"]["realtime"] == 0
+        body = c.get("/").text
+        assert _tile_value(body, "Realtime sessions") == "0"
+        assert 'id="live-realtime-keys" hidden' in body
