@@ -154,7 +154,15 @@ def database_url() -> str:
     return get_settings().database_url
 
 
-def _gap_message(current: str | None, head: str | None, missing: dict[str, list[str]]) -> str:
+def gap_message(current: str | None, head: str | None, missing: dict[str, list[str]],
+                *, url: str | None = None) -> str:
+    """A missing table or column, with the fix in the same sentence (#257).
+
+    Public because the restore preflight (#287) reports this same state about a backup file, and two
+    wordings for one problem is the drift this module exists to prevent. `url` defaults to the live
+    database, which is the file the operator has to run the command against; the preflight passes the
+    live URL too, because by the time the command runs the restored file *is* the live one.
+    """
     gap = "; ".join(
         f"{table}: {', '.join(columns) if columns != [MISSING_TABLE] else 'the table itself'}"
         for table, columns in missing.items()
@@ -163,9 +171,22 @@ def _gap_message(current: str | None, head: str | None, missing: dict[str, list[
     return (
         f"the database is {where} and this build needs "
         f"{head or 'a schema its revisions describe'}: missing {gap}. "
-        f"Run `{MIGRATION_COMMAND}` against {database_url()} before starting — an upgrade now "
+        f"Run `{MIGRATION_COMMAND}` against {url or database_url()} before starting — an upgrade now "
         "tolerates tables and columns that already exist (#257), so it repairs this state instead "
         "of dying on the first one."
+    )
+
+
+def behind_message(current: str, head: str, *, url: str | None = None) -> str:
+    """The refusal for a schema behind its build, in one place so the gate and the preflight agree.
+
+    The message is an instruction, not a diagnosis: revision found, revision needed, the exact command, and
+    the file to run it against — because the operator is mid-restore and the next thing they do is type it.
+    """
+    return (
+        f"the database is at Alembic revision {current} and this build needs {head}. "
+        f"Run `{MIGRATION_COMMAND}` against {url or database_url()} before starting; "
+        "starting anyway would serve pages that fail on the first query naming a newer column."
     )
 
 
@@ -193,7 +214,7 @@ def ensure_schema(conn: Any) -> None:
             missing=dict(missing),
             command=MIGRATION_COMMAND,
         )
-        raise SchemaSkewError(_gap_message(current, head, missing))
+        raise SchemaSkewError(gap_message(current, head, missing))
 
     if extra:
         # More columns than the models describe means a database from a newer build, or one edited by
@@ -227,11 +248,7 @@ def ensure_schema(conn: Any) -> None:
             reason="a schema behind this build looks healthy and fails on the first read of a newer "
                    "column (#257); booting anyway is the failure mode this gate exists to prevent",
         )
-        raise SchemaSkewError(
-            f"the database is at Alembic revision {current} and this build needs {head}. "
-            f"Run `{MIGRATION_COMMAND}` against {database_url()} before starting; "
-            "starting anyway would serve pages that fail on the first query naming a newer column."
-        )
+        raise SchemaSkewError(behind_message(current, head))
 
     # Revision at head and nothing missing: the normal boot.
     log.debug("schema_current", revision=current)

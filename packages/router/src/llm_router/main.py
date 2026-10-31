@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -252,7 +253,8 @@ def create_app() -> FastAPI:
 app = create_app()
 
 
-def run() -> None:
+def serve() -> None:
+    """Start the server. This is what the console entry point does when no subcommand is given."""
     settings = get_settings()
     uvicorn.run(
         "llm_router.main:app",
@@ -268,6 +270,21 @@ def run() -> None:
         # own framing. Naming the constant here makes the protocol the single source of the limit.
         ws_max_size=MAX_MESSAGE_BYTES,
     )
+
+
+def run() -> None:
+    """The console entry point: start the router, or run one packaged command (#287).
+
+    `packages/router/pyproject.toml` still points `llm-router` at this function, and no arguments means
+    the server, so the container's `CMD ["llm-router"]`, `docker-entrypoint.sh`'s `exec "$@"`, the compose
+    healthcheck and every documented invocation behave exactly as they did before the dispatcher existed.
+    The command modules are imported inside `dispatch`, so the server's start path pays nothing for them.
+    """
+    from .cli import dispatch  # local: keeps `import llm_router.main` free of the CLI's imports
+
+    code = dispatch(sys.argv[1:])
+    if code:
+        raise SystemExit(code)
 
 
 if __name__ == "__main__":

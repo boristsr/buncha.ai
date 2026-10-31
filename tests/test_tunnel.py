@@ -290,7 +290,10 @@ def test_the_router_sets_the_tunnel_frame_cap_on_its_own_server(monkeypatch) -> 
         captured.update(kwargs)
 
     monkeypatch.setattr(main_module.uvicorn, "run", fake_run)
-    main_module.run()
+    # #287: `run` is now the entry point's dispatcher and reads `sys.argv`, so the assertion below belongs
+    # to `serve`, the function that actually starts the server. `tests/test_restore_preflight.py` covers
+    # the dispatcher handing off to it.
+    main_module.serve()
 
     assert captured["ws_max_size"] == MAX_MESSAGE_BYTES == 16 * 1024 * 1024
     assert captured["target"] == "llm_router.main:app"

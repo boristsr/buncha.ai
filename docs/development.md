@@ -50,7 +50,11 @@ Without that line every command above aborts during collection with
 checkout rather than a path gap.
 
 The router entry point is `llm_router.main:run` (`[project.scripts] llm-router`); the app object
-is `llm_router.main:app` (what `TestClient` imports).
+is `llm_router.main:app` (what `TestClient` imports). `run` is a dispatcher (#287): with no arguments it
+starts the server, exactly as before, and `llm-router restore-preflight <backup.db>` runs the read-only
+restore check packaged beside it. It is a subcommand rather than a script in `scripts/` because
+`Dockerfile.router` ships the virtualenv, the Alembic scripts and the entrypoint only — an operator inside
+a container has no repo checkout, and the check needs the same secret resolution `engine_keys.py` does.
 
 ### Lint & type-check
 

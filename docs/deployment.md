@@ -458,7 +458,7 @@ secret first would orphan it.
 
 ---
 
-## 8. Backup
+## 8. Backup and restore
 
 Everything durable lives in `LLM_ROUTER_DATA_DIR`:
 
@@ -474,13 +474,99 @@ docker compose exec router python -c \
 
 Configuration (settings, servers, virtual profiles, model costs) can also be exported as
 JSON/YAML via `GET /admin/api/v1/config` and re-imported with `POST /admin/api/v1/config`
-(never secrets, users, keys, or logs — see `TechnicalPlan.md` §10.2).
+(never secrets, users, keys, or logs — see `TechnicalPlan.md` §10.2). Re-importing a document with
+`?restore=true` (#286) is the *differential* restore: it writes configuration back across the owner
+boundary and leaves history, users and keys untouched.
 
 A database backup is **not** restorable on its own: the stored upstream API keys are encrypted under
 `LLM_ROUTER_ENGINE_SECRET`, so the environment that produced them must still be in force (or that
 value must be back in `LLM_ROUTER_ENGINE_SECRET_PREVIOUS`). Restore an old database after rotating
 the engine secret and those servers answer `server_misconfigured` until their keys are re-entered —
 and raise the session epoch afterwards, so the restored cookies cannot be replayed (#247).
+
+### Which restore is the right tool (#286 vs #287)
+
+| What went wrong | Use |
+|---|---|
+| A configuration change you regret — a cap, a node preference, a hidden model, a price, a capability declaration | `POST /admin/api/v1/config?restore=true` (#286). Configuration only: the request history, users, passwords, client keys and tunnel tokens stay as they are. |
+| The database itself — the file is lost or damaged, or the instance is being rebuilt on another machine | Replace `llm_router.db`, the procedure below. It takes history, users and keys back with it. |
+
+They are not interchangeable, and the config route's docstring says so: a bulk import is deliberately
+*not* a backup. A file restore cannot fix a configuration the backup already contains wrong, and a
+config restore cannot repair a damaged database.
+
+### Restoring a database backup
+
+The durable state is one directory, so the restore is one file swap — with four steps around the copy
+that are easy to skip and each one is a different failure. Run them in this order:
+
+1. **Stop the router.** SQLite here is single-writer (WAL, `NullPool`, `busy_timeout=5000`, §2.3), so
+   replacing the file under a live process leaves it holding a database that changed underneath it.
+2. **Write down what is live now** — `GET /admin/api/v1/config`, `GET /admin/api/v1/engine-keys`,
+   `GET /admin/api/v1/session-epoch`. A restore is irreversible; these three answers are how you can
+   tell afterwards what it took with it.
+3. **Check the backup before you overwrite anything.** It ships as a subcommand of the router's own
+   entry point, so it runs inside the container as well as from the repo:
+
+   ```bash
+   docker compose exec router llm-router restore-preflight /data/backup.db
+   # bare metal: uv run llm-router restore-preflight data/backup.db
+   ```
+
+   It opens the file read-only (`mode=ro`), never opens the live database, and writes no database content,
+   so it cannot damage a backup or a running deployment. A WAL reader does register its read marker in the
+   `-shm` file — that is SQLite's own read path, it holds no database content, and step 5 deletes the pair
+   anyway. The report covers the file's schema revision against this build, the engine-key ids its server
+   rows name and whether *this* environment can read them, the row counts and the newest timestamp in the
+   file (how far back you are about to go), and whether the `-wal`/`-shm` deletion is still pending. It
+   exits non-zero when the file cannot be read, its schema is behind this build, or a stored engine key is
+   unreadable here — fix what it names before step 4.
+4. **Replace the file**, keeping the backup as the backup: `cp /data/backup.db /data/llm_router.db`.
+5. **Delete the `-wal` and `-shm` pair beside it.** A WAL and shared-memory pair written against the
+   *replaced* database reconciles against a main file it was never written against; that is the classic
+   corruption source, and it is why the copy alone is not a restore. The preflight told you whether they
+   were there.
+6. **Align the engine secret (#247).** Rows name the key that encrypted them (`lrk1:<key-id>`), so if
+   the backup's servers were written under a secret since rotated, put that value back in
+   `LLM_ROUTER_ENGINE_SECRET` or list it in `LLM_ROUTER_ENGINE_SECRET_PREVIOUS` *before* starting. The
+   preflight names the key ids; `GET /admin/api/v1/engine-keys` names the counts per id afterwards.
+7. **Bring the schema forward before the app starts.** The container entrypoint runs `alembic upgrade
+   head` before uvicorn (§6), so a container restart does this for you; a bare `llm-router` launch does
+   not run migrations (§9) and #257's startup gate **refuses to boot** a schema behind the code — which
+   is the migration step asking for itself, not a broken restore. Migrations read the same
+   `LLM_ROUTER_DATA_DIR` and `.env` as the app, or you migrate the wrong database:
+
+   ```bash
+   uv run alembic -c packages/router/alembic.ini upgrade head
+   ```
+8. **Start the router**, then read `GET /admin/api/v1/engine-keys`. Any server still sitting on a key id
+   this environment cannot read answers `server_misconfigured` until its engine key is re-entered — the
+   router boots anyway, because a router that will not start cannot be fixed from its own UI (#247).
+9. **Raise the session epoch** — `POST /admin/api/v1/session-epoch`. Browsers signed in before the
+   backup's point hold cookies that the restored file still accepts; this makes them refuse to replay.
+10. **Verify:** `/healthz`, the dashboard, a server's detail page, and one proxied request per engine.
+
+**What a restore rolls back.** It returns users, accounts, passwords, client keys, admin tokens, tunnel
+tokens, request history, pins and route-gap memory — and, in words, because none of these look like a
+bug when they are read from the restored dashboard:
+
+- an account created after the backup **disappears**, with its servers and keys;
+- a password changed after the backup **reverts**, and with it the sessions that change invalidated
+  (#276) and the admin tokens and client keys it retired (#288) come back valid: a restore can re-open
+  credentials an operator deliberately killed;
+- a rotated engine secret **reverts in effect** — the rows name the old key id, so the environment has
+  to be back on that secret (step 6);
+- **#243's audit rows roll back**, so an administrator's foreign edit made after the backup is gone from
+  its owner's trail and the owner cannot see that the history itself was replaced. This is the sharpest
+  consequence of a file restore;
+- window analytics restart from the restored point, so a dashboard comparison across the restore reads as
+  a collapse rather than a rewind;
+- anything the retention job had pruned — request logs and server metrics older than
+  `request_log_retention_days` — **comes back**. That is a consequence of restoring an older file rather
+  than a defect in one, and it is why an instance restored from an old backup has to be pruned again.
+
+Back up before you restore, if the live database is still readable: the online backup in this section is
+safe to take while the router runs, and it is the only way back from a restore you did not want.
 
 ---
 

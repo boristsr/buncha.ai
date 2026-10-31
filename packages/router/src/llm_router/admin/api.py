@@ -430,7 +430,9 @@ async def export_config(
     `model_costs` and `model_capabilities`. Version 2 (#253) gives a price its server: `model_costs`
     entries are per `(server, model)`, so two hosts of one model id keep their own numbers. It is
     deliberately **not** a backup and carries no secrets: no tunnel tokens, upstream engine keys,
-    client keys, admin tokens, passwords, request history or discovered-model rows. Tombstoned servers
+    client keys, admin tokens, passwords, request history or discovered-model rows. Recovering those is
+    a database file restore, which is its own procedure with its own preflight (#287,
+    `docs/deployment.md` §8) — this document cannot do it and is not a substitute for it. Tombstoned servers
     and profiles are excluded so an export-then-import round trip cannot resurrect something that was
     deleted, and a price on a tombstoned row or a deleted server is excluded with it (#229). Two fields
     are for the reader only: a profile's `owner` and `share_scope` are written here and ignored on

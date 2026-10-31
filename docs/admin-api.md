@@ -1516,6 +1516,13 @@ changes only the surface its rows record and adds them to `restore_rows`. A rest
 account's own fleet writes no trail row and reports `restore_applied: 0`, because an owner's own change
 needs telling to nobody.
 
+This is the **differential** restore, and it is not a backup: it writes configuration and touches no
+history, no user, no key. When the database itself is the thing to recover, that is a file restore —
+replacing `$LLM_ROUTER_DATA_DIR/llm_router.db` — and `docs/deployment.md` §8 is the runbook for it,
+including `llm-router restore-preflight <backup.db>` (#287), the read-only check that says beforehand
+whether the backup's schema is behind this build and whether this environment can read the engine keys
+inside it.
+
 **A new server's name is validated on import** (#207): it must be a slug and must not be an
 active server's name or a live account's username. A violating entry is skipped and logged
 (`config_server_skipped`, counted in `servers_skipped`) instead of creating a row whose name
