@@ -394,12 +394,21 @@ settings form and the bulk config import (`admin/server_authority.py`):
 - **Every accepted foreign edit leaves a record.** Who, when, and what in plain sentences
   (`"max concurrent 8 to 3"`, `"hid 2 model(s): …"`), stored in a `serveredit` row with the actor's
   username copied so a later rename or account deletion cannot rewrite history; no credential or
-  token is ever stored in it. `GET /admin/api/v1/servers/{id}/edits` reads the trail (owner-or-admin,
-  newest first, tombstones included), the owner's server card prints the newest change, and
-  `server_edited_by_admin` notifies the owner while `notify_server_edit_enabled` is on. Revocation,
-  disable, a forced model re-probe, a name roll and delete are recorded too — those are admin levers
-  an owner cannot otherwise see. An owner editing their own server writes no row, and switching the
-  notification off hides the notice but never the record.
+  token is ever stored in it. Each row also names the **surface** the write arrived on — `rest`,
+  `web` or `config_import` (#285) — because the same verb is reachable from more than one of them
+  (revoke, delete and a forced re-probe all exist on both the API and the panel), and "an admin
+  revoked its tunnel token" is a different story depending on which. `record_edit` requires the value
+  and refuses one outside that vocabulary, so the column cannot drift into free text; rows written
+  before #285 keep `NULL` and are read as "source not recorded" rather than guessed at (#66's
+  discipline). `GET /admin/api/v1/servers/{id}/edits` reads the trail (owner-or-admin, newest first,
+  tombstones included), `GET /servers/{id}/edits` renders it as a page for the owner — a viewer who
+  is not owner-or-admin gets "Server not found." rather than an empty trail, since an empty trail
+  would say "nothing happened" — the owner's server card prints the newest change with its surface
+  and links to that page, and `server_edited_by_admin` notifies the owner while
+  `notify_server_edit_enabled` is on. Revocation, disable, a forced model re-probe, a name roll and
+  delete are recorded too — those are admin levers an owner cannot otherwise see. An owner editing
+  their own server writes no row, and switching the notification off hides the notice but never the
+  record.
 - **Names stay the operator's** (`name`, `display_name`), because a fleet is identified by its names —
   with the same slug and collision checks, and with the rename recorded: it changes the
   `<server>/<model>` ids clients address.

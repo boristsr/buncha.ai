@@ -306,7 +306,7 @@ picked the filter, or a deleted row reads as a server that went missing.
 | Rotate tunnel token | `POST /servers/{id}/regenerate-token` | returns a new `ServerCreated` with a fresh `tunnel_token` + `docker_command`. **Owner-only** (#243 A): on a server the caller does not own it answers `403` — minting a token re-credentials someone else's machine and drops their live agent. `revoke` below stays the admin's lever for stopping a server without taking it over |
 | Take offline now | `POST /servers/{id}/revoke` | drops the live tunnel connection |
 | Soft-delete | `DELETE /servers/{id}` (204) | tombstone: anonymizes the server but keeps its analytics |
-| Read who changed it | `GET /servers/{id}/edits` (#243 D) | the administrator edits this server received while its owner was not in the room, newest first: `{id, actor_name, at, changes}` where `changes` are plain sentences (`"max concurrent 8 to 3"`, `"hid 2 model(s): …"`). Per-model changes appear here too, naming the model (`"changed model 'alpha' defaults: temperature 0.2 → 0.7"`), because the trail is the owner's only view of what happened on their machine while they were away. Owner-or-admin only — a grantee gets `404` — and a tombstoned server still answers, since a deleted server's history is what its owner needs afterwards. `limit` 1–200, default 50 |
+| Read who changed it | `GET /servers/{id}/edits` (#243 D) | the administrator edits this server received while its owner was not in the room, newest first: `{id, actor_name, at, source, changes}` where `changes` are plain sentences (`"max concurrent 8 to 3"`, `"hid 2 model(s): …"`) and `source` is the surface the write arrived on (#285) — `rest`, `web` or `config_import`, or `null` for a row written before #285 recorded one, which the router reports rather than guessing. Per-model changes appear here too, naming the model (`"changed model 'alpha' defaults: temperature 0.2 → 0.7"`), because the trail is the owner's only view of what happened on their machine while they were away. Owner-or-admin only — a grantee gets `404` — and a tombstoned server still answers, since a deleted server's history is what its owner needs afterwards. `limit` 1–200, default 50. The same rows are rendered for the owner as a page — the panel route `GET /servers/{id}/edits`, with no `/admin/api/v1` prefix (#285) |
 
 `PATCH` example (rename + open sharing to specific users + set an upstream key):
 
@@ -360,10 +360,12 @@ settings form, and a `POST /admin/api/v1/config` entry:
   protocols are not on either list: they are what the engine's own probe reports and nobody can
   set them (#239), so there is nothing for this rule to judge — see 4.4d.
 - **An accepted foreign edit is recorded and announced.** One `serveredit` row per change carries who
-  did it, when, and what (`"max concurrent 8 to 3"`, `"hid 2 model(s): …"`), read back through
-  `GET /servers/{id}/edits` and printed as the newest line on the owner's server card. Revocation,
-  disable, a forced `refresh`, a name roll and delete write a row too — those are levers an owner
-  cannot see any other way. The actor's username is copied into the row, so renaming or deleting that
+  did it, when, what (`"max concurrent 8 to 3"`, `"hid 2 model(s): …"`) and which surface wrote it
+  (#285: `rest`, `web`, `config_import` — required on the write, so no row is anonymous), read back
+  through `GET /servers/{id}/edits` above and printed as the newest line on the owner's server card,
+  which links to the panel's own history page for the whole trail (#285). Revocation, disable, a
+  forced `refresh`, a name roll and delete write a row too — those are levers an owner cannot see
+  any other way. The actor's username is copied into the row, so renaming or deleting that
   account later cannot rewrite history, and nothing secret is stored: no engine URL credential, no
   tunnel token. The `server_edited_by_admin` notification fans out to the owner while
   `notify_server_edit_enabled` is on (default on); switching it off hides the notice but never the
