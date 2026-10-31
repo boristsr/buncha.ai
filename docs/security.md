@@ -596,9 +596,11 @@ settable key (`session_secret`, `engine_secret`, `engine_secret_previous` and th
 
 ## 10. Transport security and cookies
 
-* Session and CSRF cookies are marked `Secure` when `LLM_ROUTER_COOKIE_SECURE=true`. Set it
-  whenever the router is behind TLS (Coolify/Traefik or the compose `tls` profile).
-* Cookies are `HttpOnly` and `SameSite=Lax`.
+* Session, CSRF and flash cookies are marked `Secure` when `LLM_ROUTER_COOKIE_SECURE=true`. Set it
+  whenever the router is behind TLS (Coolify/Traefik or the compose `tls` profile). The flash cookie
+  (`lr_flash`) is the third signed cookie (#278): it carries a signed `{category, text}` payload and
+  the text can quote what the router was just told, so it gets the same flags as the other two.
+* All three cookies are `HttpOnly` and `SameSite=Lax`.
 * The compose `tls` profile terminates TLS with nginx + certbot webroot; see
   [`deployment.md`](deployment.md#optional-standalone-tls-tls-profile).
 * Behind a proxy, set `LLM_ROUTER_PUBLIC_URL` so generated agent commands use `wss://` and the
