@@ -87,6 +87,7 @@ from ..security import (
     hash_password,
     needs_rehash,
     new_invite_code,
+    verify_login_password,
     verify_password,
 )
 from ..settings_runtime import (
@@ -407,7 +408,9 @@ async def login_submit(
        sign-in clears it.
 
     The response stays the generic one on a mismatch: neither the delay nor the wording says
-    whether the username exists, so the guard adds no enumeration signal. Signup is untouched —
+    whether the username exists, so the guard adds no enumeration signal. The credential check is
+    constant-cost on the same route (#261) — a name with no row is verified against a decoy hash,
+    so the response time does not answer "does this username exist" either. Signup is untouched —
     #244's sub-question about it is still open.
     """
     validate_csrf(request, csrf_token)
@@ -431,7 +434,12 @@ async def login_submit(
         await asyncio.sleep(delay)
 
     user = (await db.exec(select(User).where(User.username == username))).first()
-    if user is None or not user.is_active or not verify_password(user.password_hash, password):
+    # The verify always runs (#261): a name with no row is checked against a decoy hash, so the
+    # answer's timing does not say whether the username exists. The result alone is never a reason
+    # to sign in — `user is None` and `not user.is_active` refuse whatever the verify returned, and
+    # running the real verify on an inactive row keeps that path the same cost too.
+    password_ok = verify_login_password(user.password_hash if user is not None else None, password)
+    if user is None or not user.is_active or not password_ok:
         # Guessed names that are not accounts are recorded too: it is the same attack, and the
         # Users page showing them is how an operator sees a run that targets nothing real.
         record_sign_in_failure(username)

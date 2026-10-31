@@ -10,17 +10,23 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import statistics
 import time
 
 import pytest
 from fastapi.testclient import TestClient
 from structlog.testing import capture_logs
 
+from llm_router import security
 from llm_router.admin import login_guard as guard
+from llm_router.admin import web
 from llm_router.config import Settings, get_settings
+from llm_router.db import get_session_factory
 from llm_router.main import app
+from llm_router.models import User
 from llm_router.notify import LoginStorm
 from llm_router.notify.manager import NotificationManager
+from llm_router.security import hash_password
 
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
@@ -333,6 +339,109 @@ def test_the_answer_says_nothing_about_which_username_exists():
         unknown = _attempt(c, "ghost.user", "wrong-password")
         assert known.status_code == unknown.status_code == 401
         assert _flash_error(known.text) == _flash_error(unknown.text) == "Invalid username or password."
+
+
+# --------------------------------------------------------------------------- constant-cost (#261)
+def _seed_user(username: str, *, is_active: bool) -> None:
+    """A row the sign-in form can find but must refuse — the disabled-account timing arm."""
+    async def _go() -> None:
+        factory = get_session_factory()
+        async with factory() as session:
+            session.add(User(
+                username=username, password_hash=hash_password("passw0rd123"), is_active=is_active
+            ))
+            await session.commit()
+
+    asyncio.run(_go())
+
+
+def test_every_refused_sign_in_runs_a_password_verification(monkeypatch) -> None:
+    """#261: the missing verify *was* the oracle.
+
+    The route used to short-circuit — no row, no argon2 — so an absent username was answered without
+    ever paying the cost a real attempt pays. This pins the wiring rather than a stopwatch: an absent
+    name must reach the verifier with no stored hash (the decoy arm), a known name with a wrong
+    password must reach it with that row's hash, and a disabled row must reach it too instead of being
+    refused on the `is_active` test alone.
+    """
+    seen: list[str | None] = []
+
+    def spy(password_hash: str | None, password: str) -> bool:
+        seen.append(password_hash)
+        return False
+
+    monkeypatch.setattr(web, "verify_login_password", spy)
+    _seed_user("inactive.one", is_active=False)
+    with TestClient(app) as c:
+        assert _attempt(c, ADMIN_USER, "wrong-password").status_code == 401
+        assert _attempt(c, "ghost.user", "wrong-password").status_code == 401
+        assert _attempt(c, "inactive.one", "passw0rd123").status_code == 401
+
+    assert len(seen) == 3, f"every refusal must cost one verification: {seen}"
+    assert seen[0] is not None and seen[0].startswith("$argon2"), "the real row's hash must be checked"
+    assert seen[1] is None, "an absent username must take the decoy arm"
+    assert seen[2] is not None and seen[2] != seen[0], "a disabled row must still verify its own hash"
+
+
+def test_a_decoy_verify_costs_what_a_real_verify_costs() -> None:
+    """The primitive behind the fix: `None` must not be the cheap answer.
+
+    Asserted as a band, not an equality, because argon2's cost is the setting and the machine's speed:
+    what the ticket measured was a 14–15x gap, so anything inside a factor of 2 on either side is the
+    channel closed.
+    """
+    real = hash_password("passw0rd123")
+    wrong = "definitely-not-the-password"
+
+    def _time(hash: str | None) -> float:
+        start = time.perf_counter()
+        assert security.verify_login_password(hash, wrong) is False
+        return time.perf_counter() - start
+
+    real_s = min(_time(real) for _ in range(3))
+    decoy_s = min(_time(None) for _ in range(3))
+    assert decoy_s < real_s * 2, f"decoy {decoy_s:.3f}s vs real {real_s:.3f}s"
+    assert decoy_s > real_s * 0.5, f"decoy {decoy_s:.3f}s vs real {real_s:.3f}s"
+
+
+def test_an_unreadable_stored_hash_is_not_the_fast_answer() -> None:
+    """A row whose hash this hasher cannot read must cost the same as one it can read."""
+    def _time(hash: str) -> float:
+        start = time.perf_counter()
+        assert security.verify_password(hash, "wrong-password") is False
+        return time.perf_counter() - start
+
+    real = hash_password("passw0rd123")
+    damaged = "$argon2id$v=19$m=not-a-number,t=3,p=1$xyz$abc"
+    assert _time(damaged) > _time(real) * 0.5
+
+
+def test_the_sign_in_response_time_says_nothing_about_existence() -> None:
+    """The oracle the ticket measured, asserted end to end on the route.
+
+    Before the fix: 2.4 ms for an absent username against 33.7 ms for a present one on the dev router,
+    3.2 ms against 47.7 ms in-process — distributions that did not overlap, so one request per name was
+    enough to classify it. Alternated per round so drift cannot favour one side; five rounds each;
+    medians compared with a generous band, because this asserts the absence of a 14x gap and not a
+    precise equality.
+    """
+    def _round(client: TestClient) -> tuple[float, float]:
+        csrf = _csrf(client)
+        start = time.perf_counter()
+        client.post("/login", data={"username": ADMIN_USER, "password": "wrong", "csrf_token": csrf},
+                    follow_redirects=False)
+        present = time.perf_counter() - start
+        start = time.perf_counter()
+        client.post("/login", data={"username": "ghost.user", "password": "wrong", "csrf_token": csrf},
+                    follow_redirects=False)
+        return present, time.perf_counter() - start
+
+    with TestClient(app) as c:
+        samples = [_round(c) for _ in range(5)]
+    present = statistics.median(p for p, _ in samples)
+    absent = statistics.median(a for _, a in samples)
+    assert absent > present * 0.5, f"absent {absent * 1e3:.1f} ms vs present {present * 1e3:.1f} ms"
+    assert absent < present * 2, f"absent {absent * 1e3:.1f} ms vs present {present * 1e3:.1f} ms"
 
 
 def test_the_login_page_never_shows_the_guard():

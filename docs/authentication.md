@@ -198,7 +198,8 @@ under attack:
   delay, per-address attempt cap, Users-page visibility and reset, `login_storm` notification;
   `docs/security.md` §4). Still open on that ticket is whether sign-up gets the same treatment, and
   whether username enumeration through the sign-up form is worth changing — the login error stays
-  generic either way, so enumeration comes from sign-up rather than login.
+  generic either way, and since #261 the login path costs the same whether or not the username exists,
+  so enumeration comes from sign-up rather than login.
 - **Owner deactivation, a half still open on #142** — under #245's answer ("disabling is a routing
   switch, not a connection cut"), disabling an account's *servers* leaves its agents connected and
   discovery running, which is the intent. Whether a *deactivated account* should be the one case where

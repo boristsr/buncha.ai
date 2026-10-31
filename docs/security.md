@@ -363,6 +363,15 @@ an address that has already spent it is answered `429` even for the correct pass
 refills — at most a minute, and only for someone flooding their own address. The generous default is
 what keeps that unreachable in practice; an operator who is refused can wait the `Retry-After` out.
 
+**The credential check costs the same whatever it answers (#261).** argon2 is the work an attempt pays,
+and the route used to skip it when no user row matched — so `/login` answered an absent username 14–15×
+faster than a present one, which is a username oracle independent of the throttle: the bucket bounds how
+fast the list can be built, not whether it can be built. A name with no row is now verified against a
+decoy hash (`security.verify_login_password()`), and a disabled row is verified against its own hash
+before being refused, so absent, disabled and wrong-password attempts cost the same. The decoy password
+is random, never compared against anything, and its value is public — the cost is the mechanism, not a
+secret. A stored hash this hasher cannot read pays the decoy cost too, rather than answering cheaply.
+
 **Failed attempts are visible, not just logged.** Past the threshold the router emits `login_storm` on
 the notification bus — one event per username per ten minutes, carrying the username and the count,
 never the password or the address (gated by `notify_login_storm_enabled`). The Users page lists every
