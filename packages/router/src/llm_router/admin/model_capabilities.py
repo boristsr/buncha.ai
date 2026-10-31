@@ -13,7 +13,11 @@ unknowable, and an unknown key only ranks a candidate last instead of excluding 
 
 Owner-or-admin, like the server and params surfaces: a user edits the tags of models on servers they
 own; an admin edits every server's. A row the viewer may not touch answers 404, mirroring how the
-servers API hides objects it does not own.
+servers API hides objects it does not own. #273 answers why rights stay that wide — re-importing a
+fleet's document has to be able to put a capability declaration back, so the control on a foreign
+write is a record rather than a refusal (`CAPABILITY_RULE`, `server_authority.py`) — and what it costs
+an owner: every accepted write by somebody who is not them lands in that server's edit history and is
+announced on the notification bus, naming the scope and the flags that moved.
 """
 from __future__ import annotations
 
@@ -26,6 +30,7 @@ from ..capabilities import (
     CAPABILITY_FIELDS,
     CapabilitiesError,
     overlay_json,
+    overlay_scopes,
     overlay_size_ok,
     parse_flags,
     parse_overlay,
@@ -39,6 +44,7 @@ from ..schemas.admin import (
     ModelCapabilitiesOut,
     ModelCapabilitiesUpdate,
 )
+from .server_authority import describe_capability_changes, record_edit
 
 router = APIRouter(prefix="/admin/api/v1/model-capabilities", tags=["admin-model-capabilities"])
 
@@ -122,11 +128,19 @@ async def update_model_capabilities(
     a flag missing from all three means unknown, not unsupported. The engine's own answer
     (``reported``) is never written here, and a fingerprint cycle still owns the ``embedding`` flag
     inside a door — a durable claim belongs in ``declared``, which outranks it.
+
+    Rights are owner-or-admin, unchanged (#273): an administrator may declare a capability on someone
+    else's model, because a declaration has to be writable by whoever can see the fact — but a
+    declared tag decides whether that machine is a candidate at all, so an accepted write by a
+    non-owner is recorded in the server's edit history and announced to its owner, naming the scope
+    and each flag that moved (#243 D). An owner editing their own row writes nothing to the trail, and
+    a write that changes no flag is not an event either.
     """
     row, server = await _visible_row(db, user, row_id)
     overlay = parse_overlay(row.capability_overlay_json)
     declared = overlay.declared
     protocols = overlay.protocols
+    before = overlay_scopes(row.capability_overlay_json)
     try:
         if body.declared is not None:
             declared = validate_flags(body.declared, field="declared")
@@ -140,4 +154,10 @@ async def update_model_capabilities(
     db.add(row)
     await db.commit()
     await db.refresh(row)
+    # #273: an accepted write by somebody who is not the server's owner stops being silent, like a
+    # params retune before it (#243 D). Rights are unchanged — owner-or-admin stays right, see
+    # `CAPABILITY_RULE` — so the control is this record and the notice that goes with it.
+    await record_edit(db, server, user,
+                      describe_capability_changes(before, overlay_scopes(stored),
+                                                  model=row.model_id))
     return _to_out(row, server)

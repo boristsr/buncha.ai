@@ -403,6 +403,17 @@ settings form and the bulk config import (`admin/server_authority.py`):
 - **Names stay the operator's** (`name`, `display_name`), because a fleet is identified by its names —
   with the same slug and collision checks, and with the rename recorded: it changes the
   `<server>/<model>` ids clients address.
+- **Per-model writes answer separately, and all three leave a record.** A generation default (#150) and
+  a capability overlay (#64) stay owner-or-admin: an administrator may retune someone's model or declare
+  a tag on it. The overlay is the closer call — a declared tag outranks the engine's own answer and a
+  door's observation in routing precedence, so it decides whether that machine is a candidate at all —
+  and #273 (2026-10-31) settled it for the argument that some writes legitimately cross the owner
+  boundary, a backup restore above all, so the control is a visible record rather than a refusal that
+  would make a restore impossible. A price is the opposite case (#243's "A, strict"): owner-only to
+  write, refused to an admin, because a price decides what a routed request is charged. All three record
+  an accepted foreign write with the model named in the sentence, and the bulk config import does the
+  same as the REST routes — a foreign price entry is skipped, a foreign capability entry lands and
+  produces the trail line as if it had been declared by hand (#273).
 - **A field the actor echoes back is not a touch.** An agent that reads a foreign server and PATCHes
   the same values back keeps working, and the settings form an admin sees for a foreign server renders
   none of the owner-only controls — it reports the engine key as *stored* or *none set* and never as a

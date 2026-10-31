@@ -171,6 +171,21 @@ def overlay_json(declared: dict[str, bool], protocols: dict[str, dict[str, bool]
     return json.dumps(blob)
 
 
+def overlay_scopes(raw: str | None) -> dict[str, Any]:
+    """The overlay's two scopes as plain mappings, so one stored blob can be diffed against another.
+
+    `parse_overlay` answers with the structure routing reads; a history sentence (#273 D) needs two
+    comparable mappings, and the shape of a stored blob is this module's business rather than the
+    caller's. A corrupt blob therefore reads as an empty overlay here exactly as routing sees it, and
+    a door whose map is empty is absent — the same thing `overlay_json` stores.
+    """
+    overlay = parse_overlay(raw)
+    return {
+        DECLARED_SCOPE: dict(overlay.declared),
+        PROTOCOLS_SCOPE: {door: dict(flags) for door, flags in overlay.protocols.items()},
+    }
+
+
 # Inside one door's observation map, the keys a discovery probe owns. Everything else in that scope
 # is the operator's word — `PATCH /admin/api/v1/model-capabilities/{row}` writes the same map — so a
 # probe cycle must not erase it. #239's decision is about the *server's* dialect list, which nobody

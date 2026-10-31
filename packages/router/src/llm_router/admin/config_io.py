@@ -26,6 +26,7 @@ from ..capabilities import (
     PROBE_OWNED_KEYS,
     CapabilitiesError,
     overlay_json,
+    overlay_scopes,
     parse_overlay,
     validate_flags,
     validate_protocol_map,
@@ -59,6 +60,7 @@ from .server_authority import (
     PRICE_RULE,
     ServerChanges,
     describe,
+    describe_capability_changes,
     record_edit,
     snapshot,
     split_import_changes,
@@ -685,7 +687,7 @@ async def _apply_costs(
 
 
 async def _apply_capabilities(
-    db: AsyncSession, section: Any, result: dict[str, int]
+    db: AsyncSession, section: Any, result: dict[str, int], *, actor_id: int
 ) -> None:
     """Apply the `model_capabilities` section (#64 facts, #144 round-trip).
 
@@ -693,6 +695,18 @@ async def _apply_capabilities(
     a model on one box: the same id elsewhere is a different deployment with different facts. A
     present scope **replaces** that scope on the row, exactly as `PATCH /model-capabilities/{row}`
     does — `{}` clears it back to "inherit the engine's answer" — and an omitted scope is left alone.
+
+    **A foreign server's overlay is applied and then recorded (#273), not skipped like a price.**
+    #243 makes prices strictly the owner's, and this section was the one place that asymmetry was
+    copied without the announcement that goes with it: it had no actor at all, so an administrator's
+    import rewrote someone else's capability claims — which decide whether that machine is a routing
+    candidate — and the owner's trail stayed empty. The 2026-10-31 answer keeps the surface
+    owner-or-admin and fixes the trail instead: some writes legitimately cross the owner boundary, a
+    restore above all, and a refusal would make a restore impossible while a record only makes it
+    explainable. So each entry that moved a row on somebody else's server produces one `serveredit`
+    line naming the scope and the flags, plus the usual `server_edited_by_admin` notice — the same
+    sentence the REST PATCH writes, and nothing is recorded for the importer's own servers or for an
+    entry that changed no flag.
 
     Entries are skipped rather than fatal, in the two ways an import legitimately runs ahead of the
     fleet: the server is not in this instance yet, or the model has not been discovered onto it yet.
@@ -702,6 +716,7 @@ async def _apply_capabilities(
     leaving the row's stored overlay untouched rather than half-written.
     """
     log = get_logger("config")
+    actor: User | None = None
     for entry in section or []:
         if not isinstance(entry, dict):
             continue
@@ -737,15 +752,26 @@ async def _apply_capabilities(
                         reason=str(exc))
             result["capabilities_skipped"] += 1
             continue
+        summary: list[str] = []
         for row in rows:
+            before = overlay_scopes(row.capability_overlay_json)
             overlay = parse_overlay(row.capability_overlay_json)
-            row.capability_overlay_json = overlay_json(
+            stored = overlay_json(
                 declared if declared is not None else overlay.declared,
                 protocols if protocols is not None else overlay.protocols,
             )
+            row.capability_overlay_json = stored
             db.add(row)
+            if server.owner_id != actor_id:
+                # Diffed per row, then merged into one line for the entry: an owner reading their
+                # card wants "this declaration landed on my model", not one row per stored row.
+                summary += describe_capability_changes(before, overlay_scopes(stored), model=model)
         await db.commit()
         result["capabilities_updated"] += len(rows)
+        if summary and actor is None:
+            actor = await db.get(User, actor_id)
+        if summary and actor is not None:
+            await record_edit(db, server, actor, summary)
 
 
 async def apply_config(
@@ -756,8 +782,10 @@ async def apply_config(
     The counts distinguish what landed from what was refused: `costs_skipped` and
     `capabilities_skipped` (#253, #144) are entries this instance could not attach a row to yet —
     a server that is not registered here, or a model no engine has advertised onto it yet. A price
-    entry naming a server this account does not own is refused the same way (#243). Nothing
-    is deleted, and re-importing once the fleet is online applies the refused entries instead.
+    entry naming a server this account does not own is refused the same way (#243). A capability
+    entry naming one is not: overlays stay owner-or-admin and are applied and then recorded in that
+    server's edit history (#273). Nothing is deleted, and re-importing once the fleet is online
+    applies the refused entries instead.
 
     `acknowledge_posture` (#279) is the caller's own statement that it means a loosening: without
     it a settings row that would take `cookie_secure`, `allow_private_engine_urls` or
@@ -781,7 +809,7 @@ async def apply_config(
         await _apply_servers(db, cfg.get("servers"), admin_id, result)
         await _apply_virtual(db, cfg.get("virtual_profiles"), admin_id, result)
         await _apply_costs(db, cfg.get("model_costs"), result, actor_id=admin_id)
-        await _apply_capabilities(db, cfg.get("model_capabilities"), result)
+        await _apply_capabilities(db, cfg.get("model_capabilities"), result, actor_id=admin_id)
         if result["posture_changed"]:
             # The event names who did it, so a notice about someone else's machine losing a
             # protection is attributable rather than anonymous. Same account the server sections

@@ -853,6 +853,21 @@ Discovery never rewrites the overlay, so your tags survive every health cycle (t
 cost-column (#162) precedent) — and a forced re-probe (#4.5) moves the engine's floor while leaving
 your word in place.
 
+**Rights and receipts (#273).** Writing stays owner-or-admin: an administrator may declare a capability
+on somebody else's model, and the whole reason that is allowed is that a declaration is a fact about a
+deployment which the operator of the router can see and the owner may not — and a bulk document has to be
+able to put those facts back. What an administrator may not do is do it quietly. A declared tag outranks
+a door's observation and the engine's floor when routing reads the row, so it decides whether that machine
+is a candidate at all, which makes it a foreign change in #243's sense: an accepted write on a server you
+do not own lands in `GET /servers/{id}/edits` and on the `server_edited_by_admin` notification, naming the
+scope and the flags that moved — `"changed the declared capability tags of model 'alpha': tools true →
+false; added vision true"`, `"cleared the observed capability flags on the anthropic door of model 'beta'"`,
+a key turned off said as `false` and a key dropped named without a value, because #64's asymmetry is that
+an explicit `false` excludes while an absent key only ranks last. A write that changes no flag records
+nothing, a `400` records nothing, and the owner's own declarations record nothing. Prices are the contrast
+an agent gets wrong at first: a price entry naming someone else's server is **refused** on the same import
+that *applies* a capability entry naming it (#243's strict answer vs #273's) — see *Model prices* and §6.
+
 ### Model catalog & capacity (`/model-catalog`, `/model-capacity`) — agent-facing model intelligence
 - `GET /model-catalog` → `ModelCatalogOut` rows: the concrete models you can route to, with the exact
   `public_id` (`<server>/<model_id>`) to send to `/v1`, plus `context_length`, normalized
@@ -1434,6 +1449,20 @@ does not have, or a model not yet discovered onto one — is skipped and counted
 declaration applies. A value outside the vocabulary is skipped the same way, leaving that row's
 stored overlay untouched instead of half-written. Import reports `capabilities_updated` /
 `capabilities_skipped`.
+
+**A capability entry lands on a foreign server and records itself** (#273), unlike a price entry
+directly above. #243 makes prices strictly the owner's, and this section was the one place that
+asymmetry had been copied without the announcement that comes with it: the section took no actor at
+all, so an administrator's import rewrote somebody else's capability claims — which decide whether
+that machine is a routing candidate — and the owner's edit trail stayed empty. The 2026-10-31 answer
+keeps the surface owner-or-admin and fixes the trail: an entry naming a server you do not own is
+**applied**, and each one that moved a row produces a `serveredit` line naming the scope and the flags,
+the same sentence `PATCH /model-capabilities/{row_id}` writes, plus `server_edited_by_admin` to the
+owner. Nothing is recorded for the importer's own servers or for an entry that changed no flag, so
+re-importing a fleet's own document stays silent. Rights stay open because a restore has to be able to
+put a fleet's declarations back — a refusal would break the operation, while a record only makes it
+explainable afterwards. The counters do not distinguish the two cases; `admin_edited_foreign_server` in
+the log and the owner's trail do.
 
 **A new server's name is validated on import** (#207): it must be a slug and must not be an
 active server's name or a live account's username. A violating entry is skipped and logged

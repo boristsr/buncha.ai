@@ -49,7 +49,7 @@ from llm_router.capabilities import (
 )
 from llm_router.db import get_engine, get_session_factory
 from llm_router.main import app
-from llm_router.models import ConnectMode, Server, ServerModel, ShareScope, User
+from llm_router.models import ConnectMode, Server, ServerEdit, ServerModel, ShareScope, User
 from llm_router.names import public_id
 from llm_router.proxy.discovery import discover_server
 from llm_router.proxy.engines import normalize_capabilities
@@ -155,6 +155,12 @@ def _cleanup(server_ids: list[int]) -> None:
                     select(ServerModel).where(ServerModel.server_id == sid)
                 )).all():
                     await s.delete(row)
+                # #273: an overlay written on somebody else's row now leaves an edit row behind, and
+                # it references the server, so the trail goes before the server does.
+                for edit in (await s.exec(
+                    select(ServerEdit).where(ServerEdit.server_id == sid)
+                )).all():
+                    await s.delete(edit)
                 srv = await s.get(Server, sid)
                 if srv:
                     await s.delete(srv)

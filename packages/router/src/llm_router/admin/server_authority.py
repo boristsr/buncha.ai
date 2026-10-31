@@ -33,6 +33,10 @@ them: per-model generation defaults (`/model-params`) remain owner-or-admin — 
 quality, not how a machine is used — and now record an edit like any other foreign change. Per-model
 pricing was ordered strictly: `PRICE_RULE` below makes a row's owner the only actor who may set it,
 which is why this module carries that sentence even though prices live on model rows, not server rows.
+Per-model **capability overlays** were answered on 2026-10-31 (#273): kept owner-or-admin, applied and
+recorded, because a refusal would make a backup restore impossible while a record makes it explainable.
+`CAPABILITY_RULE` below says that in one wording; unlike the two sentences above it describes a right
+rather than refusing one, because there is nothing on that surface to refuse.
 """
 from __future__ import annotations
 
@@ -43,6 +47,7 @@ from typing import Any, cast
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from ..capabilities import DECLARED_SCOPE, PROTOCOLS_SCOPE
 from ..logging_config import get_logger, redact_url
 from ..models import (
     ModelAccessMode,
@@ -94,6 +99,25 @@ PRICE_RULE = (
     "charged and how a virtual strategy's cost tie-break ranks the row, so it belongs to the owner of "
     "that machine. An administrator may read every price and write the rows on servers they own; to "
     "stop a server without repricing it, disable it or take it out of rotation."
+)
+
+# The third foreign write onto a model row: the capability overlay (#64). The 2026-10-31 answer on
+# #273 kept it owner-or-admin rather than strict like a price, and the reasoning is the opposite of
+# the price case — some writes legitimately cross the owner boundary (restoring a backup is the one
+# the maintainer names), so the control is a visible record rather than a refusal: a refusal would
+# make a restore impossible, a record makes it explainable afterwards.
+#
+# This sentence therefore *describes* the right instead of refusing one — there is nothing on either
+# capability surface to refuse — and it exists so the REST docstring, the import section's log line
+# and the guide cannot each invent their own explanation of why an administrator's write is allowed
+# and then announced.
+CAPABILITY_RULE = (
+    "A model's capability overlay may be written by its server's owner or by an administrator (#273). "
+    "A declared tag outranks the engine's own answer and a door's observation in routing precedence, so "
+    "it changes what the cluster asks of that machine — which is why an administrator's write lands in "
+    "the server's edit history and is announced to its owner instead of passing unnoticed. Rights stay "
+    "open deliberately: re-importing a fleet's document has to be able to put those declarations back, "
+    "and the trail is what makes a restore explainable after the fact."
 )
 
 
@@ -507,6 +531,70 @@ def _print(value: Any) -> str:
         return json.dumps(value, separators=(",", ":"))
     except (TypeError, ValueError):  # a hand-edited blob must still be describable
         return str(value)
+
+
+def describe_capability_changes(
+    before: dict[str, Any], after: dict[str, Any], *, model: str
+) -> list[str]:
+    """What changed in one model's capability overlay, in words an owner can read (#273 D).
+
+    One sentence per scope, because the two scopes are different claims of different weight:
+    ``declared`` is the operator's word and outranks every observation when routing reads the row,
+    while a door's map is something a probe saw on one wire. An owner reading their card has to see
+    which of the two an administrator rewrote, and which door when it is a door.
+
+    A scope that changed nothing contributes nothing, and an unchanged overlay contributes nothing at
+    all — re-importing a document that already matches the fleet is not an event worth announcing,
+    the same rule `describe_param_changes` and `record_edit` apply to a no-op. The model id is named
+    in every sentence for the same reason as there: a server's trail mixes server-level changes with
+    per-model ones, and "capability tags changed" on a three-model machine is not actionable.
+    """
+    if before == after:
+        return []
+    out = [_overlay_scope_sentence(
+        before.get(DECLARED_SCOPE) or {}, after.get(DECLARED_SCOPE) or {},
+        noun="declared capability tags", model=model)]
+    doors_before = before.get(PROTOCOLS_SCOPE) or {}
+    doors_after = after.get(PROTOCOLS_SCOPE) or {}
+    for door in sorted(set(doors_before) | set(doors_after)):
+        out.append(_overlay_scope_sentence(
+            doors_before.get(door) or {}, doors_after.get(door) or {},
+            noun=f"observed capability flags on the {door} door", model=model))
+    return [line for line in out if line]
+
+
+def _overlay_scope_sentence(
+    before: dict[str, bool], after: dict[str, bool], *, noun: str, model: str
+) -> str:
+    """One overlay scope's difference as one sentence: what moved, what was added, what went away.
+
+    Explicit `false` is said as `false` rather than as a removal, because the two mean different
+    things to routing (#64): a stored `false` excludes the model from a request that needs that
+    capability, while an absent key only ranks it last. An owner reading this line must be able to
+    tell those apart, so a key that was dropped is named without a value and a key turned off is
+    named with `false`.
+    """
+    if before == after:
+        return ""
+    if not after:
+        return f"cleared the {noun} of model '{model}'"
+    if not before:
+        listed = ", ".join(f"{k} {_print(after[k])}" for k in sorted(after)[:5])
+        more = f" (+{len(after) - 5} more)" if len(after) > 5 else ""
+        return f"set the {noun} of model '{model}': {listed}{more}"
+    changed = [f"{k} {_print(before[k])} → {_print(after[k])}"
+               for k in sorted(before.keys() & after.keys()) if before[k] != after[k]]
+    added = [f"{k} {_print(after[k])}" for k in sorted(after.keys() - before.keys())]
+    removed = [f"{k}" for k in sorted(before.keys() - after.keys())]
+    parts: list[str] = []
+    if changed:
+        parts.append(", ".join(changed[:5])
+                     + (f" (+{len(changed) - 5} more)" if len(changed) > 5 else ""))
+    if added:
+        parts.append(f"added {', '.join(added[:5])}")
+    if removed:
+        parts.append(f"removed {', '.join(removed[:5])}")
+    return f"changed the {noun} of model '{model}': " + "; ".join(parts)
 
 
 def params_applied_summary(model: str, moved: list[str]) -> list[str]:
