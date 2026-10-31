@@ -9,6 +9,7 @@ until ``--apply`` says so.
 from __future__ import annotations
 
 import json
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -670,3 +671,20 @@ def test_a_code_span_that_wraps_across_two_lines_is_lifted_whole():
     assert guarded.prose.count("[[P") == 1, "the second paragraph is not part of it"
     assert "Next paragraph." in guarded.prose
 
+
+
+def test_the_repo_root_is_on_sys_path_for_the_suite() -> None:
+    """#256: this file imports the repo-root `scripts` package, and nothing else makes it importable.
+
+    There is no `tests/__init__.py`, so pytest's default `prepend` import mode puts `tests/` on
+    `sys.path`, and `tests/conftest.py` does not touch the path. Without `[tool.pytest.ini_options]
+    pythonpath = ["."]` collection of this module aborts with `ModuleNotFoundError: No module named
+    'scripts'` — and a collection failure means **zero tests run**, not a red suite. The assertion is
+    cheap and lives here because that failure is invisible from inside any run that worked around it
+    (`python -m pytest`, or an explicit `PYTHONPATH=.`), which is exactly how it survived #109.
+    """
+    pyproject = tomllib.loads((Path(__file__).resolve().parents[1] / "pyproject.toml").read_text())
+    options = pyproject["tool"]["pytest"]["ini_options"]
+    assert "." in options.get("pythonpath", []), (
+        "pythonpath must include the repo root: `uv run pytest` and `make test` cannot import `scripts`"
+    )

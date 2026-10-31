@@ -30,6 +30,11 @@ dev = [
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+# #256: `tests/test_docwriter.py` imports the repo-root `scripts` package, and nothing else puts the
+# root on sys.path — pytest's `prepend` mode inserts `tests/` (there is no `tests/__init__.py`), and
+# `tests/conftest.py` does not touch sys.path. Without this, the documented `uv run pytest` aborts in
+# collection with `ModuleNotFoundError: No module named 'scripts'` and ZERO tests run.
+pythonpath = ["."]
 
 # --- Linting / type-checking (added for extra validation) ---
 [tool.ruff]
