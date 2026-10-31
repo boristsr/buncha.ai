@@ -32,7 +32,7 @@ error responses**. Everything below maps to a concrete setting or code path.
 | Client key (`sk-lr-…`) | once, at creation | SHA-256 hash | plaintext is never persisted |
 | Admin API token (`lr-admin-…`) | once, at creation | SHA-256 hash | Bearer auth for the admin REST API |
 | Tunnel token (`tun-…`) | once, in the agent command | SHA-256 hash | per-server, regenerable |
-| Upstream engine API key | never again | Fernet-encrypted at rest | encrypted with `engine_secret`; the stored value names its key id |
+| Upstream engine API key | never again | Fernet-encrypted at rest | encrypted with `engine_secret`; the stored value names its key id. For a tunnel server it is decrypted per request and delivered to that row's **own** agent over the tunnel — deliberate, see below |
 | Gotify app token | never | environment variable only | env-only by design (#110), sent as the `X-Gotify-Key` header — see §5 (#274) |
 | Session cookie (`lr_session`) | n/a | signed, not stored | itsdangerous `URLSafeTimedSerializer`, payload = user id + session epoch |
 | CSRF token (`lr_csrf`) | n/a | double-submit cookie + form field | guards SSR forms only |
@@ -43,6 +43,29 @@ only as a hash (or encrypted, for upstream keys). The prefixed tokens — admin 
 tunnel token — are `secrets.token_bytes(32)` encoded base64url without padding
 (`security.new_token`); the bootstrap password, an ephemeral `session_secret` and the CSRF token use
 `secrets.token_urlsafe`. There is no "reveal" endpoint.
+
+### Why a tunnel server is handed its engine key over the tunnel (#283, won't fix)
+
+For a tunnel server the router decrypts `engine_api_key_enc` per request and the credential travels
+inside the `req` frame to that row's agent, which relays it to the local engine. That is deliberate,
+and reviewing it again should not re-file the ticket. Three reasons:
+
+- **The inference host already holds the credential.** An engine that requires a key is started with
+  that key on the host that serves it (`vllm --api-key`, LM Studio's API-key setting). Delivering it
+  to the agent adds a second reader on the machine that already has it, not a new machine.
+- **Only the row's owner can receive it.** #243 made `engine_url`, the stored engine key and
+  `regenerate-token` owner-only (`admin/server_authority.py`), so no other actor — an admin included
+  — can mint the tunnel credential that would carry the key. An admin can still stop the server,
+  because `revoke` mints nothing.
+- **Rotation stays central.** Editing the key on the Settings page takes effect on the next request,
+  with no agent restart. Giving the agent its own `ENGINE_API_KEY` would move rotation to a restart on
+  every inference host and split one credential's authority across two places.
+
+The agent does not persist or log it: `llm_agent/client.py` drops hop-by-hop headers and the only log
+on that path, `proxy_error`, records the exception text rather than the headers. What this design does
+*not* cover is a tunnel whose own link is plaintext — see `LLM_ROUTER_PUBLIC_URL` in
+`docs/deployment.md`, which is what makes generated agent commands `wss://`, and #284 for warning about
+unencrypted engine URLs in direct mode.
 
 ### Two secrets, one job each (#247)
 
