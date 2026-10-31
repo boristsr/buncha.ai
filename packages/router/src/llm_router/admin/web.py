@@ -91,6 +91,7 @@ from ..security import (
     verify_password,
 )
 from ..settings_runtime import (
+    POSTURE_SETTINGS,
     RUNTIME_SETTINGS,
     SETTING_LABELS,
     SettingPolicyError,
@@ -3209,11 +3210,26 @@ async def models_page(
 
 # --------------------------------------------------------------------------- settings (§10.1, §6.2)
 # Settings surfaced as a dedicated "Tunnel command & deployment" card, with help text.
+# `allow_private_engine_urls` used to sit here: it is an admission question about what this router
+# may dial, so #279 moved it to the Security posture card beside the other two posture keys.
 _DEPLOYMENT_SETTINGS: dict[str, str] = {
     "agent_container_name": "Base container name in the generated agent command. The server's name and its unique id are appended to it, so two servers sharing a friendly name still get different names, and characters docker would not accept in a container name are replaced with dashes.",
     "agent_image": "Docker image the tunnel agent runs (docker run … <image>).",
     "public_url": "This router's public address, used for two generated things: the wss://…/tunnel URL a tunnel agent dials back to, and the base URL the copy-paste client snippets tell a client to call. Leave blank to use the address you browsed the page as; a local address is used when there is no request to read it from.",
+}
+
+# Security posture (#279): three keys whose value decides what this router accepts from a client or
+# agrees to dial out to, rather than how hard it works. They get their own card because the answer to
+# "may I move this?" differs here — changing one on this page is your decision about this box, while
+# importing someone else's config document is not permission, so that path refuses a loosening
+# unless the call acknowledges it. The card's own paragraph carries the rule once, so each tooltip
+# below stays about what its knob does.
+_POSTURE_SETTINGS: dict[str, str] = {
+    # Kept verbatim from the deployment card: the wording is #277's, and the posture rule is the
+    # card's prose rather than a caveat appended to three tooltips.
     "allow_private_engine_urls": "Allow a direct-mode server's engine URL to point at a private or loopback address. On by default, because this router exists to dial your own engines — turning it off means an engine on the same machine or on your network can no longer be added. Addresses that are never a legitimate engine target, such as a cloud instance's metadata address, are refused either way. Checked whenever an engine URL is saved.",
+    "cookie_secure": "Mark session/CSRF cookies as Secure. Turn on when the router is served over HTTPS so cookies are never sent over plain HTTP.",
+    "trust_forwarded_for": "Read the client address from the leftmost X-Forwarded-For header instead of the direct TCP peer. Enable only behind a trusted reverse proxy, or clients can forge it. The address this decides is what the client IP allow list and the sign-in and sign-up caps are keyed on.",
 }
 
 # Account signup gate, surfaced as its own card so it is easy to find.
@@ -3290,8 +3306,8 @@ _ROUTING_HELP: dict[str, str] = {
     "score_w_node": "How much a server's node type moves its routing score, and what it favours depends on who is asking: a high-priority key prefers fast hardware and avoids slow nodes, a low-priority key prefers slow nodes that still have slots free, and a medium key gives node type no weight. Raising this weight makes whichever preference applies stronger.",
     "node_fast_tps_threshold": "Used only for a server whose node type is auto: its EWMA throughput (tokens/sec) at or above this reads as a fast node, below it as a slow one. Pick the type explicitly on the server and this threshold is ignored.",
     "response_state_ttl_s": "How long Responses-API sticky-routing state is kept, so follow-up calls in a conversation return to the same server.",
-    "cookie_secure": "Mark session/CSRF cookies as Secure. Turn on when the router is served over HTTPS so cookies are never sent over plain HTTP.",
-    "trust_forwarded_for": "Read the client address from the leftmost X-Forwarded-For header instead of the direct TCP peer. Enable only behind a trusted reverse proxy, or clients can forge it.",
+    # `cookie_secure` and `trust_forwarded_for` moved out of this table into the Security posture
+    # card's `_POSTURE_SETTINGS` (#279), so their prose lives there now.
     # Failed-sign-in guard (#244): the panel is the control plane, so these four knobs are the
     # only thing between an attacker and a guessed password.
     "login_fail_threshold": "How many failed sign-ins against one username, inside the window below, start slowing further attempts down. Guessing names that are not accounts is counted the same way. A correct sign-in clears the count, so mistyping a password twice costs nothing.",
@@ -3365,7 +3381,7 @@ _NOTIFY_KEYS = frozenset(_NOTIFY_TOGGLES) | frozenset(_NOTIFY_SETUP) | frozenset
 # renders its description.
 _SETTING_HELP: dict[str, str] = {
     **_ROUTING_HELP, **_BRANDING_SETTINGS, **_DEPLOYMENT_SETTINGS, **_ACCOUNT_SETTINGS,
-    **_NOTIFICATION_HELP,
+    **_POSTURE_SETTINGS, **_NOTIFICATION_HELP,
     # The allow-list card has its own prose paragraph, so this only adds what that paragraph does
     # not say: the scope boundary that keeps a wrong entry from locking the operator out.
     "ip_allowlist": "Entries may be separated by lines, commas or spaces, and a bare address becomes a CIDR range covering only that host. Applies to /v1 only. Once the list has any entry, a request whose address the router cannot work out is refused rather than waved through.",
@@ -3458,11 +3474,13 @@ _ROUTING_GROUPS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
         ("request_log_retention_days", "retention_interval_s"),
     ),
     (
-        "security", "Security & session",
-        "Cookie flags, how the router reads the client address behind a reverse proxy, and the guards "
-        "on failed sign-ins (#244) and on sign-up submissions (#290).",
-        ("cookie_secure", "trust_forwarded_for", "login_fail_threshold", "login_fail_window_s",
-         "login_backoff_max_s", "login_ip_limit_per_min", "signup_ip_limit_per_min"),
+        "security", "Sign-in & sign-up guards",
+        "What guessing a password or flooding the sign-up form costs (#244, #290): how many failures "
+        "start slowing an account down, how long the delay runs, and what one source address may do "
+        "a minute. The cookie flag and the client-address rule are on the Security posture card above "
+        "(#279) — those three are posture, not throttling.",
+        ("login_fail_threshold", "login_fail_window_s", "login_backoff_max_s",
+         "login_ip_limit_per_min", "signup_ip_limit_per_min"),
     ),
 )
 
@@ -3553,6 +3571,12 @@ async def settings_page(
     branding = [_field(k) for k in _BRANDING_SETTINGS]
     deployment = [_field(k) for k in _DEPLOYMENT_SETTINGS]
     account = [_field(k) for k in _ACCOUNT_SETTINGS]
+    # #279: the posture card's controls carry the value this router treats as protected, read from
+    # `POSTURE_SETTINGS` rather than restated here, so the page cannot drift from the rule the config
+    # importer applies. `at_risk` is the same comparison the refusal makes, shown as a chip.
+    posture = [{**_field(k), "hardened": POSTURE_SETTINGS[k],
+                "at_risk": bool(getattr(settings, k)) != POSTURE_SETTINGS[k]}
+               for k in _POSTURE_SETTINGS]
     # #205: one card per routing group. #251 splits each group at its advanced keys: what is left
     # keeps its card on the default page, and the demoted keys are collected into the Advanced card
     # in the same group order. A group whose every key is demoted moves wholesale — heading, blurb
@@ -3576,7 +3600,7 @@ async def settings_page(
     # to be editable, so it lands in a trailing "Other" card instead of vanishing from the page.
     claimed = {"ip_allowlist"} | set(_DEPLOYMENT_SETTINGS) | set(_ACCOUNT_SETTINGS) | set(
         _BRANDING_SETTINGS
-    ) | _NOTIFY_KEYS | {k for _, _, _, keys in _ROUTING_GROUPS for k in keys}
+    ) | set(_POSTURE_SETTINGS) | _NOTIFY_KEYS | {k for _, _, _, keys in _ROUTING_GROUPS for k in keys}
     ungrouped = [_field(key) for key in RUNTIME_SETTINGS if key not in claimed]
     notify_toggles = [{**_field(key), "label": label} for key, label in _NOTIFY_TOGGLES.items()]
     notify_setup = [_field(key) for key in _NOTIFY_SETUP]
@@ -3600,7 +3624,8 @@ async def settings_page(
     session_epoch = await current_epoch(db)
     return render(
         request, "settings.html", user=user,
-        branding=branding, deployment=deployment, account=account, groups=groups,
+        branding=branding, deployment=deployment, account=account, posture=posture,
+        groups=groups,
         advanced=advanced, advanced_count=sum(len(a["fields"]) for a in advanced),
         ungrouped=ungrouped,
         notify_toggles=notify_toggles, notify_setup=notify_setup,

@@ -13,6 +13,12 @@ Whole documents are written atomically (#259): ``apply_runtime_settings`` valida
 key against a staging copy of the effective settings and only then writes, so a refused
 write leaves nothing live. The single-key helpers below stay for the surfaces that act on
 one key at a time — the per-field Reset and the config importer's tolerant skip.
+
+Three keys are **security posture** rather than tuning (`POSTURE_SETTINGS` below, #279): the
+runtime write paths keep accepting them in either direction, because an operator editing the
+Settings page or `PUT /settings` on this router is making that router's own decision, while the
+bulk config document — which travels between machines — refuses a laxing move unless the call
+acknowledges it (`posture_move` is what that importer consults).
 """
 from __future__ import annotations
 
@@ -158,6 +164,76 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     # load. (The project repo link is the fixed REPO_URL constant, not a runtime setting.)
     "server_name": (str, None, None),
 }
+
+
+# --------------------------------------------------------------------------- security posture (#279)
+# Three of these keys are not tuning: their value decides what the router accepts from a client or
+# agrees to dial out to, so moving one is a security decision rather than a preference.
+# `RUNTIME_SETTINGS` cannot say that — it types and bounds a value, and every value here is a legal
+# bool — so the direction rule lives beside the registry instead of inside it.
+#
+# The hardened value is stated per key because these three do not share a safe direction:
+# `cookie_secure` is safer on (cookies stop crossing plain HTTP) while `allow_private_engine_urls`
+# and `trust_forwarded_for` are safer off (an engine outside the private tier, and a client address
+# read from a header the caller controls, are both things a router should not do by default).
+POSTURE_SETTINGS: dict[str, bool] = {
+    "cookie_secure": True,
+    # Off is the hardened value: with it on, the SSRF guard (#277) lets a direct-mode server point
+    # at a private or loopback address, which is what this router exists for — but it also lets an
+    # imported entry aim an engine at an internal host nothing else would have added.
+    "allow_private_engine_urls": False,
+    # Off is the hardened value: with it on, `X-Forwarded-For` is believed, and that address is what
+    # the client IP allow list and the sign-in/sign-up caps are keyed on (§11, `net.py`).
+    "trust_forwarded_for": False,
+}
+
+# One sentence for every refusal, so the import's log line, its counters and the docs cannot drift
+# apart — the #243 pattern in `admin/server_authority.py`, where a scripted caller must learn its
+# change did not land from the response rather than from a diff later.
+POSTURE_RULE = (
+    "This key is security posture, not tuning (#279): a config document is an artifact admins "
+    "export from one box and import onto another, so permission to loosen posture must not travel "
+    "inside the document that loosens it. Acknowledge it on the call instead — "
+    "?acknowledge_posture=true on POST /admin/api/v1/config — which applies the change, reports the "
+    "keys it moved with their old and new values, and logs and notifies the move. Or drop the key "
+    "from the document and this router keeps its own value."
+)
+
+
+def posture_loosening(key: str, value: Any) -> tuple[bool, bool] | None:
+    """The (current, proposed) pair when writing ``value`` would loosen this router's posture.
+
+    None means "nothing to refuse": a key that is not posture, a value that already equals what this
+    router has — which is what keeps re-importing the same document a no-op (§10.2's idempotence)
+    rather than a refusal — and a move towards the hardened value, which is never refused because
+    hardening a fleet with one document is the use this route exists for, and blocking it would push
+    operators towards editing the file by hand instead.
+
+    The value is coerced first, exactly as the write itself coerces it, so a document that says
+    ``"false"`` and one that says ``false`` are judged the same way. A value that cannot be coerced
+    returns None: the write's own bounds or type error says more about the caller's mistake than
+    this rule would, and the importer already reports it as `config_setting_skipped`.
+    """
+    hardened = POSTURE_SETTINGS.get(key)
+    if hardened is None:
+        return None
+    try:
+        proposed = bool(_coerce(key, value))
+    except (KeyError, ValueError, TypeError):
+        return None
+    current = bool(getattr(get_settings(), key, False))
+    if proposed in (current, hardened):
+        return None
+    return (current, proposed)
+
+
+def posture_refusal(key: str, current: bool, proposed: bool) -> str:
+    """The refusal sentence for one laxing move: the key, both values, why, and how to force it."""
+    hardened = POSTURE_SETTINGS[key]
+    return (
+        f"{key} is {current} here and the document proposes {proposed} (#279). "
+        f"{POSTURE_RULE} The hardened value for {key} is {hardened}."
+    )
 
 
 def env_var_name(key: str) -> str:

@@ -940,7 +940,8 @@ For a hostile-admin or multi-tenant deployment:
    `_BACKOFF_MAX_S`, `_IP_LIMIT_PER_MIN`, #244) and read the Users page's **Failed sign-ins** panel
    after any restart or deploy — it is where a run against the panel shows up.
 8. Configure `ip_allowlist` to restrict `/v1` to known client ranges (and set
-   `trust_forwarded_for=true` when behind a reverse proxy).
+   `trust_forwarded_for=true` when behind a reverse proxy — believing a header the caller controls is
+   the lax direction, so doing it through a config document needs the acknowledgement in item 12).
 9. Run the router as the non-root container user (uid/gid `10001`) with a dedicated data volume.
 10. Probe the live deployment for a served env file with the load tool's security mode —
    `uv run python -m scripts.loadtest secprobe --base-url "$BASE" --json-out secprobe.jsonl` — which
@@ -952,3 +953,15 @@ For a hostile-admin or multi-tenant deployment:
     (`LLM_ROUTER_MCP_AUTH_TOKEN`, #272) and a `LLM_ROUTER_MCP_ALLOWED_HOSTS` list for any wildcard
     bind. Without the first the process refuses to start, which is the point: its tools mint tunnel
     tokens.
+12. Do not let a config document decide this box's posture (#279). `GET /config` exports
+    `cookie_secure`, `allow_private_engine_urls` and `trust_forwarded_for` with the rest of the
+    runtime settings, so replaying someone's export onto a hardened instance would take its
+    protections off in a call that answers 200. A row that moves one of those three the **lax** way is
+    refused — skipped, counted as `posture_skipped`, logged as `config_posture_skipped` naming both
+    values — while the rest of the document applies. Acknowledge it on the call
+    (`?acknowledge_posture=true`) when you mean the loosening, and the move lands with its old and new
+    values reported in the response, the log and a `config_posture_changed` notification. Tightening
+    needs no acknowledgement, so pushing a hardened baseline out to a fleet is the ordinary case.
+    `PUT /admin/api/v1/settings` and the Settings page accept either direction — there the operator is
+    deciding about the router in front of them — and the page groups the three keys on a **Security
+    posture** card that tags any one currently running unprotected.

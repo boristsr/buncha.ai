@@ -37,7 +37,7 @@ from sqlmodel import select
 from structlog.testing import capture_logs
 
 from llm_router import models
-from llm_router.admin.config_io import _apply_settings
+from llm_router.admin.config_io import _apply_settings, import_result
 from llm_router.auth.keys import KeyPrincipal, anonymous_principal, clear_key_cache
 from llm_router.auth.tokens import generate_client_key, hash_token
 from llm_router.config import Settings, get_settings
@@ -470,7 +470,7 @@ def test_a_config_import_skips_the_key_and_keeps_the_reason():
     """One refused key must not fail a whole import (§10.2), but skipping keyless access is not
     the same kind of skip as a typo'd key: the log line has to carry the reason, or an operator
     reading an imported document cannot tell the two apart."""
-    result = {"settings": 0}
+    result = import_result(model_sections=False)
     with capture_logs() as logs:
         asyncio.run(_apply_settings({ANON_KEY: True, "server_name": "imported"}, result))
 
@@ -480,6 +480,11 @@ def test_a_config_import_skips_the_key_and_keeps_the_reason():
     skips = [e for e in logs if e["event"] == "config_setting_skipped"]
     assert [e["key"] for e in skips] == [ANON_KEY]
     assert ANON_GUARD_KEY in skips[0]["reason"]
+    # #279's refusal is a different kind of skip, and neither key here is posture: the policy refusal
+    # above must not read as a protection being withheld, or an operator chasing one will hunt the
+    # other.
+    assert result["posture_skipped"] == 0 and result["posture_applied"] == 0
+    assert not [e for e in logs if e["event"] == "config_posture_skipped"]
 
 
 # --------------------------------------------------------------------------- what a keyless caller may reach

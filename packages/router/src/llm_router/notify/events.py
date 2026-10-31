@@ -22,6 +22,10 @@ delivers them:
 - ``credentials_invalidated_by_admin``: an administrator retired another account's admin tokens and
   inference keys by resetting its password with the opt-in box ticked (#288), naming the actor and
   counting what stopped. The durable copy of the same fact is the ``accountedit`` row.
+- ``config_posture_changed``: a bulk config import moved a security-posture setting — cookie
+  ``Secure`` flags, the SSRF guard's private-target permission, believing ``X-Forwarded-For`` —
+  because the call acknowledged the loosening (#279). Names the actor and each key's old and new
+  value. Refused keys do not fire it: nothing moved.
 
 Provider-facing contract: every event satisfies the ``NotifyEvent`` protocol
 (``event_name``, ``payload()``, ``headline()``). Providers code against the protocol,
@@ -200,6 +204,50 @@ class CredentialsInvalidatedByAdmin:
             f"'{self.username}': {self.tokens} admin token(s) and {self.keys} client key(s) "
             f"invalidated by admin '{self.actor_name}'"
         )
+
+
+@dataclass(frozen=True)
+class ConfigPostureChanged:
+    """A bulk config import moved a security-posture setting (#279).
+
+    `POST /admin/api/v1/config` applies a document an operator exported from another box, and three
+    of its settings rows are posture rather than tuning — whether cookies carry `Secure`, whether a
+    direct-mode engine may point at a private address, whether `X-Forwarded-For` is believed. A
+    laxing move is refused by default; this event fires only on the path an operator forced with
+    ``?acknowledge_posture=true``, because a fleet-wide push that moved posture is exactly the fact
+    an account watching for changes should hear about, and the caller's response is the only other
+    place it appears.
+
+    It names who ran the import and each key with the value it moved from and to. No document, no
+    server fields, no secrets: the event says what stopped being protected, not how to reproduce the
+    import that did it.
+    """
+
+    actor_name: str
+    # key → (value before, value after), in the order the document carried them.
+    changes: dict[str, tuple[bool, bool]]
+
+    @property
+    def event_name(self) -> str:
+        return "config_posture_changed"
+
+    def payload(self) -> dict[str, object]:
+        return {
+            "actor_name": self.actor_name,
+            # Every one of these moves was forced, so the acknowledgement is part of the fact rather
+            # than a hint: an event that reads like an accident is worse than one that says so.
+            "acknowledged": True,
+            "changes": [
+                {"key": key, "from": before, "to": after}
+                for key, (before, after) in self.changes.items()
+            ],
+        }
+
+    def headline(self) -> str:
+        moved = "; ".join(
+            f"{key} {before} → {after}" for key, (before, after) in self.changes.items()
+        )
+        return f"Security posture changed by admin '{self.actor_name}': {moved}"
 
 
 @dataclass(frozen=True)

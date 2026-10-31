@@ -69,8 +69,12 @@ def test_settings_page_surfaces_deployment_fields():
         page = c.get("/settings")
     assert page.status_code == 200
     assert "Tunnel command" in page.text
-    for key in ("agent_container_name", "agent_image", "public_url", "allow_private_engine_urls"):
+    for key in ("agent_container_name", "agent_image", "public_url"):
         assert key in page.text
+    # #279: the SSRF toggle left this card — it is posture, so it shares the Security posture card
+    # with the other two keys, on the same page.
+    assert "Security posture" in page.text
+    assert "allow_private_engine_urls" in page.text
     # The account-signup gate is surfaced on the same page.
     assert "Account signup" in page.text
     assert "allow_public_signup" in page.text
@@ -86,14 +90,15 @@ def test_settings_page_is_grouped_into_section_cards():
         _login(c)
         page = c.get("/settings")
     assert page.status_code == 200
-    # Each labelled group is its own card — the original five plus the groups that keep a setting
-    # on the default page — and the Advanced card is one more.
+    # Each labelled group is its own card: the six dedicated ones (the allow list, branding,
+    # deployment, key encryption, sessions, signup) plus #279's Security posture card, the groups that
+    # keep a setting on the default page, and the Advanced card.
     default_groups = sum(
         1 for _n, _t, _b, ks in web_module._ROUTING_GROUPS
         if any(k not in web_module._ADVANCED_KEYS for k in ks)
     )
     assert default_groups < len(web_module._ROUTING_GROUPS), "expected a group to move wholesale"
-    assert page.text.count('class="settings-section"') >= 5 + default_groups + 1
+    assert page.text.count('class="settings-section"') >= 7 + default_groups + 1
     # Every group's table is wrapped for horizontal scroll, wherever its heading ended up. (Jinja
     # escapes the '&' in a group title, hence the entity in the heading lookup.)
     for _name, title, _blurb, _keys in web_module._ROUTING_GROUPS:

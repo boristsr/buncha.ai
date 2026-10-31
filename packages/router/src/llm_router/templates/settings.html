@@ -90,6 +90,59 @@
                 placeholder="192.168.0.0/16&#10;203.0.113.7">{{ allowlist | join('\n') }}</textarea>
     </section>
 
+    {# #279: the three keys whose value decides what this router accepts from a client, or agrees to
+       dial out to, rather than how hard it works. They get their own card because the rule that
+       governs them is not the rule that governs a tuning knob — and that rule is stated once here,
+       rather than three times inside three tooltips. #}
+    <section class="settings-section">
+      <h2>Security posture</h2>
+      <p class="muted">
+        Three settings that decide what this router accepts from a client, or agrees to dial out to,
+        rather than how hard it works. Moving one on this page is your decision about
+        <strong>this</strong> box, and it takes effect like any other setting.
+        A bulk config document is a different case: <code>GET /config</code> exports these three
+        values with the rest of the router's settings, so replaying a document onto another instance
+        would carry its protections with it. A document that would take any of the three <em>off</em>
+        the value below is therefore <strong>refused</strong> by <code>POST /admin/api/v1/config</code>:
+        that row is skipped and reported by name while everything else in the document still applies.
+        Moving a key <em>to</em> its protected value is never refused, and a key already at the value
+        the document names changes nothing. To apply a loosening on purpose, acknowledge it on the
+        call — <code>?acknowledge_posture=true</code> — which applies it and reports each key's old and
+        new value in the response, the log, and a notification event.
+      </p>
+      <p class="muted">
+        A key whose current value is not the protected one is tagged <em>protection off</em>. Defaults
+        differ per key on purpose: private engine addresses are allowed out of the box because this
+        router exists to dial your own engines, while cookies are not marked Secure until you serve
+        over HTTPS.
+      </p>
+      <div class="deployment-grid">
+        {% for f in posture %}
+          <div class="deployment-field">
+            <div class="field-head">
+              <label for="{{ f.key }}">
+                <strong>{{ f.label }}</strong>
+                {% if f.overridden %}<span class="tag">overridden</span>{% endif %}
+                {% if f.at_risk %}<span class="tag tag-danger">protection off</span>{% endif %}
+              </label>
+              {{ tip(f) }}
+            </div>
+            <select id="{{ f.key }}" name="{{ f.key }}">
+              <option value="true" {% if f.value %}selected{% endif %}>true</option>
+              <option value="false" {% if not f.value %}selected{% endif %}>false</option>
+            </select>
+            <div class="field-foot">
+              <small class="muted">env default: <code>{{ 'true' if f.default else 'false' }}</code> ·
+                protected value: <code>{{ 'true' if f.hardened else 'false' }}</code></small>
+              {% if f.overridden %}
+                <button type="button" class="link" onclick="resetSetting('{{ f.key }}')">Reset to env</button>
+              {% endif %}
+            </div>
+          </div>
+        {% endfor %}
+      </div>
+    </section>
+
     <section class="settings-section">
       <h2>Branding</h2>
       <p class="muted">
@@ -126,8 +179,9 @@
         The agent image and its container-name base shape the Docker command generated for a tunnel server.
         The public URL is that command's callback address, and the base the client-config page advertises.
         Neither needs a restart: a command generated after an edit carries the new values.
-        'Allow private engine URLs' is a separate question — whether a direct-mode server may point at a
-        private or loopback engine address.
+        Whether an engine may point at a private or loopback address used to be asked on this card: it
+        is a security question rather than a deployment detail, so it now sits on the Security posture
+        card above (#279).
       </p>
       <div class="deployment-grid">
         {% for f in deployment %}

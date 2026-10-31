@@ -15,6 +15,7 @@ detector heuristic (detector.py).
 from __future__ import annotations
 
 from .events import (
+    ConfigPostureChanged,
     CredentialsInvalidatedByAdmin,
     LoginStorm,
     NotifyEvent,
@@ -28,6 +29,7 @@ from .manager import NotificationManager, emit, get_manager, notification_loop
 from .providers import GotifyProvider, LogProvider, NotificationProvider, maybe_register_gotify
 
 __all__ = [
+    "ConfigPostureChanged",
     "CredentialsInvalidatedByAdmin",
     "GotifyProvider",
     "LogProvider",

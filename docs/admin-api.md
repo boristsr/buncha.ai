@@ -1027,8 +1027,12 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   warm-handoff gate (`warm_*`, #103/#180/#181), failover
   and scoring (`failover_backoff_s`, `score_w_*`, `node_fast_tps_threshold`), access and sharing
   (`allow_public_signup`, `signup_auto_approve`, `ip_allowlist`, `trust_forwarded_for`,
-  `allow_private_engine_urls`, `allow_anonymous_access` — security-relevant and deliberately
-  editable without a restart; keyless access is refused while the keyless address cap is 0, #208),
+  `allow_private_engine_urls`, `cookie_secure`, `allow_anonymous_access` — security-relevant and
+  deliberately editable without a restart; keyless access is refused while the keyless address cap is
+  0, #208). Three of them — `trust_forwarded_for`, `allow_private_engine_urls`, `cookie_secure` — are
+  **security posture**: either direction is accepted on this route and on the Settings page, because
+  there the operator is deciding about this router, while `POST /config` refuses a document that would
+  loosen them unless the call acknowledges it (#279, §6).
   the failed-sign-in guard on the admin panel (`login_fail_threshold`, `login_fail_window_s`,
   `login_backoff_max_s`, `login_ip_limit_per_min`, #244 — tightened during an incident without a
   restart, per `docs/security.md` §4), the sign-up address cap (`signup_ip_limit_per_min`, #290 —
@@ -1061,7 +1065,9 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   One event has no switch of its own: `signup_storm` (#290) is not in `_EVENT_FLAGS`, so the master
   `notify_enabled` switch and the per-minute storm guard are what can suppress it, and
   `signup_ip_limit_per_min=0` stops it at the source — a throttle that cannot silence its own warning
-  while it is still refusing traffic. Notification **secrets** are env-only
+  while it is still refusing traffic. Neither is `config_posture_changed` (#279): the move it reports
+  is one the operator forced, so no per-event switch could honestly silence it — `notify_enabled=false`
+  is the only way to stop it, and that stops every event. Notification **secrets** are env-only
   by design — Gotify's `LLM_ROUTER_NOTIFY_GOTIFY_URL` / `_TOKEN` never become Setting rows and are
   never readable through the admin API or pages (deployment.md's variable table).
 - Also runtime-editable: the health loop (`health_check_interval_s`, `health_failure_threshold`) and the
@@ -1268,7 +1274,7 @@ Bulk, idempotent, **additive** configuration — ideal for declarative agent wor
 
 - `GET /config?format=json|yaml` — export the config surface (never secrets or ephemeral state).
 - `POST /config?format=json|yaml` — apply a config document. Creates missing entries and updates
-  mutable fields; **never deletes**. Three behaviours an agent has to know before it trusts an import:
+  mutable fields; **never deletes**. These behaviours an agent has to know before it trusts an import:
   - **the document is capped at 2 MiB** (#258), refused with 413 `Config document exceeds the 2 MB
     import limit` before it is read, so an oversized or crafted document never reaches `yaml.safe_load`.
     A fleet export is a few hundred KB, so a real import is nowhere near the bound.
@@ -1284,6 +1290,54 @@ Bulk, idempotent, **additive** configuration — ideal for declarative agent wor
   - **an import-created server defaults `max_concurrent` to 8** (`_apply_servers`) while
     `POST /servers` defaults it to 1 (`schemas/admin.py:140`). Pass the field explicitly when a fleet
     is being declared.
+  - **three settings rows are security posture, not tuning** (#279): `cookie_secure`,
+    `allow_private_engine_urls` and `trust_forwarded_for` are refused when a document would move them
+    the lax way, unless the call acknowledges it. That refusal is the only case where an import
+    declines a row it could legally write, so it is spelled out below.
+
+**The document carries security posture (#279).** `GET /config` exports the runtime settings this
+router runs with, and three of those keys are not tuning: their value decides what the router accepts
+from a client or agrees to dial out to — whether session cookies carry `Secure`, whether a direct-mode
+engine may point at a private or loopback address, whether `X-Forwarded-For` is believed instead of the
+direct TCP peer. A document is an artifact admins export from one box and replay onto another, so
+permission to loosen a protection must not travel inside the file that loosens it: a row that would
+take one of the three **off its protected value** (`cookie_secure: true`, the other two `false`) is
+**refused**. That row is skipped, counted as `posture_skipped`, and logged as `config_posture_skipped`
+naming the key, the value this router has, and the value the document proposed — while every other row
+of the document still applies, as every other refusal here does. Refusing one key never fails the
+import.
+
+Two directions are *not* refused: **tightening** (a document that hardens a fleet is exactly what this
+route is for), and a row whose value already matches this router, which keeps re-importing the same
+document a no-op. To apply a loosening deliberately, acknowledge it **on the call** —
+`?acknowledge_posture=true`, beside `format` — never inside the document:
+
+```bash
+curl -s -X POST "${AUTH[@]}" -H "Content-Type: application/json" \
+  "$BASE/admin/api/v1/config?acknowledge_posture=true" -d "$DOC"
+```
+
+The forced path applies those rows and announces the move three ways, because a fleet-wide push that
+turned a protection off should be visible to more than the account that ran it:
+
+- `posture_applied` and `posture_changed` in the response — the latter maps each key to the value it
+  moved from and to. `posture_applied` is a subset of `settings`, while `posture_skipped` rows are
+  counted nowhere else, so `settings` never reads as though a refused protection had been applied.
+- a `config_posture_changed` warning line carrying the key, both values and `acknowledged=true`.
+- a `config_posture_changed` notification event naming the actor and every key moved.
+
+Settings are applied **before** the server entries on purpose: an imported engine URL is validated
+against the SSRF guard as it stands, so forcing `allow_private_engine_urls` on is what lets a
+document's private-address engines be admitted at all, and refusing it is what keeps them skipped.
+The first-boot `data/config.yaml` seed gets no acknowledgement — that file is written on the machine
+it seeds — and a fresh box's environment defaults are the lax ones, so a normal seed still sets every
+key it names.
+
+The rule is scoped to the config importer. `PUT /admin/api/v1/settings` and the Settings page accept
+either direction, because there the operator is deciding about *this* router rather than replaying
+another machine's state; the page groups the three keys on a **Security posture** card that states the
+rule and tags a key whose live value is not the protected one.
+
 
 Document shape (`version: 2`):
 
@@ -1403,7 +1457,9 @@ The same builder seeds the system on first boot from `data/config.yaml` — exce
 3. Create a server (`POST /servers`); for tunnel mode, run the returned `docker_command` on the host.
 4. Poll `GET /servers/{id}` until `routable: true` before sending traffic.
 5. Gate with `enable`/`disable`; rotate with `regenerate-token`; remove with `DELETE`.
-6. For bulk/declarative setup, use `POST /config` (additive) instead of many single calls.
+6. For bulk/declarative setup, use `POST /config` (additive) instead of many single calls — and read
+   its counters, because a refused row is reported rather than silently dropped. That includes the
+   three posture keys it will not loosen without `?acknowledge_posture=true` (#279).
 7. Treat every `*_token` / `key` / `docker_command` secret as shown-once — store it at creation.
 8. If an engine cannot report a capability its endpoint does not carry — a vLLM launch flag, or an
    oMLX host that publishes nothing — declare it with `PATCH /model-capabilities/{row_id}`;

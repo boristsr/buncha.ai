@@ -446,6 +446,7 @@ async def export_config(
 async def import_config(
     request: Request,
     format: str = "json",
+    acknowledge_posture: bool = False,
     admin: User = Depends(require_admin),
 ) -> dict:
     """Apply a config document: additive, idempotent, and never destructive (admin only).
@@ -464,10 +465,25 @@ async def import_config(
     applies, so an exported fleet stays re-importable. Answers per-section counters — `settings`,
     `servers_created`, `servers_updated`, `servers_skipped`, `profiles_created`,
     `profiles_updated`, `costs_updated`, `costs_skipped`, `capabilities_updated`,
-    `capabilities_skipped`. A skipped price entry names a server this instance does not have, a
-    model no engine has advertised onto it yet (#253), or a server this account does not own (#243 —
+    `capabilities_skipped`, `posture_applied`, `posture_skipped`, `posture_changed`. A skipped price
+    entry names a server this instance does not have, a model no engine has advertised onto it yet
+    (#253), or a server this account does not own (#243 —
     a price is the server owner's to set, and this route is otherwise a door around that rule):
     re-import once the fleet is online, with the owning account running the import.
+
+    **The document carries security posture (#279).** `GET /config` exports the runtime settings this
+    router runs with, including `cookie_secure`, `allow_private_engine_urls` and
+    `trust_forwarded_for`, so an export is a statement about the box it came from and importing one
+    onto a hardened box would take its protections off in a call that answers 200. Such a laxing move
+    is therefore **refused**: the row is skipped, counted as `posture_skipped`, and logged as
+    `config_posture_skipped` naming the key, its current value and the value proposed — while the
+    rest of the document applies, as every other refusal here does. Tightening a key
+    (`cookie_secure=true`, the other two `false`) is never refused, and a key whose value already
+    matches is a no-op. To apply a loosening deliberately, acknowledge it **on the call** —
+    `?acknowledge_posture=true`, beside `format` — not inside the document, so the permission never
+    travels with the artifact it loosens. The forced path applies the rows, returns
+    `posture_applied` and `posture_changed` (each key with its old and new value), logs
+    `config_posture_changed`, and emits a `config_posture_changed` notification event.
     """
     # #258: the document used to be read without any bound and handed straight to `yaml.safe_load`,
     # which is where size actually costs CPU and memory. An admin sent it, so this is hygiene rather
@@ -490,4 +506,4 @@ async def import_config(
         raise HTTPException(status_code=422, detail=f"Invalid {format} config: {exc}") from exc
     if not isinstance(cfg, dict):
         raise HTTPException(status_code=422, detail="Config document must be an object")
-    return await apply_config(cfg, admin_id=admin.id)
+    return await apply_config(cfg, admin_id=admin.id, acknowledge_posture=acknowledge_posture)

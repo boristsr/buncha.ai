@@ -195,7 +195,7 @@ def test_the_page_puts_it_in_the_security_card_not_the_catch_all():
         _sign_in_as_admin(c)
         page = c.get("/settings").text
         assert 'name="signup_ip_limit_per_min"' in page
-        card = page.split("<h2>Security &amp; session</h2>")[1].split("</section>")[0]
+        card = page.split("<h2>Sign-in &amp; sign-up guards</h2>")[1].split("</section>")[0]
         assert 'name="signup_ip_limit_per_min"' in card
         assert 'name="login_ip_limit_per_min"' in card
         assert "<h2>Other</h2>" not in page

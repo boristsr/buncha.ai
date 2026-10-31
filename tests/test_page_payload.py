@@ -79,11 +79,16 @@ KB = 1024
 # #290 made it 145.5 KB (148,956 bytes): one more row in the Security card, whose tooltip is the whole
 # explanation of why the sign-up cap charges before validating and refunds on success — the two facts an
 # operator needs to judge whether to tighten it during a spam run.
+# #279 made it 148.0 KB (151,518 bytes): the Security posture card. Three rows moved out of the
+# deployment and security cards into it, so the growth is its own two paragraphs — the sentence that a
+# config document cannot loosen these keys, and the sentence saying which key is currently running
+# without its protection. Neither is expendable: a reader who cannot see the rule on the page where the
+# knob lives will assume the knob is the whole story.
 REVIEW_BUDGETS: dict[str, int] = {
     "/servers": 140 * KB,
     "/model-params": 139 * KB,
     "/model-costs": 56 * KB,
-    "/settings": 146 * KB,
+    "/settings": 150 * KB,
 }
 
 # Lines that hold nothing but spaces or tabs, as a share of the page. That is the specific residue of a

@@ -46,8 +46,14 @@ from ..models import (
     VirtualStrategy,
 )
 from ..names import SLUG_HINT, is_slug
+from ..notify import ConfigPostureChanged, emit
 from ..proxy.ssrf import EngineUrlVerdict, note_insecure_transport, validate_engine_url
-from ..settings_runtime import SettingPolicyError, set_runtime_setting
+from ..settings_runtime import (
+    SettingPolicyError,
+    posture_loosening,
+    posture_refusal,
+    set_runtime_setting,
+)
 from .name_checks import server_name_taken
 from .server_authority import (
     PRICE_RULE,
@@ -278,20 +284,85 @@ async def build_config(db: AsyncSession) -> dict[str, Any]:
 
 
 # --------------------------------------------------------------------------- import sections
-async def _apply_settings(section: Any, result: dict[str, int]) -> None:
+def import_result(*, model_sections: bool = True) -> dict[str, Any]:
+    """The counter document an import reports, built in one place.
+
+    Both callers use it — `apply_config`, and the first-boot `data/config.yaml` seed, which runs no
+    price or capability section and so asks for `model_sections=False`. One builder is what keeps a
+    counter from existing in one path and being missing in the other: `_apply_settings` increments
+    the #279 posture counters on every key it inspects, so a partial document would raise mid-import
+    rather than report a skip.
+    """
+    result: dict[str, Any] = {
+        "settings": 0,
+        "servers_created": 0,
+        "servers_updated": 0,
+        "servers_skipped": 0,
+        "profiles_created": 0,
+        "profiles_updated": 0,
+        # #279: `posture_applied` is a subset of `settings` — a forced posture row is both — while
+        # `posture_skipped` rows are counted nowhere else, so `settings` never reads as though a
+        # refused protection had been applied. `posture_changed` maps key → (value before, after).
+        "posture_applied": 0,
+        "posture_skipped": 0,
+        "posture_changed": {},
+    }
+    if model_sections:
+        result["costs_updated"] = 0
+        result["costs_skipped"] = 0
+        result["capabilities_updated"] = 0
+        result["capabilities_skipped"] = 0
+    return result
+
+
+async def _apply_settings(section: Any, result: dict[str, Any], *, acknowledge_posture: bool = False) -> None:
+    """Apply the document's `settings` rows, one at a time, skipping what this router refuses.
+
+    `acknowledge_posture` (#279) is what says whether a laxing move of a posture key may land. A
+    document is an artifact an operator exports from one box and imports onto another, so a
+    protection being switched off must not ride inside the file that switches it off: without the
+    acknowledgement on this call, a row that would move `cookie_secure`, `allow_private_engine_urls`
+    or `trust_forwarded_for` the lax way is counted as `posture_skipped`, logged as
+    `config_posture_skipped`, and left alone while every other row still applies — the same
+    field-by-field shape #243's reduce-only rule uses on servers below. Forcing it applies the row
+    and records the move with its old and new values, which `apply_config` then logs and notifies.
+
+    Tightening is never refused, and a row whose value already matches this router is a no-op: both
+    are what keep one document usable as a hardening tool and re-importable as an idempotent one.
+    """
+    log = get_logger("config")
     for key, value in (section or {}).items():
+        key = str(key)
+        move = posture_loosening(key, value)
+        if move is not None and not acknowledge_posture:
+            before, after = move
+            result["posture_skipped"] += 1
+            log.warning(
+                "config_posture_skipped", key=key, current=before, proposed=after,
+                acknowledged=False, reason=posture_refusal(key, before, after),
+            )
+            continue
         try:
-            await set_runtime_setting(str(key), value)
+            applied = await set_runtime_setting(key, value)
             result["settings"] += 1
         except SettingPolicyError as exc:
             # #208's pair rule is the one refusal whose reason is worth keeping: an import that
             # skips keyless access because the address cap is 0 is otherwise indistinguishable from
             # a typo'd key.
-            get_logger("config").warning(
-                "config_setting_skipped", key=str(key), reason=str(exc)
-            )
+            log.warning("config_setting_skipped", key=key, reason=str(exc))
         except (KeyError, ValueError, TypeError):
-            get_logger("config").warning("config_setting_skipped", key=str(key))
+            log.warning("config_setting_skipped", key=key)
+        else:
+            if move is not None:
+                before, _proposed = move
+                result["posture_applied"] += 1
+                # The value the write actually stored, not the document's: `_coerce` decides what
+                # "on", "1" and true all mean, and the announce has to say what really changed.
+                result["posture_changed"][key] = (before, bool(applied))
+                log.warning(
+                    "config_posture_changed", key=key, current=before, proposed=bool(applied),
+                    acknowledged=True,
+                )
 
 
 def _entry_changes(entry: dict[str, Any], name: str, log) -> ServerChanges:
@@ -677,7 +748,9 @@ async def _apply_capabilities(
         result["capabilities_updated"] += len(rows)
 
 
-async def apply_config(cfg: dict[str, Any], *, admin_id: int) -> dict[str, int]:
+async def apply_config(
+    cfg: dict[str, Any], *, admin_id: int, acknowledge_posture: bool = False
+) -> dict[str, Any]:
     """Apply an imported config document. Additive/idempotent; returns per-section counts.
 
     The counts distinguish what landed from what was refused: `costs_skipped` and
@@ -685,27 +758,39 @@ async def apply_config(cfg: dict[str, Any], *, admin_id: int) -> dict[str, int]:
     a server that is not registered here, or a model no engine has advertised onto it yet. A price
     entry naming a server this account does not own is refused the same way (#243). Nothing
     is deleted, and re-importing once the fleet is online applies the refused entries instead.
+
+    `acknowledge_posture` (#279) is the caller's own statement that it means a loosening: without
+    it a settings row that would take `cookie_secure`, `allow_private_engine_urls` or
+    `trust_forwarded_for` off its hardened value is refused, counted as `posture_skipped`, and
+    reported by name, while everything else in the document still applies. With it, the move lands
+    and is announced three ways — `posture_changed` in the response with each key's old and new
+    value, a `config_posture_changed` warning line, and a `config_posture_changed` event on the
+    notification bus — because a fleet-wide push that turned a protection off should be visible to
+    more than the account that ran it.
+
+    Settings are applied before the server entries on purpose: an imported row is validated against
+    the guard as it stands, so forcing `allow_private_engine_urls` on is what lets a document's
+    private-address engines be admitted at all, and refusing it is what keeps them skipped.
     """
-    result = {
-        "settings": 0,
-        "servers_created": 0,
-        "servers_updated": 0,
-        "servers_skipped": 0,
-        "profiles_created": 0,
-        "profiles_updated": 0,
-        "costs_updated": 0,
-        "costs_skipped": 0,
-        "capabilities_updated": 0,
-        "capabilities_skipped": 0,
-    }
+    result = import_result()
     # Settings first (each override manages its own session), then the rest in one session.
-    await _apply_settings(cfg.get("settings"), result)
+    await _apply_settings(cfg.get("settings"), result, acknowledge_posture=acknowledge_posture)
     factory = get_session_factory()
+    actor_name: str | None = None
     async with factory() as db:
         await _apply_servers(db, cfg.get("servers"), admin_id, result)
         await _apply_virtual(db, cfg.get("virtual_profiles"), admin_id, result)
         await _apply_costs(db, cfg.get("model_costs"), result, actor_id=admin_id)
         await _apply_capabilities(db, cfg.get("model_capabilities"), result)
+        if result["posture_changed"]:
+            # The event names who did it, so a notice about someone else's machine losing a
+            # protection is attributable rather than anonymous. Same account the server sections
+            # already act as, read once here because nothing else in this path needs the row.
+            actor = await db.get(User, admin_id)
+            actor_name = actor.username if actor is not None else f"id {admin_id}"
+    if result["posture_changed"]:
+        emit(ConfigPostureChanged(actor_name=actor_name or f"id {admin_id}",
+                                  changes=dict(result["posture_changed"])))
     return result
 
 
@@ -725,21 +810,22 @@ async def _table_empty(model) -> bool:
         return not (await db.exec(select(model))).all()
 
 
-async def seed_config_from_yaml() -> dict[str, int]:
-    """Seed settings/servers/virtual profiles from ``data/config.yaml`` on first boot only."""
+async def seed_config_from_yaml() -> dict[str, Any]:
+    """Seed settings/servers/virtual profiles from ``data/config.yaml`` on first boot only.
+
+    The seed gets no posture acknowledgement (#279): this file is written on the machine it seeds,
+    by whoever owns that machine, so refusing a row that would take a protection off is the right
+    answer rather than an obstacle — and the environment is that box's own statement of intent. A
+    row whose value already matches the environment is not a move at all, so a normal seed of a
+    fresh box still sets everything it names.
+    """
     cfg = _load_yaml(get_settings())
     if not cfg:
         return {}
     log = get_logger("config")
-    result = {
-        "settings": 0,
-        "servers_created": 0,
-        "servers_updated": 0,
-        "servers_skipped": 0,
-        "profiles_created": 0,
-        "profiles_updated": 0,
-        "costs_updated": 0,
-    }
+    # No price or capability counters: a first boot has no discovered rows to attach either to, so
+    # both sections are skipped here by design and only round-trip through `POST /config`.
+    result = import_result(model_sections=False)
 
     if cfg.get("settings") and await _table_empty(Setting):
         await _apply_settings(cfg["settings"], result)
