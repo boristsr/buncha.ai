@@ -111,6 +111,10 @@ is read, so an oversized request is refused with 413 instead of being buffered i
            "type": "invalid_request_error", "param": null, "code": "request_too_large"}}
 ```
 
+The ceiling is named in the unit a reader reads it in — `64 MB` at or above 1 MiB, `4 KB` for a cap
+set below it from the environment — and the realtime frame refusal quotes the same number (#271):
+both surfaces enforce this one setting, so two doors cannot answer two different ceilings.
+
 A request that arrives with **no client key** is held to `anonymous_max_request_body_bytes`
 (default **1 MiB**, runtime-editable) instead — #208's size bound on the public door, and the
 router's only request-size limit that differs by caller. It applies only while

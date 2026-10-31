@@ -853,6 +853,16 @@ async def test_realtime_bad_frames_error_but_do_not_kill_the_session():
             await ws.send(json.dumps({"type": "response.create", "input": "x" * 5000}))
             err = (await _recv(ws))["error"]
             assert err["code"] == "request_too_large"
+            # #271: the sentence has to quote the cap that was actually enforced. This door used to
+            # print `max(1, cap // 1 MiB) MB`, so a 4 KiB cap answered "1 MB" — a client that
+            # believed it kept sending 4 KiB frames it would be refused for, and the operator's own
+            # setting contradicted the refusal.
+            assert "4 KB limit" in err["message"], err["message"]
+
+            settings.max_request_body_bytes = 2 * 1_048_576  # the MB band of the same formatter
+            await ws.send(json.dumps({"type": "response.create", "input": "y" * 2_200_000}))
+            err = (await _recv(ws))["error"]
+            assert err["code"] == "request_too_large" and "2 MB limit" in err["message"], err["message"]
 
             events = await _turn(ws, input="still fine")
             assert events[-1]["type"] == "response.completed"

@@ -85,7 +85,7 @@ from .eligibility import (
     model_is_available,
     resolve_candidates_full,
 )
-from .errors import OpenAIAPIError
+from .errors import OpenAIAPIError, fmt_cap
 from .protocols import ANTHROPIC, OPENAI, parse_protocols
 from .requirements import Requirements, requirements_for
 from .route_gaps import GAP_ENDPOINT, GAP_ERROR_BODY, route_gaps
@@ -927,18 +927,6 @@ async def _sticky_choices(db: AsyncSession, state: ResponseState, principal: Key
 
 
 # --------------------------------------------------------------------------- dispatch
-def _fmt_cap(limit: int) -> str:
-    """The cap in the unit a reader reads it in: MB at or above 1 MB, KB below it (§7).
-
-    Both caps are whole-MiB settings at their documented bounds, but `max_request_body_bytes` can be
-    set lower from the environment, and a message that rounds a 4 KiB limit up to "1 MB" tells the
-    client a ceiling three orders of magnitude larger than the one it hit.
-    """
-    if limit >= 1_048_576:
-        return f"{max(1, limit // 1_048_576)} MB"
-    return f"{max(1, limit // 1024)} KB"
-
-
 def _body_too_large(limit: int, *, anonymous: bool) -> OpenAIAPIError:
     """The refusal for a body over the ceiling that applies to *this* request.
 
@@ -946,9 +934,11 @@ def _body_too_large(limit: int, *, anonymous: bool) -> OpenAIAPIError:
     keyless one, because presenting a credential really does lift it; without that the answer reads
     like a hard ceiling on the model and the client gives up. The shape stays OpenAI's
     (`invalid_request_error`, `request_too_large`, 413) — the Anthropic door maps to the same code
-    and status (§7), so both doors say the same thing in their own envelope.
+    and status (§7), so both doors say the same thing in their own envelope. The cap is phrased by
+    `errors.fmt_cap`, the same formatter the realtime frame refusal uses (#271), so the two surfaces
+    cannot drift apart again.
     """
-    cap = _fmt_cap(limit)
+    cap = fmt_cap(limit)
     if anonymous:
         return OpenAIAPIError(
             413, f"Request body exceeds the {cap} limit for requests without a client key",

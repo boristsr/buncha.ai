@@ -37,6 +37,21 @@ _ANTHROPIC_BY_STATUS: dict[int, tuple[int, str]] = {
 }
 
 
+def fmt_cap(limit: int) -> str:
+    """The cap in the unit a reader reads it in: MB at or above 1 MB, KB below it (§7).
+
+    Shared by the HTTP body cap and the realtime frame cap (#271) because the two surfaces enforce
+    the *same* setting, `max_request_body_bytes`, and a client that is told two different ceilings by
+    two different doors has nowhere to go. Both caps are whole-MiB settings at their documented
+    bounds, but `max_request_body_bytes` can be set lower from the environment, and a message that
+    rounds a 4 KiB limit up to "1 MB" tells the client a ceiling three orders of magnitude larger
+    than the one it hit.
+    """
+    if limit >= 1_048_576:
+        return f"{max(1, limit // 1_048_576)} MB"
+    return f"{max(1, limit // 1024)} KB"
+
+
 class OpenAIAPIError(Exception):
     """Raised inside routing to short-circuit with an OpenAI-format response."""
 

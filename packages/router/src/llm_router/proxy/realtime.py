@@ -63,7 +63,7 @@ from ..net import client_ip, ip_in_allowlist
 from ..routing.priority import parse_request_priority, priority_rank
 from ..routing.scheduler import acquire_slot
 from .eligibility import resolve_candidates_full
-from .errors import OpenAIAPIError
+from .errors import OpenAIAPIError, fmt_cap
 from .ratelimit import (
     check_authenticated_ip_rate,
     check_key_rate,
@@ -300,8 +300,13 @@ async def realtime_ws(websocket: WebSocket) -> None:
             raw = await websocket.receive_text()
             if len(raw.encode("utf-8")) > settings.max_request_body_bytes:
                 # The same body cap as the HTTP surface (§7); the session survives a bad frame.
+                # The ceiling is quoted with the shared formatter (#271): this door enforced
+                # `max_request_body_bytes` but printed `max(1, cap // 1 MiB) MB`, so a 4 KiB cap
+                # answered "1 MB" and a client that believed it kept sending frames it would be
+                # refused for, while an operator reading the refusal against their own setting saw
+                # a contradiction. The HTTP door already said the truth.
                 await _send_error(session, OpenAIAPIError(
-                    413, f"Event exceeds the {max(1, settings.max_request_body_bytes // 1_048_576)} MB limit",
+                    413, f"Event exceeds the {fmt_cap(settings.max_request_body_bytes)} limit",
                     "invalid_request_error", code="request_too_large",
                 ))
                 continue

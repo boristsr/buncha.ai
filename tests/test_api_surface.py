@@ -43,6 +43,7 @@ from llm_router.models import (
     ShareScope,
     User,
 )
+from llm_router.proxy import errors, router
 from llm_router.proxy.discovery import discover_server
 from llm_router.routing.log_writer import flush_logs
 from llm_router.routing.metrics import metrics_registry
@@ -641,6 +642,9 @@ async def test_oversized_body_is_refused_before_buffering():
                 )
                 assert big.status_code == 413
                 assert big.json()["error"]["code"] == "request_too_large"
+                # #271: the HTTP door names the cap it enforced. The realtime door used to print a
+                # rounded-up "1 MB" for the same setting; one formatter now answers both.
+                assert "4 KB limit" in big.json()["error"]["message"]
 
                 small = await client.post(
                     "/v1/chat/completions",
@@ -651,6 +655,22 @@ async def test_oversized_body_is_refused_before_buffering():
             settings.max_request_body_bytes = original
     finally:
         await _shutdown(engine, router)
+
+
+def test_the_two_surfaces_quote_one_cap_formatter() -> None:
+    """#271: one setting is enforced by two doors, so the ceiling they name has one source.
+
+    `max_request_body_bytes` bounds an HTTP body and a realtime frame alike. The HTTP door had the
+    formatter, the realtime door had its own rounded-up `// 1_048_576 MB`, and a 4 KiB cap therefore
+    answered two different ceilings depending on which door a client knocked on.
+    """
+    assert errors.fmt_cap(4096) == "4 KB"
+    assert errors.fmt_cap(1_048_576) == "1 MB"  # the band boundary, inclusive
+    assert errors.fmt_cap(64 * 1_048_576) == "64 MB"
+    assert errors.fmt_cap(0) == "1 KB", "never '0 KB', which reads as a cap of nothing"
+    assert "4 KB limit" in router._body_too_large(4096, anonymous=False).message
+    assert "4 KB limit for requests without a client key" in router._body_too_large(
+        4096, anonymous=True).message
 
 
 async def test_responses_retrieve_cancel_and_delete():
