@@ -5,6 +5,7 @@ server-side, so an unchecked URL could pivot the router into internal networks o
 cloud instance-metadata endpoint. This module validates a URL before it is stored:
 
 * the scheme must be ``http`` or ``https``;
+* the URL must carry no credentials — no ``user:password@`` userinfo (#275);
 * the URL must be one the transport can parse — the guard asks httpx, the same library that will
   later dial the URL, so nothing that cannot be dialed is stored as if it could (#260);
 * the host must resolve (DNS-resolved IPs are checked, not just the literal string);
@@ -72,11 +73,27 @@ def validate_engine_url(url: str, *, allow_private: bool = True) -> None:
     ``allow_private`` mirrors ``Settings.allow_private_engine_urls``: when True (the
     default for a self-hosted router) private / loopback targets are permitted; when
     False they are rejected. Always-blocked ranges are rejected either way.
+
+    This is a **save-time** guard, so a row written before it refused something keeps working
+    unchanged — the router still dials it, and discovery and the edit record report its URL without
+    the credentials (#275). Re-saving that row is what removes the stored password.
     """
     parsed = urlparse(url)
     if parsed.scheme not in ("http", "https"):
         raise ValueError(
             f"engine_url scheme must be http or https (got {parsed.scheme or 'none'})"
+        )
+    # Credentials in a URL are a stored password (#275). `urlparse` puts userinfo in
+    # `username`/`password` and `hostname` silently drops it, so the host checks below never saw it,
+    # and httpx then sent it as Basic auth on every proxied request. From there the string is copied
+    # into the database, the config export operators paste into git and issue trackers, the server's
+    # edit record, a notification payload, and httpx's own request-line log. Nothing here can mask a
+    # password that is already stored, so the honest place to refuse it is the door: the three save
+    # surfaces (REST create/PATCH, the SSR form, the config import) all call this, with no new call
+    # site. The engine's own credential has a proper channel — the API key field, encrypted at rest.
+    if parsed.username or parsed.password:
+        raise ValueError(
+            "engine_url must not carry credentials; set an engine API key instead"
         )
     host = parsed.hostname
     if not host:

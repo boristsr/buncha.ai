@@ -425,6 +425,9 @@ class _FakeAgent:
         self._model_id = model_id
         self.mode = "ok"  # "ok" | "error" | "die_mid_stream"
         self.pre_frames: list[str] = []  # sent verbatim, right after the handshake
+        # What the agent claims its engine is. The router logs this value, so a test has to be able
+        # to hand it something the router's own save surfaces would have refused (#275).
+        self.hello_engine_url = "http://127.0.0.1:1"
         self.connected = asyncio.Event()
         self.task: asyncio.Task | None = None
 
@@ -434,7 +437,7 @@ class _FakeAgent:
     async def _run(self) -> None:
         async with connect(self._uri, additional_headers={"Authorization": f"Bearer {self._token}"},
                            close_timeout=2) as ws:
-            await _send_frame(ws, {"type": "hello", "engine_url": "http://127.0.0.1:1"})
+            await _send_frame(ws, {"type": "hello", "engine_url": self.hello_engine_url})
             welcome = json.loads(await ws.recv())
             if welcome.get("type") != "welcome":
                 raise RuntimeError(f"tunnel handshake did not complete: {welcome}")
@@ -898,6 +901,42 @@ async def test_a_real_disconnect_still_tears_the_tunnel_down() -> None:
         assert not registry.is_online(server_id)
     finally:
         if agent.task is not None and not agent.task.done():
+            agent.task.cancel()
+        router_server.should_exit = True
+        try:
+            await asyncio.wait_for(router_task, timeout=5)
+        except (TimeoutError, asyncio.CancelledError, Exception):
+            pass
+
+
+async def test_the_tunnel_hello_never_prints_its_credentials() -> None:
+    """The agent names its own engine URL, so the startup line strips it (#275).
+
+    A tunnel row's `engine_url` never passes the direct-mode guard — the agent dials the engine, not
+    the router — so an agent pointed at `http://user:password@engine` reports a password in its
+    `hello`, and `tunnel_connected` used to print it into the startup record, where a log shipper
+    picks it up. The row is unaffected by the save-time guard; only the reporting changes.
+    """
+    router_port = _free_port()
+    router_server, router_task = await _start(router_app, router_port)
+    server_id, token, _key = await _tunnel_row("tunnel-hello", max_concurrent=2)
+    agent = _FakeAgent(f"ws://127.0.0.1:{router_port}/tunnel", token, f"hello-{server_id}")
+    agent.hello_engine_url = "http://agentuser:url-pass-7Gm2@127.0.0.1:1"
+    agent.start()
+
+    try:
+        with capture_logs() as events:
+            await asyncio.wait_for(agent.connected.wait(), timeout=15)
+
+        rendered = json.dumps(events)
+        assert "url-pass-7Gm2" not in rendered, rendered
+        assert "agentuser" not in rendered, rendered
+        connected = [e for e in events if e.get("event") == "tunnel_connected"]
+        assert len(connected) == 1, [e.get("event") for e in events]
+        assert connected[0]["engine_url"] == "http://127.0.0.1:1", connected[0]
+        assert connected[0]["server_id"] == server_id
+    finally:
+        if agent.task is not None:
             agent.task.cancel()
         router_server.should_exit = True
         try:

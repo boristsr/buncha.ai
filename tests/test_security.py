@@ -807,3 +807,87 @@ def test_existing_argon2_cffi_hashes_stay_valid_after_the_swap():
     assert verify_password(legacy, "pre-swap-password") is True
     assert verify_password(legacy, "nope") is False
     assert needs_rehash(legacy) is False
+
+
+# --------------------------------------------------------------------------- credentials in an engine URL (#275)
+_CRED_URL = "http://enguser:url-pass-7Gm2@127.0.0.1:59999"
+_DEAD_ENGINE = "http://127.0.0.1:59999"
+
+
+def test_ssrf_refuses_credentials_in_an_engine_url():
+    """`http://user:password@engine` is a stored password, not a host (#275).
+
+    `urlparse` puts the credentials in `username`/`password` and `hostname` silently drops them, so
+    the address checks never saw them and the guard passed. The refusal is ahead of the DNS and
+    httpx-parsing checks on purpose: a URL that carries a credential is refused without the router
+    resolving or dialing anything.
+    """
+    for url in (_CRED_URL, "https://user:pw@engine.invalid/", "http://user@127.0.0.1:59999",
+                # a percent-encoded password is still a password
+                "http://u:p%40ss@127.0.0.1:59999"):
+        for allow_private in (True, False):
+            with pytest.raises(ValueError, match="credentials"):
+                validate_engine_url(url, allow_private=allow_private)
+
+    # A URL that merely *looks* unusual still saves: this must not become a blanket "no @ anywhere"
+    # rule, or every Basic-auth-shaped host someone once typed becomes undialable.
+    validate_engine_url(_DEAD_ENGINE, allow_private=True)
+    validate_engine_url("http://127.0.0.1:59999/v1/models", allow_private=True)
+    validate_engine_url("http://@127.0.0.1:59999", allow_private=True)  # an empty userinfo is no credential
+
+
+def test_credentials_are_refused_on_every_save_surface():
+    """Four surfaces write an engine URL, and all four call the same guard (#275).
+
+    Asserted per surface because the ticket's leak was the aggregate: the row, the config export,
+    the edit record and a notification all carried the password, so a guard that only covered the
+    REST API would still leak through the form and the import.
+    """
+    _ensure_admin()
+    with TestClient(app) as c:
+        _login(c)
+        csrf = c.cookies.get("lr_csrf")
+
+        created = c.post("/admin/api/v1/servers", json={
+            "name": "cred-create", "connect_mode": "direct", "engine_url": _CRED_URL,
+        })
+        assert created.status_code == 422, created.text
+        assert "credentials" in created.json()["detail"]
+        assert "url-pass-7Gm2" not in created.text, "the refusal must not echo the URL back"
+
+        base = c.post("/admin/api/v1/servers", json={
+            "name": "cred-base", "connect_mode": "direct", "engine_url": _DEAD_ENGINE,
+        })
+        assert base.status_code == 201, base.text  # a plain URL still saves
+        sid = base.json()["id"]
+
+        patched = c.patch(f"/admin/api/v1/servers/{sid}", json={"engine_url": _CRED_URL})
+        assert patched.status_code == 422, patched.text
+        assert "url-pass-7Gm2" not in patched.text
+        assert c.get(f"/admin/api/v1/servers/{sid}").json()["engine_url"] == _DEAD_ENGINE
+
+        form_created = c.post("/servers", data={
+            "csrf_token": csrf, "name": "cred-form", "connect_mode": "direct",
+            "engine_url": _CRED_URL,
+        })
+        assert "Unsafe engine URL" in form_created.text
+        assert "url-pass-7Gm2" not in form_created.text, "the flash must not reprint what was typed"
+        assert not any(s["name"] == "cred-form" for s in c.get("/admin/api/v1/servers").json())
+
+        form_edited = c.post(f"/servers/{sid}", data={
+            "csrf_token": csrf, "name": "cred-base", "engine_url": _CRED_URL,
+            "max_concurrent": "4", "node_type": "auto", "share_scope": "owner",
+        })
+        assert "Unsafe engine URL" in form_edited.text
+        assert "url-pass-7Gm2" not in form_edited.text
+        assert c.get(f"/admin/api/v1/servers/{sid}").json()["engine_url"] == _DEAD_ENGINE
+
+        imported = c.post("/admin/api/v1/config", json={"servers": [
+            {"name": "cred-import", "connect_mode": "direct", "engine_url": _CRED_URL},
+            {"name": "plain-import", "connect_mode": "direct", "engine_url": _DEAD_ENGINE},
+        ]})
+        assert imported.status_code == 200, imported.text
+        counters = imported.json()
+        assert counters["servers_created"] == 1 and counters["servers_skipped"] == 1, counters
+        exported = c.get("/admin/api/v1/config").json()
+        assert [s["name"] for s in exported["servers"] if "cred-" in s["name"]] == ["cred-base"]

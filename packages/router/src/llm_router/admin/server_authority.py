@@ -43,7 +43,7 @@ from typing import Any, cast
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from ..logging_config import get_logger
+from ..logging_config import get_logger, redact_url
 from ..models import (
     ModelAccessMode,
     NodeType,
@@ -414,7 +414,15 @@ def describe(before: dict[str, Any], changes: ServerChanges) -> list[str]:
         label = changes.display_name or "(none)"
         out.append(f"display label '{before['display_name'] or '(none)'}' to '{label}'")
     if changes.engine_url is not None and changes.engine_url != before["engine_url"]:
-        out.append(f"engine URL '{before['engine_url']}' to '{changes.engine_url}'")
+        # Reported without credentials (#275), mirroring how the engine API key above is reported as
+        # "replaced"/"cleared" rather than echoed. A row written before the guard refused userinfo
+        # (`http://user:password@engine.host`, which httpx sends as Basic auth) still exists, and this
+        # sentence is copied into `serveredit.changes_json`, shown on the server's edit page, and put
+        # on the notification bus — so echoing the stored URL would publish that password to all three.
+        out.append(
+            f"engine URL '{redact_url(before['engine_url'] or '')}' to "
+            f"'{redact_url(changes.engine_url)}'"
+        )
     if changes.max_concurrent is not None and changes.max_concurrent != before["max_concurrent"]:
         out.append(f"max concurrent {before['max_concurrent']} to {changes.max_concurrent}")
     if changes.node_type is not None and changes.node_type.value != before["node_type"]:

@@ -176,7 +176,7 @@ when a live **account** owns it (#207). A server registered without a name gets 
 | `name` | string \| null | `null` → generated | slug charset, unique among active servers **and live usernames** (#207); omitted or blank gets a generated `<Verb>-<Creature>` name, e.g. `Galloping-Goliath` |
 | `display_name` | string \| null | `null` | free-text label shown in the UI and analytics (#207, see 4.1a). Not a slug, not unique, never an id |
 | `connect_mode` | `tunnel` \| `direct` | `tunnel` | how the router reaches the engine |
-| `engine_url` | string | `http://127.0.0.1:8000` | the engine's OpenAI base URL |
+| `engine_url` | string | `http://127.0.0.1:8000` | the engine's OpenAI base URL. No credentials in it: `user:password@host` is a 422, and the engine's credential belongs in `upstream_api_key`, which is encrypted at rest (#275) |
 | `max_concurrent` | int 1–64 | `1` | concurrency cap on this engine |
 | `node_type` | `fast` \| `slow` \| `auto` | `auto` | node class for routing |
 | `share_scope` | `owner` \| `specific` \| `all` | `owner` | who may use it |
@@ -261,7 +261,8 @@ What "live" means depends on `connect_mode`:
 
 - **Direct mode** — the router dials `engine_url` itself. On create it runs an immediate
   health check that doubles as **model discovery**, so the response already reflects
-  reachability and the model catalog is populated. `engine_url` is SSRF-guarded.
+  reachability and the model catalog is populated. `engine_url` is SSRF-guarded and refuses a URL
+  that carries credentials (`http://user:pass@engine/…` → 422, #275).
 - **Tunnel mode** — the server row is created and a tunnel token minted, but the engine
   only becomes routable once the **agent process connects**. Run the returned
   `docker_command` on the inference host; the agent makes a single outbound WSS

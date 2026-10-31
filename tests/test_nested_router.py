@@ -15,6 +15,8 @@ degraded; only ``allow_nested_router`` routes it, as advertised.
 from __future__ import annotations
 
 import asyncio
+import json
+import logging
 import os
 import re
 import socket
@@ -27,8 +29,10 @@ from fastapi import APIRouter, FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 from sqlmodel import SQLModel, select
+from structlog.testing import capture_logs
 
 from llm_router.db import get_engine, get_session_factory
+from llm_router.logging_config import configure_logging
 from llm_router.main import app as router_app
 from llm_router.models import (
     ConnectMode,
@@ -661,3 +665,56 @@ def test_config_document_round_trips_the_nested_override():
         exported = client.get("/admin/api/v1/config").json()
         entry = next(e for e in exported["servers"] if e["name"] == name)
         assert entry["allow_nested_router"] is True  # and the export round-trips the opened gate
+
+
+# --------------------------------------------------------------------------- credentials in a stored URL (#275)
+def test_a_stored_engine_url_with_credentials_is_dialed_without_printing_them():
+    """A row written before the guard refused userinfo still dials, and says nothing about the password.
+
+    #275's measured leak was eleven discovery probes printed with the password in the URL — httpx's
+    INFO request line, plus discovery's own `engine_url=` field on the nested-router refusal. The row
+    is still dialled, because the credential check is a save-time rule and cannot retroactively
+    un-write a row; what changed is that both streams keep the credential out. Measured against a real
+    probe cycle, so the assertion that the upstream's fingerprint got cached proves the request went
+    out over the credentials.
+    """
+    class _LineCapture(logging.Handler):
+        """What the request-line logger actually writes — a level is not proof."""
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.lines: list[str] = []
+
+        def emit(self, record: logging.LogRecord) -> None:
+            self.lines.append(record.getMessage())
+
+    async def _go() -> tuple[bool, dict, list[dict], list[str], int]:
+        configure_logging("INFO")  # what the lifespan does; this module starts no router app
+        sink = _LineCapture()
+        logger = logging.getLogger("httpx")
+        logger.addHandler(sink)
+        port = _free_port()
+        upstream, task = await _start(_router_upstream_app(), port)
+        sid = await _mk_server(f"http://enguser:url-pass-7Gm2@127.0.0.1:{port}")
+        try:
+            with capture_logs() as events:
+                refused = await discover_server(sid)
+            return refused, await _facts(sid), list(events), sink.lines, port
+        finally:
+            logger.removeHandler(sink)
+            await _shutdown((upstream, task))
+
+    refused, facts, events, lines, port = asyncio.run(_go())
+
+    assert refused is False, "the nesting is still refused — credentials in the URL are not a pass"
+    assert facts["engine"] == EngineType.llm_router.value, (
+        "the probe reached the upstream over the credentials, so the stored row is still dialled"
+    )
+
+    rendered = json.dumps(events) + "\n" + "\n".join(lines)
+    assert "url-pass-7Gm2" not in rendered, rendered
+    assert "enguser" not in rendered, rendered
+
+    warned = [e for e in events if e.get("event") == "discovery_nested_router"]
+    assert len(warned) == 1, [e.get("event") for e in events]
+    assert warned[0]["engine_url"] == f"http://127.0.0.1:{port}", warned[0]

@@ -37,6 +37,7 @@ from fastapi.testclient import TestClient
 from sqlmodel import select
 
 from llm_router import models
+from llm_router.admin.server_authority import ServerChanges, describe, snapshot
 from llm_router.config import get_settings
 from llm_router.db import get_engine, get_session_factory
 from llm_router.genparams import stored_params
@@ -51,6 +52,7 @@ from llm_router.models import (
     ShareScope,
     User,
 )
+from llm_router.notify import ServerEditedByAdmin
 from llm_router.notify.manager import NotificationManager
 
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
@@ -882,3 +884,64 @@ def test_the_params_page_records_an_admin_s_save_copy_and_apply(monkeypatch):
                       data={"f_temperature": "0.9", "csrf_token": _csrf(o)},
                       follow_redirects=False).status_code == 303
         assert len(_edit_rows(sid)) == 3
+
+
+# --------------------------------------------------------------------------- credentials in a stored URL (#275)
+CRED_ENGINE = "http://enguser:url-pass-7Gm2@127.0.0.1:59999"
+
+
+def _seed_credential_url_server(owner_id: int) -> int:
+    """A row written *before* the guard refused credentials in `engine_url`.
+
+    Written straight to the database because no save surface accepts this shape any more — and a
+    row that already holds a password is exactly what the reporting surfaces have to cope with.
+    """
+    async def _go() -> int:
+        factory = get_session_factory()
+        async with factory() as session:
+            srv = Server(
+                owner_id=owner_id, name=f"cred-{uuid.uuid4().hex[:8]}",
+                connect_mode=ConnectMode.direct, engine_url=CRED_ENGINE,
+                model_access_mode="allowlist", model_selection_json=json.dumps(["alpha"]),
+            )
+            session.add(srv)
+            await session.commit()
+            await session.refresh(srv)
+            return srv.id
+
+    return asyncio.run(_go())
+
+
+def test_an_edit_line_never_names_the_password_in_a_stored_engine_url() -> None:
+    """#243 D's sentence is durable, rendered, and announced — so it must not carry a password.
+
+    `describe()`'s output is written into `serveredit.changes_json`, shown on the server's edit page,
+    and put on the `server_edited_by_admin` notification payload. A row written before #275 refused
+    `user:password@` holds a password in `engine_url`, so quoting the old URL verbatim published it
+    to all three at once. Now reported as host and path, the same way the engine API key line says
+    "replaced" rather than echoing the key.
+    """
+    with TestClient(app) as c:
+        _login(c)
+        admin = c.get("/admin/api/v1/me").json()["id"]
+
+    sid = _seed_credential_url_server(admin)
+
+    async def _go() -> list[str]:
+        factory = get_session_factory()
+        async with factory() as session:
+            srv = await session.get(Server, sid)
+            assert srv is not None
+            return describe(await snapshot(session, srv), ServerChanges(engine_url=DEAD_ENGINE))
+
+    lines = asyncio.run(_go())
+    named = [line for line in lines if line.startswith("engine URL")]
+    assert len(named) == 1, lines
+    assert "url-pass-7Gm2" not in named[0], named[0]
+    assert "enguser" not in named[0], named[0]
+    assert "http://127.0.0.1:59999" in named[0], named[0]  # which endpoint, without the credential
+    assert "url-pass-7Gm2" not in " ".join(lines), lines
+
+    event = ServerEditedByAdmin(server_id=sid, server_name="cred", actor_name="admin", changes=lines)
+    assert "url-pass-7Gm2" not in json.dumps(event.payload())
+    assert "url-pass-7Gm2" not in event.headline()

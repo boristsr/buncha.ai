@@ -435,6 +435,16 @@ of stored and failing every probe afterwards (#260) — resolves the host, and t
 address** against a block-list. It applies to server create, server update, and config import — not
 to rows you insert directly into the database.
 
+**No credentials in the URL (#275).** `http://user:password@engine.host` is refused:
+`engine_url must not carry credentials; set an engine API key instead`. A password written into a
+URL is a password the router then stores and copies everywhere the URL goes — the row, the config
+export operators paste into git and issue trackers, the server's edit record, a notification
+payload, and the outbound request log — and httpx sends it as Basic auth on every proxied request.
+The engine's credential has its own field, which is encrypted at rest and never exported. This is a
+save-time rule, so a row written before it keeps dialing: what changed is that the surfaces which
+report an engine URL render it through `logging_config.redact_url()` (host and path, no userinfo, no
+query string), so the stored password stops being published while you re-save the row without it.
+
 Two tiers:
 
 * **Always blocked**, regardless of policy — link-local (`169.254.0.0/16`, which includes the

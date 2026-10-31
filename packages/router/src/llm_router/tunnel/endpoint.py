@@ -13,7 +13,7 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect, status
 from sqlmodel import select
 
 from ..db import get_session_factory
-from ..logging_config import get_logger
+from ..logging_config import get_logger, redact_url
 from ..models import Server, ServerStatus, utcnow
 from ..monitor.health import reset_server
 from ..notify import ServerStatusChanged, emit
@@ -268,7 +268,14 @@ async def tunnel_ws(websocket: WebSocket) -> None:
         # #132: link down→up means the agent reconnected — typically after its engine or
         # host restarted. Warmth learned before the drop is not trustworthy anymore.
         warmth.invalidate_server(server.id)
-    log.info("tunnel_connected", server_id=server.id, engine_url=hello.get("engine_url"))
+    # The agent names its own engine URL, so this value is not under the router's validation: an
+    # agent pointed at `http://user:password@engine` would otherwise print that password into the
+    # startup record (#275). Only the part an operator needs is kept — which host this tunnel dials.
+    log.info(
+        "tunnel_connected",
+        server_id=server.id,
+        engine_url=redact_url(str(hello.get("engine_url") or "")),
+    )
 
     await conn.send({
         "type": "welcome",

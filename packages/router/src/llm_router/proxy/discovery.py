@@ -21,7 +21,7 @@ from sqlmodel import select
 from ..capabilities import merge_probe_observations
 from ..db import get_session_factory
 from ..engine_keys import EngineKeyUnreadable
-from ..logging_config import get_logger
+from ..logging_config import get_logger, redact_url
 from ..models import ConnectMode, EngineType, ModelStatus, Server, ServerModel, ServerStatus, utcnow
 from ..notify import ServerStatusChanged, emit
 from ..routing.warmth import invalidate_server
@@ -430,7 +430,11 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
     # instead of hammering the nested instance at full cadence.
     if refused_nested:
         log.warning(
-            "discovery_nested_router", server_id=server_id, engine_url=server.engine_url,
+            "discovery_nested_router", server_id=server_id,
+            # Without credentials (#275): the row may predate the guard that now refuses
+            # `user:password@host`, and this line is written on every health cycle that refuses a
+            # nested router, so a stored password would be printed repeatedly.
+            engine_url=redact_url(server.engine_url),
             signals=router_signals or ["cached"], models=len(entries),
         )
         await _refuse_nested_router(server_id, engine_type, engine_version)

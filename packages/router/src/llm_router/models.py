@@ -294,8 +294,11 @@ class ServerEdit(SQLModel, table=True):
 
     `actor_name` is the username **at the time of the edit**, copied rather than joined: an account
     renamed or deleted afterwards must not rewrite history. Nothing here is a secret — no engine URL
-    key, no tunnel token — and the row is never pruned, since these rows are rare and small and the
-    whole point is that they outlive the moment they were written.
+    key, no tunnel token, and an engine URL is written as host and path with any `user:password@`
+    dropped, because a row written before the guard refused credentials in a URL would otherwise
+    publish that password on the edit page and the notification bus (#275) — and the row is never
+    pruned, since these rows are rare and small and the whole point is that they outlive the moment
+    they were written.
     """
 
     __tablename__ = "serveredit"
