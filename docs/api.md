@@ -188,6 +188,20 @@ which §5 only records and skips — now reads nothing at all, and is checked be
 after it. That was the one place a walk paid an engine's answer size for no reason, and reading an
 oversized gap answer would have turned a recoverable capability gap into a refusal.
 
+**Over a tunnel the same ceiling bounds unread frames, not the answer's length.** A tunneled answer
+arrives as `res_data` frames at the router's read speed and no faster — a WebSocket offers the router
+no backpressure it could push back on without stalling every *other* request multiplexed on that
+connection, which is exactly what #263 and #265 removed — so an agent whose client had stopped reading
+used to put an unlimited answer in the router's memory (#106 measured +120 MB, refused by neither
+side). Each in-flight request now counts the answer bytes the router is **holding but has not handed
+on**, against this same cap, and the request that outgrows it is the one that fails: its agent is sent
+`cancel` so its engine stops generating an answer nobody will read, and the caller gets the same
+`502 response_too_large`. A client that keeps reading never meets this bound, however long the
+generation is — the count falls as chunks are relayed — so a streamed tunneled answer behaves exactly
+like a direct one. A client that falls more than the cap behind is refused rather than making the
+router hold the difference, and on a stream already underway that arrives as the mid-stream failure it
+is: the terminal error event naming the cap (§7), since the status line has been sent.
+
 ---
 
 ## 4. Model resolution

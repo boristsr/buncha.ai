@@ -45,6 +45,7 @@ from llm_router.models import (
     ShareScope,
     User,
 )
+from llm_router.proxy.body_limit import ANSWER_TOO_LARGE, AnswerBufferOverflow
 from llm_router.routing.log_writer import flush_logs
 from llm_router.routing.scheduler import scheduler_registry
 from llm_router.security import hash_password
@@ -54,6 +55,22 @@ from llm_router.tunnel.registry import TunnelConnection, registry
 from llm_router.tunnel.transport import TunnelTransport, _TunnelByteStream
 
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
+
+
+@contextlib.contextmanager
+def _response_cap(limit: int):
+    """Lower the answer-side cap (#266) for the requests a test makes inside it.
+
+    Boot-only in production, so a test sets the attribute directly; restored afterwards because the
+    suite shares one settings object and every later test reads the default 64 MiB.
+    """
+    settings = get_settings()
+    prev = settings.max_response_body_bytes
+    settings.max_response_body_bytes = limit
+    try:
+        yield
+    finally:
+        settings.max_response_body_bytes = prev
 
 
 # A stand-in for a privately hosted inference engine (only /v1/models needed here).
@@ -423,8 +440,11 @@ class _FakeAgent:
         self._uri = uri
         self._token = token
         self._model_id = model_id
-        self.mode = "ok"  # "ok" | "error" | "die_mid_stream"
+        self.mode = "ok"  # "ok" | "error" | "die_mid_stream" | "huge_answer"
         self.pre_frames: list[str] = []  # sent verbatim, right after the handshake
+        # `cancel` ids the router sent us: an answer nobody is reading is supposed to be aborted,
+        # so a test that refuses one has to be able to see the abort (#266).
+        self.cancels: list[int] = []
         # What the agent claims its engine is. The router logs this value, so a test has to be able
         # to hand it something the router's own save surfaces would have refused (#275).
         self.hello_engine_url = "http://127.0.0.1:1"
@@ -451,7 +471,9 @@ class _FakeAgent:
                     await _send_frame(ws, {"type": "pong", "ts": msg.get("ts")})
                 elif mtype == "req":
                     await self._answer(ws, msg)
-                # `cancel` and anything else are ignored: this peer only owes answers to requests.
+                elif mtype == "cancel":
+                    self.cancels.append(msg.get("id"))
+                # Anything else is ignored: this peer only owes answers to requests.
 
     async def _read_body(self, ws, rid: int) -> bytes:
         parts: list[bytes] = []
@@ -483,6 +505,16 @@ class _FakeAgent:
                                    "data": b64e(b'data: {"choices":[{"delta":{"content":"par"}}]}\n\n')})
             await _send_frame(ws, {"type": "error", "id": rid, "code": "engine_gone",
                                    "message": "died mid-stream"})
+            return
+        if self.mode == "huge_answer":
+            # One frame bigger than any cap would allow (#266). One rather than a flood on purpose:
+            # a run of frames lets the router consume them as they arrive, which proves nothing about
+            # the registry's unread-bytes bound. It stays far below the 16 MB frame cap, so this is
+            # the answer cap being exercised, not the frame cap (#268).
+            await _send_frame(ws, {"type": "res", "id": rid, "status": 200,
+                                   "headers": [["content-type", "application/json"]]})
+            await _send_frame(ws, {"type": "res_data", "id": rid, "fin": True,
+                                   "data": b64e(b"y" * (4 * 1024 * 1024))})
             return
         completion = json.dumps({
             "id": "chatcmpl-fake", "object": "chat.completion", "model": self._model_id,
@@ -935,6 +967,153 @@ async def test_the_tunnel_hello_never_prints_its_credentials() -> None:
         assert len(connected) == 1, [e.get("event") for e in events]
         assert connected[0]["engine_url"] == "http://127.0.0.1:1", connected[0]
         assert connected[0]["server_id"] == server_id
+    finally:
+        if agent.task is not None:
+            agent.task.cancel()
+        router_server.should_exit = True
+        try:
+            await asyncio.wait_for(router_task, timeout=5)
+        except (TimeoutError, asyncio.CancelledError, Exception):
+            pass
+
+
+# --------------------------------------------------------------------------- the answer-side cap (#266)
+async def test_frames_beyond_the_answer_buffer_fail_only_that_request() -> None:
+    """The registry's own half of #266: one slow client must not become the router's memory.
+
+    A tunneled answer is pushed by the agent at the router's read speed and no faster, so nothing
+    pushes back: a client that stops reading leaves every frame the agent sends sitting in this
+    process. The receive loop cannot wait for the reader either — it carries every other request
+    multiplexed on the connection, which is the mistake #263 and #265 already removed — so the bound
+    fails the one request that outgrew it. Asserted here at registry level because that is where the
+    memory claim lives: the offending frame is not queued, its request ends with the sentinel, and
+    the requests the frame did not touch are untouched.
+    """
+    cap = 4096
+    with _response_cap(cap), capture_logs() as events:
+        conn, ws = await _drive([
+            {"type": "res", "id": 1, "status": 200,
+             "headers": [["content-type", "application/json"]]},
+            {"type": "res_data", "id": 1, "data": b64e(b"y" * cap), "fin": False},
+            {"type": "res_data", "id": 1, "data": b64e(b"y"), "fin": False},  # one byte past the cap
+            {"type": "res_data", "id": 1, "data": b64e(b"and more"), "fin": True},
+        ], pendings=2)
+
+    first, second = conn.pending[1], conn.pending[2]
+    assert first.overflowed, "the frame that passed the cap must be refused"
+    assert isinstance(first.error, AnswerBufferOverflow)
+    assert isinstance(first.error, httpx.ReadError), "#264: the tunnel keeps speaking httpx errors"
+    assert f"{cap // 1024} KB" in str(first.error), "the refusal names the ceiling it hit"
+    assert first.unread_bytes == cap + 1, "the count is of unread bytes, up to and past the cap"
+    assert first.data_queue.get_nowait() == b"y" * cap, "bytes already queued are still readable"
+    assert first.data_queue.get_nowait() is None, "the refusal ends the body; the rest is dropped"
+    assert first.data_queue.empty(), "later frames for a refused answer are not buffered"
+
+    assert second.error is None and not second.overflowed and second.data_queue.empty()
+    assert not conn.closed, "an over-cap answer is one request's failure, not the link's"
+    assert len(conn.pending) == 2
+    assert ws.sent == [{"type": "cancel", "id": 1}], (
+        f"the agent must be told to stop producing an answer nobody will read: {ws.sent}")
+
+    named = [e for e in events if e.get("event") == "tunnel_answer_overflow"]
+    assert len(named) == 1, [e.get("event") for e in events]
+    assert named[0]["limit_bytes"] == cap and named[0]["unread_bytes"] == cap + 1
+    assert named[0]["request_id"] == 1 and named[0]["pending"] == 2
+
+
+async def test_a_relayed_tunnel_stream_is_not_bounded_by_its_total_size() -> None:
+    """The bound counts unread bytes, so a generation longer than the cap still streams (#266).
+
+    This is the asymmetry the doc promises: a 40 KB stream relayed against a 2 KB cap is served in
+    full, because handing a chunk on gives its bytes back to the count. Were the counter a total of
+    what the agent had ever sent, legitimate long generations over a tunnel would break — and the
+    streaming doors accumulate nothing, so there would be no memory saved to justify it.
+    """
+    frames = 20
+    ws = _FakeWs([])
+    conn = TunnelConnection(ws, server_id=4243)
+    with _response_cap(2048):
+        pending = conn.new_pending()
+        chunks: list[bytes | None] = []
+        for i in range(frames):
+            assert conn.push_data(pending.id, b"d" * 1024, fin=i == frames - 1) is None
+            chunk = await pending.data_queue.get()
+            if chunk is not None:
+                pending.consume(len(chunk))
+            chunks.append(chunk)
+            if i == frames - 1:
+                chunks.append(await pending.data_queue.get())  # the fin frame's sentinel follows
+
+    assert [c for c in chunks if c is not None] == [b"d" * 1024] * frames
+    assert chunks[-1] is None, "the fin frame still ends the body"
+    assert not pending.overflowed and pending.error is None
+    assert pending.unread_bytes == 0, "consuming hands the buffer back"
+
+
+async def test_a_tunnel_answer_over_the_response_cap_is_refused_before_it_is_held() -> None:
+    """#266's tunnel half in process, and which half of the ticket refused it.
+
+    The refusal the client sees is identical to direct mode — `502 response_too_large`, the same row,
+    the slot back, the tunnel still up — which is the point: a caller cannot tell which transport
+    refused it. What distinguishes the tunnel here is *where* the refusal happens. Half 1's read would
+    catch the size as well, but only after pulling all 4 MB into memory and totalling it, which is the
+    +48 MB #106 measured over a tunnel. The registry's per-request bound refuses the frame before any
+    of it is queued, so this test asserts the overflow row as well as the answer: without it, the
+    router answered correctly and still paid the memory.
+    """
+    router_port = _free_port()
+    router_server, router_task = await _start(router_app, router_port)
+    server_id, token, key = await _tunnel_row("tunnel-huge", max_concurrent=1)
+    model = f"huge-{server_id}"
+    agent = _FakeAgent(f"ws://127.0.0.1:{router_port}/tunnel", token, model)
+    agent.mode = "huge_answer"
+    agent.start()
+
+    try:
+        await asyncio.wait_for(agent.connected.wait(), timeout=15)
+        await _wait_online(server_id, model)
+        with _response_cap(8192), capture_logs() as events:
+            async with httpx.AsyncClient(
+                base_url=f"http://127.0.0.1:{router_port}",
+                headers={"Authorization": f"Bearer {key}"}, timeout=30.0,
+            ) as client:
+                refused = await client.post(
+                    "/v1/chat/completions",
+                    json={"model": model, "messages": [{"role": "user", "content": "hi"}]},
+                )
+                assert refused.status_code == 502, refused.text
+                err = refused.json()["error"]
+                assert err["code"] == ANSWER_TOO_LARGE and err["type"] == "upstream_error", err
+                assert "8 KB" in err["message"], err
+
+        # Which half of #266 refused it is the point of this test. Half 1's read would have caught the
+        # size too, but only after pulling all 4 MB into memory and totalling it; the registry's bound
+        # is what refuses the frame before the router holds any of it. Pre-fix this row is absent and
+        # the router's RSS is what grew — #106's measured +48 MB over a tunnel.
+        named = [e for e in events if e.get("event") == "tunnel_answer_overflow"]
+        assert len(named) == 1, [e.get("event") for e in events]
+        assert named[0]["limit_bytes"] == 8192
+        assert named[0]["unread_bytes"] == 4 * 1024 * 1024, "the whole frame, none of it buffered"
+
+        assert len(agent.cancels) == 1, (
+            f"the agent got no abort, so its engine keeps generating an unread answer: {agent.cancels}")
+        assert await _active(server_id) == 0, "the refusal must hand the slot back"
+
+        rows = await _rows(model)
+        assert [(r.status, r.error_class) for r in rows] == [(502, ANSWER_TOO_LARGE)], rows
+        assert rows[0].server_id == server_id, "the server whose answer it was owns the row"
+
+        agent.mode = "ok"
+        async with httpx.AsyncClient(
+            base_url=f"http://127.0.0.1:{router_port}",
+            headers={"Authorization": f"Bearer {key}"}, timeout=30.0,
+        ) as client:
+            served = await client.post(
+                "/v1/chat/completions",
+                json={"model": model, "messages": [{"role": "user", "content": "hi"}]},
+            )
+        assert served.status_code == 200, f"the tunnel survived the refusal: {served.text}"
+        assert registry.is_online(server_id), "one oversized answer is not an outage"
     finally:
         if agent.task is not None:
             agent.task.cancel()

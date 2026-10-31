@@ -23,7 +23,7 @@ from ..routing.pins import pin_table
 from ..routing.scheduler import scheduler_registry
 from ..security import sha256_hex
 from .protocol import OFFLINE_TIMEOUT_S, b64d, decode
-from .registry import TunnelConnection, registry
+from .registry import PendingRequest, TunnelConnection, registry
 
 router = APIRouter()
 
@@ -143,6 +143,33 @@ def _unattributed(conn: TunnelConnection, log, frame_type: str, msg: dict) -> No
     )
 
 
+async def _drop_overflowed_answer(conn: TunnelConnection, log, pr: PendingRequest) -> None:
+    """Tell the agent to stop producing an answer the router has already refused (#266).
+
+    The registry has failed this one request — its unread bytes passed `max_response_body_bytes` —
+    and nothing else on the connection is harmed: no other request sees an error, no slot is burned,
+    the server stays online (#263's and #265's distinction applies here too). What is still owed is
+    the `cancel`, which makes the agent drop its in-flight engine request, so an answer nobody is
+    going to read stops costing the engine its capacity. Best-effort: a link that is tearing down
+    cannot take the frame, and the request is already failed either way.
+
+    Never logs the bytes themselves — they are a user's answer.
+    """
+    log.warning(
+        "tunnel_answer_overflow",
+        server_id=conn.server_id,
+        request_id=pr.id,
+        unread_bytes=pr.unread_bytes,
+        limit_bytes=pr.limit_bytes,
+        pending=len(conn.pending),
+    )
+    if not conn.closed:
+        try:
+            await conn.send({"type": "cancel", "id": pr.id})
+        except Exception:  # best-effort, as in `TunnelTransport._abort`
+            pass
+
+
 async def _receive_loop(conn: TunnelConnection, log) -> None:
     ws = conn.websocket
     while True:
@@ -198,7 +225,9 @@ async def _receive_loop(conn: TunnelConnection, log) -> None:
                 await _refuse_frame(conn, log, rid, "bad_body",
                                      f"res_data 'data' is not base64: {type(exc).__name__}")
                 continue
-            conn.push_data(rid, payload, bool(msg.get("fin")))
+            overflowed = conn.push_data(rid, payload, bool(msg.get("fin")))
+            if overflowed is not None:
+                await _drop_overflowed_answer(conn, log, overflowed)
         elif mtype == "error":
             # Fail only the request this frame names (#263). An `error` frame with no id, a
             # non-integer id, or one this connection never issued used to fall through to

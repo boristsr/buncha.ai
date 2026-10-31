@@ -666,9 +666,14 @@ settable key (`session_secret`, `engine_secret`, `engine_secret_previous` and th
 * An engine does not get to size the router's memory on the reads where the router must **hold** an
   answer: `max_response_body_bytes` (default 64 MiB, boot-only, #266) bounds a non-streaming reply,
   an upstream error or cold-model body kept for relaying, and realtime's one buffered read, and one
-  over it is refused with `502 response_too_large` rather than buffered. `docs/api.md` §3 explains
-  why streamed generations are deliberately outside the cap, and #106's load pass is what measured
-  the cost of having no such bound (+50 MB RSS for a 48 MB answer).
+  over it is refused with `502 response_too_large` rather than buffered. Over a tunnel the same
+  ceiling counts the answer frames the router is holding **but has not handed on** — an agent whose
+  client stopped reading used to grow the router without limit (#106: +120 MB, no refusal on either
+  side) — and the one request that outgrows it fails, its agent sent `cancel` so the engine stops
+  generating an answer nobody will read. A client that keeps reading never meets the bound, however
+  long the generation is. `docs/api.md` §3 explains why streamed generations are deliberately outside
+  the cap, and #106's load pass is what measured the cost of having no such bound (+50 MB RSS for a
+  48 MB answer).
 
 ---
 

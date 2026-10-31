@@ -3,6 +3,10 @@
 The registry maps server_id -> live TunnelConnection. Liveness (offline after 45 s
 of silence) is enforced by the endpoint's receive timeout. This is the hot-path
 lookup the transport uses; it never touches the DB (§2.3).
+
+It also holds the answer-side memory bound (#266): each in-flight request counts the answer
+bytes the router is holding *but has not handed on yet*, and one that outgrows
+`max_response_body_bytes` is failed rather than buffered. See `PendingRequest`.
 """
 from __future__ import annotations
 
@@ -11,6 +15,9 @@ import itertools
 import time
 from dataclasses import dataclass
 
+from ..config import get_settings
+from ..proxy.body_limit import AnswerBufferOverflow
+from ..proxy.errors import fmt_cap
 from .protocol import HEARTBEAT_INTERVAL_S
 
 
@@ -20,6 +27,20 @@ class PendingRequest:
     head: asyncio.Future  # resolves to (status, headers)
     data_queue: asyncio.Queue  # yields bytes; None sentinel = end of body
     error: BaseException | None = None
+    # Answer bytes queued and not yet handed to a reader, plus the ceiling for this request
+    # (`max_response_body_bytes`, read at dispatch so a boot-time value cannot shift mid-flight).
+    # The count is of *unread* bytes, not of the answer's total: a reader consumes as it yields,
+    # so a long stream that is being relayed stays near zero however long the generation runs.
+    # What grows is a queue behind a client that has stopped reading — the shape #106 measured at
+    # 120 MB with no refusal anywhere. The limit is per request, so N slow clients cannot each
+    # hold the full cap.
+    unread_bytes: int = 0
+    limit_bytes: int = 0
+    overflowed: bool = False
+
+    def consume(self, nbytes: int) -> None:
+        """Called by the body stream when it hands a chunk on, so the bound tracks queued bytes."""
+        self.unread_bytes = max(0, self.unread_bytes - nbytes)
 
 
 class TunnelConnection:
@@ -49,6 +70,7 @@ class TunnelConnection:
             id=rid,
             head=asyncio.get_running_loop().create_future(),
             data_queue=asyncio.Queue(),
+            limit_bytes=get_settings().max_response_body_bytes,
         )
         self.pending[rid] = pr
         return pr
@@ -58,14 +80,39 @@ class TunnelConnection:
         if pr and not pr.head.done():
             pr.head.set_result((status, [(k, v) for k, v in headers]))
 
-    def push_data(self, rid: int, data: bytes, fin: bool) -> None:
+    def push_data(self, rid: int, data: bytes, fin: bool) -> PendingRequest | None:
+        """Queue one `res_data` frame for one request; returns the request this frame overflowed.
+
+        The return value is the #266 memory bound firing. A tunneled answer arrives at the router's
+        own read speed and no faster: `websockets` would apply TCP backpressure to the agent, but the
+        router's receive loop keeps draining frames into the queue, so an agent whose client has
+        stopped reading can push an unlimited answer into RAM — #106 measured 120 MB of it, with
+        nothing on either side refusing. Waiting inside this method instead would be the obvious
+        fix and the wrong one: the receive loop is shared by every request multiplexed on this
+        connection, so blocking on one slow client is what #263 and #265 exist to stop — one client's
+        stall answered 500 to other accounts' calls.
+
+        So the request whose unread bytes pass `max_response_body_bytes` is the one that fails, and
+        it fails as the upstream fault it is (`AnswerBufferOverflow`, an `httpx.ReadError`, which
+        `proxy.body_limit.read_answer` renders as the same `502 response_too_large` a direct-mode
+        answer of that size gets). The offending frame is not queued, later frames for the same
+        request are dropped, and the caller sends `cancel` so the agent stops generating an answer
+        nobody will read. `None` on every normal frame.
+        """
         pr = self.pending.get(rid)
-        if pr is None:
-            return
+        if pr is None or pr.overflowed:
+            return None
         if data:
+            pr.unread_bytes += len(data)
+            if pr.unread_bytes > pr.limit_bytes:
+                pr.overflowed = True
+                self._fail(pr, AnswerBufferOverflow(
+                    f"Upstream answer exceeds the {fmt_cap(pr.limit_bytes)} limit"))
+                return pr
             pr.data_queue.put_nowait(data)
         if fin:
             pr.data_queue.put_nowait(None)
+        return None
 
     def fail(self, rid: int, code: str, message: str) -> bool:
         """Fail the one request this connection issued; False when `rid` is not ours (#263).

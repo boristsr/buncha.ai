@@ -41,7 +41,14 @@ class _TunnelByteStream(httpx.AsyncByteStream):
             chunk = await self._pending.data_queue.get()
             if chunk is None:
                 self._finished = True
-                if self._pending.error is not None:
+                error = self._pending.error
+                if error is not None and self._pending.overflowed:
+                    # The registry refused this answer on the router's behalf (#266). Raised as it
+                    # is rather than wrapped below: it is already on the transport's vocabulary,
+                    # `proxy.body_limit.read_answer` renders it as the caller's `response_too_large`,
+                    # and its message names the ceiling rather than the tunnel.
+                    raise error
+                if error is not None:
                     # A body that died mid-flight is a read failure, translated for the same reason
                     # `handle_async_request` translates the head failure (#264): the registry says
                     # "the link is gone" in builtin `ConnectionError` terms, and `_sse_stream` reads
@@ -49,9 +56,13 @@ class _TunnelByteStream(httpx.AsyncByteStream):
                     # the whole tunnel on the transport vocabulary that every direct-mode failure
                     # already uses, so nothing downstream has to know which transport it is reading.
                     raise httpx.ReadError(
-                        f"tunnel body failed for server {self._conn.server_id}: {self._pending.error}"
-                    ) from self._pending.error
+                        f"tunnel body failed for server {self._conn.server_id}: {error}"
+                    ) from error
                 break
+            # Handing the chunk on is what frees the byte it was occupying in the registry's
+            # per-request count (#266): the bound is on unread bytes, so a stream that is being
+            # relayed never approaches it however long the generation runs.
+            self._pending.consume(len(chunk))
             yield chunk
 
     async def aclose(self) -> None:
