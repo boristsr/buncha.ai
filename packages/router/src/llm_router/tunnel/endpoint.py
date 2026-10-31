@@ -96,11 +96,36 @@ async def _receive_loop(conn: TunnelConnection, log) -> None:
         elif mtype == "res_data":
             conn.push_data(msg["id"], b64d(msg.get("data", "")), bool(msg.get("fin")))
         elif mtype == "error":
-            conn.fail(msg.get("id"), msg.get("code", "error"), msg.get("message", ""))
+            # Fail only the request this frame names (#263). An `error` frame with no id, a
+            # non-integer id, or one this connection never issued used to fall through to
+            # failing *every* pending request — a plaintext 500 to calls other accounts were
+            # carrying on a shared server, and their queue slots burned with them. Nothing else
+            # on this connection is harmed by such a frame, so the honest response is to record
+            # the misbehaviour and carry on: the agent asked for something that is not ours.
+            rid = msg.get("id")
+            code = msg.get("code", "error")
+            message = msg.get("message", "")
+            if not (isinstance(rid, int) and conn.fail(rid, code, message)):
+                log.warning(
+                    "tunnel_error_frame_unattributed",
+                    server_id=conn.server_id,
+                    request_id=rid,
+                    code=code,
+                    pending=len(conn.pending),
+                )
         elif mtype == "hello":
             pass  # duplicate hello — ignore
         else:
-            await conn.send({"type": "error", "code": "unknown_type", "message": str(mtype)})
+            # Echo the offending frame's id (#263): the reply is about a specific request, and an
+            # agent that sent `req` and gets back an anonymous `error` has nothing to correlate it
+            # with. The id travels as it arrived — a malformed one is echoed verbatim rather than
+            # coerced, since the point is to tell the agent which of *its* frames was unreadable.
+            await conn.send({
+                "type": "error",
+                "code": "unknown_type",
+                "message": str(mtype),
+                "id": msg.get("id"),
+            })
 
 
 @router.websocket("/tunnel")

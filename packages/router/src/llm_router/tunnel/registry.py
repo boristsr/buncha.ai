@@ -67,21 +67,31 @@ class TunnelConnection:
         if fin:
             pr.data_queue.put_nowait(None)
 
-    def fail(self, rid: int | None, code: str, message: str) -> None:
-        exc = ConnectionError(f"tunnel error {code}: {message}")
-        targets = [self.pending[rid]] if rid in self.pending else list(self.pending.values())
-        for pr in targets:
-            pr.error = exc
-            if not pr.head.done():
-                pr.head.set_exception(exc)
-            pr.data_queue.put_nowait(None)
+    def fail(self, rid: int, code: str, message: str) -> bool:
+        """Fail the one request this connection issued; False when `rid` is not ours (#263).
+
+        The caller decides what to do with a frame that names nothing this connection issued. It used
+        to be the same thing as a connection teardown — fail every pending request — so one `error`
+        frame from an agent answered 500 to requests another account's call was carrying on a shared
+        fleet, and burned the queue slots they held. `fail_all` stays for the teardown, where failing
+        everything *is* correct.
+        """
+        pr = self.pending.get(rid)
+        if pr is None:
+            return False
+        self._fail(pr, ConnectionError(f"tunnel error {code}: {message}"))
+        return True
+
+    @staticmethod
+    def _fail(pr: PendingRequest, exc: BaseException) -> None:
+        pr.error = exc
+        if not pr.head.done():
+            pr.head.set_exception(exc)
+        pr.data_queue.put_nowait(None)
 
     def fail_all(self, exc: BaseException) -> None:
         for pr in list(self.pending.values()):
-            pr.error = exc
-            if not pr.head.done():
-                pr.head.set_exception(exc)
-            pr.data_queue.put_nowait(None)
+            self._fail(pr, exc)
 
     async def close(self, code: int = 1000, reason: str = "") -> None:
         self.closed = True

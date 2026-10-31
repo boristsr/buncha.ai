@@ -4,6 +4,12 @@ Message types: hello / welcome / ping / pong / req / req_data / res / res_data /
 cancel / error. Binary payloads are base64-encoded inside JSON, and a body of any size
 travels as a run of `req_data` / `res_data` frames with `fin` set on the last one.
 A binary-framing upgrade path is reserved via the protocol version field.
+
+An `error` frame is about one request: it carries the `id` of the request it refers to, and the
+router fails only that request (#263). A frame with no id, or an id this connection never issued,
+fails nothing — it is logged as `tunnel_error_frame_unattributed` and the connection carries on,
+because such a frame says nothing about a request the router can fail. Connection loss is a
+different event and has its own path, which does fail everything in flight.
 """
 from __future__ import annotations
 
