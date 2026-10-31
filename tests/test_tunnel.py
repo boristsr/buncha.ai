@@ -20,17 +20,37 @@ import uvicorn
 from fastapi import FastAPI, WebSocketDisconnect
 from sqlmodel import select
 from structlog.testing import capture_logs
+from websockets.asyncio.client import connect
 
 from llm_agent.client import connect_and_run
-from llm_router.auth.tokens import generate_admin_token, generate_tunnel_token, hash_token
+from llm_router.auth.tokens import (
+    generate_admin_token,
+    generate_client_key,
+    generate_tunnel_token,
+    hash_token,
+)
+from llm_router.config import get_settings
 from llm_router.db import get_session_factory
 from llm_router.logging_config import get_logger
 from llm_router.main import app as router_app
-from llm_router.models import AdminApiToken, ConnectMode, Server, User
+from llm_router.models import (
+    AdminApiToken,
+    ClientKey,
+    ConnectMode,
+    KeyPriority,
+    RequestLog,
+    Server,
+    ServerModel,
+    ShareScope,
+    User,
+)
+from llm_router.routing.log_writer import flush_logs
+from llm_router.routing.scheduler import scheduler_registry
 from llm_router.security import hash_password
 from llm_router.tunnel import endpoint
+from llm_router.tunnel.protocol import b64d, b64e
 from llm_router.tunnel.registry import TunnelConnection, registry
-from llm_router.tunnel.transport import TunnelTransport
+from llm_router.tunnel.transport import TunnelTransport, _TunnelByteStream
 
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
 
@@ -374,3 +394,339 @@ async def test_the_unknown_type_reply_names_the_frame_it_refused() -> None:
     assert ws.sent[1]["id"] is None, "a frame with no id is answered with no id"
     assert ws.sent[0]["message"] == "bogus"
     assert conn.pending and not conn.pending[1].head.done(), "refusing a frame keeps requests alive"
+
+
+# --------------------------------------------------------------------------- capacity (#264)
+async def _send_frame(ws, msg: dict) -> None:
+    await ws.send(json.dumps(msg))
+
+
+async def _send_response(ws, rid: int, status: int, headers: dict[str, str], payload: bytes) -> None:
+    """A complete tunnel answer: header frame then one base64 body frame with `fin`."""
+    await _send_frame(ws, {"type": "res", "id": rid, "status": status,
+                           "headers": [[k, v] for k, v in headers.items()]})
+    await _send_frame(ws, {"type": "res_data", "id": rid, "data": b64e(payload), "fin": True})
+
+
+class _FakeAgent:
+    """A tunnel peer that answers `req` frames however the test tells it to.
+
+    `llm_agent.client.connect_and_run` only ever answers, so it cannot produce the failures these
+    tests need; a hand-written agent can, and did during #106's pass. Discovery always gets a real
+    model list, so the server is genuinely routable when the failure is issued — which is the point
+    of #264: the row says the server works while it is burning the capacity it advertises.
+    """
+
+    def __init__(self, uri: str, token: str, model_id: str) -> None:
+        self._uri = uri
+        self._token = token
+        self._model_id = model_id
+        self.mode = "ok"  # "ok" | "error" | "die_mid_stream"
+        self.connected = asyncio.Event()
+        self.task: asyncio.Task | None = None
+
+    def start(self) -> None:
+        self.task = asyncio.create_task(self._run())
+
+    async def _run(self) -> None:
+        async with connect(self._uri, additional_headers={"Authorization": f"Bearer {self._token}"},
+                           close_timeout=2) as ws:
+            await _send_frame(ws, {"type": "hello", "engine_url": "http://127.0.0.1:1"})
+            welcome = json.loads(await ws.recv())
+            if welcome.get("type") != "welcome":
+                raise RuntimeError(f"tunnel handshake did not complete: {welcome}")
+            self.connected.set()
+            while True:
+                msg = json.loads(await ws.recv())
+                mtype = msg.get("type")
+                if mtype == "ping":
+                    await _send_frame(ws, {"type": "pong", "ts": msg.get("ts")})
+                elif mtype == "req":
+                    await self._answer(ws, msg)
+                # `cancel` and anything else are ignored: this peer only owes answers to requests.
+
+    async def _read_body(self, ws, rid: int) -> bytes:
+        parts: list[bytes] = []
+        while True:
+            frame = json.loads(await ws.recv())
+            if frame.get("type") != "req_data" or frame.get("id") != rid:
+                continue
+            parts.append(b64d(frame.get("data", "")))
+            if frame.get("fin"):
+                return b"".join(parts)
+
+    async def _answer(self, ws, msg: dict) -> None:
+        rid = msg["id"]
+        await self._read_body(ws, rid)
+        path = msg.get("path", "")
+        if path.startswith("/v1/models"):
+            listing = json.dumps({"object": "list", "data": [
+                {"id": self._model_id, "object": "model", "owned_by": "mock"}]}).encode()
+            await _send_response(ws, rid, 200, {"content-type": "application/json"}, listing)
+            return
+        if self.mode == "error":
+            await _send_frame(ws, {"type": "error", "id": rid, "code": "engine_gone",
+                                   "message": "engine refused"})
+            return
+        if self.mode == "die_mid_stream":
+            await _send_frame(ws, {"type": "res", "id": rid, "status": 200,
+                                   "headers": [["content-type", "text/event-stream"]]})
+            await _send_frame(ws, {"type": "res_data", "id": rid, "fin": False,
+                                   "data": b64e(b'data: {"choices":[{"delta":{"content":"par"}}]}\n\n')})
+            await _send_frame(ws, {"type": "error", "id": rid, "code": "engine_gone",
+                                   "message": "died mid-stream"})
+            return
+        completion = json.dumps({
+            "id": "chatcmpl-fake", "object": "chat.completion", "model": self._model_id,
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "served"},
+                         "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        }).encode()
+        await _send_response(ws, rid, 200, {"content-type": "application/json"}, completion)
+
+
+async def _tunnel_row(name: str, *, max_concurrent: int) -> tuple[int, str, str]:
+    """A tunnel server its fake agent has brought online and that has discovered `model_id`.
+
+    Returns (server_id, client key). `max_concurrent` is deliberately tiny: the ticket's burn needs
+    the whole capacity to be one or two requests, so one leaked slot is the difference between a
+    server that works and one that answers nothing.
+    """
+    token = generate_tunnel_token()
+    raw_key = generate_client_key()
+    factory = get_session_factory()
+    async with factory() as session:
+        admin = (await session.exec(select(User).where(User.username == ADMIN_USER))).first()
+        assert admin is not None and admin.id is not None
+        server = Server(
+            owner_id=admin.id, name=name, connect_mode=ConnectMode.tunnel,
+            engine_url="http://127.0.0.1:1", tunnel_token_hash=hash_token(token),
+            max_concurrent=max_concurrent, share_scope=ShareScope.all,
+        )
+        session.add(server)
+        session.add(ClientKey(
+            user_id=admin.id, name=f"{name}-key", key_hash=hash_token(raw_key),
+            key_prefix="sk-lr-tunnel", priority=KeyPriority.medium,
+        ))
+        await session.commit()
+        await session.refresh(server)
+        server_id = server.id
+    return server_id, token, raw_key
+
+
+async def _wait_online(server_id: int, model_id: str) -> None:
+    for _ in range(200):
+        factory = get_session_factory()
+        async with factory() as session:
+            sm = (await session.exec(
+                select(ServerModel).where(ServerModel.model_id == model_id)
+            )).first()
+        if registry.is_online(server_id) and sm is not None:
+            return
+        await asyncio.sleep(0.05)
+    raise RuntimeError(f"tunnel server {server_id} never became routable for {model_id}")
+
+
+async def _active(server_id: int) -> int:
+    factory = get_session_factory()
+    async with factory() as session:
+        server = await session.get(Server, server_id)
+        assert server is not None
+    return scheduler_registry.get(server).active
+
+
+async def _rows(model_requested: str) -> list[RequestLog]:
+    await flush_logs()
+    factory = get_session_factory()
+    async with factory() as session:
+        return list((await session.exec(
+            select(RequestLog).where(RequestLog.model_requested == model_requested)
+        )).all())
+
+
+async def test_a_tunnel_failure_is_reported_as_a_transport_error() -> None:
+    """#264: the exception *type* was the whole bug.
+
+    The registry says "the link is gone" with a builtin `ConnectionError`, and the dispatch loop's
+    failure branch — the one that charges the queue slot back — reads `httpx.HTTPError`. A builtin
+    error skipped it, which cost three things at once: the leaked slot, uvicorn's plaintext 500
+    instead of the router's envelope, and no failure row. This asserts the transport's own contract:
+    what leaves this transport is httpx's vocabulary, whatever the tunnel said.
+    """
+    ws = _FakeWs([])
+    conn = TunnelConnection(ws, server_id=77)
+    await registry.register(conn)
+    transport = TunnelTransport(77)
+    call = asyncio.create_task(
+        transport.handle_async_request(httpx.Request("POST", "http://tunnel.invalid/v1/chat/completions"))
+    )
+    try:
+        for _ in range(100):
+            if conn.pending:
+                break
+            await asyncio.sleep(0.01)
+        assert conn.pending, "the request is multiplexed before its answer is awaited"
+        pending = next(iter(conn.pending.values()))
+        pending.head.set_exception(ConnectionError("tunnel error engine_gone: nope"))
+
+        with pytest.raises(httpx.HTTPError) as caught:
+            await call
+    finally:
+        registry.unregister(77, conn)
+
+    assert isinstance(caught.value, httpx.ConnectError)
+    assert "engine_gone" in str(caught.value), "the agent's reason still reaches the log line"
+    assert isinstance(caught.value.__cause__, ConnectionError), "the link failure stays traceable"
+    assert conn.pending == {}, "a failed request is dropped, not left multiplexed on the tunnel"
+    assert any(m.get("type") == "cancel" for m in ws.sent), "the agent is told to abort it"
+
+
+async def test_a_tunnel_body_that_dies_mid_flight_is_a_read_error() -> None:
+    """The mid-stream arm of the same contract: partial output, then an httpx read error.
+
+    `_sse_stream` catches anything the body raises to build the terminal frame, so this path never
+    leaked a slot — but it did speak a different exception type from a direct-mode stream dying at
+    the same point, and the tunnel should not be a special case downstream (#264).
+    """
+    ws = _FakeWs([])
+    conn = TunnelConnection(ws, server_id=78)
+    pending = conn.new_pending()
+    pending.data_queue.put_nowait(b'data: {"partial":true}\n\n')
+    pending.error = ConnectionError("tunnel error engine_gone: mid-stream")
+    pending.data_queue.put_nowait(None)  # the sentinel that ends the body
+
+    chunks: list[bytes] = []
+    with pytest.raises(httpx.HTTPError) as caught:
+        async for chunk in _TunnelByteStream(pending, conn):
+            chunks.append(chunk)
+
+    assert chunks == [b'data: {"partial":true}\n\n'], "output already delivered is not withdrawn"
+    assert isinstance(caught.value, httpx.ReadError)
+    assert isinstance(caught.value.__cause__, ConnectionError)
+
+
+async def test_a_failed_tunnel_request_does_not_burn_its_server_capacity() -> None:
+    """The ticket's burn sequence, in process: refuse once, then be served again.
+
+    Before the fix the middle row of this test was the whole outage: two requests held the server's
+    capacity past the client's timeout, an agent reconnect was not enough to recover it, and only
+    editing the server (which rebuilds its queue) or restarting the router freed the slot.
+    `queue_wait_timeout_s` is shortened so a leak surfaces as a 504 in two seconds instead of
+    hanging on the 60 s default.
+    """
+    router_port = _free_port()
+    router_server, router_task = await _start(router_app, router_port)
+    server_id, token, key = await _tunnel_row("tunnel-burn", max_concurrent=1)
+    model = f"burn-{server_id}"
+    agent = _FakeAgent(f"ws://127.0.0.1:{router_port}/tunnel", token, model)
+    settings = get_settings()
+    original_timeout = settings.queue_wait_timeout_s
+    agent.start()
+
+    try:
+        await asyncio.wait_for(agent.connected.wait(), timeout=15)
+        await _wait_online(server_id, model)
+        assert await _active(server_id) == 0, "a routable server starts with its capacity free"
+
+        settings.queue_wait_timeout_s = 2.0
+        agent.mode = "error"
+        async with httpx.AsyncClient(
+            base_url=f"http://127.0.0.1:{router_port}",
+            headers={"Authorization": f"Bearer {key}"}, timeout=30.0,
+        ) as client:
+            refused = await client.post(
+                "/v1/chat/completions",
+                json={"model": model, "messages": [{"role": "user", "content": "hi"}]},
+            )
+            # The router's own vocabulary, not uvicorn's plaintext 500 with a traceback.
+            assert refused.status_code == 502, refused.text
+            assert refused.headers["content-type"].startswith("application/json")
+            err = refused.json()["error"]
+            assert err["type"] == "upstream_error", err
+            assert "engine_gone" in err["message"], "the reason survives into the answer the client sees"
+
+            assert await _active(server_id) == 0, "the refused attempt must hand its slot back"
+
+            agent.mode = "ok"
+            served = await client.post(
+                "/v1/chat/completions",
+                json={"model": model, "messages": [{"role": "user", "content": "hi"}]},
+            )
+            assert served.status_code == 200, (
+                f"the server read routable but answered nothing: {served.status_code} {served.text}"
+            )
+            assert served.json()["choices"][0]["message"]["content"] == "served"
+
+        rows = await _rows(model)
+        assert any(r.error_class == "transport_error" for r in rows), (
+            f"the failure has to be visible on the Requests page: {[(r.status, r.error_class) for r in rows]}"
+        )
+        assert not any(r.status == 500 for r in rows), "no attempt may look like a router fault"
+    finally:
+        settings.queue_wait_timeout_s = original_timeout
+        if agent.task is not None:
+            agent.task.cancel()
+        router_server.should_exit = True
+        try:
+            await asyncio.wait_for(router_task, timeout=5)
+        except (TimeoutError, asyncio.CancelledError, Exception):
+            pass
+
+
+async def test_a_tunnel_stream_that_dies_gives_its_slot_back() -> None:
+    """A body that dies after the header frame is the same class of failure (#264).
+
+    Output already delivered stays delivered, the turn ends with the wire's terminal error frame, and
+    the next request is served — which is what proves the slot came back rather than the client
+    simply having given up.
+    """
+    router_port = _free_port()
+    router_server, router_task = await _start(router_app, router_port)
+    server_id, token, key = await _tunnel_row("tunnel-midstream", max_concurrent=1)
+    model = f"mid-{server_id}"
+    agent = _FakeAgent(f"ws://127.0.0.1:{router_port}/tunnel", token, model)
+    settings = get_settings()
+    original_timeout = settings.queue_wait_timeout_s
+    agent.start()
+
+    try:
+        await asyncio.wait_for(agent.connected.wait(), timeout=15)
+        await _wait_online(server_id, model)
+        settings.queue_wait_timeout_s = 2.0
+        agent.mode = "die_mid_stream"
+
+        frames: list[str] = []
+        async with httpx.AsyncClient(
+            base_url=f"http://127.0.0.1:{router_port}",
+            headers={"Authorization": f"Bearer {key}"}, timeout=30.0,
+        ) as client:
+            async with client.stream(
+                "POST", "/v1/chat/completions",
+                json={"model": model, "messages": [{"role": "user", "content": "hi"}], "stream": True},
+            ) as resp:
+                assert resp.status_code == 200, "the header frame arrived, so the status line is sent"
+                async for line in resp.aiter_lines():
+                    if line:
+                        frames.append(line)
+
+            assert any('"par"' in f for f in frames), f"partial output must reach the client: {frames}"
+            assert any('"error"' in f for f in frames), (
+                f"a dying stream must end with the terminal error frame: {frames}"
+            )
+            assert await _active(server_id) == 0, "the stream's slot is released when it ends"
+
+            agent.mode = "ok"
+            served = await client.post(
+                "/v1/chat/completions",
+                json={"model": model, "messages": [{"role": "user", "content": "hi"}]},
+            )
+            assert served.status_code == 200, f"capacity was not recovered: {served.status_code}"
+    finally:
+        settings.queue_wait_timeout_s = original_timeout
+        if agent.task is not None:
+            agent.task.cancel()
+        router_server.should_exit = True
+        try:
+            await asyncio.wait_for(router_task, timeout=5)
+        except (TimeoutError, asyncio.CancelledError, Exception):
+            pass

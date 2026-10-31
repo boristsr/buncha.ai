@@ -52,6 +52,7 @@ from ..config import get_settings
 from ..db import session_scope
 from ..engine_keys import EngineKeyUnreadable, misconfigured_error
 from ..genparams import stored_params
+from ..logging_config import get_logger
 from ..models import (
     AUTH_SOURCE_ANONYMOUS,
     AUTH_SOURCE_KEY,
@@ -100,6 +101,11 @@ from .wire import (
 )
 
 router = APIRouter(prefix="/v1", tags=["openai"])
+
+# Only for the capacity guard below (#264): a slot that escapes the dispatch loop's failure branch
+# is a routing fault an operator cannot see on the Requests page, because the request never gets a
+# row, so the log line is the only trace of it.
+log = get_logger("proxy")
 
 _DROP_REQUEST_HEADERS = {
     "host", "content-length", "authorization", "connection", "keep-alive",
@@ -1568,12 +1574,39 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             return _passthrough_json(resp, echoed)
         except httpx.HTTPError as exc:  # connect error / timeout → failover
             await client.aclose()
-            _record_failure(ctx, ch, resolved, 0, "transport_error", start)
+            # Capacity first (#264): the slot is charged back before anything is recorded, so a
+            # fault inside the bookkeeping cannot strand it. Releasing is idempotent, and what the
+            # row and the health verdict say about this attempt does not depend on the order.
             slot.release()
+            _record_failure(ctx, ch, resolved, 0, "transport_error", start)
             last_error = exc
             attempts += 1  # the expensive class: a timeout was paid on this attempt
             await failover_pause()  # #104: a wedged engine gets the same breathing room
             continue
+        except BaseException as exc:
+            # The slot must not outlive an attempt just because the failure was not an
+            # `httpx.HTTPError` (#264). Before this, `Slot.release()` ran only in the arms above,
+            # so anything else that escaped — the tunnel's builtin `ConnectionError`, a future
+            # transport raising something new — left the server holding a slot for the life of the
+            # process: `active` stayed at its ceiling, the row read `routable`, and every later
+            # request queued behind capacity that no engine would ever answer. A reconnect does not
+            # clear it (`reset_server` zeroes the failure count, not `active`), so the only recovery
+            # was editing the server or restarting the router.
+            #
+            # Deliberately an arm and not a `finally` around the attempt: the streaming path hands
+            # the slot to the response generator and must NOT be released as `_handle` returns. A
+            # `finally` would need a disarm flag at that handoff, and forgetting it releases a slot a
+            # live stream still owns — over-admission, the opposite leak, and a harder one to see.
+            # `Slot.release()` is idempotent, so this arm can only ever give back the slot this
+            # attempt is aborting.
+            slot.release()
+            log.warning(
+                "dispatch_attempt_aborted",
+                server_id=ch.server.id,
+                model=ch.model,
+                error=repr(exc),
+            )
+            raise
 
     if gap_skipped and not missing_endpoint:
         # #233: the candidates that were skipped here were skipped because this process already knows

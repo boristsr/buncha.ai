@@ -3,6 +3,12 @@
 Routing code talks to a uniform transport interface; this one multiplexes requests
 onto the server's WebSocket connection and streams responses back. Direct-mode
 servers use the stock httpx transport (Phase 4).
+
+Uniformity is the contract: every failure this transport reports is an `httpx.HTTPError`
+subclass, because the routing loop's failure branch reads that name and it is where a
+failed attempt's queue slot is charged back (#264). The tunnel registry speaks builtin
+`ConnectionError` for the link itself; the translation happens here, at the boundary
+where a tunnel stops being a link and becomes an upstream.
 """
 from __future__ import annotations
 
@@ -36,7 +42,15 @@ class _TunnelByteStream(httpx.AsyncByteStream):
             if chunk is None:
                 self._finished = True
                 if self._pending.error is not None:
-                    raise self._pending.error  # mid-stream failure → surfaced to the SSE layer
+                    # A body that died mid-flight is a read failure, translated for the same reason
+                    # `handle_async_request` translates the head failure (#264): the registry says
+                    # "the link is gone" in builtin `ConnectionError` terms, and `_sse_stream` reads
+                    # whatever arrives to build the terminal frame. Naming it `httpx.ReadError` keeps
+                    # the whole tunnel on the transport vocabulary that every direct-mode failure
+                    # already uses, so nothing downstream has to know which transport it is reading.
+                    raise httpx.ReadError(
+                        f"tunnel body failed for server {self._conn.server_id}: {self._pending.error}"
+                    ) from self._pending.error
                 break
             yield chunk
 
@@ -91,6 +105,20 @@ class TunnelTransport(httpx.AsyncBaseTransport):
         except TimeoutError as exc:
             await _abort(conn, pending.id)
             raise httpx.ConnectTimeout(f"tunnel head timeout for server {self.server_id}", request=request) from exc
+        except ConnectionError as exc:
+            # Translate the tunnel's own failure into the transport vocabulary (#264). The registry
+            # raises a builtin `ConnectionError` — "the link is gone" — which is right for its own
+            # readers (`_heartbeat` and `acquire_slot`'s queued-waiter arm both catch that name), but
+            # the dispatch loop's failure branch is `except httpx.HTTPError`, and a builtin error
+            # skipped it. That single missed branch cost three things at once: the slot was never
+            # released, so the server kept advertising capacity it could not use (#264's leaked
+            # `Scheduler.active`), the caller got uvicorn's plaintext 500 instead of the router's
+            # 502/503 envelope, and the request left no failure row. httpx's own error type enters
+            # the existing branch and is charged back like any direct-mode connect failure.
+            await _abort(conn, pending.id)
+            raise httpx.ConnectError(
+                f"tunnel failed for server {self.server_id}: {exc}", request=request
+            ) from exc
         except BaseException:
             await _abort(conn, pending.id)
             raise

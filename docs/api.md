@@ -371,6 +371,17 @@ In a streaming response, a mid-stream upstream failure is delivered as a termina
 event rather than a status code, because the status line has already been sent. A realtime turn
 reports the same condition as `stream_error` above, for the same reason.
 
+**A transport failure always gives its slot back (#264).** Every failure the router reports from an
+upstream — a connect error, a timeout, a tunneled server whose agent answers with an `error` frame,
+a tunneled body that dies mid-stream — reaches the dispatch loop's one failure branch, which charges
+the attempt back before anything else. That matters more than the status code: a failure that skipped
+the branch left the server holding a slot that nothing else ever released, so the row kept reading
+`routable` at its full `max_concurrent` while it answered nothing, and the only way back was editing
+the server (rebuilding its queue) or restarting the router — a reconnect was not enough, because
+recovery clears the failure count and not the active count. The tunnel transport now raises httpx's
+own error types for the same reason the direct transport does, and the loop releases the slot on any
+raise that escapes an attempt rather than only on the ones it recognises.
+
 Servers registered with **single-model mode** (#98, admin guide §4.4b) run one model at a
 time: a request for a different model waits in that server's admission queue until the model
 being served has fully drained, then freed slots follow the usual request-order priority.
