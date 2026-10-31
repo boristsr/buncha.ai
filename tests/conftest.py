@@ -118,7 +118,7 @@ async def _fresh_world() -> None:
     # Deferred imports: conftest must set the test env before any app module is imported.
     from sqlmodel import SQLModel
 
-    from llm_router import models  # noqa: F401  (registers every table on SQLModel.metadata)
+    from llm_router import models, schema_gate  # noqa: F401  (models registers every table on SQLModel.metadata)
     from llm_router.admin import login_guard
     from llm_router.bootstrap import bootstrap_admin
     from llm_router.db import get_engine
@@ -139,6 +139,11 @@ async def _fresh_world() -> None:
     async with engine.begin() as conn:
         await conn.run_sync(SQLModel.metadata.drop_all)
         await conn.run_sync(SQLModel.metadata.create_all)
+        # #257: startup now refuses a database whose stamped revision is not the chain head, so the
+        # test world is stamped the way a migrated deployment is. The gate's other states — empty,
+        # unstamped, behind, forward-filled — need their own database files and are covered in
+        # tests/test_schema_gate.py.
+        await conn.run_sync(schema_gate.stamp_head)
     scheduler_registry.clear()
     metrics_registry.clear()
     last_used_registry.clear()

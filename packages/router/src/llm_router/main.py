@@ -12,7 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import models
+from . import models  # noqa: F401  (registers every table on SQLModel.metadata, which #257's gate compares against)
 from .admin import analytics as admin_analytics
 from .admin import api as admin_api
 from .admin import keys as admin_keys
@@ -44,6 +44,7 @@ from .proxy.protocols import ANTHROPIC
 from .routing.log_writer import flush_logs, init_log_queue, log_writer_loop
 from .routing.metrics import metrics_snapshot_loop
 from .routing.pins import pin_table
+from .schema_gate import ensure_schema
 from .settings_runtime import load_runtime_settings
 from .tunnel import endpoint as tunnel_endpoint
 from .tunnel.protocol import MAX_MESSAGE_BYTES
@@ -113,10 +114,13 @@ async def lifespan(app: FastAPI):
         log.warning("cors_origins_enabled", origins=settings.cors_allow_origins)
 
     engine = get_engine()
-    # Dev convenience: ensure tables exist. Alembic (`alembic upgrade head`) is the
-    # production migration path; create_all is idempotent and harmless alongside it.
+    # Schema lifecycle (#257): startup creates the schema only on an empty database and otherwise
+    # verifies what is there, refusing to boot against a schema behind this build. The old
+    # unconditional `create_all` could half-apply a release — its tables yes, its columns no — and
+    # left the router healthy-looking until a query named a missing column. Alembic remains the
+    # migration path for an existing database (§6); this is what makes the skew impossible to miss.
     async with engine.begin() as conn:
-        await conn.run_sync(models.SQLModel.metadata.create_all)
+        await conn.run_sync(ensure_schema)
 
     await bootstrap_admin()
 

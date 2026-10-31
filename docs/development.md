@@ -86,10 +86,18 @@ are green across all three packages; keep them green before committing.
 
 ### The migration gotcha (read this before any schema change)
 
-At startup the lifespan calls `SQLModel.metadata.create_all`
-([`main.py`](../packages/router/src/llm_router/main.py)). `create_all` **creates missing tables but
-never ALTERs an existing one**. So adding a column to a model in `models.py` does **not** appear in
-an already-created database — you must add an Alembic migration.
+At startup the app checks the schema instead of forward-filling it (#257):
+[`schema_gate.ensure_schema`](../packages/router/src/llm_router/schema_gate.py) creates the tables
+when the database file is empty and stamps that revision, and otherwise refuses to boot when a table
+or a column this build needs is missing, naming the revision in the database, the revision the code
+wants, and the command to run. `create_all` no longer runs against an existing database — it used to
+create a release's new **tables** while leaving its new **columns** absent, because `create_all` never
+`ALTER`s an existing table, and that half-applied release is what made a skewed database
+unrecoverable.
+
+So adding a column to a model in `models.py` does **not** appear in an already-created database — you
+must add an Alembic migration, and a database that has fallen behind has to be migrated before it
+boots again.
 
 ```bash
 # 1. edit models.py (add the column)
@@ -102,8 +110,9 @@ uv run alembic -c packages/router/alembic.ini current        # confirm the new h
 
 Migrations use `render_as_batch=True` (SQLite needs batch mode to add/drop columns). New revisions
 chain off the current head — check `alembic current` for the head `down_revision` to point at. The
-test DB is created fresh from `create_all`, so tests exercise the *model*, while the migration keeps
-the *dev/production* DB in sync. Keep both consistent: a model change needs a matching migration.
+test world is built from the models and stamped at the chain head (`tests/conftest.py`), so tests
+exercise the *model* while the migration keeps the *dev/production* database in sync. Keep both
+consistent: a model change needs a matching migration.
 
 ## Repo layout
 
