@@ -14,15 +14,19 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 import os
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import select
+from structlog.testing import capture_logs
 
 from llm_router import models
 from llm_router.config import get_settings
 from llm_router.db import get_engine, get_session_factory
+from llm_router.logging_config import configure_logging
 from llm_router.main import app
 from llm_router.models import User
 from llm_router.notify import (
@@ -101,6 +105,7 @@ def _mock_transport(status: int = 200) -> tuple[httpx.MockTransport, dict]:
     def handler(request: httpx.Request) -> httpx.Response:
         seen["method"] = request.method
         seen["url"] = request.url
+        seen["headers"] = request.headers
         seen["json"] = json.loads(request.content)
         return httpx.Response(status, json={"id": 1, "app": 1})
 
@@ -153,7 +158,8 @@ def test_gotify_send_posts_the_documented_message_shape():
 
     assert seen["method"] == "POST"
     assert seen["url"].path == "/message"
-    assert seen["url"].params["token"] == "app-token-123"  # Gotify's documented auth style
+    assert not seen["url"].params, "no credential in the URL: it is query-visible in the log (#274)"
+    assert seen["headers"]["x-gotify-key"] == "app-token-123"  # Gotify's other documented auth form
     body = seen["json"]
     assert body["title"] == "Server 'alpha' online → degraded"  # headline
     assert "server_name=alpha" in body["message"] and "new_status=degraded" in body["message"]
@@ -332,3 +338,97 @@ def test_new_knobs_are_runtime_editable_and_secrets_stay_env_only():
             assert key in page  # the generic table renders the new knobs
         assert "notify_gotify_token" not in page  # and the secrets are nowhere on the page
     asyncio.run(reset_runtime_settings())  # overrides must not leak into later tests
+
+
+# --------------------------------------------------------------------------- the token never reaches the log (#274)
+class _LineCapture(logging.Handler):
+    """Records what a stdlib logger actually writes — a level assertion is not proof."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.lines: list[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.lines.append(record.getMessage())
+
+
+async def _query_token_request(url: str, token: str) -> httpx.Response:
+    """The pre-#274 request shape: the app token as ``?token=``, as Gotify documents.
+
+    Kept here rather than deleted so the leak is *measured* in both states — printed while the
+    request-line logger is at INFO, and not printed once `configure_logging()` holds it at WARNING.
+    """
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, json={"id": 1}))
+    ) as client:
+        return await client.post(url, params={"token": token}, json={})
+
+
+def test_a_failed_send_logs_the_status_and_not_the_token(monkeypatch):
+    """#274's evidence line, reproduced and then refused.
+
+    Measured against a fake Gotify answering 401, the router wrote:
+
+        {"provider": "gotify", "error": "Client error '401 Unauthorized' for url
+         'http://127.0.0.1:8152/message?token=gotify-app-token-ZQxk7' …",
+         "event": "notify_provider_error"}
+
+    `raise_for_status()` puts the full request URL in its message and the bus logs that message
+    verbatim, so a Gotify outage — the very moment an operator opens the log — printed the token.
+    """
+    bus = _fresh_bus(monkeypatch)
+    bus.register(Capture())
+    provider, _seen = _gotify(status=401)
+    bus.register(provider)
+
+    bus.emit(_status_event("alpha"))
+    with capture_logs() as events:
+        asyncio.run(bus.drain())
+
+    errs = [e for e in events if e.get("event") == "notify_provider_error"]
+    assert len(errs) == 1, [e.get("event") for e in events]
+    assert bus.provider_errors == 1, "the failure is still counted, only its text changed"
+    rendered = json.dumps(errs[0])
+    assert "app-token-123" not in rendered, rendered
+    assert "token=" not in rendered, rendered
+    assert "401" in errs[0]["error"], errs[0]["error"]
+    assert "gotify.test/message" in errs[0]["error"], "which host failed is still worth knowing"
+
+    with pytest.raises(httpx.HTTPStatusError) as caught:  # same class as raise_for_status()
+        asyncio.run(provider.send(_status_event("alpha")))
+    assert "app-token-123" not in str(caught.value)
+    assert caught.value.response.status_code == 401
+
+
+def test_the_token_is_never_printed_on_a_successful_send(monkeypatch):
+    """The quieter half of the leak: httpx logs every request line, including a 200's.
+
+    #275's companion pass caught the same logger printing an engine URL's password on a
+    `200 OK`, which is why quieting it is the shared fix rather than a Gotify-only one. Asserted
+    against the request-line logger itself, with a handler attached, so the proof is that nothing
+    was written rather than that a level reads a certain number.
+    """
+    logger = logging.getLogger("httpx")
+    handler = _LineCapture()
+    logger.addHandler(handler)
+    logger.setLevel(logging.INFO)  # what production effectively is: root is INFO
+    provider, _seen = _gotify(status=200)
+
+    try:
+        asyncio.run(_query_token_request("http://gotify.test/message", "app-token-123"))
+        leaked = [line for line in handler.lines if "app-token-123" in line]
+        assert leaked, "the old URL shape must print the token while the logger is at INFO"
+
+        handler.lines.clear()
+        configure_logging("INFO")  # the lifespan's call, which is what quiets it
+        asyncio.run(_query_token_request("http://gotify.test/message", "app-token-123"))
+        assert not [line for line in handler.lines if "app-token-123" in line], handler.lines
+
+        handler.lines.clear()
+        asyncio.run(provider.send(_status_event("alpha")))  # the shipped header form
+        assert handler.lines == [], handler.lines
+    finally:
+        logger.removeHandler(handler)
+        # Deliberately not restored to INFO/NOTSET: WARNING is the state the router runs with, and
+        # leaving it here keeps a credential-shaped test value from reaching the report stream.
+        logger.setLevel(logging.WARNING)

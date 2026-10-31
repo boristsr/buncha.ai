@@ -33,6 +33,7 @@ error responses**. Everything below maps to a concrete setting or code path.
 | Admin API token (`lr-admin-…`) | once, at creation | SHA-256 hash | Bearer auth for the admin REST API |
 | Tunnel token (`tun-…`) | once, in the agent command | SHA-256 hash | per-server, regenerable |
 | Upstream engine API key | never again | Fernet-encrypted at rest | encrypted with `engine_secret`; the stored value names its key id |
+| Gotify app token | never | environment variable only | env-only by design (#110), sent as the `X-Gotify-Key` header — see §5 (#274) |
 | Session cookie (`lr_session`) | n/a | signed, not stored | itsdangerous `URLSafeTimedSerializer`, payload = user id + session epoch |
 | CSRF token (`lr_csrf`) | n/a | double-submit cookie + form field | guards SSR forms only |
 | Session epoch | n/a | one row in `sessionepoch` | rides in every cookie; bumping it refuses cookies that are still signed correctly |
@@ -399,6 +400,18 @@ belongs in `REDACTED_HEADERS` when it is introduced.
 
 If you add a log call, pass counts, ids, model names, and status codes — not raw headers or
 payloads.
+
+**A URL is a credential carrier too (#274).** A header mask cannot reach a secret that rides in a
+URL, and two places used to carry one: Gotify's app token as `?token=`, and `httpx`'s own INFO
+request-line logger, which prints the full URL of every outbound request — query string and
+`user:password@` userinfo included — to stdout whether or not the request succeeded. Three changes
+close that: the Gotify token now travels as the `X-Gotify-Key` header (Gotify accepts both forms),
+which is in `REDACTED_HEADERS` so a future header-logging call cannot leak it; a failed Gotify send
+raises a message naming the status code and `logging_config.redact_url()`'s answer — scheme, host,
+port, path, no query string, no userinfo — instead of `raise_for_status()`'s full URL; and
+`configure_logging()` holds the `httpx` and `httpx._client` loggers at `WARNING`, so the router's own
+structured events are the request record and per-request chatter cannot print a credential.
+`redact_url()` is the helper for any code path that wants to name an outbound URL.
 
 **Uvicorn's access log is a second stream**, and it prints the request target it was handed rather
 than anything structlog redacts. `/v1/realtime` accepts a browser's credential as `?access_token=…`,

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import os
 import tempfile
 import time
@@ -21,7 +22,7 @@ from llm_router.auth.tokens import generate_client_key, hash_token
 from llm_router.bootstrap import bootstrap_admin
 from llm_router.config import Settings, get_settings
 from llm_router.db import get_engine, get_session_factory
-from llm_router.logging_config import REDACTED, redact_headers
+from llm_router.logging_config import REDACTED, configure_logging, redact_headers, redact_url
 from llm_router.main import app
 from llm_router.models import ClientKey, ConnectMode, KeyPriority, Server, ShareScope, User
 from llm_router.proxy import ratelimit
@@ -111,14 +112,66 @@ def test_redact_headers_masks_sensitive_headers():
         "Cookie": "lr_session=signed; lr_csrf=token",
         "X-Tunnel-Token": "tun-supersecret",
         "Proxy-Authorization": "Bearer zzz",
+        "X-Gotify-Key": "gotify-app-token-ZQxk7",
         "Content-Type": "application/json",
         "X-Request-Id": "keep-me",
     })
-    for sensitive in ("Authorization", "x-api-key", "Cookie", "X-Tunnel-Token", "Proxy-Authorization"):
+    for sensitive in ("Authorization", "x-api-key", "Cookie", "X-Tunnel-Token",
+                      "Proxy-Authorization", "X-Gotify-Key"):
         assert out[sensitive] == REDACTED
     # Non-sensitive headers are preserved verbatim.
     assert out["Content-Type"] == "application/json"
     assert out["X-Request-Id"] == "keep-me"
+
+
+def test_redact_url_drops_credentials_and_query_string():
+    """A URL carries a secret in two places, and neither is a header (#274)."""
+    assert redact_url("http://enguser:url-pass-7Gm2@127.0.0.1:8151/v1/models") == \
+        "http://127.0.0.1:8151/v1/models"
+    assert redact_url("http://gotify.test/message?token=gotify-app-token-ZQxk7") == \
+        "http://gotify.test/message"
+    # What an operator reads is kept: scheme, host, port, path.
+    assert redact_url("https://engine.example.com:8080/v1/chat/completions") == \
+        "https://engine.example.com:8080/v1/chat/completions"
+    # A bare username is a credential too, and an IPv6 host keeps its brackets.
+    assert redact_url("http://user@10.0.0.1:8000") == "http://10.0.0.1:8000"
+    assert redact_url("http://user:pw@[fe80::1]:8000/v1") == "http://[fe80::1]:8000/v1"
+
+
+def test_the_request_line_logger_is_quieted_so_urls_are_not_printed():
+    """httpx's INFO request line used to print every outbound URL to stdout (#274).
+
+    The router's structlog redactors cannot reach it: the URL is a message string inside a
+    third-party logger, not a header map. So `configure_logging()` holds that logger at WARNING —
+    asserted here as an emission test, not only as level arithmetic, because a credential leak is
+    proven by nothing being written.
+    """
+    configure_logging("INFO")  # the production call, made from the lifespan
+    lines: list[str] = []
+
+    class _Record(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            lines.append(record.getMessage())
+
+    handler = _Record()
+    for name in ("httpx", "httpx._client"):
+        logger = logging.getLogger(name)
+        assert logger.getEffectiveLevel() == logging.WARNING, name
+        logger.addHandler(handler)
+    try:
+        logging.getLogger("httpx").info(
+            'HTTP Request: POST http://gotify.test/message?token=gotify-app-token-ZQxk7 "HTTP/1.1 200 OK"'
+        )
+        logging.getLogger("httpx._client").info(
+            "HTTP Request: GET http://enguser:url-pass-7Gm2@127.0.0.1:8151/v1/models"
+        )
+        assert lines == [], f"a URL credential reached the log stream: {lines}"
+        # Transport failures still surface: this is a level change, not a silenced logger.
+        logging.getLogger("httpx").warning("HTTP Request failed")
+        assert lines == ["HTTP Request failed"]
+    finally:
+        for name in ("httpx", "httpx._client"):
+            logging.getLogger(name).removeHandler(handler)
 
 
 def test_client_keys_are_stored_hashed_not_plaintext():

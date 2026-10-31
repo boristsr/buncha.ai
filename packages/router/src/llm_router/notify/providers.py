@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Protocol
 import httpx
 
 from ..config import get_settings
-from ..logging_config import get_logger
+from ..logging_config import get_logger, redact_url
 from .events import NotifyEvent
 
 if TYPE_CHECKING:
@@ -63,7 +63,14 @@ def _render_body(event: NotifyEvent) -> str:
 
 class GotifyProvider:
     """Gotify delivery (#111): one POST ``{url}/message`` per event, authenticated with the
-    app token exactly as Gotify documents (``?token=`` query param).
+    app token in the ``X-Gotify-Key`` header (#274).
+
+    Gotify accepts the token two ways, ``?token=`` and the header, and the header is the only one
+    the router can keep out of its log. httpx prints every request line at INFO with the full URL,
+    query string included, so the documented query form wrote the app token to stdout on every
+    notification — including successful ones — and `raise_for_status()` repeated it in the
+    exception text the bus logs. A credential that reaches the log is one an operator ships to a
+    log pipeline, a support bundle or a chat window, and this one posts to the admins' own alerts.
 
     Configuration (#111): URL + token are env-only settings (design rule above) — the token
     is never stored in the DB or rendered anywhere. Priority is re-read per send from the
@@ -96,11 +103,25 @@ class GotifyProvider:
             "priority": get_settings().notify_gotify_priority,
             "extras": {"llm_router_event": event.event_name, **event.payload()},
         }
-        async with httpx.AsyncClient(timeout=self._timeout_s, transport=self._transport) as client:
-            response = await client.post(
-                f"{self._url}/message", params={"token": self._token}, json=body
+        async with httpx.AsyncClient(
+            timeout=self._timeout_s,
+            transport=self._transport,
+            headers={"X-Gotify-Key": self._token},
+        ) as client:
+            response = await client.post(f"{self._url}/message", json=body)
+        if response.status_code >= 400:
+            # `raise_for_status()`'s message ends with the full request URL. That is harmless here
+            # now that the token is a header, but the bus logs this text verbatim, so the message
+            # is built from the parts that are safe to read: the code and the URL without its query
+            # string or userinfo (#274). The exception class is the one `raise_for_status()` raised,
+            # so anything catching it (including tests written against the old form) still matches.
+            raise httpx.HTTPStatusError(
+                f"Gotify answered {response.status_code}"
+                f"{f' {response.reason_phrase}' if response.reason_phrase else ''}"
+                f" for {redact_url(str(response.request.url))}",
+                request=response.request,
+                response=response,
             )
-            response.raise_for_status()
 
 
 def maybe_register_gotify(manager: NotificationManager) -> bool:
