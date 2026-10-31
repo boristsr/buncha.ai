@@ -12,11 +12,13 @@ Exercises the client-facing turn protocol end to end against a mock engine:
   with no chat route is remembered like the HTTP door remembers it (#233, #234), so a later
   turn skips it instead of asking again.
 - a key revoked mid-session ends the session (1008), not the socket hanging.
+- the credential a browser puts in the upgrade URL never reaches uvicorn's access log (#269).
 """
 from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import socket
 
@@ -24,6 +26,7 @@ import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from sqlmodel import select
+from starlette.websockets import WebSocket
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosedError, InvalidStatus
 from websockets.typing import Subprotocol
@@ -46,7 +49,7 @@ from llm_router.models import (
     User,
     utcnow,
 )
-from llm_router.proxy import ratelimit
+from llm_router.proxy import ratelimit, realtime
 from llm_router.proxy.discovery import discover_server
 from llm_router.proxy.realtime import _CHAT_PATH
 from llm_router.proxy.route_gaps import GAP_NEVER_TRIED, route_gaps
@@ -152,8 +155,8 @@ def _free_port() -> int:
     return port
 
 
-async def _start(app: FastAPI, port: int):
-    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="on")
+async def _start(app: FastAPI, port: int, log_level: str = "warning"):
+    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level=log_level, lifespan="on")
     server = uvicorn.Server(config)
     task = asyncio.create_task(server.serve())
     for _ in range(200):
@@ -437,6 +440,103 @@ async def test_realtime_access_token_query_auth():
             assert events[-1]["type"] == "response.completed"
             assert _text(events) == "Hello there"
     finally:
+        await _shutdown(engine, router)
+
+
+# --------------------------------------------------------------------------- the access log (#269)
+def _ws_scope(query: bytes) -> dict:
+    """The ASGI scope uvicorn hands a WebSocket route, as far as the scrub needs it."""
+    return {
+        "type": "websocket", "asgi": {"version": "3.0", "spec_version": "2.4"},
+        "http_version": "1.1", "method": "GET", "scheme": "ws",
+        "path": "/v1/realtime", "raw_path": b"/v1/realtime", "root_path": "",
+        "query_string": query, "headers": [(b"host", b"127.0.0.1")],
+        "client": ("127.0.0.1", 5555), "server": ("127.0.0.1", 1),
+        "subprotocols": [], "extensions": {"websocket.http.response": {}},
+    }
+
+
+async def _no_receive() -> dict:
+    return {"type": "websocket.disconnect", "code": 1000}
+
+
+async def _no_send(message: dict) -> None:
+    return None
+
+
+def _scrub(query: bytes) -> bytes:
+    ws = WebSocket(_ws_scope(query), _no_receive, _no_send)
+    realtime._drop_query_credential(ws)
+    return ws.scope["query_string"]
+
+
+def test_the_query_credential_is_dropped_and_everything_else_is_left_verbatim() -> None:
+    """The scrub must remove the secret and nothing else.
+
+    The remaining parameters are what makes the access line useful, so they are compared byte for
+    byte, in order, with their original percent-escaping: rewriting them would trade one bug for a
+    log line that no longer matches what the client sent.
+    """
+    assert _scrub(b"model=rt-7&access_token=sk-lr-se%20cret&other=x") == b"model=rt-7&other=x"
+    assert _scrub(b"access_token=sk-lr-x&model=rt-7") == b"model=rt-7"
+    assert _scrub(b"access_token=sk-lr-x") == b""
+    assert _scrub(b"ACCESS_TOKEN=sk-lr-x&model=rt-7") == b"model=rt-7"  # refused anyway: names are case-sensitive
+    assert _scrub(b"model=rt-7") == b"model=rt-7"  # header auth: no credential to find
+    assert _scrub(b"") == b""
+
+
+def test_the_scrub_still_holds_when_the_credential_is_the_whole_query() -> None:
+    """A query that is only the credential must leave an empty target, not a stray separator."""
+    assert _scrub(b"access_token=") == b""
+    assert _scrub(b"&access_token=sk-lr-x&") == b""
+
+
+async def test_the_query_credential_never_reaches_the_access_log() -> None:
+    """#269, asserted against a real uvicorn rather than a stub.
+
+    Uvicorn builds the access-log target from `scope["query_string"]` at the moment it writes the
+    line, from the same scope object it passed to the app, and each WebSocket implementation prints
+    one for `[accepted]`, a refusal and a denial response. Before the scrub a key a browser put in
+    the URL appeared in the router's own stdout — `docs/security.md:32` promises a client key's
+    plaintext is never persisted, and stdout is a log file, a container log driver and a support
+    attachment. Asserted on both an accepted session and a refused one, because a mistyped key in a
+    demo page's URL used to land in the log too.
+    """
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(engine_app, engine_port)
+    router = await _start(router_app, router_port, log_level="info")  # access log on, as deployed
+    lines: list[str] = []
+
+    class _Capture(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            lines.append(record.getMessage())
+
+    handler = _Capture()
+    try:
+        # Attached after the server has started: uvicorn's dictConfig runs inside `serve()` and
+        # replaces the handlers on its own loggers, so attaching earlier would be undone.
+        for name in ("uvicorn.error", "uvicorn.access"):
+            logging.getLogger(name).addHandler(handler)
+        admin_id = await _admin_id()
+        key, _ = await _create_key(admin_id)
+        await _create_direct_server(admin_id, engine_port, "rt-logline")
+        model = f"rt-{engine_port}"
+
+        ws = await _connect(router_port, model, access_token=key)
+        async with ws:
+            assert (await _recv(ws))["type"] == "session.created"
+        status, _, _ = await _denial(router_port, model, access_token="sk-lr-not-a-real-key")
+        assert status == 401
+
+        joined = "\n".join(lines)
+        assert key not in joined, "an accepted session must not print the key it authenticated with"
+        assert "sk-lr-not-a-real-key" not in joined, "a refused upgrade must not print the key either"
+        assert f"/v1/realtime?model={model}" in joined, (
+            f"the access line must still name the route and the model asked for: {joined!r}"
+        )
+    finally:
+        for name in ("uvicorn.error", "uvicorn.access"):
+            logging.getLogger(name).removeHandler(handler)
         await _shutdown(engine, router)
 
 

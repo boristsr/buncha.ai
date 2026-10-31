@@ -387,9 +387,12 @@ exactly like the HTTP chat path).
 **Connecting.** `ws(s)://<router>/v1/realtime?model=<id>` — the model is required at the
 handshake; an optional subprotocol `realtime.v1.lr` is echoed when offered. Auth is a client
 key: `Authorization: Bearer sk-lr-…` on the upgrade request, or `?access_token=sk-lr-…` for
-browsers that cannot set headers. The key's IP allow list and rate cap apply. Keyless sessions are
-refused even when `allow_anonymous_access` is on (#208): one keyless session would hold a server
-slot for minutes, so the socket is the one door that switch deliberately leaves closed.
+browsers that cannot set headers. The router strips that parameter from its own access log as soon
+as it reads it (#269), but the URL also lives in the browser's history and in any proxy in front of
+the router — so send the header whenever the client can. The key's IP allow list and rate cap apply.
+Keyless sessions are refused even when `allow_anonymous_access` is on (#208): one keyless session
+would hold a server slot for minutes, so the socket is the one door that switch deliberately leaves
+closed.
 
 Every rejection lands **before** the upgrade completes, as an HTTP denial response carrying the
 usual §7 error envelope: 401 `missing_key` / `invalid_api_key`, 403 `ip_not_allowed`,

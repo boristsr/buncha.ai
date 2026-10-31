@@ -33,7 +33,9 @@ same active/queued counters, EWMA metrics, and RequestLog as an HTTP streaming r
 Failover only ever happens before the first byte, exactly as on the HTTP surface (§7).
 
 Auth is a client key on the upgrade request: ``Authorization: Bearer sk-lr-…``, or
-``?access_token=sk-lr-…`` for browsers that cannot set headers on a WebSocket. Every rejection —
+``?access_token=sk-lr-…`` for browsers that cannot set headers on a WebSocket. The query form is
+scrubbed from the ASGI scope as soon as it is read, so the credential never reaches uvicorn's access
+log (#269). Every rejection —
 bad or revoked key, IP allow list, unknown model, blocked model (#99), offline-only model —
 lands *before* the upgrade completes, as an HTTP denial response carrying the usual OpenAI error
 envelope (401 / 403 / 404 / 503 + Retry-After). A session that cannot exist fails the handshake
@@ -162,6 +164,34 @@ def _realtime_usage(usage: dict[str, Any]) -> dict[str, int] | None:
 
 
 # --------------------------------------------------------------------------- handshake
+def _drop_query_credential(websocket: WebSocket) -> None:
+    """Remove ``access_token`` from the upgrade's query string, in place (#269).
+
+    Uvicorn builds its access-log target with `protocols/utils.get_path_with_query_string(scope)`,
+    which reads `scope["query_string"]` **when the line is written**, and every WebSocket
+    implementation writes one: `websockets_impl.py:281` on `[accepted]`, `:298` on a refusal, `:308`
+    on a denial response — and the same three in `wsproto_impl.py` and `websockets_sansio_impl.py`.
+    They log the same scope object they pass to the app, so a key a browser put in the URL reached
+    the router's stdout verbatim, including for a *refused* upgrade: a mistyped key typed into a
+    demo page's URL still landed in the log. `docs/security.md:32` promises a client key's plaintext
+    is never persisted, and stdout is where a deployment's log file, container log driver and support
+    attachment come from.
+
+    Turning uvicorn's access log off would throw away the line operators need to see that a route was
+    hit, so this keeps the line and removes the secret instead. The scope is mutated rather than the
+    message, because the message is built inside uvicorn after the app has already answered. Nothing
+    downstream needs the credential from the query string — Starlette resolved `query_params` when the
+    handler read it above, and this route is the only one in the app that accepts a credential from a
+    query parameter (`grep query_params.get` reaches this site and no other). Every other parameter is
+    left byte-for-byte as it arrived, so the log still says which model was asked for.
+    """
+    query: bytes = websocket.scope.get("query_string") or b""
+    if b"access_token=" not in query.lower():
+        return
+    kept = [part for part in query.split(b"&") if part and not part.lower().startswith(b"access_token=")]
+    websocket.scope["query_string"] = b"&".join(kept)
+
+
 @router.websocket("/realtime")
 async def realtime_ws(websocket: WebSocket) -> None:
     log = get_logger("realtime")
@@ -183,6 +213,10 @@ async def realtime_ws(websocket: WebSocket) -> None:
         # Browsers cannot set headers on a WebSocket upgrade; OpenAI's own Realtime API
         # accepts a query credential for exactly this reason. The header is preferred.
         raw_key = (websocket.query_params.get("access_token") or "").strip()
+    # Scrub it from the scope before anything can print the request line (#269). This has to sit
+    # between reading the credential and the first refusal: every denial below, and the accept, logs
+    # the scope's target *at the moment it is written*.
+    _drop_query_credential(websocket)
     if not raw_key:
         # No credential at all, so this is unauthenticated traffic by definition (#212).
         # #208 deliberately leaves this refusal alone even when keyless HTTP access is on: a

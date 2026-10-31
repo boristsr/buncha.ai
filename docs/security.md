@@ -400,6 +400,17 @@ belongs in `REDACTED_HEADERS` when it is introduced.
 If you add a log call, pass counts, ids, model names, and status codes — not raw headers or
 payloads.
 
+**Uvicorn's access log is a second stream**, and it prints the request target it was handed rather
+than anything structlog redacts. `/v1/realtime` accepts a browser's credential as `?access_token=…`,
+because a WebSocket upgrade cannot carry headers, so that query string used to print a full bearer key
+— on the accepted session *and* on a refused upgrade, where the client's mistyped key still landed in
+the log. `proxy/realtime.py`'s `_drop_query_credential` removes the parameter from the ASGI scope as
+soon as the handler has read it, and uvicorn builds its log target from that scope when it writes the
+line (#269). Every other parameter stays byte-for-byte, so the line still names the route and the
+model asked for. What the router cannot scrub is the URL outside itself: a query credential also lives
+in the browser's history and in any proxy or CDN log in front of the router, so send the
+`Authorization` header wherever the client can.
+
 ---
 
 ## 6. SSRF guard for direct-mode engine URLs
