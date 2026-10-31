@@ -702,6 +702,89 @@ marking progress (worst case threshold × interval again).
 All under `/admin/api/v1`, same auth. Request/response models are in the OpenAPI
 schema (`ServerCreate`, `KeyCreate`, `VirtualProfileCreate`, `UserCreate`, …).
 
+### Every route, in one list (#280)
+
+`/openapi.json` is the machine-readable truth and `/docs` renders it mechanically. This is the human list,
+so that "is this reachable through the documented API?" is answerable from the guide rather than by trying a
+request. Every path is spelled out in full here: the abbreviated form the sections below use
+(`POST /keys`, `PATCH /servers/{id}`) is what made half the surface impossible to search for, and a guide
+that omits a route reads like a router that has no such route. What each one means, and its refusal rules,
+is in its own section.
+
+**Servers** (§4.1–§4.6) — `POST /admin/api/v1/servers`, `GET /admin/api/v1/servers`,
+`GET /admin/api/v1/servers/{server_id}`, `PATCH /admin/api/v1/servers/{server_id}`,
+`DELETE /admin/api/v1/servers/{server_id}`,
+`GET /admin/api/v1/servers/{server_id}/edits` (that server's trail, #243 D, with #285's source column),
+`GET /admin/api/v1/servers/{server_id}/models` (#99's availability view — owner-or-admin only: a grantee of
+a shared server gets 404, #206),
+`GET /admin/api/v1/servers/{server_id}/connect-instructions`,
+`POST /admin/api/v1/servers/{server_id}/refresh`,
+`POST /admin/api/v1/servers/{server_id}/regenerate-token` (owner-only, #243 A),
+`POST /admin/api/v1/servers/{server_id}/enable` (owner-only, #194),
+`POST /admin/api/v1/servers/{server_id}/disable`,
+`POST /admin/api/v1/servers/{server_id}/revoke` — the last two are administrator levers as well, and §4.4's
+authority rule says why taking load off is an admin's action while putting it on is the owner's.
+
+**Model catalog and capacity** — `GET /admin/api/v1/model-catalog`,
+`GET /admin/api/v1/model-capacity`, `GET /admin/api/v1/model-capacity/{model_id}`
+
+**Model prices** — `GET /admin/api/v1/models`, `PATCH /admin/api/v1/models/{row_id}` (the server's owner
+only, #243), `DELETE /admin/api/v1/models/{row_id}/cost` (#229: the API's only way to unprice anything)
+
+**Model generation params** (#150, #152) — `GET /admin/api/v1/model-params`,
+`GET /admin/api/v1/model-params/fields` (the structured-field contract an API or MCP consumer builds the
+same form from), `PATCH /admin/api/v1/model-params/{row_id}`,
+`POST /admin/api/v1/model-params/{row_id}/copy`,
+`POST /admin/api/v1/model-params/{row_id}/apply-to-server`
+
+**Model capability tags** (#64) — `GET /admin/api/v1/model-capabilities`,
+`GET /admin/api/v1/model-capabilities/fields` (the vocabulary, so a consumer can declare the same keys the
+UI offers), `PATCH /admin/api/v1/model-capabilities/{row_id}`
+
+**Virtual profiles** — `GET /admin/api/v1/virtual`, `POST /admin/api/v1/virtual`,
+`GET /admin/api/v1/virtual/{profile_id}` (answers for exactly the accounts routing would let use it: owner,
+grantee, or anyone when shared), `PATCH /admin/api/v1/virtual/{profile_id}`,
+`DELETE /admin/api/v1/virtual/{profile_id}` (#168 gap 2: tombstones, so a re-`PATCH` is 410)
+
+**Client keys** — `POST /admin/api/v1/keys`, `GET /admin/api/v1/keys`,
+`DELETE /admin/api/v1/keys/{key_id}` (revokes rather than deletes, 204),
+`GET /admin/api/v1/keys/{key_id}/snippets` (#123's ready-to-paste client configs)
+
+**Admin API tokens** — `GET /admin/api/v1/tokens`, `POST /admin/api/v1/tokens`,
+`DELETE /admin/api/v1/tokens/{token_id}`
+
+**Users** (admin only) — `GET /admin/api/v1/users`, `POST /admin/api/v1/users`,
+`GET /admin/api/v1/users/{user_id}` (a deleted account still answers, badged `deleted`),
+`PATCH /admin/api/v1/users/{user_id}`, `DELETE /admin/api/v1/users/{user_id}`,
+`GET /admin/api/v1/users/{user_id}/edits` (#288's credential-revocation trail beside #243 D's),
+`GET /admin/api/v1/users/pending`, `POST /admin/api/v1/users/pending/{pending_id}/approve`,
+`DELETE /admin/api/v1/users/pending/{pending_id}` (deny: the row is discarded, not tombstoned)
+
+**Invite codes** (admin only, #244) — `GET /admin/api/v1/invite-codes`,
+`POST /admin/api/v1/invite-codes`, `POST /admin/api/v1/invite-codes/{code}/expire`. There is no
+`DELETE`: expiring keeps the redemption trail (#240).
+
+**Settings, secrets and sessions** (admin only) — `GET /admin/api/v1/settings`,
+`PUT /admin/api/v1/settings`, `GET /admin/api/v1/engine-keys`,
+`POST /admin/api/v1/engine-keys/re-encrypt`, `GET /admin/api/v1/session-epoch`,
+`POST /admin/api/v1/session-epoch`
+
+**Whole-config import / export** (§6, admin only) — `GET /admin/api/v1/config`,
+`POST /admin/api/v1/config` (additive and idempotent; `?restore=true` is #286's declared restore, and
+neither route is a backup — §8's runbook is)
+
+**Analytics** (the whole read surface, under *Analytics* below) —
+`GET /admin/api/v1/analytics/dashboard`, `GET /admin/api/v1/analytics/live`,
+`GET /admin/api/v1/analytics/summary`, `GET /admin/api/v1/analytics/timeseries`,
+`GET /admin/api/v1/analytics/servers`, `GET /admin/api/v1/analytics/models`,
+`GET /admin/api/v1/analytics/users`, `GET /admin/api/v1/analytics/keys`,
+`GET /admin/api/v1/analytics/requests`, `GET /admin/api/v1/analytics/refusals`,
+`GET /admin/api/v1/analytics/speed`, `GET /admin/api/v1/analytics/thrash`,
+`GET /admin/api/v1/analytics/routing`, `GET /admin/api/v1/analytics/routing/servers`,
+`GET /admin/api/v1/analytics/routing/models`
+
+**Who you are** — `GET /admin/api/v1/me`
+
 ### Client keys (`/keys`) — authenticate the `/v1` proxy
 - `POST /keys` `{name, priority(low|medium|high), privacy_mode}` → `KeyCreated` (includes the
   full `sk-lr-…` secret, shown once). `priority: "anonymous"` is a `422`, not a stored value:
@@ -1134,8 +1217,16 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   own table so a settings reset (`POST /settings/reset`) does not clear it.
 
 ### Analytics (`/analytics`)
-- `GET /analytics/summary`, `/timeseries`, `/servers`, `/models`, `/users`, `/keys`, `/live`,
-  `/routing`, `/routing/servers`, `/routing/models`, `/requests`. Non-admins see only their own
+
+All under `/admin/api/v1/analytics/`; the paths are spelled out below because this guide has another
+`/models` and another `/servers` (§5's price and server routes) and the two are easy to confuse in a list.
+
+- `GET /admin/api/v1/analytics/summary`, `GET /admin/api/v1/analytics/timeseries`,
+  `GET /admin/api/v1/analytics/servers`, `GET /admin/api/v1/analytics/models`,
+  `GET /admin/api/v1/analytics/users`, `GET /admin/api/v1/analytics/keys`,
+  `GET /admin/api/v1/analytics/live`, `GET /admin/api/v1/analytics/routing`,
+  `GET /admin/api/v1/analytics/routing/servers`, `GET /admin/api/v1/analytics/routing/models`,
+  `GET /admin/api/v1/analytics/requests`. Non-admins see only their own
   scope; admins see everything. `summary` reports `refusals` separately from `errors` (#133), and
   `refusals_streamed` splits that half by transport (#215): how many refusals arrived on a streaming
   request (SSE or realtime), with `refusals - refusals_streamed` the plain-HTTP half.

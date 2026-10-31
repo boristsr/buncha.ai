@@ -9,6 +9,13 @@ It is a thin client over the documented [admin REST API](admin-api.md): every to
 REST call, so ownership (owner-or-admin), SSRF guards, slug rules, and the shown-once secret
 rules all apply unchanged. The agent never sees the router's internals — just the tools.
 
+**The tools cover servers and models only** — 12 tools over 9 REST paths. Everything else the admin API
+offers has no tool, and an agent should go to REST rather than discover that by trying: client keys, admin
+tokens, users and pending sign-ups, invite codes, runtime settings, the engine-key and session-epoch levers,
+whole-config import/export, analytics, model prices, generation defaults, capability declarations and
+capability overlays. `admin-api.md` §5 lists every route in one place, so "is this reachable, and through
+what" is one lookup.
+
 ## Run it
 
 The MCP server needs two environment variables to reach the router, and — on the HTTP transports —
