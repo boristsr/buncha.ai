@@ -3539,6 +3539,16 @@ async def settings_reset_one(
     validate_csrf(request, csrf_token)
     try:
         await clear_runtime_setting(key)
+    except SettingPolicyError as exc:
+        # #208's pair rule also runs against the *env default* the key is restored to
+        # (`settings_runtime.py:496-512`), so this route can refuse even though it writes no value.
+        # It is a `ValueError`, and the handler used to catch only `KeyError` — the rule escaped into
+        # FastAPI's 500, which tells an operator nothing while its own message ("Turn keyless access
+        # off first, or keep the cap above 0") sits unwritten (#282). The neighbouring surfaces
+        # already flash it: REST `PUT /settings` answers 422 naming both keys, and the whole-form
+        # `POST /settings` flashes this same text. Nothing was lost here — the rule refuses before the
+        # row is deleted, so the override survives and the page still shows it.
+        return await _redirect(request, "/settings", category="error", message=str(exc))
     except KeyError:
         return await _redirect(request, "/settings", category="error", message="Unknown setting.")
     return await _redirect(

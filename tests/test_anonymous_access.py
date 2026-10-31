@@ -392,6 +392,35 @@ def test_resetting_the_cap_to_its_env_default_is_refused_too():
         assert get_settings().rate_limit_per_ip_unauth_per_min == 30
 
 
+def test_the_reset_button_flashes_the_pair_rule_instead_of_answering_500():
+    """#282: `POST /settings/reset/{key}` caught only `KeyError`, and #208's pair rule runs against
+    the **env default** the key is restored to, so resetting the cap while keyless access is on
+    escaped the handler as a `ValueError` and FastAPI rendered a 500. The rule's message exists to
+    answer exactly this operator and was never shown. The neighbouring surfaces already handle it —
+    REST `null` is a 422 naming both keys, the whole-form post flashes it — so the button was the
+    only door that broke. Nothing was lost by the 500: the rule refuses before the row is deleted.
+    """
+    _ensure_admin()
+    with TestClient(app) as c:
+        _login(c)
+        c.put("/admin/api/v1/settings", json={ANON_GUARD_KEY: 30})
+        c.put("/admin/api/v1/settings", json={ANON_KEY: True})
+
+        refused = c.post(
+            f"/settings/reset/{ANON_GUARD_KEY}",
+            data={"csrf_token": _csrf(c)},
+            follow_redirects=False,
+        )
+        assert refused.status_code == 303, "a refused reset redirects with a flash, not a 500"
+        flash = _flash_error(c.get("/settings").text)
+        assert ANON_KEY in flash and ANON_GUARD_KEY in flash
+
+        # The override survives, and keyless traffic keeps its cap: the refusal happened before the row went.
+        assert c.get("/admin/api/v1/settings").json()["overrides"][ANON_GUARD_KEY] == 30
+        assert get_settings().rate_limit_per_ip_unauth_per_min == 30
+        assert anonymous_access_allowed(get_settings()) is True
+
+
 def test_the_settings_page_flashes_the_pair_rule_not_a_generic_invalid_value():
     """A refusal about two settings cannot be reported as "Invalid value for
     ``allow_anonymous_access``" — that points an operator at the knob they were told not to touch.
