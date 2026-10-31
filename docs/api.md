@@ -152,6 +152,42 @@ learned warmth dropped, server marked **offline** with #32's backoff behind it �
 agent's single typo read to the operator as its host going away, and requests belonging to other
 accounts failed with it. "Offline" now means the host went away.
 
+**Answers.** `LLM_ROUTER_MAX_RESPONSE_BODY_BYTES` (default **64 MiB**, the same size as the request
+cap, **boot-only** — deliberately absent from the Settings page, because widening it means holding
+more of an engine's answer in RAM, while narrowing it can refuse an answer an in-flight request is
+already waiting for) caps an answer the router has to **hold** (#266). Nothing bounded
+that direction before: the load pass behind #106 measured an engine answering 48 MB costing the
+router +50 MB of RSS, with no setting an operator could set to say "no".
+
+It covers the four reads where the router needs the body in memory — a non-streaming request, an
+upstream `5xx` whose body is kept in case the whole walk fails, an upstream rejection relayed
+verbatim, and a cold-model answer — plus realtime's one buffered read, for an engine that ignores
+`stream`. **A streamed answer is not this cap's business**: the streaming doors hand chunks onward as
+they arrive and accumulate nothing, so refusing a long generation would break legitimate requests for
+no memory saving.
+
+Over the ceiling the caller gets the router's own answer, never a truncated body:
+
+```json
+{"error": {"message": "Upstream answer exceeds the 64 MB limit",
+           "type": "upstream_error", "param": null, "code": "response_too_large"}}
+```
+
+Two checks, because an engine may or may not announce its size: a `Content-Length` above the cap is
+refused **before a byte of the body is read**, and a chunked answer is refused once the running total
+passes the cap — so the router holds at most the cap plus one chunk of an answer it has already
+refused. The refusal is **terminal rather than a failover trigger**: the generation has already been
+paid for, walking on would pay a second one on another server for an outcome nobody can predict, and
+there is no body left to relay, so the walk stops and the fault is attributed to the server that
+produced it (`error_class="response_too_large"` on the Requests page). The upstream is closed before
+anything is recorded and the queue slot is returned first (#264), which also aborts a tunneled
+server's in-flight engine request: an answer nobody is reading stops being produced.
+
+The walk's one branch that needs no body — an engine's `404`/`405`/`406`/`501` "no such route" answer,
+which §5 only records and skips — now reads nothing at all, and is checked before the read rather than
+after it. That was the one place a walk paid an engine's answer size for no reason, and reading an
+oversized gap answer would have turned a recoverable capability gap into a refusal.
+
 ---
 
 ## 4. Model resolution
@@ -365,6 +401,7 @@ the same conditions in the Anthropic envelope — §10.)
 | `model_warming` | 503 | The warm gate (#103) refuses a request aimed at a model that is cold or mid-swap on the only server that can serve it. `Retry-After` says when to retry, and the refusal is recorded with the warming model even when the client named a virtual profile (`proxy/router.py:1289-1299`). The refusal row is a null-server row (#133) and carries no load window; when the gate did touch the engine before refusing, the attempt it made leaves its own `warm_probe_failed` row carrying `warm_gate_ms` — the seconds spent on the load (#211). |
 | `server_misconfigured` | 500 | A candidate's stored engine API key cannot be decrypted with any key this router accepts (#247) — so no engine was reached and the request cannot succeed until the config is fixed. The message names the server and the remedy (re-enter that server's engine key, or restore the previous `LLM_ROUTER_ENGINE_SECRET` in `LLM_ROUTER_ENGINE_SECRET_PREVIOUS`). There is deliberately **no** `Retry-After`: this is not load and not a cold model, and retrying cannot help. The attempt is recorded against that server as `error_class="decrypt_failed"`. |
 | `request_too_large` | 413 | Body over the ceiling that applies to this caller: `max_request_body_bytes`, or the tighter `anonymous_max_request_body_bytes` for a request with no credential (#208). The message names which one. Refused before routing, so no slot is taken and no engine is dialled. |
+| `response_too_large` | 502 | The engine's answer is over `max_response_body_bytes`, so the router refuses it instead of holding it (#266, §3). Never a truncated body, and never a failover: the generation is already paid for and there is nothing left to relay, so the walk stops and the attempt row names that server. At the Messages door it renders as `500 api_error` with the same message, because that wire's vocabulary has no 502 slot (§10). On a realtime turn it arrives as an `error` event (§8). |
 | `previous_response_id_not_found` | 400 | Chain expired, never recorded, owned by another key, or the caller has no credential at all (#208: a keyless request records no chain and may not continue one). |
 | `response_not_found` | 404 | Unknown (or another key's) `response_id`. A keyless caller is refused every id (#208) — it owns none, and an id with no owner must not become readable by whoever guesses it. |
 | `sticky_target_unavailable` | 503 | The server that owns the response chain is offline. |
@@ -480,6 +517,12 @@ no socket opens only to hang.
   before its slot, so a second turn on the same session never pays for that round trip, and the gap
   row that the first refusal produced carries its `gap_reason` (§5). A cold model (engine 503 + `Retry-After`) answers an
   `error` event carrying `retry_after`.
+- A turn whose answer the router may not hold is refused the same way as on HTTP (§3, #266): the one
+  place realtime reads a body into memory is an engine that ignores `stream`, and over
+  `max_response_body_bytes` the turn ends with `error` (`response_too_large`) — no delta, no
+  `completed` — plus `response.failed` if the turn had already been announced. A rejected 4xx whose
+  error body is itself over the cap cannot be relayed verbatim, so the refusal replaces it before
+  `response.created`. Either way the session goes on serving turns.
 - Failure after the first delta never swaps servers over delivered output: the turn closes with
   `error` (`stream_error`) + `response.failed`, the slot is released, and the session stays
   usable — for the next turn or a `session.update` to a different model.

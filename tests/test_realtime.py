@@ -50,6 +50,7 @@ from llm_router.models import (
     utcnow,
 )
 from llm_router.proxy import ratelimit, realtime
+from llm_router.proxy.body_limit import ANSWER_TOO_LARGE
 from llm_router.proxy.discovery import discover_server
 from llm_router.proxy.realtime import _CHAT_PATH
 from llm_router.proxy.route_gaps import GAP_NEVER_TRIED, route_gaps
@@ -60,7 +61,8 @@ ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
 
 # Model ids are "{kind}-{serving port}", so each test's servers advertise distinct,
 # non-colliding models and the engine picks its behaviour from the kind prefix.
-_KINDS = ("rt", "rt-slow", "rt-boom", "rt-json", "rt-500", "rt-reject", "rt-echo")
+_KINDS = ("rt", "rt-slow", "rt-boom", "rt-json", "rt-500", "rt-reject", "rt-echo",
+          "rt-hugejson", "rt-rejecthuge")
 
 engine_app = FastAPI()
 
@@ -118,6 +120,21 @@ async def _chat(request: Request):
                          "finish_reason": "stop"}],
             "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
         })
+    if kind == "rt-hugejson":  # ignores "stream" and answers far past any cap (#266): realtime's one
+        # buffered read must refuse rather than hold the answer the client cannot be given
+        return JSONResponse({
+            "id": "chatcmpl-1", "object": "chat.completion", "model": model,
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"},
+                         "finish_reason": "stop"}],
+            "filler": "y" * 262_144,
+        })
+    if kind == "rt-rejecthuge":  # a 4xx whose error body is past any cap: §7 relays it verbatim, and
+        # a verbatim relay needs the body in the router first, so there is nothing to relay
+        return JSONResponse({
+            "error": {"message": "context too long", "type": "invalid_request_error",
+                      "code": "context_length_exceeded", "param": "messages"},
+            "filler": "y" * 262_144,
+        }, status_code=400)
     if kind == "rt-boom":  # dies mid-stream after one delivered delta
         async def gen():
             yield _frame({
@@ -822,6 +839,79 @@ async def test_realtime_nonstreaming_engine_answer_emulates_a_turn():
             assert completed["status"] == "completed"
             assert completed["usage"] == {"input_tokens": 1, "output_tokens": 1}
     finally:
+        await _shutdown(engine, router)
+
+
+async def test_a_turn_whose_answer_is_over_the_response_cap_is_refused_not_buffered():
+    """#266 on the realtime surface: an engine that ignores "stream" answers the turn with a body the
+    router is not allowed to hold. That read is the surface's one buffered read, so the turn ends with
+    the router's own refusal — no delta, no `completed` — and the session goes on serving turns, which
+    is the same shape as every other clean failure here. The streamed path is not the cap's business:
+    deltas are relayed as they arrive and nothing accumulates, so a long generation still works."""
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(engine_app, engine_port)
+    router = await _start(router_app, router_port)
+    settings = get_settings()
+    prev_cap = settings.max_response_body_bytes
+    settings.max_response_body_bytes = 4096
+    try:
+        admin_id = await _admin_id()
+        key, _ = await _create_key(admin_id)
+        server_id = await _create_direct_server(admin_id, engine_port, "rt-hugejson")
+
+        async with await _connect(router_port, f"rt-hugejson-{engine_port}", key) as ws:
+            await _recv(ws)
+            events = await _turn(ws, terminal=("response.failed",), input="hi")
+            assert [e["type"] for e in events] == ["response.created", "error", "response.failed"]
+            err = events[1]["error"]
+            assert (err["code"], err["type"]) == (ANSWER_TOO_LARGE, "upstream_error"), err
+            assert "4 KB" in err["message"], err
+            assert _text(events) == "", "a refused answer must not deliver any of it"
+            assert events[2]["response"]["status"] == "failed"
+
+            # The socket survives: the next turn is served normally.
+            events = await _turn(ws, input="still alive", model=f"rt-{engine_port}")
+            assert events[-1]["type"] == "response.completed"
+
+        sched = scheduler_registry.peek(server_id)
+        assert sched is not None and sched.active == 0 and sched.queued == 0, "the refusal released the slot"
+        rows = await _log_rows(f"rt-hugejson-{engine_port}")
+        assert len(rows) == 1
+        assert (rows[0].status, rows[0].error_class) == (502, ANSWER_TOO_LARGE)
+    finally:
+        settings.max_response_body_bytes = prev_cap
+        await _shutdown(engine, router)
+
+
+async def test_an_oversized_engine_rejection_ends_the_turn_before_it_is_announced():
+    """§7 relays an engine's 4xx as an error event, and that relay needs the body in the router first.
+    Over the cap there is nothing to relay, so the refusal replaces it — and it arrives before
+    `response.created`, because the answer was refused before the turn could be announced."""
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(engine_app, engine_port)
+    router = await _start(router_app, router_port)
+    settings = get_settings()
+    prev_cap = settings.max_response_body_bytes
+    settings.max_response_body_bytes = 4096
+    try:
+        admin_id = await _admin_id()
+        key, _ = await _create_key(admin_id)
+        await _create_direct_server(admin_id, engine_port, "rt-rejecthuge")
+
+        async with await _connect(router_port, f"rt-rejecthuge-{engine_port}", key) as ws:
+            await _recv(ws)
+            events = await _turn(ws, terminal=("error",), input="hi")
+            assert [e["type"] for e in events] == ["error"], events
+            assert events[0]["error"]["code"] == ANSWER_TOO_LARGE, events[0]
+
+            events = await _turn(ws, input="ok now", model=f"rt-{engine_port}")
+            assert events[-1]["type"] == "response.completed"
+
+        rows = await _log_rows(f"rt-rejecthuge-{engine_port}")
+        assert len(rows) == 1
+        assert (rows[0].status, rows[0].error_class) == (502, ANSWER_TOO_LARGE)
+    finally:
+        settings.max_response_body_bytes = prev_cap
         await _shutdown(engine, router)
 
 

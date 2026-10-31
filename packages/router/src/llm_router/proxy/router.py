@@ -78,6 +78,7 @@ from ..routing.scoring import rank_candidates
 from ..routing.virtual import order_pool
 from . import multipart
 from .advertised import advertised_entries, advertised_view, servers_at_door
+from .body_limit import ANSWER_TOO_LARGE, read_answer
 from .eligibility import (
     authorized_servers,
     capability_denied,
@@ -599,6 +600,40 @@ def _record_rejection(ctx: _Ctx, ch: Choice, resolved: str | None, start: float,
     _route_answered(ctx, ch)  # it refused the request, but it has the route (#234 Part 2)
     _log_row(ctx, ch, resolved, status=resp.status_code, error_class="upstream_4xx",
              latency_ms=latency_ms, ttft_ms=None, streamed=False)
+
+
+async def _buffered_answer(resp: httpx.Response, client: httpx.AsyncClient, ctx: _Ctx,
+                           ch: Choice, resolved: str | None, start: float,
+                           slot: Slot) -> bytes:
+    """Read an answer the router has to hold, under the response cap (#266).
+
+    Every caller of this needs the body in memory — to relay an upstream rejection or a cold-model
+    503 verbatim, to keep a 5xx body in case the whole walk fails, or to serve a non-streaming
+    request — and before this helper existed each of those pulled the engine's whole answer into RAM
+    with `resp.aread()` and no ceiling. #106's pass measured 48 MB of an engine's choosing costing
+    the router +50 MB RSS. The ceiling is `max_response_body_bytes`; `proxy.body_limit` explains the
+    two ways it is detected.
+
+    A refusal is terminal for this request rather than a failover trigger. The answer has already
+    been generated — walking on costs a second full generation on another server for an outcome
+    nobody can predict — and there is no body to hand to `last_failure`, so the honest answer is the
+    router's own 502. It is attributed to the server that produced it: an upstream whose answers
+    cannot be held is failing, and the Requests page should say which one and why.
+
+    On refusal the upstream is closed before anything is recorded, capacity first (#264), and the
+    exception is re-raised for the door's error handler. Closing the response also aborts a tunnel
+    server's in-flight engine request, so an answer nobody is reading stops being produced. On
+    success the caller closes both, exactly as it did with `aread()`.
+    """
+    limit = get_settings().max_response_body_bytes
+    try:
+        return await read_answer(resp, limit)
+    except OpenAIAPIError:
+        await resp.aclose()
+        await client.aclose()
+        slot.release()
+        _record_failure(ctx, ch, resolved, 502, ANSWER_TOO_LARGE, start)
+        raise
 
 
 async def _complete_success(ctx: _Ctx, ch: Choice, resolved: str | None, start: float,
@@ -1448,7 +1483,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 req = client.build_request("POST", engine_path, headers=headers, content=forward_body)
                 resp = await client.send(req, stream=True)
                 if resp.status_code == 503 and "retry-after" in resp.headers:  # cold model (§6.9)
-                    body = await resp.aread()
+                    body = await _buffered_answer(resp, client, ctx, ch, resolved, start, slot)
                     await resp.aclose()
                     await client.aclose()
                     _route_answered(ctx, ch)  # a cold answer is still an answer about this route
@@ -1457,7 +1492,10 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                     return Response(content=body, status_code=503, headers=_response_headers(resp),
                                     media_type=resp.headers.get("content-type", "application/json"))
                 if endpoint.retry_on_missing and resp.status_code in _UNSUPPORTED:
-                    body = await resp.aread()  # the engine has no such route: try the next server
+                    # Nothing is read here (#266): this branch only records that the engine has no
+                    # such route and walks on, so pulling the body in was pure cost — the one place
+                    # the walk paid an engine's answer size for no reason. Closing the response also
+                    # tells a tunnel agent to abort the request.
                     await resp.aclose()
                     await client.aclose()
                     # #234 Part 2: read the reason *before* noting the answer, so the row says why this
@@ -1472,7 +1510,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                     route_gaps.note(ch.server.id, engine_path)
                     continue
                 if resp.status_code >= 500:  # failure before first byte → failover
-                    body = await resp.aread()
+                    body = await _buffered_answer(resp, client, ctx, ch, resolved, start, slot)
                     last_failure = (resp.status_code, _response_headers(resp), body,
                                     resp.headers.get("content-type", "application/json"))
                     await resp.aclose()
@@ -1483,7 +1521,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                     await failover_pause()  # #104: give the engine a beat before retrying
                     continue
                 if resp.status_code >= 400:  # upstream rejection: read it and forward it verbatim
-                    body = await resp.aread()
+                    body = await _buffered_answer(resp, client, ctx, ch, resolved, start, slot)
                     await resp.aclose()
                     await client.aclose()
                     _record_rejection(ctx, ch, resolved, start, resp)
@@ -1506,16 +1544,19 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 resp_headers["x-accel-buffering"] = "no"  # never buffer SSE (§7)
                 return StreamingResponse(gen, status_code=resp.status_code, headers=resp_headers, media_type=media)
 
-            resp = await client.post(engine_path, headers=headers, content=forward_body)
-            if resp.status_code == 503 and "retry-after" in resp.headers:  # forward, don't penalize (§7)
-                await client.aclose()
-                _route_answered(ctx, ch)  # a cold answer is still an answer about this route
-                _record_failure(ctx, ch, resolved, 503, "cold_model", start, count_error=False)
-                slot.release()
-                return _passthrough_json(resp, resolved)
+            # Sent as a stream so the answer can be refused while it arrives (#266): `client.post`
+            # buffered the whole body before returning, which is exactly how an engine got to choose
+            # the router's memory. The body is read below, once, under `max_response_body_bytes`.
+            req = client.build_request("POST", engine_path, headers=headers, content=forward_body)
+            resp = await client.send(req, stream=True)
             if endpoint.retry_on_missing and resp.status_code in _UNSUPPORTED:
                 # The engine advertises this model but has no such route: fail over rather
-                # than serve the failure, and do not treat it as a health signal (§7).
+                # than serve the failure, and do not treat it as a health signal (§7). Nothing is
+                # read (#266) — this branch relays no body, so reading one was cost with no
+                # payoff, and it was also the one branch an engine could inflate for nothing.
+                # Checked before the read rather than after it for the same reason: an oversized
+                # "no such route" answer must still let the walk reach a server that can answer.
+                await resp.aclose()
                 await client.aclose()
                 _record_failure(ctx, ch, resolved, resp.status_code, GAP_ENDPOINT,
                                 start, count_error=False,
@@ -1528,6 +1569,17 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 # spends no fault attempt — the walk goes on to a server that can answer.
                 route_gaps.note(ch.server.id, engine_path)
                 continue
+            # Every branch from here needs the body, so it is read once, capped, and the response is
+            # closed as soon as it is in hand. `resp.content` is then populated exactly as
+            # `client.post` left it, so `_passthrough_json`, `resp.json()` and `_complete_success`
+            # below are all unchanged.
+            await _buffered_answer(resp, client, ctx, ch, resolved, start, slot)
+            if resp.status_code == 503 and "retry-after" in resp.headers:  # forward, don't penalize (§7)
+                await client.aclose()
+                _route_answered(ctx, ch)  # a cold answer is still an answer about this route
+                _record_failure(ctx, ch, resolved, 503, "cold_model", start, count_error=False)
+                slot.release()
+                return _passthrough_json(resp, resolved)
             if resp.status_code >= 500:  # failure before first byte → failover
                 last_failure = (resp.status_code, _response_headers(resp), resp.content,
                                 resp.headers.get("content-type", "application/json"))
@@ -1572,6 +1624,13 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             # {"input_tokens": N} key-for-key instead of fabricating one.
             echoed = None if path == _COUNT_TOKENS else wire.echo_model(requested, resolved)
             return _passthrough_json(resp, echoed)
+        except OpenAIAPIError:
+            # #266: the response cap refusing an engine's answer. `_buffered_answer` has already
+            # closed the upstream, returned the slot and recorded the row, so this attempt is over
+            # and clean. It is not the dispatch fault the `BaseException` arm below warns about —
+            # that warning means a slot may have leaked — so this arm only lets the refusal travel
+            # to the door's error handler, which renders it on the caller's own wire.
+            raise
         except httpx.HTTPError as exc:  # connect error / timeout → failover
             await client.aclose()
             # Capacity first (#264): the slot is charged back before anything is recorded, so a

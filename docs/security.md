@@ -663,6 +663,12 @@ settable key (`session_secret`, `engine_secret`, `engine_secret_previous` and th
   sending new traffic while in-flight streams finish.
 * Failover only happens **before the first byte**; once a stream has started it is not retried,
   which avoids duplicate side effects.
+* An engine does not get to size the router's memory on the reads where the router must **hold** an
+  answer: `max_response_body_bytes` (default 64 MiB, boot-only, #266) bounds a non-streaming reply,
+  an upstream error or cold-model body kept for relaying, and realtime's one buffered read, and one
+  over it is refused with `502 response_too_large` rather than buffered. `docs/api.md` §3 explains
+  why streamed generations are deliberately outside the cap, and #106's load pass is what measured
+  the cost of having no such bound (+50 MB RSS for a 48 MB answer).
 
 ---
 

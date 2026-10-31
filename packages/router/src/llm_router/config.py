@@ -69,6 +69,20 @@ class Settings(BaseSettings):
     # far past any context window — so a keyless caller cannot make the router buffer an image or
     # an audio upload it has no credential to authorize.
     anonymous_max_request_body_bytes: int = 1 * 1024 * 1024
+    # Response body cap (§7, #266): the ceiling on an answer the router **buffers**. Every engine
+    # answer is relayed byte-for-byte, and the streaming doors hand the client chunks as they arrive,
+    # so nothing on those paths accumulates. What does accumulate is a read the router takes to hold
+    # an answer — a non-streaming request, an upstream 5xx whose body may be relayed after failover,
+    # an upstream rejection, a cold-model answer — and #106's pass measured 48 MB of an engine's
+    # choosing costing the router +50 MB RSS, with no setting to say no. Same size as the request cap,
+    # deliberately: an operator who configures nothing gets a ceiling that mirrors the one they
+    # already have on the other direction, and one number to reason about. Boot-only — unlike the
+    # request cap, which is runtime-editable because tightening it under load is safe. Raising this
+    # one means holding more of an engine's answer in RAM, which is a deployment decision, and
+    # lowering it can refuse an answer an in-flight request is already waiting for. Refused
+    # with `502 response_too_large` rather than truncated: half an answer the caller cannot verify is
+    # worse than a refusal that says what happened.
+    max_response_body_bytes: int = 64 * 1024 * 1024
     # Upstream-key drain cadence (#247): how often the background pass rewrites stored engine
     # credentials onto the active engine key. Boot-only — the loop reads it once at startup, and
     # the Settings page's "re-encrypt now" action does not wait for it.

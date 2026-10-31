@@ -984,7 +984,7 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   "rate_limit_per_ip_unauth_per_min": 30}` in one write however the keys are ordered. The Settings
   page posts the same document to `POST /settings` and behaves the same way: one refused field flashes
   and saves no field. The whitelist is `RUNTIME_SETTINGS` (`settings_runtime.py`):
-  **77 of the 100 settings fields**, and
+  **77 of the 101 settings fields**, and
   `GET /settings` returns exactly that set, so it is also how you tell a runtime-editable key from a
   boot-only one. The families are: the notification bus below, the queue and admission guards
   (`queue_global_depth`, `queue_wait_timeout_s`, `queue_per_server_factor`,
@@ -1004,8 +1004,8 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   `session_secret`, `engine_secret`, `engine_secret_previous` and the retired `secret_key` alias, plus
   `session_epoch` and `engine_key_migrate_interval_s` (#247) — `data_dir`, `host`, `port`, `app_name`,
   `cors_allow_origins` (middleware built at startup, #118), `email_check_deliverability`, the
-  bootstrap admin trio, `last_used_model_ttl_s`, the #32 backoff pair, `notify_queue_max`, and the
-  Gotify URL/token pair. A secret cannot become a Setting row, so it can never be exported,
+  bootstrap admin trio, `last_used_model_ttl_s`, the #32 backoff pair, `notify_queue_max`, the
+  Gotify URL/token pair, and the answer-size cap `max_response_body_bytes` (#266, `docs/api.md` §3). A secret cannot become a Setting row, so it can never be exported,
   reset, or read back through this API.
   Runtime-editable notification keys (#110/#111): the `notify_enabled` master
   switch, `notify_disabled_providers` (providers off by name), bus cadence + storm guards

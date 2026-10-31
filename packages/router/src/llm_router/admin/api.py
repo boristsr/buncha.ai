@@ -292,11 +292,12 @@ async def expire_invite(
 async def read_settings(admin: User = Depends(require_admin)) -> SettingsOut:
     """The runtime-editable settings, as three maps (admin only).
 
-    `effective` is the current value of every runtime-editable key — 77 of the router's 100 settings
+    `effective` is the current value of every runtime-editable key — 77 of the router's 101 settings
     fields; `overrides` holds only those changed at runtime, which are persisted in the database and
     therefore survive a restart; `defaults` is what a reset restores, i.e. the environment and
     startup values. Secrets and boot-only fields (the two signing secrets, the data dir, host and
-    port, bootstrap credentials, the session epoch and the key-migration interval) appear in none of
+    port, bootstrap credentials, the session epoch, the key-migration interval and the response cap
+    `max_response_body_bytes`, #266) appear in none of
     the three: they are environment-only by design, so this route can neither read nor write them
     (§6.2, #247). Write with ``PUT /settings``; the same surface is on the Settings page.
     """

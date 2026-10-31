@@ -136,6 +136,7 @@ router 5xx collapse to 500 `api_error`, unmapped 4xx to 400 `invalid_request_err
 | 404 `model_not_found` — genuinely unknown model **or cross-protocol request** (#192: protocol mismatch is invisible candidacy; the #32 unknown-vs-unavailable classification is reused) | 404 `not_found_error` |
 | 503 `model_unavailable` + `Retry-After` (#32: model lives only on a currently unavailable server) | 529 `overloaded_error`, `Retry-After` preserved |
 | 413 body cap | 413 `request_too_large` |
+| 502 `response_too_large` — the engine's answer is over `max_response_body_bytes`, so the router refuses it rather than holding it (#266) | 500 `api_error` with the same message: this wire's error vocabulary has no 502 slot, so any router 5xx outside the overload mapping collapses to `api_error` |
 | 400 malformed JSON / missing required key (§2) | 400 `invalid_request_error` |
 | 400 `capability_not_supported` (#64: every authorized candidate answers `false` for a capability the request needs — see §11a; raised before any candidate is contacted, so the engine never gets a request it would reject) | 400 `invalid_request_error`, message names the capability and why the request needed it |
 | 429 per-key rate cap | 429 `rate_limit_error` |

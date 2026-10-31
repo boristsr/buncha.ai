@@ -62,6 +62,7 @@ from ..models import KeyPriority
 from ..net import client_ip, ip_in_allowlist
 from ..routing.priority import parse_request_priority, priority_rank
 from ..routing.scheduler import acquire_slot
+from .body_limit import ANSWER_TOO_LARGE, read_answer
 from .eligibility import resolve_candidates_full
 from .errors import OpenAIAPIError, fmt_cap
 from .ratelimit import (
@@ -569,7 +570,9 @@ async def _run_turn(session: _Session, msg: dict[str, Any]) -> bool:
                 route_gaps.note(ch.server.id, _CHAT_PATH)
                 continue
             if resp.status_code >= 500:  # failure before any delta → failover
-                await resp.aread()
+                # The body is not read (#266): this branch only remembers the status and walks on, so
+                # reading an engine's 5xx page bought nothing. Closing the response aborts a tunnel
+                # server's in-flight engine request instead of draining it into RAM.
                 await resp.aclose()
                 await client.aclose()
                 last_failure_status = resp.status_code
@@ -577,7 +580,18 @@ async def _run_turn(session: _Session, msg: dict[str, Any]) -> bool:
                 slot.release()
                 continue
             if resp.status_code >= 400:  # the engine's own answer: relay it, no failover (§7)
-                body = await resp.aread()
+                # Read under the response cap (#266). A refusal is not relayed — there is no body to
+                # relay — so the turn gets the router's own error event and the fault is recorded
+                # against the server whose answer could not be held.
+                try:
+                    body = await read_answer(resp, get_settings().max_response_body_bytes)
+                except OpenAIAPIError as exc:
+                    await resp.aclose()
+                    await client.aclose()
+                    slot.release()  # capacity first (#264)
+                    _record_failure(ctx, ch, resolved, 502, ANSWER_TOO_LARGE, start)
+                    await _send_error(session, exc)
+                    return True
                 await resp.aclose()
                 await client.aclose()
                 _record_rejection(ctx, ch, resolved, start, resp)
@@ -629,8 +643,21 @@ async def _run_turn(session: _Session, msg: dict[str, Any]) -> bool:
                                         response_id=response_id, delta=piece)
             else:
                 # An engine that ignores "stream" still answers the turn: the JSON body's
-                # content becomes a single delta.
-                body = await resp.aread()
+                # content becomes a single delta. Read under the response cap (#266) — this is the
+                # realtime surface's one buffered read, and the turn is already announced, so a
+                # refusal has to close the turn the client has seen opened.
+                try:
+                    body = await read_answer(resp, get_settings().max_response_body_bytes)
+                except OpenAIAPIError as exc:
+                    await resp.aclose()
+                    await client.aclose()
+                    slot.release()  # capacity first (#264), as in the arms below
+                    _record_failure(ctx, ch, resolved, 502, ANSWER_TOO_LARGE, start)
+                    await _send_error(session, exc)
+                    await _send(session, "response.failed", response={
+                        "id": response_id, "object": "response", "status": "failed",
+                        "error": {"code": ANSWER_TOO_LARGE}})
+                    return True
                 await resp.aclose()
                 await client.aclose()
                 on_first_chunk()
