@@ -75,6 +75,74 @@ async def _heartbeat(conn: TunnelConnection) -> None:
         pass
 
 
+def _pending_id(conn: TunnelConnection, msg: dict) -> int | None:
+    """The request this frame refers to, or None when it refers to nothing (#265).
+
+    A bool is deliberately not an id: `True == 1`, so `{"id": true}` would otherwise fail this
+    connection's first request. Anything the connection never issued is the agent's confusion to
+    explain, not the router's to act on — acting on it is what turned one frame into everyone's
+    failure (#263).
+    """
+    rid = msg.get("id")
+    if isinstance(rid, int) and not isinstance(rid, bool) and rid in conn.pending:
+        return rid
+    return None
+
+
+def _is_header_pairs(value: object) -> bool:
+    """The shape `resolve_head` unpacks: a list of two-element string pairs (#265).
+
+    `headers: "x"` used to raise AttributeError inside the registry. A structurally legal frame
+    whose payload is wrong is the same class of bug as an undecodable body.
+    """
+    if not isinstance(value, list):
+        return False
+    return all(
+        isinstance(pair, (list, tuple)) and len(pair) == 2
+        and isinstance(pair[0], str) and isinstance(pair[1], str)
+        for pair in value
+    )
+
+
+async def _refuse_frame(
+    conn: TunnelConnection, log, frame_id: int | None, reason: str, detail: str
+) -> None:
+    """Answer a frame the router cannot use, and keep the connection open (#265).
+
+    The distinction is the whole ticket. Before this, a frame that raised while being read escaped
+    `_receive_loop` into `tunnel_ws`'s `finally`, which does what a real disconnect does: closes the
+    socket, fails every multiplexed request, fails the server's queue, drops its pins and marks the
+    host **offline** — with #32's offline backoff behind it, so even a fast reconnect can be refused
+    for a while. One mistyped frame read as its host going away.
+
+    The `id` rides along for the reason #263 gave: a refusal the agent cannot correlate with a
+    request is a refusal it cannot act on. `detail` names the shape that was expected and never
+    echoes the frame's payload, which can carry a user's prompt.
+    """
+    log.warning(
+        "tunnel_bad_frame",
+        server_id=conn.server_id,
+        frame_id=frame_id,
+        reason=reason,
+        detail=detail[:160],
+        pending=len(conn.pending),
+    )
+    await conn.send({
+        "type": "error", "code": "bad_frame", "message": detail, "id": frame_id,
+    })
+
+
+def _unattributed(conn: TunnelConnection, log, frame_type: str, msg: dict) -> None:
+    """Record a frame that names no request of this connection (#265), answering nothing."""
+    log.warning(
+        "tunnel_frame_unattributed",
+        server_id=conn.server_id,
+        frame_type=frame_type,
+        request_id=msg.get("id"),
+        pending=len(conn.pending),
+    )
+
+
 async def _receive_loop(conn: TunnelConnection, log) -> None:
     ws = conn.websocket
     while True:
@@ -85,16 +153,52 @@ async def _receive_loop(conn: TunnelConnection, log) -> None:
             await conn.close(1000, "silence timeout")
             return
         conn.touch()
-        msg = decode(raw)
+        # Every frame is validated before it is acted on (#265). This loop is the agent's entire
+        # interface with the router, so anything that raises here is charged to the host as though
+        # the host had vanished — which is exactly why nothing here may raise.
+        try:
+            msg = decode(raw)
+        except Exception as exc:  # json.JSONDecodeError on a text frame that is not JSON
+            await _refuse_frame(conn, log, None, "not_json",
+                                 f"frame is not JSON: {type(exc).__name__}")
+            continue
+        if not isinstance(msg, dict):
+            await _refuse_frame(conn, log, None, "not_an_object",
+                                 f"expected a JSON object, got {type(msg).__name__}")
+            continue
         mtype = msg.get("type")
         if mtype == "ping":
             await conn.send({"type": "pong", "ts": msg.get("ts")})
         elif mtype == "pong":
             pass
         elif mtype == "res":
-            conn.resolve_head(msg["id"], msg["status"], msg.get("headers", []))
+            rid = _pending_id(conn, msg)
+            if rid is None:
+                _unattributed(conn, log, "res", msg)
+            elif not isinstance(msg.get("status"), int):
+                await _refuse_frame(conn, log, rid, "bad_head", "res 'status' must be an integer")
+            elif not _is_header_pairs(msg.get("headers", [])):
+                await _refuse_frame(conn, log, rid, "bad_head",
+                                     "res 'headers' must be a list of [name, value] pairs")
+            else:
+                conn.resolve_head(rid, msg["status"], msg.get("headers", []))
         elif mtype == "res_data":
-            conn.push_data(msg["id"], b64d(msg.get("data", "")), bool(msg.get("fin")))
+            rid = _pending_id(conn, msg)
+            if rid is None:
+                _unattributed(conn, log, "res_data", msg)
+                continue
+            data = msg.get("data", "")
+            if not isinstance(data, str):
+                await _refuse_frame(conn, log, rid, "bad_body",
+                                     "res_data 'data' must be a base64 string")
+                continue
+            try:
+                payload = b64d(data)
+            except Exception as exc:  # binascii.Error / UnicodeEncodeError
+                await _refuse_frame(conn, log, rid, "bad_body",
+                                     f"res_data 'data' is not base64: {type(exc).__name__}")
+                continue
+            conn.push_data(rid, payload, bool(msg.get("fin")))
         elif mtype == "error":
             # Fail only the request this frame names (#263). An `error` frame with no id, a
             # non-integer id, or one this connection never issued used to fall through to
@@ -102,14 +206,14 @@ async def _receive_loop(conn: TunnelConnection, log) -> None:
             # carrying on a shared server, and their queue slots burned with them. Nothing else
             # on this connection is harmed by such a frame, so the honest response is to record
             # the misbehaviour and carry on: the agent asked for something that is not ours.
-            rid = msg.get("id")
             code = msg.get("code", "error")
             message = msg.get("message", "")
-            if not (isinstance(rid, int) and conn.fail(rid, code, message)):
+            rid = _pending_id(conn, msg)
+            if not (rid is not None and conn.fail(rid, code, message)):
                 log.warning(
                     "tunnel_error_frame_unattributed",
                     server_id=conn.server_id,
-                    request_id=rid,
+                    request_id=msg.get("id"),
                     code=code,
                     pending=len(conn.pending),
                 )
@@ -126,6 +230,7 @@ async def _receive_loop(conn: TunnelConnection, log) -> None:
                 "message": str(mtype),
                 "id": msg.get("id"),
             })
+
 
 
 @router.websocket("/tunnel")

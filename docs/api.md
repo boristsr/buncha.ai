@@ -141,6 +141,17 @@ server defaults to. A deployment that raises the server's default does not silen
 documented cap, and the agent's own client limit is not what enforces it — a hand-written agent
 chooses its own framing.
 
+**A frame the router cannot use is refused, not punished (#265).** Text that is not JSON, JSON that
+is not an object, a `res` head whose `status`/`headers` have the wrong shape, a `res_data` body that
+is not a base64 string: each is answered with `{"type": "error", "code": "bad_frame", "id": …}` and
+the connection stays up, and the router logs `tunnel_bad_frame` naming the server and the shape that
+was expected. A frame naming a request this connection never issued (`res`, `res_data`, `error`) is
+logged and ignored. Used to be different: any frame that raised while being read ran the same cleanup
+a real disconnect runs — socket closed, every multiplexed request failed, queue failed, pins and
+learned warmth dropped, server marked **offline** with #32's backoff behind it — so a buggy or updated
+agent's single typo read to the operator as its host going away, and requests belonging to other
+accounts failed with it. "Offline" now means the host went away.
+
 ---
 
 ## 4. Model resolution

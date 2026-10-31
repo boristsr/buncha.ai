@@ -41,6 +41,7 @@ from llm_router.models import (
     RequestLog,
     Server,
     ServerModel,
+    ServerStatus,
     ShareScope,
     User,
 )
@@ -287,8 +288,9 @@ class _FakeWs:
     this ticket is about. A hand-written agent can, and did during #106's pass.
     """
 
-    def __init__(self, frames: list[dict]) -> None:
-        self._frames = [json.dumps(f) for f in frames]
+    def __init__(self, frames: list[dict | str]) -> None:
+        # A str is sent as it is, so a test can hand the loop a frame that is not JSON at all.
+        self._frames = [f if isinstance(f, str) else json.dumps(f) for f in frames]
         self.sent: list[dict] = []
         self.close_calls: list[tuple[int, str]] = []
 
@@ -304,7 +306,7 @@ class _FakeWs:
         self.close_calls.append((code, reason))
 
 
-async def _drive(frames: list[dict], *, pendings: int) -> tuple[TunnelConnection, _FakeWs]:
+async def _drive(frames: list[dict | str], *, pendings: int) -> tuple[TunnelConnection, _FakeWs]:
     """A connection carrying `pendings` in-flight requests, driven through the receive loop.
 
     Both the pending requests and the loop must live on the caller's event loop — `new_pending()`
@@ -422,6 +424,7 @@ class _FakeAgent:
         self._token = token
         self._model_id = model_id
         self.mode = "ok"  # "ok" | "error" | "die_mid_stream"
+        self.pre_frames: list[str] = []  # sent verbatim, right after the handshake
         self.connected = asyncio.Event()
         self.task: asyncio.Task | None = None
 
@@ -435,6 +438,8 @@ class _FakeAgent:
             welcome = json.loads(await ws.recv())
             if welcome.get("type") != "welcome":
                 raise RuntimeError(f"tunnel handshake did not complete: {welcome}")
+            for raw in self.pre_frames:
+                await ws.send(raw)
             self.connected.set()
             while True:
                 msg = json.loads(await ws.recv())
@@ -724,6 +729,175 @@ async def test_a_tunnel_stream_that_dies_gives_its_slot_back() -> None:
     finally:
         settings.queue_wait_timeout_s = original_timeout
         if agent.task is not None:
+            agent.task.cancel()
+        router_server.should_exit = True
+        try:
+            await asyncio.wait_for(router_task, timeout=5)
+        except (TimeoutError, asyncio.CancelledError, Exception):
+            pass
+
+
+# --------------------------------------------------------------------------- malformed frames (#265)
+# Each row: the frame the agent sends, the reply it should get (None = no reply), the log event
+# that must record it, and the field that distinguishes the event. Every one of these is valid
+# WebSocket text — they are only invalid against `tunnel/protocol.py`.
+_BAD_FRAMES: list[tuple[dict | str, str | None, str, str | None]] = [
+    ("hello there", "bad_frame", "tunnel_bad_frame", "not_json"),
+    ("[1,2,3]", "bad_frame", "tunnel_bad_frame", "not_an_object"),
+    ("", "bad_frame", "tunnel_bad_frame", "not_json"),
+    ({"type": "res", "status": 200, "headers": []}, None, "tunnel_frame_unattributed", "res"),
+    ({"type": "res", "id": 999, "status": 200, "headers": []}, None, "tunnel_frame_unattributed", "res"),
+    ({"type": "res", "id": True, "status": 200, "headers": []}, None, "tunnel_frame_unattributed", "res"),
+    ({"type": "res", "id": 1, "status": "200", "headers": []}, "bad_frame", "tunnel_bad_frame", "bad_head"),
+    ({"type": "res", "id": 1, "status": 200, "headers": "x"}, "bad_frame", "tunnel_bad_frame", "bad_head"),
+    ({"type": "res_data", "id": 1, "data": 123}, "bad_frame", "tunnel_bad_frame", "bad_body"),
+    ({"type": "res_data", "id": 1, "data": ["abc"]}, "bad_frame", "tunnel_bad_frame", "bad_body"),
+    ({"type": "res_data", "id": 999, "data": "aGk=", "fin": True}, None, "tunnel_frame_unattributed", "res_data"),
+    # Undecodable base64 survives: `b64d` discards non-alphabet characters, so this is an empty
+    # body chunk rather than a fault. Recorded here so that behaviour is a decision, not a surprise.
+    ({"type": "res_data", "id": 1, "data": "@@@@", "fin": False}, None, None, None),
+]
+
+
+@pytest.mark.parametrize("frame,reply,event,field", _BAD_FRAMES)
+async def test_a_malformed_frame_is_refused_without_tearing_the_tunnel_down(
+    frame: dict | str, reply: str | None, event: str | None, field: str | None
+) -> None:
+    """One bad frame used to read as its host going away (#265).
+
+    `_receive_loop` dispatched frames with no validation, so `decode` raising, a missing `id`, a
+    non-string `data` or a non-pair `headers` propagated into `tunnel_ws`'s `finally` — the same
+    cleanup a real disconnect runs: close the socket, fail every multiplexed request, fail the
+    server's queue, drop its pins, mark it offline, with #32's backoff behind that. Asserted here at
+    the loop, and end to end below against a live server.
+    """
+    with capture_logs() as events:
+        conn, ws = await _drive([frame], pendings=2)
+
+    assert ws.close_calls == [] and not conn.closed, f"{frame} must not close the connection"
+    for pr in conn.pending.values():
+        assert not pr.head.done(), f"{frame} must not fail an in-flight request"
+    if reply is None:
+        assert ws.sent == [], f"{frame} gets no reply"
+    else:
+        assert len(ws.sent) == 1 and ws.sent[0]["code"] == reply, ws.sent
+        assert ws.sent[0]["id"] == (frame.get("id") if isinstance(frame, dict) else None), ws.sent[0]
+    named = [e for e in events if e.get("event") == event] if event else []
+    if event is None:
+        assert not [e for e in events if e.get("event") in ("tunnel_bad_frame", "tunnel_frame_unattributed")], events
+    else:
+        assert len(named) == 1, f"{frame} must be recorded once: {[e.get('event') for e in events]}"
+        assert named[0]["server_id"] == 4242
+        assert named[0][("reason" if event == "tunnel_bad_frame" else "frame_type")] == field
+
+
+async def test_a_valid_answer_still_works_after_a_run_of_bad_frames() -> None:
+    """The loop keeps serving: garbage first, then a real head and body for the pending request."""
+    frames: list[dict | str] = [f for f, _, _, _ in _BAD_FRAMES]
+    frames += [
+        {"type": "res", "id": 1, "status": 200, "headers": [["content-type", "application/json"]]},
+        {"type": "res_data", "id": 1, "data": b64e(b'{"ok":true}'), "fin": True},
+    ]
+    with capture_logs():
+        conn, _ws = await _drive(frames, pendings=2)
+
+    first, second = conn.pending[1], conn.pending[2]
+    assert first.head.result() == (200, [("content-type", "application/json")])
+    assert first.data_queue.get_nowait() == b'{"ok":true}'
+    assert first.data_queue.get_nowait() is None
+    assert not second.head.done(), "the other request is still waiting for its own answer"
+
+
+async def test_garbage_frames_do_not_take_a_live_server_offline() -> None:
+    """The ticket's evidence table, against a live server rather than a stub (#265).
+
+    Each frame was sent while the server was online and routable, then one ordinary request was
+    offered. Four of the eight variants used to kill the connection outright, and with it every
+    multiplexed request, the server's pins, its learned warmth, and its online badge.
+    """
+    router_port = _free_port()
+    router_server, router_task = await _start(router_app, router_port)
+    server_id, token, key = await _tunnel_row("tunnel-garbage", max_concurrent=2)
+    model = f"garbage-{server_id}"
+    agent = _FakeAgent(f"ws://127.0.0.1:{router_port}/tunnel", token, model)
+    agent.pre_frames = [
+        "hello there",
+        "[1,2,3]",
+        json.dumps({"type": "res", "status": 200, "headers": []}),
+        json.dumps({"type": "res_data", "id": 1, "data": 123}),
+        json.dumps({"type": "res_data", "id": 1, "data": "@@@@"}),
+    ]
+    agent.start()
+
+    try:
+        await asyncio.wait_for(agent.connected.wait(), timeout=15)
+        await _wait_online(server_id, model)
+        async with httpx.AsyncClient(
+            base_url=f"http://127.0.0.1:{router_port}",
+            headers={"Authorization": f"Bearer {key}"}, timeout=30.0,
+        ) as client:
+            served = await client.post(
+                "/v1/chat/completions",
+                json={"model": model, "messages": [{"role": "user", "content": "hi"}]},
+            )
+            assert served.status_code == 200, (
+                f"a malformed frame took the host offline: {served.status_code} {served.text}"
+            )
+            assert served.json()["choices"][0]["message"]["content"] == "served"
+
+        assert registry.is_online(server_id), "the tunnel must still be a live connection"
+        factory = get_session_factory()
+        async with factory() as session:
+            row = await session.get(Server, server_id)
+            assert row is not None and row.status == ServerStatus.online
+    finally:
+        if agent.task is not None:
+            agent.task.cancel()
+        router_server.should_exit = True
+        try:
+            await asyncio.wait_for(router_task, timeout=5)
+        except (TimeoutError, asyncio.CancelledError, Exception):
+            pass
+
+
+async def test_a_real_disconnect_still_tears_the_tunnel_down() -> None:
+    """#265's other half: the teardown is kept for the event it is actually for.
+
+    Refusing frames must not cost an operator the signal they read the dashboard for — "offline"
+    means the host went away. The agent's socket closing is that event, and the endpoint's cleanup
+    (unregister, fail everything in flight, offline badge) has to run exactly as before.
+    """
+    router_port = _free_port()
+    router_server, router_task = await _start(router_app, router_port)
+    server_id, token, _key = await _tunnel_row("tunnel-drop", max_concurrent=2)
+    model = f"drop-{server_id}"
+    agent = _FakeAgent(f"ws://127.0.0.1:{router_port}/tunnel", token, model)
+    agent.start()
+
+    try:
+        await asyncio.wait_for(agent.connected.wait(), timeout=15)
+        await _wait_online(server_id, model)
+
+        agent.task.cancel()  # the peer goes away for real
+        with contextlib.suppress(asyncio.CancelledError):
+            await asyncio.wait_for(agent.task, timeout=5)
+        # Both halves of the cleanup, in the order the endpoint does them: unregister first, then
+        # the offline badge. Polling only the registry would race the status write.
+        for _ in range(200):
+            factory = get_session_factory()
+            async with factory() as session:
+                row = await session.get(Server, server_id)
+            if registry.get(server_id) is None and row is not None and row.status is ServerStatus.offline:
+                break
+            await asyncio.sleep(0.05)
+        else:
+            raise RuntimeError(
+                f"a real disconnect did not tear the tunnel down: registry={registry.get(server_id)} "
+                f"status={row.status if row is not None else None}"
+            )
+        assert not registry.is_online(server_id)
+    finally:
+        if agent.task is not None and not agent.task.done():
             agent.task.cancel()
         router_server.should_exit = True
         try:
