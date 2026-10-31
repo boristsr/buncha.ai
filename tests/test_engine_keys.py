@@ -87,9 +87,11 @@ def _read(token: str, epoch: int = 0) -> int | None:
     """Resolve a cookie against an epoch (#247): the epoch is a payload field, checked per read.
 
     The production reader takes the epoch from the request's own database row; these unit tests
-    hand it in directly because they exercise the serializer, not the storage.
+    hand it in directly because they exercise the serializer, not the storage. The issue stamp it
+    also returns (#276) is not what these tests are about, so it is dropped here.
     """
-    return asyncio.run(read_session_cookie(token, epoch))
+    resolved = asyncio.run(read_session_cookie(token, epoch))
+    return resolved[0] if resolved is not None else None
 
 
 # --------------------------------------------------------------------------- the split itself

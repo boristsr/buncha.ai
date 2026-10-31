@@ -34,7 +34,7 @@ error responses**. Everything below maps to a concrete setting or code path.
 | Tunnel token (`tun-…`) | once, in the agent command | SHA-256 hash | per-server, regenerable |
 | Upstream engine API key | never again | Fernet-encrypted at rest | encrypted with `engine_secret`; the stored value names its key id. For a tunnel server it is decrypted per request and delivered to that row's **own** agent over the tunnel — deliberate, see below |
 | Gotify app token | never | environment variable only | env-only by design (#110), sent as the `X-Gotify-Key` header — see §5 (#274) |
-| Session cookie (`lr_session`) | n/a | signed, not stored | itsdangerous `URLSafeTimedSerializer`, payload = user id + session epoch |
+| Session cookie (`lr_session`) | n/a | signed, not stored | itsdangerous `URLSafeTimedSerializer`, payload = user id + session epoch (#247) + issue stamp (#276) |
 | CSRF token (`lr_csrf`) | n/a | double-submit cookie + form field | guards SSR forms only |
 | Session epoch | n/a | one row in `sessionepoch` | rides in every cookie; bumping it refuses cookies that are still signed correctly |
 
@@ -133,6 +133,36 @@ The epoch is checked on every cookie read (`auth/sessions.py`), and it lives in 
 than in `Setting` because `reset_runtime_settings()` deletes every settings row — a settings reset
 must not sign the operator out. **Browsers only:** client keys, admin API tokens and tunnel agent
 connections are separate credentials and stay usable.
+
+### A password change signs out that account's browsers (#276)
+
+The epoch is router-wide, so it is the wrong lever for one account: bumping it to evict one attacker
+signs every other operator out too. A credential rotation therefore has its own, narrower cut-off —
+`user.sessions_invalidated_at`, stamped on every path that changes an account's password:
+
+- `POST /profile/password` (the account's own change, which also clears its now-dead cookie so the
+  browser is not left sending it);
+- `PATCH /admin/api/v1/users/{id}` with `password` (an administrator's reset — the path someone uses
+  when they suspect a takeover of somebody else's account).
+
+Reactivating a disabled account stamps it too: `is_active` only *suspends* a cookie, so a reactivation
+without the stamp would silently bring back the cookie the account held before it was disabled — the
+same cookie that may be why it was disabled.
+
+The check itself is one comparison in `auth/deps.py`, where the user row is already loaded: a cookie
+whose issue stamp is earlier than the cut-off is refused, signature and epoch intact. The cookie
+reader stays database-free (#183's writer-slot rule) because the payload carries its own issue stamp
+(`iat`, written at mint). Itsdangerous's signature timestamp is whole seconds and is used as the
+fallback for cookies minted before this change — using it alone would refuse a sign-in that lands in
+the same second as the password change, which is a legitimate new session, not an old one.
+
+What a password change still does **not** touch: admin API tokens, client keys, and tunnel agents.
+Those are separately revocable, and retiring them on a password change is a policy call about
+credentials the account handed to other people — see #288's opt-in checkbox for that.
+
+One deliberate non-stamp: logging in re-hashes the stored password when the hash predates a cost or
+algorithm change (`needs_rehash`). That writes a better hash of the *same* password, so stamping there
+would evict the account's other browsers for a bookkeeping upgrade.
 
 ### The env file is never a file surface (#195)
 

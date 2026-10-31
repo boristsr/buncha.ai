@@ -45,10 +45,12 @@ VERSIONS_DIR = os.path.abspath(
 GATE_REVISION = "b8d2f7a4c1e6"
 GATE_REVISION_FILE = "b8d2f7a4c1e6_warm_gate_ledger_column.py"
 PREVIOUS_HEAD = "a9c4e6b2d8f3"
-# #208's `auth_source` column, and #234 Part 2's `gap_reason` on top of it. The check below is about
-# staying single-headed, not about which ticket wrote the last revision, so it names the head it expects.
+# #208's `auth_source` column, #234 Part 2's `gap_reason` on top of it, and #276's
+# `user.sessions_invalidated_at` above those. The check below is about staying single-headed, not about
+# which ticket wrote the last revision, so it names the head it expects.
 AUTH_SOURCE_REVISION = "e7b2d5a8c3f1"
-HEAD_REVISION = "f8a2c5d9b3e1"
+GAP_REVISION = "f8a2c5d9b3e1"
+HEAD_REVISION = "f9b4d6e0a2c3"
 
 
 def _login(client: TestClient) -> None:
@@ -161,7 +163,8 @@ def test_the_migration_is_the_single_head_of_the_chain():
     assert heads == [HEAD_REVISION], f"expected one head, got {heads}"
     assert revisions[GATE_REVISION] == PREVIOUS_HEAD
     assert revisions[AUTH_SOURCE_REVISION] == GATE_REVISION, "#208 did not extend #211's revision"
-    assert revisions[HEAD_REVISION] == AUTH_SOURCE_REVISION, "#234 did not extend #208's revision"
+    assert revisions[GAP_REVISION] == AUTH_SOURCE_REVISION, "#234 did not extend #208's revision"
+    assert revisions[HEAD_REVISION] == GAP_REVISION, "#276 did not extend #234's revision"
 
 
 def test_a_database_written_before_the_column_upgrades_to_rows_that_read_null(tmp_path):

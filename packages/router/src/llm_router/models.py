@@ -136,6 +136,12 @@ class User(SQLModel, table=True):
     is_admin: bool = False
     is_active: bool = True
     created_at: datetime = Field(default_factory=utcnow)
+    # #276: set when this account's password changes, or when it is reactivated after a
+    # deactivation. A session cookie stamped earlier than this is refused even though its
+    # signature is valid — the credential rotation is the recovery step, so the cookie an
+    # attacker copied before it must stop working. Nullable: an account that never rotated a
+    # password has no stamp, and no old cookie to refuse.
+    sessions_invalidated_at: datetime | None = None
     # Soft-delete tombstone (§16.8): set instead of hard-deleting so request history
     # keeps its user attribution. Anonymized on delete (username/email/password wiped).
     deleted_at: datetime | None = Field(default=None, index=True)

@@ -60,10 +60,19 @@ async def get_current_user(
 
     # 2) Signed session cookie (browser UI).
     epoch = await current_epoch(db)  # #247: a cookie on another epoch is refused, signature or not
-    uid = await read_session_cookie(request.cookies.get(SESSION_COOKIE), epoch)
-    if uid is not None:
+    cookie = await read_session_cookie(request.cookies.get(SESSION_COOKIE), epoch)
+    if cookie is not None:
+        uid, issued_at = cookie
         user = await db.get(User, uid)
         if user is not None and user.is_active:
+            # #276: a password change (or a reactivation, which would otherwise revive a cookie
+            # issued before the deactivation) stamps a cut-off here, and a cookie issued before it
+            # is refused even though its signature is still valid. This is the eviction an operator
+            # or a locked-out user expects from rotating a credential. Compared here, not in
+            # `read_session_cookie`, because this dependency already holds the user row and the
+            # cookie reader must not open a second database session (#183).
+            if user.sessions_invalidated_at is not None and issued_at < user.sessions_invalidated_at:
+                return None
             return user
     return None
 

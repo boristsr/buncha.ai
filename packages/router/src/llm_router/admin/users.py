@@ -17,7 +17,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from ..auth.deps import require_admin
 from ..auth.keys import clear_key_cache
 from ..db import session_scope
-from ..models import PendingSignup, User
+from ..models import PendingSignup, User, utcnow
 from ..schemas.admin import PendingSignupOut, UserCreate, UserOut, UserUpdate
 from ..security import hash_password
 from .cascade import deactivate_user, disable_owner_servers
@@ -214,8 +214,11 @@ async def update_user(
     Partial — only the fields you send are touched — and 410 once the account is deleted. The username is
     not editable: it is the namespace key that `<username>/<profile>` ids are addressed by (#207), so
     renaming an account would break what its clients send. An email another live account already holds is
-    409. `password` applies the same strength rule as creation (#237) and takes effect on the next
-    sign-in; nothing about the previous credential is reported.
+    409. `password` applies the same strength rule as creation (#237), takes effect on the next sign-in,
+    and **signs that account's browsers out** (#276): cookies issued before the reset are refused from
+    their next request, which is what makes a reset the evict-the-attacker step. Nothing about the
+    previous credential is reported. Bearer credentials are not touched — admin tokens and client keys
+    are not tied to the password, which is #288's open question.
 
     Two refusals protect the router from itself: clearing `is_admin` or `is_active` on the only active
     admin is 409, because a router nobody can administer cannot be operated (§10.4). Deactivating is a
@@ -252,8 +255,18 @@ async def update_user(
             # stop authenticating immediately, not after the ≤60 s TTL ages out. Only the
             # acting worker's cache flushes; other workers stay bounded by the TTL (§13).
             clear_key_cache()
+        else:
+            # #276: without this stamp a reactivation revives whatever cookie the account had
+            # before it was disabled — the signature and the epoch were never in question, only
+            # `is_active` was, and deactivation only suspends a credential rather than retiring it.
+            user.sessions_invalidated_at = utcnow()
     if payload.password:
         user.password_hash = hash_password(payload.password)
+        # #276: a reset is the evict-the-attacker path, so it signs the account's browsers out at
+        # the same moment. An administrator resetting somebody else's password is deliberately not
+        # required to warn the owner first: #243's announce-the-blast-radius rule is #288's job for
+        # bearer credentials, and here the only consequence is that the owner must sign in again.
+        user.sessions_invalidated_at = utcnow()
     db.add(user)
     await db.commit()
     await db.refresh(user)

@@ -60,7 +60,8 @@ async def me(user: User = Depends(require_user)) -> MeOut:
     whether it is driving the router as an ordinary account or as an administrator, since most of
     this surface is owner-or-admin and several routes are admin-only (#243 draws that line across
     servers). A missing, unknown or expired bearer token answers 401, as does a cookie on a retired
-    session epoch (#247); an invalid bearer header never falls back to the cookie. A deactivated or
+    session epoch (#247) or one issued before that account rotated its password (#276); an invalid
+    bearer header never falls back to the cookie. A deactivated or
     deleted account cannot authenticate at all, so it answers 401 rather than reporting the account.
     Refusals here are FastAPI's ``{"detail": "…"}``, not the OpenAI error envelope. Calling with a
     bearer token also stamps that token's `last_used_at`.

@@ -614,9 +614,17 @@ async def profile_password(
         return render(request, "profile.html", user=user, errors=errors, status_code=422)
 
     user.password_hash = hash_password(new_password)
+    # #276: the change is also the revocation. Every browser that signed in before this moment is
+    # refused from its next request, which is why rotating a password is the recovery step for an
+    # account someone else has reached. The caller's own cookie is stamped with it — signing in
+    # again with the new password is the flow this page exists to end, not a regression.
+    user.sessions_invalidated_at = utcnow()
     db.add(user)
     await db.commit()
-    return await _redirect(request, "/profile", category="success", message="Password updated.")
+    response = await _redirect(request, "/profile", category="success",
+                               message="Password updated. Sign in again to continue.")
+    clear_session_cookie(response)  # the cookie this request just made dead; stop sending it
+    return response
 
 
 # --------------------------------------------------------------------------- dashboard
@@ -2017,6 +2025,11 @@ async def users_toggle_active(
         clear_key_cache()
         if disabled:
             message = f"Account deactivated — {disabled} of their server(s) disabled."
+    else:
+        # #276: a reactivation only lifts the `is_active` refusal, so without this stamp the cookie
+        # the account held before it was disabled starts working again on the next request.
+        target.sessions_invalidated_at = utcnow()
+        message = "Account reactivated — any browser session from before it was disabled is expired."
     db.add(target)
     await db.commit()
     return await _redirect(request, "/users", category="success", message=message)

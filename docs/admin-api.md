@@ -957,6 +957,16 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
     refused with `422` and the existing grants are left untouched, so ghost grants cannot be created.
   "Admin claims orphaned servers" remains an explicitly *not* adopted semantics: the tombstone keeps the
   row so analytics stay attributed.
+- **A password reset signs that account's browsers out (#276).** `PATCH /users/{id}` with `password`
+  stamps `sessions_invalidated_at`, and a session cookie *issued* before that stamp is refused from its
+  next request even though its signature and epoch are still valid — so a reset is the evict-the-attacker
+  step it looks like. The account's own change (`POST /profile/password`) stamps the same column and
+  clears its now-dead cookie. Reactivating a disabled account stamps it too, because `is_active` only
+  suspends a cookie and a reactivation would otherwise revive the one the account held before it was
+  disabled. Nothing is deleted and no cookie is refused for an account that never rotated a password
+  (`NULL` cut-off). Bearer credentials are deliberately untouched here: admin tokens and client keys are
+  not tied to the password, and retiring them is #288's opt-in checkbox. `docs/security.md` §2 states
+  the same rules for operators.
 
 ### Invite codes (`/invite-codes`) — admin only
 - `POST /invite-codes` `{name, max_uses, expires_in_days}`, `GET /invite-codes`,

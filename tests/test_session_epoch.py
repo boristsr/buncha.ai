@@ -102,8 +102,16 @@ def test_a_session_cookie_carries_the_epoch_it_was_issued_under():
         async with factory() as session:
             epoch = await current_epoch(session)
             token = create_session_token(7, epoch)
-            assert session_serializer().loads(token)["ep"] == epoch
-            assert await read_session_cookie(token, epoch) == 7
+            payload = session_serializer().loads(token)
+            assert payload["ep"] == epoch
+            # #276: the payload also carries the router's own issue stamp, which is what the
+            # account's session cut-off is compared against. Itsdangerous's signature timestamp is
+            # whole seconds, so a cookie minted in the same second as a password change would look
+            # exactly as old as the cut-off and be refused.
+            assert isinstance(payload["iat"], float)
+            uid, issued_at = await read_session_cookie(token, epoch)
+            assert uid == 7
+            assert issued_at.timestamp() == payload["iat"]
 
     asyncio.run(_go())
 
@@ -113,7 +121,8 @@ def test_a_cookie_on_another_epoch_is_refused_though_its_signature_is_valid():
     token = create_session_token(7, 3)
     assert session_serializer().loads(token)["uid"] == 7  # still signed, still verifiable
     assert asyncio.run(read_session_cookie(token, 4)) is None
-    assert asyncio.run(read_session_cookie(token, 3)) == 7
+    resolved = asyncio.run(read_session_cookie(token, 3))
+    assert resolved is not None and resolved[0] == 7
 
 
 def test_a_cookie_from_before_the_epoch_existed_is_refused():
@@ -130,7 +139,8 @@ def test_bumping_the_epoch_invalidates_a_live_session():
         async with factory() as session:
             before = await current_epoch(session)
             token = create_session_token(admin, before)
-            assert await read_session_cookie(token, before) == admin
+            resolved = await read_session_cookie(token, before)
+            assert resolved is not None and resolved[0] == admin
             after = await bump_session_epoch(session)
             assert await read_session_cookie(token, after) is None
             return before, after
