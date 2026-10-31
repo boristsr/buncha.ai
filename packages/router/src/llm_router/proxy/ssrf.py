@@ -5,6 +5,8 @@ server-side, so an unchecked URL could pivot the router into internal networks o
 cloud instance-metadata endpoint. This module validates a URL before it is stored:
 
 * the scheme must be ``http`` or ``https``;
+* the URL must be one the transport can parse — the guard asks httpx, the same library that will
+  later dial the URL, so nothing that cannot be dialed is stored as if it could (#260);
 * the host must resolve (DNS-resolved IPs are checked, not just the literal string);
 * every resolved address is tested against a block-list.
 
@@ -29,6 +31,8 @@ from __future__ import annotations
 import ipaddress
 import socket
 from urllib.parse import urlparse
+
+import httpx
 
 # Addresses that are never a legitimate inference-engine target, regardless of policy.
 _ALWAYS_BLOCK_NETS = [
@@ -77,6 +81,19 @@ def validate_engine_url(url: str, *, allow_private: bool = True) -> None:
     host = parsed.hostname
     if not host:
         raise ValueError("engine_url must include a host")
+
+    # The guard and the transport have to speak the same parser (#260). This guard resolved the
+    # host with glibc, which reads a leading-zero component as octal — `http://0177.0.0.1:1/v1`
+    # resolved to `127.0.0.1`, looked like a permitted private target, and the row was stored. The
+    # create then ran its first health check, `transport.build_client` handed the same string to
+    # httpx, and httpx refused to parse it (`Invalid IPv4 address: '0177.0.0.1'`) outside discovery's
+    # failure path: the caller got a 500 for what was a bad argument, and an unreachable row stayed
+    # in the list. Parsing with `httpx.URL` here means anything the router cannot dial is a 422
+    # before the row exists.
+    try:
+        httpx.URL(url)
+    except httpx.InvalidURL as exc:
+        raise ValueError(f"engine_url is not a URL the router can dial: {exc}") from exc
 
     port = parsed.port or (443 if parsed.scheme == "https" else 80)
     try:

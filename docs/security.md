@@ -396,9 +396,11 @@ payloads.
 ## 6. SSRF guard for direct-mode engine URLs
 
 A direct-mode `engine_url` is dialled by the router, so it is validated before it is stored
-(`proxy/ssrf.py`). Validation checks the scheme (`http`/`https` only), resolves the host, and
-tests **every resolved address** against a block-list. It applies to server create, server
-update, and config import — not to rows you insert directly into the database.
+(`proxy/ssrf.py`). Validation checks the scheme (`http`/`https` only), asks **httpx** to parse the
+URL — the same library that will later dial it, so a URL the router cannot dial is refused instead
+of stored and failing every probe afterwards (#260) — resolves the host, and tests **every resolved
+address** against a block-list. It applies to server create, server update, and config import — not
+to rows you insert directly into the database.
 
 Two tiers:
 

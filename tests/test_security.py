@@ -23,8 +23,9 @@ from llm_router.config import Settings, get_settings
 from llm_router.db import get_engine, get_session_factory
 from llm_router.logging_config import REDACTED, redact_headers
 from llm_router.main import app
-from llm_router.models import ClientKey, KeyPriority, User
+from llm_router.models import ClientKey, ConnectMode, KeyPriority, Server, ShareScope, User
 from llm_router.proxy import ratelimit
+from llm_router.proxy.discovery import discover_server
 from llm_router.proxy.errors import OpenAIAPIError
 from llm_router.proxy.ssrf import validate_engine_url
 from llm_router.security import hash_password, sha256_hex
@@ -258,6 +259,82 @@ def test_ssrf_rejects_bad_scheme_and_unresolvable_host():
         validate_engine_url("not-a-url", allow_private=True)
     with pytest.raises(ValueError):
         validate_engine_url("http://this-host-does-not-exist.invalid:8000", allow_private=True)
+
+
+def test_ssrf_refuses_a_url_the_transport_cannot_parse() -> None:
+    """#260: the guard has to reject what `transport.build_client` would reject.
+
+    A leading-zero IPv4 component is what exposes the split. `urlparse().hostname` hands back the
+    string and the guard resolves it with glibc, which reads `0177` as octal — so
+    `http://0177.0.0.1:1/v1` resolved to `127.0.0.1`, looked like a permitted private target, and
+    was stored. httpx, which is what actually dials the URL, refuses to parse that host at all. The
+    guard now asks httpx first, so the disagreement is a 422 instead of a traceback.
+    """
+    for url in ("http://0177.0.0.1:1/v1", "http://010.0.0.1/v1", "http://012.0.0.1/",
+                "http://127.0.0.1:8000:bad"):
+        for allow_private in (True, False):
+            with pytest.raises(ValueError, match="can dial"):
+                validate_engine_url(url, allow_private=allow_private)
+
+
+def test_ssrf_guard_rejects_undialable_url_via_api_and_stores_no_row() -> None:
+    """Before the fix this answered 500 and left the row behind, so the bad argument became a
+    server in the list that no health cycle can ever make routable."""
+    _ensure_admin()
+    with TestClient(app) as c:
+        _login(c)
+        r = c.post(
+            "/admin/api/v1/servers",
+            json={"name": "octal", "connect_mode": "direct", "engine_url": "http://0177.0.0.1:1/v1"},
+        )
+        assert r.status_code == 422, f"expected 422 for an undialable URL, got {r.status_code}"
+        assert "can dial" in r.json()["detail"]
+        listed = c.get("/admin/api/v1/servers").json()
+        assert not [s for s in listed if s["name"] == "octal"], f"no row may survive: {listed}"
+
+
+def test_discovery_fails_quietly_on_a_row_the_transport_cannot_parse() -> None:
+    """A row written straight into the database never passes the guard (its docstring says so), so
+    the probe path must absorb the parse failure instead of raising into the health cycle — say
+    which server, and never echo a credential. The seeded URL carries userinfo on purpose: #275 is
+    about exactly that, and the log line must not repeat it."""
+    _ensure_admin()
+    owner = _admin_id()
+    secret = "sup3r-secret-passphrase"
+
+    async def _seed() -> int:
+        factory = get_session_factory()
+        async with factory() as session:
+            server = Server(
+                owner_id=owner, name="stored-undialable", connect_mode=ConnectMode.direct,
+                engine_url=f"http://operator:{secret}@0177.0.0.1:1/v1", share_scope=ShareScope.all,
+            )
+            session.add(server)
+            await session.commit()
+            await session.refresh(server)
+            assert server.id is not None
+            return server.id
+
+    server_id = asyncio.run(_seed())
+    try:
+        with capture_logs() as events:
+            ok = asyncio.run(discover_server(server_id))
+        assert ok is False, "a probe that can never succeed is a failed probe"
+        named = [e for e in events if e.get("event") == "discovery_undialable_url"]
+        assert named, f"the failure must be named: {[e.get('event') for e in events]}"
+        assert named[0]["server_id"] == server_id
+        assert "Invalid IPv4 address" in str(named[0]["error"]), "the reason must be readable"
+        assert not any(secret in str(value) for e in events for value in e.values()), events
+    finally:
+        async def _drop() -> None:
+            factory = get_session_factory()
+            async with factory() as session:
+                row = await session.get(Server, server_id)
+                if row is not None:
+                    await session.delete(row)
+                    await session.commit()
+
+        asyncio.run(_drop())
 
 
 def test_ssrf_guard_rejects_metadata_url_via_api():

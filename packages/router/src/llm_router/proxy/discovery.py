@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 
+import httpx
 from sqlmodel import select
 
 from ..capabilities import merge_probe_observations
@@ -270,6 +271,16 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
         # honest probe result and hands the server to the health loop's degraded path, which is
         # how it stops being a routing candidate. Before this the exception escaped into the
         # health cycle's broad `except`, so discovery died without saying why.
+        return False
+    except httpx.InvalidURL as exc:
+        # #260: the stored URL cannot be parsed by the transport at all. `validate_engine_url` now
+        # refuses this shape on every save surface, so reaching here means the row predates that fix
+        # or was written straight into the database — the guard's own docstring says it does not
+        # apply to rows you insert directly. A probe that can never succeed is a failed probe:
+        # answer False, let the health loop degrade the server, and say which one. The message names
+        # only the offending host or port — httpx quotes that and not the URL, so a row carrying
+        # credentials in its userinfo (#275) cannot echo them into the log here.
+        log.warning("discovery_undialable_url", server_id=server.id, error=str(exc))
         return False
     # One native-GET cache for this cycle (#227): LM Studio's `/api/v0/models` is what engine
     # detection, enrichment and the load-state read all want, and they are the same body when they
