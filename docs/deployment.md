@@ -373,6 +373,16 @@ against a volume that already carries a newer schema is not supported. Keep the 
 replica — SQLite is single-writer, and because the entrypoint migrates before the app starts, a
 redeploy (old task stops, new task starts) never has concurrent-migration exposure.
 
+**One replica is also what makes the rate guards hold (#244).** The failed-sign-in guard
+(`admin/login_guard.py`), the `/v1` per-key and per-address buckets (`proxy/ratelimit.py`) and the
+sign-up throttle (#290) are per-process dictionaries, so N replicas multiply the attempt budget an
+attacker gets by N — the limits in `docs/security.md` §4 and §7 are stated for one process. Scaling out
+correctly needs shared guard and limiter state (an external store, or sticky routing to a single
+process); that is deliberately unbuilt, since this deployment shape is expected to stay single-process
+for some time. Starting the router with more than one process — `uvicorn --workers 4`, or a
+`gunicorn` pre-fork setup — is therefore not a way to raise the admin panel's throughput safely: it
+divides the guard state as well as SQLite's single writer slot across those processes.
+
 **Upgrading onto the split secrets (#247)** changes no data: every stored upstream key written
 before the split reports the session-secret-derived key id and keeps reading under it, and the new
 `sessionepoch` table starts empty (epoch 0), so browsers are signed out once by the upgrade. Then

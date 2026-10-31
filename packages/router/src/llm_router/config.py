@@ -188,13 +188,17 @@ class Settings(BaseSettings):
     # used to limit attempts on it — the router's only limiter was the per-client-key bucket on
     # /v1, unreachable before a key is valid. `login_fail_threshold` failures against one username
     # inside `login_fail_window_s` make every further attempt wait first: one second at the
-    # threshold, one more per failure, capped at `login_backoff_max_s`. A bounded delay that ages
-    # out rather than a lockout, deliberately — an attacker must not be able to lock the real
-    # operator out of the panel. A correct sign-in clears the username, and an admin can clear it
-    # from the Users page. `login_ip_limit_per_min` is a coarse per-address cap on top, generous by
-    # default so a shared office exit behind one NAT is never punished. Both read the client
-    # address through `net.client_ip`, so both follow `trust_forwarded_for`.
-    login_fail_threshold: int = 10
+    # threshold, then **doubling** per extra failure, capped at `login_backoff_max_s` (3, 1 s; 4,
+    # 2 s; 5, 4 s; … 9 and beyond, 60 s). The threshold ships at 3 rather than 10 so a dictionary
+    # run pays before it gets far, and exponential growth is safe precisely because the penalty is
+    # a wait and not a ban: it ages out with the window, a correct sign-in clears the username, and
+    # an attacker must not be able to lock the real operator out of the panel. An admin can clear a
+    # username from the Users page. `login_ip_limit_per_min` is a coarse per-address cap on top,
+    # generous by default so a shared office exit behind one NAT is never punished. Both read the
+    # client address through `net.client_ip`, so both follow `trust_forwarded_for`. Their state is
+    # process-local, so a multi-worker deployment multiplies the attempt budget — see
+    # `docs/deployment.md`, which keeps the service at one replica.
+    login_fail_threshold: int = 3
     login_fail_window_s: int = 900
     login_backoff_max_s: int = 60
     login_ip_limit_per_min: int = 60

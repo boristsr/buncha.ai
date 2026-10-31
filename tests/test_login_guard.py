@@ -114,12 +114,15 @@ def test_the_guard_ships_on_in_both_halves():
     one address, cannot throttle itself.
     """
     fields = Settings.model_fields
-    assert fields["login_fail_threshold"].default > 0
     assert fields["login_fail_window_s"].default > 0
     assert fields["login_backoff_max_s"].default > 0
     assert fields["login_ip_limit_per_min"].default > 0
-    # "Generous" is the decision's word: the figures are meant to bound a flood, not a typo.
-    assert fields["login_fail_threshold"].default >= 5
+    # The recorded decision is that the delay starts at the *fourth* guess (2026-10-31): the panel is
+    # the control plane, so a threshold that waits until the eleventh failure waits too late. Pinned
+    # exactly, because this number is the guard's posture and a silent drift changes it.
+    assert fields["login_fail_threshold"].default == 3
+    # "Generous" still describes the address cap, which is meant to bound a flood and not punish an
+    # office behind one network exit.
     assert fields["login_ip_limit_per_min"].default >= 30
 
 
@@ -146,11 +149,30 @@ def test_no_delay_until_the_threshold_is_crossed():
         assert guard.sign_in_penalty("operator").delay_s == 2.0
 
 
-def test_the_delay_grows_and_is_capped():
-    with _settings(login_fail_threshold=2, login_fail_window_s=900, login_backoff_max_s=5):
-        for _ in range(40):
+def test_the_delay_doubles_per_failure_and_is_capped():
+    """The shipped curve, at the shipped numbers: 1 s at the threshold, then doubling to the cap.
+
+    Exponential rather than one extra second per failure (#244's decision): a sustained run reaches
+    the ceiling within six failures of the threshold, so the cost of guessing grows geometrically
+    instead of linearly. The table is the one `docs/security.md` §4 prints, asserted in the same
+    commit that can change it.
+    """
+    with _settings(login_fail_threshold=3, login_fail_window_s=900, login_backoff_max_s=60):
+        expected = {1: 0.0, 2: 0.0, 3: 1.0, 4: 2.0, 5: 4.0, 6: 8.0, 7: 16.0, 8: 32.0,
+                    9: 60.0, 10: 60.0, 11: 60.0, 12: 60.0}
+        for failures in range(1, max(expected) + 1):
             guard.record_sign_in_failure("operator")
-        assert guard.sign_in_penalty("operator").delay_s == 5.0
+            assert guard.sign_in_penalty("operator").delay_s == expected[failures], (
+                f"delay at {failures} failures"
+            )
+
+
+def test_a_huge_window_cannot_blow_up_the_delay_calculation():
+    """The exponent is clamped before the power is taken: hundreds of failures still cost 60 s."""
+    with _settings(login_fail_threshold=3, login_fail_window_s=900, login_backoff_max_s=60):
+        for _ in range(400):
+            guard.record_sign_in_failure("operator")
+        assert guard.sign_in_penalty("operator").delay_s == 60.0
 
 
 def test_the_delay_ages_out_rather_than_locking_the_account():
@@ -514,6 +536,18 @@ def test_the_users_page_shows_failed_sign_ins_to_an_admin():
             assert "clear all failed sign-ins" in page
 
 
+def test_the_page_reports_the_doubled_wait_for_that_username():
+    """The Users page's "next attempt waits" figure is the exponential one, not the old linear one."""
+    with _settings(login_fail_threshold=3, login_fail_window_s=900, login_backoff_max_s=60):
+        with TestClient(app) as c:
+            _login(c)
+            for _ in range(5):
+                _attempt(c, "ghost.user", "wrong-password")
+            rows = guard.sign_in_guard_rows()
+            assert [row.delay_s for row in rows] == [4.0]
+            assert "4s" in c.get("/users").text
+
+
 def test_an_admin_can_clear_one_username_from_the_page():
     with _settings(login_fail_threshold=2, login_fail_window_s=900, login_backoff_max_s=60):
         with TestClient(app) as c:
@@ -582,3 +616,27 @@ def test_the_clear_route_is_admin_only():
         )
         assert denied.status_code == 303
         assert denied.headers["location"] == "/"
+
+
+# --------------------------------------------------------------------------- what the docs promise
+def test_the_documented_numbers_are_the_shipped_ones():
+    """`docs/security.md` prints the threshold and the curve, `docs/deployment.md` the single-process
+    caveat (#244's fourth answer). A stale number here is a stale guard posture in the guide (#109).
+    """
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    security = (root / "docs" / "security.md").read_text()
+    section = security.split("### Failed sign-ins on the admin panel (#244)")[1].split("## ")[0]
+    row = next(line for line in section.splitlines() if line.startswith("| `login_fail_threshold`"))
+    assert row.split("|")[2].strip() == "`3`"
+    assert "doubling" in section
+    assert "| 9 and beyond | 60 s (`login_backoff_max_s`) |" in section
+    assert "Single process is part of the guarantee" in section
+    assert "login_guard" in section
+
+    deployment = (root / "docs" / "deployment.md").read_text()
+    assert "One replica is also what makes the rate guards hold (#244)" in deployment
+
+    env = (root / ".env.example").read_text()
+    assert "LLM_ROUTER_LOGIN_FAIL_THRESHOLD=3" in env

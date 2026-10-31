@@ -422,18 +422,33 @@ incident can be tightened without a restart:
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| `login_fail_threshold` | `10` | Failed sign-ins against one username, inside the window below, that start a delay. |
+| `login_fail_threshold` | `3` | Failed sign-ins against one username, inside the window below, that start a delay. |
 | `login_fail_window_s` | `900` (15 min) | How far back failures are counted; older ones drop out. |
 | `login_backoff_max_s` | `60` | Ceiling on the delay. `0` turns the delay off. |
 | `login_ip_limit_per_min` | `60` | Attempts per minute from one source address, across all usernames. `0` turns it off. |
 
 **Per-username delay — the primary control.** Past the threshold, each further attempt against that
-username is answered only after a delay: one second at the threshold, one more per extra failure,
-capped at `login_backoff_max_s`. The wait happens *before* the credential check, so it costs the
-attacker wall-clock time rather than merely arriving late. It is deliberately **not a lockout**: the
-delay ages out with the window, a correct sign-in clears the username, and an admin can clear it
-explicitly — a panel where a guessed password can lock the operator out is a denial-of-service
-surface, not a defence.
+username is answered only after a delay: one second at the threshold, then **doubling** per extra
+failure, capped at `login_backoff_max_s`. The wait happens *before* the credential check, so it costs
+the attacker wall-clock time rather than merely arriving late.
+
+| Failed attempts against one username | Delay before the answer |
+| --- | --- |
+| 3 (at the threshold) | 1 s |
+| 4 | 2 s |
+| 5 | 4 s |
+| 6 | 8 s |
+| 7 | 16 s |
+| 8 | 32 s |
+| 9 and beyond | 60 s (`login_backoff_max_s`) |
+
+The threshold is 3 rather than a larger number because the panel is the control plane: a delay that
+starts at the fourth guess is the point of the guard. It stays runtime-editable, so an operator who
+finds 3 too twitchy raises it from the Settings page without a restart. Exponential growth is safe
+here precisely because the penalty is a **wait and not a ban**: it is deliberately **not a lockout** —
+the delay ages out with the window, a correct sign-in clears the username, and an admin can clear it
+explicitly. A panel where a guessed password can lock the operator out is a denial-of-service surface,
+not a defence.
 
 **Per-address cap — coarse, on top.** A token bucket per source address bounds the work an attempt
 costs (a database read plus a password-hash verification) and stops a run that sprays many different
@@ -446,6 +461,14 @@ Both halves read the address through `net.client_ip`, so they follow the existin
 bucket. An address the router cannot work out shares one bucket rather than getting a free one. State
 is process-local and bounded (LRU cap plus idle pruning), so a run across many usernames or addresses
 cannot grow the guard itself.
+
+**Single process is part of the guarantee.** Guard state, and the `/v1` rate limiter too, are
+per-process dictionaries: N workers multiply the attempts an attacker gets by N, and the same applies
+to `rate_limit_per_key_per_min` and the per-address buckets, so a multi-worker run weakens every guard
+in this section silently rather than loudly. `docs/deployment.md` keeps the service at one replica for
+the same reason SQLite is single-writer. Making these limits correct across workers needs shared state
+(external store, or sticky routing to one process), which is deliberately not built — this project is
+expected to stay single-process for some time.
 
 One residual, stated rather than hidden: the address bucket is charged before the credential check, so
 an address that has already spent it is answered `429` even for the correct password until the bucket

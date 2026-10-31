@@ -8,11 +8,12 @@ is unreachable before a key is valid.
 Two controls, both on by default (a guard that ships `off` protects nobody):
 
 1. **Per-username backoff** — the primary control. After `login_fail_threshold` failures against
-   one username inside `login_fail_window_s`, each further attempt is answered only after a
-   growing delay, capped at `login_backoff_max_s`. Delays age out with the window and a correct
-   sign-in clears the username, so there is **no lockout** on purpose: an attacker must not be
-   able to lock a real operator out of the panel. An admin can also clear a username explicitly
-   from the Users page.
+   one username inside `login_fail_window_s`, each further attempt is answered only after a delay
+   of one second, **doubling** per extra failure, capped at `login_backoff_max_s`. The threshold
+   ships at 3 (#244's decision), so a dictionary run starts paying at the fourth attempt and
+   reaches the ceiling by the ninth. Delays age out with the window and a correct sign-in clears
+   the username, so there is **no lockout** on purpose: an attacker must not be able to lock a real
+   operator out of the panel. An admin can also clear a username explicitly from the Users page.
 2. **Per-address cap** — a coarse token bucket (`login_ip_limit_per_min`) on top, charged before
    the credential check because that check (a database read plus an argon2 verify) is the work
    worth bounding. A successful sign-in gets its token back, so an office behind one NAT or one
@@ -29,7 +30,9 @@ username and the count, never the password or the address.
 
 State is process-local, like the rate limiter (`proxy/ratelimit.py`): updates happen inside the
 event loop with no intervening `await`, and both stores are bounded so a guessing run across many
-usernames or addresses cannot grow the guard itself.
+usernames or addresses cannot grow the guard itself. That also means the guard's budget is per
+worker, so a deployment with N workers multiplies what an attacker gets; `docs/deployment.md` keeps
+the service at one replica, and scaling out needs shared guard state, which is not built.
 """
 from __future__ import annotations
 
@@ -50,6 +53,10 @@ log = get_logger("auth")
 _MAX_TRACKED = 4096
 # One login_storm event per username per this window, however long the run continues.
 _STORM_COOLDOWN_S = 600.0
+# The doubling delay is clamped before the power is taken. `login_backoff_max_s` caps the result far
+# below 2**30 seconds, so the clamp changes nothing a real operator can reach — it only stops a
+# window holding hundreds of failures from building a huge integer in order to cap it.
+_MAX_BACKOFF_EXPONENT = 30
 # A bucket idle past this long is full again, so keeping it proves nothing.
 _BUCKET_IDLE_S = 60.0
 
@@ -190,15 +197,20 @@ def refund_login_address(ip: str | None) -> None:
 def sign_in_penalty(username: str) -> Penalty:
     """The delay the next attempt against this username owes. `login_backoff_max_s = 0` disables it.
 
-    One second for the failure that crosses the threshold, one more per failure beyond it, then
-    capped. Growing rather than locking out is the point: the penalty must age out and must never
-    become a denial of service against the real owner of the account.
+    One second for the failure that crosses the threshold, then **doubling** per extra failure
+    (3 → 1 s, 4 → 2 s, 5 → 4 s … 9 and beyond → the cap), so a sustained run reaches the ceiling
+    within six failures of the threshold instead of seven. Exponential is the point: the cost of a
+    guessing run grows geometrically while the penalty stays a wait rather than a lockout — it ages
+    out with the window, a correct sign-in clears the username, and an admin can clear it by hand.
+    The exponent is clamped before the power is taken, so a window holding hundreds of failures
+    cannot build a huge integer just to cap it.
     """
     threshold, window_s, max_s, _ = _limits()
     stamps = _failures_in_window(username, time.monotonic(), window_s)
     if max_s <= 0 or len(stamps) < threshold:
         return Penalty(failures=len(stamps), delay_s=0.0)
-    return Penalty(failures=len(stamps), delay_s=min(float(max_s), float(len(stamps) - threshold + 1)))
+    exponent = min(len(stamps) - threshold, _MAX_BACKOFF_EXPONENT)
+    return Penalty(failures=len(stamps), delay_s=min(float(max_s), float(2 ** exponent)))
 
 
 def record_sign_in_failure(username: str) -> int:
