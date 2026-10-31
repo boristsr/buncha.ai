@@ -230,9 +230,15 @@
              edits write no rows, so a clean card carries nothing. #}
           <p class="hint admin-edit-note">
             <strong>{{ admin_edit.actor_name }}</strong> (an administrator) changed this server
+            {# A row predating #285 records no surface, and "source not recorded" would read as a
+               broken sentence here; the trail page says it in its own column instead. #}
+            {% if admin_edit.source %}{{ admin_edit.source_label }}{% endif %}
             <time class="ts" datetime="{{ admin_edit.at | iso_utc }}">{{ admin_edit.at.strftime('%Y-%m-%d %H:%M') }}</time>:
             {{ admin_edit.changes | join('; ') }}.
             {% if mine %}You can put any of it back: only an owner re-enables a server, re-points its engine, or mints its token (#243).{% endif %}
+            {# #285: the card shows one row, so it has to point at the rest. The owner's own trail is
+               theirs to read in the panel, without a script or an administrator to ask. #}
+            <a href="/servers/{{ s.id }}/edits">Full edit history</a>.
           </p>
         {% endif %}
         <details class="server-settings">

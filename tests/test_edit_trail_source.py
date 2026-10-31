@@ -40,6 +40,8 @@ from llm_router.models import (
     Server,
     ServerEdit,
     ServerModel,
+    ServerUser,
+    ShareScope,
     User,
     edit_source_label,
 )
@@ -73,6 +75,29 @@ def _login(client: TestClient) -> None:
                                     "csrf_token": client.cookies.get("lr_csrf")},
                     follow_redirects=False)
     assert r.status_code == 303
+
+
+def _login_as(client: TestClient, username: str) -> None:
+    client.get("/login")
+    r = client.post("/login", data={"username": username, "password": USER_PASS,
+                                    "csrf_token": client.cookies.get("lr_csrf")},
+                    follow_redirects=False)
+    assert r.status_code == 303
+
+
+def _grant(server_id: int, user_id: int) -> None:
+    """Share the server with one account the way an owner's sharing edit does (#141's shape), so the
+    trail page can be shown not to answer a grantee."""
+
+    async def _go() -> None:
+        async with get_session_factory()() as session:
+            srv = await session.get(Server, server_id)
+            srv.share_scope = ShareScope.specific
+            session.add(srv)
+            session.add(ServerUser(server_id=server_id, user_id=user_id))
+            await session.commit()
+
+    asyncio.run(_go())
 
 
 def _create_user(client: TestClient, username: str) -> int:
@@ -350,3 +375,142 @@ def _history(server_id: int) -> list[dict]:
             return await edit_history(session, server_id)
 
     return asyncio.run(_go())
+
+
+def _card(html: str, server_id: int) -> str:
+    """One server card's markup, anchored on its settings form (#228's anchor note)."""
+    i = html.index(f'action="/servers/{server_id}" class="server-form"')
+    start = html.rindex('class="card server-card server-row"', 0, i)
+    end = html.find('class="card server-card server-row"', i)
+    return html[start:end if end != -1 else len(html)]
+
+
+# --------------------------------------------------------------------------- the readable trail (#285)
+def test_the_trail_page_reads_the_whole_history_to_its_owner(monkeypatch):
+    """The card prints one line; the page is where the owner reads the rest, without a script.
+
+    Both halves of #285 are asserted together, because that is what the page is for: the verb the
+    owner cannot undo (`took it out of rotation`) beside the surface it came from (`over the API`),
+    newest first, and the sentence saying which of it the owner can put back.
+    """
+    _ensure_tables()
+    bus, cap = _fresh_bus(monkeypatch)
+    owner = f"own-page-{uuid.uuid4().hex[:8]}"
+    with TestClient(app) as c:
+        _login(c)
+        uid = _create_user(c, owner)
+        sid, name = _seed_server(uid)
+        assert c.patch(f"/admin/api/v1/servers/{sid}", json={"max_concurrent": 2}).status_code == 200
+        assert c.post(f"/admin/api/v1/servers/{sid}/disable").status_code == 200
+        _notices(bus, cap)
+
+    with TestClient(app) as o:
+        _login_as(o, owner)
+        page = o.get(f"/servers/{sid}/edits")
+        assert page.status_code == 200, page.text
+        assert name in page.text
+        assert "max concurrent 8 to 2" in page.text
+        assert "took it out of rotation" in page.text
+        assert page.text.index("took it out of rotation") < page.text.index("max concurrent 8 to 2"), \
+            "newest first, like the card and the API"
+        assert page.text.count("<td>over the API</td>") == 2, \
+            "one surface cell per row, so a reader can see both came from the same place"
+        assert "only an owner re-enables" in page.text
+        assert "GET /admin/api/v1/servers/" in page.text  # the same rows as data, for a script
+
+
+def test_a_grantee_and_a_stranger_get_the_not_found_answer_rather_than_a_trail():
+    """Being shared with a server does not make its operating history yours (#206's read rule)."""
+    _ensure_tables()
+    owner = f"own-grn-{uuid.uuid4().hex[:8]}"
+    grantee = f"grn-{uuid.uuid4().hex[:8]}"
+    other = f"oth-{uuid.uuid4().hex[:8]}"
+    with TestClient(app) as c:
+        _login(c)
+        uid = _create_user(c, owner)
+        sid, _name = _seed_server(uid)
+        _grant(sid, _create_user(c, grantee))
+        _create_user(c, other)
+        assert c.patch(f"/admin/api/v1/servers/{sid}", json={"max_concurrent": 2}).status_code == 200
+
+    for username in (grantee, other):
+        with TestClient(app) as v:
+            _login_as(v, username)
+            miss = v.get(f"/servers/{sid}/edits", follow_redirects=False)
+            assert miss.status_code == 303 and miss.headers["location"] == "/servers", \
+                "an empty trail would say 'nothing happened', which is a different lie"
+            assert "Server not found." in v.get("/servers").text
+            assert "max concurrent 8 to 2" not in v.get("/servers").text
+
+
+def test_a_signed_out_viewer_is_sent_to_sign_in():
+    """The page is a page, so it follows the panel's sign-in rule rather than answering 401."""
+    _ensure_tables()
+    with TestClient(app) as anon:
+        r = anon.get("/servers/1/edits", follow_redirects=False)
+        assert r.status_code == 303 and r.headers["location"] == "/login"
+
+
+def test_a_deleted_servers_trail_page_is_where_the_owner_reads_the_aftermath(monkeypatch):
+    """#168 keeps the rows past the anonymization precisely so this page can still answer."""
+    _ensure_tables()
+    bus, cap = _fresh_bus(monkeypatch)
+    owner = f"own-tomb-{uuid.uuid4().hex[:8]}"
+    with TestClient(app) as c:
+        _login(c)
+        uid = _create_user(c, owner)
+        sid, name = _seed_server(uid)
+        assert c.post(f"/servers/{sid}",
+                      data={"csrf_token": _csrf(c), "name": name, "display_name": "",
+                            "engine_url": "", "max_concurrent": "3", "node_type": "auto",
+                            "share_scope": "owner", "model_access_mode": "blocklist"},
+                      follow_redirects=False).status_code == 303
+        assert c.post(f"/servers/{sid}/delete", data={"csrf_token": _csrf(c)},
+                      follow_redirects=False).status_code == 303
+        _notices(bus, cap)
+
+    with TestClient(app) as o:
+        _login_as(o, owner)
+        page = o.get(f"/servers/{sid}/edits")
+        assert page.status_code == 200, page.text
+        assert "This server is deleted" in page.text
+        assert "deleted the server" in page.text
+        assert "max concurrent 8 to 3" in page.text
+        assert page.text.count("<td>from the admin panel</td>") == 2
+
+
+def test_a_server_nobody_has_changed_says_so(monkeypatch):
+    """An empty trail is an answer, not a blank page: the owner has to be able to tell the two apart."""
+    _ensure_tables()
+    owner = f"own-clean-{uuid.uuid4().hex[:8]}"
+    with TestClient(app) as c:
+        _login(c)
+        sid, _name = _seed_server(_create_user(c, owner))
+
+    with TestClient(app) as o:
+        _login_as(o, owner)
+        page = o.get(f"/servers/{sid}/edits")
+        assert page.status_code == 200, page.text
+        assert "No administrator has changed this server" in page.text
+        assert "only an owner re-enables" in page.text
+
+
+def test_the_card_names_the_surface_and_links_to_the_trail(monkeypatch):
+    """The one line on the card is where the owner learns a trail exists, so it says which surface
+    wrote it and points at the page that shows the rest (#285)."""
+    _ensure_tables()
+    bus, cap = _fresh_bus(monkeypatch)
+    owner = f"own-card-{uuid.uuid4().hex[:8]}"
+    with TestClient(app) as c:
+        _login(c)
+        uid = _create_user(c, owner)
+        sid, _name = _seed_server(uid)
+        assert c.patch(f"/admin/api/v1/servers/{sid}", json={"max_concurrent": 2}).status_code == 200
+        _notices(bus, cap)
+
+    with TestClient(app) as o:
+        _login_as(o, owner)
+        card = _card(o.get("/servers").text, sid)
+        assert "over the API" in card
+        assert f'href="/servers/{sid}/edits"' in card
+        assert "max concurrent 8 to 2" in card

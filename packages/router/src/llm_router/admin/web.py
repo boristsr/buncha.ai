@@ -127,6 +127,7 @@ from .server_authority import (
     ServerChanges,
     describe,
     describe_param_changes,
+    edit_history,
     foreign_edit_refusal,
     latest_edits,
     params_applied_summary,
@@ -1285,6 +1286,46 @@ async def servers_page(
     return await _render_servers(
         request, user, db, status=_norm_status(status), enabled=_norm_enabled(enabled),
         share_q=share_q.strip(),
+    )
+
+
+# How many trail rows the page prints (#285). The REST route caps its own `limit` at 200 for the same
+# reason: a trail is read by a person, and a server with years of administrator edits should not render
+# an unbounded table. Older rows stay in the database and remain reachable through the API.
+_TRAIL_PAGE_LIMIT = 200
+
+
+@router.get("/servers/{server_id}/edits")
+async def server_edit_trail(    request: Request,
+    server_id: int,
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    """The readable trail behind the card's one line (#285).
+
+    #243 D gives an owner a sentence on the card and `GET /admin/api/v1/servers/{id}/edits` for a
+    script, and neither answers the question the sentence raises — *what else happened, and how*.
+    This page is that answer: every recorded row, newest first, naming the surface the write arrived
+    on (#285) beside the change itself, so "over the API" and "from the admin panel" are visible
+    without a script and without an administrator to ask.
+
+    Owner-or-admin only, and a miss redirects with "Server not found." like every other server page
+    here rather than showing an empty trail: somebody a server is merely shared with has no business
+    learning that it has a history (#206's read rule). A tombstoned server renders, because the trail
+    is precisely what has to survive the deletion (#168) — this is the page an owner comes back to
+    after the machine is gone.
+    """
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    server = await _owned_server(server_id, user, db, include_deleted=True)
+    if server is None:
+        return await _redirect(request, "/servers", category="error", message="Server not found.")
+    return render(
+        request, "server_edits.html", user=user, server=server,
+        rows=await edit_history(db, server.id, limit=_TRAIL_PAGE_LIMIT),
+        limit=_TRAIL_PAGE_LIMIT,
+        mine=server.owner_id == user.id,
+        deleted=server.deleted_at is not None,
     )
 
 
