@@ -35,6 +35,9 @@ os.environ["LLM_ROUTER_RATE_LIMIT_PER_IP_PER_MIN"] = "0"
 # suite, which presents one address. Its tests set the knobs explicitly; the shipped defaults are
 # asserted from the field defaults.
 os.environ["LLM_ROUTER_LOGIN_IP_LIMIT_PER_MIN"] = "0"
+# Same again for the sign-up cap (#290): it is the same process-local bucket on the same single test
+# address, and most of the suite's signup tests create several accounts in one module.
+os.environ["LLM_ROUTER_SIGNUP_IP_LIMIT_PER_MIN"] = "0"
 
 os.makedirs(DATA_DIR, exist_ok=True)
 # One pytest session at a time (#148): the wipe below and the per-module re-creation target a

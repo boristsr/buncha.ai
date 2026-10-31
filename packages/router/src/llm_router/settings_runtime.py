@@ -138,6 +138,10 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     "login_fail_window_s": (int, 1, 86_400),
     "login_backoff_max_s": (int, 0, 3600),
     "login_ip_limit_per_min": (int, 0, 100_000),
+    # Sign-up throttle (#290): the same bucket shape as the login cap with its own figure, because
+    # one human applying does not need 60 sign-ups a minute. Read per request, so tightening it
+    # during a spam run takes effect on the next submission. 0 turns it off.
+    "signup_ip_limit_per_min": (int, 0, 100_000),
     # Agent-command knobs: these only shape the generated docker command, so editing them
     # live is safe (they take effect on the next command generated). public_url empty → None.
     "public_url": (str, None, None),
@@ -244,6 +248,7 @@ SETTING_LABELS: dict[str, str] = {
     "login_fail_window_s": "Failed sign-in window",
     "login_backoff_max_s": "Sign-in delay cap",
     "login_ip_limit_per_min": "Sign-in attempts per address",
+    "signup_ip_limit_per_min": "Sign-up attempts per address",
     "public_url": "Public URL",
     "agent_image": "Agent image",
     "agent_container_name": "Agent container name",

@@ -1013,7 +1013,7 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   "rate_limit_per_ip_unauth_per_min": 30}` in one write however the keys are ordered. The Settings
   page posts the same document to `POST /settings` and behaves the same way: one refused field flashes
   and saves no field. The whitelist is `RUNTIME_SETTINGS` (`settings_runtime.py`):
-  **80 of the 104 settings fields**, and
+  **81 of the 105 settings fields**, and
   `GET /settings` returns exactly that set, so it is also how you tell a runtime-editable key from a
   boot-only one. The families are: the notification bus below, the queue and admission guards
   (`queue_global_depth`, `queue_wait_timeout_s`, `queue_per_server_factor`,
@@ -1026,7 +1026,9 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   editable without a restart; keyless access is refused while the keyless address cap is 0, #208),
   the failed-sign-in guard on the admin panel (`login_fail_threshold`, `login_fail_window_s`,
   `login_backoff_max_s`, `login_ip_limit_per_min`, #244 — tightened during an incident without a
-  restart, per `docs/security.md` §4), the realtime session and backlog bounds
+  restart, per `docs/security.md` §4), the sign-up address cap (`signup_ip_limit_per_min`, #290 —
+  the same token bucket on the router's unauthenticated write path, `6`/min by default, refused as
+  `429` + `Retry-After`), the realtime session and backlog bounds
   (`realtime_max_sessions_per_key`, `realtime_max_sessions_per_ip`, `realtime_max_queued_events`,
   #270 — how many sockets one key or one address holds open, and what one session may bank while its
   turn runs),
@@ -1050,8 +1052,11 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   is truthful beside `window_s`. Event gating
   (`notify_status_enabled`, `notify_signup_enabled`, `notify_login_storm_enabled` (#244),
   `notify_server_edit_enabled` (#243 — notifies a server's owner when an administrator changes it),
-  `notify_servers` allow-list — empty = every
-  server) and `notify_gotify_priority` (0 quiet .. 10 loud). Notification **secrets** are env-only
+  `notify_servers` allow-list — empty = every server) and `notify_gotify_priority` (0 quiet .. 10 loud).
+  One event has no switch of its own: `signup_storm` (#290) is not in `_EVENT_FLAGS`, so the master
+  `notify_enabled` switch and the per-minute storm guard are what can suppress it, and
+  `signup_ip_limit_per_min=0` stops it at the source — a throttle that cannot silence its own warning
+  while it is still refusing traffic. Notification **secrets** are env-only
   by design — Gotify's `LLM_ROUTER_NOTIFY_GOTIFY_URL` / `_TOKEN` never become Setting rows and are
   never readable through the admin API or pages (deployment.md's variable table).
 - Also runtime-editable: the health loop (`health_check_interval_s`, `health_failure_threshold`) and the

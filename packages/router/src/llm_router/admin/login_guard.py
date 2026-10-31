@@ -1,38 +1,48 @@
-"""Failed-sign-in guard for the admin panel (#244).
+"""The guard on the admin panel's unauthenticated surfaces (#244 sign-in, #290 sign-up).
 
 The admin panel is the control plane: one guessed password buys server registration, engine
-credentials and every shared model. Before this ticket nothing limited failed credential attempts
-on the browser surface — the router's only limiter was the per-client-key bucket on `/v1`, which
-is unreachable before a key is valid.
+credentials and every shared model. Before #244 nothing limited failed credential attempts on the
+browser surface — the router's only limiter was the per-client-key bucket on `/v1`, which is
+unreachable before a key is valid. Sign-up is the panel's other door that needs no credential, and
+unlike sign-in it is a *write* path: it can create account rows or approval requests (#290).
 
-Two controls, both on by default (a guard that ships `off` protects nobody):
+Three controls, all on by default (a guard that ships `off` protects nobody):
 
-1. **Per-username backoff** — the primary control. After `login_fail_threshold` failures against
-   one username inside `login_fail_window_s`, each further attempt is answered only after a delay
-   of one second, **doubling** per extra failure, capped at `login_backoff_max_s`. The threshold
-   ships at 3 (#244's decision), so a dictionary run starts paying at the fourth attempt and
-   reaches the ceiling by the ninth. Delays age out with the window and a correct sign-in clears
+1. **Per-username backoff** — the primary sign-in control. After `login_fail_threshold` failures
+   against one username inside `login_fail_window_s`, each further attempt is answered only after a
+   delay of one second, **doubling** per extra failure, capped at `login_backoff_max_s`. The
+   threshold ships at 3 (#244's decision), so a dictionary run starts paying at the fourth attempt
+   and reaches the ceiling by the ninth. Delays age out with the window and a correct sign-in clears
    the username, so there is **no lockout** on purpose: an attacker must not be able to lock a real
    operator out of the panel. An admin can also clear a username explicitly from the Users page.
-2. **Per-address cap** — a coarse token bucket (`login_ip_limit_per_min`) on top, charged before
-   the credential check because that check (a database read plus an argon2 verify) is the work
-   worth bounding. A successful sign-in gets its token back, so an office behind one NAT or one
+2. **Per-address cap on sign-in** — a coarse token bucket (`login_ip_limit_per_min`) on top, charged
+   before the credential check because that check (a database read plus an argon2 verify) is the
+   work worth bounding. A successful sign-in gets its token back, so an office behind one NAT or one
    proxy exit never spends the bucket; only failures cost. On excess the login form is answered
    `429` with `Retry-After`.
+3. **Per-address cap on sign-up** — the same bucket shape (`_take_address_token`) with its own
+   figure, `signup_ip_limit_per_min`, because the two surfaces want different rates: 60/min suits a
+   person retrying a password and is far too loose for one human applying. Charged before the form
+   is validated, refunded when a submission succeeds, and answered `429` with `Retry-After`
+   otherwise. Keyed by address rather than username because no identity exists yet.
 
-Both read the client address through `net.client_ip`, so both follow the existing trust rule:
+Both caps read the client address through `net.client_ip`, so both follow the existing trust rule:
 `X-Forwarded-For` is believed only when `trust_forwarded_for` is on. An address the router cannot
 work out shares one bucket rather than getting a free one.
 
 A username crossing the threshold emits `login_storm` on the notification bus — once per username
 per cooldown, so a sustained run notifies once instead of on every attempt. The event carries the
-username and the count, never the password or the address.
+username and the count, never the password or the address. An address refused past the sign-up cap
+emits `signup_storm` on the same cooldown, carrying the address and the count and none of the
+submitted fields: no username, no email, no invite code.
 
 State is process-local, like the rate limiter (`proxy/ratelimit.py`): updates happen inside the
-event loop with no intervening `await`, and both stores are bounded so a guessing run across many
-usernames or addresses cannot grow the guard itself. That also means the guard's budget is per
-worker, so a deployment with N workers multiplies what an attacker gets; `docs/deployment.md` keeps
-the service at one replica, and scaling out needs shared guard state, which is not built.
+event loop with no intervening `await`, and every store is bounded — tracked usernames and address
+buckets by an LRU cap plus idle pruning, and refused sign-ups per address by `_MAX_REFUSALS_KEPT`,
+since a refused sign-up pays no delay and can therefore arrive far faster than a failed sign-in.
+That also means the guard's budget is per worker, so a deployment with N workers multiplies what an
+attacker gets; `docs/deployment.md` keeps the service at one replica, and scaling out needs shared
+guard state, which is not built.
 """
 from __future__ import annotations
 
@@ -43,10 +53,21 @@ from dataclasses import dataclass
 
 from ..config import get_settings
 from ..logging_config import get_logger
-from ..notify.events import LoginStorm
+from ..notify.events import LoginStorm, SignupStorm
 from ..notify.manager import emit as notify_emit
 
-log = get_logger("auth")
+
+def _log():
+    """The guard's logger, fetched per call rather than held at module level.
+
+    `configure_logging()` sets `cache_logger_on_first_use=True`, and the app's lifespan calls it on
+    every start (`main.py:105`); a module-level handle therefore binds to whichever processor chain
+    existed at its first use and keeps it after the next reconfiguration. That is harmless in
+    production — one process configures logging before it serves — but it makes
+    `structlog.testing.capture_logs()` blind to the guard's lines once another module has started an
+    app, which is how #290's tests would have made #244's log assertions fail on file order.
+    """
+    return get_logger("auth")
 
 # Bound on tracked usernames / address buckets: a run across guessed names or spoofed addresses
 # must not grow the guard itself. Same order of magnitude as the key cache's bound.
@@ -59,6 +80,15 @@ _STORM_COOLDOWN_S = 600.0
 _MAX_BACKOFF_EXPONENT = 30
 # A bucket idle past this long is full again, so keeping it proves nothing.
 _BUCKET_IDLE_S = 60.0
+# #290: how far back an address's *refused* sign-ups are counted for the storm event. Reuses the
+# sign-in window so one figure describes "a run" on both surfaces.
+_SIGNUP_STORM_WINDOW_S = 900.0
+# #290: how many refusals are kept per address inside that window. Unlike a sign-in failure, which
+# pays a doubling delay and therefore cannot arrive often, a refused sign-up costs the attacker
+# nothing and can arrive thousands of times a minute - so an unbounded stamp list would let a flood
+# grow the guard's own memory, which is the property this module's docstring promises. Past the cap
+# the oldest stamps give way, and the event says "N+" rather than claiming an exact total.
+_MAX_REFUSALS_KEPT = 500
 
 
 @dataclass(frozen=True)
@@ -95,13 +125,21 @@ _failures: OrderedDict[str, list[float]] = OrderedDict()
 _address_buckets: OrderedDict[str, _IpBucket] = OrderedDict()
 # username -> when its last login_storm was emitted (cooldown).
 _storm_emitted: dict[str, float] = {}
+# #290: address -> sign-up buckets, and the refusals that address has caused. Sign-up is bounded on
+# the address rather than a username, because the form creates rows before any identity exists.
+_signup_buckets: OrderedDict[str, _IpBucket] = OrderedDict()
+_signup_refusals: OrderedDict[str, list[float]] = OrderedDict()
+_signup_storm_emitted: dict[str, float] = {}
 
 
 def reset_login_guard() -> None:
-    """Drop all guard state (used by tests)."""
+    """Drop all guard state, sign-in and sign-up both (used by tests)."""
     _failures.clear()
     _address_buckets.clear()
     _storm_emitted.clear()
+    _signup_buckets.clear()
+    _signup_refusals.clear()
+    _signup_storm_emitted.clear()
 
 
 def _limits() -> tuple[int, int, float, int]:
@@ -148,6 +186,39 @@ def _consume(bucket: _IpBucket, now: float, limit: int) -> int | None:
     return None
 
 
+def _take_address_token(
+    store: OrderedDict[str, _IpBucket], ip: str | None, limit: int, now: float
+) -> int | None:
+    """One attempt token from this address's bucket; `Retry-After` seconds when it is empty.
+
+    Shared by both bounded surfaces (#244's sign-in and #290's sign-up) so the bucket semantics —
+    capacity and refill both the per-minute figure, idle buckets dropped, the store LRU-bounded —
+    cannot drift apart between them.
+    """
+    key = _address_key(ip)
+    stale = [a for a, b in store.items() if now - b.updated > _BUCKET_IDLE_S]
+    for addr in stale:
+        store.pop(addr, None)
+
+    bucket = store.get(key)
+    if bucket is None:
+        if len(store) >= _MAX_TRACKED:
+            store.popitem(last=False)  # least recently used
+        bucket = _IpBucket(float(limit), now)
+        store[key] = bucket
+    else:
+        store.move_to_end(key)
+
+    return _consume(bucket, now, limit)
+
+
+def _refund_address_token(store: OrderedDict[str, _IpBucket], ip: str | None, limit: int) -> None:
+    """Give an address its token back, capped at capacity so success cannot bank credit."""
+    bucket = store.get(_address_key(ip))
+    if bucket is not None:
+        bucket.tokens = min(float(limit), bucket.tokens + 1.0)
+
+
 def charge_login_address(ip: str | None) -> int | None:
     """Consume one attempt token for the address; return `Retry-After` seconds when out of tokens.
 
@@ -158,24 +229,9 @@ def charge_login_address(ip: str | None) -> int | None:
     if limit <= 0:
         return None
 
-    key = _address_key(ip)
-    now = time.monotonic()
-    stale = [a for a, b in _address_buckets.items() if now - b.updated > _BUCKET_IDLE_S]
-    for addr in stale:
-        _address_buckets.pop(addr, None)
-
-    bucket = _address_buckets.get(key)
-    if bucket is None:
-        if len(_address_buckets) >= _MAX_TRACKED:
-            _address_buckets.popitem(last=False)  # least recently used
-        bucket = _IpBucket(float(limit), now)
-        _address_buckets[key] = bucket
-    else:
-        _address_buckets.move_to_end(key)
-
-    retry_after = _consume(bucket, now, limit)
+    retry_after = _take_address_token(_address_buckets, ip, limit, time.monotonic())
     if retry_after is not None:
-        log.warning("login_ip_capped", ip=key, limit=limit, retry_after=retry_after)
+        _log().warning("login_ip_capped", ip=_address_key(ip), limit=limit, retry_after=retry_after)
     return retry_after
 
 
@@ -189,9 +245,86 @@ def refund_login_address(ip: str | None) -> None:
     _, _, _, limit = _limits()
     if limit <= 0:
         return
-    bucket = _address_buckets.get(_address_key(ip))
-    if bucket is not None:
-        bucket.tokens = min(float(limit), bucket.tokens + 1.0)
+    _refund_address_token(_address_buckets, ip, limit)
+
+
+def charge_signup_address(ip: str | None) -> int | None:
+    """Consume one sign-up token for the address (#290); `Retry-After` seconds when out of tokens.
+
+    `signup_ip_limit_per_min = 0` disables the cap. The charge is the first thing the route does,
+    because what it bounds is the work a submission triggers — an MX lookup, a uniqueness query and
+    an argon2 hash — and the rows it can create. Refused addresses are counted per window and the
+    count crosses into a `signup_storm` event once per cooldown, carrying the address and the number
+    and none of the submitted fields.
+    """
+    limit = get_settings().signup_ip_limit_per_min
+    if limit <= 0:
+        return None
+
+    now = time.monotonic()
+    key = _address_key(ip)
+    retry_after = _take_address_token(_signup_buckets, ip, limit, now)
+    if retry_after is None:
+        return None
+
+    _log().warning("signup_ip_capped", ip=key, limit=limit, retry_after=retry_after)
+    refusals, saturated = _record_signup_refusal(key, now)
+    last = _signup_storm_emitted.get(key)
+    if last is None or now - last >= _STORM_COOLDOWN_S:
+        _signup_storm_emitted[key] = now
+        notify_emit(SignupStorm(
+            address=key, refusals=refusals, window_s=int(_SIGNUP_STORM_WINDOW_S), saturated=saturated
+        ))
+        _log().warning("signup_storm", address=key, refusals=refusals, saturated=saturated)
+    return retry_after
+
+
+def _record_signup_refusal(key: str, now: float) -> tuple[int, bool]:
+    """Count one refused sign-up for the storm event; returns (count in window, saturated).
+
+    Bounded on purpose (see `_MAX_REFUSALS_KEPT`): refused sign-ups pay no delay the way failed
+    sign-ins do, so a flood can outpace the counter. The oldest stamps give way first, keeping the
+    most recent run — the one an operator would act on.
+    """
+    stamps = [t for t in _signup_refusals.get(key, []) if now - t <= _SIGNUP_STORM_WINDOW_S]
+    if key not in _signup_refusals and len(_signup_refusals) >= _MAX_TRACKED:
+        _signup_refusals.popitem(last=False)
+    stamps.append(now)
+    saturated = len(stamps) > _MAX_REFUSALS_KEPT
+    if saturated:
+        del stamps[: len(stamps) - _MAX_REFUSALS_KEPT]
+    _signup_refusals[key] = stamps
+    return len(stamps), saturated
+
+
+def refund_signup_address(ip: str | None) -> None:
+    """Give the address its token back when the sign-up actually succeeded (#290).
+
+    Same reasoning as the login refund, and more necessary here: a shared office exit can hold
+    several genuine applicants at once, and a cap this tight would otherwise punish them. Only
+    refusals cost.
+    """
+    limit = get_settings().signup_ip_limit_per_min
+    if limit <= 0:
+        return
+    _refund_address_token(_signup_buckets, ip, limit)
+
+
+def signup_refusal_rows() -> list[tuple[str, int]]:
+    """Refused sign-ups per address, newest-run first — for tests and the log line, not a page.
+
+    Deliberately not on the Users page: sign-up refusals are per address, and an admin panel that
+    lists which addresses were refused is a map of who is being turned away. The event and the log
+    line are the surface. The count saturates at `_MAX_REFUSALS_KEPT` - the same bound the event
+    reports as "N+" - because a flood must not be able to grow the guard's own memory.
+    """
+    now = time.monotonic()
+    rows = [
+        (key, len([t for t in stamps if now - t <= _SIGNUP_STORM_WINDOW_S]))
+        for key, stamps in _signup_refusals.items()
+        if any(now - t <= _SIGNUP_STORM_WINDOW_S for t in stamps)
+    ]
+    return sorted(rows, key=lambda row: (-row[1], row[0]))
 
 
 def sign_in_penalty(username: str) -> Penalty:
@@ -234,7 +367,7 @@ def record_sign_in_failure(username: str) -> int:
         if last is None or now - last >= _STORM_COOLDOWN_S:
             _storm_emitted[username] = now
             notify_emit(LoginStorm(username=username, failures=len(stamps), window_s=window_s))
-            log.warning("login_storm", username=username, failures=len(stamps), window_s=window_s)
+            _log().warning("login_storm", username=username, failures=len(stamps), window_s=window_s)
     return len(stamps)
 
 

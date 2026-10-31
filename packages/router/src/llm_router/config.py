@@ -203,6 +203,17 @@ class Settings(BaseSettings):
     login_backoff_max_s: int = 60
     login_ip_limit_per_min: int = 60
 
+    # Sign-up throttle (#290), the router's other unauthenticated write path. Sign-up needs no
+    # credential and can create account rows or approval requests, so the bound is on the source
+    # address rather than a username — no identity exists yet. It reuses the login guard's token
+    # bucket in `admin/login_guard.py` with its own figure, because the two surfaces want different
+    # rates: 60/min is right for a person signing in repeatedly and far too loose for one human
+    # applying. A successful sign-up refunds the token, so several genuine applicants behind one
+    # office exit are not punished; only refusals cost. Past the cap the form is answered 429 with
+    # `Retry-After` — a wait, not a lockout, like #244. 0 turns it off. Process-local like the
+    # login guard, so `docs/deployment.md` keeps the service at one replica.
+    signup_ip_limit_per_min: int = 6
+
     # Routing defaults (configurable at runtime via Settings table — §6.2)
     queue_global_depth: int = 256
     queue_per_server_factor: int = 10

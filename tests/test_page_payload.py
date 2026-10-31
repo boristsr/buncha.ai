@@ -76,11 +76,14 @@ KB = 1024
 # general cap's tooltip pointing at it), and it is 143.5 KB (146,950 bytes) after #270 added three
 # realtime bounds rows to the Queueing card — those tooltips are the ticket's own explanation of what a
 # held-open socket costs the fleet, so the budget moves to 144 KB rather than the prose being shortened.
+# #290 made it 145.5 KB (148,956 bytes): one more row in the Security card, whose tooltip is the whole
+# explanation of why the sign-up cap charges before validating and refunds on success — the two facts an
+# operator needs to judge whether to tighten it during a spam run.
 REVIEW_BUDGETS: dict[str, int] = {
     "/servers": 140 * KB,
     "/model-params": 139 * KB,
     "/model-costs": 56 * KB,
-    "/settings": 144 * KB,
+    "/settings": 146 * KB,
 }
 
 # Lines that hold nothing but spaces or tabs, as a share of the page. That is the specific residue of a

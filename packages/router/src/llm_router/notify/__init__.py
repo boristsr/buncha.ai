@@ -20,6 +20,7 @@ from .events import (
     NotifyEvent,
     ServerEditedByAdmin,
     ServerStatusChanged,
+    SignupStorm,
     TrafficSpike,
     UserRegistrationPending,
 )
@@ -36,6 +37,7 @@ __all__ = [
     "NotifyEvent",
     "ServerEditedByAdmin",
     "ServerStatusChanged",
+    "SignupStorm",
     "TrafficSpike",
     "UserRegistrationPending",
     "emit",

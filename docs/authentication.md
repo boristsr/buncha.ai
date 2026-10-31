@@ -194,12 +194,15 @@ minimum, so a typo in `data/config.yaml` cannot produce an admin nobody can sign
 These are open tickets, not shipped behaviour — read them before trusting the model above to hold
 under attack:
 
-- **#244, sign-up half only** — the login path is now guarded (#244: `admin/login_guard.py`, per-username
-  delay, per-address attempt cap, Users-page visibility and reset, `login_storm` notification;
-  `docs/security.md` §4). Still open on that ticket is whether sign-up gets the same treatment, and
-  whether username enumeration through the sign-up form is worth changing — the login error stays
-  generic either way, and since #261 the login path costs the same whether or not the username exists,
-  so enumeration comes from sign-up rather than login.
+- **Username enumeration through the sign-up form (#290, still open)** — both unauthenticated surfaces
+  are now bounded: sign-in by the failed-sign-in guard (#244: `admin/login_guard.py`, per-username delay,
+  per-address attempt cap, Users-page visibility and reset, `login_storm` notification) and sign-up by a
+  per-address submission cap with its own figure and a `signup_storm` event (#290), both in
+  `docs/security.md` §4. What stays undecided is the form still answering differently for a username that
+  already exists: the login error stays generic either way, and since #261 the login path costs the same
+  whether or not the username exists, so enumeration comes from sign-up rather than login. Answering
+  identically costs a genuine applicant a vaguer message when they typo their own name, so it is a
+  decision rather than a fix.
 - **Owner deactivation, a half still open on #142** — under #245's answer ("disabling is a routing
   switch, not a connection cut"), disabling an account's *servers* leaves its agents connected and
   discovery running, which is the intent. Whether a *deactivated account* should be the one case where

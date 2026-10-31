@@ -3,7 +3,8 @@
 The panel is the control plane, so a guessed password is the whole compromise. Covers the guard
 module (`admin/login_guard.py`) — the per-username delay, the per-address bucket, the visibility
 snapshot, the admin reset, and the `login_storm` event — and its wiring on `POST /login` and the
-Users page. Signup is out of scope: #244's sub-question about it is unanswered.
+Users page. Sign-up is bounded by this module's bucket too, with its own figure (#290); that surface is
+asserted in `tests/test_signup_throttle.py`.
 """
 from __future__ import annotations
 

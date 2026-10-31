@@ -14,6 +14,9 @@ delivers them:
 - ``login_storm``: a run of failed sign-ins against one admin-panel username, past the
   guard's threshold (#244, emitted from ``admin/login_guard.py``). Cooldown per username, so
   a sustained guessing run notifies once instead of on every attempt.
+- ``signup_storm``: an address refused past the sign-up throttle's cap (#290, emitted from
+  ``admin/login_guard.py``). It carries the address and the refusal count — the submitted username,
+  email and code are never included, because a notification is not a place to put account details.
 - ``server_edited_by_admin``: an administrator changed a server owned by someone else (#243 D),
   naming the actor and what changed. The durable copy of the same fact is the ``serveredit`` row.
 - ``credentials_invalidated_by_admin``: an administrator retired another account's admin tokens and
@@ -197,3 +200,39 @@ class CredentialsInvalidatedByAdmin:
             f"'{self.username}': {self.tokens} admin token(s) and {self.keys} client key(s) "
             f"invalidated by admin '{self.actor_name}'"
         )
+
+
+@dataclass(frozen=True)
+class SignupStorm:
+    """One source address refused past the sign-up throttle (#290).
+
+    Sign-up is the router's remaining unauthenticated write path: it can create account rows or
+    approval requests with no credential at all, so an address that keeps being refused is either a
+    spam run or somebody's legitimate office being squeezed — both worth telling an operator about.
+    The event names the address and counts the refusals inside the window, and carries none of the
+    submitted fields: no username, no email, no invite code. Cooldown per address, like
+    ``login_storm``, so a sustained run notifies once rather than on every attempt.
+    """
+
+    address: str
+    refusals: int
+    window_s: int
+    # True when the guard's bound on kept refusals was reached, so `refusals` is a floor rather
+    # than a total: refused sign-ups pay no delay, so a flood can outpace the counter.
+    saturated: bool = False
+
+    @property
+    def event_name(self) -> str:
+        return "signup_storm"
+
+    def payload(self) -> dict[str, object]:
+        return {
+            "address": self.address,
+            "refusals": self.refusals,
+            "window_s": self.window_s,
+            "saturated": self.saturated,
+        }
+
+    def headline(self) -> str:
+        count = f"{self.refusals}+" if self.saturated else str(self.refusals)
+        return f"{count} sign-up attempts refused from '{self.address}' in {self.window_s}s"

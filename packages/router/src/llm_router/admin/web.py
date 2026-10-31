@@ -108,10 +108,12 @@ from .credential_revocation import invalidate_credentials, latest_revolutions
 from .keys import last_used_by_key
 from .login_guard import (
     charge_login_address,
+    charge_signup_address,
     clear_sign_in_failures,
     record_sign_in_failure,
     record_sign_in_success,
     refund_login_address,
+    refund_signup_address,
     sign_in_failure_total,
     sign_in_guard_rows,
     sign_in_penalty,
@@ -412,8 +414,9 @@ async def login_submit(
     The response stays the generic one on a mismatch: neither the delay nor the wording says
     whether the username exists, so the guard adds no enumeration signal. The credential check is
     constant-cost on the same route (#261) — a name with no row is verified against a decoy hash,
-    so the response time does not answer "does this username exist" either. Signup is untouched —
-    #244's sub-question about it is still open.
+    so the response time does not answer "does this username exist" either. Sign-up has its own
+    per-address cap now (#290), reusing this module's bucket; what stays open there is answering
+    identically for a username that already exists, which #290 records rather than assumes.
     """
     validate_csrf(request, csrf_token)
     username = username.strip()
@@ -489,6 +492,23 @@ async def signup_submit(
     csrf_token: str = Form(...),
     db: AsyncSession = Depends(session_scope),
 ):
+    """Sign-up, bounded per source address (#290).
+
+    Sign-up is the router's remaining unauthenticated write path: it needs no credential and, with
+    `allow_public_signup` on, creates account rows immediately — or approval requests when it is off.
+    So the cap is on the address, not the username: no identity exists yet to count against.
+
+    The address's token is taken *before* the form is validated, because the work a submission costs
+    is what the cap bounds: a mail-server lookup, two uniqueness queries, an argon2 hash, and the row
+    it can create. A submission that succeeds gives the token back, so several genuine applicants
+    behind one office exit are never punished — only refusals cost. Over the cap the form re-renders
+    `429` with `Retry-After`, which is a wait and not a lockout (#244's rule: the guard must never
+    make the surface unusable for a real applicant).
+
+    What this does **not** do is answer identically for a username that already exists. Making the
+    form indistinguishable is a separate change with a UX cost — an applicant who typos their own name
+    would get a vaguer error — so it stays an open question on #290 rather than being assumed here.
+    """
     validate_csrf(request, csrf_token)
     username = username.strip()
     email_raw = (email or "").strip()
@@ -496,6 +516,23 @@ async def signup_submit(
     settings = get_settings()
     allow_public = settings.allow_public_signup
     auto_approve = settings.signup_auto_approve
+
+    # Same trust-configurable address resolution as the login guard and /v1's caps (#212): a forged
+    # `X-Forwarded-For` buys no fresh bucket unless the operator has chosen to trust it.
+    ip = client_ip(request, trust_forwarded_for=settings.trust_forwarded_for)
+    retry_after = charge_signup_address(ip)
+    if retry_after is not None:
+        # Only the username is redisplayed: the answer is about the address, not about what was
+        # typed, and echoing back an invite code nobody is allowed to keep guessing is noise.
+        response = render(
+            request, "signup.html",
+            errors=[f"Too many sign-up attempts from this address. Try again in {retry_after} seconds."],
+            field_errors={}, username=username, email="", code="",
+            allow_public_signup=allow_public, signup_auto_approve=auto_approve,
+            status_code=429)
+        response.headers["retry-after"] = str(retry_after)
+        return response
+
 
     # Per-field messages drive inline hints on the form; general messages go in the top flash.
     field_errors: dict[str, str] = {}
@@ -554,6 +591,9 @@ async def signup_submit(
     if not code and not auto_approve:
         db.add(PendingSignup(username=username, email=email, password_hash=hash_password(password)))
         await db.commit()
+        # The request did what the form asked for, so the address gets its token back (#290): a
+        # parked request is a real applicant, and the next one must not be squeezed for it.
+        refund_signup_address(ip)
         # Notification bus (#110): a signup parked for admin approval is a bus event.
         emit(UserRegistrationPending(username=username))
         return await _redirect(
@@ -575,6 +615,7 @@ async def signup_submit(
         db.add(InviteUse(code=invite.code, user_id=user.id))
         await db.commit()
 
+    refund_signup_address(ip)  # the account exists, so the submission was not spam (#290)
     response = RedirectResponse("/", status_code=303)
     set_session_cookie(response, user.id, await current_epoch(db))
     set_csrf_cookie(response, get_csrf_token(request))
@@ -3241,6 +3282,7 @@ _ROUTING_HELP: dict[str, str] = {
     "login_fail_window_s": "How far back failed sign-ins are counted. Older failures drop out of the window, so a penalty that has aged out simply disappears — this guard slows a guessing run and never becomes a permanent lockout.",
     "login_backoff_max_s": "The longest one sign-in attempt can be held. Past the threshold the delay grows by a second per extra failure up to this cap. 0 turns the delay off; the per-address cap below still applies. Never a lockout: the wait is what an attacker pays, and the account behind it stays usable.",
     "login_ip_limit_per_min": "Sign-in attempts accepted per minute from one source address, across all usernames. Charged before the password is checked, because that check — a database read plus a password-hash verification — is the work being bounded. A correct sign-in gets its token back, so an office behind one NAT or one proxy exit is never punished. Excess is answered 429 with Retry-After. 0 turns it off. The address follows `trust_forwarded_for`.",
+    "signup_ip_limit_per_min": "Sign-up submissions accepted per minute from one source address (#290). Sign-up needs no credential and can create account rows or approval requests, so it is bounded per address rather than per username — no identity exists yet. Charged before the form is validated, because what a submission costs is a mail-server lookup, a uniqueness query and a password hash. A successful sign-up gets its token back, so several applicants behind one office exit are not punished; only refusals cost. Excess is answered 429 with Retry-After — a wait, not a lockout. 0 turns it off, and the address follows `trust_forwarded_for` like the sign-in cap.",
 }
 
 # Notification framework (#110): bus semantics and the traffic-spike heuristic.
@@ -3401,9 +3443,10 @@ _ROUTING_GROUPS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
     ),
     (
         "security", "Security & session",
-        "Cookie flags, how the router reads the client address behind a reverse proxy, and the guard on failed sign-ins (#244).",
+        "Cookie flags, how the router reads the client address behind a reverse proxy, and the guards "
+        "on failed sign-ins (#244) and on sign-up submissions (#290).",
         ("cookie_secure", "trust_forwarded_for", "login_fail_threshold", "login_fail_window_s",
-         "login_backoff_max_s", "login_ip_limit_per_min"),
+         "login_backoff_max_s", "login_ip_limit_per_min", "signup_ip_limit_per_min"),
     ),
 )
 

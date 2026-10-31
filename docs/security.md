@@ -491,11 +491,54 @@ username with failures in the current window, its count, what the next attempt w
 **clear** control per row plus one for all rows. That panel is admin-only: the sign-in page never shows
 it, because a guard that reports which usernames it hit is an enumeration oracle.
 
-**What is not covered.** Sign-up: #244's sub-question about whether the invite-code path should be
-throttled, and whether username enumeration through sign-up is worth changing, is still open. The admin
-REST surface needs no throttle — `lr-admin-…` tokens are 256-bit random. `/profile/password` verifies
-the current password, but only for a request that already holds a session, so it is not an
+**What is not covered.** Username enumeration through sign-up: the form still answers differently for a
+name that already exists, and #290 records that as an open question rather than assuming it away —
+making the answer identical costs a genuine applicant a vaguer message when they typo their own name.
+The admin REST surface needs no throttle — `lr-admin-…` tokens are 256-bit random. `/profile/password`
+verifies the current password, but only for a request that already holds a session, so it is not an
 unauthenticated guessing surface.
+
+### Sign-up submissions are capped per address (#290)
+
+Sign-up is the router's other unauthenticated surface, and unlike sign-in it is a **write** path: with
+`allow_public_signup` on, an accepted submission creates an account row immediately, and with it off it
+creates a pending approval request an admin later acts on. The invite code is not the weak point —
+`security.new_invite_code()` issues 12 characters from a 32-character alphabet, roughly 2^60
+combinations, so guessing a live code is infeasible on entropy alone. What the surface did admit was
+**volume**: nothing bounded how many applications one source address could submit, so one machine could
+fill the Users page with approval requests or, with `signup_auto_approve`, the user table itself.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `signup_ip_limit_per_min` | `6` | Sign-up submissions per minute from one source address. `0` turns the cap off — and with it the `signup_storm` event below. |
+
+The bound is on the **address**, not the username, because no identity exists yet to count against. It
+reuses the sign-in guard's token bucket (`admin/login_guard.py`) rather than being a second limiter, with
+its own figure so the two surfaces tune apart: the login cap's 60/min is right for a person retrying a
+password and far too loose for one human applying.
+
+**Charged before the form is validated.** What a submission costs is the work the cap exists to bound —
+an MX lookup, two uniqueness queries, an argon2 hash, and the row it may create — so the token is taken
+first and the answer is `429` with `Retry-After` when the bucket is empty. **A successful submission gets
+its token back**, so several genuine applicants behind one office or one proxy exit are never punished:
+only refusals cost. A mistyped form is a refusal and does cost, which is why the figure is 6 rather than
+2 — at the default, a wait is on the order of ten seconds, not a minute.
+
+**A wait, never a lockout** (#244's rule): the bucket refills continuously, so a real applicant is delayed
+by at most one token's refill rather than refused for the session, and nothing about the address is
+remembered once its buckets are pruned as idle. The address is resolved through `net.client_ip`, so a
+forged `X-Forwarded-For` buys no fresh bucket unless `trust_forwarded_for` is on, and an address the
+router cannot read shares one bucket instead of getting a free one. Store state is process-local, so the
+single-process note above covers this cap too.
+
+**A refused address is reported, without what it submitted.** Past the cap the router logs
+`signup_ip_capped` and emits `signup_storm` on the notification bus — one event per address per ten
+minutes, carrying the address and the number of refusals inside the window, and never the submitted
+username, email or invite code: a notification channel is not somewhere to put other people's account
+details. Unlike `login_storm` it has **no per-event switch** — `signup_ip_limit_per_min=0` is the only
+off, so a guard that is refusing traffic cannot be made to stop saying so. It is deliberately absent from
+the Users page: sign-in failures are listed per username because an admin can clear them, while refusing
+to say which addresses were turned away keeps the panel from becoming a map of who got through.
 
 **The MCP port is a third surface and now has its own credential (#272).** `llm-router-mcp` presents
 `LLM_ROUTER_ADMIN_TOKEN` to the router, but nothing used to authenticate the clients connecting to
