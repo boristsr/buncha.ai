@@ -1,9 +1,11 @@
 {% extends "base.html" %}
 {% block title %}Settings — LLM Router{% endblock %}
 
-{# #205: every setting renders its display name (settings_runtime.SETTING_LABELS), never the raw
+{# #205: every setting renders its display name (settings_catalog.SETTING_LABELS), never the raw
    key. The key and its env variable move into the "?" tooltip's first line, so a control can still
-   be matched to .env or to a PUT /admin/api/v1/settings payload. #}
+   be matched to .env or to a PUT /admin/api/v1/settings payload. #303 moved the labels, this
+   macro's help text and every card's grouping into that one catalogue module, so the page and the
+   settings reference read the same sentence for a key rather than each keeping its own copy. #}
 {% macro tip(f) %}
   <button type="button" class="tip" data-id="{{ f.tip_id }}" data-tip="{{ f.help or '' }}"
           title="{{ f.title }}" aria-label="More about {{ f.label }} ({{ f.key }})">?</button>

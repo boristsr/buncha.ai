@@ -19,8 +19,7 @@ from urllib.parse import urlencode
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
-from llm_router import models
-from llm_router.admin import web as web_module
+from llm_router import models, settings_catalog
 from llm_router.db import get_engine, get_session_factory
 from llm_router.main import app
 from llm_router.models import User
@@ -83,7 +82,7 @@ def _routing_cards(html: str) -> tuple[int, int]:
     """
     start = min(
         pos
-        for _n, t, _b, _k in web_module._ROUTING_GROUPS
+        for _n, t, _b, _k in settings_catalog.ROUTING_GROUPS
         for pos in (html.find(f"<h2>{t.replace('&', '&amp;')}</h2>"),)
         if pos != -1
     )

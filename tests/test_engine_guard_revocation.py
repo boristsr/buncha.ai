@@ -53,7 +53,7 @@ from fastapi.testclient import TestClient
 from sqlmodel import SQLModel, select
 from structlog.testing import capture_logs
 
-from llm_router.admin import web as web_module
+from llm_router import settings_catalog
 from llm_router.admin.engine_policy import (
     PRIVATE_ENGINE_URLS_KEY,
     GuardReport,
@@ -937,14 +937,14 @@ def test_the_settings_tooltip_says_the_switch_is_a_revocation():
     #194 belongs in the same sentence because "turning it back on restores what it stopped" is the
     half that surprises people, and it must not be a caveat bolted onto the other two posture keys.
     """
-    tooltip = web_module._POSTURE_SETTINGS[KEY]
+    tooltip = settings_catalog.POSTURE_HELP[KEY]
     assert "#277" in tooltip and "#194" in tooltip
     assert "revocation" in tooltip
     assert "puts exactly those servers back and nothing else" in tooltip
     assert "Checked whenever an engine URL is saved" not in tooltip  # the old save-only sentence
     # #279 moved this key out of the deployment card; the posture card is its only home, so the
     # revocation sentence cannot end up written twice with different wording.
-    assert KEY not in web_module._DEPLOYMENT_SETTINGS
+    assert KEY not in settings_catalog.DEPLOYMENT_HELP
 
 
 # --------------------------------------------------------------------------- the ticket's own repro

@@ -129,7 +129,8 @@ def test_the_guard_ships_on_in_both_halves():
 
 def test_the_guard_knobs_are_runtime_editable():
     """Tightening during an incident must not need a restart."""
-    from llm_router.settings_runtime import RUNTIME_SETTINGS, SETTING_LABELS
+    from llm_router.settings_catalog import SETTING_LABELS
+    from llm_router.settings_runtime import RUNTIME_SETTINGS
 
     for key in ("login_fail_threshold", "login_fail_window_s", "login_backoff_max_s",
                 "login_ip_limit_per_min", "notify_login_storm_enabled"):

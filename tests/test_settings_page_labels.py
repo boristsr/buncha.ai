@@ -1,12 +1,15 @@
 """#205: the Settings page names each setting and exposes its key + env variable.
 
-Every runtime key gets a display name (`settings_runtime.SETTING_LABELS`), a "?" tooltip whose
+Every runtime key gets a display name (`settings_catalog.SETTING_LABELS`), a "?" tooltip whose
 first line is `<key> · LLM_ROUTER_<KEY>`, and a home in a named group instead of one run-on
 "Routing & system" table. These tests pin the registry↔page contract: one badge per registered
 key, each key reachable through exactly one control, the display name where the key used to be,
 and the fail-safe card that keeps an ungrouped key editable. #251 adds the advanced tier: some keys
 move into one collapsed card at the bottom, so a group's heading may be an `<h3>` inside that card,
-which changes where a control is found but never whether it exists.
+which changes where a control is found but never whether it exists. #303 moved the labels and the
+grouping dictionaries out of `admin/web.py` into `settings_catalog`, the one catalogue both this
+page and the settings reference read; the assertions below are unchanged apart from where the
+structures now come from.
 """
 from __future__ import annotations
 
@@ -16,14 +19,14 @@ import os
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
-from llm_router import models
-from llm_router.admin import web as web_module
+from llm_router import models, settings_catalog
 from llm_router.config import ENV_PREFIX, Settings
 from llm_router.db import get_engine, get_session_factory
 from llm_router.main import app
 from llm_router.models import User
 from llm_router.security import hash_password
-from llm_router.settings_runtime import RUNTIME_SETTINGS, SETTING_LABELS, env_var_name
+from llm_router.settings_catalog import SETTING_LABELS
+from llm_router.settings_runtime import RUNTIME_SETTINGS, env_var_name
 
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
@@ -106,7 +109,7 @@ def _routing_cards_span(html: str) -> tuple[int, int]:
     """
     start = min(
         pos
-        for _n, t, _b, _k in web_module._ROUTING_GROUPS
+        for _n, t, _b, _k in settings_catalog.ROUTING_GROUPS
         for pos in (
             html.find(f"<h2>{t.replace('&', '&amp;')}</h2>"),
             html.find(f'<h3 class="settings-subhead">{t.replace("&", "&amp;")}</h3>'),
@@ -176,7 +179,7 @@ def test_routing_settings_are_grouped_under_named_cards():
     its keys after that heading — on its own card when any key stays on the default page, or as a
     sub-section of the Advanced card when the whole group has been demoted."""
     html = _page()
-    for _name, title, blurb, keys in web_module._ROUTING_GROUPS:
+    for _name, title, blurb, keys in settings_catalog.ROUTING_GROUPS:
         anchor = _group_anchor(html, title)
         assert anchor != -1, title
         assert _rendered(blurb) in html[anchor:anchor + 600], f"{title}: blurb not under its heading"
@@ -211,8 +214,8 @@ def test_no_runtime_key_is_left_unclaimed_by_the_cards():
     """Every runtime key is either in a routing group or owned by a dedicated card (notifications,
     the allow list, deployment, account signup). A key in neither place still renders, but only as
     a fail-safe — this is the assertion that caught #236's gap."""
-    claimed = set(web_module._SETTING_HELP) | {
-        k for _n, _t, _b, ks in web_module._ROUTING_GROUPS for k in ks
+    claimed = set(settings_catalog.SETTING_MEANINGS) | {
+        k for _n, _t, _b, ks in settings_catalog.ROUTING_GROUPS for k in ks
     }
     assert [k for k in RUNTIME_SETTINGS if k not in claimed] == []
 
@@ -224,7 +227,7 @@ def test_every_runtime_key_is_reachable_through_exactly_one_control():
     preceded by its hidden "false" sentinel (#144).
     """
     html = _page()
-    toggles = set(web_module._NOTIFY_TOGGLES)
+    toggles = set(settings_catalog.NOTIFY_TOGGLES)
     for key in RUNTIME_SETTINGS:
         expected = 2 if key in toggles else 1
         assert html.count(f'name="{key}"') == expected, key
@@ -241,23 +244,23 @@ def test_notification_keys_do_not_leak_into_the_routing_groups():
     cards_start, cards_end = _routing_cards_span(html)
     assert cards_start != -1
     advanced_start, _advanced_end = _advanced_span(html)
-    toggles = set(web_module._NOTIFY_TOGGLES)
-    for key in web_module._NOTIFY_KEYS:
+    toggles = set(settings_catalog.NOTIFY_TOGGLES)
+    for key in settings_catalog.NOTIFY_KEYS:
         occurrences = [i for i in range(len(html)) if html.startswith(f'name="{key}"', i)]
         assert len(occurrences) == (2 if key in toggles else 1), key
         assert all(not cards_start <= i < cards_end for i in occurrences), \
             f"{key} appears inside a routing group card"
     # The two halves of the card's split: setup above every routing card, tuning below it.
-    for key in web_module._NOTIFY_SETUP:
+    for key in settings_catalog.NOTIFY_SETUP:
         assert html.find(f'name="{key}"') < cards_start, key
-    for key in web_module._NOTIFY_TUNING:
+    for key in settings_catalog.NOTIFY_TUNING:
         assert html.find(f'name="{key}"') > advanced_start, key
 
 
 def test_an_unclaimed_key_still_renders_in_other(monkeypatch):
     """The fail-safe card: a registry key no group claims must stay editable, not vanish."""
-    groups = [g for g in web_module._ROUTING_GROUPS if g[0] != "scoring"]
-    monkeypatch.setattr(web_module, "_ROUTING_GROUPS", tuple(groups))
+    groups = [g for g in settings_catalog.ROUTING_GROUPS if g[0] != "scoring"]
+    monkeypatch.setattr(settings_catalog, "ROUTING_GROUPS", tuple(groups))
     html = _page()
     assert "<h2>Other</h2>" in html
     assert 'name="score_w_tps"' in html

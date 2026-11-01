@@ -34,7 +34,7 @@ from fastapi.testclient import TestClient
 from sqlmodel import SQLModel, select
 from structlog.testing import capture_logs
 
-from llm_router.admin import web as web_module
+from llm_router import settings_catalog
 from llm_router.admin.config_io import _apply_settings, import_result, seed_config_from_yaml
 from llm_router.config import get_settings
 from llm_router.db import get_engine, get_session_factory
@@ -517,11 +517,11 @@ def test_the_page_groups_the_three_keys_and_states_the_rule_once():
     deployment = _page()
     assert deployment.index("<h2>Security posture</h2>") < deployment.index(
         "<h2>Tunnel command &amp; deployment</h2>")
-    assert web_module._DEPLOYMENT_SETTINGS and "allow_private_engine_urls" not in web_module._DEPLOYMENT_SETTINGS
-    assert "allow_private_engine_urls" not in web_module._ROUTING_HELP
-    assert "cookie_secure" not in web_module._ROUTING_HELP
+    assert settings_catalog.DEPLOYMENT_HELP and "allow_private_engine_urls" not in settings_catalog.DEPLOYMENT_HELP
+    assert "allow_private_engine_urls" not in settings_catalog.ROUTING_HELP
+    assert "cookie_secure" not in settings_catalog.ROUTING_HELP
     # The sign-in/sign-up guards keep their own card, and the posture keys are not in it.
-    guards = web_module._ROUTING_GROUPS[-1]
+    guards = settings_catalog.ROUTING_GROUPS[-1]
     assert guards[1] == "Sign-in & sign-up guards"
     assert set(guards[3]) == {"login_fail_threshold", "login_fail_window_s", "login_backoff_max_s",
                               "login_ip_limit_per_min", "signup_ip_limit_per_min"}
@@ -567,8 +567,8 @@ def test_a_key_running_without_its_protection_is_tagged_and_a_hardened_one_is_no
 
 def test_the_posture_keys_are_claimed_by_the_card_so_the_catch_all_stays_empty():
     """#236's contract: a key with no home falls through to "Other", which a default page must not show."""
-    claimed = set(web_module._SETTING_HELP) | {
-        k for _n, _t, _b, ks in web_module._ROUTING_GROUPS for k in ks
+    claimed = set(settings_catalog.SETTING_MEANINGS) | {
+        k for _n, _t, _b, ks in settings_catalog.ROUTING_GROUPS for k in ks
     }
     assert [k for k in POSTURE_SETTINGS if k not in claimed] == []
     assert "<h2>Other</h2>" not in _page()

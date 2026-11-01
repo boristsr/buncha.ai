@@ -1,0 +1,169 @@
+"""#303: one catalogue owns the settings prose, so the page and the reference cannot drift.
+
+The Settings page and the settings reference this ticket adds (`docs/settings.md`) are two readers
+of the same facts. Before this ticket the
+page owned the wording — labels in `settings_runtime`, tooltip text and card grouping in
+`admin/web.py` — which meant a reference had to copy sentences, and a second language would give
+every sentence two copies to keep in step. `settings_catalog` is now the only place a sentence about
+a settings key is written, and these tests pin what that guarantees:
+
+* every runtime key has a label and a meaning in the catalogue (the page renders both),
+* the page renders the catalogue's words verbatim, so the extraction changed where a sentence lives
+  and not what a reader sees (#303's acceptance: the page renders identically),
+* nothing restates the catalogue inside the page module — a sentence copied back into `admin/web.py`
+  is the drift this ticket exists to prevent, and it fails here rather than diverging quietly.
+
+Grouping, the Advanced tier and the per-card membership are asserted by
+`tests/test_settings_page_labels.py` and `tests/test_settings_advanced_tier.py`, which now read the
+catalogue instead of `web.py`'s private dictionaries.
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+import re
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+from sqlmodel import select
+
+from llm_router import models, settings_catalog
+from llm_router.db import get_engine, get_session_factory
+from llm_router.main import app
+from llm_router.models import User
+from llm_router.security import hash_password
+from llm_router.settings_runtime import RUNTIME_SETTINGS, env_var_name
+
+REPO = Path(__file__).resolve().parents[1]
+
+
+def _escaped(text: str) -> str:
+    """How Jinja's autoescape renders `text` in an attribute.
+
+    Jinja's own table differs from `html.escape`: it writes `&#39;` and `&#34;` rather than `&#x27;`
+    and `&#x22;`, so a verbatim comparison has to use Jinja's spelling or it fails on an apostrophe
+    that both sides agree about.
+    """
+    return (text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            .replace('"', "&#34;").replace("'", "&#39;"))
+ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+
+
+def test_every_runtime_key_has_a_label_and_a_meaning():
+    """The two lookups the page performs, over the whole runtime registry.
+
+    A key that reaches `RUNTIME_SETTINGS` without a label appears on the page as a raw snake_case
+    identifier, and one without a meaning loses its tooltip — both are the bug #205 removed, so the
+    catalogue must cover the registry completely, not merely the keys it happens to describe.
+    """
+    assert set(settings_catalog.SETTING_LABELS) == set(RUNTIME_SETTINGS), (
+        "a runtime key has no display name: set the catalogue, not the page"
+    )
+    missing = set(RUNTIME_SETTINGS) - set(settings_catalog.SETTING_MEANINGS)
+    assert missing == set(), f"runtime keys with no meaning: {sorted(missing)}"
+
+
+def test_every_meaning_is_one_line_of_prose():
+    """The reference prints one meaning per row, so a meaning must not carry a paragraph break.
+
+    The page renders a meaning inside a tooltip and the reference inside a table cell; a newline
+    breaks the table rather than the tooltip, so the constraint belongs to the catalogue. Long is
+    fine — the tooltips are the definitions of these keys — but a blank line is not.
+    """
+    for key, text in settings_catalog.SETTING_MEANINGS.items():
+        assert "\n" not in text, key
+        assert text.strip() == text and text.endswith((".", ")")), f"{key}: {text[-30:]!r}"
+
+
+def _settings_page() -> str:
+    async def _seed() -> None:
+        engine = get_engine()
+        async with engine.begin() as conn:
+            await conn.run_sync(models.SQLModel.metadata.create_all)
+        factory = get_session_factory()
+        async with factory() as session:
+            admin = (await session.exec(select(User).where(User.username == ADMIN_USER))).first()
+            if admin is None:
+                session.add(User(
+                    username=ADMIN_USER, password_hash=hash_password(ADMIN_PASS), is_admin=True
+                ))
+                await session.commit()
+
+    asyncio.run(_seed())
+    with TestClient(app) as client:
+        client.get("/login")
+        r = client.post(
+            "/login",
+            data={"username": ADMIN_USER, "password": ADMIN_PASS,
+                  "csrf_token": client.cookies.get("lr_csrf")},
+            follow_redirects=False,
+        )
+        assert r.status_code == 303, r.text
+        return client.get("/settings").text
+
+
+def test_the_page_renders_the_catalogues_words_verbatim():
+    """The extraction is a move, not a rewrite: each key's label and meaning appear as written.
+
+    Every runtime key is checked, including the 36 demoted ones — the Advanced card renders the same
+    `?` badge, so a demoted key loses nothing by moving. The comparison uses Jinja's own escaping:
+    the meanings contain apostrophes and quotes, and an escaped mismatch is exactly the kind of
+    silent change this ticket could otherwise ship.
+    """
+    page = _settings_page()
+    for key in RUNTIME_SETTINGS:
+        meaning = settings_catalog.SETTING_MEANINGS[key]
+        # The Notifications card's checkboxes show their own plain-words label (#144), so that is
+        # the string a reader sees for these six keys; the registry label is still in the catalogue
+        # and is what the reference prints.
+        label = settings_catalog.NOTIFY_TOGGLES.get(key, settings_catalog.SETTING_LABELS[key])
+        assert _escaped(meaning) in page, f"{key}: its meaning is not on the page verbatim"
+        assert _escaped(label) in page, f"{key}: its label is not on the page"
+        # #205's identifier line, so the control can still be matched to `.env`.
+        assert _escaped(f"{key} · {env_var_name(key)}") in page, key
+        assert f'aria-label="More about {_escaped(label)} ({key})"' in page, key
+
+
+def test_no_settings_sentence_is_copied_back_into_the_page_module():
+    """The guard against the failure this ticket exists to prevent: a second home for the prose.
+
+    Only `settings_catalog` is allowed to hold a settings description. A dictionary of help strings
+    reappearing in `admin/web.py` — or the labels reappearing in `settings_runtime` — means a page
+    edit and a reference edit can now disagree, which is what comment 8096 chose the extraction to
+    avoid. The check is on the source text rather than on attributes because the failure mode is a
+    future edit adding a local copy, not a rename.
+    """
+    web_source = (REPO / "packages/router/src/llm_router/admin/web.py").read_text(encoding="utf-8")
+    runtime_source = (
+        REPO / "packages/router/src/llm_router/settings_runtime.py"
+    ).read_text(encoding="utf-8")
+
+    assert not re.search(r"^[A-Z_]+_HELP: dict\[str, str\]", web_source, re.M), (
+        "a help dictionary is defined in the page module again"
+    )
+    assert "SETTING_LABELS: dict[str, str]" not in runtime_source, (
+        "labels belong to the catalogue, which the reference reads too"
+    )
+    assert web_source.count("settings_catalog.") > 5, "the page stopped reading the catalogue"
+    for text in settings_catalog.SETTING_MEANINGS.values():
+        assert text[:60] not in web_source, "a meaning line was copied into the page module"
+
+
+def test_the_advanced_tier_is_membership_only():
+    """#251's rule, restated against the catalogue: a demoted key keeps its label and meaning.
+
+    The tier decides where a control renders. It must not decide what a key is called or what is
+    said about it, because the reference prints every key in one table and a demoted key cannot lose
+    its description there.
+    """
+    assert set(settings_catalog.ADVANCED_KEYS) <= set(RUNTIME_SETTINGS)
+    assert len(settings_catalog.ADVANCED_KEYS) < len(RUNTIME_SETTINGS), (
+        "the whole registry cannot be demoted — the default page would hold nothing"
+    )
+    for key in settings_catalog.ADVANCED_KEYS:
+        assert settings_catalog.SETTING_MEANINGS[key] and settings_catalog.SETTING_LABELS[key]
+        # Each demoted key is claimed by a card, so it cannot fall through to the "Other" fail-safe.
+        claimed = {k for _n, _t, _b, ks in settings_catalog.ROUTING_GROUPS for k in ks}
+        claimed |= set(settings_catalog.NOTIFY_ADVANCED_GROUP[3])
+        assert key in claimed, f"{key} is demoted but belongs to no card"

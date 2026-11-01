@@ -12,15 +12,15 @@ import os
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
-from llm_router import models
-from llm_router.admin import web as web_module
+from llm_router import models, settings_catalog
 from llm_router.command import container_name, generate_docker_command
 from llm_router.config import Settings, get_settings
 from llm_router.db import get_engine, get_session_factory
 from llm_router.main import app
 from llm_router.models import User
 from llm_router.security import hash_password
-from llm_router.settings_runtime import RUNTIME_SETTINGS, SETTING_LABELS, reset_runtime_settings
+from llm_router.settings_catalog import SETTING_LABELS
+from llm_router.settings_runtime import RUNTIME_SETTINGS, reset_runtime_settings
 
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
@@ -94,14 +94,14 @@ def test_settings_page_is_grouped_into_section_cards():
     # deployment, key encryption, sessions, signup) plus #279's Security posture card, the groups that
     # keep a setting on the default page, and the Advanced card.
     default_groups = sum(
-        1 for _n, _t, _b, ks in web_module._ROUTING_GROUPS
-        if any(k not in web_module._ADVANCED_KEYS for k in ks)
+        1 for _n, _t, _b, ks in settings_catalog.ROUTING_GROUPS
+        if any(k not in settings_catalog.ADVANCED_KEYS for k in ks)
     )
-    assert default_groups < len(web_module._ROUTING_GROUPS), "expected a group to move wholesale"
+    assert default_groups < len(settings_catalog.ROUTING_GROUPS), "expected a group to move wholesale"
     assert page.text.count('class="settings-section"') >= 7 + default_groups + 1
     # Every group's table is wrapped for horizontal scroll, wherever its heading ended up. (Jinja
     # escapes the '&' in a group title, hence the entity in the heading lookup.)
-    for _name, title, _blurb, _keys in web_module._ROUTING_GROUPS:
+    for _name, title, _blurb, _keys in settings_catalog.ROUTING_GROUPS:
         escaped = title.replace("&", "&amp;")
         anchor = max(
             page.text.find(f"<h2>{escaped}</h2>"),

@@ -108,7 +108,8 @@ def test_the_two_secrets_are_separate_fields_and_never_printed():
 
 def test_neither_secret_is_runtime_editable():
     """Secrets stay env-only, like the Gotify token (#111): never a Setting row, never the API."""
-    from llm_router.settings_runtime import RUNTIME_SETTINGS, SETTING_LABELS
+    from llm_router.settings_catalog import SETTING_LABELS
+    from llm_router.settings_runtime import RUNTIME_SETTINGS
 
     # `session_epoch` (#247) is on this list too: it is a boot-time sign-out lever, not a knob,
     # and the `Setting` table is the wrong place for it — reset_runtime_settings() deletes rows.

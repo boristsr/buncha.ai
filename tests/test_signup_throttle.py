@@ -173,13 +173,13 @@ def test_the_cap_ships_on_and_is_much_tighter_than_sign_ins():
 
 def test_the_knob_is_runtime_editable_labelled_and_helped():
     """Tightening during a spam run must not need a restart, and the page must describe the knob."""
-    from llm_router.admin.web import _SETTING_HELP
-    from llm_router.settings_runtime import RUNTIME_SETTINGS, SETTING_LABELS
+    from llm_router.settings_catalog import SETTING_LABELS, SETTING_MEANINGS
+    from llm_router.settings_runtime import RUNTIME_SETTINGS
 
     assert "signup_ip_limit_per_min" in RUNTIME_SETTINGS
     assert RUNTIME_SETTINGS["signup_ip_limit_per_min"] == (int, 0, 100_000)
     assert "signup_ip_limit_per_min" in SETTING_LABELS
-    help_text = _SETTING_HELP["signup_ip_limit_per_min"]
+    help_text = SETTING_MEANINGS["signup_ip_limit_per_min"]
     assert "429" in help_text and "Retry-After" in help_text
     assert "token back" in help_text  # the refund, which is what keeps an office exit safe
     assert "#290" in help_text

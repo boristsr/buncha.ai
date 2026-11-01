@@ -29,8 +29,7 @@ import os
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
-from llm_router import models
-from llm_router.admin import web as web_module
+from llm_router import models, settings_catalog
 from llm_router.config import get_settings
 from llm_router.db import get_engine, get_session_factory
 from llm_router.main import app
@@ -100,11 +99,11 @@ def test_every_demoted_key_is_claimed_by_a_group():
     """A demoted key must live in a named group — a routing group or the Notifications card's own
     tier entry — so it renders in the Advanced card under a heading rather than in the ungrouped
     fail-safe, and a group can never lose its last key and vanish silently."""
-    grouped = {k for _n, _t, _b, keys in web_module._ROUTING_GROUPS for k in keys}
-    grouped |= set(web_module._NOTIFY_TIER[3])
-    assert set(web_module._ADVANCED_KEYS) <= grouped, "a demoted key belongs to no card"
+    grouped = {k for _n, _t, _b, keys in settings_catalog.ROUTING_GROUPS for k in keys}
+    grouped |= set(settings_catalog.NOTIFY_ADVANCED_GROUP[3])
+    assert set(settings_catalog.ADVANCED_KEYS) <= grouped, "a demoted key belongs to no card"
     # The tier is a subset, not the whole surface: most keys stay on the default page.
-    assert len(web_module._ADVANCED_KEYS) < len(RUNTIME_SETTINGS) // 2
+    assert len(settings_catalog.ADVANCED_KEYS) < len(RUNTIME_SETTINGS) // 2
 
 
 def test_the_switches_an_operator_may_need_stay_on_the_default_page():
@@ -124,12 +123,12 @@ def test_the_switches_an_operator_may_need_stay_on_the_default_page():
         "response_state_ttl_s",
         "allow_private_engine_urls", "allow_public_signup",
     }
-    assert stays & set(web_module._ADVANCED_KEYS) == set()
+    assert stays & set(settings_catalog.ADVANCED_KEYS) == set()
     # The Notifications card follows the same rule as every other group (#251's answer): its
     # switches and its two "who gets told" fields stay on the card, its numbers join the tier.
-    card_knobs = set(web_module._NOTIFY_TOGGLES) | set(web_module._NOTIFY_SETUP)
-    assert card_knobs & set(web_module._ADVANCED_KEYS) == set()
-    assert set(web_module._NOTIFY_TUNING) <= set(web_module._ADVANCED_KEYS)
+    card_knobs = set(settings_catalog.NOTIFY_TOGGLES) | set(settings_catalog.NOTIFY_SETUP)
+    assert card_knobs & set(settings_catalog.ADVANCED_KEYS) == set()
+    assert set(settings_catalog.NOTIFY_TUNING) <= set(settings_catalog.ADVANCED_KEYS)
 
 
 # --------------------------------------------------------------------------- rendering
@@ -139,8 +138,8 @@ def test_the_advanced_card_is_last_and_collapsed_by_default():
     # After every default card, before the fail-safe: the page reads top-down by how often you touch it.
     last_default_group = max(
         html.find(f"<h2>{t.replace('&', '&amp;')}</h2>")
-        for _n, t, _b, ks in web_module._ROUTING_GROUPS
-        if any(k not in web_module._ADVANCED_KEYS for k in ks)
+        for _n, t, _b, ks in settings_catalog.ROUTING_GROUPS
+        if any(k not in settings_catalog.ADVANCED_KEYS for k in ks)
     )
     assert last_default_group != -1 and last_default_group < start
 
@@ -162,11 +161,11 @@ def test_demoted_keys_render_once_inside_the_card_with_their_tooltips():
     """#205's contract holds inside a collapsed card: described, not merely present."""
     html = _page()
     start, end = _advanced(html)
-    for key in web_module._ADVANCED_KEYS:
+    for key in settings_catalog.ADVANCED_KEYS:
         assert html.count(f'name="{key}"') == 1, f"{key} rendered twice or not at all"
         assert start < html.index(f'name="{key}"') < end, f"{key} is outside the Advanced card"
         assert f'data-id="{key} · {env_var_name(key)}"' in html, f"{key} lost its tooltip"
-        assert f'aria-label="More about {web_module.SETTING_LABELS[key]} ({key})"' in html
+        assert f'aria-label="More about {settings_catalog.SETTING_LABELS[key]} ({key})"' in html
 
 
 def test_no_default_card_holds_a_demoted_key():
@@ -174,7 +173,7 @@ def test_no_default_card_holds_a_demoted_key():
     html = _page()
     start, _end = _advanced(html)
     before = html[:start]
-    for key in web_module._ADVANCED_KEYS:
+    for key in settings_catalog.ADVANCED_KEYS:
         assert f'name="{key}"' not in before, f"{key} is still on the default page"
 
 
@@ -224,14 +223,14 @@ def test_the_notification_numbers_join_the_tier_and_the_card_keeps_switches_and_
     anchor = html.index(heading)
     assert _rendered("How often the notification bus runs") in html[anchor:anchor + 700], \
         "the sub-section lost the sentence that says what these numbers tune"
-    for key in web_module._NOTIFY_TUNING:
+    for key in settings_catalog.NOTIFY_TUNING:
         assert html.count(f'name="{key}"') == 1, f"{key} rendered twice or not at all"
         assert anchor < html.index(f'name="{key}"') < _end, f"{key} is not under its sub-heading"
 
     # The card is where a reader decides what to hear at all: switches, then who gets told.
     card_at = html.find("<h2>Notifications</h2>")
     assert card_at != -1 and card_at < start
-    for key in tuple(web_module._NOTIFY_TOGGLES) + web_module._NOTIFY_SETUP:
+    for key in tuple(settings_catalog.NOTIFY_TOGGLES) + settings_catalog.NOTIFY_SETUP:
         assert html.find(f'name="{key}"') < start, f"{key} left the Notifications card"
     # The card's own nested collapse (#144) is empty now, so it is gone rather than an empty shell.
     assert 'data-section="notifications-advanced"' not in html
