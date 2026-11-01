@@ -1,4 +1,4 @@
-"""#281 commit 1: every response the router sends tells the browser something.
+"""#281: every response the router sends tells the browser something, and the policy says what may run.
 
 Measured before this change, across 15 read-only GETs on a running router — pages, JSON, a static asset,
 the docs pages, two unauthenticated refusals — **not one** browser-facing hardening header appeared on any
@@ -13,12 +13,18 @@ Pinned here:
 * the header set itself, on every surface a request can reach — pages, the admin REST API, `/v1`
   refusals, the JSON and HTML docs pages, a static asset, the health endpoints, a 404 and a redirect;
 * `cache-control: no-store` everywhere the router answers something about the deployment, and *not* on
-  `/static`, where two cacheable files describe nothing;
+  `/static`, where the cacheable assets describe nothing;
+* the policy itself, and the one exemption in it: `script-src 'self'` with no `'unsafe-inline'` on every
+  page the router authors, and jsdelivr plus `'unsafe-inline'` only on the two docs pages it does not
+  author — which is only safe because `tests/test_no_inline_script.py` proves nothing else is inline;
+* the exemption being narrow — `/docs` and `/redoc` by exact path, ReDoc granted the CDN only because
+  `main.py` registers it without Google Fonts, and a path that merely looks similar staying strict;
 * the middleware never overwrites a header a handler already set — the `/v1` relay is an allow-list
   (#267) today, so this is protection against a future relay decision rather than a current conflict;
 * the version banner is off at the server, and the access log is not silently turned off with it (#269);
 * `secprobe` (#195) checks the same list, and a body leak still outranks a header verdict — the header
-  pass is the deployment half, and it must never hide the file half.
+  pass is the deployment half, and it must never hide the file half. On the policy it asks presence
+  only, because a front end that adds its own stricter policy has hardened the response.
 
 The list itself lives in `llm_router.security_headers` and is imported by the load-test tool, the same
 one-list rule `tests/test_env_probe_hardening.py` uses for the path battery (#195): a header added for a
@@ -29,6 +35,7 @@ from __future__ import annotations
 import asyncio
 import os
 import pathlib
+import re
 import sys
 from collections.abc import Callable
 from typing import Any
@@ -36,7 +43,18 @@ from typing import Any
 from fastapi.testclient import TestClient
 
 from llm_router import main as main_module
-from llm_router.security_headers import BASE_HEADERS, SecurityHeaders, required_headers
+from llm_router.security_headers import (
+    BASE_HEADERS,
+    CSP_HEADER,
+    CSP_REDOC,
+    CSP_STRICT,
+    CSP_SWAGGER,
+    DOCS_CDN,
+    SecurityHeaders,
+    csp_for,
+    is_docs_page,
+    required_headers,
+)
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
 if str(REPO) not in sys.path:
@@ -94,21 +112,142 @@ def test_every_surface_carries_the_header_set():
                 assert resp.headers[name] == want, f"{path} sent {name} as {resp.headers[name]!r}"
             if store:
                 assert resp.headers["cache-control"] == "no-store", path
+            assert resp.headers[CSP_HEADER] == csp_for(path), (
+                f"{path} ({why}) sent another policy")
             assert "server" not in resp.headers, f"{path} still advertises the server software"
 
 
-def test_the_static_assets_are_still_cacheable():
+# --------------------------------------------------------------------------- the policy (#281 commit 3)
+def _sources(policy: str, directive: str) -> list[str]:
+    """The sources of one directive, as the browser parses them."""
+    for part in policy.split(";"):
+        name, _, rest = part.strip().partition(" ")
+        if name == directive:
+            return rest.split()
+    return []
+
+
+def test_script_is_this_routers_own_and_nothing_else():
+    """The line the ticket exists for: no inline script, no second origin, on any page we author.
+
+    With commit 2's move done, `'self'` is enough for every page — so anything weaker here means a page
+    has gone back to inline script and the policy is being loosened to accommodate it rather than the
+    page being fixed. That is the failure this pins: a `script-src` with `'unsafe-inline'` makes the whole
+    header decorative, because an injected `<script>` is exactly what it allows.
+    """
+    with TestClient(main_module.app) as c:
+        for path in ("/", "/login", "/signup", "/servers", "/settings", "/users", "/models", "/keys",
+                     "/requests", "/analytics", "/virtual", "/profile", "/openapi.json",
+                     "/no-such-page", "/static/ui.js"):
+            policy = c.get(path).headers[CSP_HEADER]
+            assert _sources(policy, "script-src") == ["'self'"], f"{path}: {policy}"
+            assert "default-src" in policy and _sources(policy, "default-src") == ["'self'"], path
+    # The docs pages are the only exemption, and they are exempt because the router does not author them.
+    assert _sources(CSP_SWAGGER, "script-src") == ["'self'", DOCS_CDN, "'unsafe-inline'"]
+    assert _sources(CSP_REDOC, "script-src") == ["'self'", DOCS_CDN]
+
+
+def test_the_docs_pages_are_exempted_rather_than_vendored():
+    """Swagger UI and ReDoc load their bundles from one CDN; the router's own pages get none of that.
+
+    This is the whole exemption, written out so the narrowing is visible: ReDoc's policy has no
+    `'unsafe-inline'` in `script-src`, because `main.py` registers it with `with_google_fonts=False` and
+    its page therefore needs no second host and no inline script. Swagger's does, because FastAPI writes
+    the `SwaggerUIBundle({…})` initialiser inline.
+    """
+    with TestClient(main_module.app) as c:
+        swagger = c.get("/docs")
+        redoc = c.get("/redoc")
+    assert swagger.status_code == 200 and redoc.status_code == 200
+    assert _sources(swagger.headers[CSP_HEADER], "script-src") == ["'self'", DOCS_CDN, "'unsafe-inline'"]
+    assert _sources(redoc.headers[CSP_HEADER], "script-src") == ["'self'", DOCS_CDN], (
+        "ReDoc's exemption has widened: it needs the CDN only")
+    assert "'unsafe-inline'" not in _sources(redoc.headers[CSP_HEADER], "script-src")
+    # `with_google_fonts=False` is what makes that narrowing possible, so it is asserted at the page too,
+    # not only in the policy: a second host in the markup would not be covered by the header above.
+    assert "fonts.googleapis.com" not in redoc.text, "ReDoc is loading Google Fonts again"
+    assert DOCS_CDN in redoc.text and DOCS_CDN in swagger.text, "the bundles no longer come from jsdelivr"
+    # The exemption is about script and style sources only: the hardening headers the router is
+    # responsible for still apply to the pages it hands out.
+    for page in (swagger, redoc):
+        assert page.headers["x-content-type-options"] == "nosniff"
+        assert page.headers["x-frame-options"] == "DENY"
+        assert page.headers["cache-control"] == "no-store"
+        assert _sources(page.headers[CSP_HEADER], "frame-ancestors") == ["'none'"]
+        assert _sources(page.headers[CSP_HEADER], "base-uri") == ["'none'"]
+
+
+def test_the_exemption_cannot_reach_a_page_the_router_authors():
+    """The exemption is three exact paths — anything merely named nearby stays strict.
+
+    This is not a pedantic test. The admin surface has a `/{path:path}` catch-all, so `/docsx` is a path
+    the router *answers*, and matching the exemption by prefix handed it Swagger's `'unsafe-inline'`
+    while this file was being written. The exemption is a set of paths now, and the census below asks
+    which routes the app actually has are exempted, so a route added later cannot inherit it by name.
+    """
+    exempted = {path for path in (getattr(route, "path", "") for route in main_module.app.routes)
+                if is_docs_page(path)}
+    assert exempted == {"/docs", "/docs/oauth2-redirect", "/redoc"}, (
+        f"the exemption covers {sorted(exempted)}, which is not only the docs pages")
+
+    with TestClient(main_module.app) as c:
+        assert c.get("/docsx").headers[CSP_HEADER] == CSP_STRICT
+        assert c.get("/docs/oauth2-redirectx").headers[CSP_HEADER] == CSP_STRICT
+        assert c.get("/redocx").headers[CSP_HEADER] == CSP_STRICT
+        assert c.get("/docs").headers[CSP_HEADER] == CSP_SWAGGER
+        assert c.get("/docs/oauth2-redirect").headers[CSP_HEADER] == CSP_SWAGGER
+        # Every other surface, including the ones that answer with HTML, gets the strict policy.
+        assert c.get("/").headers[CSP_HEADER] == CSP_STRICT
+        assert c.get("/admin/api/v1/me").headers[CSP_HEADER] == CSP_STRICT
+
+
+def test_the_strict_policy_names_what_the_admin_ui_actually_needs():
+    """Style stays inline-capable because four templates say so, and nothing else is granted.
+
+    The mirror of the `script-src` assertion: `style-src 'unsafe-inline'` is a deliberate exception, and
+    the rest of the directives are the ones that make a cookie-authenticated admin page hard to abuse —
+    no framing, no `<base href>` hijack of the relative asset paths, no plugin object, and no form that
+    can be pointed at somebody else's endpoint.
+    """
+    assert _sources(CSP_STRICT, "style-src") == ["'self'", "'unsafe-inline'"]
+    assert _sources(CSP_STRICT, "frame-ancestors") == ["'none'"]
+    assert _sources(CSP_STRICT, "base-uri") == ["'none'"]
+    assert _sources(CSP_STRICT, "object-src") == ["'none'"]
+    assert _sources(CSP_STRICT, "form-action") == ["'self'"]
+    assert _sources(CSP_STRICT, "connect-src") == ["'self'"]
+    assert _sources(CSP_STRICT, "img-src") == ["'self'"]
+    # `style-src` is the only directive carrying `'unsafe-inline'`, and these attributes are the reason
+    # it exists. Asserting the count rather than assuming it means the grant has to be tightened if the
+    # attributes ever go away — an exception kept past the thing that needed it is the drift this header
+    # is supposed to prevent.
+    inline_styles = sum(template.read_text(encoding="utf-8").count('style="')
+                        for template in (REPO / "packages/router/src/llm_router/templates").glob("*.html"))
+    assert inline_styles >= 1, "no inline style left: drop 'unsafe-inline' from style-src"
+    # The admin UI's fetches are same-origin relative paths, which is why `connect-src` needs no second
+    # host: a fetch to another origin in any of these files would be refused by the policy above.
+    for name in ("dashboard.js", "share-picker.js"):
+        body = (REPO / "packages/router/src/llm_router/static" / name).read_text(encoding="utf-8")
+        assert "fetch(" in body
+        assert not re.search(r'fetch\(["\'`]https?://', body), f"{name} dials out to another origin"
+
+
+def test_the_static_assets_are_cacheable_and_carry_the_policy():
     """`no-store` on `/static` would make every admin page re-fetch its CSS and JS on each load.
 
-    Those two files carry nothing about a deployment, so the exception is deliberate rather than an
-    oversight — and the three headers that are about *who the browser is* still have to be there.
+    Those files carry nothing about a deployment, so the caching exception is deliberate rather than an
+    oversight — and the headers about *who the browser is* still have to be there. The policy is one of
+    them now: a cached script is still a script the browser executes, and `script-src 'self'` is what
+    stops a response body pretending to be `/static/ui.js` from running. Nothing about the policy is
+    about caching, so `/static` keeps its exception and keeps the policy.
     """
     with TestClient(main_module.app) as c:
         for path in ("/static/ui.js", "/static/style.css"):
             resp = _ask(c, "GET", path)
             assert resp.status_code == 200
             assert "cache-control" not in resp.headers, f"{path} is not cacheable"
-            assert required_headers(path) == BASE_HEADERS, f"{path} requires more than it should"
+            assert required_headers(path) == (*BASE_HEADERS, (CSP_HEADER, CSP_STRICT)), (
+                f"{path} requires more than it should")
+            assert resp.headers[CSP_HEADER] == CSP_STRICT
 
 
 def test_an_authenticated_page_says_no_store():
@@ -200,16 +339,41 @@ def test_the_server_banner_is_off_and_the_access_log_is_still_on(monkeypatch) ->
 # --------------------------------------------------------------------------- the deployment half
 def test_secprobe_checks_the_same_list_the_middleware_uses():
     """One list, imported by both passes (#195's rule), so a header added for a live run is asserted here."""
-    assert headers_missing("/static/ui.js", dict(BASE_HEADERS)) == []
+    assert headers_missing("/static/ui.js", dict(required_headers("/static/ui.js"))) == []
     assert headers_missing("/no-such-page", {}) == [
-        "x-content-type-options", "referrer-policy", "x-frame-options", "cache-control"]
+        "content-security-policy", "x-content-type-options", "referrer-policy", "x-frame-options",
+        "cache-control"]
     # A proxy that rewrote a value weakened the control while leaving the header present, so a mismatch
     # is reported rather than read as a pass.
-    assert headers_missing("/x", {"x-content-type-options": "nosniff",
+    assert headers_missing("/x", {"content-security-policy": CSP_STRICT,
+                                  "x-content-type-options": "nosniff",
                                   "referrer-policy": "no-referrer",
                                   "x-frame-options": "SAMEORIGIN",
                                   "cache-control": "no-store"}) == [
         "referrer-policy=no-referrer", "x-frame-options=SAMEORIGIN"]
+
+
+def test_secprobe_asks_the_policy_for_presence_only():
+    """A front end that adds its own policy has hardened the response, and must not read as a finding.
+
+    Browsers enforce two `Content-Security-Policy` headers as their *intersection*, so a nginx or Caddy
+    in front that sets a stricter policy than the router's is doing this ticket's job, not failing it.
+    Demanding the router's own directive string from a live deployment would report that hardening as a
+    missing header — and an operator would then be told to remove a control that helps. The value is
+    pinned against the app above instead, where there is no proxy in the middle.
+    """
+    foreign = {"content-security-policy": "default-src 'none'",
+               "x-content-type-options": "nosniff", "referrer-policy": "same-origin",
+               "x-frame-options": "DENY", "cache-control": "no-store"}
+    assert headers_missing("/servers", foreign) == []
+    assert headers_missing("/servers", {**foreign, "content-security-policy": "report-to ="}) == []
+    assert headers_missing("/servers", {k: v for k, v in foreign.items()
+                                        if k != "content-security-policy"}) == [
+        "content-security-policy"]
+    # The same rule at the verdict level: an otherwise-correct refusal carrying another policy is still
+    # the pass it was before.
+    row = classify("GET", "/.env", 404, "", foreign)
+    assert row.verdict == "ok", row.detail
 
 
 def test_secprobe_reports_a_clean_response_as_clean():
@@ -218,7 +382,8 @@ def test_secprobe_reports_a_clean_response_as_clean():
     The rows are driven through `classify` rather than a live run so the verdict logic is what is under
     test: a front end that 404s `/.env` itself answers correctly and says nothing about hardening.
     """
-    ok = classify("GET", "/.env", 404, "", {"x-content-type-options": "nosniff",
+    ok = classify("GET", "/.env", 404, "", {"content-security-policy": CSP_STRICT,
+                                            "x-content-type-options": "nosniff",
                                             "referrer-policy": "same-origin",
                                             "x-frame-options": "DENY", "cache-control": "no-store"})
     assert ok.verdict == "ok", ok.detail
@@ -226,6 +391,7 @@ def test_secprobe_reports_a_clean_response_as_clean():
     assert bare.verdict == "header-missing"
     assert bare.finding, "a proxy with no hardening headers must decide the exit code"
     assert "cache-control" in bare.detail and "nosniff" not in bare.detail
+    assert "content-security-policy" in bare.detail, "the policy is not part of the demand"
 
 
 def test_a_leak_outranks_a_missing_header():

@@ -83,7 +83,7 @@ API instead: `POST /admin/api/v1/keys` (`{"name": …, "priority": "high"}`, key
 | `features` | Single-feature matrix: short / long / image / tools / queue, on both transports | 1-per-model or N-at-one-model |
 | `reasoning` | Reasoning-effort comparison: same question × each effort, per model, both transports | 1 baseline + 1-per-effort-per-model |
 | `realtime` | Realtime websocket sessions on `/v1/realtime`: style comparison, concurrent sessions, sustained sessions + reconnects | 1-per-model-per-style, N-at-one-model, held sessions |
-| `secprobe` | Security probe (#195): the scraper's path battery, every public and admin surface unauthenticated, control paths that must answer as themselves, and the browser-facing hardening headers #281; verdicts written to the report | **none** — GET/HEAD only, no credential, no inference |
+| `secprobe` | Security probe (#195): the scraper's path battery, every public and admin surface unauthenticated, control paths that must answer as themselves, and the browser-facing hardening headers #281 — each for its value, the CSP for its presence; verdicts written to the report | **none** — GET/HEAD only, no credential, no inference |
 
 `probe`, `stress` and `soak` use a **route-flip fallback**: the `/v1/models` *list*
 carries no capability flags, so the tool guesses chat-vs-embedding from the model id (and the owning
@@ -801,7 +801,7 @@ Four sections are printed, and every row is a verdict rather than just a status 
 | `disclosure` | a traceback frame or an absolute filesystem path in any response, whatever its status says — an error page that echoes a path is its own leak |
 | `unexpected-200` | a body where the router serves nothing: usually your proxy answering the path itself |
 | `control-missing` | `/healthz`, `/static/style.css`, `/openapi.json`, … did not answer as itself |
-| `header-missing` | the response reads correctly but carries none of the browser-facing hardening headers #281 ships — the half only a live run can see, because a proxy answering a path itself decides its own headers |
+| `header-missing` | the response reads correctly but carries none of the browser-facing hardening headers #281 ships, or one with a weakened value — the half only a live run can see, because a proxy answering a path itself decides its own headers. `Content-Security-Policy` is the exception: it is checked for **presence**, not value (see below) |
 | `server-error` / `unexpected-status` / `unreachable` | the router refused with a 5xx, or the request never landed |
 
 **A pass has to be earned.** The run starts by fetching `/healthz`; if that is not a 200 the run stops
@@ -830,6 +830,17 @@ owns the list (#281) and `secprobe` imports it, so a header the app is required 
 header a live run demands — and a mismatch is a finding, because a front end that rewrites
 `cache-control` or `x-frame-options` on the way through has weakened the control while leaving the
 header present.
+
+The one header a live run checks for **presence only** is `Content-Security-Policy` (#281's strict
+policy). A browser enforces two CSP headers as their *intersection*, so a nginx or Caddy in front that
+adds its own stricter policy has hardened the response rather than weakened it — and asking a live
+deployment for the router's exact directive string would report that hardening as a finding, telling the
+operator to remove a control that helps. A *replaced* policy cannot be told from an added one from the
+single value a probe reads, so the exact policy is pinned against the app instead, in
+`tests/test_security_headers.py`: `script-src 'self'` with no `'unsafe-inline'` on every page the router
+authors, and jsdelivr plus `'unsafe-inline'` only on `/docs` and `/redoc`, the two pages it does not.
+That test also asserts the route census, so a route added later cannot inherit the exemption by having a
+name that merely starts with `/docs`.
 
 ## What each run is for
 

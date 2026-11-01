@@ -10,7 +10,8 @@ from typing import Any
 import uvicorn
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.openapi.docs import get_redoc_html
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import models  # noqa: F401  (registers every table on SQLModel.metadata, which #257's gate compares against)
@@ -186,7 +187,11 @@ async def lifespan(app: FastAPI):
 
 def create_app() -> FastAPI:
     settings = get_settings()
-    app = FastAPI(title=settings.app_name, version="0.1.0", lifespan=lifespan)
+    # `redoc_url=None`: ReDoc is registered below instead of by FastAPI's default, because the default
+    # page links Google Fonts. That one link is the difference between the CSP exemption this ticket
+    # grants covering one CDN and covering two hosts (#281: the exemption narrows to jsdelivr alone).
+    app = FastAPI(title=settings.app_name, version="0.1.0", lifespan=lifespan,
+                  docs_url="/docs", redoc_url=None)
 
     # CORS (#118): deny-all is the default posture — with an empty origin list no CORS
     # middleware is mounted at all and every surface keeps the browser-blocking behavior
@@ -224,6 +229,18 @@ def create_app() -> FastAPI:
         if not _state["ready"]:
             return JSONResponse({"status": "draining"}, status_code=503)
         return {"status": "ready"}
+
+    # ReDoc, registered rather than defaulted (#281). Everything about FastAPI's own `/redoc` is kept —
+    # same path, same title, same bundle from jsdelivr — except `with_google_fonts=False`, which drops
+    # the `<link>` to fonts.googleapis.com. Without that the CSP exemption this ticket grants for the
+    # docs pages would have to name a second host, and a second host is one more thing to notice if it
+    # ever starts serving something unexpected. `/docs` stays on FastAPI's default: its page loads
+    # jsdelivr and cannot avoid the inline initialiser, so it needs the wider exemption anyway.
+    @app.get("/redoc", include_in_schema=False)
+    async def redoc_html() -> HTMLResponse:
+        return get_redoc_html(openapi_url=app.openapi_url or "/openapi.json",
+                              title=f"{settings.app_name} - ReDoc",
+                              with_google_fonts=False)
 
     # Router-generated errors → the envelope of the door they happened at (§7): the Messages
     # door answers in the Anthropic shape (#163 Phase 7), every other door keeps the shipped

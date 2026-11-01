@@ -48,7 +48,7 @@ from typing import Any
 
 import httpx
 
-from llm_router.security_headers import required_headers
+from llm_router.security_headers import CSP_HEADER, csp_absent, required_headers
 
 from .commands import _col, _header
 
@@ -185,9 +185,19 @@ def headers_missing(path: str, headers: Mapping[str, str]) -> list[str]:
     one list owns both passes). A mismatch is reported as well as an absence, because a proxy that
     rewrites `cache-control` or `x-frame-options` on the way through has weakened the control while
     leaving the header present.
+
+    The policy is the exception, and for a real reason: browsers enforce two
+    `Content-Security-Policy` headers as their *intersection*, so a front end that adds its own beside
+    the router's has hardened the response, and demanding the router's exact directive string would call
+    that a finding. Presence is therefore the live question, and `tests/test_security_headers.py` pins
+    the values against the app, where no proxy sits in between.
     """
     absent: list[str] = []
+    if csp_absent(headers):
+        absent.append(CSP_HEADER)
     for name, want in required_headers(path):
+        if name == CSP_HEADER:
+            continue
         got = headers.get(name)
         if got is None:
             absent.append(name)
