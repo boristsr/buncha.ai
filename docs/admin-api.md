@@ -798,9 +798,11 @@ grantee, or anyone when shared), `PATCH /admin/api/v1/virtual/{profile_id}`,
 **Admin API tokens** — `GET /admin/api/v1/tokens`, `POST /admin/api/v1/tokens`,
 `DELETE /admin/api/v1/tokens/{token_id}`
 
-**Users** (admin only) — `GET /admin/api/v1/users`, `POST /admin/api/v1/users`,
+**Users** (admin only, except `POST /users/me/delete` below) — `GET /admin/api/v1/users`,
+`POST /admin/api/v1/users`,
 `GET /admin/api/v1/users/{user_id}` (a deleted account still answers, badged `deleted`),
 `PATCH /admin/api/v1/users/{user_id}`, `DELETE /admin/api/v1/users/{user_id}`,
+`POST /admin/api/v1/users/me/delete` (#294 — the account erasing *itself*, no admin rights needed),
 `GET /admin/api/v1/users/{user_id}/edits` (#288's credential-revocation trail beside #243 D's),
 `GET /admin/api/v1/users/pending`, `POST /admin/api/v1/users/pending/{pending_id}/approve`,
 `DELETE /admin/api/v1/users/pending/{pending_id}` (deny: the row is discarded, not tombstoned)
@@ -1107,7 +1109,14 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   *Delete* anonymizes the user into a tombstone, revokes their keys (cache cleared), tombstones their
   servers and their virtual profiles, and deletes grants *to* them. Since #292 the tombstone's
   `deleted_at` — not `is_active` — is what makes a credential inert, because a merely suspended
-  account now signs in and its admin token still resolves. All four gaps that audit found are now
+  account now signs in and its admin token still resolves. Since #294 the erasure is an act with a record
+  and an announcement like the other two: an `account_deleted` row on the account (`GET /users/{id}/edits`)
+  and one `account_deleted` notification naming the servers that were shared beyond the account and
+  **no username** — the per-server audit trail deliberately does not carry cascade deletions, so this row
+  is what explains a vanished shared server later. A grantee of a tombstoned server sees
+  `404 model_not_found`, because `tombstone_server` removes the server's model rows: the reason lives in
+  that row and notification, not in the inference error, which says nothing about an account (#206).
+  All four gaps that audit found are now
   implemented (#168), in one cascade (`admin/cascade.py`):
   - **the live tunnel socket is closed on tombstone** (`cascade.tombstone_server`), so the agent's
     WebSocket drops at once instead of surviving until its next handshake, and reconnects are refused
@@ -1122,6 +1131,31 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
     left untouched, so ghost grants cannot be created.
   "Admin claims orphaned servers" remains an explicitly *not* adopted semantics: the tombstone keeps
   the row so analytics stay attributed.
+- **Self-service deletion — an account can erase itself (#294).** `POST /admin/api/v1/users/me/delete`
+  `{password}` is the privacy path: it runs the same cascade an administrator's delete runs, through the
+  same function (`admin/account_lifecycle.delete_account`), and needs no administrator at all. It depends
+  on `require_user`, so **any signed-in account reaches it — including a suspended one** (that is #292's
+  whole reason for leaving the sign-in door open: an account whose fleet is parked can still remove its
+  own records), and including a *suspended administrator's* account, whose token still resolves for
+  non-administrative routes. `/me` is the caller, so a token or cookie can erase only the account it
+  belongs to, however much authority its holder has elsewhere.
+  The **password is required and re-verified before anything runs**: a bearer credential is the account's
+  *access*, and an erased account cannot undo the act, so access alone is not proof. A blank password and
+  a wrong password answer one identical `400` (`"The password does not match this account, so the account
+  was not deleted. …"`), and a refusal writes nothing — no cascade, no audit row, no sign-out. The check
+  runs against the caller's own row, so the route reveals nothing about any other account (#261's
+  constant-cost rule). Refused otherwise: `401` with no credential, `409` for the only active admin
+  (§10.4 lockout — the router would be left with nobody who can administer it), `410` if already deleted.
+  On success it answers `self_service`, `keys_revoked`, `servers_tombstoned`, `profiles_tombstoned` and
+  `shared_servers`, and carries **no username**: the cascade has just replaced it with a tombstone
+  marker, and echoing it back would hand the caller a copy of the identity the request asked to remove.
+  The panel's matching control is `POST /profile/delete` — password plus a ticked confirmation, the
+  consequence stated above the button, and the now-inert session cookie cleared on the success response;
+  a sole administrator sees the lockout constraint on the page instead of a form.
+  `DELETE /admin/api/v1/users/{id}` and the panel's `POST /users/{id}/delete` keep their meaning — an
+  administrator acting on somebody else — and refuse the caller's own account with a message that points
+  at the self route rather than refusing outright.
+  `docs/security.md` §2 states the full posture, including what the notification does not say.
 - **A password reset signs that account's browsers out (#276).** `PATCH /users/{id}` with `password`
   stamps `sessions_invalidated_at`, and a session cookie *issued* before that stamp is refused from its
   next request even though its signature and epoch are still valid — so a reset is the evict-the-attacker
@@ -1148,15 +1182,18 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   keeps honest for the disable path. The Profile page carries the same option as a checkbox, and browsers
   are signed out either way (#276).
 - **`GET /users/{id}/edits` — the record of a foreign act on an account (#288's revocation, widened
-  by #292 to suspensions and reactivations, #243's rule for an administrator's blast radius).** An
-  administrator who stops somebody else's tokens and keys, or parks their whole fleet, breaks that
-  account's work, so the act is stored (`accountedit`: actor's username at the time of the act, when,
-  the counts, and `kind`) and notified to the owner. Newest first; an empty list means nobody ever
-  acted on this account from outside it. `kind` is `credential_revocation`, `account_disabled` or
-  `account_enabled`, and `kind_label` is the wording the pages use; on a row written before #292
-  distinguished the acts `kind` is `null` and `kind_label` reads "act not recorded" rather than being
-  guessed at (#66). No credential material is ever reported — a key prefix on a history row would
-  only be a leak.
+  by #292 to suspensions and reactivations and by #294 to erasures, #243's rule for an administrator's
+  blast radius).** An administrator who stops somebody else's tokens and keys, parks their whole fleet,
+  or deletes their account breaks that account's work, so the act is stored (`accountedit`: actor's
+  username at the time of the act, when, the counts, and `kind`) and notified to the owner. Newest
+  first; an empty list means nobody ever acted on this account from outside it. `kind` is
+  `credential_revocation`, `account_disabled`, `account_enabled` or `account_deleted`, and `kind_label`
+  is the wording the pages use; on a row written before #292 distinguished the acts `kind` is `null`
+  and `kind_label` reads "act not recorded" rather than being guessed at (#66).
+  No credential material is ever reported — a key prefix on a history row would only be a leak.
+  A #294 self-delete is the one row whose `actor_name` is not a username: it reads `self`, because the
+  account that acted has been anonymized by the act itself, and the row is still written because it is
+  what explains a vanished shared server to the people left routing against nothing.
 
 ### Invite codes (`/invite-codes`) — admin only
 - `POST /invite-codes` `{name, max_uses, expires_in_days}`, `GET /invite-codes`,
@@ -1236,10 +1273,13 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   while it is still refusing traffic. Neither is `config_posture_changed` (#279): the move it reports
   is one the operator forced, so no per-event switch could honestly silence it — `notify_enabled=false`
   is the only way to stop it, and that stops every event. The same holds for the account-act events,
-  `credentials_invalidated_by_admin` (#288), `account_disabled` and `account_enabled` (#292): each reports
-  an administrator's act that stopped or restored somebody else's work, and an announcement that could be
-  switched off from the same page which performs the act would let the notice be muted while the act is
-  still happening. Notification **secrets** are env-only
+  `credentials_invalidated_by_admin` (#288), `account_disabled` and `account_enabled` (#292), and
+  `account_deleted` (#294): each reports
+  an act that stopped or restored somebody's work, and an announcement that could be switched off from
+  the same page which performs the act would let the notice be muted while the act is
+  still happening. `account_deleted` is stricter still about *content*: it carries no username, only the
+  servers that were shared (§2 of `docs/security.md`), because the account it describes has just been
+  anonymized. Notification **secrets** are env-only
   by design — Gotify's `LLM_ROUTER_NOTIFY_GOTIFY_URL` / `_TOKEN` never become Setting rows and are
   never readable through the admin API or pages (deployment.md's variable table).
 - Also runtime-editable: the health loop (`health_check_interval_s`, `health_failure_threshold`) and the

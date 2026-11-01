@@ -75,4 +75,36 @@
       been reached by somebody else. Admin API tokens and client keys keep working unless you tick the
       box above.</p>
   </form>
+  <h2>Delete my account</h2>
+  {# #294: the privacy path, and the reason #292 keeps a deactivated account able to sign in. A
+     suspension stops an account's work and leaves its rows; only erasure removes the identity the
+     router keeps about it, and the router must not be the only place that can decide that. The
+     consequence is written out on the page rather than only in the confirmation, because an
+     irreversible act has to be readable before it fires, and it is the same sentence the handler
+     repeats afterwards. A sole administrator sees the constraint here instead of a refusal after
+     submitting — #10.4's lockout rule is that nobody can leave the router with no administrator, and
+     learning it from a disabled control is better than learning it from a 400. #}
+  {% if can_erase %}
+    <form method="post" action="/profile/delete" class="card"
+          data-confirm="Delete this account? It cannot be restored (#294).">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <p class="hint">{{ erase_consequence }}</p>
+      <p class="hint">A <strong>deactivated</strong> account can do this too, and this is how it removes
+        its own records: a suspension stops its fleet and leaves its rows in place, and only an
+        administrator can lift it (#292).</p>
+      <label>Your password (required, to confirm this is you and not a borrowed credential)
+        <input type="password" name="password" autocomplete="current-password" required>
+      </label>
+      <label class="checkbox">
+        <input type="checkbox" name="confirm">
+        I understand this cannot be undone
+      </label>
+      <button type="submit" class="btn-danger">Delete my account</button>
+      <p class="hint">Your browsers are signed out by this request, and every credential of this
+        account stops authenticating: admin API tokens, client keys, and your tunnel agents'
+        connections (#168).</p>
+    </form>
+  {% else %}
+    <p class="flash flash-warn">{{ erase_refusal }}</p>
+  {% endif %}
 {% endblock %}

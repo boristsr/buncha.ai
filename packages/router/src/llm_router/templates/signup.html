@@ -75,6 +75,12 @@
     </button>
   </form>
   <p>Already have an account? <a href="/login">Sign in</a>.</p>
+  {# #294: what becomes of the account you are about to create, said before you create it and in the
+     same words the Profile page uses afterwards. An account can erase itself without asking anybody,
+     so this is the one place a new account learns that before it has anything to lose. Rendered from
+     the handler's own constant rather than re-typed here, so the two cannot drift. #}
+  <p class="muted">You can delete this account yourself later, from its Profile page, and you do not
+    have to ask an administrator: {{ erase_consequence }}</p>
   {# #281: live password feedback moved into /static/signup.js. The minimum length used to be
      interpolated into the script (`var min = {{ MIN_PASSWORD_LEN }}`); the input now carries it as
      `data-min-password-len` beside the `minlength` the browser enforces, both written from the same

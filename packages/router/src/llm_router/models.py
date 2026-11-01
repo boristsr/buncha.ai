@@ -604,10 +604,14 @@ class AdminApiToken(SQLModel, table=True):
 ACCOUNT_EDIT_KIND_REVOCATION = "credential_revocation"  # #288: stopped the account's bearer creds
 ACCOUNT_EDIT_KIND_DISABLED = "account_disabled"          # #292: suspended the account
 ACCOUNT_EDIT_KIND_ENABLED = "account_enabled"            # #292: lifted the suspension
+# #294: the account, or an administrator, erased it. Recorded even for a self-delete, where there is
+# nobody left to tell, because the row is what explains the disappearance of a shared server later.
+ACCOUNT_EDIT_KIND_DELETED = "account_deleted"
 ACCOUNT_EDIT_KINDS = (
     ACCOUNT_EDIT_KIND_REVOCATION,
     ACCOUNT_EDIT_KIND_DISABLED,
     ACCOUNT_EDIT_KIND_ENABLED,
+    ACCOUNT_EDIT_KIND_DELETED,
 )
 
 # How each act is said to the account it happened to (#285's discipline, applied to `kind`). A NULL
@@ -618,6 +622,7 @@ ACCOUNT_EDIT_KIND_LABELS = {
     ACCOUNT_EDIT_KIND_REVOCATION: "credentials revoked",
     ACCOUNT_EDIT_KIND_DISABLED: "account deactivated",
     ACCOUNT_EDIT_KIND_ENABLED: "account reactivated",
+    ACCOUNT_EDIT_KIND_DELETED: "account deleted",
 }
 
 
@@ -651,6 +656,10 @@ class AccountEdit(SQLModel, table=True):
     account renamed or deleted afterwards cannot rewrite history. `changes_json` holds plain
     sentences for the owner rather than for a parser, and carries no credential material: the counts
     are what the owner needs, and a hash or prefix would only be a leak.
+
+    #294 added one act that has no owner to tell: an account erasing itself. The row is still written,
+    because the trail is what explains a vanished shared server to the people left routing against
+    nothing, and it copies the actor as `self` rather than the username the cascade has just erased.
     """
 
     __tablename__ = "accountedit"

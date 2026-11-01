@@ -32,7 +32,9 @@ replacement and revoke the old row.
   of the user row** on every request (`auth/deps.py`). That row read is what makes the no-store
   design safe: it consults the account's live state each time, so a cookie whose signature and age
   still pass is not enough. What it consults since #292 is `deleted_at` rather than `is_active`:
-  **deleting** an account ends its sessions at once, while **deactivating** one deliberately does
+  **deleting** an account ends its sessions at once — including a deletion the account performs on
+  itself (#294), whose own response clears the cookie it just made inert — while **deactivating** one
+  deliberately does
   not — a suspended account still signs in and keeps the pages about its own objects, and the
   consequences (routing, its client keys, its administrative authority, every create) are enforced at
   the gates instead of at the door (`docs/security.md` §4).

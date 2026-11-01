@@ -274,6 +274,90 @@ stops authenticating at the next handshake), and delete — a tombstone also clo
 traffic. A suspension is not one of them either: it stops routing to a host, and leaves its agent
 connected (#292).
 
+### Erasing an account, by its owner or by an administrator (#294)
+
+A suspension (§4) stops an account's work and leaves its rows. Only deletion removes the identity the
+router keeps about it — the username, the email, the password hash, every credential — so the privacy
+right "delete my account and my records" needs a path an administrator does not have to perform. Before
+#294 there was none: `DELETE /admin/api/v1/users/{id}` refused `user.id == admin.id`, and the Profile
+page offered only a password change. There are now two entry points and **one** cascade:
+
+- **`POST /admin/api/v1/users/me/delete`** — the account erasing itself with an admin API token *or* a
+  session cookie. It depends on `require_user`, not `require_admin` and not `require_active_account`, so
+  a **suspended** account reaches it: that is #292's whole reason for leaving the sign-in door open.
+  `/me` is the caller, so a credential can erase only the account it belongs to, however much authority
+  its holder has elsewhere.
+- **`POST /profile/delete`** — the same act from the Profile page, with the consequence written out
+  above the button and a ticked confirmation. On success it clears the session cookie on the response
+  (the cascade makes the account inert, and a live cookie in the browser would keep being sent to routes
+  that now answer 401) and flashes on `/login`.
+- **`DELETE /admin/api/v1/users/{id}`** and the Users page's delete row — an administrator erasing
+  *somebody else*, unchanged except for the sentence it reports. A self-delete through the admin route is
+  refused with a pointer to `POST /users/me/delete` rather than a flat "no".
+
+All three call `admin/account_lifecycle.delete_account`, which runs #168's `deactivate_user` unchanged.
+Two cascades would mean one of them forgetting to revoke a key, drop a grant row or close a tunnel
+socket, and "deleted" would come to mean two things. What that cascade does:
+
+- **`password_hash` is replaced with a well-formed but unknown hash**, `email` cleared, `username`
+  replaced by the `deleted-<id>-<rand>` tombstone, `is_admin`/`is_active` cleared, `deleted_at` stamped —
+  which is what makes admin API tokens, client keys and browser sessions inert (§2 "Wiping secrets on
+  deletion"), and what `auth/deps.py` reads.
+- **Client keys are revoked, not deleted**, and **servers and virtual profiles are tombstoned, not
+  removed**, so `ServerMetrics` and `RequestLog` keep their attribution and the §9 foreign keys are never
+  orphaned. Grant rows (`ServerUser`, `ProfileUser`) go, and the live tunnel sockets close (#168 gap 1) —
+  an erased account's agent cannot reconnect, unlike a suspended one. The cascade flushes the process-local
+  key cache, so the keys stop on the worker that performed the erasure at once; other workers of a
+  multi-worker deployment stay bounded by the ≤60 s lookup TTL below.
+- **What happens to work in progress is the tombstone's semantics, not #124's drain.** Tombstoning is a
+  *disappearance* event: a tunnel server's running and queued requests end with its socket, because the
+  endpoint fails them on disconnect (`fail_all`, then `fail_server`). A direct server's in-flight request is
+  not cancelled by anything here and completes normally — the erasure removes the account's *ability to
+  start* work, not a request already on its way to an engine. The Profile page states this rather than
+  promising that everything drains.
+- **Nothing is purged.** There is no permanent-purge path in v1: the account row, its metrics and its
+  request rows outlive it, because analytics history is not the account's identity. Request rows store
+  usage as token counts, not prompts, so what erasure has to remove is identity and address, not traffic.
+
+**The password is the proof, not the credential.** A bearer token or a cookie is an account's *access*,
+and this act has no undo, so access alone is not evidence the person holding it wants it. Both self
+routes re-verify `password` before anything runs; a blank or wrong password answers one identical refusal
+(`SELF_DELETE_REFUSAL`) and writes nothing — including the session, because an attempt is not an act. The
+check runs against the caller's own row and says nothing about any other account, so the route cannot be
+probed for whether an account exists or has a usable password (#261's constant-cost rule).
+
+**Guards.** The last-active-admin rule (§10.4) applies to an erasure exactly as to a disable: the only
+active administrator cannot erase itself, because the router would be left with nobody who can administer
+it. The Profile page shows that constraint instead of rendering the form, so a sole admin learns it
+before clicking rather than from a 400 afterwards; the REST route answers `409`. An already-deleted target
+answers `410` (REST) or a flash (page).
+
+**What the record says, and what it must not.** An erasure is recorded like #288's revocation and #292's
+suspension — an `accountedit` row with `kind = account_deleted`, read at
+`GET /admin/api/v1/users/{id}/edits` — but a deletion is the one act whose actor may be the account being
+erased. For that case `actor_name` is stored as **`self`**, not copied from the username: the cascade has
+just replaced that name with a tombstone marker, and printing it in the account's own history row would
+put back the identity the act removed. An administrator's delete copies the administrator's real username
+as before, because "who did this to me" is the question the row exists to answer, and the username is
+copied rather than joined so an account renamed or deleted later cannot rewrite history (#66).
+
+The `account_deleted` notification has **no username field**, in its payload or its headline, for the
+same reason: a notification channel is exactly where a copy of the erased identity would reappear — a
+chat bridge, a provider's log, a mailbox. Its audience is not the erased account, which is gone, but the
+people left routing against servers it owned, so the event names **those servers** instead (server names
+survive the cascade on purpose, #168) and says whether the owner left or an administrator removed them.
+Like the other account-act events it has no `_EVENT_FLAGS` switch — an announcement that could be muted
+from the page performing the act is not an announcement (#288, #292).
+
+One deviation worth knowing when you answer a support question: `tombstone_server` deletes the server's
+`ServerModel` rows, so a grantee of an erased account's server sees `404 model_not_found` rather than the
+`403 owner_disabled` a suspension produces (§4, §9). The attribution for *why* is in the `account_deleted`
+notification and the audit row, not in the inference error — a 404 says "this catalog entry is gone",
+which is true, and does not name an account to a caller who has no need to know one.
+
+No setting is added, so the settings-count signposts in `docs/deployment.md` stay put, and the notification
+is emitted by the same bus as every other account act.
+
 ### Credential invalidation and the ≤60 s key-cache window (#168)
 
 Client-key authentication rides a process-local cache (`auth/keys.py`, TTL **60 s**) so

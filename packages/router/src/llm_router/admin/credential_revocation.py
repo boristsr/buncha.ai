@@ -151,24 +151,31 @@ async def record_account_act(
     changes: list[str],
     event: NotifyEvent,
     log_name: str,
+    actor_name: str | None = None,
     **log_fields: object,
 ) -> None:
-    """One administrator's act on somebody else's account: record it, then announce it.
+    """One act on an account that changed what it could do: record it, then announce it.
 
     The single writer of every `accountedit` row, so the rules that make the trail trustworthy hold
-    for each act (#288's revocation, #292's suspension and lift): the actor's username is **copied**
-    rather than joined, so an account renamed or deleted later cannot rewrite history; `kind` says
-    which act the row is, and stays NULL only on rows written before the router distinguished them;
-    and nothing in the row or the notification is credential material — the counts are what the
-    owner needs, and a key prefix or hash on a notification channel would only be a leak.
+    for each act (#288's revocation, #292's suspension and lift, #294's erasure): the actor's username
+    is **copied** rather than joined, so an account renamed or deleted later cannot rewrite history;
+    `kind` says which act the row is, and stays NULL only on rows written before the router
+    distinguished them; and nothing in the row or the notification is credential material — the counts
+    are what the owner needs, and a key prefix or hash on a notification channel would only be a leak.
+
+    `actor_name` overrides the copied username for the one act where copying it would undo the act
+    itself (#294): an account deleting itself is erased by the cascade, so its own name in its own
+    history row is identity the erasure just removed. Every other act passes nothing and gets the
+    actor's real username, because "who did this to me" is the question the row exists to answer.
 
     The notification is fire-and-forget (`emit` never raises): an owner with notifications switched
     off still gets the durable row, and a broken bus must not fail the admin's write.
     """
+    name = actor_name if actor_name is not None else actor.username
     row = AccountEdit(
         user_id=user.id,
         actor_id=actor.id,
-        actor_name=actor.username,
+        actor_name=name,
         changes_json=json.dumps(changes),
         kind=kind,
     )
@@ -179,7 +186,7 @@ async def record_account_act(
         user_id=user.id,
         username=user.username,
         actor_id=actor.id,
-        actor_name=actor.username,
+        actor_name=name,
         kind=kind,
         **log_fields,
     )

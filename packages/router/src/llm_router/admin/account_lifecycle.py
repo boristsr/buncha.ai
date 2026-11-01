@@ -18,6 +18,12 @@ One function, `set_account_active`, backs both admin surfaces (the REST `PATCH /
 panel's `POST /users/{id}/toggle-active`). Two surfaces each flipping the flag on their own is how
 one of them ends up not flushing the key cache, not announcing, or not stamping #276's session
 cut-off.
+
+#294 added the other end of the lifecycle: `delete_account`, which erases an account — its own or
+another's — through #168's cascade. A suspension stops work and is reversible; an erasure is neither,
+so it gets its own entry point, its own audit kind, and an announcement written after the anonymizing
+so it cannot quote the identity the erasure removed. The same reason applies to the actor's name on a
+self-delete: it is recorded as `self`, because the account that acted has no name left to print.
 """
 from __future__ import annotations
 
@@ -29,6 +35,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..auth.keys import clear_key_cache
 from ..models import (
+    ACCOUNT_EDIT_KIND_DELETED,
     ACCOUNT_EDIT_KIND_DISABLED,
     ACCOUNT_EDIT_KIND_ENABLED,
     ClientKey,
@@ -36,9 +43,11 @@ from ..models import (
     ServerUser,
     ShareScope,
     User,
+    VirtualProfile,
     utcnow,
 )
-from ..notify import AccountDisabled, AccountEnabled
+from ..notify import AccountDeleted, AccountDisabled, AccountEnabled
+from .cascade import deactivate_user
 from .credential_revocation import record_account_act
 
 
@@ -191,3 +200,145 @@ async def set_account_active(
         routing_servers=len(routing),
         shared_servers=shared,
     )
+
+
+# One sentence for both surfaces that can erase an account (#294): the password re-check failed, or no
+# password was sent at all. Keeping them identical is deliberate — a caller that gets a different
+# answer for "you sent nothing" than for "you sent the wrong thing" has learned something about the
+# account, and this is the one place where the account is being asked to prove it owns itself.
+SELF_DELETE_REFUSAL = (
+    "The password does not match this account, so the account was not deleted. "
+    "Erasing an account needs its password, not only its credential (#294)."
+)
+
+
+@dataclass(frozen=True)
+class AccountDeletion:
+    """What one erasure removed, for the caller's message and the durable record (#294).
+
+    Like `AccountStateChange`, the counts are taken **before** the cascade, because afterwards the
+    account's own rows say `deleted` and its username is a tombstone marker: a sentence built after
+    the fact would report nothing about machines that were there a moment earlier.
+
+    `self_service` decides who is being addressed. An account that erased itself is reading a
+    sentence about its own vanished machines and has to be told the session is over; an administrator
+    is reading a sentence about somebody else's fleet, and the part they need is whose routes stopped.
+    """
+
+    self_service: bool
+    actor_name: str
+    keys: int
+    servers: int
+    profiles: int
+    shared_servers: list[str]
+
+    def message(self) -> str:
+        """Plain wording for the surface that performed the act.
+
+        Both versions say the three things an erasure has to admit: the credentials are gone, the
+        rows are tombstones rather than gone, and history is kept. Neither euphemises the
+        irreversibility, and neither names an account — the one this is about has just been erased,
+        and an administrator's copy says "account", not the username the cascade rewrote.
+        """
+        if self.self_service:
+            return (
+                f"Your account is deleted. Your {self.keys} client key(s) are revoked, your "
+                f"{self.servers} server(s) and {self.profiles} virtual profile(s) are tombstoned, and "
+                "request history is kept. This cannot be undone, and this browser is signed out."
+            )
+        shared = (
+            f", {len(self.shared_servers)} of them shared with other accounts"
+            if self.shared_servers
+            else ""
+        )
+        return (
+            f"Account deleted — {self.servers} server(s) and {self.profiles} virtual profile(s) "
+            f"tombstoned{shared}, {self.keys} client key(s) revoked. Request history is kept, and the "
+            "account cannot be restored."
+        )
+
+
+async def _profiles(db: AsyncSession, user_id: int) -> int:
+    """Live virtual profiles this account owns; tombstoned ones already left routing (#168 gap 2)."""
+    return int(
+        await db.scalar(
+            select(func.count())
+            .select_from(VirtualProfile)
+            .where(VirtualProfile.owner_id == user_id, VirtualProfile.deleted_at.is_(None))
+        )
+        or 0
+    )
+
+
+async def delete_account(db: AsyncSession, target: User, actor: User) -> AccountDeletion:
+    """Erase an account — its own or another's — and record that it happened (#294).
+
+    One function backs all three entry points (`DELETE /users/{id}`, the panel's row delete, and the
+    self-service routes on the Profile page and `POST /users/me/delete`). #108's rule is that a
+    feature is reachable through the documented interface, and #168's rule is that there is exactly
+    one cascade; if each surface anonymized on its own, one of them would be the version that forgets
+    to revoke a key, close a socket or flush the cache.
+
+    `deactivate_user` runs unchanged — the username becomes a tombstone marker, the email and password
+    go, keys are revoked rather than deleted, servers and profiles are tombstoned rather than deleted,
+    grant rows are dropped, and the live tunnel sockets close (#168 gap 1). What this adds on top is
+    the audit row and the notification, both **after** the cascade so neither can copy an identity the
+    erasure removed:
+
+    - the `accountedit` row names the actor as `self` when the account erased itself, which is the
+      only honest answer for an act whose actor no longer has a name worth printing (#243 D's trail is
+      what explains the vanished servers to the people left routing against nothing, since the
+      per-server trail deliberately does not carry cascade deletions);
+    - `account_deleted` names the servers that were shared, never the account. A grantee can act on
+      "these hosts are gone"; a username on a notification channel is a copy of what was just erased.
+
+    Guards belong to the caller: the last-active-admin refusal and the already-deleted refusal are
+    stated differently by a REST status and a page flash, and a self-delete has to re-check the
+    password before anything here runs. The caller's own session is its business too — this writes to
+    the database, not to a cookie.
+    """
+    keys, servers, shared = await _fleet(db, target.id or -1)
+    profiles = await _profiles(db, target.id or -1)
+    self_service = actor.id == target.id
+
+    await deactivate_user(db, target.id or -1)
+    await db.commit()
+
+    facts = AccountDeletion(
+        self_service=self_service,
+        actor_name="self" if self_service else actor.username,
+        keys=keys,
+        servers=len(servers),
+        profiles=profiles,
+        shared_servers=shared,
+    )
+    # Plain sentences for whoever reads the row later (#243 D's shape), naming servers rather than
+    # anybody: the erased account's own name is gone, and a grantee's question is which hosts went.
+    changes = [
+        f"erased this account: {len(servers)} server(s) and {profiles} virtual profile(s) tombstoned, "
+        f"{keys} client key(s) revoked"
+    ]
+    if shared:
+        names = ", ".join(f"'{name}'" for name in shared)
+        changes.append(f"removed shared route(s) {names}")
+    await record_account_act(
+        db, target, actor,
+        kind=ACCOUNT_EDIT_KIND_DELETED,
+        actor_name=facts.actor_name,
+        changes=changes,
+        event=AccountDeleted(
+            actor_name=facts.actor_name,
+            self_service=self_service,
+            servers=len(servers),
+            keys=keys,
+            profiles=profiles,
+            shared_servers=shared,
+        ),
+        log_name="account_deleted",
+        keys=keys,
+        servers=len(servers),
+        profiles=profiles,
+        shared=len(shared),
+        self_service=self_service,
+    )
+    return facts

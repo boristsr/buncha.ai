@@ -15,19 +15,20 @@ from sqlalchemy import func
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from ..auth.deps import require_admin
+from ..auth.deps import require_admin, require_user
 from ..db import session_scope
 from ..models import PendingSignup, User, utcnow
 from ..schemas.admin import (
+    AccountDeletionOut,
+    AccountSelfDelete,
     CredentialRevocationOut,
     PendingSignupOut,
     UserCreate,
     UserOut,
     UserUpdate,
 )
-from ..security import hash_password
-from .account_lifecycle import set_account_active
-from .cascade import deactivate_user
+from ..security import hash_password, verify_password
+from .account_lifecycle import SELF_DELETE_REFUSAL, delete_account, set_account_active
 from .credential_revocation import invalidate_credentials, revocation_history
 from .name_checks import email_taken, username_taken
 
@@ -338,19 +339,71 @@ async def delete_user(
     the row but go inert — the auth layer refuses any credential for a *deleted* account (#292 makes
     `deleted_at` the inert rule, because a merely suspended account keeps signing in).
 
-    Refused: 400 for your own account (there is no self-delete path), 410 for one already deleted, 409
-    for the last active admin. Deleting an account takes a whole fleet out of routing at once, which is
-    the consequence #142's "no user, no server" rule intends; the per-server audit trail (#243 D) records
-    edits and deletions made through the server routes, not the ones this cascade performs.
+    Refused: 400 for your own account — that act has its own route now,
+    `POST /users/me/delete`, which re-checks the password rather than trusting an admin token (#294);
+    410 for one already deleted; 409 for the last active admin. Deleting an account takes a whole fleet
+    out of routing at once, which is the consequence #142's "no user, no server" rule intends. The
+    per-server audit trail (#243 D) records edits and deletions made through the server routes, not the
+    ones this cascade performs — which is why `delete_account` writes one `account_deleted` row on the
+    account instead, so the disappearance of a server somebody was sharing has a record that says why.
     """
     user = await db.get(User, user_id)
     if user is None:
         raise HTTPException(status_code=404, detail="User not found")
     if user.id == admin.id:
-        raise HTTPException(status_code=400, detail="Cannot delete your own account")
+        raise HTTPException(
+            status_code=400,
+            detail="Cannot delete your own account here; erase it with "
+                   "POST /admin/api/v1/users/me/delete, which re-checks your password (#294).",
+        )
     if user.deleted_at is not None:
         raise HTTPException(status_code=410, detail="User has already been deleted")
     await _ensure_not_last_admin(db, user)
-    await deactivate_user(db, user_id)
-    await db.commit()
+    await delete_account(db, user, admin)
     return Response(status_code=204)
+
+
+@router.post("/me/delete", response_model=AccountDeletionOut)
+async def delete_own_account(
+    payload: AccountSelfDelete,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(session_scope),
+) -> AccountDeletionOut:
+    """Erase the calling account: the same cascade an administrator runs, plus a password re-check (#294).
+
+    This is the privacy path — an account can remove its own identity from the router without asking
+    anybody, and a *suspended* account can reach it too, which is #292's whole reason for letting a
+    disabled account sign in. The route therefore depends on `require_user`, not `require_admin` and
+    not `require_active_account`: a suspension stops an account from creating things, and erasing
+    itself is not creating a thing. An admin token, a session cookie or a suspended admin's token all
+    reach it, and all erase only the account that credential belongs to — `/me` is the caller, so there
+    is no way to delete somebody else through here, whatever privilege the caller holds elsewhere.
+
+    The password is required and re-verified before anything runs. A bearer credential is the account's
+    *access*, and the act is irreversible: an erased account cannot undo it, so access alone is not
+    proof the person holding it wants this. A blank or wrong password answers the same 400 as the
+    other, so the route cannot be probed for whether the account has a usable password (#261's
+    constant-cost rule applies to the check itself — `verify_password` runs on the caller's own row and
+    says nothing about any other account).
+
+    Refused: 401 with no credential, 400 when the password does not match, 409 for the last active
+    admin (a sole admin erasing itself would strand the deployment with nobody who can administer it),
+    410 if the account is already deleted. Nothing is written on a refusal. On success the cascade runs
+    unchanged (#168): keys revoked, servers, profiles and grant rows gone from routing, tunnel sockets
+    closed, and every credential of the account inert — `deleted_at` is what `auth/deps.py` refuses
+    (#292). The caller's own session cookie or token dies with it; this route cannot clear a cookie it
+    did not issue, so a browser has to be signed out by the page that performed the act.
+    """
+    if user.deleted_at is not None:
+        raise HTTPException(status_code=410, detail="Account has already been deleted")
+    if not payload.password or not verify_password(user.password_hash, payload.password):
+        raise HTTPException(status_code=400, detail=SELF_DELETE_REFUSAL)
+    await _ensure_not_last_admin(db, user)
+    facts = await delete_account(db, user, user)
+    return AccountDeletionOut(
+        self_service=facts.self_service,
+        keys_revoked=facts.keys,
+        servers_tombstoned=facts.servers,
+        profiles_tombstoned=facts.profiles,
+        shared_servers=facts.shared_servers,
+    )

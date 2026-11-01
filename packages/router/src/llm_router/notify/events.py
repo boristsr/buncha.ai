@@ -403,3 +403,54 @@ class AccountEnabled:
             f"'{self.username}' reactivated by admin '{self.actor_name}': "
             f"{self.servers} server(s) and {self.keys} client key(s) can route again"
         )
+
+
+@dataclass(frozen=True)
+class AccountDeleted:
+    """An account was erased — by itself or by an administrator (#294).
+
+    There is deliberately **no username field**, in the payload or the headline. The cascade has just
+    anonymized that account, and a notification channel is exactly where a copy of the identity the
+    erasure removed would reappear — on a chat bridge, in a provider's log, in a mailbox. The audience
+    here is not the erased account, which is gone: it is the people who were routing against servers
+    it owned, so the event names those servers instead. Server names survive the cascade on purpose
+    (#168), which is what makes this sentence actionable without it being a leak.
+
+    It says who acted, because a grantee reading "3 servers gone" needs to know whether the owner
+    left or an administrator removed them — the recourse is different. For a self-delete the actor is
+    spelled ``self`` rather than copied from the row, for the same reason the audit row is.
+
+    No secrets: the revocation and tombstone counts and the server names are what a grantee can act
+    on; key prefixes, hashes and tunnel tokens belong to an account that no longer exists.
+    """
+
+    actor_name: str  # the administrator's username, or "self" when the account erased itself
+    self_service: bool
+    servers: int
+    keys: int
+    profiles: int
+    # Names of the erased account's servers that were shared beyond it — the routes somebody else lost.
+    shared_servers: list[str]
+
+    @property
+    def event_name(self) -> str:
+        return "account_deleted"
+
+    def payload(self) -> dict[str, object]:
+        return {
+            "actor_name": self.actor_name,
+            "self_service": self.self_service,
+            "servers": self.servers,
+            "keys": self.keys,
+            "profiles": self.profiles,
+            "shared_servers": list(self.shared_servers),
+        }
+
+    def headline(self) -> str:
+        who = "the account itself" if self.self_service else f"admin '{self.actor_name}'"
+        shared = _fmt_names(self.shared_servers)
+        tail = f". Shared routes now gone: {shared}" if shared else ""
+        return (
+            f"Account deleted by {who}: {self.servers} server(s) tombstoned, {self.keys} client "
+            f"key(s) revoked, {self.profiles} virtual profile(s) removed{tail}"
+        )

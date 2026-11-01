@@ -15,6 +15,7 @@ detector heuristic (detector.py).
 from __future__ import annotations
 
 from .events import (
+    AccountDeleted,
     AccountDisabled,
     AccountEnabled,
     ConfigPostureChanged,
@@ -31,6 +32,7 @@ from .manager import NotificationManager, emit, get_manager, notification_loop
 from .providers import GotifyProvider, LogProvider, NotificationProvider, maybe_register_gotify
 
 __all__ = [
+    "AccountDeleted",
     "AccountDisabled",
     "AccountEnabled",
     "ConfigPostureChanged",

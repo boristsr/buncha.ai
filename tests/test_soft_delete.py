@@ -11,6 +11,7 @@ import os
 import uuid
 
 from fastapi.testclient import TestClient
+from sqlalchemy import delete
 from sqlmodel import select
 
 from llm_router import models
@@ -418,6 +419,11 @@ def test_user_delete_tombstones_profiles_and_wipes_grants():
                     p = await s.get(VirtualProfile, pid)
                     if p:
                         await s.delete(p)
+                # #294: deleting an account now writes an `accountedit` row pointing at it, and the FK
+                # is declared without ON DELETE cascade, so the history row goes before the users.
+                await s.exec(delete(models.AccountEdit).where(
+                    models.AccountEdit.user_id.in_([victim, grantee, third])
+                ))
                 for uid in (victim, grantee, third):
                     u = await s.get(User, uid)
                     if u:

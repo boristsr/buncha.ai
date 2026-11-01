@@ -110,9 +110,9 @@ from ..settings_runtime import (
     reset_runtime_settings,
 )
 from ..tunnel.registry import registry
-from .account_lifecycle import set_account_active
+from .account_lifecycle import SELF_DELETE_REFUSAL, delete_account, set_account_active
 from .body_guard import MAX_ADMIN_BODY_BYTES, announced_body_too_large, human_body_limit
-from .cascade import deactivate_user, owner_account_active, tombstone_profile, tombstone_server
+from .cascade import owner_account_active, tombstone_profile, tombstone_server
 from .credential_revocation import invalidate_credentials, latest_revolutions
 from .keys import last_used_by_key
 from .login_guard import (
@@ -510,6 +510,9 @@ async def signup_form(request: Request, user: User | None = Depends(get_current_
         return RedirectResponse("/", status_code=303)
     return render(request, "signup.html", errors=[], field_errors={}, username="", email="",
                   code="",
+                  # #294: the erasure sentence, from the same constant the Profile page renders, so an
+                  # account learns what deleting itself means before it has anything to delete.
+                  erase_consequence=SELF_DELETE_CONSEQUENCE,
                   allow_public_signup=get_settings().allow_public_signup,
                   signup_auto_approve=get_settings().signup_auto_approve)
 
@@ -560,6 +563,7 @@ async def signup_submit(
             request, "signup.html",
             errors=[f"Too many sign-up attempts from this address. Try again in {retry_after} seconds."],
             field_errors={}, username=username, email="", code="",
+            erase_consequence=SELF_DELETE_CONSEQUENCE,
             allow_public_signup=allow_public, signup_auto_approve=auto_approve,
             status_code=429)
         response.headers["retry-after"] = str(retry_after)
@@ -617,6 +621,7 @@ async def signup_submit(
     if errors:
         return render(request, "signup.html", errors=general, field_errors=field_errors,
                       username=username, email=email, code=code,
+                      erase_consequence=SELF_DELETE_CONSEQUENCE,
                       allow_public_signup=allow_public, signup_auto_approve=auto_approve,
                       status_code=422)
 
@@ -665,8 +670,14 @@ async def profile(request: Request, user: User | None = Depends(get_current_user
     # so the account has to be able to read that it happened — the notification is not a surface a
     # user who switched channels off can come back to, and the sign-out means they land here first.
     revoked = await latest_revolutions(db, [user.id] if user.id is not None else [])
+    # #294: the erasure control is on this page, so so is the constraint that can stop it. A sole
+    # administrator is told that here rather than after submitting, and everyone else sees the
+    # consequence written out before the button that fires it.
     return render(request, "profile.html", user=user, errors=[],
-                  revoked=revoked.get(user.id))
+                  revoked=revoked.get(user.id),
+                  can_erase=await _has_other_admin(db, user),
+                  erase_consequence=SELF_DELETE_CONSEQUENCE,
+                  erase_refusal=LAST_ADMIN_SELF_REFUSAL)
 
 
 @router.post("/profile/password")
@@ -696,7 +707,10 @@ async def profile_password(
         errors.append("New passwords do not match.")
     if errors:
         return render(request, "profile.html", user=user, errors=errors, status_code=422,
-                      revoked=(await latest_revolutions(db, [user.id] if user.id is not None else [])).get(user.id))
+                      revoked=(await latest_revolutions(db, [user.id] if user.id is not None else [])).get(user.id),
+                      can_erase=await _has_other_admin(db, user),
+                      erase_consequence=SELF_DELETE_CONSEQUENCE,
+                      erase_refusal=LAST_ADMIN_SELF_REFUSAL)
 
     user.password_hash = hash_password(new_password)
     # #276: the change is also the revocation. Every browser that signed in before this moment is
@@ -736,6 +750,75 @@ def _reauthentication_note(tokens: int, keys: int) -> str:
         parts.append(f"{keys} client key{'s' if keys != 1 else ''}")
     return (f" Invalidated {' and '.join(parts)}. Scripts and inference clients stop with 401 until "
             "you mint new credentials; a key already cached can keep working for up to 60 seconds.")
+
+
+# #294: what an account is told before it erases itself, and what the panel's copy repeats. One
+# constant so the page, the confirmation and the flash after the act cannot tell three different
+# stories about an irreversible thing. The drain sentence is the tombstone's real behaviour, not
+# #124's disable semantics: tombstoning is a disappearance event, so a tunnel server's running and
+# queued work ends with the socket (#168 gap 1), while a direct server's in-flight request is not
+# cancelled by anything here and completes. Saying "everything drains" would promise a graceful
+# finish the tunnel path does not have.
+SELF_DELETE_CONSEQUENCE = (
+    "Your keys are revoked, your servers and virtual profiles are tombstoned, and request history is "
+    "kept. A request already running on a direct server finishes; work still running or queued on a "
+    "tunnel server ends when its agent disconnects (#124). This cannot be undone, and an "
+    "administrator cannot restore the account."
+)
+
+LAST_ADMIN_SELF_REFUSAL = (
+    "This is the only active admin account, so it cannot be deleted — the router would be left with "
+    "nobody who can administer it. Make another account an administrator first (#294)."
+)
+
+
+@router.post("/profile/delete")
+async def profile_delete(
+    request: Request,
+    password: str = Form(default=""),
+    # A checkbox: the browser sends the field only when ticked, so presence is the tick (#288's
+    # shape). Unticked answers a refusal rather than running the cascade: the consequence is stated on
+    # the page, and an act this final has to have been read.
+    confirm: str | None = Form(default=None),
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    """Erase this account from its own Profile page (#294), active or suspended.
+
+    The page is the only place a suspended account can reach that can do this: #292 keeps the sign-in
+    door open precisely so an account can reduce its own exposure, and the privacy right #294 exists
+    for — deleting your own records — is the largest reduction there is. The cascade is #168's,
+    unchanged and shared with the admin paths through `delete_account`, so an account erasing itself
+    and an administrator deleting it cannot drift into two different meanings of "deleted".
+
+    The password is re-checked before anything runs, and a wrong or missing one writes nothing. The
+    cookie alone is not proof: it is the account's *access*, and this act has no undo. On success the
+    caller's own session is cleared on the response — the cascade makes the account inert, but a
+    response that left a live cookie in the browser would keep sending a credential that now fails on
+    every request, which is #288's reason for clearing it after a password change and the same fact
+    here — and the flash lands on the sign-in page, where the erased username is not printed.
+    """
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    validate_csrf(request, csrf_token)
+    if user.deleted_at is not None:
+        return await _redirect(
+            request, "/login", category="error", message="This account has already been deleted."
+        )
+    if confirm is None:
+        return await _redirect(
+            request, "/profile", category="error",
+            message="Tick the confirmation: deleting an account cannot be undone (#294).",
+        )
+    if not verify_password(user.password_hash, password):
+        return await _redirect(request, "/profile", category="error", message=SELF_DELETE_REFUSAL)
+    if await _has_other_admin(db, user):
+        facts = await delete_account(db, user, user)
+        response = await _redirect(request, "/login", category="success", message=facts.message())
+        clear_session_cookie(response)  # the account this cookie belongs to no longer exists
+        return response
+    return await _redirect(request, "/profile", category="error", message=LAST_ADMIN_SELF_REFUSAL)
 
 
 # --------------------------------------------------------------------------- dashboard
@@ -2267,14 +2350,20 @@ async def users_delete(
     if target is None:
         return await _redirect(request, "/users", category="error", message="User not found.")
     if target.id == user.id:
-        return await _redirect(request, "/users", category="error", message="Cannot delete your own account.")
+        # #294: an admin's own account is erased from its Profile page, where the act comes with a
+        # password re-check. A row on the Users page is an administrator acting on somebody else, and
+        # pointing at the page that proves ownership is the honest answer rather than a flat refusal.
+        return await _redirect(
+            request, "/users", category="error",
+            message="Your own account is deleted from your Profile page, where you have to re-enter "
+                    "your password (#294).",
+        )
     if target.deleted_at is not None:
         return await _redirect(request, "/users", category="error", message="User is already deleted.")
     if not await _has_other_admin(db, target):
         return await _redirect(request, "/users", category="error", message="Cannot delete the last admin.")
-    await deactivate_user(db, user_id)
-    await db.commit()
-    return await _redirect(request, "/users", category="success", message="User deleted.")
+    facts = await delete_account(db, target, user)
+    return await _redirect(request, "/users", category="success", message=facts.message())
 
 
 async def _has_other_admin(db: AsyncSession, target: User) -> bool:

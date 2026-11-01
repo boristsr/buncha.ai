@@ -48,7 +48,7 @@
           <th title="Optional, and only ever what they typed themselves: the router sends no mail, so an address here proves nothing about who controls the account. An em dash means none was given.">Email</th>
           <th title="Whether this account can see and change everything — every server, every account's settings, the Users page itself. An admin acting on somebody else's server may narrow what is shared but never widen it (#141). The last active admin cannot be demoted.">Admin</th>
           <th title="Whether the account may produce work. A disabled account still signs in and still manages its own servers, keys and profile — what it loses is routing: its servers are out of candidacy, its client keys are refused, it cannot create or enable anything new, and its administrative authority is suspended with it (#292). Nothing is written to its servers, so reactivating the account brings back exactly the servers its owner had enabled. Its keys stop authenticating within 60 seconds on workers other than the one that acted. The last active admin cannot be disabled.">Status</th>
-          <th title="Toggle admin, and toggle active. Neither deletes anything: an account's servers, keys and request history survive a disable, and deletion is a separate action on the same row. Only an active admin holds the re-enable lever, which is why disabling can never strand the router.">Actions</th>
+          <th title="Toggle admin, and toggle active. Neither deletes anything: an account's servers, keys and request history survive a disable, and deletion is a separate action on the same row. Only an active admin holds the re-enable lever, which is why disabling can never strand the router. An account can also erase itself, from its own Profile page, where it has to re-enter its password (#294) — that is the privacy path, and a disabled account can reach it.">Actions</th>
         </tr>
       </thead>
       <tbody>
@@ -95,7 +95,7 @@
               </form>
               {% if u.id != user.id %}
                 <form method="post" action="/users/{{ u.id }}/delete" class="inline"
-                      data-confirm="Delete {{ u.username }}? Their keys are revoked and servers tombstoned; request history is kept.">
+                      data-confirm="Delete {{ u.username }}? Their keys are revoked, their servers and virtual profiles are tombstoned, and request history is kept. It cannot be restored (#294).">
                   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                   <button type="submit" class="link danger">delete</button>
                 </form>
@@ -124,9 +124,21 @@
       </thead>
       <tbody>
         {% for u in deleted_users %}
+          {% set ended = revocations.get(u.id) %}
           <tr>
             <td>{{ u.id }}</td>
-            <td>{{ u.username }}</td>
+            <td>{{ u.username }}
+              {# #294: a tombstone row says *that* an account is gone, which is not the question an
+                 operator has — the question is who ended it, because the recourse differs. A row whose
+                 actor is `self` means the account erased itself from its own Profile page, and there is
+                 nobody to call; a row naming an administrator says somebody acted on them. Rows
+                 tombstoned before #294 recorded no act at all, so they say nothing rather than guess
+                 (#66). Nothing here prints the erased username: the tombstone label beside it is the
+                 only identifier, by design. #}
+              {% if ended and ended.kind == 'account_deleted' %}
+                <span class="tag" title="{{ ended.actor_name }} recorded {{ ended.kind_label }} on {{ ended.at.strftime('%Y-%m-%d %H:%M') }}{% if ended.actor_name == 'self' %} — this account erased itself, from its own Profile page and with its password (#294), so there is no administrator to contact{% endif %}: {{ ended.changes | join('; ') }}. Request history stays attributed to id {{ u.id }}.">{{ ended.kind_label }}</span>
+              {% endif %}
+            </td>
             <td>{{ u.email if u.email else '—' }}</td>
             <td>{{ 'yes' if u.is_admin else 'no' }}</td>
             <td><span class="status status-offline">deleted</span></td>

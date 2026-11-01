@@ -60,6 +60,9 @@ from llm_router.settings_runtime import clear_runtime_setting, set_runtime_setti
 
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+# What the seeded accounts in this file get as a password: any value above the minimum works, and one
+# constant keeps `_seed` and the test that signs in as a seeded account honest about the same account.
+USER_PASS = "passw0rd123"
 
 TEMPLATE_DIR = (pathlib.Path(__file__).resolve().parents[1]
                 / "packages/router/src/llm_router/templates")
@@ -143,7 +146,8 @@ def _seed(tag: str) -> dict[str, int]:
             session.add(key)
             # A disabled account too: the users page's enable/disable form confirms on one half only,
             # and that asymmetry is only visible when both states are on the page.
-            off = User(username=f"nomove-user-{tag}", password_hash=hash_password("passw0rd123"),
+            off_name = f"nomove-user-{tag}"
+            off = User(username=off_name, password_hash=hash_password(USER_PASS),
                        is_active=False)
             session.add(off)
             await session.commit()
@@ -160,15 +164,19 @@ def _seed(tag: str) -> dict[str, int]:
                 completion_tokens=7, cached_tokens=0,
             ))
             await session.commit()
-            return {"server": srv.id, "key": row.id}
+            return {"server": srv.id, "key": row.id, "off": off_name}
 
     return asyncio.run(_go())
 
 
 def _login(client: TestClient) -> None:
+    _login_as(client, ADMIN_USER, ADMIN_PASS)
+
+
+def _login_as(client: TestClient, username: str, password: str) -> None:
     client.get("/login")
     csrf = client.cookies.get("lr_csrf")
-    client.post("/login", data={"username": ADMIN_USER, "password": ADMIN_PASS,
+    client.post("/login", data={"username": username, "password": password,
                                 "csrf_token": csrf}, follow_redirects=False)
 
 
@@ -363,10 +371,14 @@ def test_every_confirmation_that_was_inline_is_now_attribute_markup() -> None:
                        "are refused, and they cannot create or enable anything new (#292). Nothing is "
                        "written to their servers, so reactivating brings back exactly what they had "
                        "enabled. They still sign in and manage what they own.",
-                       "Delete {{ u.username }}? Their keys are revoked and servers tombstoned; "
-                       "request history is kept.",
+                       "Delete {{ u.username }}? Their keys are revoked, their servers and virtual "
+                       "profiles are tombstoned, and request history is kept. It cannot be restored "
+                       "(#294).",
                        "Expire invite {{ inv.name or inv.code }} now?"],
         "virtual.html": ["Delete profile {{ public }}?"],
+        # #294 added the tenth: an account erasing itself asks in the attribute and explains on the
+        # page, so the question here is short and the consequence is the paragraph above it.
+        "profile.html": ["Delete this account? It cannot be restored (#294)."],
     }
     for template, sentences in expected.items():
         found = _template_confirms(template)
@@ -433,12 +445,27 @@ def test_the_prose_asks_about_the_thing_being_destroyed():
     pages = _pages()
     assert "Client keys, admin API tokens and tunnel agent connections keep working" in pages["/settings"]
     assert "Its metrics and history are kept" in pages["/servers"]
-    assert "Their keys are revoked and servers tombstoned; request history is kept" in pages["/users"]
+    assert "Their keys are revoked, their servers and virtual profiles are tombstoned, and request " \
+        "history is kept. It cannot be restored" in pages["/users"]
     # #292 rewrote the disable confirmation, because the sentence it told was false: nothing is
     # written to the account's servers, and the account does not lose its own pages.
     assert "Nothing is written to their servers, so reactivating brings back exactly what they had " \
         "enabled" in pages["/users"]
     assert "They still sign in and manage what they own" in pages["/users"]
+    # #294: the same facts said to the account itself, on its own page — the erasure is not something
+    # an administrator has to do on somebody's behalf. `_pages()` reads every page as the bootstrap
+    # admin, who is the only active admin, so that page shows the lockout constraint and no control at
+    # all (also pinned here). The prose below has to be read as an account that *can* erase itself: the
+    # seeded one is deactivated, which is #292's point — a parked account is exactly who needs this.
+    assert "This is the only active admin account" in pages["/profile"]
+    assert "/profile/delete" not in pages["/profile"]
+    with TestClient(app) as own:
+        _login_as(own, _seed(uuid.uuid4().hex[:8])["off"], USER_PASS)
+        own_profile = own.get("/profile").text
+    assert 'action="/profile/delete"' in own_profile
+    assert "Your keys are revoked, your servers and virtual profiles are tombstoned, and request " \
+        "history is kept" in own_profile
+    assert "This cannot be undone" in own_profile
 
 
 def test_the_reset_buttons_say_which_key_they_reset():

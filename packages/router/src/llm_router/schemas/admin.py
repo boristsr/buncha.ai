@@ -601,6 +601,39 @@ class UserUpdate(BaseModel):
     require_reauthentication: bool = False
 
 
+class AccountSelfDelete(BaseModel):
+    """An account erasing itself (#294): the password, and nothing else.
+
+    Proof of ownership rather than proof of authentication. The caller has already authenticated with
+    an admin API token or a session cookie, and #292 keeps both working for a suspended account — so
+    a self-delete route that trusted the credential alone would let a stolen token erase an account on
+    its own, and an erased account cannot undo that. Re-checking the password is what makes the
+    irreversible act need something only the person holding the account knows.
+
+    No `min_length` bound: a blank password is the same refusal as a wrong one, so the route cannot be
+    used to learn whether the account has a usable password at all.
+    """
+
+    password: str = Field(default="", max_length=256)
+
+
+class AccountDeletionOut(BaseModel):
+    """What an erasure removed, reported once, at the moment it happened (#294).
+
+    There is no username field. The cascade has just replaced it with a tombstone marker, and an
+    erased account's name in a response body is a copy of the identity the request asked to remove —
+    the counts and the server names are what a caller can act on. `shared_servers` names the hosts that
+    were shared beyond this account, because those were somebody else's routes and the operator
+    deciding whether to tell people needs the list. `self_service` says which entry point performed it.
+    """
+
+    self_service: bool
+    keys_revoked: int
+    servers_tombstoned: int
+    profiles_tombstoned: int
+    shared_servers: list[str]
+
+
 class UserOut(BaseModel):
     id: int
     username: str
@@ -617,16 +650,19 @@ class UserOut(BaseModel):
 
 
 class CredentialRevocationOut(BaseModel):
-    """One recorded administrator act on an account (#288's revocation, #292's suspension and lift).
+    """One recorded act on an account that changed what it could do (#288's revocation, #292's
+    suspension and lift, #294's erasure).
 
     The actor is named as their username **at the time of the act**, so an account renamed or deleted
     afterwards cannot rewrite the history. Nothing credential-shaped is ever reported: the counts
     inside `changes` are what the owner needs to know what to re-mint.
 
-    `kind` says which act the row is (`credential_revocation`, `account_disabled`, `account_enabled`)
-    and `kind_label` is the same fact in the wording the pages use. On rows written before #292
-    distinguished the acts `kind` is None and `kind_label` reads "act not recorded" — the truth about
-    the row rather than a guess about somebody's history (#66).
+    `kind` says which act the row is (`credential_revocation`, `account_disabled`, `account_enabled`,
+    `account_deleted`) and `kind_label` is the same fact in the wording the pages use. On rows written
+    before #292 distinguished the acts `kind` is None and `kind_label` reads "act not recorded" — the
+    truth about the row rather than a guess about somebody's history (#66). A #294 self-delete is the
+    one row whose `actor_name` is not a username: it reads `self`, because the account that acted has
+    been anonymized by the act itself.
     """
 
     id: int
