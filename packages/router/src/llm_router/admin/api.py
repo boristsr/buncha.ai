@@ -487,7 +487,9 @@ async def import_config(
     created**, never on an update, so re-importing cannot silently cut a connected agent (and
     exports never carry one); a profile created here belongs to the importing account whatever
     `owner` names and is shared as its entry says, while an entry matching a profile that already
-    exists may narrow that pool's sharing and never widen it (#26); and an import-created
+    exists may narrow that pool's sharing and never widen it (#26); a profile entry applies
+    ``strategy`` and ``entries`` only when it names them, so an entry written to change a pool's
+    sharing cannot empty it, and ``entries: []`` clears it on purpose (#301); and an import-created
     server defaults `max_concurrent` to 8, where ``POST /servers`` defaults it to 1. On a server the
     caller does not own, #243's reduce-only rule is applied field by field: a field outside that
     bound is logged as `config_server_field_skipped` and skipped while the rest of the entry still

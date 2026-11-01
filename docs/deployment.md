@@ -165,9 +165,15 @@ Two facts about those entries, said here so an operator does not have to infer t
   table is empty; the same appliers back the import route, and a config document is an artifact
   people replay, so re-applying an old file must not hand a pool somebody has since narrowed back to
   every account. A narrowing (`all` → `specific` → `owner`) applies; a widening is skipped and
-  logged as `config_profile_share_skipped` while the entry's `strategy` and `entries` still land
-  (#141's ladder). `owner` in an entry describes whose pool an export captured — it is never an
-  instruction about who should own the row.
+  logged as `config_profile_share_skipped`, naming whatever else the entry carried (#141's ladder).
+  `owner` in an entry describes whose pool an export captured — it is never an instruction about who
+  should own the row.
+- **`strategy` and `entries` apply only when the entry names them (#301).** A seed or import entry is
+  read per key, so the one-line edit an operator actually makes — "share this pool" — cannot empty
+  the pool it was not touching: an omitted `entries` leaves the contents alone and an omitted
+  `strategy` leaves the strategy. `"entries": []` still clears the pool, because writing the empty
+  list is a decision rather than an omission. `GET /config` always exports both keys, so a document
+  captured from the router re-declares them and stays a no-op when replayed.
 
 Entries are concrete model ids (`<server>/<model>`, or a bare engine id) and are resolved when a
 request runs, not when the file is read: an entry that matches nothing discovered yet contributes

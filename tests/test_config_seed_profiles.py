@@ -294,6 +294,108 @@ def test_replaying_an_entry_cannot_reshare_a_pool_that_was_narrowed():
         _delete(name)
 
 
+def test_an_entry_naming_only_the_scope_leaves_the_pool_it_was_not_editing_alone():
+    """#301, the finding: the one-line edit an operator actually makes emptied the pool.
+
+    `strategy` and `entries` were applied whatever the entry carried, so an omitted `entries` became
+    `[]` and an omitted `strategy` became `any`. The route's own promise is that "a field the
+    document omits is left alone", and every server field that arrived after that promise keeps it
+    (#207, #239, #255). What the operator sees is not an error but an absence — a pool that routed
+    two models now routes nothing, and `profiles_updated` counted the entry as applied.
+    """
+    admin = _admin_id()
+    name = f"cfg301-{uuid.uuid4().hex[:8]}"
+    try:
+        with TestClient(app) as c:
+            _login(c)
+            _import(c, {"virtual_profiles": [{"name": name, "strategy": "fastest",
+                                              "entries": ["a", "b"]}]})
+            before = _profile_of(admin, name)
+            assert before is not None
+            assert before.entries_json == '[{"model": "a"}, {"model": "b"}]'
+            assert before.strategy.value == "fastest"
+
+            with capture_logs() as logs:
+                result = _import(c, {"virtual_profiles": [{"name": name, "share_scope": "all"}]})
+            assert result["profiles_updated"] >= 1, "the entry is still applied, per field"
+            refused = _skips(logs)
+            assert refused, \
+                "`owner` → `all` is a widening, which an import may not do even on its own pool (#26)"
+            assert "named no other field" in refused[0]["reason"], \
+                "the reason must not claim fields the entry never carried"
+
+            after = _profile_of(admin, name)
+            assert after is not None
+            assert after.entries_json == '[{"model": "a"}, {"model": "b"}]', \
+                "a refused sharing edit must not take the pool's contents with it"
+            assert after.strategy.value == "fastest", "an omitted strategy is not a request for `any`"
+            assert after.share_scope is ShareScope.owner
+    finally:
+        _delete(name)
+
+
+def test_an_explicit_empty_entries_list_still_clears_the_pool():
+    """Presence is not truthiness. Writing `"entries": []` is the statement "this pool is empty",
+    which is a legitimate edit and must stay possible; the omission above is not the same thing."""
+    admin = _admin_id()
+    name = f"cfg301-clear-{uuid.uuid4().hex[:8]}"
+    try:
+        with TestClient(app) as c:
+            _login(c)
+            _import(c, {"virtual_profiles": [{"name": name, "strategy": "any",
+                                              "entries": ["a", "b"]}]})
+            result = _import(c, {"virtual_profiles": [{"name": name, "entries": []}]})
+            assert result["profiles_updated"] >= 1
+        row = _profile_of(admin, name)
+        assert row is not None and row.entries_json == "[]", \
+            "an explicit empty list is a decision, and the pool must say empty"
+    finally:
+        _delete(name)
+
+
+def test_an_entry_naming_the_strategy_but_not_the_entries_moves_only_the_strategy():
+    """The two keys are independent, so naming one cannot reset the other."""
+    admin = _admin_id()
+    name = f"cfg301-strat-{uuid.uuid4().hex[:8]}"
+    try:
+        with TestClient(app) as c:
+            _login(c)
+            _import(c, {"virtual_profiles": [{"name": name, "strategy": "any",
+                                              "entries": ["a", "b"]}]})
+            _import(c, {"virtual_profiles": [{"name": name, "strategy": "fastest"}]})
+        row = _profile_of(admin, name)
+        assert row is not None and row.strategy.value == "fastest"
+        assert row.entries_json == '[{"model": "a"}, {"model": "b"}]'
+    finally:
+        _delete(name)
+
+
+def test_a_captured_export_still_declares_every_pool_field():
+    """Export writes both keys always, so a document taken from the router re-declares the pool in
+    full — presence semantics only bite on documents a person wrote by hand."""
+    admin = _admin_id()
+    name = f"cfg301-round-{uuid.uuid4().hex[:8]}"
+    try:
+        with TestClient(app) as c:
+            _login(c)
+            _import(c, {"virtual_profiles": [{"name": name, "strategy": "fastest",
+                                              "entries": ["a", "b"]}]})
+            captured = c.get("/admin/api/v1/config?format=json")
+            assert captured.status_code == 200, captured.text
+            entry = next(e for e in captured.json()["virtual_profiles"] if e["name"] == name)
+            assert entry["strategy"] == "fastest" and entry["entries"] == ["a", "b"], \
+                "#301 must not turn the export into a partial document"
+
+            _import(c, {"virtual_profiles": [{"name": name, "entries": ["c"]}]})
+            _import(c, {"virtual_profiles": [entry]})
+        row = _profile_of(admin, name)
+        assert row is not None
+        assert row.entries_json == '[{"model": "a"}, {"model": "b"}]'
+        assert row.strategy.value == "fastest"
+    finally:
+        _delete(name)
+
+
 def test_re_importing_the_same_document_is_a_no_op_not_a_refusal():
     """An equal scope is not a widening, which is what keeps a fleet export re-importable.
 
@@ -370,6 +472,8 @@ def test_the_guide_says_what_a_seed_file_may_declare():
     assert "### What the seed file declares" in deployment
     assert "share_scope: all" in deployment, "the example must show a shared starter pool, not only a private one"
     assert "honoured when an entry creates the pool" in deployment
+    assert "`strategy` and `entries` apply only when the entry names them (#301)" in deployment, \
+        "a file an operator edits by hand must say that editing one key cannot empty the pool"
 
     guide = _read(os.path.join(ROOT, "docs", "admin-api.md"))
     section = guide.split("## 6. Whole-config import / export")[1]
@@ -377,11 +481,14 @@ def test_the_guide_says_what_a_seed_file_may_declare():
         "the guide still says both fields are export-only, which #26 made false for share_scope"
     assert "honoured only on the create" in section
     assert "config_profile_share_skipped" in section
+    assert "declarative **per key** (#301)" in section, \
+        "without it the guide still promises that `strategy` and `entries` are always written"
 
     api = _read(os.path.join(ROOT, "packages", "router", "src", "llm_router", "admin", "api.py"))
     assert "`owner` and `share_scope` are export-only" not in api, \
         "the route description published on /docs still promises the old behaviour"
     assert "may narrow that pool's sharing and never widen it" in api
+    assert "cannot empty it" in api, "#301's presence rule belongs in the description /docs publishes"
 
 
 def _read(path: str) -> str:

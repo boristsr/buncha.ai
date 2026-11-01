@@ -1627,12 +1627,17 @@ Document shape (`version: 2`):
 }
 ```
 
-Profile entries are partly declarative. `strategy` and `entries` are applied (a present `entries`
-list replaces the pool) and `share_scope` is honoured **when the entry creates a profile** (#26) —
+Profile entries are declarative **per key** (#301). A present `entries` list replaces the pool —
+`[]` clears it, since an explicit empty list is a statement rather than an omission — and a present
+`strategy` replaces the strategy; an entry that omits either leaves that half of the pool alone, so
+editing `share_scope` in a hand-written document no longer empties the pool it was not touching. An
+older behaviour applied both keys whatever the entry carried, which made "make this pool shared" cost
+its contents. Export always writes both keys, so a round trip through `GET /config` still lands every
+field. `share_scope` is honoured **when the entry creates a profile** (#26) —
 an entry that omits it creates the pool `owner`-scoped, and a created pool always belongs to the
 account running the import whatever `owner` names. On a profile that already exists the sharing
 follows #141's ladder: an entry may narrow it and never widen it, and a refusal is logged as
-`config_profile_share_skipped` with the entry's other fields still applied. Export writes both
+`config_profile_share_skipped` naming the other fields the entry carried. Export writes both
 `owner` and `share_scope` so a document says whose pool it captured and how far it reached.
 Set sharing directly through `PATCH /virtual/{id}` or the page, which enforce the ownership and
 narrowing rules (#141).

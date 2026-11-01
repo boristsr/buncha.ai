@@ -679,9 +679,19 @@ async def _apply_virtual(db: AsyncSession, section: Any, admin_id: int, result: 
     (`all` → `specific` → `owner`) is the test, and here it is not an ownership rule: a config
     document is an artifact people replay, so re-importing a file written before somebody narrowed
     a pool must not hand that pool back to every account. A widening is logged and skipped while the
-    entry's `strategy` and `entries` still land, exactly as a refused server field is; a narrowing
+    other fields the entry names still land, exactly as a refused server field is; a narrowing
     applies, including under `?restore=true`, which lifts #243's owner boundary but never a widening
     (#286 says so about servers and the same sentence holds for pools).
+
+    **`strategy` and `entries` apply on presence (#301), which is what makes the paragraph above
+    readable at all.** A profile section where only `share_scope` is declarative would otherwise be a
+    rule nobody can guess from a document: an operator who edits one line of `config.yaml` to share a
+    pool ("make this pool shared") empties the pool they were editing, because an omitted `entries`
+    used to become `[]` and an omitted `strategy` became `any`. The route's own promise is that "a
+    field the document omits is left alone", and the server section already keeps it for every field
+    that arrived later — `display_name` (#207), `protocols` (#239), `single_model_mode` (#255). An
+    explicit `"entries": []` still clears the pool: that is a statement, not an omission. `build_config`
+    exports both keys always, so a round trip through `GET /config` still lands every field.
 
     Rows are matched by owner and live name (#168 gap 2), so a restart neither duplicates a seed nor
     resurrects a tombstone.
@@ -695,6 +705,10 @@ async def _apply_virtual(db: AsyncSession, section: Any, admin_id: int, result: 
             continue
         strategy = VirtualStrategy(entry.get("strategy", VirtualStrategy.any.value))
         entries_json = json.dumps([{"model": str(m)} for m in (entry.get("entries") or [])])
+        # Presence, not truthiness: `"entries": []` is the statement "this pool is empty" and must
+        # still clear it, while an entry that omits the key is editing something else (#301).
+        has_strategy = "strategy" in entry
+        has_entries = "entries" in entry
         existing = (
             await db.exec(select(VirtualProfile).where(
                 VirtualProfile.owner_id == admin_id, VirtualProfile.name == name,
@@ -710,8 +724,10 @@ async def _apply_virtual(db: AsyncSession, section: Any, admin_id: int, result: 
             ))
             result["profiles_created"] += 1
         else:
-            existing.strategy = strategy
-            existing.entries_json = entries_json
+            if has_strategy:
+                existing.strategy = strategy
+            if has_entries:
+                existing.entries_json = entries_json
             if entry.get("share_scope"):
                 new_scope = ShareScope(entry["share_scope"])
                 if scope_narrowing_ok(existing.share_scope, new_scope):
@@ -720,12 +736,18 @@ async def _apply_virtual(db: AsyncSession, section: Any, admin_id: int, result: 
                     # Named, and named beside the fields that did land: an operator whose document
                     # says `all` and whose pool says `owner` needs to know the pool still says
                     # `owner`, rather than reading `profiles_updated` as though the sharing moved.
+                    # The list names only keys the entry actually carried (#301) — claiming that
+                    # "strategy and entries were applied" for an entry that named neither would send
+                    # someone looking for an edit that was never made.
+                    landed = [f for f, ok in (("strategy", has_strategy), ("entries", has_entries))
+                              if ok]
                     log.warning(
                         "config_profile_share_skipped",
                         name=name,
                         reason=(f"would widen a pool's audience from {existing.share_scope.value} to "
-                                f"{new_scope.value}; an import may only narrow it (#26). The entry's "
-                                "strategy and entries were applied."),
+                                f"{new_scope.value}; an import may only narrow it (#26). "
+                                + ("The entry's " + " and ".join(landed) + " were applied."
+                                   if landed else "The entry named no other field.")),
                     )
             db.add(existing)
             result["profiles_updated"] += 1
