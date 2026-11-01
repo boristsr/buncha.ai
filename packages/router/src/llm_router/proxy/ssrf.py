@@ -15,10 +15,14 @@ Two tiers of addresses are distinguished:
 
 * **always blocked** — link-local (``169.254.0.0/16`` / ``fe80::/10``, which includes the
   ``169.254.169.254`` metadata endpoint), the Alibaba metadata address, AWS's IMDS-over-IPv6 address
-  ``fd00:ec2::254`` (#262), unspecified, multicast and reserved ranges. These are never a legitimate
-  engine target. The AWS address is worth calling out: it is a unique-local address, so
-  ``is_private`` is True and the policy tier would otherwise *permit* it under the default
-  ``allow_private_engine_urls=True`` — only the always-blocked set refuses it.
+  ``fd00:ec2::254`` (#262), unspecified, multicast and reserved ranges **except loopback**. These are
+  never a legitimate engine target. The loopback exception is #302: ``is_reserved`` answers True for
+  ``::1`` because CPython's reserved list starts at ``::/8``, which contains it, so without the
+  exception an engine on the IPv6 loopback could not be saved whatever the policy says — and the
+  reserved bands that stay here (``240.0.0.0/4``, the broadcast address, ``100::/64``, the rest of
+  ``::/8``) are not engine targets either. The AWS address is worth calling out: it is a
+  unique-local address, so ``is_private`` is True and the policy tier would otherwise *permit* it
+  under the default ``allow_private_engine_urls=True`` — only the always-blocked set refuses it.
 * **private / loopback** — ``10/8``, ``127/8``, ``172.16/12``, ``192.168/16``, ``::1``,
   ``fc00::/7``. Because this is a self-hosted router that dials your own engines, these
   are permitted by default (``allow_private_engine_urls=True``). Set that flag False to
@@ -68,7 +72,17 @@ _ALWAYS_BLOCK_IPS = {
 def _always_blocked(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     if ip in _ALWAYS_BLOCK_IPS:
         return True
-    if ip.is_unspecified or ip.is_multicast or ip.is_link_local or ip.is_reserved:
+    # `is_reserved` is a trap on IPv6, so loopback is carved out of it (#302). CPython's IPv6
+    # reserved list begins at `::/8` — IANA's "Current Internet" band — and that block contains the
+    # loopback address `::1`. Since this tier is tested first, an engine bound to the IPv6 loopback
+    # could not be saved at all even with `allow_private_engine_urls=True`, `http://ip6-localhost:…`
+    # (a name in every Debian and Ubuntu `hosts` file) was refused with a message about metadata
+    # ranges, and #277's revocation switch could not see the row because the switch never owns an
+    # address in this tier. The carve-out is loopback-only: the reserved bands nobody would dial as
+    # an engine — `240.0.0.0/4`, the broadcast address, `100::/64`, the rest of `::/8` — stay here.
+    if ip.is_reserved and not ip.is_loopback:
+        return True
+    if ip.is_unspecified or ip.is_multicast or ip.is_link_local:
         return True
     return any(ip in net for net in _ALWAYS_BLOCK_NETS)
 

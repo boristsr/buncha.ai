@@ -169,9 +169,12 @@ On create, direct mode runs an immediate health check that **also discovers mode
 response often already shows `routable: true` with `model_count > 0` — no docker step, no polling
 loop. `engine_url` is SSRF-guarded, but **private and loopback addresses are allowed by default**
 (`allow_private_engine_urls=True`) — this router exists to dial your own engines, so
-`http://127.0.0.1:8000` and `http://10.0.0.5:8000` are valid targets. Only link-local (including the
-`169.254.169.254` metadata address), multicast, unspecified and reserved ranges are always refused;
-set the flag `False` to also refuse private/loopback on a multi-tenant deployment. A refused URL
+`http://127.0.0.1:8000` and `http://10.0.0.5:8000` are valid targets — and so is
+`http://[::1]:8000` (#302: Python reports `::1` as *reserved*, and that band is refused, so the guard
+carves loopback out of it rather than refusing an engine on the IPv6 loopback). Only link-local
+(including the `169.254.169.254` metadata address), multicast, unspecified, and reserved ranges other
+than loopback are always refused; set the flag `False` to also refuse private/loopback on a
+multi-tenant deployment. A refused URL
 answers `422` on the create or PATCH. That flag is also a **revocation switch** (#277): writing it
 `false` takes every stored direct server whose URL is already private out of routing at that moment —
 no restart, no re-save, and the row is badged `guard off` (`disabled_by_guard: "private_engine_urls"`)

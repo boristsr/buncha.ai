@@ -105,10 +105,11 @@ REPO = Path(__file__).resolve().parents[1]
 # and `.invalid` is guaranteed not to resolve (RFC 6761). The "public" addresses are real global
 # unicast ones on purpose: Python's `is_private` also covers the RFC 5737 documentation ranges
 # (203.0.113.0/24 among them), so a documentation prefix classifies as *private* here — the guard is
-# conservative, and a test leaning on that would be pinning an accident. IPv6 loopback is absent for
-# the same reason: `is_reserved` puts `::1` in the always-blocked tier on this interpreter, which
-# contradicts `docs/security.md` §11 and is #302's finding, not this ticket's.
+# conservative, and a test leaning on that would be pinning an accident. IPv6 loopback is here now
+# (#302): `is_reserved` used to put `::1` in the always-blocked tier because CPython's reserved list
+# starts at `::/8`, which meant this switch could not see an IPv6 loopback row at all.
 LOOPBACK = "http://127.0.0.1:59999"
+V6_LOOPBACK = "http://[::1]:8080"  # the loopback the reserved band used to swallow (#302)
 LAN = "http://192.168.1.40:8080"
 V6_LAN = "http://[fd00:1234:5678::1]:8080"  # unique-local: the policy tier's, not the block list's
 PUBLIC = "http://8.8.8.8:8080"
@@ -328,7 +329,7 @@ def test_the_predicate_names_the_private_tier_and_nothing_else():
     different reason; crediting the switch for those would tell an owner a falsehood about why their
     machine went dark.
     """
-    for url in (LOOPBACK, LAN, V6_LAN, "http://10.10.0.5:9", "http://127.0.0.1:8000"):
+    for url in (LOOPBACK, V6_LOOPBACK, LAN, V6_LAN, "http://10.10.0.5:9", "http://127.0.0.1:8000"):
         verdict = policy_violation(url)
         assert verdict is not None, url
         assert "private or loopback" in verdict, url
@@ -351,11 +352,18 @@ def test_the_predicate_and_the_save_guard_never_disagree_about_what_is_private()
     pass calling it a violation are the same verdict, so a row can never be saved and then blamed on
     the switch, or stopped although the switch would let it be saved.
     """
-    for url in (LOOPBACK, LAN, V6_LAN):
+    for url in (LOOPBACK, V6_LOOPBACK, LAN, V6_LAN):
         with pytest.raises(ValueError, match="private/loopback"):
             validate_engine_url(url, allow_private=False)
         assert policy_violation(url) is not None, url
         validate_engine_url(url, allow_private=True)  # the default posture admits it
+
+    # Reserved but not loopback: still the always-blocked tier's, so the switch owns neither the save
+    # refusal nor a stored row (#302's boundary — the carve-out is loopback, not the whole band).
+    for url in ("http://[::2]/", "http://240.0.0.1/", "http://255.255.255.255/", "http://[100::1]/"):
+        with pytest.raises(ValueError, match="blocked address"):
+            validate_engine_url(url, allow_private=True)
+        assert policy_violation(url) is None, url
 
     for url in (PUBLIC, PUBLIC_ALT):
         validate_engine_url(url, allow_private=False)  # savable while the switch is off

@@ -803,7 +803,13 @@ Two tiers:
 * **Always blocked**, regardless of policy — link-local (`169.254.0.0/16`, which includes the
   `169.254.169.254` cloud-metadata endpoint; `fe80::/10`), the Alibaba metadata address
   `100.100.100.200`, AWS's IMDS-over-IPv6 address `fd00:ec2::254` (#262), multicast, `0.0.0.0/8`,
-  and the unspecified address. These are never a legitimate engine target. The AWS address is worth
+  the unspecified address, and the ranges Python reports as reserved — `240.0.0.0/4`, the broadcast
+  address, `100::/64`, `::2` and the rest of `::/8` — **except loopback** (#302). These are never a
+  legitimate engine target. The exception matters because Python's IPv6 reserved list starts at
+  `::/8`, which contains the loopback address `::1`: testing the reserved band blindly made an engine
+  bound to the IPv6 loopback unsavable however this page's switch was set, and refused
+  `http://ip6-localhost:…` (a name in every Debian and Ubuntu `hosts` file) with a message about
+  metadata ranges. Loopback is the tier below, so it follows the switch. The AWS address is worth
   calling out: it is a unique-local address, so the policy tier below would *permit* it under the
   default posture, and only this list refuses it. AWS documents that one endpoint rather than a
   range, so the list blocks that one address and leaves the rest of `fc00::/7` to the policy tier.

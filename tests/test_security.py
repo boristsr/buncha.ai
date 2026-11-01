@@ -271,6 +271,49 @@ def test_ssrf_blocks_only_the_aws_metadata_address_not_the_ula_family() -> None:
         validate_engine_url("http://[fd00:1234:5678::1]:8000", allow_private=False)
 
 
+def test_ssrf_ipv6_loopback_is_a_policy_tier_decision_not_an_always_block() -> None:
+    """#302: `is_reserved` answers True for `::1`, because CPython's IPv6 reserved list starts at
+    `::/8` — IANA's "Current Internet" band — and that band contains the loopback address.
+
+    The always-blocked tier is tested first, so before the loopback carve-out an engine bound to the
+    IPv6 loopback could not be saved at all, including under the default
+    `allow_private_engine_urls=True`, and `http://ip6-localhost:…` — a name present in every Debian
+    and Ubuntu `hosts` file — was refused with a message about metadata ranges. The exception is
+    loopback alone; the rest of the reserved band is still refused whatever the policy says, and
+    `tests/test_engine_guard_revocation.py` pins that boundary against #277's predicate.
+    """
+    verdict = validate_engine_url("http://[::1]:8000", allow_private=True)
+    assert verdict.public is False  # loopback is not "external", so #284 badges nothing
+    with pytest.raises(ValueError, match="private/loopback"):
+        validate_engine_url("http://[::1]:8000", allow_private=False)
+
+
+def test_ssrf_always_blocked_names_every_address_the_list_exists_to_catch() -> None:
+    """One case per entry, so an edit to the tier cannot quietly decide something else.
+
+    `is_reserved` is why this battery exists: it is not what its name suggests for IPv6, and the
+    guard previously let it decide the whole band (#302). Every address here is refused under both
+    postures, because this tier ignores what the operator sets.
+    """
+    for url in (
+        "http://169.254.169.254/latest/meta-data/",  # IPv4 link-local, incl. cloud metadata
+        "http://[fe80::1]/",  # IPv6 link-local
+        "http://100.100.100.200/",  # Alibaba metadata, blocked by name
+        "http://[fd00:ec2::254]/latest/meta-data/",  # AWS IMDS over IPv6 (#262)
+        "http://[ff02::1]/",  # IPv6 multicast
+        "http://224.0.0.5/",  # IPv4 multicast
+        "http://0.0.0.0:8000/",  # "this" network
+        "http://[::]/",  # IPv6 unspecified, blocked by name
+        "http://[::2]/",  # the rest of `::/8`: reserved, and not loopback (#302's boundary)
+        "http://240.0.0.1/",  # reserved for future use
+        "http://255.255.255.255/",  # broadcast
+        "http://[100::1]/",  # discard-only
+    ):
+        for allow_private in (True, False):
+            with pytest.raises(ValueError, match="blocked address"):
+                validate_engine_url(url, allow_private=allow_private)
+
+
 def test_ssrf_guard_rejects_aws_ipv6_metadata_url_via_api() -> None:
     """The refusal has to land on the create surface: `POST /servers` is `require_user`, so any
     signed-in account can otherwise register the address and make the router dial it itself

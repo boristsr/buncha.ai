@@ -143,13 +143,13 @@ def test_https_to_a_public_address_is_not_badged():
 def test_a_loopback_or_lan_engine_is_never_badged():
     """The self-hosted shape: the router terminates TLS for its own clients, so its own LAN leg is
     not a warning. Asserted per tier because the guard's public test is that tier inverted."""
-    for url in (LOOPBACK_HTTP, LAN_HTTP, "http://192.168.1.5:8000/v1", "http://localhost:8000/v1"):
+    for url in (
+        LOOPBACK_HTTP, LAN_HTTP, "http://192.168.1.5:8000/v1", "http://localhost:8000/v1",
+        # IPv6 loopback belongs to the policy tier, not the block list (#302): `is_reserved` used to
+        # answer True for `::1`, so this shape never reached the badge — it was refused as a target.
+        "http://[::1]:8000/v1",
+    ):
         assert ssrf.validate_engine_url(url).insecure_transport is False, url
-
-    # IPv6 loopback never even reaches the badge: `_always_blocked` calls `::1` reserved, so the guard
-    # refuses it as a target. Pinned here because it is the one loopback shape absent from the list.
-    with pytest.raises(ValueError, match="blocked address"):
-        ssrf.validate_engine_url("http://[::1]:8000/v1")
 
 
 def test_a_hostname_is_classified_by_what_it_resolves_to(monkeypatch):
