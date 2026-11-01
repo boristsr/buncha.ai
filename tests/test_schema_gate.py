@@ -345,3 +345,24 @@ def test_the_bootstrap_trap_is_documented_as_repaired_not_replayed():
     assert "Bootstrap trap" in deployment
     assert "no `alembic_version`" in deployment
     assert "create_all" in deployment
+
+
+def test_the_entrypoint_describes_the_gate_and_not_the_removed_create_all():
+    """`docker-entrypoint.sh` is the one place that explains the container's boot order to someone
+    reading the image, and it still said startup runs an idempotent `create_all` (#300). #257 replaced
+    that with the gate, whose point is that it *refuses* rather than repairs, so the migration step
+    below stays required for a different reason than the comment gave. Comment text only: the guard
+    asserts the sentence, not the shell, and the shell's `set -e`, its env guard and `exec "$@"` are
+    checked here so a rewrite of the prose cannot quietly change the boot.
+    """
+    entrypoint = (REPO / "docker-entrypoint.sh").read_text()
+    assert "create_all" not in entrypoint, "nothing forward-fills the schema at startup any more (#257)"
+    assert "schema_gate.ensure_schema" in entrypoint
+    assert "refuses to boot" in entrypoint, "the reason the migration step is still required"
+    assert "docs/deployment.md" in entrypoint, "§6 is where the refusal and its fix are written up"
+    assert "§9" not in entrypoint, "§9 is bare metal; migrations are §6"
+    assert "LLM_ROUTER_RUN_MIGRATIONS" in entrypoint
+    assert "upgrade head" in entrypoint
+    assert entrypoint.startswith("#!/bin/sh")
+    assert "\nset -e\n" in entrypoint
+    assert 'exec "$@"' in entrypoint
