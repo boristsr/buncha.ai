@@ -143,7 +143,7 @@ packages/
 tests/                         # pytest suite (asyncio_mode = "auto")
 data/                          # SQLite (WAL) + config.yaml (gitignored)
 docs/                          # api.md, admin-api.md, anthropic.md, extensibility.md, mcp.md,
-                             # deployment.md, security.md, this file
+                             # deployment.md, settings.md, security.md, authentication.md, this file
 ```
 
 ### Where each concern lives inside `llm_router`

@@ -67,6 +67,17 @@ fields (`notify_disabled_providers`, `notify_servers`, which say who gets told) 
 A field that is *not* runtime-editable is env-only and appears nowhere on
 that page.
 
+Which surface documents which key is a rule rather than an accident (#108's answer, written down by
+#303): the Settings page carries the wording for the 82 runtime keys, the table below carries the
+boot-only settings an operator is expected to set, `.env.example` is a starter file and not an index,
+and [`settings.md`](settings.md) is the exhaustive record — one row for every settings field, with its
+variable, its default, where you change it and one line of meaning. That division is why this table is
+allowed to be partial: the 20 runtime tuning constants with researched defaults (the warm guard's
+timings, the score weights, the two upstream timeouts, the tunnel keepalive, the retention cadence and
+two conversation-identity internals) are deliberately not listed here, because a guide that names them
+reads as advice to move them and several of them degrade routing when moved.
+A key absent from this table is documented in the reference, not unrecorded.
+
 Key variables:
 
 | Variable | Default | Notes |
@@ -95,7 +106,7 @@ Key variables:
 | `LLM_ROUTER_MAX_REQUEST_BODY_BYTES` | `67108864` (64 MiB) | Runtime-editable. Oversized bodies are refused with `413` before buffering; interacts with the tunnel (§5, `docs/api.md`). |
 | `LLM_ROUTER_ANONYMOUS_MAX_REQUEST_BODY_BYTES` | `1048576` (1 MiB) | Runtime-editable (#208). The body cap for a request that arrives with **no client key**, enforced before routing on every door that accepts keyless traffic. Applies only while `LLM_ROUTER_ALLOW_ANONYMOUS_ACCESS` is on, and only where it is smaller than `LLM_ROUTER_MAX_REQUEST_BODY_BYTES`, which still binds. Its range has no `0`: the smallest accepted value is 1 MiB, because the keyless address cap limits how often a client may ask and never how large one ask is. `docs/security.md` §7. |
 | `LLM_ROUTER_MAX_RESPONSE_BODY_BYTES` | `67108864` (64 MiB) | Boot-only (#266). The answer-side counterpart of the cap above: it bounds an upstream answer the router must **hold** in memory — a non-streaming reply, an upstream error or cold-model body relayed on to the caller, realtime's one buffered read — and one over it is refused with `502 response_too_large` instead of being buffered or truncated. Over a tunnel it also bounds the answer frames the router holds *unread*, so an agent whose client has stopped reading cannot grow the process (#266, `docs/api.md` §3). Streamed generations are outside it by design, since they are relayed chunk by chunk and accumulate nothing. Not runtime-editable, unlike the request cap above: widening it means holding more of an engine's answer in RAM, and narrowing it can refuse an answer an in-flight request is already waiting for. `docs/api.md` §3, `docs/security.md` §11. |
-| `LLM_ROUTER_BACKOFF_BASE_S` / `_MAX_S` | `1.0` / `300.0` | Boot-only offline backoff (#32): a request for a model cached only on an unavailable server gets `503` + `Retry-After`, starting at the base and doubling per consecutive failed health probe up to the cap (~5 minutes), until the server is healthy again. |
+| `LLM_ROUTER_BACKOFF_BASE_S` / `LLM_ROUTER_BACKOFF_MAX_S` | `1.0` / `300.0` | Boot-only offline backoff (#32): a request for a model cached only on an unavailable server gets `503` + `Retry-After`, starting at the base and doubling per consecutive failed health probe up to the cap (~5 minutes), until the server is healthy again. Neither is runtime-editable — the wait a caller is told is written into the refusal at the moment routing decides, so changing the ceiling mid-flight would mean a client holding two different promises about the same server. |
 | `LLM_ROUTER_NOTIFY_QUEUE_MAX` | `1000` | Boot-only by design (#110): the notification bus queue is sized once at construction, so `PUT /settings` refuses it. Everything else about notifications is a runtime `notify_*` setting (§5 of `docs/admin-api.md`). |
 | `LLM_ROUTER_NOTIFY_GOTIFY_URL` / `LLM_ROUTER_NOTIFY_GOTIFY_TOKEN` | unset | Gotify provider (#111): app URL + app token, **env-only** — the provider registers at boot only when both are set, and the token never becomes a runtime setting or page/REST-visible value. The token is sent in the `X-Gotify-Key` header, not the URL, so it cannot reach stdout through the request-line logger (#274). |
 | `LLM_ROUTER_LAST_USED_MODEL_TTL_S` | `300` | Boot-only: how long a "last used model" preference for a key survives (#34). |

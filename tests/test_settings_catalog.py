@@ -103,6 +103,57 @@ def _settings_page() -> str:
         return client.get("/settings").text
 
 
+def test_the_catalogue_covers_every_settings_field():
+    """All 106 `Settings` fields have a meaning line, including the 24 boot-only ones (#303).
+
+    The page cannot show a boot-only key, so the reference is the only surface that can — which is
+    why the meaning has to exist for a key no control edits. #108's answer is that every settings
+    field is documented *somewhere*, and this assertion is that rule made mechanical: a field added
+    to `config.Settings` without a line in the catalogue fails here rather than turning the
+    reference into a document with a silent hole in it. The two derived startup flags are fields
+    too, so they get a line; their line says what they are instead of pretending they are tunable.
+    """
+    from llm_router.config import Settings
+
+    fields = set(Settings.model_fields)
+    assert set(settings_catalog.SETTING_MEANINGS) == fields, (
+        "a settings field has no meaning line: add it to the catalogue, or the reference omits a "
+        "field it claims to name"
+    )
+    assert len(fields) == 106 and len(RUNTIME_SETTINGS) == 82, (
+        "the 106-field / 82-runtime-editable signposts in the guides need restating (#106)"
+    )
+    for key in fields - set(RUNTIME_SETTINGS):
+        assert settings_catalog.SETTING_MEANINGS[key], key
+
+
+def test_the_reference_names_the_cards_the_page_renders():
+    """The reference's `Where you change it` column says "Settings page — <card>", so the card has
+    to be called that. A card renamed in the template while the catalogue keeps the old name would
+    point a reader at a heading that does not exist, which is a worse guide than no guide.
+    """
+    page = _settings_page()
+    for name, title in settings_catalog.CARD_TITLES.items():
+        assert f"<h2>{_escaped(title)}</h2>" in page, f"card {name}: no such heading on the page"
+    for _name, title, _blurb, _keys in settings_catalog.ROUTING_GROUPS:
+        # #251: a group whose every key is demoted renders as an `<h3>` inside the Advanced card.
+        assert _escaped(title) in page, f"group {title}: not on the page"
+    assert settings_catalog.card_of("ip_allowlist") == "Client IP allow list"
+    assert settings_catalog.card_of("conv_shadow_enabled") == "Conversation residency"
+
+
+def test_no_boot_only_field_renders_as_a_control():
+    """The 24 boot-only keys have wording and no control, and the page must keep it that way.
+
+    A `name=` for a boot-only key would mean the form posts something `RUNTIME_SETTINGS` refuses
+    with `422 Unknown setting`, so the reference would promise an edit the write path rejects. This
+    is the other half of #303: the extra wording must not become a fake affordance.
+    """
+    page = _settings_page()
+    for key in settings_catalog.BOOT_ONLY_HELP:
+        assert f'name="{key}"' not in page, f"{key} is boot-only but rendered as an input"
+
+
 def test_the_page_renders_the_catalogues_words_verbatim():
     """The extraction is a move, not a rewrite: each key's label and meaning appear as written.
 

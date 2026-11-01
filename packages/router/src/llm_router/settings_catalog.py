@@ -30,6 +30,15 @@ cannot mistype a default or invent a key that does not exist.
 """
 from __future__ import annotations
 
+import json
+from collections.abc import Collection
+from typing import get_origin
+
+from pydantic.fields import PydanticUndefined
+
+from .config import Settings
+from .settings_runtime import RUNTIME_SETTINGS, env_var_name
+
 # Display name for every runtime key (#205): what the Settings page renders instead of the raw
 # snake_case key. Presentation only — routing and validation read RUNTIME_SETTINGS, this only
 # names it. Both must cover exactly the same keys (tests/test_settings_page_labels.py pins that),
@@ -296,13 +305,73 @@ NOTIFY_ADVANCED_GROUP: tuple[str, str, str, tuple[str, ...]] = (
 )
 NOTIFY_KEYS = frozenset(NOTIFY_TOGGLES) | frozenset(NOTIFY_SETUP) | frozenset(NOTIFY_TUNING)
 
+# --------------------------------------------------------------------------- boot-only settings (#303)
+# 24 fields no control can change, because what they configure is built once at startup: the
+# listener, the two secrets, the CORS middleware, the notification bus's queue, the offline backoff.
+# They have no tooltip because they are not on the Settings page — which is exactly why #108's answer
+# needs these lines. That answer is that every settings field must be documented *somewhere*, and
+# only operator-facing documentation may leave a hidden one out; `docs/deployment.md`'s environment
+# table is the operator-facing half (the variables you are expected to set), and these lines are the
+# exhaustive half, so a boot-only key is never simply absent from the record.
+BOOT_ONLY_HELP: dict[str, str] = {
+    "app_name": "Boot-only product name of this build. The instance's own display name is the separate runtime setting `server_name`, which is what the header and the landing page show ahead of it.",
+    "data_dir": "Directory the SQLite database, the optional `config.yaml` seed and the migration state live in. Fixed at boot because the database engine and the seed file are opened once, at startup.",
+    "host": "Address the process binds at boot. The app always serves plain HTTP — TLS is terminated in front of it (#284) — and the listener is not rebuilt at runtime.",
+    "port": "Port the process binds at boot, fixed for the same reason as `host`.",
+    "max_response_body_bytes": "Largest upstream answer the router holds in memory at once (#266): a non-streaming reply, an upstream error or cold-model body relayed back to the caller, realtime's one buffered read, and the tunnel frames not yet handed to a client. One over it is refused with 502 response_too_large rather than buffered or truncated; streamed generations are outside it by design, since they are relayed chunk by chunk and accumulate nothing. Not runtime-editable because widening it means holding more of an engine's answer in RAM, and narrowing it can refuse an answer an in-flight request is already waiting for.",
+    "engine_key_migrate_interval_s": "Cadence of the background pass that re-encrypts stored upstream keys onto the current engine secret (#247). One pass also runs at startup, which is what decouples keys written before the secret split from the session secret; the Settings page's re-encrypt action does not wait for this one.",
+    "session_secret": "Signs the session, CSRF and flash cookies. Set it once and keep it: unset, the router mints a secret for this process, says so at startup, and every cookie it has issued dies with that process. It encrypts nothing — protecting upstream keys is `engine_secret`'s job (#247).",
+    "engine_secret": "Encrypts each server's upstream API key at rest (#247). Unset, keys are encrypted under a key derived from the session secret — the pre-#247 behaviour — and those rows become unreadable at the next restart if that secret is itself ephemeral.",
+    "engine_secret_previous": "Retired engine secrets still accepted for decryption, as a JSON list. This is what turns a rotation into a procedure: keep the old value here until the Settings page's re-encrypt counts show zero rows on its key id, then drop it.",
+    "secret_key": "Retired name of `session_secret` (#247), still read so an upgrade that has not renamed its variable does not silently boot with a fresh random secret. Startup logs that it folded the value in; rename the variable at the next deploy.",
+    "session_secret_is_ephemeral": "Not a setting: startup records whether `session_secret` was unset and the router minted one for this process, which is the state that means no session survives a restart. Read-only, and the change to make is setting `session_secret`, not this.",
+    "session_secret_from_legacy_name": "Not a setting: startup records whether the session secret came from the retired `secret_key` name (#247). Read-only; the fix is renaming the variable, not editing a value.",
+    "session_epoch": "Any value different from the one last applied signs out every browser session at startup (#247), including cookies still signed by a secret the router accepts. An unchanged value is a no-op, so the line can stay in the file. Browsers only — client keys, admin API tokens and tunnel agents keep working.",
+    "cors_allow_origins": "Origins the CORS middleware accepts (#118), as a JSON list. The middleware is mounted at startup, so a runtime change is impossible; an empty list mounts no CORS middleware at all, which is the right default for a router no browser calls directly.",
+    "email_check_deliverability": "Whether a signup email's domain must resolve — an MX record, or an A/AAAA per RFC 5321 — before the request is accepted. Fails open on a transient DNS error so a resolver outage never blocks a genuine signup; `false` validates syntax only, which is the value for an offline deploy with no DNS.",
+    "bootstrap_admin_username": "First-boot administrator name, an alternative to seeding `data/config.yaml`. Validated like every other account-creating path: a value outside the slug rule or under the minimum length refuses the boot and names the key instead of creating a broken account (#246).",
+    "bootstrap_admin_password": "First-boot administrator password, validated the same way (#246). Deliberately not runtime-editable: a password the settings API could change would be a second way into an account, past the sign-in guard and the audit trail.",
+    "bootstrap_print_password": "Whether a generated first-boot password is printed once, to the console only and never into the structured JSON logs (#274). Set `false` for a headless deploy that seeds its administrator instead.",
+    "last_used_model_ttl_s": "How long a client key's last-used-model preference survives (#34), so a repeat request for a bare model id can return to the server that served it. Boot-only because that cache is sized and timed once at construction.",
+    "backoff_base_s": "First wait a caller is given when its model is cached only on a server the router cannot reach (#32): a 503 with a Retry-After starting here and doubling per consecutive failed health probe.",
+    "backoff_max_s": "Ceiling on the offline backoff (#32): the Retry-After a caller is told when its model is cached only on an unreachable server doubles per consecutive failed health probe up to this figure, so the wait stays bounded instead of growing without limit. It belongs to `backoff_base_s` — the two are one decision, not two knobs.",
+    "notify_queue_max": "How many pending notification events the bus holds (#110). Boot-only by design: the queue is sized once at construction, so changing it at runtime would mean rebuilding a bus that is already carrying events.",
+    "notify_gotify_url": "Gotify app URL for the notification provider (#111). Env-only: the provider registers at boot only when both this and `notify_gotify_token` are set, so a half-configured provider delivers nothing rather than failing every delivery.",
+    "notify_gotify_token": "Gotify app token (#111), sent in the `X-Gotify-Key` header rather than in the URL so it cannot reach stdout through the request-line logger (#274). Env-only, never a runtime setting, and never rendered on a page or in a response.",
+}
+
+# The two `Settings` fields that are startup *state* rather than configuration (#303). They are
+# fields, so the reference names them — leaving them out would make an exhaustive table lie about
+# its own completeness — but their line has to say they are derived, because nothing sets them and
+# an operator who reads a row as tunable will look for a control that does not exist.
+DERIVED_FLAGS: frozenset[str] = frozenset({
+    "session_secret_is_ephemeral",
+    "session_secret_from_legacy_name",
+})
+
+# The 20 runtime keys that no operator-facing guide names (#303's census): the warm guard's nine
+# timings, the five score weights, the two conversation-identity internals, the two upstream
+# timeouts, the tunnel keepalive and the retention cadence. They are settable from the environment
+# and editable on the page, so they are not hidden — but their defaults are researched constants,
+# several of which degrade routing if moved, and a guide that listed them as things to tune would
+# invite exactly that. The reference names them and marks them; that is the whole of it.
+TUNING_DEFAULTS: frozenset[str] = frozenset({
+    "warm_guard_enabled", "warm_state_cache_s", "warm_valid_s", "warm_probe_timeout_s",
+    "warm_probe_wait_s", "warm_wait_timeout_s", "warm_cooldown_s", "warm_busy_cooldown_s",
+    "warm_instant_failure_ms",
+    "score_w_tps", "score_w_lat", "score_w_err", "score_w_load", "score_w_node",
+    "conv_block_chars", "conv_ttl_s",
+    "upstream_connect_timeout", "upstream_read_timeout",
+    "keepalive_interval_s", "retention_interval_s",
+})
+
 # The lookup table both readers use: every settings key that has wording, keyed by settings key.
 # The Settings page reads it for a tooltip; `docs/settings.md` reads it for its meaning column
 # (#303), which is the whole reason the dictionaries above live in this module rather than in
 # `admin/web.py`.
 SETTING_MEANINGS: dict[str, str] = {
     **ROUTING_HELP, **BRANDING_HELP, **DISCLOSURE_HELP, **DEPLOYMENT_HELP,
-    **ACCOUNT_HELP, **POSTURE_HELP, **NOTIFICATION_HELP,
+    **ACCOUNT_HELP, **POSTURE_HELP, **NOTIFICATION_HELP, **BOOT_ONLY_HELP,
     # The allow-list card has its own prose paragraph, so this only adds what that paragraph does
     # not say: the scope boundary that keeps a wrong entry from locking the operator out.
     "ip_allowlist": "Entries may be separated by lines, commas or spaces, and a bare address becomes a CIDR range covering only that host. Applies to /v1 only. Once the list has any entry, a request whose address the router cannot work out is refused rather than waved through.",
@@ -456,3 +525,164 @@ ADVANCED_KEYS: frozenset[str] = frozenset({
     "notify_spike_factor", "notify_spike_min_rpm", "notify_spike_cooldown_s",
     "notify_gotify_priority",
 })
+
+
+# --------------------------------------------------------------------------- the settings reference
+# `docs/settings.md` is the exhaustive record #108's answer requires: one row per `Settings` field,
+# with the structure read from the registry and the meaning read from this catalogue. Only the
+# meaning is prose, so the rest of a row is generated — a translated reference cannot mistype a
+# default, invent a key, or claim a tier the code does not implement, and completeness is something
+# a test can assert without reading the file (#303 comment 8096's shape).
+#
+# `tests/test_settings_reference.py` regenerates these tables and compares them with the file, so a
+# settings field added without a catalogue entry, or a doc edited by hand, fails instead of drifting.
+REFERENCE_MARKER = (
+    "<!-- generated by settings_catalog.render_reference() (#303): edit the catalogue, not these "
+    "tables -->"
+)
+REFERENCE_END = "<!-- end of the generated reference -->"
+
+_REFERENCE_HEADER = [
+    "| Setting | Environment variable | Default | Where you change it | Notes | What it does |",
+    "| --- | --- | --- | --- | --- | --- |",
+]
+
+# The dedicated cards' headings, as `settings.html` renders them. Duplicated wording is normally a
+# drift risk, so `tests/test_settings_catalog.py` asserts each of these appears as an `<h2>` on the
+# page: a card renamed in the template without renaming its title here fails that test rather than
+# printing a card name no reader can find.
+CARD_TITLES: dict[str, str] = {
+    "branding": "Branding",
+    "disclosure": "Vulnerability disclosure",
+    "deployment": "Tunnel command & deployment",
+    "account": "Account signup",
+    "posture": "Security posture",
+    "allowlist": "Client IP allow list",
+    "notifications": "Notifications",
+}
+
+
+def default_text(key: str) -> str:
+    """The default a fresh `Settings` carries for a field, as the reference prints it.
+
+    Read from the declared field, never from the running instance: a generated document must say what
+    the code defaults to, not what the machine that generated it happens to have in its environment.
+    Secrets print `unset` for the same reason their values never do — the default of an empty string
+    is "nothing configured", and printing it would only be noise.
+    """
+    field = Settings.model_fields[key]
+    value = field.default
+    if value is PydanticUndefined:
+        # A field whose default comes from a factory. Every such field here is a list, so what the
+        # reference prints is the empty list; the annotation is read rather than the factory called
+        # because a generator that runs a pydantic callable would depend on that callable's
+        # signature, and printing a default should depend on nothing.
+        value = [] if get_origin(field.annotation) in (list, tuple) else None
+    if value is None or value == "":
+        return "unset"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (list, tuple)):
+        return json.dumps(list(value))
+    return str(value)
+
+
+def card_of(key: str) -> str:
+    """The Settings card a runtime key renders on, named as the page names it.
+
+    A key claimed by no card lands in the page's "Other" fail-safe (#205), and saying so here is the
+    point: the reference is where an ungrouped key shows up as the gap #236 says to close.
+    """
+    if key == "ip_allowlist":
+        return CARD_TITLES["allowlist"]
+    cards: tuple[tuple[str, Collection[str]], ...] = (
+        ("branding", BRANDING_HELP), ("disclosure", DISCLOSURE_HELP),
+        ("deployment", DEPLOYMENT_HELP), ("account", ACCOUNT_HELP),
+        ("posture", POSTURE_HELP), ("notifications", NOTIFY_KEYS),
+    )
+    for name, card_keys in cards:
+        if key in card_keys:
+            return CARD_TITLES[name]
+    for _name, title, _blurb, group_keys in ROUTING_GROUPS:
+        if key in group_keys:
+            return title
+    return "Other"
+
+
+def placement(key: str) -> str:
+    """Where a key is actually changed — the answer the reference exists to give.
+
+    #251's tier is named inside the cell because a demoted key is still runtime-editable and still
+    env-settable; what it lost is a place on the default page, and a reader looking for a control
+    needs to know to open the Advanced card rather than conclude the key is env-only.
+    """
+    if key in DERIVED_FLAGS:
+        return "Derived at startup — nothing to set"
+    if key not in RUNTIME_SETTINGS:
+        return "Boot environment only"
+    card = card_of(key)
+    return (f"Settings page — Advanced ({card})" if key in ADVANCED_KEYS
+            else f"Settings page — {card}")
+
+
+def note_of(key: str) -> str:
+    """The one qualifier a row needs beyond its tier, or an empty cell.
+
+    `deliberate default` is the wording #303 chose for the 20 tuning keys: it says the number was
+    chosen on purpose and stops there. Calling them "tuning" would invite moving them, which is the
+    thing the guide deliberately does not do — several of these constants degrade routing when
+    changed by someone following a guide that suggested changing them.
+    """
+    if key in DERIVED_FLAGS:
+        return "startup state"
+    if key in TUNING_DEFAULTS:
+        return "deliberate default"
+    return ""
+
+
+def reference_rows() -> list[dict[str, str]]:
+    """One row per `Settings` field, in registry order, with nothing hand-copied."""
+    return [
+        {
+            "key": key,
+            "env": env_var_name(key),
+            "default": default_text(key),
+            "where": placement(key),
+            "note": note_of(key),
+            "meaning": SETTING_MEANINGS[key],
+        }
+        for key in Settings.model_fields
+    ]
+
+
+def render_reference() -> str:
+    """The two tables of `docs/settings.md`: runtime-editable first, then boot-only."""
+    rows = reference_rows()
+    runtime = [row for row in rows if row["key"] in RUNTIME_SETTINGS]
+    boot = [row for row in rows if row["key"] not in RUNTIME_SETTINGS]
+
+    def _table(entries: list[dict[str, str]]) -> list[str]:
+        lines = list(_REFERENCE_HEADER)
+        for row in entries:
+            lines.append(
+                f"| `{row['key']}` | `{row['env']}` | `{row['default']}` | {row['where']} | "
+                f"{row['note'] or '—'} | {row['meaning']} |"
+            )
+        return lines
+
+    lines = [REFERENCE_MARKER]
+    lines.append(f"## Runtime-editable settings ({len(runtime)})")
+    lines.append("")
+    lines.extend(_table(runtime))
+    lines.append("")
+    lines.append(f"## Boot-only settings ({len(boot)})")
+    lines.append("")
+    lines.append(
+        "Two of these rows are startup state rather than configuration, and say so in their Notes "
+        "cell; the rest are read once, at boot."
+    )
+    lines.append("")
+    lines.extend(_table(boot))
+    lines.append("")
+    lines.append(REFERENCE_END)
+    return "\n".join(lines)
