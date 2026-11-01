@@ -1,0 +1,1016 @@
+"""Suspending an account (#292): what it stops, what it leaves alone, and what it says.
+
+#142's "no user, no server" used to be one mechanism — write `enabled = False` on every live server
+of the account, and refuse to sign the account in. Both halves were wrong in opposite directions: the
+account lost every way to see why its fleet stopped or to reduce its own exposure, and a blanket
+write cannot be undone selectively, so a reactivation could not tell a server its owner had switched
+off from one the suspension had switched off (#194 says an enable belongs to the owner).
+
+#292 keeps the rule and changes the mechanism, and this file pins each half of the answer:
+
+* **Routing is a gate on live account state** (`proxy/eligibility.inactive_owner_ids`), so a parked
+  owner's servers leave candidacy — for the owner's own key and for every grantee — and come back on
+  their own when the account is reactivated, with the servers the owner switched off still off.
+* **Authentication answers identity, not state** (`auth/account_state.py`): a suspended account signs
+  in and keeps its admin token resolving, while `deleted_at` becomes the credential-inert rule.
+* **Writes answer state** — a server, a client key, a virtual profile, a fresh tunnel credential, an
+  enable, and administrative authority all refuse, in one sentence on both surfaces. Editing, hiding,
+  disabling, revoking and deleting stay open: that recourse is why the door stays unlocked.
+* **The router stops dialling** a parked owner's engines, without advancing their offline backoff
+  (#32), and both refresh surfaces answer 403 rather than claiming an unreachable engine.
+* **The act is recorded and announced** (#243 D, `accountedit.kind`), one event per account rather
+  than one per grantee, and a reactivation is announced as loudly as the stop.
+
+The enable/disable authority half lives in `tests/test_server_enabled.py`; the login-timing half in
+`tests/test_login_guard.py`.
+"""
+from __future__ import annotations
+
+import asyncio
+import importlib.util
+import os
+import uuid
+from pathlib import Path
+
+import pytest
+import sqlalchemy as sa
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
+from fastapi.testclient import TestClient
+from sqlalchemy import Column, DateTime, Index, Integer, MetaData, String, Table, inspect
+from sqlalchemy.engine import make_url
+from sqlalchemy.schema import CreateIndex, CreateTable
+from sqlmodel import select
+
+from llm_router.auth.account_state import (
+    DISABLED_ACCOUNT_REFUSAL,
+    DISABLED_ADMIN_REFUSAL,
+    account_may_route,
+)
+from llm_router.auth.keys import KeyPrincipal
+from llm_router.config import Settings
+from llm_router.db import get_session_factory
+from llm_router.main import app
+from llm_router.models import (
+    ACCOUNT_EDIT_KIND_DISABLED,
+    ACCOUNT_EDIT_KIND_ENABLED,
+    ACCOUNT_EDIT_KIND_REVOCATION,
+    AccountEdit,
+    ClientKey,
+    ConnectMode,
+    KeyPriority,
+    Server,
+    ServerModel,
+    ServerStatus,
+    ServerUser,
+    ShareScope,
+    User,
+    VirtualProfile,
+    account_edit_kind_label,
+    utcnow,
+)
+from llm_router.monitor.health import health_check_cycle
+from llm_router.notify import AccountDisabled, AccountEnabled
+from llm_router.notify.manager import _EVENT_FLAGS, NotificationManager
+from llm_router.proxy.discovery import discover_server
+from llm_router.proxy.eligibility import (
+    OWNER_DISABLED,
+    authorized_servers,
+    inactive_owner_ids,
+    resolve_candidates_full,
+)
+from llm_router.proxy.errors import OpenAIAPIError
+from llm_router.security import sha256_hex
+from llm_router.settings_runtime import RUNTIME_SETTINGS
+from llm_router.tunnel.endpoint import _lookup_server
+
+ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
+USER_PASS = "passw0rd123"
+DEAD_ENGINE = "http://127.0.0.1:59999"
+MODEL = "gate-model"
+
+VERSIONS_DIR = os.path.abspath(
+    os.path.join(__file__, "..", "..", "packages", "router", "alembic", "versions")
+)
+MIGRATION_FILE = "d1f4a9c7b2e8_account_edit_kind.py"
+MIGRATION_REVISION = "d1f4a9c7b2e8"
+PREVIOUS_HEAD = "c9e4a2f6d8b3"
+
+
+# --------------------------------------------------------------------------- harness
+def _login(client: TestClient, username: str, password: str) -> None:
+    client.get("/login")
+    r = client.post(
+        "/login",
+        data={"username": username, "password": password,
+              "csrf_token": client.cookies.get("lr_csrf")},
+        follow_redirects=False,
+    )
+    assert r.status_code == 303, f"sign-in failed for {username}: {r.status_code}"
+
+
+def _login_admin(client: TestClient) -> None:
+    _login(client, ADMIN_USER, ADMIN_PASS)
+
+
+def _csrf(client: TestClient) -> str:
+    client.get("/servers")
+    return client.cookies.get("lr_csrf") or ""
+
+
+def _flash_error(html: str) -> str:
+    """The error flash alone. A page-wide `in r.text` would match the tooltips on the row this test
+    is about, and the Servers card has plenty of unrelated prose about unreachable engines."""
+    marker = 'class="flash flash-error">'
+    start = html.index(marker) + len(marker)
+    return html[start:html.index("</div>", start)]
+
+
+def _user_id_by_name(username: str) -> int:
+    async def _go() -> int:
+        factory = get_session_factory()
+        async with factory() as session:
+            row = (await session.exec(select(User).where(User.username == username))).first()
+            assert row is not None and row.id is not None
+            return row.id
+
+    return asyncio.run(_go())
+
+
+def _create_user(username: str, *, is_admin: bool = False) -> int:
+    with TestClient(app) as admin:
+        _login_admin(admin)
+        r = admin.post(
+            "/admin/api/v1/users",
+            json={"username": username, "password": USER_PASS, "is_admin": is_admin},
+        )
+        assert r.status_code == 201, r.text
+        return r.json()["id"]
+
+
+def _set_state(user_id: int, *, active: bool) -> None:
+    """Suspend or lift an account through the REST half, as the bootstrap admin."""
+    with TestClient(app) as admin:
+        _login_admin(admin)
+        r = admin.patch(f"/admin/api/v1/users/{user_id}", json={"is_active": active})
+        assert r.status_code == 200, r.text
+
+
+def _seed_server(owner_id: int, *, enabled: bool = True, tunnel_token: str | None = None) -> int:
+    """A direct server with a model row, owned by `owner_id`, looking exactly like a routable one —
+    so what changes when its account is parked can only be the account. `tunnel_token` makes it a
+    tunnel row for the handshake assertion."""
+
+    async def _go() -> int:
+        factory = get_session_factory()
+        async with factory() as session:
+            srv = Server(
+                owner_id=owner_id,
+                name=f"gate-{uuid.uuid4().hex[:8]}",
+                connect_mode=ConnectMode.tunnel if tunnel_token else ConnectMode.direct,
+                engine_url=DEAD_ENGINE,
+                enabled=enabled,
+                tunnel_token_hash=sha256_hex(tunnel_token) if tunnel_token else None,
+            )
+            session.add(srv)
+            await session.commit()
+            await session.refresh(srv)
+            sid = srv.id
+            assert sid is not None
+            session.add(ServerModel(server_id=sid, model_id=MODEL))
+            await session.commit()
+            return sid
+
+    return asyncio.run(_go())
+
+
+def _share(scope: ShareScope, server_id: int, grantee_id: int | None = None) -> None:
+    async def _go() -> None:
+        factory = get_session_factory()
+        async with factory() as session:
+            srv = await session.get(Server, server_id)
+            assert srv is not None
+            srv.share_scope = scope
+            session.add(srv)
+            if grantee_id is not None:
+                session.add(ServerUser(server_id=server_id, user_id=grantee_id))
+            await session.commit()
+
+    asyncio.run(_go())
+
+
+def _raw_key(user_id: int) -> str:
+    """A client key belonging to `user_id`, minted while the account is live."""
+    raw = "sk-lr-" + uuid.uuid4().hex
+
+    async def _go() -> None:
+        factory = get_session_factory()
+        async with factory() as session:
+            session.add(ClientKey(
+                user_id=user_id, name=f"k-{uuid.uuid4().hex[:8]}",
+                key_hash=sha256_hex(raw), key_prefix="sk-lr-test",
+            ))
+            await session.commit()
+
+    asyncio.run(_go())
+    return raw
+
+
+def _key_id(user_id: int) -> int:
+    async def _go() -> int:
+        factory = get_session_factory()
+        async with factory() as session:
+            row = (await session.exec(
+                select(ClientKey).where(ClientKey.user_id == user_id)
+            )).first()
+            assert row is not None and row.id is not None
+            return row.id
+
+    return asyncio.run(_go())
+
+
+def _token_for(user_id: int) -> str:
+    """An admin API token for `user_id`, minted **while the account is live** — #292's posture is
+    that a suspension does not retire the credentials an account already holds."""
+    with TestClient(app) as admin:
+        _login_admin(admin)
+        r = admin.post("/admin/api/v1/tokens",
+                       json={"name": f"t-{uuid.uuid4().hex[:6]}", "user_id": user_id})
+        assert r.status_code == 201, r.text
+        return r.json()["token"]
+
+
+def _server_field(server_id: int, attr: str) -> object:
+    async def _go() -> object:
+        factory = get_session_factory()
+        async with factory() as session:
+            return getattr(await session.get(Server, server_id), attr)
+
+    return asyncio.run(_go())
+
+
+def _user_field(user_id: int, attr: str) -> object:
+    async def _go() -> object:
+        factory = get_session_factory()
+        async with factory() as session:
+            return getattr(await session.get(User, user_id), attr)
+
+    return asyncio.run(_go())
+
+
+def _edit_rows(user_id: int) -> list[AccountEdit]:
+    async def _go() -> list[AccountEdit]:
+        factory = get_session_factory()
+        async with factory() as session:
+            return list((await session.exec(
+                select(AccountEdit).where(AccountEdit.user_id == user_id)
+                .order_by(AccountEdit.at.desc(), AccountEdit.id.desc())
+            )).all())
+
+    return asyncio.run(_go())
+
+
+def _principal(user_id: int) -> KeyPrincipal:
+    """An inference principal for `user_id` — the same shape routing reads a resolved key into."""
+    return KeyPrincipal(
+        key_id=1, user_id=user_id, priority=KeyPriority.medium, privacy_mode=False, is_admin=False
+    )
+
+
+def _resolve(user_id: int, model: str) -> OpenAIAPIError | list[int]:
+    """What routing answers for this account right now: candidate server ids, or the error."""
+
+    async def _go() -> OpenAIAPIError | list[int]:
+        factory = get_session_factory()
+        async with factory() as session:
+            try:
+                candidates, _profile = await resolve_candidates_full(session, _principal(user_id), model)
+            except OpenAIAPIError as exc:
+                return exc
+            return [s.id for s, _sm in candidates]
+
+    return asyncio.run(_go())
+
+
+def _eligible(user_id: int) -> list[int]:
+    async def _go() -> list[int]:
+        factory = get_session_factory()
+        async with factory() as session:
+            return [s.id for s in await authorized_servers(session, _principal(user_id))]
+
+    return asyncio.run(_go())
+
+
+@pytest.fixture
+def notify_bus(monkeypatch):
+    """A notification bus whose provider records everything delivered (#243's pattern).
+
+    `emit()` only queues; delivery is the loop's pass, so a test drains the bus explicitly rather
+    than waiting on the bus's poll interval.
+    """
+    captured: list = []
+
+    class Capture:
+        name = "capture"
+
+        async def send(self, event) -> None:
+            captured.append(event)
+
+    bus = NotificationManager()
+    bus.register(Capture())  # type: ignore[arg-type]
+    monkeypatch.setattr("llm_router.notify.manager._MANAGER", bus)
+
+    class Bus:
+        events = captured
+
+        def drain(self) -> int:
+            return asyncio.run(bus.drain())
+
+    return Bus()
+
+
+# --------------------------------------------------------------------------- routing gate (#142, as #292 keeps it)
+def test_a_parked_owner_stops_its_own_key_and_every_grantee_with_owner_disabled():
+    """Every caller of a parked fleet gets the same attributable refusal, and none of them is told
+    whose account it was: the code is `owner_disabled` rather than a retryable 503, there is no
+    `Retry-After`, and the message names no account (#206). Two share shapes, because a grantee under
+    `all` and a grantee named on the server are different queries and both must lose the route."""
+    owner_name = f"gate-own-{uuid.uuid4().hex[:8]}"
+    owner = _create_user(owner_name)
+    everyone = _create_user(f"gate-all-{uuid.uuid4().hex[:8]}")
+    named = _create_user(f"gate-sp-{uuid.uuid4().hex[:8]}")
+    shared_to_all = _seed_server(owner)
+    shared_to_one = _seed_server(owner)
+    _share(ShareScope.all, shared_to_all)
+    _share(ShareScope.specific, shared_to_one, named)
+
+    assert set(_resolve(owner, MODEL)) == {shared_to_all, shared_to_one}
+    assert _resolve(everyone, MODEL) == [shared_to_all]
+    # A server shared to everyone is shared to everybody, so the named grantee's candidate list
+    # carries one public host as well as the one it was granted: two share shapes, one owner.
+    assert set(_resolve(named, MODEL)) == {shared_to_all, shared_to_one}
+
+    _set_state(owner, active=False)
+
+    for caller in (owner, everyone, named):
+        err = _resolve(caller, MODEL)
+        assert isinstance(err, OpenAIAPIError), f"caller {caller} still routed, to {err}"
+        assert err.status == 403, err.status
+        assert err.code == OWNER_DISABLED
+        assert err.err_type == "permission_error" and err.param == "model"
+        assert not err.headers, "a suspension is not load, so a retry date would be a lie"
+        assert owner_name not in err.message, "an inference error must not name an account (#206)"
+        assert "reactivate" in err.message.lower()
+
+    # The rows themselves are untouched: only the account moved.
+    for sid in (shared_to_all, shared_to_one):
+        assert _server_field(sid, "enabled") is True
+        assert _server_field(sid, "status") is not ServerStatus.degraded
+
+    _set_state(owner, active=True)
+    assert set(_resolve(owner, MODEL)) == {shared_to_all, shared_to_one}
+    assert _resolve(everyone, MODEL) == [shared_to_all]
+    # A server shared to everyone is shared to everybody, so the named grantee's candidate list
+    # carries one public host as well as the one it was granted: two share shapes, one owner.
+    assert set(_resolve(named, MODEL)) == {shared_to_all, shared_to_one}
+
+
+def test_a_model_with_one_retryable_host_still_answers_503_not_403():
+    """#64's ordering survives the split: retrying is honest while any host could still serve, so a
+    parked host alongside an engine that is merely down stays a 503 with a `Retry-After`. The caller
+    is a third account, because that is who has to be told the difference — the parked host is not
+    theirs to reactivate and the down one is not theirs to fix."""
+    parked_owner = _create_user(f"gate-mix-{uuid.uuid4().hex[:8]}")
+    down_owner = _create_user(f"gate-down-{uuid.uuid4().hex[:8]}")
+    caller = _create_user(f"gate-caller-{uuid.uuid4().hex[:8]}")
+    parked = _seed_server(parked_owner)
+    down = _seed_server(down_owner)
+    _share(ShareScope.specific, parked, caller)
+    _share(ShareScope.specific, down, caller)
+
+    async def _degrade() -> None:
+        """The other host is genuinely unavailable: a health check said degraded (#32's case)."""
+        factory = get_session_factory()
+        async with factory() as session:
+            srv = await session.get(Server, down)
+            assert srv is not None
+            srv.status = ServerStatus.degraded
+            session.add(srv)
+            await session.commit()
+
+    asyncio.run(_degrade())
+    _set_state(parked_owner, active=False)
+
+    err = _resolve(caller, MODEL)
+    assert isinstance(err, OpenAIAPIError), f"a caller of both hosts must not resolve: {err}"
+    assert err.status == 503 and err.code == "model_unavailable"
+    assert err.headers and "Retry-After" in err.headers
+
+    # Parking the *last* other host is what turns the answer into 403: nothing left to retry.
+    _set_state(down_owner, active=False)
+    err = _resolve(caller, MODEL)
+    assert isinstance(err, OpenAIAPIError) and err.status == 403 and err.code == OWNER_DISABLED
+    assert _server_field(parked, "enabled") is True and _server_field(down, "enabled") is True
+
+
+def test_disabling_writes_nothing_and_reactivation_restores_only_what_the_owner_had_enabled():
+    """The point of removing #142's cascade, as a diff on the fleet: nothing is flipped on the way in,
+    and on the way back only the servers the owner had enabled are candidates again. A server
+    switched off during the suspension stays off (#194: an enable is the owner's call)."""
+    owner = f"gate-rest-{uuid.uuid4().hex[:8]}"
+    uid = _create_user(owner)
+    on = _seed_server(uid, enabled=True)
+    off = _seed_server(uid, enabled=False)
+    key = _raw_key(uid)
+
+    assert on in _eligible(uid) and off not in _eligible(uid)
+    _set_state(uid, active=False)
+
+    assert _server_field(on, "enabled") is True and _server_field(off, "enabled") is False
+    assert _eligible(uid) == []
+
+    # The owner's client key stops authenticating on this worker immediately (#168 gap 4), with the
+    # generic answer: whoever holds the key is not told an account was suspended.
+    with TestClient(app) as c:
+        assert c.get("/v1/models", headers={"Authorization": f"Bearer {key}"}).status_code == 401
+
+    # The owner signs in during the suspension and manages what they own.
+    with TestClient(app) as c:
+        _login(c, owner, USER_PASS)
+        assert c.get("/keys").status_code == 200
+
+    _set_state(uid, active=True)
+    assert _eligible(uid) == [on], "a reactivation restores routing with no enable call"
+    assert _server_field(off, "enabled") is False
+
+
+# --------------------------------------------------------------------------- the door answers identity
+def test_a_suspended_account_signs_in_and_a_deleted_one_does_not():
+    """#292's posture: a suspension is a suspension, not an evaporation. The tombstone is the
+    credential-inert rule, so `deleted_at` is what refuses — not `is_active`, which a suspension also
+    clears. #294's self-deletion is only reachable because of this."""
+    suspended = f"gate-susp-{uuid.uuid4().hex[:8]}"
+    uid = _create_user(suspended)
+    _set_state(uid, active=False)
+
+    with TestClient(app) as c:
+        _login(c, suspended, USER_PASS)  # asserts the 303
+        assert c.get("/servers").status_code == 200
+        assert c.get("/keys").status_code == 200
+        assert c.get("/profile").status_code == 200
+        me = c.get("/admin/api/v1/me")
+        assert me.status_code == 200 and me.json()["username"] == suspended
+        # The banner is on every page, or an owner reads an unchanged Servers page as a broken engine.
+        assert "Your account is deactivated" in c.get("/servers").text
+
+    deleted_name = f"gate-del-{uuid.uuid4().hex[:8]}"
+    doomed = _create_user(deleted_name)
+    with TestClient(app) as admin:
+        _login_admin(admin)
+        assert admin.delete(f"/admin/api/v1/users/{doomed}").status_code == 204
+
+    with TestClient(app) as c:
+        c.get("/login")
+        r = c.post("/login", data={"username": deleted_name, "password": USER_PASS,
+                                   "csrf_token": c.cookies.get("lr_csrf")},
+                   follow_redirects=False)
+        assert r.status_code == 401, "a tombstoned account must not sign in"
+        assert c.get("/admin/api/v1/me").status_code == 401
+
+
+def test_an_admin_token_keeps_resolving_for_a_suspended_account():
+    """The bearer half of the same decision: identity stays, so `/me` answers; the write gates and
+    administrative authority are what refuse. A deleted account answers 401, because that is the
+    credential-inert rule."""
+    uid = _create_user(f"gate-bearer-{uuid.uuid4().hex[:8]}")
+    token = _token_for(uid)
+    assert _me_status(token) == 200, "a live account's token must resolve"
+
+    _set_state(uid, active=False)
+    assert _me_status(token) == 200  # who you are is not revoked by a suspension
+    with TestClient(app) as c:
+        c.headers["Authorization"] = f"Bearer {token}"
+        assert c.get("/admin/api/v1/servers").status_code == 200
+        assert c.get("/admin/api/v1/users").status_code == 403
+
+    _set_state(uid, active=True)
+    assert _me_status(token) == 200
+
+
+def _me_status(token: str) -> int:
+    with TestClient(app) as c:
+        return c.get("/admin/api/v1/me", headers={"Authorization": f"Bearer {token}"}).status_code
+
+
+def test_a_deleted_account_s_token_is_inert():
+    uid = _create_user(f"gate-bearer2-{uuid.uuid4().hex[:8]}")
+    token = _token_for(uid)
+    assert _me_status(token) == 200
+    with TestClient(app) as admin:
+        _login_admin(admin)
+        assert admin.delete(f"/admin/api/v1/users/{uid}").status_code == 204
+    assert _me_status(token) == 401
+
+
+# --------------------------------------------------------------------------- writes answer state
+def test_a_suspended_account_cannot_create_anything_and_every_surface_says_why():
+    """One sentence on both surfaces (#292's rule that a browser and an API must not tell two stories
+    about the same flag): servers, keys, profiles, a fresh tunnel credential, an enable."""
+    owner = f"gate-no-create-{uuid.uuid4().hex[:8]}"
+    uid = _create_user(owner)
+    token = _token_for(uid)
+    tunnel_sid = _seed_server(uid, tunnel_token="t-old")
+    _set_state(uid, active=False)
+
+    with TestClient(app) as c:
+        c.headers["Authorization"] = f"Bearer {token}"
+        assert c.get("/admin/api/v1/me").status_code == 200  # identity survives
+        for route, body in (
+            ("/admin/api/v1/servers", {"name": "nope", "engine_url": DEAD_ENGINE}),
+            ("/admin/api/v1/keys", {"name": "nope"}),
+            ("/admin/api/v1/virtual", {"name": "nope", "entries": []}),
+        ):
+            r = c.post(route, json=body)
+            assert r.status_code == 403, f"{route} answered {r.status_code}: {r.text}"
+            assert "deactivated" in r.json()["detail"] and "#292" in r.json()["detail"]
+        # A fresh tunnel credential is a mint, so it refuses too — and the agent's old token still
+        # works (#245), which is exactly why a parked account must not be able to replace it.
+        reg = c.post(f"/admin/api/v1/servers/{tunnel_sid}/regenerate-token")
+        assert reg.status_code == 403 and "deactivated" in reg.json()["detail"]
+        assert c.post(f"/admin/api/v1/servers/{tunnel_sid}/enable").status_code == 409
+
+    with TestClient(app) as c:
+        _login(c, owner, USER_PASS)
+        for path, fields in (
+            ("/servers", {"name": "nope", "engine_url": DEAD_ENGINE, "connect_mode": "direct"}),
+            ("/keys", {"name": "nope"}),
+            ("/virtual", {"name": "nope", "entries": ""}),
+            (f"/servers/{tunnel_sid}/regenerate", {}),
+        ):
+            r = c.post(path, data={**fields, "csrf_token": _csrf(c)}, follow_redirects=True)
+            assert "Your account is deactivated" in r.text, f"{path}: {r.text[:300]}"
+
+    # Nothing was created by any of the refusals: one server (the seeded tunnel row), no key, no pool.
+    async def _counts() -> tuple[int, int, int]:
+        factory = get_session_factory()
+        async with factory() as session:
+            servers = await session.scalar(
+                sa.select(sa.func.count()).select_from(Server).where(Server.owner_id == uid)
+            )
+            keys = await session.scalar(
+                sa.select(sa.func.count()).select_from(ClientKey).where(ClientKey.user_id == uid)
+            )
+            pools = await session.scalar(
+                sa.select(sa.func.count()).select_from(VirtualProfile).where(
+                    VirtualProfile.owner_id == uid
+                )
+            )
+            return int(servers or 0), int(keys or 0), int(pools or 0)
+
+    assert asyncio.run(_counts()) == (1, 0, 0)
+
+
+def test_a_suspended_account_still_edits_hides_disables_revokes_and_deletes():
+    """The recourse the ticket exists to keep: an admin flipping one flag must not strip somebody of
+    control over their own machines, and must not leave a tunnel token they cannot revoke."""
+    owner = f"gate-recourse-{uuid.uuid4().hex[:8]}"
+    uid = _create_user(owner)
+    sid = _seed_server(uid, tunnel_token="t-mine")
+    _raw_key(uid)
+    key_id = _key_id(uid)
+    _set_state(uid, active=False)
+
+    with TestClient(app) as c:
+        _login(c, owner, USER_PASS)
+        patch = c.patch(f"/admin/api/v1/servers/{sid}", json={"display_name": "still mine"})
+        assert patch.status_code == 200 and patch.json()["display_name"] == "still mine"
+        assert c.patch(f"/admin/api/v1/servers/{sid}", json={"share_scope": "owner"}).status_code == 200
+        assert c.post(f"/admin/api/v1/servers/{sid}/disable").status_code == 200
+        assert c.delete(f"/admin/api/v1/keys/{key_id}").status_code == 204
+        assert c.post(f"/admin/api/v1/servers/{sid}/revoke").status_code == 200
+        # Deleting their own server is theirs too — and #294's self-deletion rides the same door.
+        assert c.post(f"/servers/{sid}/delete", data={"csrf_token": _csrf(c)},
+                      follow_redirects=False).status_code == 303
+
+    assert _server_field(sid, "deleted_at") is not None
+    assert _user_field(uid, "is_active") is False  # they cannot reactivate themselves
+
+
+def test_a_suspended_admin_keeps_its_own_pages_and_loses_the_operators_ones():
+    """Administrative authority is the router's, not the account's (#292). The last-active-admin
+    guard means this can never be the router's lockout, so both surfaces can refuse honestly, and the
+    nav hides what the routes would answer."""
+    admin_name = f"gate-admin2-{uuid.uuid4().hex[:8]}"
+    uid = _create_user(admin_name, is_admin=True)
+    token = _token_for(uid)
+    _set_state(uid, active=False)
+
+    with TestClient(app) as c:
+        c.headers["Authorization"] = f"Bearer {token}"
+        assert c.get("/admin/api/v1/me").status_code == 200
+        assert c.get("/admin/api/v1/servers").status_code == 200
+        assert c.get("/admin/api/v1/keys").status_code == 200
+        for route in ("/admin/api/v1/users", "/admin/api/v1/settings", "/admin/api/v1/config"):
+            r = c.get(route)
+            assert r.status_code == 403, f"{route} answered {r.status_code}"
+            assert "administrative authority is suspended" in r.json()["detail"]
+
+    with TestClient(app) as c:
+        _login(c, admin_name, USER_PASS)
+        for path in ("/servers", "/keys", "/virtual", "/profile"):
+            assert c.get(path).status_code == 200, f"{path} refused a suspended admin"
+        for path in ("/users", "/settings"):
+            r = c.get(path, follow_redirects=True)
+            assert "administrative authority is suspended" in r.text, f"{path}: {r.text[:300]}"
+        page = c.get("/servers").text
+        assert 'href="/users"' not in page and 'href="/settings"' not in page
+
+
+def test_a_parked_account_cannot_be_handed_a_new_admin_token():
+    """#60's least-privilege mint refuses a parked target with 403 rather than minting a credential
+    that authenticates into an account whose every write refuses. A deleted target is still 404:
+    absent and parked are different facts."""
+    uid = _create_user(f"gate-mint-{uuid.uuid4().hex[:8]}")
+    _set_state(uid, active=False)
+    with TestClient(app) as admin:
+        _login_admin(admin)
+        r = admin.post("/admin/api/v1/tokens", json={"name": "late", "user_id": uid})
+        assert r.status_code == 403 and "deactivated" in r.json()["detail"]
+
+    doomed = _create_user(f"gate-mint2-{uuid.uuid4().hex[:8]}")
+    with TestClient(app) as admin:
+        _login_admin(admin)
+        assert admin.delete(f"/admin/api/v1/users/{doomed}").status_code == 204
+        assert admin.post(
+            "/admin/api/v1/tokens", json={"name": "x", "user_id": doomed}
+        ).status_code == 404
+
+
+# --------------------------------------------------------------------------- the router stops dialling
+def test_the_health_cycle_skips_a_parked_owner_without_advancing_its_backoff():
+    """#32's backoff belongs to an engine's unavailability. A suspension says nothing about the
+    machine, so parking an account must not leave its fleet answering `Retry-After` after an
+    administrator un-parks it — while a genuinely disabled server still grows its backoff."""
+    uid = _create_user(f"gate-health-{uuid.uuid4().hex[:8]}")
+    parked = _seed_server(uid)
+    disabled = _seed_server(uid, enabled=False)
+    _set_state(uid, active=False)
+
+    asyncio.run(health_check_cycle())
+    assert _server_field(parked, "backoff_attempt") == 0, "a suspension advanced an engine's backoff"
+    assert _server_field(parked, "status") is not ServerStatus.degraded
+    assert _server_field(disabled, "backoff_attempt") == 0  # not visited either: the owner is parked
+
+    _set_state(uid, active=True)
+    asyncio.run(health_check_cycle())
+    assert _server_field(disabled, "backoff_attempt") == 1, "#32: a disabled server still grows"
+
+
+def test_discovery_dials_nothing_for_a_parked_owner_and_refresh_answers_403():
+    """A suspension is not an outage, so neither surface may claim the engine failed to answer.
+    Discovery returns False before contacting anything, leaving status and cached models as they
+    were, and both refresh surfaces name the account state instead of "unreachable"."""
+    owner = f"gate-probe-{uuid.uuid4().hex[:8]}"
+    uid = _create_user(owner)
+    sid = _seed_server(uid)
+    token = _token_for(uid)
+    _set_state(uid, active=False)
+
+    assert asyncio.run(discover_server(sid, force_reprobe=True)) is False
+    assert _server_field(sid, "status") is not ServerStatus.degraded
+    assert _server_field(sid, "engine_type") is None
+
+    with TestClient(app) as c:
+        _login_admin(c)
+        r = c.post(f"/admin/api/v1/servers/{sid}/refresh")
+        assert r.status_code == 403 and "deactivated" in r.json()["detail"]
+        assert "does not probe" in r.json()["detail"]
+
+    with TestClient(app) as o:
+        _login(o, owner, USER_PASS)
+        r = o.post(f"/servers/{sid}/refresh", data={"csrf_token": _csrf(o)}, follow_redirects=True)
+        flash = _flash_error(r.text)
+        assert "the account that owns" in flash and "does not probe" in flash
+        assert "unreachable" not in flash, "the refusal must not blame the engine for the account"
+
+    with TestClient(app) as c:
+        c.headers["Authorization"] = f"Bearer {token}"
+        row = c.get(f"/admin/api/v1/servers/{sid}").json()
+        assert row["owner_active"] is False and row["routable"] is False
+
+
+def test_a_parked_owner_s_tunnel_agent_still_connects_but_serves_nothing():
+    """#245's answer, unchanged by #292: the handshake consults `deleted_at` only, so a parked
+    account's agent keeps its socket and its reconnects — routing is what goes quiet, not the
+    connection. Pinning the handshake's own lookup keeps this honest about which predicate it uses."""
+    uid = _create_user(f"gate-tunnel-{uuid.uuid4().hex[:8]}")
+    sid = _seed_server(uid, tunnel_token="t-live")
+    _set_state(uid, active=False)
+
+    assert _eligible(uid) == []
+
+    async def _handshake() -> int | None:
+        server = await _lookup_server("t-live")
+        return server.id if server is not None else None
+
+    assert asyncio.run(_handshake()) == sid, "a suspension must not cut the agent off"
+    assert _server_field(sid, "tunnel_token_hash") is not None, "the token is not revoked by a suspension"
+
+
+# --------------------------------------------------------------------------- record and announcement (#243 D)
+def test_a_foreign_suspension_is_recorded_once_and_names_the_shared_routes(notify_bus):
+    """One event per account, not one per grantee: a fleet shared with several accounts must not
+    produce several notifications about one act, and the owner needs the counts and the shared
+    names — and no secrets (#243 D's shape, #288's discipline)."""
+    uid = _create_user(f"gate-notify-{uuid.uuid4().hex[:8]}")
+    grantee_a = _create_user(f"gate-g1-{uuid.uuid4().hex[:8]}")
+    grantee_b = _create_user(f"gate-g2-{uuid.uuid4().hex[:8]}")
+    shared_all = _seed_server(uid)
+    shared_named = _seed_server(uid)
+    private = _seed_server(uid)
+    _share(ShareScope.all, shared_all)
+    _share(ShareScope.specific, shared_named, grantee_a)
+    _share(ShareScope.specific, shared_named, grantee_b)
+    _share(ShareScope.owner, private)
+    _raw_key(uid)
+    _raw_key(uid)
+
+    _set_state(uid, active=False)
+    assert notify_bus.drain() == 1, "one event per account, whatever the grantee count"
+    event = notify_bus.events[0]
+    assert isinstance(event, AccountDisabled) and event.event_name == "account_disabled"
+    payload = event.payload()
+    assert payload["keys"] == 2 and payload["servers"] == 3
+    assert sorted(payload["shared_servers"]) == sorted(
+        [str(_server_field(shared_all, "name")), str(_server_field(shared_named, "name"))]
+    )
+    assert "deactivated by admin" in event.headline() and ADMIN_USER in event.headline()
+    assert "stopped shared routes" in event.headline()
+    assert str(_server_field(private, "name")) not in event.headline(), \
+        "a server nobody was sharing is not a stopped shared route"
+    for text in (event.headline(), str(payload)):
+        assert "sk-lr" not in text and "sha256" not in text.lower(), "a notification is not a leak"
+
+    rows = _edit_rows(uid)
+    assert rows and rows[0].kind == ACCOUNT_EDIT_KIND_DISABLED
+    assert rows[0].actor_name == ADMIN_USER
+
+
+def test_the_lift_is_announced_too_and_counts_only_what_actually_came_back(notify_bus):
+    """The fix has to be as visible as the stop: nothing has to be re-enabled by hand, so an owner
+    whose fleet starts answering again sees no action of their own in front of it unless the event
+    says what came back — and the servers they switched off are not counted."""
+    uid = _create_user(f"gate-lift-{uuid.uuid4().hex[:8]}")
+    _seed_server(uid, enabled=True)
+    _seed_server(uid, enabled=False)
+    _raw_key(uid)
+    _set_state(uid, active=False)
+    notify_bus.drain()
+
+    _set_state(uid, active=True)
+    assert notify_bus.drain() == 1
+    event = notify_bus.events[-1]
+    assert isinstance(event, AccountEnabled) and event.event_name == "account_enabled"
+    assert event.payload()["servers"] == 1 and event.payload()["keys"] == 1
+    assert "can route again" in event.headline()
+    assert _edit_rows(uid)[0].kind == ACCOUNT_EDIT_KIND_ENABLED
+
+
+def test_a_self_inflicted_act_records_nothing_and_the_last_admin_cannot_be_parked(notify_bus):
+    """A self-inflicted change has nobody to tell (#288's rule, kept for #292's acts) — and the
+    last-active-admin guard is what makes `require_admin`'s refusal safe rather than a lockout."""
+    uid = _user_id_by_name(ADMIN_USER)
+    with TestClient(app) as c:
+        _login_admin(c)
+        r = c.patch(f"/admin/api/v1/users/{uid}", json={"is_active": False})
+        assert r.status_code == 409 and "last active admin" in r.json()["detail"].lower()
+    assert notify_bus.drain() == 0
+    assert _edit_rows(uid) == []
+
+
+def test_the_history_route_and_the_pages_word_each_act_from_the_row(notify_bus):
+    """`kind` is the only thing that lets three acts read as three sentences (#285's discipline
+    applied to the trail). A row that never recorded one says "act not recorded" and is not guessed
+    at (#66)."""
+    uid = _create_user(f"gate-history-{uuid.uuid4().hex[:8]}")
+    _seed_server(uid)
+    _set_state(uid, active=False)
+    notify_bus.drain()
+
+    with TestClient(app) as admin:
+        _login_admin(admin)
+        rows = admin.get(f"/admin/api/v1/users/{uid}/edits").json()
+        assert rows[0]["kind"] == ACCOUNT_EDIT_KIND_DISABLED
+        assert rows[0]["kind_label"] == "account deactivated"
+        assert any("server(s)" in change for change in rows[0]["changes"])
+        assert "account deactivated" in admin.get("/users").text
+
+    async def _insert_legacy() -> None:
+        """A row in the shape #288 left behind: no kind, and an actor who may since have moved."""
+        factory = get_session_factory()
+        async with factory() as session:
+            actor = (await session.exec(select(User).where(User.username == ADMIN_USER))).first()
+            assert actor is not None and actor.id is not None
+            session.add(AccountEdit(
+                user_id=uid, actor_id=actor.id, actor_name="somebody", changes_json="[]",
+            ))
+            await session.commit()
+
+    asyncio.run(_insert_legacy())
+    assert account_edit_kind_label(None) == "act not recorded"
+    assert account_edit_kind_label(ACCOUNT_EDIT_KIND_REVOCATION) == "credentials revoked"
+    with TestClient(app) as admin:
+        _login_admin(admin)
+        rows = admin.get(f"/admin/api/v1/users/{uid}/edits").json()
+        legacy = [row for row in rows if row["kind"] is None]
+        assert legacy and legacy[0]["kind_label"] == "act not recorded"
+        page = admin.get("/users").text
+        assert "act not recorded" in page
+
+
+# --------------------------------------------------------------------------- the schema half
+def _migration_module():
+    spec = importlib.util.spec_from_file_location(
+        "account_edit_kind_migration", os.path.join(VERSIONS_DIR, MIGRATION_FILE)
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_revision_extends_the_chain_without_forking_it():
+    module = _migration_module()
+    assert module.revision == MIGRATION_REVISION
+    assert module.down_revision == PREVIOUS_HEAD
+
+
+def test_the_revision_adds_a_nullable_kind_and_keeps_the_history_indexes(tmp_path):
+    """Round-trip on the revision's own body: a `accountedit` as #288 left it, with one legacy row.
+
+    The column arrives nullable with no default — a default would relabel every existing #288
+    revocation as an account act — and the batched copy-recreate must leave the three indexes
+    #288 created serving the history query. That is why the revision does not re-assert them:
+    Alembic reflects this table's own indexes and rebuilds them, and a revision that added them
+    again would only put skip noise in a clean run's output (#257's rule).
+    """
+    module = _migration_module()
+    engine = sa.create_engine(make_url(f"sqlite:///{tmp_path / 'history.db'}"))
+    meta = MetaData()
+    legacy = Table(
+        "accountedit", meta,
+        Column("id", Integer, primary_key=True),
+        Column("user_id", Integer, nullable=False),
+        Column("actor_id", Integer, nullable=False),
+        Column("actor_name", String, nullable=False),
+        Column("changes_json", String, nullable=False),
+        Column("at", DateTime, nullable=False),
+    )
+    history = Index("ix_accountedit_user_at", legacy.c.user_id, legacy.c.at)
+    indexes = [
+        Index("ix_accountedit_actor_id", legacy.c.actor_id),
+        Index("ix_accountedit_user_id", legacy.c.user_id),
+        history,
+    ]
+    with engine.begin() as conn:
+        conn.execute(CreateTable(legacy))
+        for index in indexes:  # CreateTable does not emit secondary indexes
+            conn.execute(CreateIndex(index))
+        conn.execute(legacy.insert().values(
+            id=1, user_id=1, actor_id=2, actor_name="admin", changes_json="[]",
+            at=utcnow().replace(microsecond=0),
+        ))
+
+    def names(conn) -> set[str]:
+        return {i["name"] for i in inspect(conn).get_indexes("accountedit")}
+
+    with engine.connect() as conn:
+        assert names(conn) == {"ix_accountedit_actor_id", "ix_accountedit_user_id",
+                               "ix_accountedit_user_at"}, "the fixture is not #288's schema"
+        with Operations.context(MigrationContext.configure(conn)):
+            module.upgrade()
+        conn.commit()
+        columns = {c["name"]: c for c in inspect(conn).get_columns("accountedit")}
+        assert "kind" in columns
+        assert columns["kind"]["nullable"] is True, "a default would rewrite existing rows"
+        assert conn.execute(sa.text("SELECT kind FROM accountedit WHERE id = 1")).scalar() is None
+        assert names(conn) == {"ix_accountedit_actor_id", "ix_accountedit_user_id",
+                               "ix_accountedit_user_at"}, \
+            "the history query lost an index to the copy-recreate"
+        assert conn.execute(sa.text(
+            "SELECT count(*) FROM accountedit WHERE user_id = 1 ORDER BY at DESC"
+        )).scalar() == 1
+
+        with Operations.context(MigrationContext.configure(conn)):
+            module.downgrade()
+        conn.commit()
+        assert "kind" not in {c["name"] for c in inspect(conn).get_columns("accountedit")}
+        assert conn.execute(sa.text("SELECT count(*) FROM accountedit")).scalar() == 1
+
+
+# --------------------------------------------------------------------------- the one rule, both shapes
+def test_the_predicate_says_no_to_a_row_it_cannot_read():
+    """Every caller of `account_may_route` is deciding whether to *allow* something, so a row that
+    cannot be read must never become an accidental yes — and a tombstone counts whatever its flag
+    says, because deletion clears `is_active` and a row anonymized by hand may not."""
+    assert account_may_route(None) is False
+    assert account_may_route(User(username="u", password_hash="h", is_active=True)) is True
+    assert account_may_route(User(username="u", password_hash="h", is_active=False)) is False
+    assert account_may_route(
+        User(username="u", password_hash="h", is_active=True, deleted_at=utcnow())
+    ) is False
+
+
+def test_the_bulk_gate_and_the_row_guard_agree_about_which_account_is_live():
+    """#292's rule against two definitions, tested as an equivalence rather than asserted as a comment.
+
+    `eligibility.inactive_owner_ids` is the SQL mirror of `account_may_route` — one query per request
+    against a per-row Python check. Two ways to spell "this account is live" is how an account ends up
+    routable in one path and parked in another, so every state an account can be in must read the same
+    way to both, including the shape the predicate spells out for: a tombstoned row whose flag is still
+    set.
+    """
+    live = _create_user(f"gate-eq-live-{uuid.uuid4().hex[:8]}")
+    parked = _create_user(f"gate-eq-park-{uuid.uuid4().hex[:8]}")
+    doomed = _create_user(f"gate-eq-del-{uuid.uuid4().hex[:8]}")
+    anonymized = _create_user(f"gate-eq-half-{uuid.uuid4().hex[:8]}")
+    _set_state(parked, active=False)
+    with TestClient(app) as admin:
+        _login_admin(admin)
+        assert admin.delete(f"/admin/api/v1/users/{doomed}").status_code == 204
+
+    async def _tombstone_without_clearing_the_flag() -> None:
+        """Not reachable through the API — a delete clears both — but reachable through a hand-edited
+        or future-state row, which is why the predicate names both conditions instead of one."""
+        factory = get_session_factory()
+        async with factory() as session:
+            row = await session.get(User, anonymized)
+            assert row is not None
+            row.deleted_at = utcnow()
+            session.add(row)
+            await session.commit()
+
+    asyncio.run(_tombstone_without_clearing_the_flag())
+
+    async def _go() -> None:
+        factory = get_session_factory()
+        async with factory() as session:
+            inactive = await inactive_owner_ids(session)
+            for user_id in (live, parked, doomed, anonymized):
+                user = await session.get(User, user_id)
+                assert (user_id in inactive) is (not account_may_route(user)), \
+                    f"account {user_id} is live to one shape and parked to the other"
+
+    asyncio.run(_go())
+
+
+def test_the_ticket_adds_no_setting_and_no_notification_switch():
+    """Nothing in #292 is configurable: a suspension that could be switched off from Settings is not a
+    suspension, and an announcement an administrator could mute from the page that performs the act is
+    not an announcement (#288's and #279's reasoning, kept for #292's events).
+
+    So the settings-count signposts stay true untouched (#242's currency assertion, asserted here
+    because this ticket promised to add no field), and neither account-act event joins `_EVENT_FLAGS`.
+    """
+    fields, runtime = len(Settings.model_fields), len(RUNTIME_SETTINGS)
+    assert (fields, runtime) == (106, 82)
+    repo = Path(__file__).resolve().parents[1]
+    assert f"Of the {fields} settings fields, {runtime} are runtime-editable" in \
+        (repo / "docs" / "deployment.md").read_text(encoding="utf-8")
+    assert f"{runtime} of the {fields} settings fields" in \
+        (repo / "docs" / "admin-api.md").read_text(encoding="utf-8")
+    assert "account_disabled" not in _EVENT_FLAGS and "account_enabled" not in _EVENT_FLAGS
+
+
+def test_the_refusal_sentences_name_the_ticket_and_the_recourse():
+    """One sentence, both surfaces, and it has to answer three questions at once (#292): what state the
+    account is in, what that state stops, and who can change it."""
+    for sentence in (DISABLED_ACCOUNT_REFUSAL, DISABLED_ADMIN_REFUSAL):
+        assert "#292" in sentence
+    assert "edit, hide, disable, revoke and delete" in DISABLED_ACCOUNT_REFUSAL
+    assert "administrator" in DISABLED_ACCOUNT_REFUSAL
+    assert "administrative authority is suspended" in DISABLED_ADMIN_REFUSAL
+
+
+def test_the_documented_rules_match_the_code():
+    """`docs/security.md` §4 and §2, `docs/api.md` §7 and `docs/admin-api.md` state this posture to
+    operators; if the answer changes, the sentence has to change with it (#288's pattern)."""
+    root = Path(__file__).resolve().parents[1]
+    security = (root / "docs" / "security.md").read_text(encoding="utf-8")
+    section = security.split("### What suspending an account stops, and what it does not (#292)")[1]
+    assert "gate on live account state" in section
+    assert "account_may_route" in section
+    assert "`403 owner_disabled`" in section
+    assert "without advancing the offline backoff" in section
+    assert "credential-inert" in section
+    assert "#294" in section  # the self-delete this door makes reachable
+
+    api = (root / "docs" / "api.md").read_text(encoding="utf-8")
+    assert "`owner_disabled` | 403" in api
+
+    admin_api = (root / "docs" / "admin-api.md").read_text(encoding="utf-8")
+    assert "No server row is touched" in admin_api
+    assert "account_disabled" in admin_api and "account_enabled" in admin_api
+    # A parked target is refused a mint rather than given a credential it cannot use.
+    assert "403` (#292)" in admin_api

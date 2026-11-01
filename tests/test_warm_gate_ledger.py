@@ -48,9 +48,9 @@ PREVIOUS_HEAD = "a9c4e6b2d8f3"
 # #208's `auth_source` column, #234 Part 2's `gap_reason` on top of it, #276's
 # `user.sessions_invalidated_at` above those, #288's `credentials_invalidated_at` plus the
 # `accountedit` table above that, #284's `server.insecure_transport` above that, #285's
-# `serveredit.source` above that, and #255's single-model provenance columns above that. The check
-# below is about staying single-headed, not about which ticket wrote the last revision, so it names
-# the head it expects.
+# `serveredit.source` above that, #255's single-model provenance columns above that, and #292's
+# `accountedit.kind` above that. The check below is about staying single-headed, not about which
+# ticket wrote the last revision, so it names the head it expects.
 AUTH_SOURCE_REVISION = "e7b2d5a8c3f1"
 GAP_REVISION = "f8a2c5d9b3e1"
 SESSION_REVISION = "f9b4d6e0a2c3"
@@ -60,7 +60,10 @@ EDIT_SOURCE_REVISION = "b7d2f1a8c3e6"
 # #255: `server.single_model_human_set_at` / `_inferred_at` / `_evidence`, and `serveredit.actor_id`
 # made nullable so a router-authored verdict row can name the router rather than a person.
 INFERENCE_REVISION = "c9e4a2f6d8b3"
-HEAD_REVISION = INFERENCE_REVISION
+# #292: `accountedit.kind`, nullable, so the three administrator acts a history row can record are
+# readable as three sentences instead of being guessed at.
+ACCOUNT_KIND_REVISION = "d1f4a9c7b2e8"
+HEAD_REVISION = ACCOUNT_KIND_REVISION
 
 
 def _login(client: TestClient) -> None:
@@ -179,6 +182,8 @@ def test_the_migration_is_the_single_head_of_the_chain():
     assert revisions[TRANSPORT_REVISION] == REVOCATION_REVISION, "#284 did not extend #288's revision"
     assert revisions[EDIT_SOURCE_REVISION] == TRANSPORT_REVISION, "#285 did not extend #284's revision"
     assert revisions[INFERENCE_REVISION] == EDIT_SOURCE_REVISION, "#255 did not extend #285's revision"
+    assert revisions[ACCOUNT_KIND_REVISION] == INFERENCE_REVISION, \
+        "#292 did not extend #255's revision"
 
 
 def test_a_database_written_before_the_column_upgrades_to_rows_that_read_null(tmp_path):

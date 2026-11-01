@@ -20,7 +20,8 @@ from sqlalchemy import delete
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from ..auth.deps import require_user
+from ..auth.account_state import account_may_route
+from ..auth.deps import require_active_account, require_user
 from ..auth.tokens import generate_tunnel_token, hash_token
 from ..command import container_name, generate_docker_command, tunnel_ws_url
 from ..config import get_settings
@@ -83,13 +84,18 @@ def _selection_list(server: Server) -> list[str]:
     return [str(x) for x in raw] if isinstance(raw, list) else []
 
 
-def _to_out(server: Server, model_count: int) -> ServerOut:
+def _to_out(server: Server, model_count: int, *, owner_active: bool) -> ServerOut:
     online = registry.is_online(server.id)
     # Live mirrors eligibility (_is_live): a tunnel server is live only with an online agent
     # connection; a direct server is live unless it is degraded. `routable` is the confirm
-    # signal an agent polls for (#61): enabled + live + at least one *available* model (#99).
+    # signal an agent polls for (#61): enabled + live + at least one *available* model (#99) + an
+    # owner whose account may route (#292). `owner_active` is a required parameter for the same
+    # reason `is_live` takes one — a default of True would let a caller that never looked at the
+    # account report a parked server as routable.
     live = online if server.connect_mode == ConnectMode.tunnel else server.status != ServerStatus.degraded
-    routable = bool(server.enabled and live and model_count > 0 and server.deleted_at is None)
+    routable = bool(
+        owner_active and server.enabled and live and model_count > 0 and server.deleted_at is None
+    )
     return ServerOut(
         id=server.id,
         name=server.name,
@@ -134,7 +140,27 @@ def _to_out(server: Server, model_count: int) -> ServerOut:
         # OpenAI routing fallback, and reporting a fallback as knowledge is how "nobody has asked"
         # reads as "we know it cannot speak Anthropic".
         protocols=sorted(stored_protocols(server.protocols_json)),
+        owner_active=owner_active,
     )
+
+
+async def _owner_active(db: AsyncSession, server: Server) -> bool:
+    """Whether this server's owner is an account that may route (#292).
+
+    The single-row shape of the routing gate, for the responses that describe one server. It reads
+    through the same predicate as everything else (#292's rule against two definitions of a live
+    account), so `routable` here cannot disagree with what `authorized_servers` actually admits.
+    """
+    return account_may_route(await db.get(User, server.owner_id))
+
+
+async def _owner_active_map(db: AsyncSession, servers: list[Server]) -> dict[int, bool]:
+    """The same answers for a whole list, in one query rather than one per row (#292)."""
+    owner_ids = {s.owner_id for s in servers if s.owner_id is not None}
+    if not owner_ids:
+        return {}
+    rows = (await db.exec(select(User).where(User.id.in_(owner_ids)))).all()
+    return {u.id: account_may_route(u) for u in rows}
 
 
 async def _model_count(db: AsyncSession, server: Server) -> int:
@@ -198,7 +224,7 @@ def _validate_direct_url(engine_url: str) -> EngineUrlVerdict:
 async def create_server(
     payload: ServerCreate,
     request: Request,
-    user: User = Depends(require_user),
+    user: User = Depends(require_active_account),
     db: AsyncSession = Depends(session_scope),
 ) -> ServerCreated:
     """Register an inference server under the calling account and start the router's relationship to it.
@@ -224,6 +250,11 @@ async def create_server(
     #139 shape single-model admission, model availability and the nested-router gate. What the engine
     speaks is not a creation field: `protocols` was removed (#239) and asking for it is a 422, so the
     new server reports its wire protocols as unknown until discovery probes it.
+
+    403 when the calling account is deactivated (#292). Registering a server is the router agreeing to
+    talk to a new machine and, in tunnel mode, handing out a credential to run something — a suspended
+    account may not do either. Its existing servers stay editable, shareable and deletable underneath
+    that refusal; only creating is gated.
 
     Every secret in this response is shown once: capture `tunnel_token` and `docker_command` now, they
     cannot be re-read. `upstream_api_key` is stored encrypted and never returned by any read. A lost
@@ -315,7 +346,11 @@ async def create_server(
         await db.refresh(server)
 
     model_count = await _model_count(db, server)
-    return ServerCreated(**_to_out(server, model_count).model_dump(), tunnel_token=token, docker_command=command)
+    return ServerCreated(
+        **_to_out(server, model_count, owner_active=await _owner_active(db, server)).model_dump(),
+        tunnel_token=token,
+        docker_command=command,
+    )
 
 
 @router.get("", response_model=list[ServerOut])
@@ -332,12 +367,15 @@ async def list_servers(
     `deleted: true` instead of silently vanishing from a fleet audit. Each row reports the live routing
     picture rather than just the stored columns: `online` is an agent socket connected (tunnel) or the
     server not degraded (direct), `routable` is the confirm signal an agent polls — enabled **and**
-    live **and** at least one *available* model (#99) — and `model_count` is counted through the
+    live **and** at least one *available* model (#99) **and** an owner whose account may route (#292) —
+    and `model_count` is counted through the
     server's availability mode, not by row count. `protocols` is what a probe has reported (#192) and
     an empty list says the engine has never been protocol-probed (#239) — it is not the routing rule,
     which falls back to OpenAI for an unprobed server. `allow_nested_router` makes a #139 refusal
     self-explaining, and `engine_url`/`status`/`node_type`/`max_concurrent`/`share_scope` are the
-    settings. No secret is
+    settings. `owner_active` says whether the account that owns the row may route at all (#292): it is
+    false across a deactivated account's whole fleet, and it is why `routable` is false on a row that
+    otherwise reads enabled, online and model-bearing. No secret is
     ever included: a tunnel token, an engine key and a client key are shown once at their own routes.
     """
     stmt = select(Server).order_by(Server.id)
@@ -349,7 +387,11 @@ async def list_servers(
         stmt = stmt.where(Server.owner_id == user.id)
     rows = (await db.exec(stmt)).all()
     counts = await _model_counts(db, rows)
-    return [_to_out(s, counts.get(s.id, 0)) for s in rows]
+    owners = await _owner_active_map(db, rows)
+    return [
+        _to_out(s, counts.get(s.id, 0), owner_active=bool(owners.get(s.owner_id, False)))
+        for s in rows
+    ]
 
 
 @router.get("/{server_id}", response_model=ServerOut)
@@ -364,12 +406,15 @@ async def get_server(
     without saying which. A tombstoned server answers 200 here, badged `deleted: true`, because a
     deleted machine's row is what its owner needs to read afterwards; the mutation routes are the ones
     that refuse it, with 410. `routable` is the field to wait on after `POST /servers` or
-    `regenerate-token`: it means enabled, live, and at least one model the server's availability mode
+    `regenerate-token`: it means enabled, live, an owner whose account may route (#292), and at least
+    one model the server's availability mode
     lets through (#99), which is not the same as `model_count` reporting rows (#139 refuses a detected
     nested router by holding its count at 0).
     """
     server = await _get_owned(server_id, user, db, include_deleted=True)
-    return _to_out(server, await _model_count(db, server))
+    return _to_out(
+        server, await _model_count(db, server), owner_active=await _owner_active(db, server)
+    )
 
 
 @router.get("/{server_id}/models", response_model=list[ServerModelAvailabilityOut])
@@ -614,20 +659,26 @@ async def update_server(
         server.allow_nested_router = payload.allow_nested_router
         override_changed = True
     if payload.enabled is not None:
-        # Manual on/off toggle (#33), guarded twice: #194 — a non-owner may not switch a foreign
-        # server on, only off. Checked on the flip rather than on the field, so an admin doing a
-        # read-modify-write round trip of an already-enabled server (which echoes `enabled: true`
-        # back) still gets their narrowing or operational edit; only a real 0→1 costs someone
-        # else's resources, and that is the owner's call.
+        # Manual on/off toggle (#33), guarded on the flip rather than on the field, so an admin doing
+        # a read-modify-write round trip of an already-enabled server (which echoes `enabled: true`
+        # back) still gets their narrowing or operational edit: only a real 0→1 costs someone else's
+        # resources, and that is the owner's call (#194).
+        #
+        # #292 puts the account guard on the same condition. Since the suspension writes nothing to
+        # the fleet, `enabled: true` with `owner_active: false` is an ordinary state rather than a
+        # contradiction, and a caller echoing it back is not putting anything into rotation — refusing
+        # that would block an unrelated operational edit on a row that is already enabled. A real 0→1
+        # still refuses, so whoever suspended an account cannot bring its fleet back through this
+        # field, and the explicit `POST /enable` has no echo to reason about: it always intends a 0→1.
         if payload.enabled and not server.enabled:
             _enable_needs_owner(server, user)
-        # #142 revisit: enabling is refused while the owner's account is inactive (same rule as
-        # POST /enable above), and the ownership check above runs first for the same reason.
-        if payload.enabled and not await owner_account_active(db, server.owner_id):
-            raise HTTPException(
-                status_code=409,
-                detail="Cannot enable this server: its owner's account is disabled. Reactivate the user first.",
-            )
+            # The ownership check comes first: telling an admin to reactivate the owner would imply
+            # they could then enable it themselves.
+            if not await owner_account_active(db, server.owner_id):
+                raise HTTPException(
+                    status_code=409,
+                    detail="Cannot enable this server: its owner's account is disabled. Reactivate the user first.",
+                )
         server.enabled = payload.enabled
     if payload.upstream_api_key is not None:
         # "" clears the stored key; a non-empty value replaces it; None leaves it be.
@@ -662,14 +713,16 @@ async def update_server(
     # #243 D: an accepted change to someone else's server leaves a record and a notification. The
     # snapshot was taken before the write, so the summary states old → new rather than guessing.
     await record_edit(db, server, user, describe(before, changes), source=EDIT_SOURCE_REST)
-    return _to_out(server, await _model_count(db, server))
+    return _to_out(
+        server, await _model_count(db, server), owner_active=await _owner_active(db, server)
+    )
 
 
 @router.post("/{server_id}/regenerate-token", response_model=ServerCreated)
 async def regenerate_token(
     server_id: int,
     request: Request,
-    user: User = Depends(require_user),
+    user: User = Depends(require_active_account),
     db: AsyncSession = Depends(session_scope),
 ) -> ServerCreated:
     """Mint a fresh tunnel token and the Docker command to run it — the owner's lever alone (#243 A).
@@ -680,7 +733,9 @@ async def regenerate_token(
     read. It is deliberately **not** available to an administrator, even though `revoke` is — minting
     invalidates the credential the owner's agent holds, drops their running connection, and hands a
     command for their machine to somebody else. 403 for a non-owner, 400 for a direct server (it has no
-    token), 404 for a server the caller cannot see, 410 for a tombstone.
+    token), 404 for a server the caller cannot see, 410 for a tombstone, and 403 for the owner while
+    their own account is deactivated (#292: a suspended account may not issue a new way to run work —
+    `POST /{id}/revoke` still is, because that only stops things).
     """
     server = await _get_owned(server_id, user, db)
     # #243 A: minting a token is not an admin lever. `revoke` below stays open to an admin because
@@ -699,7 +754,11 @@ async def regenerate_token(
     await _close_live(server_id)  # force the agent to reconnect with the new token
     command = generate_docker_command(settings, token, server.engine_url, request)
     model_count = await _model_count(db, server)
-    return ServerCreated(**_to_out(server, model_count).model_dump(), tunnel_token=token, docker_command=command)
+    return ServerCreated(
+        **_to_out(server, model_count, owner_active=await _owner_active(db, server)).model_dump(),
+        tunnel_token=token,
+        docker_command=command,
+    )
 
 
 @router.post("/{server_id}/revoke", response_model=ServerOut)
@@ -729,7 +788,9 @@ async def revoke_server(
     # #243 D: revocation is deliberately still an admin lever — it stops a server without taking it
     # over — so it is recorded, and the owner learns their machine was switched off.
     await record_edit(db, server, user, [], source=EDIT_SOURCE_REST, action="revoked its tunnel token: its agent can no longer connect")
-    return _to_out(server, await _model_count(db, server))
+    return _to_out(
+        server, await _model_count(db, server), owner_active=await _owner_active(db, server)
+    )
 
 
 def _enable_needs_owner(server: Server, user: User) -> None:
@@ -755,10 +816,11 @@ async def _set_enabled(server_id: int, user: User, db: AsyncSession, enabled: bo
     """Flip the manual on/off switch (#33). Disabling gates routing via eligibility without
     dropping the tunnel socket, so in-flight streams finish; re-enabling restores candidacy.
     Only the owner may re-enable (#194 — an admin may disable a foreign server, never enable
-    it), and enabling is refused while the server's owner account is inactive (#142 revisit:
-    no user, no server — deactivation cascades, and nobody may run a disabled account's
-    fleet). The ownership check comes first: telling an admin to reactivate the owner would
-    imply they could then enable it themselves."""
+    it), and enabling is refused while the server's owner account is inactive (#142's "no user,
+    no server" kept as a guard after #292 removed the cascade write: whoever suspended an account
+    must not put its fleet back in rotation through this switch). The ownership check comes
+    first: telling an admin to reactivate the owner would imply they could then enable it
+    themselves."""
     server = await _get_owned(server_id, user, db)
     if enabled:
         _enable_needs_owner(server, user)
@@ -779,7 +841,9 @@ async def _set_enabled(server_id: int, user: User, db: AsyncSession, enabled: bo
         await record_edit(
             db, server, user, [], source=EDIT_SOURCE_REST, action="took it out of rotation (#194): only its owner can put it back"
         )
-    return _to_out(server, await _model_count(db, server))
+    return _to_out(
+        server, await _model_count(db, server), owner_active=await _owner_active(db, server)
+    )
 
 
 @router.post("/{server_id}/enable", response_model=ServerOut)
@@ -854,8 +918,22 @@ async def refresh_server(
     server here: it is set degraded and its cached models are tombstoned. A transport failure leaves
     the status untouched, because the health loop owns the degraded transition after enough
     consecutive failures (§11) and one blip must not flap a server out of routing.
+
+    A 403 precedes every one of those when the server's owner account is deactivated (#292): the
+    router does not contact a suspended account's engine at all, so answering 502 would describe a
+    call that never happened and invite a retry against an address that cannot change on its own.
     """
     server = await _get_owned(server_id, user, db)
+    if not await owner_account_active(db, server.owner_id):
+        # #292: the router never dials a suspended account's engine — the health loop skips it and
+        # discovery refuses it — so this must answer 403 rather than fall through to the 502 below.
+        # A 502 here would say the engine did not answer, which is a claim about a machine nobody
+        # contacted, and it would send a client retrying an address that cannot change on its own.
+        raise HTTPException(
+            status_code=403,
+            detail="The account that owns this server is deactivated, so the router does not probe "
+                   "its engine. An administrator has to reactivate the account first (#292).",
+        )
     if not await discover_server(server_id, force_reprobe=True):
         raise HTTPException(status_code=502, detail="Engine unreachable; refresh failed")
     await db.refresh(server)
@@ -865,7 +943,9 @@ async def refresh_server(
     await record_edit(
         db, server, user, [], source=EDIT_SOURCE_REST, action="forced a model re-probe (#81): the engine's answers rewrote its model rows"
     )
-    return _to_out(server, await _model_count(db, server))
+    return _to_out(
+        server, await _model_count(db, server), owner_active=await _owner_active(db, server)
+    )
 
 
 @router.delete("/{server_id}", status_code=204)

@@ -18,6 +18,7 @@ import json
 import httpx
 from sqlmodel import select
 
+from ..auth.account_state import account_may_route
 from ..capabilities import merge_probe_observations
 from ..db import get_session_factory
 from ..engine_keys import EngineKeyUnreadable
@@ -32,6 +33,7 @@ from ..models import (
     ServerEdit,
     ServerModel,
     ServerStatus,
+    User,
     utcnow,
 )
 from ..notify import ServerStatusChanged, emit
@@ -245,12 +247,25 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
     the fingerprint is cached, cached models are tombstoned and the server held degraded —
     unless ``Server.allow_nested_router`` explicitly allows the nesting. A refusal counts as
     a failed probe, so the health loop's backoff applies to it too.
+
+    #292 refuses the whole call for a server whose owner's account is deactivated or deleted: it
+    answers False before dialling anything, leaving the row's status and cached models untouched.
     """
     log = get_logger("discovery")
     factory = get_session_factory()
     async with factory() as session:
         server = await session.get(Server, server_id)
         if server is None:
+            return False
+        # #292: a parked account's engine is never dialled. Discovery is a router-initiated request to
+        # somebody's machine, and an account that may not produce work must not cause one on *any*
+        # path — including this one, which the manual refresh and a tunnel agent's first connect both
+        # reach directly, bypassing the health loop's own skip. Answering False without probing is the
+        # honest result: nothing was contacted, so the server's status and cached models stay exactly
+        # as they were. An account being deactivated says nothing about the machine, and pretending
+        # otherwise would flap it out of routing for a state its owner did not cause.
+        if not account_may_route(await session.get(User, server.owner_id)):
+            log.info("discovery_owner_inactive_skipped", server_id=server_id)
             return False
         cached_engine = server.engine_type
         # #233: the stored verdict is also what decides whether a re-derivation *moved* the engine.

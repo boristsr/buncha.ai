@@ -12,7 +12,7 @@ from sqlalchemy import func
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from ..auth.deps import require_user
+from ..auth.deps import require_active_account, require_user
 from ..auth.keys import clear_key_cache
 from ..auth.tokens import generate_client_key, hash_token, key_prefix
 from ..config import get_settings
@@ -50,15 +50,17 @@ def _to_out(record: ClientKey, last_used_at: datetime | None = None) -> KeyOut:
 @router.post("", response_model=KeyCreated, status_code=201)
 async def create_key(
     payload: KeyCreate,
-    user: User = Depends(require_user),
+    user: User = Depends(require_active_account),
     db: AsyncSession = Depends(session_scope),
 ) -> KeyCreated:
     """Mint a client key — the ``sk-lr-…`` credential that calls the OpenAI-compatible ``/v1`` proxy.
 
     The plaintext `key` appears once in the response and is stored only as SHA-256, so it cannot be
-    recovered: a lost key is revoked and replaced, never looked up. Any logged-in account may mint one,
-    and it belongs to that account: which servers and virtual profiles it may reach is what that account
-    owns or has been shared, decided per request (#10.3). `priority` (low / medium / high) is one half of
+    recovered: a lost key is revoked and replaced, never looked up. Any **active** logged-in account
+    may mint one, and it belongs to that account: which servers and virtual profiles it may reach is
+    what that account owns or has been shared, decided per request (#10.3). A deactivated account is
+    refused 403 (#292) — its existing keys are already refusing inference, so minting one would hand
+    out a credential that cannot work, and revoking what it holds stays available. `priority` (low / medium / high) is one half of
     the queue rank: combined with a request's `x-priority` header it yields nine dispatch levels, and the
     lower rank goes first when a server's slots are saturated (§6.1) — it never preempts a request already
     running. The fourth `KeyPriority` member, `anonymous`, is rejected here with a 422: it is the tier a

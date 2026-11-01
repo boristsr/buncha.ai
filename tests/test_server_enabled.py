@@ -10,11 +10,13 @@ eligibility layer that gates routing.
 flight finish, and requests already queued keep their place and drain as slots free up; only a
 server actually going away (tunnel close, revoke, delete) fails queued waiters with 503.
 
-#142 (revisited) extended the switch to the account lifecycle: deactivating a user cascades
-`enabled = False` to every live server they own ("no user, no server"), and no enable path —
-REST endpoint, PATCH field, or SSR form — may flip a server back on while its owner's account
-is disabled. Reactivating the owner unblocks a deliberate per-server enable; servers are never
-auto-restored. The tests at the end pin this policy.
+#142 extended the switch to the account lifecycle, and #292 re-shaped how: deactivating an account
+no longer writes `enabled = False` to every live server they own. "No user, no server" is kept as a
+gate on the owner's live account state (`proxy.eligibility.inactive_owner_ids`), so the fleet drops
+out of routing at once, a reactivation restores exactly the servers its owner had enabled, and no
+enable path — REST endpoint, PATCH field, or SSR form — may flip a parked owner's server back on.
+The tests at the end pin that policy, and `tests/test_account_disable_gate.py` pins the rest of the
+suspension.
 
 #194 narrows *who* may flip that switch. Turning a server on spends the machine's owner
 resources, so enabling belongs to the owner alone: an admin may take a foreign server **off**
@@ -134,6 +136,18 @@ def _enabled_flag(server_id: int) -> bool:
         factory = get_session_factory()
         async with factory() as session:
             return (await session.get(Server, server_id)).enabled
+
+    return asyncio.run(_go())
+
+
+def _account_is_active(user_id: int) -> bool:
+    """The account's own `is_active`, read directly — for asserting nobody but an administrator can
+    clear a suspension (#292), whatever surface they tried."""
+
+    async def _go() -> bool:
+        factory = get_session_factory()
+        async with factory() as session:
+            return (await session.get(User, user_id)).is_active
 
     return asyncio.run(_go())
 
@@ -353,16 +367,23 @@ def test_ssr_toggle_flips_flag_and_shows_disabled_badge():
         assert _enabled_flag(sid) is True
 
 
-# --------------------------------------------------------------------------- owner-disable cascade (#142)
-def test_rest_disable_cascades_and_no_auto_restore():
-    """No user, no server (REST half): deactivating an account disables its live servers in the
-    same transaction, an admin may still disable them afterwards (idempotent), reactivation never
-    auto-restores one, and the switch back on belongs to the owner (#194)."""
+# --------------------------------------------------------------------------- owner suspension (#142, as #292 reshaped it)
+def test_rest_disable_parks_the_fleet_and_reactivation_restores_it():
+    """#292 replaced #142's cascade: deactivating an account writes nothing to its servers.
+
+    Routing consults the owner's live state instead, so the fleet leaves candidacy at once and comes
+    back by itself on reactivation — nothing to auto-restore, and nothing that can be conflated with
+    a switch its owner or an admin had pulled. The enable guard stays (#142: whoever suspended the
+    account may not put its fleet back in rotation), the enable itself stays the owner's (#194), and
+    `owner_active` on the response is what tells a caller why `routable` is false on a row that reads
+    enabled and online."""
     owner = f"casc-rest-{uuid.uuid4().hex[:8]}"
     with TestClient(app) as c:
         _login(c)
         uid = _create_user_named(c, owner)
         sid = _seed_direct_server(uid)
+        sid2 = _seed_direct_server(uid)
+        sid3 = _seed_direct_server(uid)
         other = _seed_direct_server(_user_id_by_name(ADMIN_USER))  # another owner's fleet
 
         assert sid in _eligible_server_ids(uid)  # pre-state: live candidate for its owner
@@ -370,37 +391,85 @@ def test_rest_disable_cascades_and_no_auto_restore():
         r = c.patch(f"/admin/api/v1/users/{uid}", json={"is_active": False})
         assert r.status_code == 200
 
-    assert _enabled_flag(sid) is False  # cascade flipped the owner's server…
-    assert sid not in _eligible_server_ids(uid)  # …and it dropped out of routing at once
+    # Nothing was written to the fleet — the whole point of removing the cascade.
+    assert _enabled_flag(sid) is True and _enabled_flag(sid2) is True and _enabled_flag(sid3) is True
+    assert sid not in _eligible_server_ids(uid)  # parked by the gate, not by the switch
+    assert sid2 not in _eligible_server_ids(uid)
+    assert sid3 not in _eligible_server_ids(uid)
 
     with TestClient(app) as c:
         _login(c)
-        # #194: an admin is refused on the enable surfaces whatever the account's state, so the
-        # cascade can never be undone by whoever triggered it.
+        row = c.get(f"/admin/api/v1/servers/{sid}").json()
+        assert row["enabled"] is True and row["owner_active"] is False
+        assert row["routable"] is False  # `owner_active` is why, and it is readable
+        listing = {s["id"]: s for s in c.get("/admin/api/v1/servers").json()}
+        assert listing[sid]["owner_active"] is False and listing[other]["owner_active"] is True
+
+        # #194: an admin is refused on the enable endpoint whatever the account's state, so the
+        # parked-owner guard can never be undone by whoever triggered the suspension.
         assert c.post(f"/admin/api/v1/servers/{sid}/enable").status_code == 403
-        assert c.patch(f"/admin/api/v1/servers/{sid}", json={"enabled": True}).status_code == 403
-        assert _enabled_flag(sid) is False
 
-        # …disabling remains allowed (idempotent), and other owners' servers are untouched.
+        # Echoing the flag back on an already-enabled row is not an enable (#292 makes "enabled and
+        # parked" an ordinary state), so the field stays usable for an operational edit — and the
+        # no-op routes nothing.
+        echo = c.patch(f"/admin/api/v1/servers/{sid}",
+                       json={"enabled": True, "display_name": "parked but intact"})
+        assert echo.status_code == 200, echo.text
+        assert echo.json()["enabled"] is True and echo.json()["display_name"] == "parked but intact"
+        assert echo.json()["owner_active"] is False and echo.json()["routable"] is False
+        assert sid not in _eligible_server_ids(uid)
+
+        # A real 0→1 through the same field refuses whoever asks: #194 first, because an enable is
+        # the owner's call, and #142's guard behind it for the owner themselves.
+        assert c.patch(f"/admin/api/v1/servers/{sid2}", json={"enabled": False}).status_code == 200
+        assert c.patch(f"/admin/api/v1/servers/{sid2}", json={"enabled": True}).status_code == 403
+        assert _enabled_flag(sid2) is False
+
+        # The off direction stays an admin lever (#194), and it is a real write this time.
         assert c.patch(f"/admin/api/v1/servers/{sid}", json={"enabled": False}).status_code == 200
-        assert _enabled_flag(other) is True
-
-        # Reactivation unblocks an explicit enable but does not auto-restore.
-        assert c.patch(f"/admin/api/v1/users/{uid}", json={"is_active": True}).status_code == 200
         assert _enabled_flag(sid) is False
+        assert _enabled_flag(other) is True  # other owners' servers are untouched
+
+    # The owner, still suspended, cannot put their own parked fleet back either: the account guard is
+    # defence in depth behind #194, and it is what keeps a parked fleet down when the owner is the one
+    # asking (#142's rule, kept after #292 removed the cascade write).
+    with TestClient(app) as o:
+        _login_as(o, owner)
+        enable = o.post(f"/admin/api/v1/servers/{sid3}/enable")
+        assert enable.status_code == 409 and "account is disabled" in enable.json()["detail"]
+        assert o.patch(f"/admin/api/v1/servers/{sid2}",
+                       json={"enabled": True}).status_code == 409
+        assert _enabled_flag(sid2) is False and _enabled_flag(sid3) is True
+
+        # They cannot lift the suspension themselves — only an active administrator clears the flag.
+        assert o.patch(f"/admin/api/v1/users/{uid}", json={"is_active": True}).status_code == 403
+        assert _account_is_active(uid) is False
+
+    with TestClient(app) as c:
+        _login(c)
+        assert c.patch(f"/admin/api/v1/users/{uid}", json={"is_active": True}).status_code == 200
+
+    assert _enabled_flag(sid3) is True
+    assert _enabled_flag(sid) is False and _enabled_flag(sid2) is False
+    assert sid3 in _eligible_server_ids(uid)  # no enable was needed
+    assert sid not in _eligible_server_ids(uid) and sid2 not in _eligible_server_ids(uid)
 
     with TestClient(app) as o:
         _login_as(o, owner)  # the owner, in their own fleet
         on = o.post(f"/admin/api/v1/servers/{sid}/enable")
         assert on.status_code == 200 and on.json()["enabled"] is True
+        assert o.post(f"/admin/api/v1/servers/{sid2}/enable").status_code == 200
 
     assert sid in _eligible_server_ids(uid)  # candidate again after explicit enable
+    assert sid2 in _eligible_server_ids(uid)
 
 
 def test_the_inactive_owner_account_still_blocks_enable_from_inside():
-    """#142's account guard is defence in depth behind #194: a non-owner is refused first, and a
-    disabled owner cannot authenticate to reach an enable surface at all. Called from inside the
-    handler as its owner, the guard still refuses — an inactive account's fleet stays down."""
+    """#142's account guard is defence in depth behind #194: a non-owner is refused first, and the
+    owner cannot put their own parked server back in rotation either. Since #292 a suspended account
+    authenticates and reaches the enable surfaces — that is the recourse the ticket exists to keep —
+    so this guard, not the door, is what holds the fleet down; an enable would also be a create of
+    load on a machine whose owner is locked out of routing."""
     owner_name = f"casc-guard-{uuid.uuid4().hex[:8]}"
     with TestClient(app) as c:
         _login(c)
@@ -418,7 +487,7 @@ def test_the_inactive_owner_account_still_blocks_enable_from_inside():
             assert exc.value.status_code == 409  # type: ignore[attr-defined]
 
     asyncio.run(_go())
-    assert _enabled_flag(sid) is False
+    assert _enabled_flag(sid) is True  # refused, so the row still says what its owner set
 
 
 # --------------------------------------------------------------------------- authority (#194)
@@ -507,10 +576,10 @@ def test_an_admin_may_disable_a_foreign_server_but_never_enable_it():
         assert f"/servers/{sid}/enabled" not in _card(g.get("/servers").text, sid)
 
 
-def test_ssr_toggle_cascades_and_enable_is_the_owners_call_on_the_web_too():
-    """No user, no server (web half) plus #194: the users-page deactivation disables the account's
-    servers, the servers-page Enable form refuses an admin who does not own the server, nothing is
-    auto-restored on reactivation, and the owner's own card still carries the switch."""
+def test_ssr_toggle_parks_the_fleet_and_says_so_on_the_card():
+    """#292 on the web surface: the Users-page toggle suspends routing without touching the
+    switches, the Servers card badges the parked rows instead of hiding them, the Enable form still
+    refuses a non-owner (#194), and reactivation brings back exactly what the owner had enabled."""
     owner = f"casc-web-{uuid.uuid4().hex[:8]}"
     with TestClient(app) as c:
         _login(c)
@@ -518,31 +587,42 @@ def test_ssr_toggle_cascades_and_enable_is_the_owners_call_on_the_web_too():
         sid = _seed_direct_server(uid)
 
         r = c.post(f"/users/{uid}/toggle-active", data={"csrf_token": _csrf(c)},
-                   follow_redirects=False)
-        assert r.status_code == 303
-        assert _enabled_flag(sid) is False  # deactivation cascaded to their server
+                   follow_redirects=True)
+        assert r.status_code == 200
+        assert "Account deactivated — 1 of their server(s) are out of routing" in r.text
+        assert "Nothing was written to their servers" in r.text
+        assert _enabled_flag(sid) is True  # no cascade: the gate excludes it, the row is untouched
+        assert sid not in _eligible_server_ids(uid)
+
+        # The parked row stays visible, dimmed, and badged with whose account stopped it — visible to
+        # an admin here, username included.
+        card = _card(c.get("/servers").text, sid)
+        assert "data-owner-parked" in card and "owner deactivated" in card
+        assert owner in card
 
         # #194: the Enable form refuses a non-owner before the account check even matters.
         r = c.post(f"/servers/{sid}/enabled", data={"enabled": "true", "csrf_token": _csrf(c)},
                    follow_redirects=True)
-        assert _enabled_flag(sid) is False
+        assert _enabled_flag(sid) is True
         assert "Only the owner can enable this server" in r.text
 
-        # Reactivating the account restores nothing by itself, and the admin's card for that
-        # server now offers no switch at all.
-        assert c.post(f"/users/{uid}/toggle-active", data={"csrf_token": _csrf(c)},
-                      follow_redirects=False).status_code == 303
-        assert _enabled_flag(sid) is False
-        assert f"/servers/{sid}/enabled" not in _card(c.get("/servers").text, sid)
+        # Reactivating restores routing by itself — nothing was flipped, so nothing is restored.
+        r = c.post(f"/users/{uid}/toggle-active", data={"csrf_token": _csrf(c)},
+                   follow_redirects=True)
+        assert "route again" in r.text and "stay off" in r.text
+        assert _enabled_flag(sid) is True
+
+    assert sid in _eligible_server_ids(uid)
+
+    with TestClient(app) as c:
+        _login(c)
+        card = _card(c.get("/servers").text, sid)
+        assert "owner deactivated" not in card and "data-owner-parked" not in card
 
     with TestClient(app) as o:
-        _login_as(o, owner)
+        _login_as(o, owner)  # #292: a suspended account signs in — and so does a reactivated one
         card = _card(o.get("/servers").text, sid)
-        assert f"/servers/{sid}/enabled" in card and ">Disabled<" in card  # their switch, off
-        r = o.post(f"/servers/{sid}/enabled", data={"enabled": "true", "csrf_token": _csrf(o)},
-                   follow_redirects=False)
-        assert r.status_code == 303
-        assert _enabled_flag(sid) is True  # explicit enable, by the owner
+        assert f"/servers/{sid}/enabled" in card and 'aria-checked="true"' in card  # their switch
 
 # --------------------------------------------------------------------------- #245: disable is a routing switch, not a connection cut
 def _free_port() -> int:

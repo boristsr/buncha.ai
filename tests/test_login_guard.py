@@ -384,8 +384,11 @@ def test_every_refused_sign_in_runs_a_password_verification(monkeypatch) -> None
     The route used to short-circuit — no row, no argon2 — so an absent username was answered without
     ever paying the cost a real attempt pays. This pins the wiring rather than a stopwatch: an absent
     name must reach the verifier with no stored hash (the decoy arm), a known name with a wrong
-    password must reach it with that row's hash, and a disabled row must reach it too instead of being
-    refused on the `is_active` test alone.
+    password must reach it with that row's hash, and a *suspended* row must reach it too instead of
+    being refused on a state test alone. #292 moved that row's refusal from `is_active` to
+    `deleted_at`, so the timing shape this test guards survives the change: a suspended account now
+    signs in when the verify passes (pinned in `tests/test_account_disable_gate.py`), and a refused
+    attempt still costs one verification whatever the reason.
     """
     seen: list[str | None] = []
 

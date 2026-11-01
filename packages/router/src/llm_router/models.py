@@ -598,15 +598,54 @@ class AdminApiToken(SQLModel, table=True):
     expires_at: datetime | None = None
 
 
+# What an `AccountEdit` row records (#292 widened the table from revocations to account acts).
+# Plain strings, like `edit_source`: a new act must be addable later without re-typing history, and
+# a value that reads as a sentence would force every page to re-word it.
+ACCOUNT_EDIT_KIND_REVOCATION = "credential_revocation"  # #288: stopped the account's bearer creds
+ACCOUNT_EDIT_KIND_DISABLED = "account_disabled"          # #292: suspended the account
+ACCOUNT_EDIT_KIND_ENABLED = "account_enabled"            # #292: lifted the suspension
+ACCOUNT_EDIT_KINDS = (
+    ACCOUNT_EDIT_KIND_REVOCATION,
+    ACCOUNT_EDIT_KIND_DISABLED,
+    ACCOUNT_EDIT_KIND_ENABLED,
+)
+
+# How each act is said to the account it happened to (#285's discipline, applied to `kind`). A NULL
+# kind is a row written before the router distinguished acts, so it is said as "not recorded" and not
+# guessed at: telling someone their fleet was stopped when the row may have been a credential
+# revocation would put a fact in their history that nothing recorded.
+ACCOUNT_EDIT_KIND_LABELS = {
+    ACCOUNT_EDIT_KIND_REVOCATION: "credentials revoked",
+    ACCOUNT_EDIT_KIND_DISABLED: "account deactivated",
+    ACCOUNT_EDIT_KIND_ENABLED: "account reactivated",
+}
+
+
+def account_edit_kind_label(kind: str | None) -> str:
+    """The wording for one account-act row, never a guess when the row does not say (#292).
+
+    A single source so the Users page's chip, the Profile page's banner and the REST history route
+    cannot each invent their own name for the same row (#285's rule, applied to `kind`).
+    """
+    if not kind:
+        return "act not recorded"
+    return ACCOUNT_EDIT_KIND_LABELS.get(kind, kind)
+
+
 class AccountEdit(SQLModel, table=True):
-    """An administrator's revocation of someone else's credentials (#288, following #243's answer D).
+    """An administrator's act on somebody else's account (#288, following #243's answer D).
 
     Ticking "require all clients to login again" while resetting another account's password stops
     that account's tokens and inference keys — the blast radius of revoking a tunnel token, done by
     somebody who does not own them. The affected owner has to learn who did it and what stopped, so
-    the row names the actor and counts what the stamp retired. One row per foreign revocation: an
+    the row names the actor and counts what the stamp retired. One row per foreign act: an
     account rotating its own password has nobody to tell, and #276's browser half is not an
     administrator act at all.
+
+    #292 widened the table from revocations to account *acts*: deactivating or reactivating an
+    account now writes one too, because a fleet stopping is the same blast radius. That is what
+    `kind` is for — the two acts need different sentences, and a page that guessed which one an old
+    row was would be inventing a fact about somebody's history.
 
     `actor_name` is the username **at the time of the act**, copied rather than joined, so an
     account renamed or deleted afterwards cannot rewrite history. `changes_json` holds plain
@@ -623,6 +662,10 @@ class AccountEdit(SQLModel, table=True):
     # Not-null with a default, like `serveredit.changes_json`'s intent: a history row that carries no
     # description would be unreadable to the owner it is meant for.
     changes_json: str = Field(default="[]", sa_column=Column(Text, nullable=False))
+    # Which act this row records (`ACCOUNT_EDIT_KINDS`), or NULL on a row written before the router
+    # distinguished them (#292). Nullable with no default for #66's reason: an old row means "not
+    # recorded", and a default would relabel every #288 revocation as something else.
+    kind: str | None = None
     at: datetime = Field(default_factory=utcnow)
 
 

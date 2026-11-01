@@ -47,8 +47,8 @@
           <th title="The name they sign in with, and the name other accounts see on shared servers. Names are unique among live accounts only — a deleted account's name is free again, but its old rows still read with the old account's id beside it.">Username</th>
           <th title="Optional, and only ever what they typed themselves: the router sends no mail, so an address here proves nothing about who controls the account. An em dash means none was given.">Email</th>
           <th title="Whether this account can see and change everything — every server, every account's settings, the Users page itself. An admin acting on somebody else's server may narrow what is shared but never widen it (#141). The last active admin cannot be demoted.">Admin</th>
-          <th title="Whether the account can sign in. `disabled` also takes its live servers out of rotation in the same action (#142) and stops its keys authenticating within 60 seconds; reactivating the account does not bring those servers back — they are re-enabled one by one. The last active admin cannot be disabled.">Status</th>
-          <th title="Toggle admin, and toggle active. Neither deletes anything: an account's servers, keys and request history survive a disable, and deletion is a separate action on the same row.">Actions</th>
+          <th title="Whether the account may produce work. A disabled account still signs in and still manages its own servers, keys and profile — what it loses is routing: its servers are out of candidacy, its client keys are refused, it cannot create or enable anything new, and its administrative authority is suspended with it (#292). Nothing is written to its servers, so reactivating the account brings back exactly the servers its owner had enabled. Its keys stop authenticating within 60 seconds on workers other than the one that acted. The last active admin cannot be disabled.">Status</th>
+          <th title="Toggle admin, and toggle active. Neither deletes anything: an account's servers, keys and request history survive a disable, and deletion is a separate action on the same row. Only an active admin holds the re-enable lever, which is why disabling can never strand the router.">Actions</th>
         </tr>
       </thead>
       <tbody>
@@ -61,11 +61,19 @@
               notification its owner received. #}
               {% set revoked = revocations.get(u.id) %}
               {% if revoked %}
-                <span class="tag" title="{{ revoked.actor_name }} (an administrator) invalidated this
-                  account's admin API tokens and client keys on
-                  {{ revoked.at.strftime('%Y-%m-%d %H:%M') }}: {{ revoked.changes | join('; ') }}. Their
-                  scripts and inference clients answer 401 until they mint new credentials. The rows are
-                  kept, so request history and per-key statistics still read.">credentials revoked</span>
+                {# #288: an admin's opt-in revocation is the one thing about an account that stops other
+                   people's programs, so it is marked where the account is managed and not only in the
+                   notification its owner received. #292 widened that record to suspensions and lifts,
+                   which need a different sentence and a different colour: amber for a parked account
+                   (nothing is broken, somebody has to un-park it), red for retired credentials (the
+                   owner has work to do). The label comes from the row's own kind, and a row that never
+                   recorded one says so rather than being read as either act (#66). #}
+                {% set act_note = {
+                  'credential_revocation': 'Their scripts and inference clients answer 401 until they mint new credentials. The rows are kept, so request history and per-key statistics still read.',
+                  'account_disabled': 'Their servers are out of routing and their client keys are refused (#292), and they cannot create or enable anything new. Nothing was written to their servers, so reactivating brings back exactly what their owner had enabled.',
+                  'account_enabled': 'Their enabled servers and client keys work again (#292). Servers their owner switched off stay off, which is theirs to put back.'
+                }.get(revoked.kind) %}
+                <span class="tag {{ 'tag-warn' if revoked.kind in ('account_disabled', 'account_enabled') }}" title="{{ revoked.actor_name }} (an administrator) recorded {{ revoked.kind_label }} on {{ revoked.at.strftime('%Y-%m-%d %H:%M') }}: {{ revoked.changes | join('; ') }}.{% if act_note %} {{ act_note }}{% elif revoked.kind is none %} The router did not record which act this row was — the column arrived with #292 — so it is named as recorded rather than guessed at.{% endif %}">{{ revoked.kind_label }}</span>
               {% endif %}
             </td>
             <td>{{ u.email if u.email else '—' }}</td>
@@ -80,7 +88,7 @@
                 <button type="submit" class="link">{{ 'revoke admin' if u.is_admin else 'make admin' }}</button>
               </form>
               <form method="post" action="/users/{{ u.id }}/toggle-active" class="inline"
-                    {% if u.is_active %}data-confirm="Disable {{ u.username }}? All their live servers are disabled too (no user, no server); they stay disabled until the account is active again."
+                    {% if u.is_active %}data-confirm="Disable {{ u.username }}? Their servers leave routing and their client keys are refused, and they cannot create or enable anything new (#292). Nothing is written to their servers, so reactivating brings back exactly what they had enabled. They still sign in and manage what they own."
                     {% endif %}>
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                 <button type="submit" class="link">{{ 'disable' if u.is_active else 'enable' }}</button>

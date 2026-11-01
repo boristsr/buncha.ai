@@ -1,9 +1,10 @@
 """Users REST API (§10.1, §10.4): admin CRUD over accounts and pending signup requests.
 
 Admins can create accounts directly (bypassing invite codes), toggle the admin flag,
-deactivate/reactivate (deactivation cascades: the account's live servers are disabled too,
-#142 revisit), reset a password, and soft-delete (deactivate + anonymize, which
-revokes the user's keys and tombstones their servers so analytics history survives).
+deactivate/reactivate (a deactivation stops the account's servers from routing by consulting the
+owner's state rather than writing to them, #142 refined by #292), reset a password, and soft-delete
+(deactivate + anonymize, which revokes the user's keys and tombstones their servers so analytics
+history survives).
 Signup requests that arrived without an invite code are approved (creating the account)
 or denied here.
 """
@@ -15,7 +16,6 @@ from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..auth.deps import require_admin
-from ..auth.keys import clear_key_cache
 from ..db import session_scope
 from ..models import PendingSignup, User, utcnow
 from ..schemas.admin import (
@@ -26,7 +26,8 @@ from ..schemas.admin import (
     UserUpdate,
 )
 from ..security import hash_password
-from .cascade import deactivate_user, disable_owner_servers
+from .account_lifecycle import set_account_active
+from .cascade import deactivate_user
 from .credential_revocation import invalidate_credentials, revocation_history
 from .name_checks import email_taken, username_taken
 
@@ -232,11 +233,15 @@ async def update_user(
 
     Two refusals protect the router from itself: clearing `is_admin` or `is_active` on the only active
     admin is 409, because a router nobody can administer cannot be operated (§10.4). Deactivating is a
-    consequence rather than a label — the account's live servers are disabled in the same transaction
-    (#142, "no user, no server") and its client keys stop authenticating immediately, with the
-    process-local key cache flushed instead of left to age out (#168 gap 4; only the acting worker's
-    cache, so other workers are bounded by the lookup TTL). Reactivating does **not** bring those servers
-    back: each is enabled on its own route, and only once the owner is active again (#194).
+    consequence rather than a label — the account's servers leave routing and its client keys stop
+    authenticating immediately, with the process-local key cache flushed instead of left to age out
+    (#168 gap 4; only the acting worker's cache, so other workers are bounded by the lookup TTL) — but
+    **no server row is written** (#292). Routing consults the owner's state instead, so reactivating
+    the account brings back exactly the servers its owner had enabled and leaves the ones they
+    switched off alone; enabling a server while its owner is still inactive stays refused (#194). The
+    account keeps signing in and administering its own objects while suspended — see `docs/security.md`
+    for what a suspension stops and what it does not. When the account is somebody else's, the stop is
+    recorded and announced the same way a revocation is (#243 D).
     """
     user = await db.get(User, user_id)
     if user is None:
@@ -254,22 +259,13 @@ async def update_user(
     if payload.is_active is not None and payload.is_active != user.is_active:
         if not payload.is_active:
             await _ensure_not_last_admin(db, user)
-        user.is_active = payload.is_active
-        if not payload.is_active:
-            # #142 revisit: no user, no server — deactivation cascades to the account's live
-            # servers in this same transaction, so the fleet stops routing the moment the
-            # account does. Reactivating the user does NOT re-enable them (explicit per-server
-            # enable, blocked while the owner is inactive).
-            await disable_owner_servers(db, user.id)
-            # #168 gap 4: flush the process-local key cache so the account's client keys
-            # stop authenticating immediately, not after the ≤60 s TTL ages out. Only the
-            # acting worker's cache flushes; other workers stay bounded by the TTL (§13).
-            clear_key_cache()
-        else:
-            # #276: without this stamp a reactivation revives whatever cookie the account had
-            # before it was disabled — the signature and the epoch were never in question, only
-            # `is_active` was, and deactivation only suspends a credential rather than retiring it.
-            user.sessions_invalidated_at = utcnow()
+        # #292: the fleet follows the flag as a *gate*, not as a write. Nothing here flips on the
+        # account's servers any more — eligibility refuses to route a server whose owner is
+        # inactive, so a reactivation restores exactly the servers its owner had enabled and leaves
+        # the ones they switched off alone. `set_account_active` also flushes the key cache, applies
+        # #276's session stamp on a reactivation, and records plus announces a foreign act — the
+        # panel's toggle calls the same function, so both surfaces do all of it identically.
+        await set_account_active(db, user, admin, active=payload.is_active)
     if payload.password:
         user.password_hash = hash_password(payload.password)
         # #276: a reset is the evict-the-attacker path, so it signs the account's browsers out at
@@ -308,14 +304,17 @@ async def user_edits(
     admin: User = Depends(require_admin),
     db: AsyncSession = Depends(session_scope),
 ) -> list[CredentialRevocationOut]:
-    """The recorded credential revocations on an account, newest first (#288; admin only).
+    """The recorded administrator acts on an account, newest first (#288, widened by #292; admin only).
 
     An administrator stopping another account's tokens and keys is an act that breaks that account's
     scripts, so it has to be readable after the fact — the notification is a channel the owner may
     have switched off, and the account's own Profile page shows only the latest one. Rows name the
     actor as their username at the time of the act and carry the counts, never credential material.
+    #292 added two more kinds of row, because suspending an account stops its whole fleet the same way
+    a revocation stops its clients: `kind` says which act each row is, and a row written before that
+    column existed says "act not recorded" rather than being read as one or the other (#66).
     A tombstoned account still answers, because the history outlives the account. An empty list means
-    nobody ever revoked this account's credentials: the ordinary case.
+    nobody ever acted on this account from outside it: the ordinary case.
     """
     rows = await revocation_history(db, user_id)
     return [CredentialRevocationOut(**row) for row in rows]
@@ -336,7 +335,8 @@ async def delete_user(
     virtual profiles are tombstoned with their grant rows dropped, and access it held on other people's
     servers and profiles is removed (#168). Their agents' live sockets close at once, because a
     tombstoned server's token is gone and its reconnect is refused (#168 gap 1). Admin API tokens stay on
-    the row but go inert — the auth layer refuses any credential for an inactive account.
+    the row but go inert — the auth layer refuses any credential for a *deleted* account (#292 makes
+    `deleted_at` the inert rule, because a merely suspended account keeps signing in).
 
     Refused: 400 for your own account (there is no self-delete path), 410 for one already deleted, 409
     for the last active admin. Deleting an account takes a whole fleet out of routing at once, which is

@@ -145,9 +145,11 @@ signs every other operator out too. A credential rotation therefore has its own,
 - `PATCH /admin/api/v1/users/{id}` with `password` (an administrator's reset — the path someone uses
   when they suspect a takeover of somebody else's account).
 
-Reactivating a disabled account stamps it too: `is_active` only *suspends* a cookie, so a reactivation
-without the stamp would silently bring back the cookie the account held before it was disabled — the
-same cookie that may be why it was disabled.
+Deactivating an account does **not** stamp it: since #292 a suspended account signs in and keeps
+managing what it owns, so signing it out would be the lockout the ticket removed. Reactivating it
+does stamp, for the mirror-image reason — a session may have been opened *during* the suspension,
+and without the stamp it would carry on into the reactivated account with nobody having to sign in
+again after the state changed.
 
 The check itself is one comparison in `auth/deps.py`, where the user row is already loaded: a cookie
 whose issue stamp is earlier than the cut-off is refused, signature and epoch intact. The cookie
@@ -239,9 +241,10 @@ is wiped at tombstone time:
   reconnect, and its dial target is gone.
 - **User:** `username` is replaced with a unique `deleted-<id>-<rand>` tombstone, `email` is
   cleared, and `password_hash` is replaced with a well-formed but unknown hash so the
-  account can never be re-authenticated. `is_admin`/`is_active` are cleared, which also
-  disables the user's client keys and admin API tokens (the auth layer rejects any
-  credential for an inactive account).
+  account can never be re-authenticated. `is_admin`/`is_active` are cleared as well, and
+  `deleted_at` is stamped — which is what makes every credential inert. Since #292 the auth layer
+  reads `deleted_at`, not `is_active`, for that decision: a *merely suspended* account now signs in
+  and keeps its admin token resolving, so only deletion means "credential-inert" (§4).
 - **Virtual profile (#168 gap 2):** pools carry no secrets, so tombstoning stamps `deleted_at`
   and wipes every `ProfileUser` grant row (and, when the *owner's account* is deleted, also
   the tombstoned account's grants on foreign pools). A tombstoned pool resolves for nobody,
@@ -253,17 +256,23 @@ badged in the admin UI.
 
 ### Disabling is a routing control, not an access revocation (#245)
 
-`enabled = False` — set per server (#33) or cascaded onto every live server of a disabled account
-(#142) — removes routing eligibility and drains in-flight and queued work (#124). It does **not**
-revoke anything: the server's tunnel agent keeps its connection, keeps reporting health, and keeps
-refreshing its model rows, so the card still reads online while disabled and re-enabling needs no
-agent restart or forced re-probe. That is the adopted answer, deliberately consistent with the drain
-semantics: a server turned off for an hour should come back with an accurate model list.
+`enabled = False` — set per server (#33) — removes routing eligibility and drains in-flight and queued
+work (#124). It does **not** revoke anything: the server's tunnel agent keeps its connection, keeps
+reporting health, and keeps refreshing its model rows, so the card still reads online while disabled
+and re-enabling needs no agent restart or forced re-probe. That is the adopted answer, deliberately
+consistent with the drain semantics: a server turned off for an hour should come back with an accurate
+model list.
+
+A deactivated **account** is a different control, and since #292 it is not this one applied en masse:
+it used to cascade `enabled = False` onto every live server of the account (#142), which meant a
+reactivation could not tell a server its owner had switched off from one the suspension had switched
+off. What happens instead is in §4 ("What suspending an account stops, and what it does not").
 
 The controls that actually sever an inference host are `revoke`, `regenerate-token` (the old token
 stops authenticating at the next handshake), and delete — a tombstone also closes the live socket
 (#168 gap 1). Reach for those, not the switch, when the point is to stop a host rather than stop
-traffic.
+traffic. A suspension is not one of them either: it stops routing to a host, and leaves its agent
+connected (#292).
 
 ### Credential invalidation and the ≤60 s key-cache window (#168)
 
@@ -271,8 +280,8 @@ Client-key authentication rides a process-local cache (`auth/keys.py`, TTL **60 
 requests need no DB round-trip. Successful authentications are cached, and a cached hit
 short-circuits the DB check that rejects revoked keys and inactive owners — so revocation
 is only real once caches are flushed. **Every path that invalidates a credential flushes
-it**: key revoke (REST and SSR), and account *disable* as well as *delete* (the disable
-flush landed with #168 gap 4, next to the #142 server cascade). A **server** tombstone
+it**: key revoke (REST and SSR), and account *suspension* as well as *delete* (the disable
+flush landed with #168 gap 4). A **server** tombstone
 flushes nothing, and does not need to: the cached principal carries no server facts — key
 id, account, priority, privacy mode, admin flag (`auth.keys.KeyPrincipal`) — and which
 servers a key may route to is read from the database on every request, so a deleted server
@@ -288,10 +297,14 @@ The bound differs by deployment mode:
   the worker that handled the admin call. Other workers' entries age out on their own, so
   invalidation across processes is **bounded at ≤60 s**.
 
-During that residual window a *disabled* account can no longer reach its own servers either
-way — deactivation flips them `enabled=False` in the same transaction (#142 revisit) — so
-the only stale traffic possible is the disabled account's keys hitting still-live servers
-shared to them by others. The bound is pinned by a test in `tests/test_auth.py`.
+During that residual window a suspended account's keys still authenticate, and the only
+work they can cause is on servers **other** accounts shared to them — those owners are live,
+so their machines stay in the candidate list. Nothing of their own is reachable even with a
+stale cache: routing rebuilds the candidate list from the database per request and consults
+each server owner's live account state (§4, #292), so the parked fleet is absent whatever the
+cache holds. A reactivation needs no flush at all, since a refused key is never cached and
+the next lookup is already honest (#292). The bound is pinned by a test in
+`tests/test_auth.py`.
 
 ---
 
@@ -370,6 +383,57 @@ recovery path for a lost credential — is in [`authentication.md`](authenticati
   load — but those rows read **another user** / **another user's key** with no `user_id`/`key_id`,
   and the aggregate tables report only how many distinct accounts or keys they cover. `client_ip`
   is deliberately kept: it identifies a network source to diagnose, not an account (#25).
+
+### What suspending an account stops, and what it does not (#292)
+
+An administrator deactivating somebody's account (`PATCH /admin/api/v1/users/{id}` with
+`{"is_active": false}`, or the Users page toggle) used to mean two things at once: the account
+could not sign in, and every one of its servers had `enabled = False` written on it (#142, "no
+user, no server"). That coupled a routing consequence to a lockout, and neither half survived
+review — the account lost all recourse over hardware it owns, and a reactivation could not tell a
+server its owner had switched off from one the suspension had switched off.
+
+So a suspension is now a **gate on live account state**, never a write to the fleet
+(`auth/account_state.py` is the single predicate, `account_may_route`). What it stops:
+
+| Stopped | Where enforced |
+|---|---|
+| Routing to any server the account owns — its own, and every grantee's | `proxy/eligibility.inactive_owner_ids`, one query per request; `is_live`/`_is_live` take an explicit `owner_active` so no caller can default a parked server to live |
+| Its client keys authenticating on `/v1` | `auth/keys.py` (bounded by the ≤60 s cache window above) |
+| Creating a server, minting a client key, creating a virtual profile, regenerating a tunnel credential, enabling a server | `auth/deps.require_active_account` on the REST routes, `_refuse_suspended_write` on the panel forms; `admin/cascade.owner_account_active` keeps the enable guard |
+| The health cycle probing or re-probing its engines, and `POST /servers/{id}/refresh` | `monitor/health.py` skips the server **without advancing the offline backoff** (#32 — a suspension says nothing about the machine), `proxy/discovery.discover_server` returns before dialling, and both surfaces answer `403` rather than `502`/unreachable |
+| A model hosted only on a parked fleet | `403 owner_disabled` (§9) with no `Retry-After`: retrying cannot change an account's state. A model with at least one genuinely retryable host still answers `503` `model_unavailable` (#64's "retrying is honest" rule) |
+| Its administrative authority — the Users and Settings pages, and `require_admin` | `auth/deps.require_admin`, `_require_admin_page`. Safe because the last-active-admin guard means an active administrator always exists (§10.4) |
+
+What it does **not** stop, because an admin flipping one flag must not strip someone of control
+over their own machines:
+
+* Signing in. The login gate checks `deleted_at`, not `is_active` — a **deleted** account is
+  credential-inert, a suspended one is not. Every page about the account's own objects still works
+  (Servers, Keys, Virtual, Params, Costs, Profile), with a banner naming what the suspension stops.
+* Editing what it owns: servers, model availability, generation params, share scope, display names.
+  Also hiding, disabling, revoking and deleting — the levers that *reduce* exposure stay available,
+  including revoking a tunnel token an agent still holds and deleting its own account (#294).
+* Anything on the server rows. Nothing is written, so **reactivating restores routing for exactly
+  the servers its owner had enabled** and leaves the ones they switched off off (#194's rule: an
+  enable is its owner's decision). Enabling a server while its owner is still suspended stays
+  refused — otherwise whoever suspended the account could keep its fleet running through the switch.
+* Its admin API tokens resolving for non-administrative routes, and its request history and
+  statistics.
+
+An account cannot lift its own suspension: only an active administrator clears `is_active`.
+Reactivating stamps #276's session cut-off, because a session may have been signed in *during* the
+suspension and must not carry on unnoticed afterwards.
+
+A suspension that stops somebody's fleet has the blast radius of revoking a tunnel token, so it
+follows #243's answer D like #288's revocation does: an `accountedit` row naming the actor and
+counting what stopped, plus one `account_disabled` notification to the affected owner naming its
+key and server counts and the servers that were shared with other accounts — one event per account,
+not one per grantee. `kind` on the row says which act it was (`account_disabled`,
+`account_enabled`, `credential_revocation`), and a row written before that column existed reads
+"act not recorded" rather than being guessed at (#66). A reactivation announces itself the same way
+(`account_enabled`), because a fleet that starts answering again with no action in front of it is
+otherwise invisible to its owner.
 
 ### An administrator's authority over someone else's server (#243)
 
@@ -893,9 +957,11 @@ Anthropic envelope has no slot for `code`/`param`, so the message text carries t
 status to status, the router's "busy now, retry later" 503s to Anthropic's `529 overloaded_error`
 with `Retry-After` preserved, any other 5xx to `500 api_error`, and an unmapped 4xx to
 `400 invalid_request_error` (`proxy/errors.py:13-67`). The conditions cover `400` (bad request),
-`401` (`missing_key`, `invalid_api_key`), `403` (`ip_not_allowed`), `404` (`model_not_found`,
-`endpoint_not_supported`), `413` (`request_too_large`), `429` (rate limit), `502`/`503`/`504`
-(upstream and admission pressure). `docs/api.md` §7 is the full code list. Upstream engine errors
+`401` (`missing_key`, `invalid_api_key`), `403` (`ip_not_allowed`, `owner_disabled` — a model hosted
+only on servers whose owning account is deactivated, #292, deliberately without `Retry-After`),
+`404` (`model_not_found`, `endpoint_not_supported`), `413` (`request_too_large`), `429` (rate
+limit), `502`/`503`/`504` (upstream and admission pressure). `docs/api.md` §7 is the full code
+list. Upstream engine errors
 are forwarded **unchanged** on both doors — the router does not rewrite or re-serialize an engine's
 own error body, and it does not inject internal detail into client responses.
 

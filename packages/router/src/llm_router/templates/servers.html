@@ -145,7 +145,7 @@
     {% for s in live_servers %}
       {# #79: each live server is a single row (name + status + quick toggle); settings and
          models collapse behind a details element so the list stays scannable. #}
-      <div class="card server-card server-row">
+      <div class="card server-card server-row"{% if parked_owners.get(s.id) %} data-owner-parked="true"{% endif %}>
         {% set owned = user.is_admin or s.owner_id == user.id %}
         {# #194: `owned` says whose operating detail this viewer may read (owner or admin);
            `mine` says whose machine it is, which is the only test that may turn it on. #}
@@ -164,6 +164,13 @@
              know before sending a request here. #}
           <span class="status status-{{ s.status.value }}" title="{% if s.status.value == 'degraded' %}degraded: the health monitor cannot reach this engine, so it is excluded from routing and retried automatically{% if owned and s.backoff_until %} (next probe after {{ s.backoff_until | iso_utc }}){% endif %}{% endif %}">{{ s.status.value | status_label }}</span>
           {% if not s.enabled %}<span class="status status-offline" title="disabled by its owner: nothing new is routed here, while requests already running or already waiting in this server's queue finish on their own — disabling drains it rather than cutting it off (#114, #124){% if not mine %} Only its owner can put it back in rotation: an admin may take a server off the cluster, never enable it (#194).{% endif %}">disabled</span>{% endif %}
+          {# #292: a parked fleet. Nothing about this row changed when its owner's account was
+             deactivated — the suspension excludes it from routing as a gate, not as a write, so the
+             card keeps reading online and its agent keeps connecting. Without this badge nothing on
+             the page explains the 403 a request here now answers, and the owner has nothing to tell a
+             suspension apart from a broken engine. Named to its owner and to an admin only (#206's
+             read rule): a grantee needs the fact that the route is parked, not somebody's username. #}
+          {% if parked_owners.get(s.id) %}<span class="status status-offline" title="the account that owns this server is deactivated (#292), so nothing routes here — this row is unchanged, its agent stays connected, and its models stay listed. A request for a model hosted only on this server answers 403 owner_disabled rather than 503, because retrying cannot fix it. Only an administrator can reactivate the account{% if mine or user.is_admin %}, and it is theirs: '{{ parked_owners.get(s.id) }}'{% endif %}.">owner deactivated</span>{% endif %}
           {# #98: mode badge — visible without expanding the settings form. #206: it is part of how
              the owner runs the engine, so a grantee does not get it (their stats row reads
              "not shown to you" for the same reason). #}

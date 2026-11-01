@@ -42,7 +42,11 @@
         <a href="/virtual">Virtual</a>
         <a href="/analytics">Analytics</a>
         <a href="/requests">Requests</a>
-        {% if user.is_admin %}
+        {# #292: administrative authority goes with the account's live state, not with the flag —
+           a suspended admin keeps the pages about their own objects and loses the two that act on
+           everybody else's. The routes behind these links refuse the same way (`_require_admin_page`),
+           so hiding them is honest rather than a shortcut. #}
+        {% if user.is_admin and user.is_active %}
           <a href="/users">Users</a>
           <a href="/settings">Settings</a>
         {% endif %}
@@ -63,6 +67,20 @@
      whose content is a wide table. Pages that leave it empty keep the 720 px reading measure, so
      widening the table pages cannot stretch a form or a paragraph. #}
   <main class="{% block main_class %}{% endblock %}">
+    {% if user and not user.is_active %}
+      {# #292: a deactivated account is a suspension, not a lockout — it signs in and manages its own
+         servers, keys and profile, and this is where it finds out what the suspension stops. Saying
+         it on every page is the point: an account that could only see an unchanged Servers page has
+         no way to tell a parked fleet from a broken engine. The wording matches the refusal the
+         create routes answer with (`auth/account_state.py`), so the page and the API do not tell two
+         different stories about the same flag. #}
+      <div class="flash flash-warn" role="status">
+        Your account is deactivated, so nothing you own routes: your servers are out of candidacy,
+        your client keys are refused, and you cannot create or enable anything new. You can still
+        edit, hide, disable, revoke and delete what you own. An administrator has to reactivate the
+        account.
+      </div>
+    {% endif %}
     {% if flash %}
       <div class="flash flash-{{ flash.category }}">{{ flash.text }}</div>
     {% endif %}

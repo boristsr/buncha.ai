@@ -12,13 +12,35 @@
   {% if revoked %}
     {# #288: an administrator can stop this account's bearer credentials without its owner doing
        anything, and the sign-out that follows lands on this page — so the fact belongs here, not
-       only on a notification channel the account may have switched off. #}
-    <p class="flash flash-error">
-      <strong>{{ revoked.actor_name }}</strong> (an administrator) invalidated this account's
-      credentials on
+       only on a notification channel the account may have switched off. #292 widened the same record
+       to suspensions and lifts, which need different sentences: a revocation says "mint new
+       credentials", a deactivation says "an administrator has to reactivate you". The sentence is
+       chosen here in markup rather than passed in as a variable, because Jinja escapes a rendered
+       string and a sentence containing an apostrophe would print it as an entity. #}
+    {% set tone = {
+      'credential_revocation': 'flash-error',
+      'account_disabled': 'flash-warn',
+      'account_enabled': 'flash-success'
+    }.get(revoked.kind) or 'flash-error' %}
+    <p class="flash {{ tone }}">
+      <strong>{{ revoked.actor_name }}</strong> (an administrator)
+      {% if revoked.kind == 'credential_revocation' %}invalidated this account's credentials on
+      {% elif revoked.kind == 'account_disabled' %}deactivated this account on
+      {% elif revoked.kind == 'account_enabled' %}reactivated this account on
+      {% else %}recorded an act on this account, on{% endif %}
       <time class="ts" datetime="{{ revoked.at | iso_utc }}">{{ revoked.at.strftime('%Y-%m-%d %H:%M') }}</time>:
-      {{ revoked.changes | join('; ') }}. Mint a new client key on the Keys page, and a new admin API
-      token through <code>POST /admin/api/v1/tokens</code>, then hand the new values back out.
+      {{ revoked.changes | join('; ') }}.
+      {% if revoked.kind == 'credential_revocation' %}
+        Mint a new client key on the Keys page, and a new admin API token through
+        <code>POST /admin/api/v1/tokens</code>, then hand the new values back out.
+      {% elif revoked.kind == 'account_disabled' %}
+        You can still sign in and manage what you own; nothing you own routes, and only an
+        administrator can reactivate the account. Nothing was written to your servers, so the ones you
+        had enabled route again by themselves (#292).
+      {% elif revoked.kind == 'account_enabled' %}
+        Your enabled servers and client keys work again. Servers you switched off stay off — those are
+        yours to put back (#194).
+      {% endif %}
     </p>
   {% endif %}
   <form method="post" action="/profile/password" class="card">

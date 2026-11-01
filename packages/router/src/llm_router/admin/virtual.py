@@ -16,7 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from ..auth.deps import require_user
+from ..auth.deps import require_active_account, require_user
 from ..db import session_scope
 from ..models import ProfileUser, ShareScope, User, VirtualProfile
 from ..names import public_id
@@ -89,10 +89,14 @@ async def list_profiles(
 @router.post("", response_model=VirtualProfileOut, status_code=201)
 async def create_profile(
     payload: VirtualProfileCreate,
-    user: User = Depends(require_user),
+    user: User = Depends(require_active_account),
     db: AsyncSession = Depends(session_scope),
 ) -> VirtualProfileOut:
     """Create a virtual-model pool owned by the calling account (§6.5, 201).
+
+    403 while the calling account is deactivated (#292): a pool is a thing routing reads on every
+    request, so a suspended account cannot add one — the same gate as creating a server or minting a
+    key. Editing, sharing and deleting a pool it already has stay open.
 
     A profile is an ordered pool of concrete model ids — bare engine ids or `<server>/<model>` — plus a
     strategy, and routing reads these rows on every request, so an edit is live on the next call rather

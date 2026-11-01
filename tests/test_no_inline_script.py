@@ -359,8 +359,10 @@ def test_every_confirmation_that_was_inline_is_now_attribute_markup() -> None:
         "settings.html": ["Reset all settings to their environment defaults?",
                           "Sign every browser session out? Your own session ends too. Client keys, "
                           "admin API tokens and tunnel agent connections keep working."],
-        "users.html": ["Disable {{ u.username }}? All their live servers are disabled too (no user, "
-                       "no server); they stay disabled until the account is active again.",
+        "users.html": ["Disable {{ u.username }}? Their servers leave routing and their client keys "
+                       "are refused, and they cannot create or enable anything new (#292). Nothing is "
+                       "written to their servers, so reactivating brings back exactly what they had "
+                       "enabled. They still sign in and manage what they own.",
                        "Delete {{ u.username }}? Their keys are revoked and servers tombstoned; "
                        "request history is kept.",
                        "Expire invite {{ inv.name or inv.code }} now?"],
@@ -432,7 +434,11 @@ def test_the_prose_asks_about_the_thing_being_destroyed():
     assert "Client keys, admin API tokens and tunnel agent connections keep working" in pages["/settings"]
     assert "Its metrics and history are kept" in pages["/servers"]
     assert "Their keys are revoked and servers tombstoned; request history is kept" in pages["/users"]
-    assert "they stay disabled until the account is active again" in pages["/users"]
+    # #292 rewrote the disable confirmation, because the sentence it told was false: nothing is
+    # written to the account's servers, and the account does not lose its own pages.
+    assert "Nothing is written to their servers, so reactivating brings back exactly what they had " \
+        "enabled" in pages["/users"]
+    assert "They still sign in and manage what they own" in pages["/users"]
 
 
 def test_the_reset_buttons_say_which_key_they_reset():

@@ -60,7 +60,7 @@
           <th title="Whether this key can reach servers shared with it. `own only` routes it solely to servers its owner owns — never to a shared server, and never to another user's (§6). No key records prompt or completion text, private or not.">Private</th>
           <th title="When the key was created, in UTC; your browser shows local time once JavaScript runs (#40).">Created</th>
           <th title="The last request that authenticated with this key. `never` means the key has not been used since it was minted — a key nobody is using is still live and still able to route.">Last used</th>
-          <th title="Whether the key still authenticates. A revoked key stays listed so request history keeps its attribution (#80), and its sections are never mixed with active ones.">Status</th>
+          <th title="Whether the key still authenticates. A revoked key stays listed so request history keeps its attribution (#80), and its sections are never mixed with active ones. A key whose account is deactivated also refuses, even while this row reads active (#292) — the account's state is on the Users page, and revoking here is still yours to do.">Status</th>
           <th></th>
         </tr>
       </thead>

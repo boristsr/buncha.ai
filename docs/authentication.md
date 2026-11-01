@@ -30,11 +30,17 @@ replacement and revoke the old row.
   `path=/`, `max_age` 12 h (`auth/sessions.py`).
 - Verification is signature + age, then the **epoch must equal the stored one**, then a **fresh read
   of the user row** on every request (`auth/deps.py`). That row read is what makes the no-store
-  design safe: disabling or deleting an account ends its sessions immediately, because `is_active` is
-  checked each time — a cookie whose signature and age still pass is not enough.
+  design safe: it consults the account's live state each time, so a cookie whose signature and age
+  still pass is not enough. What it consults since #292 is `deleted_at` rather than `is_active`:
+  **deleting** an account ends its sessions at once, while **deactivating** one deliberately does
+  not — a suspended account still signs in and keeps the pages about its own objects, and the
+  consequences (routing, its client keys, its administrative authority, every create) are enforced at
+  the gates instead of at the door (`docs/security.md` §4).
 - Consequences of having no store, stated plainly:
-  - A session **cannot be revoked individually before it expires**. Disable an account and its cookie
-    dies with the row check; re-enable it inside the 12 h window and the same cookie works again.
+  - A session **cannot be revoked individually before it expires**. Delete an account and its cookie
+    dies with the row check; a suspension leaves it working, which is the point of #292 — and
+    reactivating the account stamps the #276 cut-off so a session opened during the suspension ends
+    there instead of carrying on unnoticed.
     What *is* revocable is everyone at once: the session epoch (#247).
   - Changing a password does **not** sign existing sessions out; they age out on their own. Sign
     everyone out (`POST /admin/api/v1/session-epoch`, or the Settings page) if you want them gone.
@@ -92,13 +98,19 @@ replacement and revoke the old row.
   reconfiguration (#163). Bearer wins when both are present. The caller's key is stripped before
   the engine hop; the engine's own key is injected there instead (`proxy/transport.py:40-46`).
 - Authentication is a SHA-256 lookup for a row with `revoked_at IS NULL`, then a live owner check
-  — a key whose owner is disabled stops working (`auth/keys.py:46-76`).
+  — a key whose owner is deactivated stops working (`auth/keys.py`, `account_may_route`). This is
+  the one place #292's suspension reaches an inference client, and it stays a generic
+  `401 invalid_api_key`: telling whoever holds the key that an account was suspended would make the
+  error a state oracle, the same reason #288 keeps a revoked key generic.
 - Results are cached in a process-local LRU, TTL 60 s, 4 096 entries (`auth/keys.py:25-26`).
-  Revoking a key and disabling an account flush the cache **in the acting process**
-  (`admin/keys.py:153`, `admin/cascade.py`), so on a single worker revocation is immediate; on a
+  Revoking a key and suspending an account flush the cache **in the acting process**
+  (`admin/keys.py`, `admin/account_lifecycle.py`), so on a single worker revocation is immediate; on a
   multi-worker deployment the other workers age out within the 60 s TTL — the bound documented in
-  [`security.md`](security.md) §2, "Credential invalidation and the ≤60 s key-cache window".
-- Keys never expire; `revoked_at` is the only kill switch. Minting is owner-scoped and free.
+  [`security.md`](security.md) §2, "Credential invalidation and the ≤60 s key-cache window". A
+  reactivation needs no flush: a refused key is never cached, so the next lookup is already honest.
+- Keys never expire; `revoked_at` is the only kill switch. Minting is owner-scoped, free, and refused
+  with `403` while the account is deactivated (#292) — minting one would hand out a credential that
+  cannot authenticate. Revoking what the account holds stays allowed.
 - Before any routing work the client address is checked against `ip_allowlist` — an empty list
   allows everything, a configured list **fails closed** on an unknown address — and
   `trust_forwarded_for` is off by default, so `X-Forwarded-For` is not believed unless you set it
@@ -163,12 +175,19 @@ replacement and revoke the old row.
   agent, and hands the Docker command for it to the caller. An admin who wants to stop a server uses
   `revoke` (invalidates the current token, creates none) or delete.
 - The handshake checks only that the server is not tombstoned — it does not check `enabled` or the
-  owner's `is_active`. **That is the decision, not a gap** (#245): disabling is a routing switch, not
+  owner's account state. **That is the decision, not a gap** (#245): disabling is a routing switch, not
   a connection cut. A disabled server's agent stays connected, keeps reporting the engine's health,
   and keeps refreshing its model rows, so the card still reads `online` while disabled and re-enabling
   needs no agent restart and no forced re-probe. Routing refuses it (`proxy/eligibility.py`), and that
   is the whole effect. The controls that actually sever an inference host are `revoke`,
   `regenerate-token` and delete (a tombstone closes the live socket, #168 gap 1).
+  #292 settled the question #142 left open — whether a *deactivated account* is the one case where the
+  fleet kill-switch does disconnect its hosts — with **no**: a suspended account's agents keep
+  connecting, while routing, its client keys, its engines' health probes and its discovery all stop
+  through the gate. Severing the machines would make the state unfixable by the person who owns them,
+  and suspending an account says nothing about the hardware. What the parked fleet no longer does is
+  consume discovery work: the health cycle skips those servers (without advancing the offline backoff,
+  #32) and `discover_server` refuses to dial them.
 
 ## 6. Losing a credential
 
@@ -203,11 +222,6 @@ under attack:
   whether or not the username exists, so enumeration comes from sign-up rather than login. Answering
   identically costs a genuine applicant a vaguer message when they typo their own name, so it is a
   decision rather than a fix.
-- **Owner deactivation, a half still open on #142** — under #245's answer ("disabling is a routing
-  switch, not a connection cut"), disabling an account's *servers* leaves its agents connected and
-  discovery running, which is the intent. Whether a *deactivated account* should be the one case where
-  the fleet kill-switch does disconnect its hosts is unanswered: today a deactivated account's agents
-  keep connecting, probing and consuming discovery work, while its clients and admin access are gone.
 - **#247 — shipped.** Two secrets that each do one job (`session_secret` signs cookies,
   `engine_secret` encrypts stored upstream keys), stored keys carry the key id that wrote them, an
   accepted-previous list plus a re-encrypt drain make rotation a procedure, and a session epoch signs

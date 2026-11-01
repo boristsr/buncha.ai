@@ -19,7 +19,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from ..auth.deps import require_user
 from ..db import session_scope
 from ..models import Server, ServerModel, User
-from ..proxy.eligibility import is_live, model_is_available
+from ..proxy.eligibility import inactive_owner_ids, is_live, model_is_available, owner_is_active
 from ..schemas.admin import ModelCapacityOut, ModelCapacityServer
 
 router = APIRouter(prefix="/admin/api/v1/model-capacity", tags=["admin-model-capacity"])
@@ -29,13 +29,20 @@ async def _contributing_servers(user: User, db: AsyncSession) -> dict[int, Serve
     """Live, enabled, non-deleted servers the caller may manage, keyed by id.
 
     A disabled server (manual off, #33) or an offline one (degraded direct, disconnected tunnel)
-    cannot serve requests right now, so it contributes no concurrency.
+    cannot serve requests right now, so it contributes no concurrency. Neither does a server whose
+    owner's account is deactivated (#292): the routing gate that excludes it from candidates applies
+    here too, or the capacity page would count slots nobody can actually reach.
     """
     stmt = select(Server).where(Server.deleted_at.is_(None))
     if not user.is_admin:
         stmt = stmt.where(Server.owner_id == user.id)
     servers = (await db.exec(stmt)).all()
-    return {s.id: s for s in servers if s.enabled and is_live(s)}  # ty: ignore[invalid-return-type]  # SQLModel Model.id: int | None until flushed
+    inactive = await inactive_owner_ids(db)
+    return {
+        s.id: s
+        for s in servers
+        if s.enabled and is_live(s, owner_active=owner_is_active(s, inactive))
+    }  # ty: ignore[invalid-return-type]  # SQLModel Model.id: int | None until flushed
 
 
 async def _offerings(db: AsyncSession, server_ids: list[int]) -> list[tuple[int, str]]:

@@ -83,6 +83,7 @@ from .eligibility import (
     authorized_servers,
     capability_denied,
     capability_view,
+    inactive_owner_ids,
     is_live,
     model_is_available,
     resolve_candidates_full,
@@ -955,7 +956,12 @@ async def _sticky_choices(db: AsyncSession, state: ResponseState, principal: Key
             code="previous_response_id_not_found", param="previous_response_id",
         )
     server = await db.get(Server, state.server_id)
-    if server is None or not is_live(server):
+    if server is None or not is_live(
+        server, owner_active=server.owner_id not in await inactive_owner_ids(db)
+    ):
+        # #292: the machine behind this chain belongs to an account that may not route — the same
+        # exclusion a fresh request gets, whether this turn continues the chain or only reads a
+        # response from it. 503 stays honest: reactivating the owner brings the server back.
         raise OpenAIAPIError(
             503, "The server that produced this response is currently unavailable",
             "server_error", code="sticky_target_unavailable",
@@ -2044,7 +2050,12 @@ async def _response_target(db: AsyncSession, principal: KeyPrincipal,
             code="response_not_found", param="id",
         )
     server = await db.get(Server, state.server_id)
-    if server is None or not is_live(server):
+    if server is None or not is_live(
+        server, owner_active=server.owner_id not in await inactive_owner_ids(db)
+    ):
+        # #292: the machine behind this chain belongs to an account that may not route — the same
+        # exclusion a fresh request gets, whether this turn continues the chain or only reads a
+        # response from it. 503 stays honest: reactivating the owner brings the server back.
         raise OpenAIAPIError(
             503, "The server that produced this response is currently unavailable",
             "server_error", code="sticky_target_unavailable",

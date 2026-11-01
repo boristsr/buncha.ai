@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 
+from sqlalchemy import or_
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -34,7 +35,15 @@ from .protocols import OPENAI, parse_protocols
 from .requirements import Requirements
 
 
-def _is_live(server: Server) -> bool:
+def _is_live(server: Server, *, owner_active: bool) -> bool:
+    # #292: an account that is not live cannot have a routable server — "no user, no server"
+    # (#142) as a gate rather than a write, so nothing about the server is lost when its owner is
+    # deactivated and a re-enabled owner's fleet comes back on its own. Ordered *before* the
+    # manual switch because it is the reason a disabled owner's green-looking row serves nothing.
+    # Checked against a caller-supplied set rather than read here: this function runs per candidate
+    # on a hot path, and the owner's row is one small query for the whole candidate list.
+    if not owner_active:
+        return False
     # Manual disable (#33) overrides health: a disabled server is never eligible, whatever its
     # tunnel connection or probe status says.
     if not server.enabled:
@@ -46,9 +55,60 @@ def _is_live(server: Server) -> bool:
     return server.status != ServerStatus.degraded
 
 
-def is_live(server: Server) -> bool:
-    """Public liveness check (used by sticky routing)."""
-    return _is_live(server)
+def is_live(server: Server, *, owner_active: bool) -> bool:
+    """Public liveness check (used by sticky routing).
+
+    `owner_active` is required rather than defaulted: every caller must have looked at the
+    account behind the row (#292). A default of `True` would make a new call site silently
+    routable for a disabled owner, which is the regression this gate exists to prevent.
+    """
+    return _is_live(server, owner_active=owner_active)
+
+
+async def inactive_owner_ids(db: AsyncSession) -> set[int]:
+    """Every account id whose servers cannot route (#292): deactivated or tombstoned.
+
+    One query per request rather than one per candidate. The table is accounts, not requests — a
+    handful of rows on any real deployment — and `authorized_servers` already selects and loops the
+    whole server table per request, so this adds no round trip of consequence next to the engine
+    hop. If a fleet ever made it matter, the answer is to cache this set behind the same ≤60 s
+    window the principal cache uses (`auth/keys.py`), not to loosen the gate.
+
+    Tombstoned accounts are included because a deleted owner is the same fact to a caller: their
+    servers are gone from routing anyway (`deleted_at` excludes the row), and an account that was
+    deactivated *and* deleted must read as inactive either way.
+    """
+    rows = (
+        await db.exec(
+            select(User.id).where(
+                or_(User.is_active.is_(False), User.deleted_at.is_not(None))
+            )
+        )
+    ).all()
+    return {int(row[0] if isinstance(row, tuple) else row) for row in rows}
+
+
+def owner_is_active(server: Server, inactive_owners: set[int]) -> bool:
+    """Whether this server's owner is an account that may route (#292)."""
+    return server.owner_id not in inactive_owners
+
+
+# #292: the refusal a caller gets when the only host of their model is parked because its owner's
+# account is disabled. Its own code, beside `capability_not_supported` (#64) and
+# `server_misconfigured` (#247), because the request-log row is the answer to "why did nothing
+# serve this", and "the model exists but its owner cannot run it" is a different fact from
+# "temporarily offline" — retrying is honest for that one and pointless for this.
+OWNER_DISABLED = "owner_disabled"
+
+
+def owner_disabled_error(requested: str) -> OpenAIAPIError:
+    """403 naming the account state, with no Retry-After: only an administrator can change it."""
+    return OpenAIAPIError(
+        403,
+        f"The model '{requested}' is hosted only on a server whose owner's account is disabled "
+        "(#292); an administrator must reactivate that account before it routes again",
+        "permission_error", code=OWNER_DISABLED, param="model",
+    )
 
 
 def selected_model_ids(server: Server) -> set[str]:
@@ -141,11 +201,19 @@ async def authorized_servers(
     ``ServerUser`` row naming a grantee, privacy mode confining a key to its owner — and there is
     no account to ask about, so none of them is answerable and none is guessed at. ``all`` is the
     one scope that means "everyone", which is precisely what a keyless caller is.
+
+    #292: a server whose owner's account is deactivated or tombstoned is not live, so it never
+    reaches a candidate list. Nothing is written to make that happen — the owner's flag is the
+    whole state, which is why reactivating the account brings back exactly the servers its owner
+    had enabled and leaves the ones they switched off alone. ``require_live=False`` keeps such a
+    server in the list on purpose: the refusal path has to be able to say *why* nothing routed.
     """
     servers = (await db.exec(select(Server).where(Server.deleted_at.is_(None)))).all()
+    inactive = await inactive_owner_ids(db)
     out: list[Server] = []
     for server in servers:
-        if require_live and not _is_live(server):
+        live = owner_is_active(server, inactive)
+        if require_live and not _is_live(server, owner_active=live):
             continue
         if principal.is_anonymous:
             if server.share_scope != ShareScope.all:
@@ -381,17 +449,34 @@ async def _unavailable_error(
     Returns None when no authorized server — live or not — hosts the model, i.e. it is genuinely
     unknown and the caller should 404. The Retry-After is the shortest wait across the unavailable
     hosts, so a client retries as soon as the soonest-to-recover server is ready.
+
+    #292 splits that answer in two. A host parked because its *owner's account* is disabled is not
+    a temporary outage: retrying cannot fix it, and a caller who was sharing that server deserves
+    to be told whose account it was rather than being told to come back later. So a model whose
+    every host is parked answers 403 `owner_disabled`, and a model with at least one genuinely
+    retryable host still answers 503 — the same "retrying is honest" rule that puts 503 before the
+    400 capability refusal (#64). The server id is deliberately not in the message: a grantee may
+    know the server exists, which their share scope already says, but a user id is not something to
+    hand to a stranger.
     """
     all_auth = await authorized_servers(db, principal, require_live=False)
     if not all_auth:
         return None
+    inactive = await inactive_owner_ids(db)
     unavail: list[Server] = []
+    parked: list[Server] = []
     for ms in model_strings:
         # Requirements ride along: a host that declares `false` is not "temporarily unavailable",
         # it is not a host for *this* request, and telling the client to retry it would be a lie.
         for server, _sm in await _match_model(db, all_auth, ms, protocol, requirements):
-            if not _is_live(server):
+            if _is_live(server, owner_active=owner_is_active(server, inactive)):
+                continue
+            if not owner_is_active(server, inactive):
+                parked.append(server)
+            else:
                 unavail.append(server)
+    if parked and not unavail:
+        return owner_disabled_error(model_strings[0])
     if not unavail:
         return None
     seconds = min(retry_after_seconds(s) for s in unavail)

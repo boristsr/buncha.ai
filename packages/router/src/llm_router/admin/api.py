@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from ..auth.account_state import account_may_route
 from ..auth.deps import require_admin, require_user
 from ..auth.session_epoch import bump_session_epoch, current_epoch
 from ..auth.tokens import generate_admin_token, hash_token
@@ -61,8 +62,11 @@ async def me(user: User = Depends(require_user)) -> MeOut:
     this surface is owner-or-admin and several routes are admin-only (#243 draws that line across
     servers). A missing, unknown or expired bearer token answers 401, as does a cookie on a retired
     session epoch (#247) or one issued before that account rotated its password (#276); an invalid
-    bearer header never falls back to the cookie. A deactivated or
-    deleted account cannot authenticate at all, so it answers 401 rather than reporting the account.
+    bearer header never falls back to the cookie. A **deleted** account cannot authenticate at all, so
+    it answers 401 rather than reporting the account. A **deactivated** one does authenticate (#292):
+    this route reports who the caller is, and identity is exactly what a suspended account keeps —
+    what it loses is the ability to produce work, which every write route refuses with `403`, and its
+    administrative authority.
     Refusals here are FastAPI's ``{"detail": "…"}``, not the OpenAI error envelope. Calling with a
     bearer token also stamps that token's `last_used_at`.
     """
@@ -86,7 +90,9 @@ async def create_token(
 
     `user_id` mints the token **for another account** (#60's least-privilege operator pattern): the
     token then acts as that user, while `created_by` records who minted it. Only an admin may do
-    that — a normal caller gets 403 — and an unknown or deactivated target gets 404. An admin
+    that — a normal caller gets 403 — and an unknown or deleted target gets 404. A **deactivated**
+    target gets 403 instead (#292): minting a credential is creating something, and a token for an
+    account whose creates all refuse would only look like a delegation. An admin
     minting its own token without `user_id` is the ordinary path. Undo with
     ``DELETE /tokens/{token_id}``.
     """
@@ -97,8 +103,19 @@ async def create_token(
         if not user.is_admin:
             raise HTTPException(status_code=403, detail="Only admins can mint a token for another user")
         target = await db.get(User, payload.user_id)
-        if target is None or not target.is_active:
+        if target is None or target.deleted_at is not None:
             raise HTTPException(status_code=404, detail="Target user not found")
+        if not account_may_route(target):
+            # #292: minting is a create, and this target is parked rather than absent. Its existing
+            # tokens still resolve — a suspension keeps identity — so a *new* one would authenticate
+            # into an account whose every write refuses: a credential that can do nothing, handed out
+            # by somebody who then believes they delegated something. Say which state blocks it.
+            raise HTTPException(
+                status_code=403,
+                detail=f"'{target.username}' is deactivated, so no token can be minted for it: its "
+                       "credential resolves but every create, mint and enable refuses (#292). "
+                       "Reactivate the account first.",
+            )
         target_user_id = target.id
     raw = generate_admin_token()
     expires_at = utcnow() + timedelta(days=payload.expires_in_days) if payload.expires_in_days else None

@@ -211,6 +211,13 @@ button.link { background: none; color: var(--fg); padding: 0; font-weight: 400; 
    degraded-state colour, not red: the row works, and marking it as a fault would read as a refusal
    to operators who deliberately terminate TLS on their own leg. */
 .tag-warn { background: rgba(255, 179, 71, 0.15); color: var(--warn); }
+/* #292: a suspended account's servers stay visible and dimmed, badged with whose account stopped
+   them. Hiding them would make a grantee's vanished route undiagnosable — the row is the evidence
+   that the machine exists and is parked, not gone. Amber rather than red: the row is intact and a
+   reactivation brings it back on its own. A `data-` attribute rather than a class, because the
+   card's class list is what the tests slice on to find one card's markup. */
+.flash-warn { background: rgba(255, 179, 71, 0.14); color: var(--warn); }
+.server-row[data-owner-parked] { opacity: 0.6; }
 ul.flash { list-style: none; padding-left: 0; }
 pre.cmd {
   background: var(--well); border: 1px solid var(--border); border-radius: 8px;

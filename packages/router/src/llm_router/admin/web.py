@@ -17,6 +17,11 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from .. import email_validation
 from ..account_rules import validate_username_password
+from ..auth.account_state import (
+    DISABLED_ADMIN_REFUSAL,
+    account_may_route,
+    write_refusal,
+)
 from ..auth.csrf import get_csrf_token, set_csrf_cookie, validate_csrf
 from ..auth.deps import get_current_user
 from ..auth.flash import clear_flash, peek_flash, set_flash
@@ -74,6 +79,7 @@ from ..proxy.discovery import discover_server
 from ..proxy.eligibility import (
     accessible_profiles,
     authorized_servers,
+    inactive_owner_ids,
     is_live,
     model_is_available,
     resolve_candidates_full,
@@ -104,8 +110,9 @@ from ..settings_runtime import (
     reset_runtime_settings,
 )
 from ..tunnel.registry import registry
+from .account_lifecycle import set_account_active
 from .body_guard import MAX_ADMIN_BODY_BYTES, announced_body_too_large, human_body_limit
-from .cascade import deactivate_user, disable_owner_servers, owner_account_active, tombstone_profile, tombstone_server
+from .cascade import deactivate_user, owner_account_active, tombstone_profile, tombstone_server
 from .credential_revocation import invalidate_credentials, latest_revolutions
 from .keys import last_used_by_key
 from .login_guard import (
@@ -384,6 +391,21 @@ async def _redirect(request: Request, url: str, *, category: str | None = None,
     return response
 
 
+async def _refuse_suspended_write(request: Request, user: User, back: str):
+    """Answer a create/mint form post from a suspended account with the refusal, not the write (#292).
+
+    #292 moved enforcement out of authentication, so this is the page's half of the gate that
+    `auth/deps.require_active_account` is the REST half of: the same sentence, because a browser and
+    an API call describing one flag in different words is how an account ends up believing two
+    different stories about why nothing worked. Editing, hiding, disabling, revoking and deleting are
+    *not* gated, so this sits only on the routes that make a new thing.
+    """
+    refusal = write_refusal(user)
+    if refusal is None:
+        return None
+    return await _redirect(request, back, category="error", message=refusal)
+
+
 # --------------------------------------------------------------------------- login
 @router.get("/login")
 async def login_form(request: Request, user: User | None = Depends(get_current_user)):
@@ -444,10 +466,17 @@ async def login_submit(
     user = (await db.exec(select(User).where(User.username == username))).first()
     # The verify always runs (#261): a name with no row is checked against a decoy hash, so the
     # answer's timing does not say whether the username exists. The result alone is never a reason
-    # to sign in — `user is None` and `not user.is_active` refuse whatever the verify returned, and
-    # running the real verify on an inactive row keeps that path the same cost too.
+    # to sign in — `user is None` and a tombstoned row refuse whatever the verify returned, and
+    # running the real verify on either keeps those paths the same cost too.
+    #
+    # #292: a *suspended* account signs in. An admin flipping one flag must not take somebody away
+    # from their own machines — they need to see why their fleet stopped, revoke the tunnel token
+    # still held by an agent, delete their keys, and reach self-deletion (#294 needs this route to
+    # be reachable at all). What a suspension stops is producing work, and that is enforced at the
+    # gates (`auth/account_state.py`), not here. A deleted row still refuses: `deactivate_user`
+    # anonymized it and made its credentials inert.
     password_ok = verify_login_password(user.password_hash if user is not None else None, password)
-    if user is None or not user.is_active or not password_ok:
+    if user is None or user.deleted_at is not None or not password_ok:
         # Guessed names that are not accounts are recorded too: it is the same attack, and the
         # Users page showing them is how an operator sees a run that targets nothing real.
         record_sign_in_failure(username)
@@ -1208,6 +1237,19 @@ async def _render_servers(
     # #206: the owner's username is no longer rendered for a server the viewer does not own, so
     # this only feeds the sharing editor's "exclude the owner" rule — no name map is built.
     owner_by_id = {u.id: u for u in owner_rows}
+    # #292: which cards belong to an account that cannot route. Nothing about those server rows has
+    # changed — a suspension excludes them from candidacy rather than switching them off — so the
+    # page has to say it, or an owner reads an unchanged card as a broken engine and a grantee sees
+    # a route that quietly answers 403. The owner's username travels only to that owner and to an
+    # admin, which is #206's read rule: a grantee needs to know the route is parked, not whose
+    # account did it.
+    parked_owners = {
+        s.id: (owner_by_id[s.owner_id].username if s.owner_id in owner_by_id else None)
+        if (user.is_admin or s.owner_id == user.id)
+        else None
+        for s in servers
+        if not account_may_route(owner_by_id.get(s.owner_id))
+    }
     # #102/#140: candidates are search-driven per owned card (no share_q → grantees only;
     # share_q → a CANDIDATE_LIMIT shortlist); grantees always render so the no-JS submit preserves
     # them. #241: the further-match count is an admin's number — a normal owner gets only `more`,
@@ -1261,6 +1303,7 @@ async def _render_servers(
         share_candidates=share_candidates, share_remaining=share_remaining,
         share_more=share_more, share_q=share_q,
         model_selections=selections, model_availabilities=availabilities, model_counts=model_counts,
+        parked_owners=parked_owners,
         model_speeds=model_speeds, speed_hours=_SPEED_WINDOW_HOURS,
         speed_min_samples=speed_min_samples, speed_min_text_tokens=speed_min_text_tokens,
         protocols_map=protocols_map,
@@ -1421,6 +1464,10 @@ async def servers_register(
     if user is None:
         return RedirectResponse("/login", status_code=303)
     validate_csrf(request, csrf_token)
+    # #292: registering a server is producing something new, so a suspended account is refused here
+    # and not at the door. Its existing cards stay editable underneath.
+    if (resp := await _refuse_suspended_write(request, user, "/servers")) is not None:
+        return resp
     # #207: a blank name is generated (`Galloping-Goliath`) instead of the literal "server", which
     # collided the moment a second server was added. The form is pre-filled with a suggestion, so a
     # collision on a name of that shape means another operator registered it first — retry rather
@@ -1705,6 +1752,11 @@ async def servers_regenerate(
     if user is None:
         return RedirectResponse("/login", status_code=303)
     validate_csrf(request, csrf_token)
+    # #292: regenerating a tunnel credential hands out a new way to run work on this machine, so a
+    # suspended account cannot do it. Revoking the token it already issued is not gated — that is the
+    # recourse the ticket exists to keep, and the reason sign-in still works.
+    if (resp := await _refuse_suspended_write(request, user, "/servers")) is not None:
+        return resp
     server = await _owned_server(server_id, user, db)
     if server is None or server.connect_mode != ConnectMode.tunnel:
         return await _redirect(request, "/servers", category="error", message="Not a tunnel server.")
@@ -1804,11 +1856,16 @@ async def servers_set_enabled(
                     "someone else's machine back into rotation is their decision (#194).",
         )
     if want_enabled and not await owner_account_active(db, server.owner_id):
-        # #142 revisit: no user, no server — a disabled owner's servers stay disabled until the
-        # account is reactivated, so nobody who disabled the account can keep running its fleet.
+        # #142's rule, kept after #292 removed the cascade write: whoever suspended an account must
+        # not be able to keep its fleet running through the enable switch. The sentence names the
+        # account state rather than the switch, because the person reading it needs to know which of
+        # the two to change — and that a reactivation does not switch anything for them (#292).
         return await _redirect(
             request, "/servers", category="error",
-            message="Owner account is disabled — reactivate the user before enabling this server.",
+            message="The account that owns this server is deactivated, so it cannot be enabled. An "
+                    "administrator has to reactivate the account first; after that the servers its "
+                    "owner had already enabled route again on their own, and this one needs its own "
+                    "switch (#194).",
         )
     was_enabled = server.enabled
     server.enabled = want_enabled  # manual on/off switch (#33)
@@ -1857,6 +1914,17 @@ async def servers_refresh(
     server = await _owned_server(server_id, user, db)
     if server is None:
         return await _redirect(request, "/servers", category="error", message="Server not found.")
+    if not await owner_account_active(db, server.owner_id):
+        # #292: the router does not dial a parked account's engine at all — the health loop skips it
+        # and discovery refuses it — so saying "unreachable" here would blame the machine for a state
+        # the machine has nothing to do with. Naming the account state is also what tells an admin
+        # which of the two to fix.
+        return await _redirect(
+            request, "/servers", category="error",
+            message=f"Not refreshed: the account that owns {server.name} is deactivated, so the "
+                    "router does not probe its engine. An administrator has to reactivate the "
+                    "account first (#292).",
+        )
     ok = await discover_server(server.id, force_reprobe=True)
     if ok:
         # #243 D: a forced re-probe rewrites the owner's model rows (context, capabilities,
@@ -1930,6 +1998,11 @@ async def keys_create(
     if user is None:
         return RedirectResponse("/login", status_code=303)
     validate_csrf(request, csrf_token)
+    # #292: minting an inference credential is producing something new, so a suspended account is
+    # refused. Revoking the keys it already has is not gated — that is the recourse the ticket exists
+    # to preserve.
+    if (resp := await _refuse_suspended_write(request, user, "/keys")) is not None:
+        return resp
     # The priority is validated here rather than trusted from the form. The `<select>` offers three
     # values, but a crafted post can name a fourth, so the server applies the same rule as the REST
     # schema: three mintable priorities, and #208's keyless tier is not one of them. An unrecognised
@@ -2046,6 +2119,13 @@ async def _require_admin_page(request: Request, user: User | None):
         return RedirectResponse("/login", status_code=303)
     if not user.is_admin:
         return await _redirect(request, "/", category="error", message="Admin access required.")
+    # #292: administrative authority travels with the account's live state, not with the flag. A
+    # suspended admin keeps their own pages — Servers, Keys, Profile — and loses the Users and
+    # Settings surfaces, where one account acts on everybody else's. `_has_other_admin` and
+    # `_ensure_not_last_admin` guarantee an active administrator always exists, so this can never be
+    # the router's lockout; the same rule is on the REST side in `auth/deps.require_admin`.
+    if not account_may_route(user):
+        return await _redirect(request, "/", category="error", message=DISABLED_ADMIN_REFUSAL)
     return None
 
 
@@ -2163,25 +2243,13 @@ async def users_toggle_active(
         return await _redirect(request, "/users", category="error", message="User not found.")
     if target.is_active and not await _has_other_admin(db, target):
         return await _redirect(request, "/users", category="error", message="Cannot deactivate the last admin.")
-    target.is_active = not target.is_active
-    message = "Account status updated."
-    if not target.is_active:
-        # #142 revisit: no user, no server — deactivation disables the account's live servers
-        # in the same transaction; they are not auto-restored on reactivation.
-        disabled = await disable_owner_servers(db, target.id)
-        # #168 gap 4: flush the process-local key cache (acting worker only; other workers
-        # stay bounded by the ≤60 s TTL) so their keys stop authenticating immediately.
-        clear_key_cache()
-        if disabled:
-            message = f"Account deactivated — {disabled} of their server(s) disabled."
-    else:
-        # #276: a reactivation only lifts the `is_active` refusal, so without this stamp the cookie
-        # the account held before it was disabled starts working again on the next request.
-        target.sessions_invalidated_at = utcnow()
-        message = "Account reactivated — any browser session from before it was disabled is expired."
-    db.add(target)
-    await db.commit()
-    return await _redirect(request, "/users", category="success", message=message)
+    # #292: the same function the REST half calls, so the panel cannot drift from it — the key-cache
+    # flush, #276's session stamp on a reactivation, the `accountedit` row and the owner's
+    # notification all come from there. Nothing is written to the target's servers: a suspension is
+    # a routing exclusion, which is why the message below says "out of routing" instead of
+    # "disabled" and why a reactivation needs no per-server restore.
+    change = await set_account_active(db, target, user, active=target.is_active is False)
+    return await _redirect(request, "/users", category="success", message=change.message())
 
 
 @router.post("/users/{user_id}/delete")
@@ -2522,6 +2590,9 @@ async def virtual_create(
     if user is None:
         return RedirectResponse("/login", status_code=303)
     validate_csrf(request, csrf_token)
+    # #292: a new pool is a new thing routing will read, so a suspended account cannot create one.
+    if (resp := await _refuse_suspended_write(request, user, "/virtual")) is not None:
+        return resp
     import json
 
     name = name.strip()
@@ -3043,7 +3114,8 @@ _PREVIEW_ACCESS_REASON = (
 
 
 def _unrequestable_reasons(
-    server: Server, row: ServerModel, door: str, *, routable: set[int], preview: bool = False
+    server: Server, row: ServerModel, door: str, *, routable: set[int], preview: bool,
+    inactive_owners: set[int],
 ) -> list[str]:
     """Why this row is not requestable at ``door``, in the order the router would refuse it (#238).
 
@@ -3054,6 +3126,12 @@ def _unrequestable_reasons(
     could actually reach — the inventory deliberately shows servers outside it, which is why access
     needs naming here rather than being enforced by the query.
 
+    ``inactive_owners`` is #292's gate restated: a server whose owner's account is deactivated is
+    excluded by the account, not by its sharing, so naming the account is the true reason and naming
+    the share rule would be a lie — the server may well be shared with this very account. When the
+    owner is inactive the access reason is therefore skipped: the row is unreachable for everybody,
+    and "not shared with you" reads like something the viewer could fix.
+
     ``preview`` is the admin viewing-as case (#238's answer): the page states that an id is or is not
     requestable for that account, and stops there. A share scope or a grantee list is not restated
     here, because the Servers page already shows both for a server the caller does not own (#141 lets
@@ -3061,13 +3139,16 @@ def _unrequestable_reasons(
     what made the preview read like a sharing report rather than a diagnostic.
     """
     reasons: list[str] = []
+    owner_active = server.owner_id not in inactive_owners
     if row.deleted_at is not None:
         reasons.append("the engine no longer advertises it (#88)")
-    if server.id not in routable:
+    if not owner_active:
+        reasons.append("its owner's account is deactivated, so nothing routes to it (#292)")
+    if server.id not in routable and owner_active:
         reasons.append(_PREVIEW_ACCESS_REASON if preview else "not shared with this account")
     if not server.enabled:
         reasons.append("switched off by its operator (#33)")
-    elif not is_live(server):
+    elif not is_live(server, owner_active=owner_active):
         reasons.append("offline right now, so there is no route to it")
     if door not in parse_protocols(server.protocols_json):
         # #239: an empty probe result is *unknown*, not "OpenAI only", so it is reported as such —
@@ -3166,6 +3247,10 @@ async def models_page(
     # with the routable set kept beside it so a row's reason can name the access rule as well.
     live = await authorized_servers(db, principal)
     routable = {s.id for s in live}
+    # #292: the fleet view has to name the account gate as a reason, and `routable` cannot carry it —
+    # a parked server is outside that set for every viewer, owner included, so the reason would
+    # otherwise read "not shared with this account" on the viewer's own machine.
+    inactive_owners = await inactive_owner_ids(db)
     servers = (
         await _inventory_servers(db, identity, privacy=privacy)
         if show_all else servers_at_door(live, door)
@@ -3186,7 +3271,8 @@ async def models_page(
         for sm in sorted(rows, key=lambda r: (server_by_id[r.server_id].name, r.model_id)):
             server = server_by_id[sm.server_id]
             reasons = _unrequestable_reasons(
-                server, sm, door, routable=routable, preview=identity.id != user.id
+                server, sm, door, routable=routable, preview=identity.id != user.id,
+                inactive_owners=inactive_owners,
             )
             fleet.append({
                 "public_id": public_id(server.name, sm.model_id),

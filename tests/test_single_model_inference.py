@@ -676,7 +676,7 @@ def test_get_server_reports_the_provenance_and_flips_when_a_human_takes_over():
 
                 srv = await session.get(Server, sid)
                 assert srv is not None
-                out = _to_out(srv, 2)
+                out = _to_out(srv, 2, owner_active=True)
                 assert out.single_model_mode is True
                 assert out.single_model_inferred is True
                 assert "one model resident" in (out.single_model_evidence or "")
@@ -685,7 +685,7 @@ def test_get_server_reports_the_provenance_and_flips_when_a_human_takes_over():
                 srv.single_model_human_set_at = utcnow()
                 session.add(srv)
                 await session.commit()
-                out = _to_out(srv, 2)
+                out = _to_out(srv, 2, owner_active=True)
 
             assert out.single_model_inferred is False, "a human value still read as inferred"
             assert out.single_model_evidence is not None, "the evidence vanished with the marker"

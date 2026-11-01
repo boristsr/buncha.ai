@@ -27,6 +27,7 @@ from ..proxy.ratelimit import (
 )
 from ..security import sha256_hex
 from ..settings_runtime import anonymous_access_allowed
+from .account_state import account_may_route
 
 _CACHE_TTL = 60.0
 _CACHE_MAX = 4096
@@ -104,7 +105,13 @@ async def authenticate_client_key(raw: str, db: AsyncSession) -> KeyPrincipal | 
     if key is None:
         return None
     user = await db.get(User, key.user_id)
-    if user is None or not user.is_active:
+    # #292: a deactivated account's inference keys keep refusing, and this is the half of the rule
+    # that stays the other way round from sign-in. A cookie belongs to a person who needs to reach
+    # their own machines; a key belongs to a client that keeps producing work on its own, with nobody
+    # watching it. The answer stays the generic `invalid_api_key` either way — naming "the account was
+    # disabled" to whoever holds the key is a state oracle, and #288's revocation path decided the
+    # same thing about revoked keys for the same reason.
+    if not account_may_route(user):
         return None
     # #288: an opt-in password change retired this account's bearer credentials, and this key was
     # minted before that stamp. The row is kept, so its statistics and its RequestLog attribution

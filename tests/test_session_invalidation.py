@@ -93,6 +93,20 @@ def _flash(client: TestClient, path: str) -> str:
     return client.get(path).text
 
 
+def _flash_text(client: TestClient, path: str) -> str:
+    """The flash element alone, not the whole page.
+
+    The Users page carries unrelated prose — the invite card says expired codes stay listed — so a
+    page-wide `in .text` matches whatever the page happens to discuss. The account-state messages are
+    about a session expiring, so the assertion has to read the message and not the neighbourhood.
+    """
+    html = client.get(path).text
+    marker = '<div class="flash flash-'
+    start = html.rindex(marker)  # last: the account-state banner renders before the flash
+    end = html.index("</div>", start)
+    return html[start + len(marker):end]
+
+
 def _create_user(username: str, password: str) -> int:
     with TestClient(app) as admin:
         _login_as_admin(admin)
@@ -361,11 +375,21 @@ def test_a_cookie_minted_before_the_stamp_exists_still_works_and_dies_after_a_ch
 
 
 # --------------------------------------------------------------------------- deactivation, epoch, rehash
-def test_reactivating_an_account_does_not_revive_the_cookie_it_had_before():
-    """`is_active` only *suspends* a cookie — the signature and the epoch were never in question — so
-    without the reactivation stamp, switching an account back on brings back the very cookie that may
-    be why it was switched off. Client keys behave correctly already (#142); this closes the browser
-    half of the same asymmetry."""
+def test_a_suspension_keeps_the_browsers_and_the_lift_expires_what_they_signed_in_during_it():
+    """#292's posture on browsers, which is the mirror of #276's.
+
+    A suspension is a suspension, not a lockout: a suspended account keeps its signed-in browsers,
+    because the browser is how it reaches the Servers, Keys and Profile pages it needs to reduce its
+    own exposure with. The cookie was never the credential that produces work — the client key is, and
+    that does refuse (#142) — so keeping the session costs the router nothing while it buys the account
+    its recourse.
+
+    The stamp belongs on the *lift* instead: a session may have been opened during the suspension, and
+    reactivating the account while that cookie stays valid would put load back on a fleet without
+    anybody signing in again after the state changed. So the lift stamps `sessions_invalidated_at`, and
+    the cookie from before the suspension is refused afterwards — which is what this test's original
+    shape was reaching for (#276's asymmetry, kept on the direction where it is honest).
+    """
     uname = f"toggle-{uuid.uuid4().hex[:8]}"
     uid = _create_user(uname, "toggle-pass-123")
     raw = _client_key(uid)
@@ -378,27 +402,36 @@ def test_reactivating_an_account_does_not_revive_the_cookie_it_had_before():
     _patch_user(uid, {"is_active": False})
     with TestClient(app) as c:
         _replay(c, copied)
-        assert _signed_in(c) is False, "a deactivated account's cookie still worked"
+        assert _signed_in(c), "a suspension signed the account out of the door it exists to keep (#292)"
+        assert "Your account is deactivated" in c.get("/servers").text
     assert not _key_works(raw), "a deactivated account's client key still worked (#142)"
-    assert _stamp(uid) is None, "deactivation has nothing to stamp: the refusal is `is_active`"
+    assert _stamp(uid) is None, "the suspension has nothing to stamp — it keeps the session it has"
 
     _patch_user(uid, {"is_active": True})
-    assert _stamp(uid) is not None, "reactivation left the pre-deactivation cookie alive"
+    assert _stamp(uid) is not None, "reactivation left a session opened during the suspension alive"
     assert _key_works(raw), "reactivation should let the account's keys authenticate again"
     with TestClient(app) as c:
         _replay(c, copied)
-        assert _signed_in(c) is False, "reactivation revived a cookie issued before the deactivation"
+        assert _signed_in(c) is False, "the cookie from before the suspension carried on past the lift"
 
-    # The Users page's own toggle is the other path to the same stamp, and says so.
+    # The Users page's own toggle is the other path to the same stamp, and says which half happened:
+    # nothing was written on the way down, browsers expire on the way back up. The assertions read the
+    # flash element rather than the page, because the Users page also talks about expired invites.
     with TestClient(app) as admin:
         _login_as_admin(admin)
         r = admin.post(f"/users/{uid}/toggle-active", data={"csrf_token": _csrf(admin)},
                        follow_redirects=False)
         assert r.status_code == 303
-        assert "expired" in _flash(admin, "/users")
+        down = _flash_text(admin, "/users")
+        assert "Account deactivated" in down
+        assert "Nothing was written to their servers" in down
+        assert "expired" not in down, "the way down signs nobody out (#292)"
         r = admin.post(f"/users/{uid}/toggle-active", data={"csrf_token": _csrf(admin)},
                        follow_redirects=False)
         assert r.status_code == 303
+        up = _flash_text(admin, "/users")
+        assert "Account reactivated" in up
+        assert "Any browser session signed in during the suspension is expired" in up
 
     with TestClient(app) as c:
         _login(c, uname, "toggle-pass-123")
@@ -553,7 +586,10 @@ def test_the_documented_rules_match_the_code():
     assert "sessions_invalidated_at" in section
     assert "POST /profile/password" in section
     assert "PATCH /admin/api/v1/users/{id}" in section
-    assert "Reactivating a disabled account stamps it too" in section
+    # #292 split this into two sentences: a suspension no longer signs the account out, because the
+    # account keeps its own pages, and it is the *lift* that stamps instead.
+    assert "Deactivating an account does **not** stamp it" in section
+    assert "does stamp, for the mirror-image reason" in section
     assert "needs_rehash" in section
     assert "#288" in section
     assert "`iat`" in section

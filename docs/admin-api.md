@@ -117,7 +117,9 @@ neither is set, a password is generated and printed once to the console.
 
 `POST /tokens` fields: `name` (label), optional `expires_in_days` (1–3650; omit for a
 non-expiring token), and — admin only — `user_id` to mint the token **for another user**
-(the operator pattern). `GET /tokens` lists your own tokens with `created_by`,
+(the operator pattern). A target that is unknown or deleted is `404`; a **deactivated** target is
+`403` (#292) — minting a credential is creating something, and a token for an account whose creates
+and enables all refuse would only look like a delegation. `GET /tokens` lists your own tokens with `created_by`,
 `created_by_username`, `expires_at`, and a computed `expired` flag; an expired token is
 rejected by the auth layer (401). Mint a least-privilege operator token like this:
 
@@ -145,6 +147,12 @@ curl -s -H "Authorization: Bearer $ADMIN_TOKEN" "$BASE/admin/api/v1/me"
 ```json
 {"id": 1, "username": "admin", "email": null, "is_admin": true}
 ```
+
+It answers for a **deactivated** account too (#292) — identity is what a suspension keeps, and this
+route reports only who the caller is. What such a caller loses is stated at each write: `403` on
+creating a server, key, profile or tunnel credential, `403` on administrative routes, and its client
+keys answer `401` on `/v1`. A **deleted** account answers `401` here, because deletion is what makes a
+credential inert.
 
 ---
 
@@ -1063,52 +1071,69 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   `POST /users` `{username, password, email, is_admin}`, `GET/PATCH /users/{id}`,
   `GET /users/{id}/edits` (#288).
 - Pending signups: `GET /users/pending`, `POST /users/pending/{id}/approve`, `DELETE /users/pending/{id}`.
-- **Account disable / delete semantics — answer of record (#142, revisited 2026-10-26).**
-  *Disable* is a credential **and** fleet kill-switch: sessions die immediately (cookies re-check
-  `is_active` every request), admin tokens go inert, client keys stop authenticating immediately
-  on the acting worker — both disable paths flush the process-local key cache (#168 gap 4); other
-  workers of a multi-worker deployment are bounded by its ≤60 s TTL — and **every live server
-  the account owns is flipped to `enabled = False` in the same transaction** ("no user, no
-  server") — the same manual switch as
-  #33, so the fleet drops out of routing eligibility at once. The drain semantics still hold:
-  in-flight and queued work is not cut, and tunnel sockets stay connected (the #124
-  "drain, not cut" precedent, row above). What a disable *does* end is the account's own access —
-  sessions, client keys, admin tokens. What it does not end is the inference hosts themselves: their
-  agents keep connecting, keep probing, and keep refreshing model rows, which is #245's adopted
-  answer (the host is not the user) rather than an oversight. Whether a **deactivated account** should
-  be the one case where the fleet kill-switch does disconnect its hosts is still an open question on
-  #142. **No path may re-enable a disabled owner's servers** —
-  REST `/enable`, the PATCH `enabled` field, and the SSR Enable form all refuse (409 / error
-  flash) while the owner's account is inactive, so whoever triggered the disable cannot keep
-  running the account's fleet while the owner is locked out of their own administration.
-  Reactivating the user does *not* auto-restore servers; an explicit per-server enable is
-  required, by **the server's owner alone** — an admin may disable a foreign server but never
-  enable it (#194, `403`, checked before the account check so nobody is told to reactivate a user
-  in order to do something they still cannot do). *Delete* anonymizes the
-  user into a tombstone, revokes their keys (cache cleared), tombstones their servers and their
-  virtual profiles, and deletes grants *to* them. All four gaps that audit found are now implemented
-  (#168), in one cascade (`admin/cascade.py`):
-  - **the live tunnel socket is closed on tombstone** (`cascade.py:43-73`, called from
-    `admin/servers.py:572`), so the agent's WebSocket drops at once instead of surviving until its next
-    handshake, and reconnects are refused because the token hash is wiped;
-  - **virtual profiles are tombstoned with their grant rows wiped** (`cascade.py:176-183`), so a shared
-    pool cannot outlive its owner and keep routing their servers;
-  - **the key cache is flushed on disable** (`cascade.py:165`, `admin/users.py:178-182`) — see the
-    disable paragraph above, where the same note about other workers' ≤60 s TTL still holds;
-  - **share targets are validated before any grant row is written** (`admin/sharing.py:67-82`, called
-    from `admin/servers.py:366`): a REST body naming an unknown, tombstoned or inactive user is
-    refused with `422` and the existing grants are left untouched, so ghost grants cannot be created.
-  "Admin claims orphaned servers" remains an explicitly *not* adopted semantics: the tombstone keeps the
-  row so analytics stay attributed.
+- **Account disable / delete semantics — answer of record (#142, re-shaped by #292).**
+  *Disable* suspends an account from **producing** work; it writes nothing to the account's servers.
+  Client keys stop authenticating on the acting worker immediately (both disable paths flush the
+  process-local key cache, #168 gap 4; other workers of a multi-worker deployment are bounded by its
+  ≤60 s TTL), every server the account owns leaves routing candidacy through a gate on the owner's
+  live state (`proxy/eligibility.inactive_owner_ids`, one query per request), its engines stop being
+  probed by the health cycle and by `POST /servers/{id}/refresh`, and its administrative authority is
+  suspended with it (`require_admin` answers `403`). **No server row is touched**, so reactivating the
+  account restores routing for exactly the servers its owner had enabled and leaves the ones they
+  switched off off (#194's rule that an enable belongs to the owner). The old cascade — flipping
+  `enabled = False` on every live server, "no user, no server" — is removed for that reason: a blanket
+  write cannot be undone selectively. "No user, no server" survives as a rule rather than a side
+  effect.
+  Drain and connection semantics are unchanged and deliberate: in-flight and queued work is not cut
+  (#124), tunnel agents keep connecting, keep reporting health, and keep refreshing model rows
+  (#245 — the host is not the user). #142's open question of whether a deactivated account should be
+  the one case where the kill-switch *disconnects* its hosts is answered **no** (#292): suspending an
+  account says nothing about its machines, and severing them would make the state unfixable by the
+  person who owns them.
+  What a disable does **not** end is the account's own access — and that is the change (#292). A
+  suspended account signs in, sees its Servers/Keys/Virtual/Params/Costs/Profile pages with a banner
+  naming what the suspension stops, and keeps editing, hiding, disabling, revoking and deleting what
+  it owns, including revoking a tunnel token an agent still holds. Creating anything is refused
+  `403`: a server, a client key, a virtual profile, a regenerated tunnel credential, enabling a
+  server (REST `/enable`, the PATCH `enabled` field, the SSR Enable form — the enable guard stays, so
+  whoever suspended the account cannot keep its fleet running through the switch). A suspended admin
+  keeps its own pages and loses Users and Settings (`403`), which is safe because the last-active-admin
+  guard means an active administrator always exists (§10.4). An account cannot reactivate itself.
+  A model hosted only on a parked fleet answers `403 owner_disabled` without `Retry-After`
+  (`docs/api.md` §7), not `503` — retrying cannot change an account's state. A reactivation stamps
+  `sessions_invalidated_at` (#276) because a session may have been signed in during the suspension.
+  A foreign disable or reactivation is recorded (`accountedit`) and announced to the owner
+  (`account_disabled` / `account_enabled`), the same #243 D shape as a revocation below.
+  *Delete* anonymizes the user into a tombstone, revokes their keys (cache cleared), tombstones their
+  servers and their virtual profiles, and deletes grants *to* them. Since #292 the tombstone's
+  `deleted_at` — not `is_active` — is what makes a credential inert, because a merely suspended
+  account now signs in and its admin token still resolves. All four gaps that audit found are now
+  implemented (#168), in one cascade (`admin/cascade.py`):
+  - **the live tunnel socket is closed on tombstone** (`cascade.tombstone_server`), so the agent's
+    WebSocket drops at once instead of surviving until its next handshake, and reconnects are refused
+    because the token hash is wiped;
+  - **virtual profiles are tombstoned with their grant rows wiped** (`cascade.tombstone_profile`), so
+    a shared pool cannot outlive its owner and keep routing their servers;
+  - **the key cache is flushed on disable** (`admin/account_lifecycle.set_account_active`, called
+    from both the REST PATCH and the panel toggle) — see the disable paragraph above, where the same
+    note about other workers' ≤60 s TTL still holds;
+  - **share targets are validated before any grant row is written** (`admin/sharing.py`): a REST body
+    naming an unknown, tombstoned or inactive user is refused with `422` and the existing grants are
+    left untouched, so ghost grants cannot be created.
+  "Admin claims orphaned servers" remains an explicitly *not* adopted semantics: the tombstone keeps
+  the row so analytics stay attributed.
 - **A password reset signs that account's browsers out (#276).** `PATCH /users/{id}` with `password`
   stamps `sessions_invalidated_at`, and a session cookie *issued* before that stamp is refused from its
   next request even though its signature and epoch are still valid — so a reset is the evict-the-attacker
   step it looks like. The account's own change (`POST /profile/password`) stamps the same column and
-  clears its now-dead cookie. Reactivating a disabled account stamps it too, because `is_active` only
-  suspends a cookie and a reactivation would otherwise revive the one the account held before it was
-  disabled. Nothing is deleted and no cookie is refused for an account that never rotated a password
-  (`NULL` cut-off). Bearer credentials are deliberately untouched here: admin tokens and client keys are
-  not tied to the password, and retiring them is #288's opt-in checkbox. `docs/security.md` §2 states
+  clears its now-dead cookie. Reactivating a disabled account stamps it too: since #292 a suspended
+  account *can* sign in, so a session may be opened during the suspension, and without the stamp it
+  would carry on into the reactivated account with nobody having to sign in again after the state
+  changed. (Before #292 the stamp existed for the mirror-image reason — a cookie held before the
+  disable would otherwise resume on its own.) Nothing is deleted and no cookie is refused for an
+  account that never rotated a password (`NULL` cut-off). Bearer credentials are deliberately
+  untouched here: admin tokens and client keys are not tied to the password, and retiring them is
+  #288's opt-in checkbox. `docs/security.md` §2 states
   the same rules for operators.
 - **`require_reauthentication` — the opt-in bearer half (#288).** `PATCH /users/{id}` with
   `{"password": …, "require_reauthentication": true}` (default `false`, so no existing script changes
@@ -1122,12 +1147,16 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   workers of a multi-worker deployment stay bounded by the key lookup's ≤60 s TTL, the same note #168
   keeps honest for the disable path. The Profile page carries the same option as a checkbox, and browsers
   are signed out either way (#276).
-- **`GET /users/{id}/edits` — the record of a foreign revocation (#288, #243's rule for an
-  administrator's blast radius).** An administrator who stops somebody else's tokens and keys breaks that
-  account's scripts, so the act is stored (`accountedit`: actor's username at the time of the act, when,
-  and the counts) and notified to the owner. Newest first, and an empty list means nobody ever revoked
-  this account's credentials. No credential material is ever reported — a key prefix on a history row
-  would only be a leak.
+- **`GET /users/{id}/edits` — the record of a foreign act on an account (#288's revocation, widened
+  by #292 to suspensions and reactivations, #243's rule for an administrator's blast radius).** An
+  administrator who stops somebody else's tokens and keys, or parks their whole fleet, breaks that
+  account's work, so the act is stored (`accountedit`: actor's username at the time of the act, when,
+  the counts, and `kind`) and notified to the owner. Newest first; an empty list means nobody ever
+  acted on this account from outside it. `kind` is `credential_revocation`, `account_disabled` or
+  `account_enabled`, and `kind_label` is the wording the pages use; on a row written before #292
+  distinguished the acts `kind` is `null` and `kind_label` reads "act not recorded" rather than being
+  guessed at (#66). No credential material is ever reported — a key prefix on a history row would
+  only be a leak.
 
 ### Invite codes (`/invite-codes`) — admin only
 - `POST /invite-codes` `{name, max_uses, expires_in_days}`, `GET /invite-codes`,
@@ -1201,12 +1230,16 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   (`notify_status_enabled`, `notify_signup_enabled`, `notify_login_storm_enabled` (#244),
   `notify_server_edit_enabled` (#243 — notifies a server's owner when an administrator changes it),
   `notify_servers` allow-list — empty = every server) and `notify_gotify_priority` (0 quiet .. 10 loud).
-  One event has no switch of its own: `signup_storm` (#290) is not in `_EVENT_FLAGS`, so the master
+  Several events have no switch of their own: `signup_storm` (#290) is not in `_EVENT_FLAGS`, so the master
   `notify_enabled` switch and the per-minute storm guard are what can suppress it, and
   `signup_ip_limit_per_min=0` stops it at the source — a throttle that cannot silence its own warning
   while it is still refusing traffic. Neither is `config_posture_changed` (#279): the move it reports
   is one the operator forced, so no per-event switch could honestly silence it — `notify_enabled=false`
-  is the only way to stop it, and that stops every event. Notification **secrets** are env-only
+  is the only way to stop it, and that stops every event. The same holds for the account-act events,
+  `credentials_invalidated_by_admin` (#288), `account_disabled` and `account_enabled` (#292): each reports
+  an administrator's act that stopped or restored somebody else's work, and an announcement that could be
+  switched off from the same page which performs the act would let the notice be muted while the act is
+  still happening. Notification **secrets** are env-only
   by design — Gotify's `LLM_ROUTER_NOTIFY_GOTIFY_URL` / `_TOKEN` never become Setting rows and are
   never readable through the admin API or pages (deployment.md's variable table).
 - Also runtime-editable: the health loop (`health_check_interval_s`, `health_failure_threshold`) and the

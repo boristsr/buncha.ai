@@ -48,18 +48,33 @@ def test_routable_rule(monkeypatch):
     monkeypatch.setattr(srv.registry, "is_online", lambda sid: sid == 1)
 
     # Tunnel: live only with an online agent connection.
-    assert srv._to_out(_mk(1, ConnectMode.tunnel, ServerStatus.online), 3).routable is True
-    assert srv._to_out(_mk(2, ConnectMode.tunnel, ServerStatus.online), 3).routable is False  # no connection
+    assert srv._to_out(_mk(1, ConnectMode.tunnel, ServerStatus.online), 3,
+                       owner_active=True).routable is True
+    assert srv._to_out(_mk(2, ConnectMode.tunnel, ServerStatus.online), 3,
+                       owner_active=True).routable is False  # no connection
 
     # Direct: live unless degraded (no tunnel connection involved).
-    assert srv._to_out(_mk(3, ConnectMode.direct, ServerStatus.online), 1).routable is True
-    assert srv._to_out(_mk(3, ConnectMode.direct, ServerStatus.offline), 1).routable is True  # direct is live unless degraded
-    assert srv._to_out(_mk(3, ConnectMode.direct, ServerStatus.degraded), 1).routable is False
+    assert srv._to_out(_mk(3, ConnectMode.direct, ServerStatus.online), 1,
+                       owner_active=True).routable is True
+    assert srv._to_out(_mk(3, ConnectMode.direct, ServerStatus.offline), 1,
+                       owner_active=True).routable is True  # direct is live unless degraded
+    assert srv._to_out(_mk(3, ConnectMode.direct, ServerStatus.degraded), 1,
+                       owner_active=True).routable is False
 
     # Disabled, model-less, or tombstoned servers are never routable.
-    assert srv._to_out(_mk(1, ConnectMode.tunnel, ServerStatus.online, enabled=False), 3).routable is False
-    assert srv._to_out(_mk(1, ConnectMode.tunnel, ServerStatus.online), 0).routable is False
-    assert srv._to_out(_mk(1, ConnectMode.tunnel, ServerStatus.online, deleted=True), 3).routable is False
+    assert srv._to_out(_mk(1, ConnectMode.tunnel, ServerStatus.online, enabled=False), 3,
+                       owner_active=True).routable is False
+    assert srv._to_out(_mk(1, ConnectMode.tunnel, ServerStatus.online), 0,
+                       owner_active=True).routable is False
+    assert srv._to_out(_mk(1, ConnectMode.tunnel, ServerStatus.online, deleted=True), 3,
+                       owner_active=True).routable is False
+
+    # #292: a parked owner is the reason a row that reads enabled, online and modelled serves nothing.
+    # `owner_active` is a required argument precisely so this cannot default to a yes.
+    assert srv._to_out(_mk(1, ConnectMode.tunnel, ServerStatus.online), 3,
+                       owner_active=False).routable is False
+    assert srv._to_out(_mk(3, ConnectMode.direct, ServerStatus.online), 1,
+                       owner_active=False).routable is False
 
 
 # --------------------------------------------------------------------------- REST surface

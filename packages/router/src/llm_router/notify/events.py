@@ -26,6 +26,14 @@ delivers them:
   ``Secure`` flags, the SSRF guard's private-target permission, believing ``X-Forwarded-For`` —
   because the call acknowledged the loosening (#279). Names the actor and each key's old and new
   value. Refused keys do not fire it: nothing moved.
+- ``account_disabled``: an administrator suspended another account, which stops its whole fleet from
+  routing and its client keys from authenticating (#292). Names the actor and counts what stopped —
+  keys, servers, and the servers that were shared with other accounts, because those are somebody
+  else's routes too. One event per account, not one per grantee. The durable copy of the same fact
+  is the ``accountedit`` row.
+- ``account_enabled``: an administrator lifted that suspension (#292), so the fleet and the keys work
+  again without anyone re-enabling anything. The fix has to be as visible as the stop, or the owner
+  reads a quiet recovery as a coincidence.
 
 Provider-facing contract: every event satisfies the ``NotifyEvent`` protocol
 (``event_name``, ``payload()``, ``headline()``). Providers code against the protocol,
@@ -296,3 +304,102 @@ class SignupStorm:
     def headline(self) -> str:
         count = f"{self.refusals}+" if self.saturated else str(self.refusals)
         return f"{count} sign-up attempts refused from '{self.address}' in {self.window_s}s"
+
+
+def _fmt_names(names: list[str], limit: int = 5) -> str:
+    """A readable list for a headline: the first few names, then how many the sentence left out.
+
+    Only the headline is trimmed — ``payload()`` carries the whole list, because a provider that
+    posts this to a chat channel can show all of them and an operator investigating wants the full
+    set of routes that stopped, not a sample.
+    """
+    if not names:
+        return ""
+    shown = names[:limit]
+    rest = len(names) - len(shown)
+    joined = ", ".join(f"'{n}'" for n in shown)
+    return f"{joined} (+{rest} more)" if rest > 0 else joined
+
+
+@dataclass(frozen=True)
+class AccountDisabled:
+    """An administrator suspended another account, stopping its fleet (#292).
+
+    The maintainer's rule behind this: a suspension must not leave an account's machines running
+    with no recourse, so a disabled account's servers leave routing and its client keys stop
+    authenticating — as a gate on live account state, not a write to the server rows. The audience
+    is the owner, who sees nothing else change: their rows look the same and their servers simply
+    stop answering. So the event counts what stopped rather than describing a mechanism.
+
+    It names the servers that were *shared with other accounts* because those are other people's
+    routes: a grantee loses a host they did not choose to lose, and the owner is the only person who
+    can bring it back. One event per account, not one per grantee (#292's ask) — a fleet shared with
+    twelve accounts must not produce twelve notifications about one act.
+
+    No secrets: no key prefix, no hash, no tunnel token. The counts and the server names are what an
+    owner needs to know what to fix, and anything more is a leak on a notification channel.
+    """
+
+    username: str
+    actor_name: str
+    keys: int
+    servers: int
+    # Names of the disabled account's servers that were shared beyond its owner — the routes that
+    # stopped for somebody else.
+    shared_servers: list[str]
+
+    @property
+    def event_name(self) -> str:
+        return "account_disabled"
+
+    def payload(self) -> dict[str, object]:
+        return {
+            "username": self.username,
+            "actor_name": self.actor_name,
+            "keys": self.keys,
+            "servers": self.servers,
+            "shared_servers": list(self.shared_servers),
+        }
+
+    def headline(self) -> str:
+        shared = _fmt_names(self.shared_servers)
+        tail = f". Also stopped shared routes: {shared}" if shared else ""
+        return (
+            f"'{self.username}' deactivated by admin '{self.actor_name}': "
+            f"{self.servers} server(s) and {self.keys} client key(s) stopped routing{tail}"
+        )
+
+
+@dataclass(frozen=True)
+class AccountEnabled:
+    """An administrator lifted another account's suspension (#292).
+
+    The counterpart of ``account_disabled``, and just as important: nothing has to be re-enabled by
+    hand after a reactivation, so an owner whose fleet starts answering again sees no action of
+    their own in front of it. Saying "N server(s) route again" is what turns a silent recovery into
+    a known fact. It counts the servers that are *actually* back — an owner who switched one off
+    while suspended stays off, because the router never re-enables something a person turned off.
+    """
+
+    username: str
+    actor_name: str
+    keys: int
+    servers: int
+
+    @property
+    def event_name(self) -> str:
+        return "account_enabled"
+
+    def payload(self) -> dict[str, object]:
+        return {
+            "username": self.username,
+            "actor_name": self.actor_name,
+            "keys": self.keys,
+            "servers": self.servers,
+        }
+
+    def headline(self) -> str:
+        return (
+            f"'{self.username}' reactivated by admin '{self.actor_name}': "
+            f"{self.servers} server(s) and {self.keys} client key(s) can route again"
+        )

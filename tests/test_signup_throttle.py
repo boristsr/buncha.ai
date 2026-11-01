@@ -529,7 +529,7 @@ def test_the_documented_rules_match_the_code():
 
     admin_api = (root / "docs" / "admin-api.md").read_text()
     assert "signup_ip_limit_per_min" in admin_api
-    assert "One event has no switch of its own: `signup_storm` (#290)" in admin_api
+    assert "Several events have no switch of their own: `signup_storm` (#290)" in admin_api
 
     auth = (root / "docs" / "authentication.md").read_text()
     open_section = auth.split("## 7. What is not decided yet")[1]

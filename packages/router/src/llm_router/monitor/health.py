@@ -24,6 +24,7 @@ from ..logging_config import get_logger
 from ..models import ConnectMode, Server, ServerStatus
 from ..proxy.backoff import advance_backoff, record_probe_failure, reset_backoff
 from ..proxy.discovery import discover_server, set_server_status
+from ..proxy.eligibility import inactive_owner_ids, owner_is_active
 from ..tunnel.registry import registry
 
 # server_id -> consecutive failed probes. In-memory; reset on success or reconnect.
@@ -50,16 +51,33 @@ async def health_check_cycle() -> None:
     Also maintains each server's offline backoff (#32): a successful probe clears it, a failed
     probe (or a server that is disabled / whose tunnel is down and so is not probed) advances it,
     so requests to that server's cached models get a growing Retry-After until it recovers.
+
+    A server whose owner's account is deactivated or tombstoned is **not visited at all** (#292).
+    That is a different thing from a disabled server: a manual switch-off is the engine's own
+    unavailability, so its backoff should grow and tell clients to come back later — whereas an
+    account being disabled says nothing about the machine, and advancing its backoff would make the
+    owner's fleet answer Retry-After for a while after an administrator un-parks the account. Before
+    this ticket the skip was implicit, because deactivation flipped ``enabled``; removing that write
+    means the cycle has to read the account itself, or the router starts dialing engines nobody can
+    route to.
     """
     log = get_logger("health")
     threshold = get_settings().health_failure_threshold
 
     factory = get_session_factory()
     async with factory() as session:
+        rows = (await session.exec(select(Server).where(Server.deleted_at.is_(None)))).all()
+        inactive = await inactive_owner_ids(session)
         servers = [
             (s.id, s.connect_mode, s.enabled)
-            for s in (await session.exec(select(Server).where(Server.deleted_at.is_(None)))).all()
+            for s in rows
+            if owner_is_active(s, inactive)
         ]
+        parked = len(rows) - len(servers)
+    if parked:
+        # Named rather than silent: an operator who disables an account and then wonders whether the
+        # router is still touching their engine gets a one-line answer in the log.
+        log.info("health_owner_accounts_inactive_skipped", servers=parked)
 
     for server_id, connect_mode, enabled in servers:
         if server_id is None:

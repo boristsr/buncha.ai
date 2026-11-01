@@ -10,9 +10,11 @@ DELETE cascade, with ``PRAGMA foreign_keys=ON``) are never orphaned.
 Tombstoned rows are excluded from routing, health, and discovery loops and shown
 badged in the admin UI. There is no permanent-purge path in v1.
 
-The same module owns the #142 account-disable cascade: deactivating a user disables their
-live servers ("no user, no server"), and no path may re-enable a server while its owner's
-account is inactive — both are enforced here so every admin surface shares one implementation.
+The same module owns the enable guard for #142's "no user, no server": no path may put a server back
+into rotation while its owner's account is inactive. The *routing* half of that rule is a gate on
+live account state (`proxy.eligibility.inactive_owner_ids`), not a write to the fleet — #292 removed
+the cascade that used to flip ``enabled`` on every server, because a blanket write cannot be undone
+selectively and #194 says re-enabling a machine is its owner's decision.
 """
 from __future__ import annotations
 
@@ -22,6 +24,7 @@ from sqlalchemy import delete
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from ..auth.account_state import account_may_route
 from ..auth.keys import clear_key_cache
 from ..models import (
     ClientKey,
@@ -96,38 +99,21 @@ async def tombstone_profile(db: AsyncSession, profile_id: int) -> None:
 
 
 async def owner_account_active(db: AsyncSession, owner_id: int) -> bool:
-    """#142 revisit: "no user, no server" — a server is only enableable while its owner's
-    account is live. A disabled (or tombstoned) owner's servers must stay disabled: otherwise
-    whoever triggered the disable could keep running the account's fleet while the owner is
-    locked out of their own administration. Re-enabling a server requires reactivating its
-    owner first. Callers must enforce this on every path that sets ``Server.enabled = True``.
-    """
-    owner = await db.get(User, owner_id)
-    return owner is not None and owner.is_active and owner.deleted_at is None
+    """#142 revisit, refined by #292: a server is only enableable while its owner's account is live.
 
+    Whoever suspended an account must not be able to keep that account's fleet running while the
+    owner is locked out of their own administration, so enabling a server requires an active owner
+    first — on every path that sets ``Server.enabled = True``: the REST ``PATCH`` and the REST
+    enable/disable pair (`admin/servers.py`), and the panel's toggle (`admin/web.py`). Bulk config
+    import never reaches this: it does not write ``enabled`` at all. Routing no longer needs this
+    per row: it consults the owner's state once per request as a gate
+    (`proxy.eligibility.inactive_owner_ids`), which is why #292 removed the cascade write that used
+    to sit beside it.
 
-async def disable_owner_servers(db: AsyncSession, owner_id: int) -> int:
-    """#142 revisit: deactivating an account disables every live server it owns — the same
-    manual ``enabled = False`` switch as the per-server disable (#33), so routing stops
-    immediately (eligibility gates on ``enabled``) while tunnels and in-flight streams drain
-    exactly like a server-level disable (#124: drain, not cut). Tombstoned servers are left
-    alone (already out of routing). Does not commit; runs inside the caller's transaction
-    alongside the ``is_active`` flip. Servers are NOT auto-restored on reactivation — an
-    explicit per-server enable is deliberate, and only possible once the owner is active.
-    Returns how many servers were flipped.
+    One predicate for both shapes (#292's rule against two definitions of "live account"): the same
+    ``account_may_route`` the bulk gate and the write gates use.
     """
-    servers = (
-        await db.exec(
-            select(Server).where(Server.owner_id == owner_id, Server.deleted_at.is_(None))
-        )
-    ).all()
-    flipped = 0
-    for server in servers:
-        if server.enabled:
-            server.enabled = False
-            db.add(server)
-            flipped += 1
-    return flipped
+    return account_may_route(await db.get(User, owner_id))
 
 
 async def deactivate_user(db: AsyncSession, user_id: int) -> None:
@@ -138,8 +124,12 @@ async def deactivate_user(db: AsyncSession, user_id: int) -> None:
     and ``is_admin``/``is_active`` cleared. Their client keys are revoked (kept, so
     per-key stats survive), their servers are tombstoned (kept, so per-server stats
     survive), and their virtual profiles are tombstoned with grant rows wiped (#168
-    gap 2). Admin API tokens are left in place but become inert — the auth layer
-    rejects any credential for an inactive user.
+    gap 2). Admin API tokens are left in place but become inert.
+
+    #292 is why the tombstone clears ``deleted_at`` and not just ``is_active``: a *suspended*
+    account now keeps signing in and keeping its admin tokens working, so only ``deleted_at`` means
+    "credential-inert". Every auth check therefore reads both facts (``auth/account_state``), and an
+    anonymized row is refused even if some later path set ``is_active`` back.
     """
     user = await db.get(User, user_id)
     if user is None or user.deleted_at is not None:

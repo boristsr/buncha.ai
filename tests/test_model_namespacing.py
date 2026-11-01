@@ -21,6 +21,7 @@ from llm_router.auth.tokens import generate_client_key, hash_token, key_prefix
 from llm_router.db import get_session_factory
 from llm_router.main import app
 from llm_router.models import (
+    AccountEdit,
     ClientKey,
     ConnectMode,
     KeyPriority,
@@ -528,9 +529,22 @@ def test_api_enforces_slug_rule_no_bypass():
 
 
 def _cleanup_users(user_ids: list[int]) -> None:
+    """Hard-remove the accounts this test created, and the trail hanging off them.
+
+    `DELETE /admin/api/v1/users/{id}` is a tombstone — the row and its `accountedit` history outlive
+    it by design (#243 D), which is why nothing in the app deletes either. A fixture that removes the
+    account row outright has to take the trail with it, or the foreign key refuses the delete: #292
+    writes a trail row for a suspension as well as a revocation, and this test disables an account on
+    its way out.
+    """
+
     async def _go() -> None:
         async with get_session_factory()() as s:
             for uid in user_ids:
+                for row in (await s.exec(
+                    select(AccountEdit).where(AccountEdit.user_id == uid)
+                )).all():
+                    await s.delete(row)
                 u = await s.get(User, uid)
                 if u:
                     await s.delete(u)

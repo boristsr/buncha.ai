@@ -249,9 +249,18 @@ class ServerOut(BaseModel):
     # which is the shape this router terminates TLS for. Read-only: it is the save-time guard's
     # verdict, recomputed whenever `engine_url` changes, and never an input field.
     insecure_transport: bool = False
+    # Whether the account that owns this server may route at all (#292): false when that account is
+    # deactivated or deleted, which takes the row out of candidacy even though nothing about the row
+    # itself changed — `enabled` stays whatever its owner set. `routable` is false for such a server,
+    # and this field is why: without it a caller polling after a create would see an enabled, online,
+    # model-bearing row that answers 403 `owner_disabled`, with nothing to say whose state to fix.
+    # Read-only, like `insecure_transport`: the owner's account state is not set through this API.
+    # Required rather than defaulted: a response that never looked at the account must not claim it
+    # is live.
+    owner_active: bool
     # Confirm-routable signal (#61): *available* models on this server (counted after the #99
     # availability mode), and whether it can currently serve at least one of them
-    # (enabled + live + has models + not deleted).
+    # (enabled + live + has models + not deleted + owner account live, #292).
     model_count: int = 0
     routable: bool = False
     # Per-server model availability control (#99): mode + the selected *bare* engine ids.
@@ -608,17 +617,24 @@ class UserOut(BaseModel):
 
 
 class CredentialRevocationOut(BaseModel):
-    """One recorded administrator revocation of an account's credentials (#288, #243 D's shape).
+    """One recorded administrator act on an account (#288's revocation, #292's suspension and lift).
 
     The actor is named as their username **at the time of the act**, so an account renamed or deleted
     afterwards cannot rewrite the history. Nothing credential-shaped is ever reported: the counts
     inside `changes` are what the owner needs to know what to re-mint.
+
+    `kind` says which act the row is (`credential_revocation`, `account_disabled`, `account_enabled`)
+    and `kind_label` is the same fact in the wording the pages use. On rows written before #292
+    distinguished the acts `kind` is None and `kind_label` reads "act not recorded" — the truth about
+    the row rather than a guess about somebody's history (#66).
     """
 
     id: int
     actor_name: str
     at: datetime
     changes: list[str]
+    kind: str | None
+    kind_label: str
 
 
 class PendingSignupOut(BaseModel):

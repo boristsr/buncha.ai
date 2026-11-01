@@ -14,6 +14,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..db import session_scope
 from ..models import AdminApiToken, User, utcnow
+from .account_state import DISABLED_ADMIN_REFUSAL, write_refusal
 from .session_epoch import current_epoch
 from .sessions import SESSION_COOKIE, read_session_cookie
 from .tokens import hash_token
@@ -55,7 +56,14 @@ async def get_current_user(
                     detail="Admin API token retired by a password change. "
                            "Mint a new one with POST /admin/api/v1/tokens.",
                 )
-            if user is None or not user.is_active:
+            # #292: a *deactivated* account is a suspension, not an evaporation, so its admin token
+            # keeps authenticating — reads and its own object edits — while the create/mint/enable
+            # routes refuse it (`auth/account_state.py`). A deleted account still answers None: that
+            # is the credential-inert rule `deactivate_user` documents, and the tombstone clears both
+            # flags, so spelling `deleted_at` here is defence against a row anonymized without them.
+            # Client keys are the exception and keep refusing: they are inference traffic, and a
+            # disabled account must not keep running work nobody can see the reason for.
+            if user is None or user.deleted_at is not None:
                 return None
             token.last_used_at = utcnow()
             db.add(token)
@@ -78,7 +86,11 @@ async def get_current_user(
     if cookie is not None:
         uid, issued_at = cookie
         user = await db.get(User, uid)
-        if user is not None and user.is_active:
+        # #292: deactivation no longer refuses the session. The account is suspended from *producing*
+        # work, and the pages it needs to see that — and to revoke its own tokens, or delete itself
+        # (#294) — are reached through this cookie. Deletion still refuses, and is the reason
+        # `deleted_at` is spelled out rather than trusted to the flag deletion also clears.
+        if user is not None and user.deleted_at is None:
             # #276: a password change (or a reactivation, which would otherwise revive a cookie
             # issued before the deactivation) stamps a cut-off here, and a cookie issued before it
             # is refused even though its signature is still valid. This is the eviction an operator
@@ -97,7 +109,27 @@ async def require_user(user: User | None = Depends(get_current_user)) -> User:
     return user
 
 
+async def require_active_account(user: User = Depends(require_user)) -> User:
+    """Dependency for the routes that *make* something: 403 for a deactivated account (#292).
+
+    Not ``require_user``, which deliberately keeps answering "who is this" for a deactivated account.
+    Every create/mint/re-credential route takes this dependency instead, so a new surface cannot
+    forget the gate by authenticating correctly and then writing anyway.
+    """
+    refusal = write_refusal(user)
+    if refusal is not None:
+        raise HTTPException(status_code=403, detail=refusal)
+    return user
+
+
 async def require_admin(user: User = Depends(require_user)) -> User:
     if not user.is_admin:
         raise HTTPException(status_code=403, detail="Admin privileges required")
+    # #292: a deactivated account keeps managing its own objects, and that is all it keeps. Admin
+    # authority is not one of its objects — it is the router's, and the flag that says the account
+    # is suspended has to mean something on the surfaces that act on everybody else's servers,
+    # accounts and settings. The last-active-admin guard (`admin/users._ensure_not_last_admin`) is
+    # what keeps this from ever being a lockout: someone always holds the re-enable lever.
+    if user.deleted_at is not None or not user.is_active:
+        raise HTTPException(status_code=403, detail=DISABLED_ADMIN_REFUSAL)
     return user
