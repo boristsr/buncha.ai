@@ -173,6 +173,9 @@ class ServerCreate(BaseModel):
     model_selection: list[str] = Field(default_factory=list)
     # Single-model mode (#98) at creation: default False. True restricts this server's
     # concurrent slots to one model at a time (see ServerUpdate for the queue semantics).
+    # Omitting the field lets discovery infer it once at the first fingerprint (#255): inference
+    # only ever turns the flag ON, never off. Naming it here — either value — is a human choice
+    # and stamps the field as owned, so no later fingerprint touches it.
     single_model_mode: bool = False
     # Nested-router override (#139) at creation: default False. When discovery fingerprints this
     # server's engine_url as *another LLM router*, the server is refused (models tombstoned,
@@ -257,6 +260,13 @@ class ServerOut(BaseModel):
     # Single-model mode (#98): True = this server only runs concurrent requests for one
     # model at a time; other-model requests queue until the served model drains.
     single_model_mode: bool = False
+    # How the flag above came to be what it is (#255): `single_model_inferred` is true when a
+    # fingerprint cycle last decided it (and the value is not a human's), and
+    # `single_model_evidence` is the plain sentence naming that verdict's evidence — present
+    # even when the verdict left the flag off, so "nothing was inferred" reads as a stated
+    # absence rather than a failed inference.
+    single_model_inferred: bool = False
+    single_model_evidence: str | None = None
     # Nested-router override (#139): engine_type == "llm_router" with this flag False means
     # discovery is *refusing* the server (model_count 0, status held degraded); True is the
     # explicit opt-in, and the nested ids are recorded and routed exactly as advertised.

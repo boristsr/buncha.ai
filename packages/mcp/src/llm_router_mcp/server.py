@@ -62,7 +62,10 @@ def build_server(client: RouterClient) -> MCPServer:
         node_type: str = "auto",
         share_scope: str = "owner",
         enabled: bool = True,
-        single_model_mode: bool = False,
+        # #255: None means "let the router decide" — the field is left out of the create payload
+        # so discovery infers it once at the first fingerprint. Passing either value is a human
+        # statement and no later fingerprint touches it.
+        single_model_mode: bool | None = None,
         allow_nested_router: bool = False,
     ) -> dict[str, Any]:
         """Register a server. Tunnel mode returns a shown-once tunnel_token + docker_command.
@@ -78,20 +81,27 @@ def build_server(client: RouterClient) -> MCPServer:
         Pass enabled=false to stage a server before its agent connects. engine_url is the
         inference engine's OpenAI-compatible base URL.
         single_model_mode=true restricts concurrent requests on this server to one model at
-        a time (#98) — use it for engines that keep only one model resident.
+        a time (#98) — use it for engines that keep only one model resident. Omit it to let
+        the router infer the flag once, at the server's first fingerprint (#255): it only
+        ever turns the flag on, and naming it here makes the value yours forever.
         allow_nested_router=true accepts an engine_url that is another LLM Router; by default
         discovery detects the nesting and refuses the server (#139).
         There is no wire-protocol parameter (#239): what an engine speaks is what its probe
         answers, nobody pins it, and a new server reports its protocols as unknown until the
         first fingerprint cycle runs. get_server reports the probed set.
         """
-        return await client.create_server(
-            name=name, display_name=display_name, connect_mode=connect_mode,
-            engine_url=engine_url,
-            max_concurrent=max_concurrent, node_type=node_type, share_scope=share_scope,
-            enabled=enabled, single_model_mode=single_model_mode,
-            allow_nested_router=allow_nested_router,
-        )
+        fields: dict[str, Any] = {
+            "name": name, "display_name": display_name, "connect_mode": connect_mode,
+            "engine_url": engine_url,
+            "max_concurrent": max_concurrent, "node_type": node_type, "share_scope": share_scope,
+            "enabled": enabled, "allow_nested_router": allow_nested_router,
+        }
+        # #255: an omitted flag is left out of the payload entirely — sending `null` would be a
+        # validation error, and sending `false` would be an answer. Only a payload that never
+        # names the field tells the router "you may decide this once".
+        if single_model_mode is not None:
+            fields["single_model_mode"] = single_model_mode
+        return await client.create_server(**fields)
 
     @mcp.tool()
     async def update_server(
@@ -122,6 +132,10 @@ def build_server(client: RouterClient) -> MCPServer:
 
         Single-model mode (#98): true = the server only runs concurrent requests targeting
         the same model; requests for other models queue until the served model drains.
+        Passing a value here is a decision and makes the flag yours forever — discovery's
+        inference (#255) never touches a field a human has changed, and it only ever turns
+        a flag on, never off. get_server reports whether the current value is inferred
+        (`single_model_inferred`) and the sentence naming its evidence.
 
         Nested router (#139): allow_nested_router=true lets the server route even though its
         engine_url is another LLM Router; false (the default) makes discovery refuse it.

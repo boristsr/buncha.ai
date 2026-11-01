@@ -1639,6 +1639,12 @@ async def servers_update(
 
     server.model_selection_json = json.dumps(selection_form)
     # #98: single-model admission flag (checked box submits "on"/"true"; unchecked is absent).
+    # #255: the stamp is on the *change*, not on the save. The form always renders the box, so
+    # every Save echoes the current value — treating that as an ownership decision would let any
+    # unrelated edit (a name fix, a sharing change) retire inference forever. Moving the box is
+    # the only thing on this form that means "this value is mine".
+    if single_form != server.single_model_mode:
+        server.single_model_human_set_at = utcnow()
     server.single_model_mode = single_form
     # #139: same replace semantics; remember the flip because a nested-router override is a
     # discovery decision — it drives the same forced re-probe the URL change below triggers.

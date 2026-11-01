@@ -239,6 +239,18 @@ class Server(SQLModel, table=True):
     # the current model's requests have all drained, then admission follows the router's
     # request-order priority (routing/scheduler.py).
     single_model_mode: bool = False
+    # Who owns the `single_model_mode` value above (#255). Inference runs on fingerprint cycles
+    # only — the first successful one, and a forced refresh — and it only ever turns the flag
+    # ON, never off. `single_model_human_set_at` is stamped by every surface where naming the
+    # value is a decision: a create payload that explicitly carries the field, a PATCH or form
+    # save that *changes* it (an echoed field is not an edit — #243's round-trip precedent), a
+    # config document that names it. While that marker is set, inference never touches the flag.
+    # `single_model_inferred_at` is when inference last ran, and `single_model_evidence` is the
+    # plain sentence explaining the verdict ("on: LM Studio reports one model resident") — an
+    # inferred behaviour nobody can see is indistinguishable from a bug (#255 review).
+    single_model_human_set_at: datetime | None = None
+    single_model_inferred_at: datetime | None = None
+    single_model_evidence: str | None = None
     # Nested-router override (#139): discovery refuses a server whose engine endpoint
     # fingerprints as another LLM Router (nested queues/timeouts, doubled health checks,
     # `server/model` ids inside model ids). False = refused (models tombstoned, server held
@@ -309,11 +321,15 @@ class ServerModel(SQLModel, table=True):
 
 
 class ServerEdit(SQLModel, table=True):
-    """An administrator's accepted change to a server they do not own (#243, answer D).
+    """A change to a server its owner did not make: an administrator's accepted edit, or a write
+    the router itself authored (#243, answer D; #255).
 
     Owners must be able to see that somebody else changed their machine, and when. One row per
     accepted foreign edit — an owner editing their own server writes nothing, because there is
-    nobody to tell. `changes_json` is a list of plain sentences ("max concurrent 8 to 3"), written
+    nobody to tell. The exception is inference (#255): the router turning `single_model_mode` on
+    from engine evidence is nobody's edit, but an owner who finds their admission shape changed
+    must still read *why*, so inference writes its own row kind with the router named as the
+    actor. `changes_json` is a list of plain sentences ("max concurrent 8 to 3"), written
     for the owner rather than for a parser: the record exists to explain an unexpected change.
 
     `actor_name` is the username **at the time of the edit**, copied rather than joined: an account
@@ -329,7 +345,11 @@ class ServerEdit(SQLModel, table=True):
     __table_args__ = (Index("ix_serveredit_server_at", "server_id", "at"),)
     id: int | None = Field(default=None, primary_key=True)
     server_id: int = Field(foreign_key="server.id", index=True)
-    actor_id: int = Field(foreign_key="user.id", index=True)
+    # Nullable since #255: a router-authored inference row has no human behind it, and pointing
+    # `actor_id` at somebody would attribute the change to a person who did not make it. The row
+    # still names its actor plainly — `actor_name` is "the router" for an inference row, and
+    # `source` says which kind of row this is.
+    actor_id: int | None = Field(default=None, foreign_key="user.id", index=True)
     actor_name: str
     # Not-null with a default, like `serveredit.changes_json`'s intent: a history row that carries no
     # description would be unreadable to the owner it is meant for.
@@ -362,11 +382,21 @@ EDIT_SOURCE_REST = "rest"                      # the /admin/api/v1 REST route
 EDIT_SOURCE_WEB = "web"                        # the SSR admin panel's form posts
 EDIT_SOURCE_CONFIG_IMPORT = "config_import"    # a config document imported through config_io
 EDIT_SOURCE_CONFIG_RESTORE = "config_restore"  # a config document imported with ?restore=true (#286)
+# Not a surface at all — a *kind* (#255). Inference arrives through no form, route or document:
+# discovery's fingerprint cycle wrote the value. It rides this vocabulary rather than a NULL
+# `source` because NULL already means "written before anyone recorded which surface" (#285), and
+# an inference row is not that. The actor is named "the router", and no human backs the row.
+EDIT_SOURCE_INFERENCE = "engine_inference"
+# The actor name an inference row carries (#255). It is a sentence fragment, not a username — no
+# account can be named this, and a row that read like a person wrote it is the failure the
+# nullable `actor_id` exists to prevent.
+INFERENCE_ACTOR_NAME = "the router"
 EDIT_SOURCES = (
     EDIT_SOURCE_REST,
     EDIT_SOURCE_WEB,
     EDIT_SOURCE_CONFIG_IMPORT,
     EDIT_SOURCE_CONFIG_RESTORE,
+    EDIT_SOURCE_INFERENCE,
 )
 
 # How each surface is said to a person reading the trail (#285). Kept beside the constants so the
@@ -377,6 +407,9 @@ EDIT_SOURCE_LABELS = {
     EDIT_SOURCE_WEB: "from the admin panel",
     EDIT_SOURCE_CONFIG_IMPORT: "by a config import",
     EDIT_SOURCE_CONFIG_RESTORE: "restored from a config document",
+    # #255: not a surface, and the wording says so — a reader who sees "from the admin panel"
+    # beside a router-authored row goes looking for the person who pressed the button.
+    EDIT_SOURCE_INFERENCE: "by engine inference",
 }
 
 

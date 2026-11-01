@@ -7,9 +7,9 @@ on every cycle for the families that publish one (#227). A cycle that observes n
 leaves the stored one alone; §6.9's `ready` default is only ever applied to a row the
 router has just created. On the engine-fingerprint cadence (#87) a cycle also
 (re-)detects the engine family, refuses nested routers (#139), records the wire protocols
-the origin answers (#192) and what each of those doors cannot carry (#64); ordinary cycles
-leave those verdicts cached — and leave any admin protocol override or declared
-capability tag pinned.
+the origin answers (#192), what each of those doors cannot carry (#64), and infers
+single-model mode from the evidence this cycle saw (#255); ordinary cycles leave those
+verdicts cached — and leave any admin protocol override or declared capability tag pinned.
 """
 from __future__ import annotations
 
@@ -22,7 +22,18 @@ from ..capabilities import merge_probe_observations
 from ..db import get_session_factory
 from ..engine_keys import EngineKeyUnreadable
 from ..logging_config import get_logger, redact_url
-from ..models import ConnectMode, EngineType, ModelStatus, Server, ServerModel, ServerStatus, utcnow
+from ..models import (
+    EDIT_SOURCE_INFERENCE,
+    INFERENCE_ACTOR_NAME,
+    ConnectMode,
+    EngineType,
+    ModelStatus,
+    Server,
+    ServerEdit,
+    ServerModel,
+    ServerStatus,
+    utcnow,
+)
 from ..notify import ServerStatusChanged, emit
 from ..routing.warmth import invalidate_server
 from ..tunnel.registry import registry
@@ -32,6 +43,7 @@ from .engine_state import load_state_from
 from .engines import ProbeCache, adapter_for, enriches, normalize_capabilities
 from .protocols import ANTHROPIC, detect_protocols, probe_door_capabilities
 from .route_gaps import GAP_FORGOT_REFRESH, GAP_FORGOT_VERSION, route_gaps
+from .single_model import single_model_verdict
 from .transport import build_client
 
 _READY = {"ready", "loaded", "running", "online"}
@@ -549,6 +561,46 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
                 # full probed set explicitly (sorted so the stored JSON is stable). Ordinary
                 # cycles leave the column — and with it any admin pin — untouched.
                 server.protocols_json = json.dumps(sorted(protocols))
+            if engine_type is not None and server.single_model_human_set_at is None:
+                # #255: the single verdict from the evidence this cycle holds — the family just
+                # detected, the size of the advertised set, and the load-state read taken above.
+                # It runs on fingerprint cycles only (first configuration, and a forced refresh,
+                # which is the one act that re-asks the engine), and never while a human has
+                # stamped the field: `single_model_human_set_at` means "this value is mine", and
+                # inference stops touching the flag forever. The marker and the evidence sentence
+                # are written even when the verdict turns nothing on, so the card can explain the
+                # absence of a verdict instead of leaving it to look like a failed inference.
+                sm_verdict = single_model_verdict(engine_type, len(seen), load_states)
+                evidence = sm_verdict.evidence
+                if server.single_model_mode and not sm_verdict.turn_on:
+                    # The flag is on from an earlier verdict, and this cycle's evidence does not
+                    # support it. Inference never turns the flag off (6766's one-way rule), so the
+                    # honest thing is to say the contradiction plainly rather than store a
+                    # sentence that reads "stays off" beside a flag that is on.
+                    evidence += (" — the flag is already on from an earlier verdict, and "
+                                 "inference never turns it off; only you can lower it (#255)")
+                server.single_model_inferred_at = utcnow()
+                server.single_model_evidence = evidence
+                if sm_verdict.turn_on and not server.single_model_mode:
+                    server.single_model_mode = True
+                    # An inferred write must be attributable (#255): the row kind names the
+                    # router as the actor and carries the evidence. The owner made no edit and
+                    # no admin made one — reading their admission shape change with nobody named
+                    # is exactly what this row prevents. No notification rides it: #243's event
+                    # announces an *administrator* acting, and this is nobody acting.
+                    session.add(ServerEdit(
+                        server_id=server.id,
+                        actor_id=None,
+                        actor_name=INFERENCE_ACTOR_NAME,
+                        changes_json=json.dumps(
+                            [f"turned single-model mode on: {sm_verdict.evidence}"]),
+                        source=EDIT_SOURCE_INFERENCE,
+                    ))
+                log.info(
+                    "discovery_single_model_verdict", server_id=server_id,
+                    engine=engine_type, single_model_mode=server.single_model_mode,
+                    evidence=evidence,
+                )
             session.add(server)
         await session.commit()
 

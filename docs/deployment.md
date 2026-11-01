@@ -190,6 +190,19 @@ swapping a GGUF — use `POST /admin/api/v1/servers/{id}/refresh` (the **"Refres
 Servers page), which re-detects the engine family and re-reads every advertised model regardless of the
 cadence.
 
+One thing that cycle decides rather than reports: **`single_model_mode` (#98) is inferred once, at the
+server's first fingerprint, and never again after a human touches it (#255)**. Engines that keep one
+model resident have to serialise a server's slots to one model, and the router used to leave that to a
+box on the card even when it had already detected the family. Inference runs on fingerprint cycles only
+(the first successful one, and a forced refresh), only ever turns the flag **on** — a wrong *on*
+silently serialises traffic that nothing absorbs, while a wrong *off* pays a swap window the warm guard
+partly covers — and it needs evidence rather than a family name, so llama.cpp and oMLX, which publish no
+load state, get nothing inferred. The verdict and the sentence behind it are shown on the server card and
+reported by `GET /admin/api/v1/servers/{id}` as `single_model_inferred` and `single_model_evidence`.
+Setting the flag by hand — the card's checkbox, a `PATCH`, an MCP call, or a config document that names
+the key — is final: no later fingerprint touches that server's flag, and lowering an inferred flag is
+ordinary editing. See `docs/admin-api.md` §4.4b for the rule per engine family.
+
 The two dead names were removed rather than wired up: neither had a reader, neither was runtime-editable,
 and neither appeared in `.env.example`, so an operator who set one was changing nothing while the
 settings shape published at `/openapi.json` implied otherwise. `pydantic-settings` ignores unknown

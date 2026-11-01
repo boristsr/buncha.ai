@@ -197,7 +197,7 @@ when a live **account** owns it (#207). A server registered without a name gets 
 | `enabled` | bool | `true` | register already-disabled (present but not routable) if `false` |
 | `model_access_mode` | `blocklist` \| `allowlist` \| `disabled` | `blocklist` | which models of this server are advertised/routable (#99, see 4.4a) |
 | `model_selection` | list of bare engine ids | `[]` | the ids the mode acts on (#99); `blocklist` + `[]` = everything available |
-| `single_model_mode` | bool | `false` | this engine runs concurrent requests for only one model at a time (#98, see 4.4b) |
+| `single_model_mode` | bool | `false` | this engine runs concurrent requests for only one model at a time (#98, see 4.4b). **Omitting it lets the router infer the flag once**, at the server's first fingerprint (#255) — naming either value is a human decision and no later fingerprint touches it |
 | `allow_nested_router` | bool | `false` | accept an engine URL that is another LLM Router instead of refusing it (#139, see 4.4c) |
 | `upstream_api_key` | string \| null | `null` | engine API key, encrypted at rest |
 
@@ -260,7 +260,7 @@ The response is a `ServerCreated` — the server plus two **shown-once** secrets
   "online": false, "enabled": true, "deleted": false,
   "model_count": 0, "routable": false,
   "model_access_mode": "blocklist", "model_selection": [],
-  "single_model_mode": false,
+  "single_model_mode": false, "single_model_inferred": false, "single_model_evidence": null,
   "allow_nested_router": false,
   "insecure_transport": false,
   "protocols": [],
@@ -474,6 +474,25 @@ unload one model to load another, which can terminate in-flight requests to the 
 - The web UI shows a `single-model` badge on the server card, and the analytics server status
   reports `single_model_mode` plus the `serving_model` currently batched.
 
+**The flag is inferred once, at the server's first fingerprint (#255)** — the first successful
+engine detection, and `POST /servers/{id}/refresh` afterwards — and inference only ever turns it
+**on**, never off. It needs evidence, not a family name: a server advertising one model is excluded
+(the flag is a no-op there), LM Studio reporting one model resident while several are advertised
+turns it on, two models resident at once is decisive against, Ollama holding one model is not
+evidence of exclusivity, and llama.cpp / oMLX publish no load state at all, so their family default
+is a prior that turns nothing on. Whatever the cycle concludes is recorded:
+`GET /servers/{id}` reports `single_model_inferred` (true while the value is the router's rather
+than a human's) and `single_model_evidence`, a plain sentence naming what the verdict rested on —
+including when it left the flag off, so an absent verdict reads as a stated answer rather than a
+failed inference. The server card shows the same sentence, and turning the flag on writes an audit
+row naming the actor as *the router* rather than an administrator.
+
+**A value a human set is final.** The SSR form, `PATCH`, the MCP tools and a config document that
+names the key all stamp the field as the operator's, and inference never runs again for that
+server — the one asymmetry is that a change must actually move the value: a form save or a PATCH
+echoing the current setting is not a decision (#243's round-trip rule), so it does not retire
+inference. Lowering an inferred flag is therefore ordinary editing:
+
 ```bash
 curl -s -X PATCH "$BASE/admin/api/v1/servers/7" \
   -H "Authorization: Bearer $ADMIN_TOKEN" -H "Content-Type: application/json" \
@@ -641,6 +660,10 @@ What a cycle does, and what it deliberately does **not** redo:
 - **A model that disappears is tombstoned, not deleted** (#88): it stops being routed or presented
   but its row (and analytics) survives, and it is revived automatically if the engine advertises it
   again.
+- **`single_model_mode` is inferred only on a fingerprint cycle** (#255): the first successful one,
+  and a forced refresh — never on an ordinary health cycle, so there is no mid-life write that could
+  flip a fleet-wide behaviour on somebody's server. It runs only while nobody has claimed the flag
+  (see 4.4b), only ever turns it on, and records its evidence sentence either way.
 
 When you change models on the engine (load/unload a model, swap a GGUF) and want the router to catch
 up **now** instead of on the next cycle, force a full re-probe:
@@ -1503,7 +1526,11 @@ Server entries carry the #99 availability control: `model_access_mode` (`blockli
 declaratively — `model_selection` **replaces** the stored list, `[]` clears it; omitting either
 key leaves that half unchanged. Export always includes both. `single_model_mode` (#98) follows
 the same rule: a present key is applied, an absent key leaves the server's flag untouched;
-export always includes it. The nested-router override (`allow_nested_router`, #139) round-trips
+export always includes it. **Naming the key is also how a declarative document claims the flag**
+(#255): creating a server from an entry that states it stamps the value as the operator's, and an
+update that *moves* it does the same, so discovery's inference never runs there again — an import
+that restates the value a server already has is a round trip rather than a decision and leaves the
+inference in place. The nested-router override (`allow_nested_router`, #139) round-trips
 the same way — an exported fleet that deliberately routes through another router restores with
 the gate open, and one that was refused restores refused (it is re-fingerprinted, and re-refused,
 on its next discovery pass). There is no wire-protocol field (#239): what a server speaks is a

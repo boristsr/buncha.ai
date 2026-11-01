@@ -195,6 +195,43 @@ def drop_column_if_present(table: str, name: str) -> None:
     drop_columns_if_present(table, [name])
 
 
+# --------------------------------------------------------------------------- nullability
+def set_column_nullable(
+    table: str, column: str, *, existing_type: Any, nullable: bool
+) -> None:
+    """Flip one column's nullability, or leave the schema alone when it already says what this
+    revision wants (#255).
+
+    SQLite has no in-place ALTER for this, so it goes through the batched copy-recreate, which is
+    why this lives beside the other guarded helpers rather than inline in a revision (#257's rule:
+    a revision states intent, the helpers look at the live schema). The type must be stated
+    because Alembic's batch alter carries it into the rebuilt table; inferring it from the live
+    schema would let an unrelated type change ride along unnoticed. That same recreation reflects
+    and rebuilds the table's own indexes, so a caller must not re-assert them afterwards: doing so
+    reports a skip for an index the recreation just carried across, and #257's clean-run output
+    reads those skip lines as an upgrade that quietly did nothing.
+
+    A missing column or table is skipped the way the other helpers skip, naming what was not done
+    — and a downgrade that flips back to NOT NULL is the caller's business to make safe, because
+    only the caller knows which rows carry NULL by this revision's own design.
+    """
+    if not table_exists(table):
+        _skip("alter_column", f"{table} (table absent)", column)
+        return
+    columns = {name.lower(): col for name, col in
+               ((c["name"], c) for c in _inspector().get_columns(table))}
+    current = columns.get(column.lower())
+    if current is None:
+        _skip("alter_column", f"{table}.{column} (column absent)")
+        return
+    if bool(current["nullable"]) == nullable:
+        _skip("alter_column", f"{table}.{column}",
+              "already " + ("nullable" if nullable else "NOT NULL"))
+        return
+    with op.batch_alter_table(table) as batch_op:
+        batch_op.alter_column(column, existing_type=existing_type, nullable=nullable)
+
+
 # --------------------------------------------------------------------------- indexes
 def create_index_if_missing(
     index: str, table: str, columns: Sequence[str], *, unique: bool = False,

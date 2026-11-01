@@ -346,7 +346,10 @@
                   {# #98: single-model mode — for engines that keep one model resident. #140: the
                      greyed explanation paragraph is gone; it lives behind the "?" badge, the same
                      affordance the settings page uses (#76). #243: turning it off admits more
-                     concurrent models, so on a foreign server the box is state, not a control. #}
+                     concurrent models, so on a foreign server the box is state, not a control.
+                     #255: an inferred value says so, with the evidence, because a behaviour the
+                     operator cannot see is indistinguishable from a bug — and an absence of
+                     inference is stated too, so it is not read as a failed inference. #}
                   {% if mine %}
                     <div class="subcheck-row">
                       <label class="checkbox">
@@ -355,11 +358,28 @@
                         Single-model mode
                       </label>
                       <button type="button" class="tip"
-                              data-tip="Run concurrent requests only for one model at a time (llama.cpp / LM Studio / oMLX); other models queue until the served model fully drains, then admission follows the router's request-order priority (#98)."
-                              title="Run concurrent requests only for one model at a time; other models queue until the served model fully drains (#98).">?</button>
+                              data-tip="Run concurrent requests only for one model at a time (llama.cpp / LM Studio / oMLX); other models queue until the served model fully drains, then admission follows the router's request-order priority (#98). Saving with the box moved makes the value yours for good (#255): the router inferred it once, when it first fingerprinted this engine, and it never touches a flag you have changed."
+                              title="Run concurrent requests only for one model at a time; other models queue until the served model fully drains (#98). Moving this box retires the router's inference for good (#255).">?</button>
                     </div>
+                    {% if s.single_model_human_set_at %}
+                      <p class="hint">Your setting — the router inferred this flag once at registration and stopped asking when you moved it (#255).</p>
+                    {% elif s.single_model_evidence %}
+                      <p class="hint">
+                        {% if s.single_model_mode %}
+                          The router turned this on from what your engine reported{% if s.single_model_inferred_at %} at its last fingerprint{% endif %} (#255): {{ s.single_model_evidence }}.
+                        {% else %}
+                          Nothing was inferred, so the flag is off (#255): {{ s.single_model_evidence }}.
+                        {% endif %}
+                      </p>
+                    {% endif %}
                   {% else %}
                     <p class="hint">Single-model mode: <strong>{{ 'on' if s.single_model_mode else 'off' }}</strong> — its owner's setting (#243).</p>
+                    {% if s.single_model_evidence and not s.single_model_human_set_at %}
+                      {# #255: the inference is the router's act, not the owner's, so a viewer who
+                         is not the owner is told which it was — otherwise "on" reads as a choice
+                         somebody made, and they go looking for who. #}
+                      <p class="hint">Not the owner's choice: the router inferred it from what the engine reported (#255), and only the owner can change it.</p>
+                    {% endif %}
                   {% endif %}
                   {# #139: the nesting opt-in lives where the engine URL lives — the engine badge
                      on the card says when the detection fired, and this box decides its verdict. #}

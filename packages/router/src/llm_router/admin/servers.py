@@ -35,6 +35,7 @@ from ..models import (
     ServerStatus,
     ServerUser,
     User,
+    utcnow,
 )
 from ..names import SLUG_HINT, is_slug, public_id
 from ..proxy.discovery import discover_server
@@ -120,6 +121,14 @@ def _to_out(server: Server, model_count: int) -> ServerOut:
         model_access_mode=server.model_access_mode,
         model_selection=_selection_list(server),
         single_model_mode=server.single_model_mode,
+        # #255: the flag's provenance. `single_model_inferred` is the readable form of "nobody
+        # owns this value yet" — a human stamp outranks an inference forever, so the marker, not
+        # the timestamp, decides which is true. The evidence sentence is reported whenever a cycle
+        # has written one, including the ones that left the flag off: an absence has to be stated.
+        single_model_inferred=(
+            server.single_model_human_set_at is None and server.single_model_inferred_at is not None
+        ),
+        single_model_evidence=server.single_model_evidence,
         # #192/#239: the *reported* protocol set — what a probe has recorded, with [] meaning the
         # engine has never been protocol-probed. Deliberately not `parse_protocols`: that adds the
         # OpenAI routing fallback, and reporting a fallback as knowledge is how "nobody has asked"
@@ -256,6 +265,14 @@ async def create_server(
         model_selection_json=json.dumps(payload.model_selection),
         # #98: single-model admission flag (default False = the historical interleaving).
         single_model_mode=payload.single_model_mode,
+        # #255: who owns that flag. Naming the field in the create payload — either value — is a
+        # human decision, so it is stamped and inference never runs here. Omitting it leaves the
+        # marker NULL, which is the opposite answer: "the router may decide once, at the first
+        # fingerprint". `model_fields_set` is what distinguishes them — a defaulted `False` in the
+        # parsed model is indistinguishable from a real `False` in the value, but not in the set.
+        single_model_human_set_at=(
+            utcnow() if "single_model_mode" in payload.model_fields_set else None
+        ),
         # #139: nested-router opt-in (default False = a detected router upstream is refused).
         allow_nested_router=payload.allow_nested_router,
         # #192/#239: left at the column's own default ("[]" = never protocol-probed). Nothing here
@@ -579,8 +596,14 @@ async def update_server(
         server.model_access_mode = payload.model_access_mode
     if payload.model_selection is not None:
         server.model_selection_json = json.dumps(payload.model_selection)
-    if payload.single_model_mode is not None:
-        server.single_model_mode = payload.single_model_mode  # #98 admission flag
+    if payload.single_model_mode is not None and payload.single_model_mode != server.single_model_mode:
+        # #98 admission flag, stamped as the owner's (#255). The stamp follows the *change* and
+        # not the field: a read-modify-write round trip that echoes `single_model_mode` back is
+        # not a decision being re-made — #243's precedent that an echoed field is not an edit —
+        # and stamping on an echo would silently opt a server out of inference forever. Naming a
+        # value the router does not already hold is a decision, so it is final from here on.
+        server.single_model_mode = payload.single_model_mode
+        server.single_model_human_set_at = utcnow()
     # #192/#239: there is no protocol write here any more. `protocols` is refused by the request
     # schema before this handler runs, because a hand-set dialect could only ever be overwritten by
     # the next re-probe — and a forced refresh that quietly replaces it was the bug #239 removed.

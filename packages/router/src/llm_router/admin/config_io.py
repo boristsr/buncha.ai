@@ -47,6 +47,7 @@ from ..models import (
     User,
     VirtualProfile,
     VirtualStrategy,
+    utcnow,
 )
 from ..names import SLUG_HINT, is_slug
 from ..notify import ConfigPostureChanged, emit
@@ -497,7 +498,14 @@ async def _apply_servers(
                 node_type=NodeType(entry.get("node_type", NodeType.auto.value)),
                 share_scope=ShareScope(entry.get("share_scope", ShareScope.owner.value)),
                 # #98: single-model mode at creation (default False = historical interleaving).
+                # #255: a config document that names the key is an explicit human statement about
+                # this machine, so it stamps the flag as owned and inference never runs. An entry
+                # that omits it keeps the marker NULL — a declarative document that says nothing
+                # must not silently opt a server out of inference forever.
                 single_model_mode=bool(entry.get("single_model_mode") or False),
+                single_model_human_set_at=(
+                    utcnow() if entry.get("single_model_mode") is not None else None
+                ),
                 # #139 (additive): absent in exports predating #139 → default gate.
                 allow_nested_router=bool(entry.get("allow_nested_router") or False),
                 # #99: availability control on create (mode defaults to blocklist, selection empty).
@@ -569,8 +577,16 @@ async def _apply_servers(
                     allowed_scope = new_scope
             # #98: declarative like max_concurrent — a present key is applied, absent leaves
             # the server's flag untouched.
-            if allowed.single_model_mode is not None:
+            # #255: the stamp is on the *change*, not on the key being present. Every export
+            # writes `single_model_mode`, so re-importing one's own export (or a #286 restore of
+            # it) is a round trip rather than a decision, and stamping on presence would retire
+            # inference across the fleet the moment somebody re-applied a document. Naming a
+            # value the server does not already hold is the statement that means "this is mine".
+            if allowed.single_model_mode is not None and (
+                allowed.single_model_mode != existing.single_model_mode
+            ):
                 existing.single_model_mode = allowed.single_model_mode
+                existing.single_model_human_set_at = utcnow()
             # #139: declarative config can open (or close) the nesting gate; the change
             # takes effect on the next discovery cycle, same as the REST/SSR paths. #243 keeps
             # opening it owner-only, so an admin's entry can only close a foreign server's gate.

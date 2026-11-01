@@ -42,6 +42,9 @@ Server.protocols_json (empty = never probed)   ── same-origin probe battery,
         ├─ proxy/engine_enrich.py       ── per-family native read → context window + capability flags
         │        └─ normalize_capabilities / _map_cap  (shared capability vocabulary)
         ├─ proxy/discovery.py           ── _context_length (generic /v1/models scan); enrich set derived
+        ├─ proxy/single_model.py        ── one-shot inference of single_model_mode from the cycle's
+        │                                  family + advertised count + load state (#255); fingerprint
+        │                                  cycles only, ON only, never while a human owns the flag
         ├─ proxy/protocols.py           ── inference-free battery: which wires this origin answers
         ├─ models.py:EngineType         ── the family enum (no migration needed to add a value)
         └─ proxy/router.py, proxy/transport.py, proxy/wire.py ── the request hot path: engine-agnostic
@@ -52,7 +55,12 @@ The two halves are cleanly separated:
 
 - **Discovery half** (adapter registry + enrich + context scan + protocol battery) decides *what a server
   is*, *what its models can do* and *which client wires it answers*. It is where every engine-family- and
-  protocol-specific detection behaviour lives.
+  protocol-specific detection behaviour lives. One of those decisions is a setting rather than a report:
+  a fingerprint cycle may turn `single_model_mode` on from the evidence it holds (#255,
+  `proxy/single_model.py`), which is why that module is in this half — the proxy half reads the flag and
+  never derives it. The write is confined to fingerprint cycles, one-directional, and refused outright
+  once any surface has stamped `Server.single_model_human_set_at`, so adding a family to the registry
+  cannot silently change a running fleet's queueing shape.
 - **Proxy half** (`_handle`, `transport.build_client`, the queue/slot machinery) decides *how a request is
   routed and forwarded*. It still never branches on `engine_type`. What changed is that it no longer
   assumes OpenAI: `_handle` picks `wire_for(endpoint.protocol)` from the endpoint descriptor

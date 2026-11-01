@@ -33,6 +33,7 @@ from llm_router.main import app
 from llm_router.models import (
     EDIT_SOURCE_CONFIG_IMPORT,
     EDIT_SOURCE_CONFIG_RESTORE,
+    EDIT_SOURCE_INFERENCE,
     EDIT_SOURCE_LABELS,
     EDIT_SOURCE_REST,
     EDIT_SOURCE_WEB,
@@ -306,7 +307,11 @@ def test_every_surface_in_the_vocabulary_has_a_writer():
     """A constant nobody passes is a vocabulary that lies about what the router can record.
 
     Derived from the source of the write modules rather than from a hand-written list, so adding a
-    surface without a call site — or a call site without a surface — fails here.
+    surface without a call site — or a call site without a surface — fails here. One entry is not a
+    surface at all: `engine_inference` (#255) is a *kind*, written by discovery's fingerprint cycle
+    straight into `ServerEdit` rather than through `record_edit`, because there is no actor to hand
+    a User and no notification to emit for nobody acting. It is censused against that write, so the
+    kind cannot be added to the vocabulary without a writer any more than a surface can.
     """
     root = pathlib.Path(__file__).resolve().parents[1] / "packages/router/src/llm_router/admin"
     names = {
@@ -314,6 +319,7 @@ def test_every_surface_in_the_vocabulary_has_a_writer():
         "EDIT_SOURCE_WEB": EDIT_SOURCE_WEB,
         "EDIT_SOURCE_CONFIG_IMPORT": EDIT_SOURCE_CONFIG_IMPORT,
         "EDIT_SOURCE_CONFIG_RESTORE": EDIT_SOURCE_CONFIG_RESTORE,
+        "EDIT_SOURCE_INFERENCE": EDIT_SOURCE_INFERENCE,
     }
     assert set(names.values()) == set(EDIT_SOURCES), "a vocabulary entry nobody even named"
     written: set[str] = set()
@@ -321,6 +327,12 @@ def test_every_surface_in_the_vocabulary_has_a_writer():
                    "model_capabilities.py"):
         for call in _call_sites((root / module).read_text()):
             written.update(value for name, value in names.items() if name in call)
+    discovery = (
+        pathlib.Path(__file__).resolve().parents[1]
+        / "packages/router/src/llm_router/proxy/discovery.py"
+    ).read_text()
+    for call in _call_sites(discovery, marker="ServerEdit("):
+        written.update(value for name, value in names.items() if name in call)
     assert written == set(EDIT_SOURCES), f"vocabulary {EDIT_SOURCES} vs writers {sorted(written)}"
 
 
