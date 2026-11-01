@@ -134,6 +134,19 @@ class ProbeCache:
                 self._options[path] = None
         return self._options[path]
 
+    async def post_raw(self, path: str, body: dict) -> tuple[int | None, str]:
+        """POST a JSON body and report ``(status_code, raw text)``; status None when the transport
+        failed. Raw text rather than parsed JSON: a probe that reads a *sentence* out of a reply must
+        not depend on the engine answering JSON at all (#197's feature battery claims a route on the
+        field name its schema demands, and not every engine wraps that in JSON). Never cached — every
+        probe body is one-shot.
+        """
+        try:
+            resp = await self._client.post(path, json=body)
+        except Exception:  # transport offline / engine unreachable / tunnel closed
+            return None, ""
+        return resp.status_code, resp.text
+
 
 class EngineAdapter:
     """Engine-family knowledge: detection, and the optional native reads.

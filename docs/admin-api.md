@@ -212,7 +212,8 @@ when a live **account** owns it (#207). A server registered without a name gets 
 There is no `protocols` field on create (#239): what an engine speaks is a probe finding, not
 configuration, and a body naming it is rejected with 422 rather than accepted and ignored. A new
 server therefore reports `protocols: []` — unknown — until discovery's first fingerprint cycle
-probes it (see 4.4d).
+probes it (see 4.4d). The same is true of `route_matrix` (#197, see 4.4e): which routed surfaces the
+origin mounts is what its engine answers, so a create cannot seed it and a new server reports `{}`.
 
 ```bash
 curl -s -X POST "$BASE/admin/api/v1/servers" \
@@ -272,6 +273,8 @@ The response is a `ServerCreated` — the server plus two **shown-once** secrets
   "allow_nested_router": false,
   "insecure_transport": false,
   "protocols": [],
+  "route_matrix": {}, "route_matrix_evidence": {},
+  "route_matrix_probed_at": null, "route_matrix_authenticated": null,
   "created_at": "2026-10-16T18:40:00Z", "last_seen_at": null,
   "tunnel_token": "tun-…",
   "docker_command": "docker run -d --name llm-router-agent-gpu1-7 --restart unless-stopped \\\n  --network host \\\n  -e ROUTER_URL=\"wss://router.example.com/tunnel\" \\\n  -e TUNNEL_TOKEN=\"tun-…\" \\\n  -e ENGINE_URL=\"http://127.0.0.1:8000\" \\\n  <registry>/llm-router-agent:latest"
@@ -321,7 +324,7 @@ picked the filter, or a deleted row reads as a server that went missing.
 
 | Action | Endpoint | Body / effect |
 |---|---|---|
-| Edit fields | `PATCH /servers/{id}` | `ServerUpdate`: `name`, `display_name` (#207, see 4.1a; `null` leaves it, `""` clears it), `engine_url`, `max_concurrent`, `node_type`, `share_scope`, `enabled`, `share_user_ids`, `model_access_mode`, `model_selection`, `single_model_mode`, `allow_nested_router` (#139, see 4.4c), `upstream_api_key` (partial; `null` leaves unchanged). `protocols` is not editable (#239, see 4.4d) — sending it is a 422, not a silent no-op |
+| Edit fields | `PATCH /servers/{id}` | `ServerUpdate`: `name`, `display_name` (#207, see 4.1a; `null` leaves it, `""` clears it), `engine_url`, `max_concurrent`, `node_type`, `share_scope`, `enabled`, `share_user_ids`, `model_access_mode`, `model_selection`, `single_model_mode`, `allow_nested_router` (#139, see 4.4c), `upstream_api_key` (partial; `null` leaves unchanged). `protocols` is not editable (#239, see 4.4d) — sending it is a 422, not a silent no-op. Neither is `route_matrix` (#197, see 4.4e), for the same reason |
 | List models with availability | `GET /servers/{id}/models` | each discovered model as `{model_id, public_id, status, available}` (#99) |
 | Gate routing off/on | `POST /servers/{id}/disable` · `/enable` | operator switch (#33), independent of health. Disable gates admission, it does not cut (#124): in-flight requests finish and already-queued requests keep their place and drain as slots free. It is also not a connection cut (#245, by design): a tunnel server's agent stays connected, keeps reporting health, and keeps refreshing its model rows, so the card reads online while disabled and re-enabling needs no agent restart and no forced re-probe. Only `regenerate-token` / `revoke` / `DELETE` (and a tunnel dropping) fail queued waiters, with 503. `/enable` is the **owner's** action: on a server the caller does not own it answers 403 (#194 — see the authority rule below), while `/disable` stays allowed to an admin |
 | Read the connect command again | `GET /servers/{id}/connect-instructions` | the same `docker_command` create returned, with the token replaced by `<PASTE_TUNNEL_TOKEN_FROM_CREATE>` (added with the MCP runbook, #62, `admin/servers.py:295-344`). **Non-destructive**: a lost or copy-pasted-out command is recoverable without rotating the live token, because the `tunnel_token` itself is shown only by create and rotate |
@@ -615,7 +618,75 @@ curl -s -X POST "$BASE/admin/api/v1/servers/7/refresh" -H "Authorization: Bearer
 If an escape hatch is ever genuinely needed, it belongs in operator or deployment configuration,
 not the admin UI; none is built until somebody asks for one.
 
-### 4.4e What a shared server reveals to its grantees (#206)
+#### 4.4e The route matrix — which routed surfaces a server mounts (`route_matrix`, #197)
+
+`protocols` answers one question per server: which **wire dialects** the origin speaks. Every server
+response also carries `route_matrix`, the same shape one dimension wider — which of the router's *other*
+routed surfaces that origin actually mounts:
+
+| Route | Verdict key | What the probe asks |
+|---|---|---|
+| `POST /v1/completions` | `completions` | empty POST, expects `prompt` |
+| `POST /v1/responses` | `responses` | empty POST, expects `input` |
+| `POST /v1/embeddings` | `embeddings` | empty POST, expects `input` |
+| `POST /v1/images/generations` | `images` | empty POST, expects `prompt` |
+| `POST /v1/audio/speech` | `audio_speech` | empty POST, expects `text` |
+| `POST /v1/audio/transcriptions` | `audio_transcriptions` | empty POST, expects `file` |
+| `POST /v1/audio/translations` | `audio_translations` | empty POST, expects `file` |
+| `POST /v1/moderations` | `moderations` | empty POST, expects `input` |
+| `POST /v1/messages/count_tokens` | `count_tokens` | empty POST on the Anthropic door, expects `messages` |
+
+Each answers one of **three** words, and the third is the load-bearing one:
+
+* **`supported`** — the engine rejected the empty body with 400/422/415 naming the field *that route's
+  own schema* demands (`'input' is required` on `/v1/embeddings`), which only a handler for that route
+  can produce; or `OPTIONS` answered 405 **and** the POST answered a validation error — two maybes that
+  corroborate each other.
+* **`unsupported`** — the POST answered 404 **and** the origin's answer for a path it cannot know about
+  (`/v1/lm-router-probe-unrouted`) is 404 too, with neither body blaming a model. Engines disagree about
+  an unknown path far too much to assume it, so the origin supplies its own definition of "nothing
+  listens here".
+* **`unmeasured`** — everything else: an auth refusal (a keyed engine 401s an unkeyed probe of a route it
+  really mounts), a catch-all 200, a 404 the control path disagrees with, a reply that blames a model, a
+  transport failure, a door nobody probed.
+
+**An empty map means nobody has asked** (#239's rule carried onto the new dimension), and a `unmeasured`
+verdict is never read as "not supported": a wrong `unsupported` takes a working host out of routing,
+which is the failure #64 refuses to guess at either. Two surfaces are absent from the matrix by decision,
+and read as unmeasured rather than refused: **System One** (#196 — there is no `/v1/systemone` route
+until that route exists) and **realtime** (a WebSocket upgrade needs its own probe shape). `chat` is not
+probed because the battery only ever runs on a cycle whose `/v1/models` answered: the OpenAI floor is
+already proven by that request.
+
+Three qualifiers ride beside the verdicts, because a verdict is only as good as the conditions it was
+probed under:
+
+| Field | Meaning |
+|---|---|
+| `route_matrix_evidence` | the signal names each verdict rests on (`options_405`, `post_404`, `validation_names_input`, …) — the card-side equivalent of the log line |
+| `route_matrix_probed_at` | when the battery last ran, ISO-8601; `null` when it never has. There is **no TTL**: an answer does not expire on a clock, it is replaced by the next re-probe (#233's rule). Reading the age is how a stale answer becomes noticeable enough to act on (#254) |
+| `route_matrix_authenticated` | whether the battery ran **with** the server's stored engine key. `false` means a keyed route may have answered the probe with an auth refusal, so its `unmeasured` verdicts need a different next action (store the engine key) than a decidable-but-unmounted one. `null` means nothing has run |
+
+The battery is inference-free on the same two patterns as 4.4d — one `OPTIONS` and one empty-body `POST`
+per path, plus one control `POST` per door, all answered before any model resolves — and it runs on the
+engine-fingerprint cadence only (first probe, engine re-derivation, *Refresh models*), so a steady server
+is probed once and a verdict cannot move between two health cycles. Each door is asked with the credential
+shape that door expects, through the same transport a real request uses. `discovery_route_matrix` logs the
+verdicts, the signals and whether the key was present; a matrix that grew past its 4 KiB bound is logged
+as `discovery_route_matrix_rejected` and **not** written, so the cycle still succeeds.
+
+It is read-only for the reason #239 removed the protocol pin: a hand-set verdict could only ever be
+overwritten by the next probe, so the recovery action for a mis-probe is a re-probe. Naming `route_matrix`
+on a create or `PATCH` body is a 422 that says so, a config entry naming it is ignored with
+`config_server_route_matrix_ignored`, and an export never carries it — a document cannot seed what an
+engine's own answers decide.
+
+**Routing does not read this yet.** #233's in-process route-gap memory still decides dispatch: an engine
+that does not mount a route answers the client itself, and the router remembers that refusal for the
+process. The matrix is where that fact is *stored* — durable, per server, with its evidence — and moving
+dispatch onto it is its own ticket (#248 covers making the same knowledge declarable by an operator).
+
+### 4.4f What a shared server reveals to its grantees (#206)
 
 Sharing a server (`share_scope = all`, or `specific` + `share_user_ids`) makes it **routable** for
 the grantee. It does not make it theirs to inspect. One rule, `analytics.sees_server_detail()`
@@ -715,6 +786,9 @@ What it rewrites, in full — the button used to promise less than it did (#239)
   replaces what is stored. Since #239 this is the *only* writer of that answer, so a refresh cannot
   overwrite a setting nobody can set any more — a forced refresh is also the only recovery from a
   mis-probe;
+- the server's **route matrix** (#197, see 4.4e): the same battery, aimed at the router's other routed
+  surfaces, replaces the whole stored document — so a route the origin has since dropped cannot keep a
+  stale `supported`, and a route it has gained is claimed on this cycle;
 - each model row's per-door `embedding` observation, re-derived from the origin's answers. A door
   this cycle cannot decide is **withdrawn** rather than kept, so a stale `false` stops excluding a
   door the engine regained.
@@ -1399,7 +1473,7 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   listings still show the gap classes, because each such row really is a failed attempt.
   In `/live` and `/dashboard`, a server merely shared with the viewer (#206) reports `owned: false`
   and `null` for every withheld field, and the in-flight / queued tiles sum only the servers the
-  caller owns. See §4.4e for the rule (`analytics.sees_server_detail()`, owner-or-admin), the
+  caller owns. See §4.4f for the rule (`analytics.sees_server_detail()`, owner-or-admin), the
   withheld field list, and what a grantee keeps.
 - `GET /analytics/users`, `/keys`, `/requests` scope a non-admin to "their own requests + the
   requests that ran on servers they own" (#25). The **figures** of another account's traffic are
@@ -1408,7 +1482,7 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   `"another user"` / `key_name` "another user's key", `user_id`/`key_id` `null`, `masked: true` —
   with `account_count` / `key_count` saying how many distinct accounts or keys it covers. In
   `requests`, each foreign row keeps its timings, tokens and `client_ip` and loses its
-  `username`, `key_name` and `key_id`. See §4.4e.
+  `username`, `key_name` and `key_id`. See §4.4f.
   A route-gap row in `requests` also carries `gap_reason` (#234) — `never_tried`, `route_answered`
   (its last answer on that path was not a gap, so the route came and went), `forgotten_version` (a
   re-derived engine verdict reported a different engine family or version), `forgotten_refresh` (a forced
@@ -1686,7 +1760,11 @@ on its next discovery pass). There is no wire-protocol field (#239): what a serv
 probe finding, not configuration, so exports stop carrying `protocols` and an import cannot
 restate it. An export written before #239 still carries the key and stays re-importable — the
 entry's `protocols` is ignored and logged as `config_server_protocols_ignored`, so the operator
-reading the log learns the field is gone instead of assuming the fleet came back as declared.
+reading the log learns the field is gone instead of assuming the fleet came back as declared. The
+route matrix (#197) is the same kind of finding: an export never carries `route_matrix`, and an entry
+naming it is ignored and logged as `config_server_route_matrix_ignored` rather than written, so a
+hand-authored document cannot declare that someone's engine mounts a route the engine has not
+answered for.
 The label (`display_name`, #207)
 round-trips as free text — export always includes it (`null` when the server has no label), a
 present key applies it (`""` clears it), an absent key leaves the server's label alone, so an

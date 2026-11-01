@@ -229,6 +229,17 @@ class Server(SQLModel, table=True):
     # it as OpenAI-only — the pre-#192 behaviour, so existing rows need no data migration. An
     # explicit `["openai"]` is a different fact: a probe ran and found no second dialect.
     protocols_json: str = Field(default="[]", sa_column=Column(Text, nullable=False, server_default="[]"))
+    # The capability matrix's route dimension (#197): which of the router's *other* routed surfaces
+    # this origin mounts — `completions`, `responses`, `embeddings`, `images`, the three audio routes,
+    # `moderations`, `count_tokens` — each with one of three verdicts, `supported` / `unsupported` /
+    # `unmeasured`, plus the signal names that reached them, whether the battery ran with the engine
+    # key, and when it ran. Same shape and same ownership rule as the column above (#239): discovery's
+    # fingerprint cycle is the only writer, there is no pin, and an empty column means *never probed*
+    # rather than "nothing supported". Routing does not read it yet — #233's in-process route-gap memory
+    # still decides dispatch, and moving it onto this column is its own ticket.
+    route_matrix_json: str = Field(
+        default="{}", sa_column=Column(Text, nullable=False, server_default="{}")
+    )
     # Manual on/off switch (#33): independent of health. A disabled server is never a routing
     # candidate even while its tunnel is connected or a probe reports it online.
     enabled: bool = True

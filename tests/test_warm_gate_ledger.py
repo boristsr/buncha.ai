@@ -67,7 +67,9 @@ ACCOUNT_KIND_REVISION = "d1f4a9c7b2e8"
 # #277: `server.disabled_by_guard`, nullable, so lifting the private-engine URL switch can put back
 # exactly the rows it stopped and leave a server its owner had already turned off.
 GUARD_REVISION = "e3b7d1c9a4f2"
-HEAD_REVISION = GUARD_REVISION
+# #197: `server.route_matrix_json`, the durable route matrix (#192's shape one dimension wider).
+ROUTE_MATRIX_REVISION = "ab6d3f7c2e91"
+HEAD_REVISION = ROUTE_MATRIX_REVISION
 
 
 def _login(client: TestClient) -> None:
@@ -190,6 +192,8 @@ def test_the_migration_is_the_single_head_of_the_chain():
         "#292 did not extend #255's revision"
     assert revisions[GUARD_REVISION] == ACCOUNT_KIND_REVISION, \
         "#277 did not extend #292's revision"
+    assert revisions[ROUTE_MATRIX_REVISION] == GUARD_REVISION, \
+        "#197 did not extend #277's revision"
 
 
 def test_a_database_written_before_the_column_upgrades_to_rows_that_read_null(tmp_path):

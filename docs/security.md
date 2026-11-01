@@ -886,6 +886,35 @@ The badge appears on the Servers page (beside `key set`), in that server's Conne
 `ServerOut.insecure_transport`, and once in the log as `engine_url_insecure` — naming the server and
 the host, not the whole URL, and never per request.
 
+### What the route probe sends, and what it never sends (#197)
+
+Discovery's fingerprint cycle asks each routed surface (`/v1/embeddings`, `/v1/audio/speech`,
+`/v1/messages/count_tokens`, …) whether the origin mounts it. The security properties are #192's,
+copied deliberately:
+
+* **No inference, no loads.** Per path the battery sends one `OPTIONS` and one `POST` with an empty JSON
+  body — no `model` key, so nothing can resolve, load or generate. It rides the engine-fingerprint
+  cadence, not the health timer, so a steady engine is asked once.
+* **No new outbound targets.** Every request goes to the server's already-stored `engine_url`, through
+  the same transport a proxied request uses, so the #6 guard has already classified that address and a
+  tunnel row is relayed to its agent exactly as inference is. A server fingerprinted as another LLM
+  Router is skipped (#139): probing a nested router's other paths would claim routes nobody dispatches to.
+* **The engine key travels only as a request header.** Each door is probed with the credential shape
+  that door expects (`Authorization` on the OpenAI door, `x-api-key` on the Messages door) through
+  `build_client`, which is what also decrypts the key for real traffic — there is no separate key-handling
+  path for probes. The stored `route_matrix_authenticated` flag says whether that battery ran with a key
+  at all, which is what makes an under-reported route diagnosable without anyone quoting the key.
+* **The log carries no material.** `discovery_route_matrix` records verdicts, status codes, signal names
+  (which include a schema *field name* such as `validation_names_input`) and whether a key was present —
+  not the engine key, not a response body, not the URL. A matrix that exceeded its 4 KiB bound is logged
+  as `discovery_route_matrix_rejected` and not written; the blob itself holds verdicts and signal names,
+  so there is nothing in it worth redacting.
+* **Nobody can write a verdict about someone else's engine.** The matrix is read-only, discovery is its
+  only writer, a create or `PATCH` naming `route_matrix` is 422, and a config entry naming it is ignored
+  with `config_server_route_matrix_ignored`. That closes the gap an operator pin would have opened: an
+  administrator could otherwise have put words on a host its owner never confirmed, and #243's rule is
+  that an admin may narrow what they do not own but never assert more of it.
+
 ---
 
 ## 7. Optional rate caps: per key, and per source address

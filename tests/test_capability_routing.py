@@ -138,6 +138,10 @@ def _make_engine(tag: str, models: dict[str, Any], served: list[str]) -> FastAPI
     rejected before any model is resolved, in Anthropic's own envelope — the signal that makes
     discovery claim the Anthropic door for this origin. Probe traffic is deliberately not recorded
     in `served`: a probe is not a served request.
+
+    The same guard is on every inference route here, because #197's route battery posts an empty
+    body to each of them: a real engine's validation layer refuses that before it resolves a model,
+    and `served` is what a test proves the router *asked* an engine to serve.
     """
     app = FastAPI(openapi_version=None)
 
@@ -150,6 +154,11 @@ def _make_engine(tag: str, models: dict[str, Any], served: list[str]) -> FastAPI
     @app.post("/v1/chat/completions")
     async def _chat(request: Request):
         body = await request.json()
+        if not body.get("messages"):
+            # #197's route battery arrives here with an empty body, the way a real engine's
+            # validation layer answers it, and — like the embeddings and Messages probes beside it
+            # — a probe is not recorded as a served request.
+            return JSONResponse({"error": "'messages' field is required"}, status_code=400)
         served.append(f"{tag}:/v1/chat/completions")
         return {
             "id": "chatcmpl-1", "object": "chat.completion", "model": body.get("model"),
@@ -177,6 +186,10 @@ def _make_engine(tag: str, models: dict[str, Any], served: list[str]) -> FastAPI
     @app.post("/v1/responses")
     async def _responses(request: Request):
         body = await request.json()
+        if not body.get("input") and not body.get("messages"):
+            # #197's route battery, same rule as the two handlers above; the refusal names `input`,
+            # which is what makes discovery's claim about this route conclusive.
+            return JSONResponse({"error": "'input' field is required"}, status_code=400)
         served.append(f"{tag}:/v1/responses")
         return {
             # model is uuid-scoped, so a chain's response id is unique per test

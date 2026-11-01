@@ -157,22 +157,31 @@ def _display_name_entry(entry: dict) -> str | None:
     return str(raw).strip() or None
 
 
-def note_stale_protocols(entry: dict, name: str, log) -> None:
-    """Ignore a `protocols` key on a server entry (#239), but say so in the import log.
+# Keys a config document may still carry that no import may honour, each with the log event name it
+# already uses and the sentence that explains it. Both are probe findings: a document that writes one
+# puts words on someone's hardware that nothing verified, and the server's next fingerprint cycle
+# rewrites them anyway. Exports written before the removal still carry `protocols` (#239), so the key
+# is dropped with a warning rather than refused — an operator reading the log learns the field is gone
+# instead of assuming the fleet came back as declared. `route_matrix` has never been exported (#197),
+# so naming it can only be a hand-authored document trying to declare a verdict, which is refused the
+# same way an unverified claim is refused everywhere else: reported, never applied.
+STALE_REPORTED_KEYS: dict[str, tuple[str, str]] = {
+    "protocols": (
+        "config_server_protocols_ignored",
+        "wire protocols are reported by the engine probe, not configured (#239)",
+    ),
+    "route_matrix": (
+        "config_server_route_matrix_ignored",
+        "the route matrix is reported by the engine probe, not configured (#197)",
+    ),
+}
 
-    Exports written before #239 carry `protocols`, and a config document is meant to stay
-    re-importable, so the key is not an error — it is dropped. It cannot be honoured either: what a
-    server speaks is what its engine's probe answered, and an import that pinned a dialect would put
-    words on someone's hardware that nothing verified, and would then be quietly rewritten by that
-    server's next fingerprint cycle. The warning is the whole point: an operator reading the log
-    learns the field is gone rather than assuming the fleet came back as declared.
-    """
-    if entry.get("protocols") is not None:
-        log.warning(
-            "config_server_protocols_ignored",
-            name=name,
-            reason="wire protocols are reported by the engine probe, not configured (#239)",
-        )
+
+def note_stale_protocols(entry: dict, name: str, log) -> None:
+    """Ignore a probe-reported key on a server entry (#239, #197), but say so in the import log."""
+    for key, (event, reason) in STALE_REPORTED_KEYS.items():
+        if entry.get(key) is not None:
+            log.warning(event, name=name, reason=reason)
 
 
 async def build_config(db: AsyncSession) -> dict[str, Any]:

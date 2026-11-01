@@ -43,8 +43,9 @@ from .engine_enrich import enrich_models
 from .engine_fingerprint import fingerprint_engine
 from .engine_state import load_state_from
 from .engines import ProbeCache, adapter_for, enriches, normalize_capabilities
-from .protocols import ANTHROPIC, detect_protocols, probe_door_capabilities
+from .protocols import ANTHROPIC, OPENAI, detect_protocols, probe_door_capabilities
 from .route_gaps import GAP_FORGOT_REFRESH, GAP_FORGOT_VERSION, route_gaps
+from .route_matrix import detect_routes, matrix_json
 from .single_model import single_model_verdict
 from .transport import build_client
 
@@ -360,6 +361,10 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
     # #64: per-door capability observations, set only on a fingerprint cycle. None means "no probe
     # ran this cycle", which is what keeps ordinary health cycles from rewriting a row's overlay.
     door_caps: dict[str, dict[str, bool]] | None = None
+    # #197: the serialized route matrix from this cycle's battery. None means the battery did not run
+    # (an ordinary health cycle, or a nested router), which is what keeps an ordinary cycle from
+    # rewriting — or inventing — a verdict it never asked for.
+    route_matrix: str | None = None
     entries: list = []
     enrichment: dict[str, dict] = {}
     # #227: the engine's native load verdicts for this cycle — None when the family publishes none
@@ -421,6 +426,16 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
                     # and it stays inference-free (one empty-body POST, answered before any model is
                     # resolved). An undecidable answer records nothing.
                     door_caps, cap_signals = await probe_door_capabilities(battery, protocols)
+                    # #197: the same cadence, aimed at the router's *other* routed surfaces — the
+                    # route half of the capability matrix comment 8074 asks for. Each door's
+                    # surfaces are probed on that door's own credential shape, because comment 4925's
+                    # live evidence is that a keyed origin answers 401 to the wrong header and a 401
+                    # says nothing about the route. One OPTIONS and one empty-body POST per path, so
+                    # the whole battery stays inference-free and rides this gate rather than a timer.
+                    route_verdicts, route_signals = await detect_routes(
+                        {OPENAI: client, ANTHROPIC: battery},
+                        authenticated=bool(server.engine_api_key_enc),
+                    )
                 finally:
                     if battery is not client:
                         await battery.aclose()
@@ -431,6 +446,24 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
                 log.info(
                     "discovery_capability_probe", server_id=server_id,
                     doors=dict(sorted(door_caps.items())), signals=cap_signals,
+                )
+                # Serialized here, outside the database write, so a blob over the bound is a logged
+                # discovery finding rather than an exception that fails the whole cycle and degrades a
+                # healthy engine (#298's shape: refuse the artifact, keep the server).
+                try:
+                    route_matrix = matrix_json(
+                        route_verdicts, route_signals,
+                        authenticated=bool(server.engine_api_key_enc),
+                        probed_at=utcnow(),
+                    )
+                except ValueError as exc:
+                    route_matrix = None
+                    log.warning("discovery_route_matrix_rejected", server_id=server_id, error=str(exc))
+                log.info(
+                    "discovery_route_matrix", server_id=server_id,
+                    verdicts=dict(sorted(route_verdicts.items())),
+                    signals={k: v for k, v in sorted(route_signals.items()) if v},
+                    authenticated=bool(server.engine_api_key_enc),
                 )
         effective_engine = engine_type if engine_type is not None else cached_engine
         # #139: fresh detection or stored fingerprint — this server's engine endpoint is
@@ -615,6 +648,13 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
                 # full probed set explicitly (sorted so the stored JSON is stable). Ordinary
                 # cycles leave the column — and with it any admin pin — untouched.
                 server.protocols_json = json.dumps(sorted(protocols))
+            if route_matrix is not None:
+                # #197: the same rule one dimension over. The battery's answer replaces the whole
+                # document — every route it ran has a verdict now, so a surface the origin has since
+                # dropped cannot keep a stale `supported` from an earlier cycle — and an ordinary
+                # health cycle leaves the column exactly as it was, which is what stops a badge from
+                # flickering between two cycles. There is no pin to preserve and no clock to reset.
+                server.route_matrix_json = route_matrix
             if engine_type is not None and server.single_model_human_set_at is None:
                 # #255: the single verdict from the evidence this cycle holds — the family just
                 # detected, the size of the advertised set, and the load-state read taken above.

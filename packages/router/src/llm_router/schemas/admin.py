@@ -65,6 +65,15 @@ REMOVED_SERVER_FIELDS: dict[str, str] = {
         "Re-probe the engine with POST /admin/api/v1/servers/{server_id}/refresh, and read the "
         "`discovery_protocols` log line for the signals behind the answer"
     ),
+    # #197 ships no per-route pin, exactly as #243's recorded decision and #248's rule require: a
+    # hand-set verdict could only ever be overwritten by the next re-probe, and the recovery action for
+    # a mis-probe is a re-probe. An assertion no probe can answer belongs in the capability overlay's
+    # `declared` scope (#64), which outranks the probe there.
+    "route_matrix": (
+        "the route matrix is what the engine's own probe reports (#197); nobody can set it. "
+        "Re-probe the engine with POST /admin/api/v1/servers/{server_id}/refresh, and read the "
+        "`discovery_route_matrix` log line for the signals behind each verdict"
+    ),
 }
 
 
@@ -304,6 +313,20 @@ class ServerOut(BaseModel):
     # origin. Discovery is the only writer (`POST /servers/{id}/refresh` forces one) — there is no
     # pin to set here (#239).
     protocols: list[str] = Field(default_factory=list)
+    # The capability matrix's route dimension (#197): which of the router's *other* routed surfaces
+    # this origin mounts, one verdict per route — `supported`, `unsupported`, `unmeasured`. An empty
+    # map means the battery has never run here, which is unknown rather than "supports nothing"
+    # (#239's rule carried onto the new dimension). `route_matrix_evidence` names the signals behind
+    # each verdict so a caller can read how it was reached without shell access, `route_matrix_probed_at`
+    # says when the battery last ran, and `route_matrix_authenticated` says whether it ran with the
+    # engine key — the two qualifiers comment 4925's live evidence demands, since an unkeyed battery
+    # reads a keyed engine's mounted routes as auth refusals and under-reports them. Read-only like
+    # `protocols`: discovery's fingerprint cycle is the only writer, and naming `route_matrix` on a
+    # create or edit body is a 422 rather than a silent 200.
+    route_matrix: dict[str, str] = Field(default_factory=dict)
+    route_matrix_evidence: dict[str, list[str]] = Field(default_factory=dict)
+    route_matrix_probed_at: str | None = None
+    route_matrix_authenticated: bool | None = None
 
 
 class ServerCreated(ServerOut):

@@ -42,6 +42,12 @@ from ..names import SLUG_HINT, is_slug, public_id
 from ..proxy.discovery import discover_server, nested_router_verdict
 from ..proxy.eligibility import model_is_available
 from ..proxy.protocols import stored_protocols
+from ..proxy.route_matrix import (
+    matrix_authenticated,
+    matrix_evidence,
+    matrix_probed_at,
+    stored_matrix,
+)
 from ..proxy.ssrf import EngineUrlVerdict, note_insecure_transport, validate_engine_url
 from ..schemas.admin import (
     ServerConnectOut,
@@ -145,6 +151,15 @@ def _to_out(server: Server, model_count: int, *, owner_active: bool) -> ServerOu
         # OpenAI routing fallback, and reporting a fallback as knowledge is how "nobody has asked"
         # reads as "we know it cannot speak Anthropic".
         protocols=sorted(stored_protocols(server.protocols_json)),
+        # #197: the route matrix as *reported*, with the same no-fallback rule as the field above:
+        # `{}` means the battery has never run here, not "this engine routes nothing". The three
+        # qualifiers ride along because a verdict is only as good as the conditions it was probed
+        # under — comment 4925's keyed engine reads its mounted routes as auth refusals to an unkeyed
+        # battery, so `route_matrix_authenticated: false` changes what a caller should do with the map.
+        route_matrix=stored_matrix(server.route_matrix_json),
+        route_matrix_evidence=matrix_evidence(server.route_matrix_json),
+        route_matrix_probed_at=matrix_probed_at(server.route_matrix_json),
+        route_matrix_authenticated=matrix_authenticated(server.route_matrix_json),
         owner_active=owner_active,
         # #277: the cause of a disable, so a scripted caller can tell "the switch is off and its own
         # URL is the reason" from "its owner turned it off" — the first returns when the switch

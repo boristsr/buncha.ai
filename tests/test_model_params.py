@@ -95,6 +95,11 @@ async def _models(request: Request):
 @engine_app.post("/v1/chat/completions")
 async def _chat(request: Request):
     body = await request.json()
+    if not body.get("messages"):
+        # #197's route battery arrives with an empty body; the same validation-layer answer a real
+        # engine gives (`"'messages' field is required"`) — and, like #64's embeddings probe beside
+        # it, a probe is not a served request and is never recorded.
+        return JSONResponse({"error": "'messages' field is required"}, status_code=400)
     _record(request, body)
     return {
         "id": "chatcmpl-p150", "object": "chat.completion", "model": body.get("model"),
@@ -107,6 +112,9 @@ async def _chat(request: Request):
 @engine_app.post("/v1/completions")
 async def _completions(request: Request):
     body = await request.json()
+    if not body.get("prompt"):
+        # #197's route battery, same rule as the chat handler above.
+        return JSONResponse({"error": "'prompt' field is required"}, status_code=400)
     _record(request, body)
     return {
         "id": "cmpl-p150", "object": "text_completion", "model": body.get("model"),
@@ -130,6 +138,11 @@ async def _embed(request: Request):
 @engine_app.post("/v1/responses")
 async def _responses(request: Request):
     body = await request.json()
+    if not body.get("input") and not body.get("messages"):
+        # #197's route battery, same rule as above. The Responses API takes either `input` or
+        # `messages`, so the guard accepts both; the refusal still names `input`, which is what makes
+        # discovery's claim about this route conclusive.
+        return JSONResponse({"error": "'input' field is required"}, status_code=400)
     _record(request, body)
     return {
         "id": f"resp-p150-{uuid.uuid4().hex[:8]}", "object": "response",

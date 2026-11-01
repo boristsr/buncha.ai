@@ -366,6 +366,17 @@ rather than mounted routes, and **#254** records what to watch for now that noth
 an engine can mount a route behind a build flag without its version string moving, and then only an
 operator's refresh notices.
 
+**The durable version of that fact is a probe finding, not a memory (#197).** Discovery's fingerprint
+cycle asks each routed surface once with an inference-free pair — an `OPTIONS` reply and an empty-body
+`POST` answered before any model resolves — and stores the answer per server as its **route matrix**:
+`supported`, `unsupported` or `unmeasured` for `/v1/completions`, `/v1/responses`, `/v1/embeddings`,
+`/v1/images/generations`, the three `/v1/audio` routes, `/v1/moderations` and `/v1/messages/count_tokens`,
+each with the signals that reached it. `unmeasured` is what an engine that was not asked, or a probe that
+could not decide, reports — never a refusal. Routing still dispatches on the in-process memory above
+tonight, so nothing in this section changes what a client sees; the matrix is the admin-side record
+(`route_matrix` on every server response, `docs/admin-api.md` §4.4e) and the thing routing will read when
+that switch lands.
+
 Because a remembered gap is skipped before the candidate's slot is taken, that candidate logs
 **nothing** — so a gap row in the ledger is an attempt that learned something new, and the row says
 which kind (#234, `RequestLog.gap_reason`, shown beside the error class on the Requests page):

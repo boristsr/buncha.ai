@@ -57,6 +57,11 @@ def build_server(client: RouterClient) -> MCPServer:
 
         `nested_router` states #139's outcome in one word — `refused`, `allowed`, or `null` when the
         endpoint has never been fingerprinted, which is unknown rather than a pass (#296).
+
+        `route_matrix` reports which of the router's other routed surfaces the engine mounts —
+        `supported` / `unsupported` / `unmeasured` per surface, with `route_matrix_evidence`,
+        `route_matrix_probed_at` and `route_matrix_authenticated` beside it. An empty map means the
+        probe has never run here, which is unknown rather than "mounts nothing" (#197).
         """
         return await client.get_server(server_id)
 
