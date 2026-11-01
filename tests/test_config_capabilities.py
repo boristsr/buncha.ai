@@ -29,10 +29,12 @@ import yaml
 from fastapi.testclient import TestClient
 from sqlmodel import SQLModel, select
 
-from llm_router.capabilities import overlay_json
+from llm_router import capabilities
+from llm_router.capabilities import CAP_KEYS, MAX_OVERLAY_JSON_CHARS, overlay_json
 from llm_router.db import get_engine, get_session_factory
 from llm_router.main import app
 from llm_router.models import ConnectMode, Server, ServerModel, User, utcnow
+from llm_router.proxy.protocols import KNOWN_PROTOCOLS
 from llm_router.security import hash_password
 
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
@@ -342,5 +344,80 @@ def test_an_older_document_without_the_section_changes_nothing():
             assert asyncio.run(_overlay_of(a, only_a)) == {
                 "protocols": {"anthropic": {"embedding": False}}}, \
                 "discovery's verdict survives a replay of an older document"
+    finally:
+        _drop([a])
+
+
+def test_the_import_enforces_the_size_bound_the_rest_route_applies(monkeypatch):
+    """#298: `POST /admin/api/v1/config` honours `MAX_OVERLAY_JSON_CHARS`, which `PATCH` already did.
+
+    The bound is *lowered* rather than out-sized. The overlay's vocabulary is closed on both sides —
+    #64's six flags, #192's two doors, and `parse_overlay` drops anything else — so the largest blob
+    either surface can build is a few hundred characters and neither route can reach 4096 today (the
+    next test pins that). Leaving the bound asserted but unreachable would be a claim with no evidence,
+    so this test moves the ceiling down to take the skip-and-count branch, which is the behaviour that
+    matters: an oversized entry is refused like an unknown flag, the document still applies, and the
+    row keeps what it had.
+    """
+    a, _b, shared, _only_a = _fleet()
+    try:
+        with TestClient(app) as c:
+            _login(c)
+            row = _row_id(a, shared)
+            _declare(c, row, {"declared": {"tools": True}})
+            monkeypatch.setattr(capabilities, "MAX_OVERLAY_JSON_CHARS", 40)
+
+            refused = c.patch(f"/admin/api/v1/model-capabilities/{row}",
+                              json={"declared": {"tools": True, "vision": True}})
+            assert refused.status_code == 400, refused.text
+            assert "too large" in refused.json()["detail"]
+
+            entry = {"server": a, "model": shared,
+                     "declared": {"tools": True, "vision": True, "audio": True}}
+            skipped = _import(c, {"model_capabilities": [entry]})
+            assert skipped["capabilities_skipped"] == 1
+            assert skipped["capabilities_updated"] == 0, "refused, not half applied"
+            assert asyncio.run(_overlay_of(a, shared)) == {"declared": {"tools": True}}, \
+                "the row keeps the declaration it already held"
+
+            monkeypatch.setattr(capabilities, "MAX_OVERLAY_JSON_CHARS", MAX_OVERLAY_JSON_CHARS)
+            inside = _import(c, {"model_capabilities": [entry]})
+            assert inside["capabilities_updated"] == 1
+            assert asyncio.run(_overlay_of(a, shared))["declared"] == {
+                "tools": True, "vision": True, "audio": True}, \
+                "the same entry lands once it fits: the refusal was about size, not about the flags"
+    finally:
+        _drop([a])
+
+
+def test_the_closed_vocabulary_keeps_every_overlay_far_below_the_bound():
+    """The reason #298 is a symmetry fix and not an escalation: nothing can reach the 4 KiB bound today.
+
+    `validate_flags` accepts only the six capability names and `validate_protocol_map` only the known
+    doors, `overlay_json` writes nothing outside them, and `parse_overlay` drops what is not in scope —
+    so a document, however large, yields an overlay of a few hundred characters. A 2 MiB config
+    document (#258's cap) therefore cannot put a bloated blob into the column the routing path parses
+    per candidate per request. This test asserts that arithmetic rather than trusting it: if #64's
+    flags or #197's feature registry widen the vocabulary, the margin shrinks and this is where the
+    ceiling gets re-read.
+    """
+    widest = overlay_json(dict.fromkeys(CAP_KEYS, True),
+                          {door: dict.fromkeys(CAP_KEYS, True) for door in KNOWN_PROTOCOLS})
+    assert len(widest) < MAX_OVERLAY_JSON_CHARS // 4, \
+        f"the widest overlay the vocabulary can build is {len(widest)} chars against a " \
+        f"{MAX_OVERLAY_JSON_CHARS} char bound; it has moved, so re-read the bound"
+
+    a, _b, shared, _only_a = _fleet()
+    try:
+        with TestClient(app) as c:
+            _login(c)
+            result = _import(c, {"model_capabilities": [{
+                "server": a, "model": shared,
+                "declared": dict.fromkeys(CAP_KEYS, True),
+                "protocols": {door: dict.fromkeys(CAP_KEYS, True)
+                              for door in KNOWN_PROTOCOLS}}]})
+            assert result["capabilities_updated"] == 1, \
+                "an entry declaring every flag on every door lands — the bound never applied to it"
+            assert asyncio.run(_overlay_of(a, shared)) == json.loads(widest)
     finally:
         _drop([a])

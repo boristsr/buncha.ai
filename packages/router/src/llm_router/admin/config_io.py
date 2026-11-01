@@ -27,6 +27,7 @@ from ..capabilities import (
     CapabilitiesError,
     overlay_json,
     overlay_scopes,
+    overlay_size_ok,
     parse_overlay,
     validate_flags,
     validate_protocol_map,
@@ -900,6 +901,15 @@ async def _apply_capabilities(
     server is online applies the declaration; silently creating a `ServerModel` row would invent a
     model the engine has never advertised. A value outside the vocabulary is skipped the same way,
     leaving the row's stored overlay untouched rather than half-written.
+
+    **The overlay's size cap is enforced here too, as it is on the REST route (#298).**
+    `PATCH /admin/api/v1/model-capabilities/{row}` refuses a blob above `MAX_OVERLAY_JSON_CHARS` and
+    `docs/admin-api.md` states the limit beside that route, so a reader takes the bound to be the
+    column's. It is: `stored_capabilities` parses this blob on every eligibility check, so an
+    oversized overlay is engine time spent per candidate per request rather than a cosmetic excess.
+    Vocabulary validation alone let a document store up to its own 2 MiB (#258) into that column, so
+    an oversized result is skipped and counted exactly like an unknown flag — no failed document, no
+    new counter, and the entry's rows keep the overlay they had rather than half of a new one.
     """
     log = get_logger("config")
     actor: User | None = None
@@ -938,7 +948,12 @@ async def _apply_capabilities(
                         reason=str(exc))
             result["capabilities_skipped"] += 1
             continue
-        summary: list[str] = []
+        # Every row's blob is built and bounded before any of them is written. The stored overlay is
+        # the entry's scope merged with what the row already holds, so the bound the REST route applies
+        # can only be measured per row — and a row that breaks it must skip the *entry*, because
+        # applying the rest would leave one model carrying half a declaration. Nothing is mutated above
+        # this point, so a refusal here leaves every row exactly as it was (#298).
+        staged: list[tuple[ServerModel, dict[str, Any], str]] = []
         for row in rows:
             before = overlay_scopes(row.capability_overlay_json)
             overlay = parse_overlay(row.capability_overlay_json)
@@ -946,6 +961,17 @@ async def _apply_capabilities(
                 declared if declared is not None else overlay.declared,
                 protocols if protocols is not None else overlay.protocols,
             )
+            staged.append((row, before, stored))
+        try:
+            for _row, _before, stored in staged:
+                overlay_size_ok(stored)
+        except CapabilitiesError as exc:
+            log.warning("config_model_capabilities_skipped", server=server_name, model=model,
+                        reason=str(exc))
+            result["capabilities_skipped"] += 1
+            continue
+        summary: list[str] = []
+        for row, before, stored in staged:
             row.capability_overlay_json = stored
             db.add(row)
             if server.owner_id != actor_id:

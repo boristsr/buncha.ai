@@ -1702,7 +1702,12 @@ does not have, or a model not yet discovered onto one — is skipped and counted
 (`config_model_capabilities_skipped`, `capabilities_skipped`) rather than becoming an invented
 `ServerModel` row or failing the whole document: re-import once the server is online and the
 declaration applies. A value outside the vocabulary is skipped the same way, leaving that row's
-stored overlay untouched instead of half-written. Import reports `capabilities_updated` /
+stored overlay untouched instead of half-written, and so is an entry whose result exceeds the
+overlay's size bound (`MAX_OVERLAY_JSON_CHARS`) — the bound `PATCH /model-capabilities/{row_id}`
+answers 400 for, now enforced on both surfaces, because the routing path parses this blob for every
+candidate (#298). The vocabulary is closed on both sides, six flags and the known doors, so no
+document can reach that bound today; it is enforced anyway so a widened vocabulary cannot grow a blob
+into the column a request parses. Import reports `capabilities_updated` /
 `capabilities_skipped`.
 
 **A capability entry lands on a foreign server and records itself** (#273), unlike a price entry
