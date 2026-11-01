@@ -547,6 +547,21 @@ flag re-refuses on the next pass. The `GET /servers/{id}` response carries
 `allow_nested_router` plus the detected `engine_type` / `engine_version`, so an agent can see
 the verdict without scraping the UI.
 
+Every server response also states the outcome itself as **`nested_router`** (#296): `refused` when
+the fingerprint found another LLM Router and the gate is off, `allowed` when it found one and the
+gate is on, and `null` when the endpoint has never been fingerprinted. The last one is a finding, not
+a pass — an agent that reads "no refusal" as "this routes" scripts a fleet of inert rows, the same
+way an empty `protocols` list means "never probed" rather than "OpenAI only" (#239). Derived from the
+row rather than stored, so it cannot disagree with `engine_type` and `allow_nested_router`. It is
+read-only: the gate is the only thing anyone sets.
+
+It is said at the action too, not only on the card (#296). The web create and settings forms run the
+first probe for a direct server, so saving a router-shaped `engine_url` answers with a banner — amber
+for a refusal, blue for the opt-in in effect — instead of "Server updated." and a tag that appears
+three minutes later. `POST /config` counts the same verdict per entry it applies as
+`servers_nested_refused` / `servers_nested_allowed` / `servers_nested_pending` with `nested_servers`
+naming which rows are which (§6).
+
 ```bash
 curl -s -X PATCH "$BASE/admin/api/v1/servers/7" \
   -H "Authorization: Bearer $ADMIN_TOKEN" -H "Content-Type: application/json" \
@@ -1591,6 +1606,19 @@ stored `direct` rows whose engine URL now breaks the switch are taken out of rou
 `servers_guard_stopped` (and `servers_guard_released` when a document switches it back on), counted
 apart from `servers_updated` so a caller cannot read an import that touched no server entry as an
 import that stopped no traffic.
+
+**Nested routers, per entry (#296).** The server section also reports #139's outcome for each entry it
+actually applied — `servers_nested_refused` for a row whose stored fingerprint says another LLM Router
+while `allow_nested_router` is off (that row registers and routes nothing), `servers_nested_allowed`
+for the same fingerprint with the gate on, and `servers_nested_pending` for a row whose gate is on but
+whose endpoint has never been fingerprinted — which is **every server an import creates**, because the
+importer runs no probe and a first boot must not block on unreachable engines. `nested_servers` names
+each row with its verdict, since a count over a twenty-entry document says nothing you can act on.
+They are counted apart from `servers_updated` for the same reason as the guard counters: a document can
+apply twenty entries while two of them are inert, and `servers_updated: 20` on its own reads as a
+healthy fleet. A row that neither is fingerprinted nor asks for nesting is counted nowhere — that is
+the ordinary engine case, and a counter for it would bury the two that matter. The web forms and the
+REST server responses state the same verdict (`nested_router`, 4.4c); the importer never invents one.
 The first-boot `data/config.yaml` seed gets no acknowledgement — that file is written on the machine
 it seeds — and a fresh box's environment defaults are the lax ones, so a normal seed still sets every
 key it names.

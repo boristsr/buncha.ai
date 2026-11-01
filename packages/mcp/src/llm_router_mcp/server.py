@@ -54,6 +54,9 @@ def build_server(client: RouterClient) -> MCPServer:
         `disabled_by_guard` says why an `enabled: false` row is out of rotation when a policy, not a
         person, turned it off: `private_engine_urls` means the private-engine URL switch did (#277),
         so it comes back on its own when that switch is lifted and `enable_server` cannot force it.
+
+        `nested_router` states #139's outcome in one word — `refused`, `allowed`, or `null` when the
+        endpoint has never been fingerprinted, which is unknown rather than a pass (#296).
         """
         return await client.get_server(server_id)
 

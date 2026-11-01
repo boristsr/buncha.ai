@@ -39,7 +39,7 @@ from ..models import (
     utcnow,
 )
 from ..names import SLUG_HINT, is_slug, public_id
-from ..proxy.discovery import discover_server
+from ..proxy.discovery import discover_server, nested_router_verdict
 from ..proxy.eligibility import model_is_available
 from ..proxy.protocols import stored_protocols
 from ..proxy.ssrf import EngineUrlVerdict, note_insecure_transport, validate_engine_url
@@ -123,6 +123,10 @@ def _to_out(server: Server, model_count: int, *, owner_active: bool) -> ServerOu
         # #139: makes a refusal self-explaining on the API: engine_type "llm_router" + this flag
         # False is the refused shape (model_count 0, held degraded); True is the override in effect.
         allow_nested_router=server.allow_nested_router,
+        # #296: the outcome of the gate above and the fingerprint below, stated once. Created and
+        # edited responses carry it, so a caller scripting a fleet does not have to poll for the
+        # card's tag to learn the row it just made routes nothing.
+        nested_router=nested_router_verdict(server),
         model_count=model_count,
         routable=routable,
         model_access_mode=server.model_access_mode,
@@ -252,7 +256,12 @@ async def create_server(
     never a second row nobody can address as `<name>/<model>`. `display_name` is free-text decoration
     that changes nothing about addressing or attribution. `max_concurrent` defaults to **1** (#145),
     `enabled` to true (pass false to stage a server before its agent connects, #61), and #98, #99,
-    #139 shape single-model admission, model availability and the nested-router gate. What the engine
+    #139 shape single-model admission, model availability and the nested-router gate. That gate's
+    outcome is reported as `nested_router` on every server response (#296) — `refused`, `allowed`, or
+    `null` for an endpoint nobody has fingerprinted — so a caller scripting a fleet learns from this
+    response whether the row it just made routes traffic, instead of polling for the card's tag. A
+    **direct** server's first fingerprint runs inside this call, so a router-shaped `engine_url`
+    answers `refused` here; a tunnel row stays `null` until its agent connects. What the engine
     speaks is not a creation field: `protocols` was removed (#239) and asking for it is a 422, so the
     new server reports its wire protocols as unknown until discovery probes it.
 
@@ -559,7 +568,10 @@ async def update_server(
 
     Two edits re-probe a direct engine: an `engine_url` change and a #139 override flip both force a full
     discovery, so a cached verdict — a nested-router refusal, stale context lengths — cannot follow the
-    server onto a new URL. An `engine_url` change also recomputes `insecure_transport` (#284), so moving
+    server onto a new URL. Both run inside this call, so the response's `nested_router` (#296) is the
+    verdict *after* the edit: opening the gate answers `allowed`, closing it answers `refused`, and a
+    server nobody has ever probed answers `null` rather than implying either. An `engine_url` change also
+    recomputes `insecure_transport` (#284), so moving
     to `https://` clears the badge and moving back to `http://` on a public host sets it again. `enabled: true` is refused 409 while the owner's account is inactive (#142).
     An accepted foreign edit records an audit row and notifies the owner (#243 D); read it back at
     `GET /{id}/edits`. Returns the server in the list's shape.

@@ -52,6 +52,11 @@ from ..models import (
 )
 from ..names import SLUG_HINT, is_slug
 from ..notify import ConfigPostureChanged, emit
+from ..proxy.discovery import (
+    NESTED_REFUSED,
+    NESTED_REFUSED_NOTICE,
+    nested_router_verdict,
+)
 from ..proxy.ssrf import EngineUrlVerdict, note_insecure_transport, validate_engine_url
 from ..settings_runtime import (
     SettingPolicyError,
@@ -332,6 +337,17 @@ def import_result(*, model_sections: bool = True) -> dict[str, Any]:
         # as the restore counters — `0` has to mean "no row moved", not "this router does not say".
         "servers_guard_stopped": 0,
         "servers_guard_released": 0,
+        # #296: #139's nested-router outcome for each entry this import applied. Separate from
+        # `servers_updated` for the same reason the guard counters above are: a document can apply
+        # twenty entries while two of them route nothing, and a caller that reads only
+        # `servers_updated` sees a healthy fleet. `pending` is the state a created server is always
+        # in — the importer never probes — and `nested_servers` names which rows are which, because
+        # a count tells a 20-entry document nothing it can act on. Always present, like the restore
+        # and guard counters: `0` must mean "no row is nested", not "this router does not report it".
+        "servers_nested_refused": 0,
+        "servers_nested_allowed": 0,
+        "servers_nested_pending": 0,
+        "nested_servers": [],
     }
     if model_sections:
         result["costs_updated"] = 0
@@ -462,8 +478,60 @@ def _note_restore(
     result["restore_rows"].append(row)
 
 
+NESTED_PENDING = "pending"
+
+
+def _note_nested_verdict(server: Server, result: dict[str, Any], log: Any) -> None:
+    """Report #139's nested-router outcome for one entry this import actually applied (#296).
+
+    Called on the create and the update path only — an entry skipped for its name, its URL or a
+    refused field declares nothing, and counting it would report a verdict for a row the document
+    never touched. The verdict itself is `discovery.nested_router_verdict`, the same derivation the
+    card's tag and `ServerOut.nested_router` read, so the import cannot state an outcome that the
+    page disagrees with.
+
+    Three states, because the third is the one an importer hits most often and the one with no
+    sentence today:
+
+    * **refused** — the stored fingerprint says another LLM Router and the gate is off, so this row
+      routes nothing. A warning line: an import that reports `servers_updated: 20` while two of them
+      are inert is the silence this ticket is about.
+    * **allowed** — fingerprint says router, gate on. Logged, not warned: this is the operator's
+      explicit opt-in, and they want it visible when auditing a fleet.
+    * **pending** — the gate is on but the endpoint has never been fingerprinted, which is *every*
+      server this import creates: the importer never probes (a first boot must not block on
+      unreachable engines), so nothing yet knows what runs at that URL. It is reported rather than
+      folded into `allowed` for the same reason `nested_router_verdict` returns None instead of a
+      pass (#239's rule about unknown protocols) — an entry saying `allow_nested_router: true` is a
+      request, not a verdict, and a script that reads "allowed" from the import response and stops
+      looking would ship a fleet it believes is nested-on-purpose.
+
+    An entry that declares no opt-in and has no fingerprint says nothing at all: that is the normal
+    case for a real engine, and a counter for it would bury the two that matter.
+    """
+    verdict = nested_router_verdict(server)
+    if verdict is None:
+        if not server.allow_nested_router:
+            return
+        result["servers_nested_pending"] += 1
+        result["nested_servers"].append({"server": server.name, "verdict": NESTED_PENDING})
+        log.info("config_server_nested_pending", name=server.name,
+                 reason="allow_nested_router is on, but this endpoint has never been fingerprinted, "
+                        "so whether it is another LLM Router is not known yet; the first discovery "
+                        "cycle answers it (#296)")
+        return
+    if verdict == NESTED_REFUSED:
+        result["servers_nested_refused"] += 1
+        log.warning("config_server_nested_router", name=server.name, verdict=verdict,
+                    reason=NESTED_REFUSED_NOTICE)
+    else:
+        result["servers_nested_allowed"] += 1
+        log.info("config_server_nested_router", name=server.name, verdict=verdict)
+    result["nested_servers"].append({"server": server.name, "verdict": verdict})
+
+
 async def _apply_servers(
-    db: AsyncSession, section: Any, admin_id: int, result: dict[str, int], *, restore: bool = False
+    db: AsyncSession, section: Any, admin_id: int, result: dict[str, Any], *, restore: bool = False
 ) -> None:
     log = get_logger("config")
     allow_private = get_settings().allow_private_engine_urls
@@ -551,6 +619,11 @@ async def _apply_servers(
             if entry_verdict is not None:
                 note_insecure_transport(name, entry_verdict, carries_key=False)
             result["servers_created"] += 1
+            # #296: a created row can only ever be `pending` here — the importer runs no probe, so
+            # nothing yet knows what answers at that URL. Reporting it is the point: an entry that
+            # asks for nesting is a request, and the response says so instead of staying quiet until
+            # the health loop has an answer.
+            _note_nested_verdict(server, result, log)
         else:
             proposed = _entry_changes(entry, name, log)
             # #243: an import may only REDUCE a server owned by somebody else, and never re-point or
@@ -656,6 +729,10 @@ async def _apply_servers(
                 )
             if restore and foreign and summary:
                 _note_restore(result, kind="server fields", server=name, changes=summary)
+            # #296: the row's nested-router outcome as it now stands. A fingerprint from an earlier
+            # probe survives an edit, so an update can report a real refusal — including one this
+            # entry just opened by turning the gate off — without probing anything.
+            _note_nested_verdict(existing, result, log)
 
 
 async def _apply_virtual(db: AsyncSession, section: Any, admin_id: int, result: dict[str, int]) -> None:

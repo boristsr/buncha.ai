@@ -76,7 +76,12 @@ from ..names import (
 from ..net import client_ip
 from ..notify import UserRegistrationPending, emit
 from ..proxy.advertised import advertised_entries, servers_at_door
-from ..proxy.discovery import discover_server
+from ..proxy.discovery import (
+    NESTED_REFUSED,
+    discover_server,
+    nested_router_notice,
+    nested_router_verdict,
+)
 from ..proxy.eligibility import (
     accessible_profiles,
     authorized_servers,
@@ -1287,7 +1292,7 @@ async def _owned_server(
 
 async def _render_servers(
     request, user, db, *, command=None, created_name=None, renamed_from=None, status_code=200,
-    status="all", enabled="all", share_q="",
+    status="all", enabled="all", share_q="", nested_notice=None, nested_refused=False,
 ):
     servers = await _list_servers(user, db)
     models = await _server_models_map(db, servers)
@@ -1394,6 +1399,8 @@ async def _render_servers(
         protocols_map=protocols_map,
         node_preference=NODE_PREFERENCE,
         command=command, created_name=created_name, renamed_from=renamed_from,
+        # #296: the nested-router outcome, said at the action rather than three minutes later on a tag.
+        nested_notice=nested_notice, nested_refused=nested_refused,
         suggested_name=suggested_server_name(),
         status_code=status_code,
         status=status, enabled=enabled, server_errors=server_errors,
@@ -1610,16 +1617,25 @@ async def servers_register(
     await db.commit()
     await db.refresh(server)
 
+    nested_notice: str | None = None
+    nested_refused = False
     if mode == ConnectMode.direct:
         # #284: once per save, not per request — the exposure is a property of the row as saved.
         if verdict is not None:
             note_insecure_transport(server.name, verdict, carries_key=bool(engine_key))
         await discover_server(server.id)
+        # The first probe fingerprints the endpoint, so #139's verdict exists the moment this page
+        # renders (#296). Without the refresh the row would still carry the pre-probe fingerprint and
+        # the banner below would have nothing to say.
+        await db.refresh(server)
+        nested_refused = nested_router_verdict(server) == NESTED_REFUSED
+        nested_notice = nested_router_notice(nested_router_verdict(server))
         command = None
     else:
         command = generate_docker_command(get_settings(), token, engine_url, request, server.name, server.id)
     return await _render_servers(request, user, db, command=command, created_name=name,
-                                 renamed_from=renamed_from)
+                                 renamed_from=renamed_from, nested_notice=nested_notice,
+                                 nested_refused=nested_refused)
 
 
 @router.post("/servers/{server_id}")
@@ -1820,10 +1836,23 @@ async def servers_update(
         # the same forced probe: checked routes the detected nesting, unchecked reinstates
         # the refusal.
         await discover_server(server.id, force_reprobe=True)
+        await db.refresh(server)  # the verdict this probe just wrote, for the flash below
     # #243 D: an admin's accepted reduction of someone else's server is recorded and announced, with
     # the old → new values read from the snapshot taken before the write.
     await record_edit(db, server, user, describe(before, changes), source=EDIT_SOURCE_WEB)
-    return await _redirect(request, "/servers", category="success", message="Server updated.")
+    # #296: a save that re-probed has an outcome worth stating, and the flash is where the operator is
+    # already looking. "Server updated." alone sends them back to the list to find the tag themselves,
+    # which is the gap this closes. The override being *on* is said too: an operator who meant the
+    # nesting must be able to see it applied rather than infer it from a card that looks healthy.
+    verdict = nested_router_verdict(server)
+    notice = nested_router_notice(verdict)
+    if notice is None:
+        return await _redirect(request, "/servers", category="success", message="Server updated.")
+    if verdict == NESTED_REFUSED:
+        return await _redirect(request, "/servers", category="warn",
+                               message=f"Server updated. {notice}")
+    return await _redirect(request, "/servers", category="success",
+                           message=f"Server updated. {notice}")
 
 
 @router.post("/servers/{server_id}/regenerate")

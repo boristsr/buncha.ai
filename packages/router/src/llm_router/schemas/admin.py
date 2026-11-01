@@ -288,6 +288,14 @@ class ServerOut(BaseModel):
     # discovery is *refusing* the server (model_count 0, status held degraded); True is the
     # explicit opt-in, and the nested ids are recorded and routed exactly as advertised.
     allow_nested_router: bool = False
+    # The same verdict stated as an outcome rather than as two inputs (#296): `refused` when the
+    # fingerprint found another LLM Router and the gate above is off, `allowed` when it found one
+    # and the gate is on, and **None when the endpoint has never been fingerprinted** — absence is
+    # not "fine", the way an empty `protocols` list is not "OpenAI only". Derived from the row, so
+    # it cannot disagree with `engine_type` or `allow_nested_router`, and read-only: the gate is the
+    # only thing anyone sets. A scripted fleet learns a row is inert from the create response
+    # instead of polling `GET /servers/{id}` three minutes later for the card's tag.
+    nested_router: str | None = None
     # Wire protocols this server answers (#192), as *reported* — what a probe has recorded, and
     # nothing more. An empty list means the engine has never been protocol-probed (#239): a reader
     # must be able to tell "nobody has asked" from "we asked and it only speaks OpenAI". Routing is

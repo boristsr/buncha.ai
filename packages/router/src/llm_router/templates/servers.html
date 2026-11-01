@@ -22,6 +22,19 @@
     <pre class="cmd">{{ command }}</pre>
   {% endif %}
 
+  {% if nested_notice %}
+    {# #296: a direct engine_url that fingerprints as another LLM Router used to be accepted
+       silently here — the row appeared, and only the next discovery cycle put the
+       "nested router: refused" tag on its card. The verdict is known the moment the first probe
+       runs, so it is said with the save. Refused is a warning, not an error: the row is real and
+       useful, and the fix is the operator's to choose. Allowed is stated too, because an operator
+       who meant the nesting should see it applied rather than read a healthy-looking card and
+       wonder whether the checkbox did anything. #}
+    <div class="flash {% if nested_refused %}flash-warn{% else %}flash-info{% endif %}" role="status">
+      {{ nested_notice }}
+    </div>
+  {% endif %}
+
   {# #95: the register form is collapsed by default so the server list stays the focus of the page. #}
   <details class="register-server">
     <summary>Register a server</summary>

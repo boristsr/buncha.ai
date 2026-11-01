@@ -23,6 +23,7 @@ import socket
 import threading
 import time
 import uuid
+from pathlib import Path
 
 import uvicorn
 from fastapi import APIRouter, FastAPI
@@ -44,7 +45,15 @@ from llm_router.models import (
     ShareScope,
     User,
 )
-from llm_router.proxy.discovery import discover_server
+from llm_router.proxy.discovery import (
+    NESTED_ALLOWED,
+    NESTED_ALLOWED_NOTICE,
+    NESTED_REFUSED,
+    NESTED_REFUSED_NOTICE,
+    discover_server,
+    nested_router_notice,
+    nested_router_verdict,
+)
 from llm_router.security import hash_password
 
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
@@ -665,6 +674,325 @@ def test_config_document_round_trips_the_nested_override():
         exported = client.get("/admin/api/v1/config").json()
         entry = next(e for e in exported["servers"] if e["name"] == name)
         assert entry["allow_nested_router"] is True  # and the export round-trips the opened gate
+
+
+# --------------------------------------------------------------------------- saying the verdict at the action (#296)
+# #139 always *decided* the verdict and always *showed* it three minutes later, as a tag on the card.
+# Three surfaces described one refusal differently: the card's tag said it, `ServerOut` echoed two
+# inputs (`engine_type` + `allow_nested_router`) and left the caller to derive the outcome, and the
+# config import said nothing at all. These tests pin the announcement surfaces — the derived field on
+# every server response, the two web forms, the import's counters — and the one case that must stay
+# unsaid: an endpoint nobody has fingerprinted.
+
+REPO = Path(__file__).resolve().parents[1]
+
+
+def _row(**kw) -> Server:
+    """An unsaved row: the verdict is derived from the stored columns, so no database is needed."""
+    return Server(owner_id=1, name="derived-row", connect_mode=ConnectMode.direct,
+                  engine_url="http://127.0.0.1:9", **kw)
+
+
+def test_the_verdict_is_derived_and_unknown_is_never_read_as_a_pass():
+    """`refused` / `allowed` / None, and None stays None even when the gate is open.
+
+    Absence is reported rather than folded into `allowed` for the same reason an empty `protocols`
+    list means "never probed" rather than "OpenAI only" (#239): a caller scripting a fleet that reads
+    "no refusal" as "this routes" ships rows that route nothing. Deriving it from the row instead of
+    storing it is what keeps the announcement from ever disagreeing with the discovery cycle.
+    """
+    assert nested_router_verdict(_row()) is None
+    assert nested_router_verdict(_row(allow_nested_router=True)) is None, \
+        "an opt-in with no fingerprint is a request, not a verdict"
+    assert nested_router_verdict(
+        _row(engine_type=EngineType.openai.value, allow_nested_router=True)
+    ) is None, "an ordinary engine has no nested-router story to tell"
+    assert nested_router_verdict(_row(engine_type=EngineType.llm_router.value)) == NESTED_REFUSED
+    assert nested_router_verdict(
+        _row(engine_type=EngineType.llm_router.value, allow_nested_router=True)
+    ) == NESTED_ALLOWED
+
+    assert nested_router_notice(None) is None, "nothing to say where there is no verdict"
+    assert nested_router_notice(NESTED_ALLOWED) == NESTED_ALLOWED_NOTICE
+    refused_notice = nested_router_notice(NESTED_REFUSED)
+    assert refused_notice == NESTED_REFUSED_NOTICE
+    assert "another LLM Router" in refused_notice and "“Allow nested router”" in refused_notice, \
+        "the sentence has to name what was found and the fix, or the operator has to go look"
+
+
+def test_the_server_response_states_the_verdict_at_create_edit_and_list():
+    """The REST shape: a caller scripting a fleet learns from the response it already has.
+
+    Same pass as #139's round trip, read through the new field: the create's eager probe answers
+    `refused`, opening the gate answers `allowed` inside the PATCH, closing it answers `refused`
+    again — and a tunnel row, which no create probes, answers None whatever its gate says.
+    """
+    port, upstream = _free_upstream(_router_upstream_app())
+    name = f"nest-out-{uuid.uuid4().hex[:8]}"
+    staged = f"nest-out-t-{uuid.uuid4().hex[:8]}"
+    try:
+        with TestClient(router_app) as client:
+            _login(client)
+            created = client.post(
+                "/admin/api/v1/servers",
+                json={"name": name, "connect_mode": "direct",
+                      "engine_url": f"http://127.0.0.1:{port}", "max_concurrent": 2},
+            )
+            assert created.status_code == 201, created.text
+            assert created.json()["nested_router"] == NESTED_REFUSED, \
+                "a create that just refused the nesting must say so in its own response"
+            sid = created.json()["id"]
+
+            opened = client.patch(f"/admin/api/v1/servers/{sid}",
+                                  json={"allow_nested_router": True})
+            assert opened.json()["nested_router"] == NESTED_ALLOWED
+
+            unrelated = client.patch(f"/admin/api/v1/servers/{sid}", json={"max_concurrent": 3})
+            assert unrelated.json()["nested_router"] == NESTED_ALLOWED, \
+                "an edit that never mentions the gate leaves the verdict standing"
+
+            closed = client.patch(f"/admin/api/v1/servers/{sid}",
+                                  json={"allow_nested_router": False})
+            assert closed.json()["nested_router"] == NESTED_REFUSED
+
+            listed = client.get("/admin/api/v1/servers").json()
+            row = next(r for r in listed if r["name"] == name)
+            assert row["nested_router"] == NESTED_REFUSED
+
+            staged_row = client.post(
+                "/admin/api/v1/servers",
+                json={"name": staged, "connect_mode": "tunnel",
+                      "engine_url": "http://127.0.0.1:8000", "allow_nested_router": True},
+            )
+            assert staged_row.status_code == 201, staged_row.text
+            assert staged_row.json()["allow_nested_router"] is True
+            assert staged_row.json()["nested_router"] is None, \
+                "nothing has dialled a tunnel endpoint yet: unknown, not allowed"
+    finally:
+        upstream.should_exit = True
+
+
+def test_the_register_form_says_the_verdict_with_the_save():
+    """The page's create half: a router-shaped `engine_url` is announced as it is refused.
+
+    Before this the row simply appeared in the list, and the reason it routed nothing arrived with
+    the next discovery cycle as a tag. Refusal renders as a warning — the row is real and the fix is
+    the operator's to choose — and the explicit opt-in renders as information, so an operator who
+    meant the nesting sees it applied rather than inferring it from a healthy-looking card.
+    """
+    port, upstream = _free_upstream(_router_upstream_app())
+    refused_name = f"nest-form-{uuid.uuid4().hex[:8]}"
+    allowed_name = f"nest-form-ok-{uuid.uuid4().hex[:8]}"
+    try:
+        with TestClient(router_app) as client:
+            _login(client)
+            client.get("/servers")  # CSRF cookie
+            first = client.post(
+                "/servers",
+                data={"name": refused_name, "connect_mode": "direct",
+                      "engine_url": f"http://127.0.0.1:{port}",
+                      "csrf_token": client.cookies.get("lr_csrf")},
+                follow_redirects=False,
+            )
+            assert first.status_code == 200, first.text
+            assert NESTED_REFUSED_NOTICE in first.text
+            assert 'class="flash flash-warn" role="status"' in first.text
+
+            second = client.post(
+                "/servers",
+                data={"name": allowed_name, "connect_mode": "direct",
+                      "engine_url": f"http://127.0.0.1:{port}",
+                      "allow_nested_router": "true",
+                      "csrf_token": client.cookies.get("lr_csrf")},
+                follow_redirects=False,
+            )
+            assert second.status_code == 200, second.text
+            assert NESTED_ALLOWED_NOTICE in second.text
+            assert 'class="flash flash-info" role="status"' in second.text
+
+            # A later, ordinary visit to the list has no banner of its own: the verdict belongs to
+            # the save, and the card's tag is the standing statement.
+            plain = client.get("/servers").text
+            assert NESTED_REFUSED_NOTICE not in plain
+    finally:
+        upstream.should_exit = True
+
+
+def test_the_settings_save_announces_the_verdict_it_just_re_probed():
+    """The page's edit half: "Server updated." used to be the whole answer.
+
+    A gate flip re-probes inside the save, so the outcome is known at that instant; the flash is
+    where the operator is already looking. Opening the gate reads as success, closing it as a
+    warning, and a server nobody has ever probed keeps the plain message — there is nothing to say.
+    """
+    port, upstream = _free_upstream(_router_upstream_app())
+    name = f"nest-save-{uuid.uuid4().hex[:8]}"
+    try:
+        with TestClient(router_app) as client:
+            _login(client)
+            created = client.post(
+                "/admin/api/v1/servers",
+                json={"name": name, "connect_mode": "direct",
+                      "engine_url": f"http://127.0.0.1:{port}", "max_concurrent": 2},
+            )
+            sid = created.json()["id"]
+            engine_url = created.json()["engine_url"]
+
+            client.get("/servers")
+            opened = client.post(
+                f"/servers/{sid}",
+                data=_settings_form(name, engine_url, client, allow_nested_router="true"),
+                follow_redirects=False,
+            )
+            assert opened.status_code == 303, opened.text
+            page = client.get("/servers").text
+            assert "Server updated." in page and NESTED_ALLOWED_NOTICE in page
+            assert 'class="flash flash-success"' in page
+
+            client.get("/servers")
+            closed = client.post(
+                f"/servers/{sid}", data=_settings_form(name, engine_url, client),
+                follow_redirects=False,
+            )
+            assert closed.status_code == 303, closed.text
+            page = client.get("/servers").text
+            assert "Server updated." in page and NESTED_REFUSED_NOTICE in page
+            assert 'class="flash flash-warn"' in page
+
+            # A save that re-probes nothing keeps the plain message. A tunnel row is the honest
+            # example: no create probe, no agent, so there is no verdict to announce — and inventing
+            # one there is exactly what the field's None case exists to prevent.
+            tunnel = client.post(
+                "/admin/api/v1/servers",
+                json={"name": f"nest-save-t-{uuid.uuid4().hex[:8]}", "connect_mode": "tunnel",
+                      "engine_url": "http://127.0.0.1:8000", "max_concurrent": 2},
+            )
+            assert tunnel.json()["nested_router"] is None
+            tid = tunnel.json()["id"]
+            client.get("/servers")
+            quiet = client.post(
+                f"/servers/{tid}",
+                data=_settings_form(tunnel.json()["name"], tunnel.json()["engine_url"], client),
+                follow_redirects=False,
+            )
+            assert quiet.status_code == 303, quiet.text
+            body = client.get("/servers").text
+            assert "Server updated." in body
+            assert NESTED_ALLOWED_NOTICE not in body and NESTED_REFUSED_NOTICE not in body, \
+                "an unprobed row has no outcome to report, so the save says only that it saved"
+    finally:
+        upstream.should_exit = True
+
+
+def test_the_config_import_reports_the_verdict_per_entry_it_applied():
+    """The third surface, and the loudest one: a 20-entry document that applies 20 rows while two
+    of them route nothing used to answer `servers_updated: 20` and nothing else.
+
+    The verdict is read from the row, never invented: a fingerprinted server reports `refused`, the
+    same entry with the gate open reports `allowed` (the import runs no probe, so the models come
+    back on the next cycle — what the document decided is still the truth about the row), and a
+    server the import *creates* is `pending`, because the importer never dials anything and a first
+    boot must not block on unreachable engines. An ordinary engine entry that neither is probed nor
+    asks for nesting is counted nowhere.
+    """
+    port, upstream = _free_upstream(_router_upstream_app())
+    engine_port, engine_upstream = _free_upstream(_plain_engine_app())
+    name = f"nest-cfg296-{uuid.uuid4().hex[:8]}"
+    fresh = f"nest-cfg-new-{uuid.uuid4().hex[:8]}"
+    plain = f"nest-cfg-plain-{uuid.uuid4().hex[:8]}"
+    try:
+        with TestClient(router_app) as client:
+            _login(client)
+            created = client.post(
+                "/admin/api/v1/servers",
+                json={"name": name, "connect_mode": "direct",
+                      "engine_url": f"http://127.0.0.1:{port}", "max_concurrent": 2},
+            )
+            assert created.json()["nested_router"] == NESTED_REFUSED
+            entry = next(e for e in client.get("/admin/api/v1/config").json()["servers"]
+                         if e["name"] == name)
+
+            with capture_logs() as events:
+                refused = client.post("/admin/api/v1/config", json={"servers": [entry]})
+            assert refused.status_code == 200, refused.text
+            body = refused.json()
+            assert body["servers_updated"] >= 1
+            assert body["servers_nested_refused"] == 1
+            assert body["servers_nested_allowed"] == 0
+            assert body["servers_nested_pending"] == 0
+            assert body["nested_servers"] == [{"server": name, "verdict": NESTED_REFUSED}], \
+                "a count over a fleet document has to name the rows it is about"
+            warned = [e for e in events if e.get("event") == "config_server_nested_router"]
+            assert len(warned) == 1, [e.get("event") for e in events]
+            assert warned[0]["name"] == name and warned[0]["verdict"] == NESTED_REFUSED
+            assert warned[0]["reason"] == NESTED_REFUSED_NOTICE, \
+                "one wording everywhere, or the surfaces start telling different stories"
+
+            opened = client.post("/admin/api/v1/config",
+                                 json={"servers": [dict(entry, allow_nested_router=True)]})
+            assert opened.status_code == 200, opened.text
+            assert opened.json()["servers_nested_allowed"] == 1, \
+                "the gate is open on a row fingerprinted as a router: that is the opt-in in effect"
+            assert opened.json()["servers_nested_refused"] == 0
+
+            # Created by the document: nothing has been dialled, so the answer is pending.
+            pending = client.post("/admin/api/v1/config", json={"servers": [{
+                "name": fresh, "connect_mode": "direct",
+                "engine_url": f"http://127.0.0.1:{engine_port}", "allow_nested_router": True}]})
+            assert pending.status_code == 200, pending.text
+            body = pending.json()
+            assert body["servers_created"] >= 1
+            assert body["servers_nested_pending"] == 1
+            assert body["nested_servers"] == [{"server": fresh, "verdict": "pending"}]
+            listed = client.get("/admin/api/v1/servers").json()
+            row = next(r for r in listed if r["name"] == fresh)
+            assert row["allow_nested_router"] is True and row["nested_router"] is None, \
+                "the REST shape agrees with the import's counter: unknown, not allowed"
+
+            plain_import = client.post("/admin/api/v1/config", json={"servers": [{
+                "name": plain, "connect_mode": "direct",
+                "engine_url": f"http://127.0.0.1:{engine_port}"}]})
+            assert plain_import.status_code == 200, plain_import.text
+            assert plain_import.json()["servers_nested_pending"] == 0, \
+                "an ordinary engine nobody has probed and nobody opted in is counted nowhere"
+            assert plain_import.json()["nested_servers"] == []
+    finally:
+        upstream.should_exit = True
+        engine_upstream.should_exit = True
+
+
+def test_a_skipped_entry_declares_no_verdict():
+    """Counters follow what the import applied, not what the document named.
+
+    An entry skipped for a bad name, an unsafe URL or a refused field touched no row, so reporting a
+    verdict for it would state a fact about a server the document never changed.
+    """
+    name = f"nest-cfg-skip-{uuid.uuid4().hex[:8]}"
+    with TestClient(router_app) as client:
+        _login(client)
+        skipped = client.post("/admin/api/v1/config", json={"servers": [
+            {"name": f"bad name/{name}", "connect_mode": "direct",
+             "engine_url": "http://127.0.0.1:8000", "allow_nested_router": True},
+            {"name": f"{name}-ssrf", "connect_mode": "direct",
+             "engine_url": "http://169.254.169.254/", "allow_nested_router": True},
+        ]})
+        assert skipped.status_code == 200, skipped.text
+        body = skipped.json()
+        assert body["servers_skipped"] == 2, body
+        assert body["servers_nested_pending"] == 0
+        assert body["nested_servers"] == []
+
+
+def test_the_guide_states_the_field_and_the_import_counters():
+    """#109's doc-currency rule: the verdict is only useful where somebody is about to act on it."""
+    guide = (REPO / "docs" / "admin-api.md").read_text()
+    assert "**`nested_router`**" in guide, "4.4c still tells an agent to derive the verdict itself"
+    assert "`null` when the endpoint has never been fingerprinted" in guide
+    assert "servers_nested_refused" in guide and "servers_nested_allowed" in guide
+    assert "servers_nested_pending" in guide and "`nested_servers`" in guide
+
+    mcp = (REPO / "docs" / "mcp.md").read_text()
+    assert "`nested_router`" in mcp, "the agent-facing surface still lists only the two inputs"
 
 
 # --------------------------------------------------------------------------- credentials in a stored URL (#275)

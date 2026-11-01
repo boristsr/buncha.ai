@@ -232,6 +232,45 @@ async def _refuse_nested_router(
     await set_server_status(server_id, ServerStatus.degraded)  # #110: emits the status-change event
 
 
+# #139's outcome, and the one wording every surface that announces it uses. Three surfaces used to
+# describe one refusal differently — the card's tag, the REST payload's two booleans, and the config
+# import's silence — and only the card ever said it (#296).
+NESTED_REFUSED = "refused"
+NESTED_ALLOWED = "allowed"
+NESTED_REFUSED_NOTICE = (
+    'This engine_url is another LLM Router instance, so this server takes no traffic. '
+    'Point it at a real engine, or tick “Allow nested router” to route it anyway.'
+)
+NESTED_ALLOWED_NOTICE = (
+    'This engine_url is another LLM Router instance, and “Allow nested router” is on, so the '
+    "nesting is routed exactly as its engine advertises its models."
+)
+
+
+def nested_router_verdict(server: Server) -> str | None:
+    """#139's outcome for this row, in the words an action can state: `refused`, `allowed`, or None.
+
+    None is not a verdict: the endpoint has never been fingerprinted, so nothing is known about what
+    runs there. It is reported rather than folded into `allowed` for the same reason `stored_protocols`
+    reports an empty protocol set as unknown (#239) — a caller that reads absence as "fine" scripts a
+    fleet of servers that route nothing. Refusal is derived, never stored: the fingerprint plus the
+    gate is the whole answer, so there is no second verdict to keep in step with either the row or the
+    discovery cycle that wrote it.
+    """
+    if server.engine_type != EngineType.llm_router.value:
+        return None
+    return NESTED_ALLOWED if server.allow_nested_router else NESTED_REFUSED
+
+
+def nested_router_notice(verdict: str | None) -> str | None:
+    """The sentence to show for a verdict, or None when there is nothing to say."""
+    if verdict == NESTED_REFUSED:
+        return NESTED_REFUSED_NOTICE
+    if verdict == NESTED_ALLOWED:
+        return NESTED_ALLOWED_NOTICE
+    return None
+
+
 async def discover_server(server_id: int, *, force_reprobe: bool = False) -> bool:
     """Fetch and cache a server's models. Returns True on a successful probe (even if
     the engine advertises zero models), False on transport failure or a non-200.
