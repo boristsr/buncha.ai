@@ -5,6 +5,7 @@ import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlencode
 
 import jinja2
@@ -114,6 +115,7 @@ from .account_lifecycle import SELF_DELETE_REFUSAL, delete_account, set_account_
 from .body_guard import MAX_ADMIN_BODY_BYTES, announced_body_too_large, human_body_limit
 from .cascade import owner_account_active, tombstone_profile, tombstone_server
 from .credential_revocation import invalidate_credentials, latest_revolutions
+from .engine_policy import cleared_on_enable, enable_refusal
 from .keys import last_used_by_key
 from .login_guard import (
     charge_login_address,
@@ -1950,8 +1952,18 @@ async def servers_set_enabled(
                     "owner had already enabled route again on their own, and this one needs its own "
                     "switch (#194).",
         )
+    if want_enabled:
+        # #277: the panel is the third enable surface, so the private-address switch is enforced
+        # here as well. A card whose engine URL the switch forbids cannot be switched back on while
+        # it is off, or the operator would be dialing an address this router has decided not to
+        # dial, one card at a time.
+        refusal = await enable_refusal(db, server)
+        if refusal is not None:
+            return await _redirect(request, "/servers", category="error", message=refusal)
     was_enabled = server.enabled
     server.enabled = want_enabled  # manual on/off switch (#33)
+    if want_enabled:
+        cleared_on_enable(server)  # #277: an owner's own enable ends the guard's claim on the row
     db.add(server)
     await db.commit()
     state = "enabled" if server.enabled else "disabled"
@@ -3453,9 +3465,9 @@ _DEPLOYMENT_SETTINGS: dict[str, str] = {
 # unless the call acknowledges it. The card's own paragraph carries the rule once, so each tooltip
 # below stays about what its knob does.
 _POSTURE_SETTINGS: dict[str, str] = {
-    # Kept verbatim from the deployment card: the wording is #277's, and the posture rule is the
-    # card's prose rather than a caveat appended to three tooltips.
-    "allow_private_engine_urls": "Allow a direct-mode server's engine URL to point at a private or loopback address. On by default, because this router exists to dial your own engines — turning it off means an engine on the same machine or on your network can no longer be added. Addresses that are never a legitimate engine target, such as a cloud instance's metadata address, are refused either way. Checked whenever an engine URL is saved.",
+    # The wording is #277's — the revocation half is this key's own story, not a caveat to repeat on
+    # the other two posture tooltips, whose card prose already carries the posture rule.
+    "allow_private_engine_urls": "Allow a direct-mode server's engine URL to point at a private or loopback address. On by default, because this router exists to dial your own engines. Turning it off is a revocation as well as a rule about what may be saved (#277): URLs already stored that aim at a private or loopback address leave routing at once, each one logged and notified, and none of them can be switched back on by hand while this is off. Turning it back on puts exactly those servers back and nothing else — a server you or its owner had switched off stays off, because putting a machine back is its owner's decision (#194). Addresses that are never a legitimate engine target, such as a cloud instance's metadata address, are refused either way.",
     "cookie_secure": "Mark session/CSRF cookies as Secure. Turn on when the router is served over HTTPS so cookies are never sent over plain HTTP.",
     "trust_forwarded_for": "Read the client address from the leftmost X-Forwarded-For header instead of the direct TCP peer. Enable only behind a trusted reverse proxy, or clients can forge it. The address this decides is what the client IP allow list and the sign-in and sign-up caps are keyed on.",
 }
@@ -3898,8 +3910,16 @@ async def settings_update(
     # value. `clear_when_default` is the page's own rule (#259's staging kept it): a value equal to the
     # env default drops the override so the field follows the environment again, as Reset does.
     values = {key: form[key] for key in RUNTIME_SETTINGS if key in form}
+    # #277: turning the private-engine URL switch off is a revocation rather than a preference, so
+    # the write reports which servers it moved. The report comes back through this list because the
+    # guard runs inside the write and nothing else in this request knows it happened.
+    # `_require_admin_page` above has already redirected anybody not signed in, so the fallback
+    # exists for the type checker only: a settings write from this page always has a name.
+    actor_name = user.username if user is not None else "an operator"
+    guard_reports: list[Any] = []
     try:
-        actions = await apply_runtime_settings(values, clear_when_default=True)
+        actions = await apply_runtime_settings(values, clear_when_default=True,
+                                               actor_name=actor_name, guard_reports=guard_reports)
     except SettingPolicyError as exc:
         # #208: this refusal is about a *pair* of settings, so the flash has to say which two
         # and what to do — "Invalid value for allow_anonymous_access" would send an operator to the
@@ -3921,6 +3941,12 @@ async def settings_update(
     if cleared:
         parts.append(f"reset {cleared} to env default")
     message = "Saved: " + ", ".join(parts) if parts else "No changes."
+    # #277: a switch move that stopped or restored machines is the half of this save an operator
+    # cannot see on this page — the servers it names live on another one — so it is said in the
+    # same flash rather than stacked under it as a second message.
+    notice = guard_reports[0].notice() if guard_reports else None
+    if notice:
+        message = f"{message} {notice}"
     return await _redirect(request, "/settings", category="success", message=message)
 
 
@@ -3933,8 +3959,17 @@ async def settings_reset(
     if (resp := await _require_admin_page(request, user)) is not None:
         return resp
     validate_csrf(request, csrf_token)
-    await reset_runtime_settings()
-    return await _redirect(request, "/settings", category="success", message="Settings reset to defaults.")
+    # #277: resetting everything resets the private-engine URL switch with it, and if the
+    # environment forbids private engines the stored rows leave rotation as surely as if the
+    # operator had typed `false` into the form.
+    guard_reports: list[Any] = []
+    await reset_runtime_settings(actor_name=user.username if user is not None else "an operator",
+                                 guard_reports=guard_reports)
+    message = "Settings reset to defaults."
+    notice = guard_reports[0].notice() if guard_reports else None
+    if notice:
+        message = f"{message} {notice}"
+    return await _redirect(request, "/settings", category="success", message=message)
 
 
 @router.post("/settings/reset/{key}")
@@ -3947,8 +3982,12 @@ async def settings_reset_one(
     if (resp := await _require_admin_page(request, user)) is not None:
         return resp
     validate_csrf(request, csrf_token)
+    # #277: dropping this key's override restores the environment's value, which may be the stricter
+    # one — a Reset that puts the guard back has to close the URLs the override was holding open.
+    guard_reports: list[Any] = []
     try:
-        await clear_runtime_setting(key)
+        await clear_runtime_setting(key, actor_name=user.username if user is not None else "an operator",
+                                    guard_reports=guard_reports)
     except SettingPolicyError as exc:
         # #208's pair rule also runs against the *env default* the key is restored to
         # (`settings_runtime.py:496-512`), so this route can refuse even though it writes no value.
@@ -3962,7 +4001,9 @@ async def settings_reset_one(
     except KeyError:
         return await _redirect(request, "/settings", category="error", message="Unknown setting.")
     return await _redirect(
-        request, "/settings", category="success", message=f"{key} reset to its env default."
+        request, "/settings", category="success",
+        message=f"{key} reset to its env default."
+                + (f" {guard_reports[0].notice()}" if guard_reports and guard_reports[0].notice() else ""),
     )
 
 

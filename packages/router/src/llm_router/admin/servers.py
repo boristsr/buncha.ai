@@ -54,6 +54,7 @@ from ..schemas.admin import (
 )
 from ..tunnel.registry import registry
 from .cascade import owner_account_active, tombstone_server
+from .engine_policy import cleared_on_enable, enable_refusal
 from .name_checks import free_server_name, server_name_taken
 from .server_authority import (
     ServerChanges,
@@ -141,6 +142,10 @@ def _to_out(server: Server, model_count: int, *, owner_active: bool) -> ServerOu
         # reads as "we know it cannot speak Anthropic".
         protocols=sorted(stored_protocols(server.protocols_json)),
         owner_active=owner_active,
+        # #277: the cause of a disable, so a scripted caller can tell "the switch is off and its own
+        # URL is the reason" from "its owner turned it off" — the first returns when the switch
+        # returns, the second only when the owner says so.
+        disabled_by_guard=server.disabled_by_guard,
     )
 
 
@@ -679,7 +684,15 @@ async def update_server(
                     status_code=409,
                     detail="Cannot enable this server: its owner's account is disabled. Reactivate the user first.",
                 )
+            # #277: this field is the third enable surface, so the private-address switch is
+            # enforced here too. Without it a caller could put a private-target row back with a
+            # PATCH while the switch that forbids dialing it is off.
+            refusal = await enable_refusal(db, server)
+            if refusal is not None:
+                raise HTTPException(status_code=409, detail=refusal)
         server.enabled = payload.enabled
+        if payload.enabled:
+            cleared_on_enable(server)
     if payload.upstream_api_key is not None:
         # "" clears the stored key; a non-empty value replaces it; None leaves it be.
         server.engine_api_key_enc = (
@@ -818,9 +831,12 @@ async def _set_enabled(server_id: int, user: User, db: AsyncSession, enabled: bo
     Only the owner may re-enable (#194 — an admin may disable a foreign server, never enable
     it), and enabling is refused while the server's owner account is inactive (#142's "no user,
     no server" kept as a guard after #292 removed the cascade write: whoever suspended an account
-    must not put its fleet back in rotation through this switch). The ownership check comes
-    first: telling an admin to reactivate the owner would imply they could then enable it
-    themselves."""
+    must not put its fleet back in rotation through this switch). Enabling is also refused while
+    the private-engine URL switch is off and this row's engine URL aims at the private tier
+    (#277), on every enable surface including this one: turning the switch off is a revocation,
+    and an enable that ignored it would undo the revocation one switch at a time. The ownership
+    check comes first: telling an admin to reactivate the owner would imply they could then enable
+    it themselves."""
     server = await _get_owned(server_id, user, db)
     if enabled:
         _enable_needs_owner(server, user)
@@ -829,8 +845,18 @@ async def _set_enabled(server_id: int, user: User, db: AsyncSession, enabled: bo
             status_code=409,
             detail="Cannot enable this server: its owner's account is disabled. Reactivate the user first.",
         )
+    if enabled:
+        # #277: the other half of the same gate. An owner may hold their own switch off, but no
+        # surface may put a row back whose engine URL the private-address switch now forbids — the
+        # router would be dialing an address its own policy says it must not.
+        refusal = await enable_refusal(db, server)
+        if refusal is not None:
+            raise HTTPException(status_code=409, detail=refusal)
     was_enabled = server.enabled
     server.enabled = enabled
+    if enabled:
+        # A row the guard had stopped is now the owner's decision, so the guard's claim on it ends.
+        cleared_on_enable(server)
     db.add(server)
     await db.commit()
     await db.refresh(server)

@@ -361,6 +361,15 @@ server already enabled is a no-op and still applies its other fields, so a read-
 round trip (or a narrowing edit) keeps working. The server's owner, and only they, can enable it;
 the SSR switch refuses the same action with an error flash.
 
+**A second refusal on the same switch (#277).** Even its owner cannot enable a `direct` server whose
+`engine_url` resolves to a private or loopback address while `allow_private_engine_urls` is off:
+`POST /servers/{id}/enable`, a `PATCH` with `"enabled": true` and the SSR toggle all answer `409`
+naming both things to change (turn the switch back on, or re-point the engine URL). Otherwise the
+revocation the switch performed would be undone one card at a time. `GET /servers` says which one
+turned a row off through `disabled_by_guard`: `private_engine_urls` means the switch did, and the row
+returns by itself when the switch returns; `null` means a person did, and only that person can undo
+it.
+
 **The rest of that authority (#243).** #194 settled one direction of one field; #243
 settles the rest, and the same rule is enforced on all three write surfaces — REST `PATCH`, the
 settings form, and a `POST /admin/api/v1/config` entry:
@@ -1236,6 +1245,13 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   **security posture**: either direction is accepted on this route and on the Settings page, because
   there the operator is deciding about this router, while `POST /config` refuses a document that would
   loosen them unless the call acknowledges it (#279, §6).
+  `allow_private_engine_urls` is also a **revocation switch** (#277): writing `false` here re-reads
+  every stored `direct` server and takes out of routing each one whose `engine_url` resolves to a
+  private or loopback address — logged, notified, and badged `guard off` on its card — and none of
+  those can be enabled by hand while the switch is off. Writing `true` back restores **exactly those
+  rows and no others**, because a machine its owner had switched off is not this switch to restore
+  (#194). The same pass runs at startup and on a config import, which reports it as
+  `servers_guard_stopped` / `servers_guard_released`. `docs/security.md` §6 is the full rule.
   the failed-sign-in guard on the admin panel (`login_fail_threshold`, `login_fail_window_s`,
   `login_backoff_max_s`, `login_ip_limit_per_min`, #244 — tightened during an incident without a
   restart, per `docs/security.md` §4), the sign-up address cap (`signup_ip_limit_per_min`, #290 —
@@ -1277,7 +1293,10 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   `account_deleted` (#294): each reports
   an act that stopped or restored somebody's work, and an announcement that could be switched off from
   the same page which performs the act would let the notice be muted while the act is
-  still happening. `account_deleted` is stricter still about *content*: it carries no username, only the
+  still happening. The engine-URL pair, `engine_guard_stopped` and `engine_guard_released` (#277), is
+  the same case one step further: the switch that moves a machine out of routing is a global setting,
+  so the owner of that machine is not the person editing it and has no page from which to mute the
+  notice about their own server. `account_deleted` is stricter still about *content*: it carries no username, only the
   servers that were shared (§2 of `docs/security.md`), because the account it describes has just been
   anonymized. Notification **secrets** are env-only
   by design — Gotify's `LLM_ROUTER_NOTIFY_GOTIFY_URL` / `_TOKEN` never become Setting rows and are
@@ -1558,6 +1577,11 @@ turned a protection off should be visible to more than the account that ran it:
 Settings are applied **before** the server entries on purpose: an imported engine URL is validated
 against the SSRF guard as it stands, so forcing `allow_private_engine_urls` on is what lets a
 document's private-address engines be admitted at all, and refusing it is what keeps them skipped.
+An import that moves that switch the **other** way also moves servers it never named (#277): the
+stored `direct` rows whose engine URL now breaks the switch are taken out of routing, reported as
+`servers_guard_stopped` (and `servers_guard_released` when a document switches it back on), counted
+apart from `servers_updated` so a caller cannot read an import that touched no server entry as an
+import that stopped no traffic.
 The first-boot `data/config.yaml` seed gets no acknowledgement — that file is written on the machine
 it seeds — and a fresh box's environment defaults are the lax ones, so a normal seed still sets every
 key it names.

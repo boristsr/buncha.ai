@@ -324,6 +324,13 @@ def import_result(*, model_sections: bool = True) -> dict[str, Any]:
         # from "this router does not report it", which is the reading a script has to get right.
         "restore_applied": 0,
         "restore_rows": [],
+        # #277: servers this import took out of, or back into, rotation because it wrote
+        # `allow_private_engine_urls`. Deliberately separate from `servers_updated`: these rows are
+        # not ones the document named, so a caller reading `servers_updated` would see an import
+        # that touched no server while four machines went dark. Always present for the same reason
+        # as the restore counters — `0` has to mean "no row moved", not "this router does not say".
+        "servers_guard_stopped": 0,
+        "servers_guard_released": 0,
     }
     if model_sections:
         result["costs_updated"] = 0
@@ -333,7 +340,13 @@ def import_result(*, model_sections: bool = True) -> dict[str, Any]:
     return result
 
 
-async def _apply_settings(section: Any, result: dict[str, Any], *, acknowledge_posture: bool = False) -> None:
+async def _apply_settings(
+    section: Any,
+    result: dict[str, Any],
+    *,
+    acknowledge_posture: bool = False,
+    actor_name: str = "a config import",
+) -> None:
     """Apply the document's `settings` rows, one at a time, skipping what this router refuses.
 
     `acknowledge_posture` (#279) is what says whether a laxing move of a posture key may land. A
@@ -347,8 +360,14 @@ async def _apply_settings(section: Any, result: dict[str, Any], *, acknowledge_p
 
     Tightening is never refused, and a row whose value already matches this router is a no-op: both
     are what keep one document usable as a hardening tool and re-importable as an idempotent one.
+
+    A document that turns `allow_private_engine_urls` off also moves servers (#277): the write goes
+    through `set_runtime_setting`, which reconciles the stored rows, and what it moved is counted
+    here rather than left in the log. An import is the surface an agent drives, so the counters are
+    the only place that caller learns four machines left routing.
     """
     log = get_logger("config")
+    guard_reports: list[Any] = []
     for key, value in (section or {}).items():
         key = str(key)
         move = posture_loosening(key, value)
@@ -361,7 +380,8 @@ async def _apply_settings(section: Any, result: dict[str, Any], *, acknowledge_p
             )
             continue
         try:
-            applied = await set_runtime_setting(key, value)
+            applied = await set_runtime_setting(key, value, actor_name=actor_name,
+                                                guard_reports=guard_reports)
             result["settings"] += 1
         except SettingPolicyError as exc:
             # #208's pair rule is the one refusal whose reason is worth keeping: an import that
@@ -381,6 +401,9 @@ async def _apply_settings(section: Any, result: dict[str, Any], *, acknowledge_p
                     "config_posture_changed", key=key, current=before, proposed=bool(applied),
                     acknowledged=True,
                 )
+    for report in guard_reports:
+        result["servers_guard_stopped"] += len(report.stopped)
+        result["servers_guard_released"] += len(report.released)
 
 
 def _entry_changes(entry: dict[str, Any], name: str, log) -> ServerChanges:
@@ -992,10 +1015,18 @@ async def apply_config(
     how many price rows were written.
     """
     result = import_result()
-    # Settings first (each override manages its own session), then the rest in one session.
-    await _apply_settings(cfg.get("settings"), result, acknowledge_posture=acknowledge_posture)
+    # The actor is read first, before the settings section: #277's guard runs inside that write and
+    # both its log line and its notification name who moved the switch, which is the one fact the
+    # owner of a machine that just left routing needs. The same account the server sections act as,
+    # and the same name the posture and restore announcements below use.
     factory = get_session_factory()
-    actor_name: str | None = None
+    async with factory() as db:
+        actor = await db.get(User, admin_id)
+    actor_name: str = actor.username if actor is not None else f"id {admin_id}"
+
+    # Settings next (each override manages its own session), then the rest in one session.
+    await _apply_settings(cfg.get("settings"), result, acknowledge_posture=acknowledge_posture,
+                          actor_name=actor_name)
     async with factory() as db:
         await _apply_servers(db, cfg.get("servers"), admin_id, result, restore=restore)
         await _apply_virtual(db, cfg.get("virtual_profiles"), admin_id, result)
@@ -1003,15 +1034,8 @@ async def apply_config(
         await _apply_capabilities(
             db, cfg.get("model_capabilities"), result, actor_id=admin_id, restore=restore
         )
-        if result["posture_changed"] or result["restore_rows"]:
-            # The event and the restore log line both name who did it, so a notice about someone
-            # else's machine losing a protection, or being restored across its owner boundary, is
-            # attributable rather than anonymous. Same account the server sections already act as,
-            # read once here because nothing else in this path needs the row.
-            actor = await db.get(User, admin_id)
-            actor_name = actor.username if actor is not None else f"id {admin_id}"
     if result["posture_changed"]:
-        emit(ConfigPostureChanged(actor_name=actor_name or f"id {admin_id}",
+        emit(ConfigPostureChanged(actor_name=actor_name,
                                   changes=dict(result["posture_changed"])))
     if result["restore_rows"]:
         # One line per import, not per row (#286): the flag is the operator saying "put this backup
@@ -1022,7 +1046,7 @@ async def apply_config(
         log = get_logger("config")
         log.warning(
             "config_import_restore_applied",
-            actor_name=actor_name or f"id {admin_id}",
+            actor_name=actor_name,
             actor_id=admin_id,
             foreign_servers=len({row["server"] for row in result["restore_rows"]}),
             price_rows=sum(1 for row in result["restore_rows"] if row["kind"] == "model price"),
@@ -1068,7 +1092,10 @@ async def seed_config_from_yaml() -> dict[str, Any]:
     result = import_result(model_sections=False)
 
     if cfg.get("settings") and await _table_empty(Setting):
-        await _apply_settings(cfg["settings"], result)
+        # Named as the seed file rather than as an account: this write has no caller in front of it,
+        # and if it turns the private-engine URL switch off (#277) the guard's log line and
+        # notifications have to say where the move came from.
+        await _apply_settings(cfg["settings"], result, actor_name="the first-boot seed file")
 
     if cfg.get("servers") and await _table_empty(Server):
         admin_id = await _first_admin_id()

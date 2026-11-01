@@ -540,6 +540,35 @@ async def _read_rows() -> dict[str, Any]:
     return out
 
 
+async def _reconcile_engine_guard(
+    keys: Any, actor_name: str, reports: list[Any] | None
+) -> None:
+    """#277: when a write touched the private-engine URL switch, apply it to the stored rows.
+
+    One hook for every write path, because the switch is only a revocation switch if *all* of them
+    reach the fleet: the Settings page, ``PUT /settings``, a per-field Reset, a Reset of everything,
+    a config import, and the boot that loads persisted overrides. A hook in the page instead would
+    leave the REST and import paths able to turn the switch off while loopback engines keep routing,
+    which is the exact defect #277 was filed for.
+
+    Imported inside the function rather than at module scope: ``admin/engine_policy`` reads this
+    module's settings helpers' *effect*, and a module-level import would make
+    ``settings_runtime ⇄ admin.engine_policy`` a cycle the first import order could not resolve.
+
+    ``reports`` is the caller's own accumulator. The page passes a list because it flashes what the
+    guard moved; the REST route and the importer pass nothing, and the same facts reach them as
+    structured log lines and notification events. Returning it through an argument rather than a
+    module-level "last report" keeps the report attached to the write that produced it.
+    """
+    from .admin.engine_policy import PRIVATE_ENGINE_URLS_KEY, reconcile_engine_urls
+
+    if PRIVATE_ENGINE_URLS_KEY not in keys:
+        return
+    report = await reconcile_engine_urls(actor_name=actor_name)
+    if reports is not None:
+        reports.append(report)
+
+
 async def load_runtime_settings() -> dict[str, Any]:
     """Apply every persisted override to the cached Settings instance; returns them."""
     log = get_logger("settings")
@@ -567,6 +596,12 @@ async def load_runtime_settings() -> dict[str, Any]:
         )
     if applied:
         log.info("runtime_settings_loaded", count=len(applied))
+    # #277: the switch can arrive from the environment rather than from a write, and rows stored
+    # while it said `true` are still dialable. Startup is the other place it has to be enforced —
+    # restarting with the guard off must not leave a fleet of loopback engines routing, or the
+    # deployment.md promise is true only until the next restart. All keys are passed so this runs
+    # whatever the overrides contain; the hook reads the switch's value, not the document.
+    await _reconcile_engine_guard(list(RUNTIME_SETTINGS), "the router at startup", None)
     return applied
 
 
@@ -574,13 +609,18 @@ async def get_runtime_overrides() -> dict[str, Any]:
     return await _read_rows()
 
 
-async def set_runtime_setting(key: str, value: Any) -> Any:
+async def set_runtime_setting(
+    key: str, value: Any, *, actor_name: str = "the router", guard_reports: list[Any] | None = None
+) -> Any:
     """Validate, persist, and apply one override. Raises KeyError/ValueError on bad input.
 
     A `SettingPolicyError` — the #208 pair rule — is a `ValueError`, so every caller that already
     refuses bad input refuses this too; the web page and the REST API surface its message. Whole
     documents go through `apply_runtime_settings` instead (#259); this stays for the surfaces that
     genuinely act on one key — the config importer, which skips a refused key and keeps going.
+
+    Writing ``allow_private_engine_urls`` through here also reconciles the stored rows (#277): the
+    importer is a path that can turn the switch off, so it gets the same cascade as the page.
     """
     if key not in RUNTIME_SETTINGS:
         raise UnknownSettingError(key)
@@ -596,14 +636,20 @@ async def set_runtime_setting(key: str, value: Any) -> Any:
         session.add(row)
         await session.commit()
     setattr(get_settings(), key, value)
+    await _reconcile_engine_guard([key], actor_name, guard_reports)
     return value
 
 
-async def clear_runtime_setting(key: str) -> None:
+async def clear_runtime_setting(
+    key: str, *, actor_name: str = "the router", guard_reports: list[Any] | None = None
+) -> None:
     """Delete one override and restore that field on the cached instance to its env default.
 
     The default is checked against the pair rule too (#208): an environment that sets the
     keyless-address cap to 0 would otherwise un-pair the two keys by *removing* an override.
+    Removing the private-engine URL override restores the environment's value, which may be the
+    stricter one, so this path reconciles too (#277) — a Reset that puts the guard back has to
+    close the URLs the override was holding open.
     """
     if key not in RUNTIME_SETTINGS:
         raise UnknownSettingError(key)
@@ -616,10 +662,15 @@ async def clear_runtime_setting(key: str) -> None:
             await session.delete(row)
             await session.commit()
     setattr(get_settings(), key, getattr(Settings(), key))
+    await _reconcile_engine_guard([key], actor_name, guard_reports)
 
 
 async def apply_runtime_settings(
-    values: dict[str, Any], *, clear_when_default: bool = False
+    values: dict[str, Any],
+    *,
+    clear_when_default: bool = False,
+    actor_name: str = "the router",
+    guard_reports: list[Any] | None = None,
 ) -> dict[str, str]:
     """Validate a whole settings document, then write it and apply it. Returns key → set/cleared.
 
@@ -636,6 +687,10 @@ async def apply_runtime_settings(
 
     ``clear_when_default`` is the Settings page's rule (see `_stage`); the REST API keeps `null` as the
     only way to drop an override (#121).
+
+    ``actor_name`` is who this write is credited to in #277's guard log lines and notifications —
+    the person reading those needs a name, not a bare "the router". ``guard_reports`` collects the
+    report for the page's flash; see `_reconcile_engine_guard`.
     """
     staged = _stage(values, clear_when_default=clear_when_default)
     if staged:
@@ -659,11 +714,23 @@ async def apply_runtime_settings(
         for key, value in staged.items():
             setattr(settings, key, getattr(env, key) if value is _NO_OVERRIDE else value)
 
+    # After the live values, never before: the guard's whole answer is "what does the switch say
+    # now", and reconciling against the pre-write value would stop or release the wrong rows while
+    # reporting the write as the cause.
+    await _reconcile_engine_guard(staged.keys(), actor_name, guard_reports)
+
     return {key: ("cleared" if value is _NO_OVERRIDE else "set") for key, value in staged.items()}
 
 
-async def reset_runtime_settings() -> None:
-    """Delete all overrides and restore the cached instance to env/default values."""
+async def reset_runtime_settings(
+    *, actor_name: str = "the router", guard_reports: list[Any] | None = None
+) -> None:
+    """Delete all overrides and restore the cached instance to env/default values.
+
+    #277's guard runs afterwards: resetting everything resets the private-engine URL switch with
+    it, and if the environment says private engines are not allowed the stored rows have to leave
+    rotation as surely as if the operator had typed `false` into the form.
+    """
     factory = get_session_factory()
     async with factory() as session:
         for row in (await session.exec(select(Setting))).all():
@@ -673,3 +740,4 @@ async def reset_runtime_settings() -> None:
     settings = get_settings()
     for key in RUNTIME_SETTINGS:
         setattr(settings, key, getattr(fresh, key))
+    await _reconcile_engine_guard(RUNTIME_SETTINGS.keys(), actor_name, guard_reports)

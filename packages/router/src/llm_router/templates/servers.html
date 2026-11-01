@@ -163,7 +163,12 @@
              owner and admin; a grantee still sees the state itself, which is what they need to
              know before sending a request here. #}
           <span class="status status-{{ s.status.value }}" title="{% if s.status.value == 'degraded' %}degraded: the health monitor cannot reach this engine, so it is excluded from routing and retried automatically{% if owned and s.backoff_until %} (next probe after {{ s.backoff_until | iso_utc }}){% endif %}{% endif %}">{{ s.status.value | status_label }}</span>
-          {% if not s.enabled %}<span class="status status-offline" title="disabled by its owner: nothing new is routed here, while requests already running or already waiting in this server's queue finish on their own — disabling drains it rather than cutting it off (#114, #124){% if not mine %} Only its owner can put it back in rotation: an admin may take a server off the cluster, never enable it (#194).{% endif %}">disabled</span>{% endif %}
+          {# #277: a row the private-engine URL switch took out of rotation used to read exactly like
+             one its owner switched off, and the two have different fixes — this one returns by
+             itself when the switch goes back on, and it cannot be enabled by hand while the switch
+             is off. Naming which guard left it off is the whole of the difference, so it is a badge
+             of its own rather than a clause inside the "disabled" one. #}
+          {% if not s.enabled %}<span class="status status-offline" title="{% if s.disabled_by_guard %}turned off by the private-engine URL guard (#277): this server's engine URL aims at a private or loopback address and the switch that permits that is off, so nothing new is routed here. Turning that switch back on puts this server back by itself; while it is off, this server cannot be enabled by hand.{% else %}disabled by its owner: nothing new is routed here, while requests already running or already waiting in this server's queue finish on their own — disabling drains it rather than cutting it off (#114, #124){% if not mine %} Only its owner can put it back in rotation: an admin may take a server off the cluster, never enable it (#194).{% endif %}{% endif %}">{% if s.disabled_by_guard %}guard off{% else %}disabled{% endif %}</span>{% endif %}
           {# #292: a parked fleet. Nothing about this row changed when its owner's account was
              deactivated — the suspension excludes it from routing as a gate, not as a write, so the
              card keeps reading online and its agent keeps connecting. Without this badge nothing on
@@ -220,7 +225,7 @@
                  card reading online while disabled is otherwise indistinguishable from a bug. #}
               <button type="submit" role="switch" aria-checked="{{ 'true' if s.enabled else 'false' }}"
                       class="switch {{ 'switch-on' if s.enabled }}"
-                      title="{{ 'Disable: no new requests are admitted; requests already running finish, and queued ones keep their place and drain. Its tunnel agent stays connected and keeps refreshing the model list, so this card still reads online while disabled. Disconnecting or deleting the server is what cuts them.' if s.enabled else 'Enable: routable again; its pins and discovered models are unchanged.' }}">
+                      title="{{ 'Disable: no new requests are admitted; requests already running finish, and queued ones keep their place and drain. Its tunnel agent stays connected and keeps refreshing the model list, so this card still reads online while disabled. Disconnecting or deleting the server is what cuts them.' if s.enabled else ('Enable is refused while the private-engine URL switch is off (#277): the engine URL of this server aims at a private or loopback address. Turn that switch back on in Settings, and this server returns by itself.' if s.disabled_by_guard else 'Enable: routable again; its pins and discovered models are unchanged.') }}">
                 <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
                 <span class="switch-state">{{ 'Enabled' if s.enabled else 'Disabled' }}</span>
               </button>

@@ -166,6 +166,16 @@ class ClientKey(SQLModel, table=True):
     revoked_at: datetime | None = None
 
 
+# #277: why a server is out of rotation because a **policy** turned it off rather than a person.
+# Exactly one value today, and the sentence a card prints for it lives in `templates/servers.html`
+# beside the badge. The column exists so that lifting the policy can put back exactly the machines the
+# policy stopped: `enabled` alone cannot tell "the operator's switch turned this off" from "its owner
+# turned it off", and #194 says re-enabling is the owner's decision, so a blanket re-enable on the way
+# back would spend other people's machines on their behalf. Nullable on #66's rule — a row written
+# before this column carries no guard verdict, which is the same as "nobody turned it off".
+GUARD_PRIVATE_ENGINE_URLS = "private_engine_urls"
+
+
 class Server(SQLModel, table=True):
     # Active-scoped uniqueness (§6.5): server names are unique among live servers only,
     # globally across owners so the `server/model` namespace prefix stays unambiguous.
@@ -222,6 +232,12 @@ class Server(SQLModel, table=True):
     # Manual on/off switch (#33): independent of health. A disabled server is never a routing
     # candidate even while its tunnel is connected or a probe reports it online.
     enabled: bool = True
+    # #277: which policy took this server out of rotation, or None when a person did. Set only by
+    # `admin.engine_policy.reconcile_engine_urls` when `allow_private_engine_urls` goes off and the
+    # stored `engine_url` no longer passes the guard. Cleared when the policy lifts and the URL
+    # passes again, and by any enable the owner performs themselves. Not a second on/off switch:
+    # routing reads `enabled` and ignores this column, which is a cause, not a state.
+    disabled_by_guard: str | None = None
     # Offline backoff (#32): consecutive failed health probes since the last success, and the
     # wall-clock time before which the router will next retry the server. Drives the exponential
     # Retry-After returned for requests to models cached on this server while it is unavailable.

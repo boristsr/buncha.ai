@@ -34,6 +34,16 @@ delivers them:
 - ``account_enabled``: an administrator lifted that suspension (#292), so the fleet and the keys work
   again without anyone re-enabling anything. The fix has to be as visible as the stop, or the owner
   reads a quiet recovery as a coincidence.
+- ``engine_guard_stopped``: turning ``allow_private_engine_urls`` off took one stored direct-mode
+  server out of rotation because its engine URL aims at a private or loopback address (#277). One
+  event per server, naming the actor and the address reason: the machine going dark is news to its
+  owner as well as to whoever moved the switch, and the settings response reaches only one of them.
+- ``engine_guard_released``: putting that switch back on put one of those servers back (#277). Only
+  the servers the guard had stopped travel on this event, never one a person had switched off.
+
+Neither of the pair above has a mute setting, like ``account_deleted`` and the account events: they
+announce a protection being put on or taken off a live fleet, which is not something an operator can
+silence per event type.
 
 Provider-facing contract: every event satisfies the ``NotifyEvent`` protocol
 (``event_name``, ``payload()``, ``headline()``). Providers code against the protocol,
@@ -453,4 +463,78 @@ class AccountDeleted:
         return (
             f"Account deleted by {who}: {self.servers} server(s) tombstoned, {self.keys} client "
             f"key(s) revoked, {self.profiles} virtual profile(s) removed{tail}"
+        )
+
+
+@dataclass(frozen=True)
+class EngineGuardStopped:
+    """One server left routing because the private-engine URL switch went off (#277).
+
+    ``allow_private_engine_urls`` used to be read only where an engine URL is saved, so a row
+    stored earlier stayed dialable after the switch was turned off — and the operator who turned it
+    off believed the sentence on the Settings page that says it closes those URLs. The switch now
+    re-reads the stored rows, and this event is the announcement that a machine left the fleet.
+
+    One event per server rather than one per settings write: a server dropping out is news to its
+    owner, who is not the person editing global settings, and a batch headline of "4 servers" tells
+    an owner nothing about theirs. The reason is the address verdict, not the URL — a URL is not a
+    secret but it is long, and the address is the part worth reading.
+    """
+
+    server_id: int
+    server_name: str
+    actor_name: str
+    reason: str
+
+    @property
+    def event_name(self) -> str:
+        return "engine_guard_stopped"
+
+    def payload(self) -> dict[str, object]:
+        return {
+            "server_id": self.server_id,
+            "server_name": self.server_name,
+            "actor_name": self.actor_name,
+            "reason": self.reason,
+            # What to do about it, in one field: the switch is global, so the fix is either to turn
+            # it back on or to move the engine URL out of the private tier.
+            "fix": "turn allow_private_engine_urls back on, or re-point the engine URL",
+        }
+
+    def headline(self) -> str:
+        return (
+            f"Server '{self.server_name}' taken out of routing by {self.actor_name}: "
+            f"{self.reason} (#277)"
+        )
+
+
+@dataclass(frozen=True)
+class EngineGuardReleased:
+    """One server came back because the private-engine URL switch went back on (#277).
+
+    The pair exists so the undo is as visible as the stop: an owner who watched their card go dark
+    should not have to notice it returning on its own. It fires only for a row this guard stopped,
+    never for one its owner had switched off — that row is not this switch's to restore (#194), and
+    reporting it as restored would be a claim about somebody else's machine.
+    """
+
+    server_id: int
+    server_name: str
+    actor_name: str
+
+    @property
+    def event_name(self) -> str:
+        return "engine_guard_released"
+
+    def payload(self) -> dict[str, object]:
+        return {
+            "server_id": self.server_id,
+            "server_name": self.server_name,
+            "actor_name": self.actor_name,
+        }
+
+    def headline(self) -> str:
+        return (
+            f"Server '{self.server_name}' back in routing: {self.actor_name} restored the "
+            "private-engine URL switch (#277)"
         )

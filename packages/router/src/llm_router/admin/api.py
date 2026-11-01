@@ -351,11 +351,19 @@ async def update_settings(
     accepts ``{keyless access on, address cap 30}`` in one write however the keys are ordered. The
     response is the same three maps as ``GET /settings``, read back after the write — that is the
     confirmation that a value landed and was coerced as expected.
+
+    **Writing ``allow_private_engine_urls`` false here also takes stored servers out of rotation**
+    (#277): the switch is a revocation, not only a rule about what may be saved, so every row whose
+    `engine_url` resolves to a private or loopback address is disabled, notified, and logged with
+    this account as its actor. Putting the switch back on restores exactly those rows and no others
+    — a server its owner had switched off themselves stays off, because re-enabling a machine is its
+    owner's decision (#194). A row the guard stopped can also not be re-enabled while the switch is
+    off: ``POST /servers/{id}/enable`` and ``enabled: true`` refuse it with 409.
     """
     from ..config import get_settings
 
     try:
-        await apply_runtime_settings(payload)
+        await apply_runtime_settings(payload, actor_name=admin.username)
     except UnknownSettingError as exc:
         raise HTTPException(status_code=422, detail=f"Unknown setting: {exc.key}") from exc
     except SettingPolicyError as exc:

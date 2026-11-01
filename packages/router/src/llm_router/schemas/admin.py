@@ -258,6 +258,14 @@ class ServerOut(BaseModel):
     # Required rather than defaulted: a response that never looked at the account must not claim it
     # is live.
     owner_active: bool
+    # Which policy took this row out of rotation, or None when a person did (#277). The value today
+    # is `private_engine_urls` — a server disabled because `allow_private_engine_urls` went off and
+    # its `engine_url` resolves to a private or loopback address. `enabled: false` alone cannot tell
+    # an operator who turned it off from who merely cannot put it back, and the two have different
+    # fixes: a guard-disabled row returns when the switch goes back on, a hand-disabled one returns
+    # only when its owner switches it. Read-only like `owner_active`: nothing is set through this
+    # field, and a row written before #277 has no guard verdict.
+    disabled_by_guard: str | None = None
     # Confirm-routable signal (#61): *available* models on this server (counted after the #99
     # availability mode), and whether it can currently serve at least one of them
     # (enabled + live + has models + not deleted + owner account live, #292).

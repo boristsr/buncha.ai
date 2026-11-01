@@ -819,8 +819,30 @@ LLM_ROUTER_ALLOW_PRIVATE_ENGINE_URLS=false
 ```
 
 This flag is **runtime-editable**: it appears on the admin Settings page and can be set through
-`PUT /admin/api/v1/settings`, so changing the posture does not need a restart. The protection is
-that settings are **admin-only** — `PUT /settings` requires an admin principal, and a dedicated
+`PUT /admin/api/v1/settings`, so changing the posture does not need a restart. Since **#277** it is
+a **revocation switch as well as a rule about what may be saved**. Turning it off re-reads every
+stored `direct` row and takes each one whose `engine_url` resolves into the private/loopback tier
+out of routing — `enabled = false` plus `disabled_by_guard = private_engine_urls` — logging
+`engine_guard_stopped` per row, emitting a notification that names who moved the switch, and
+badging the card `guard off` so the reason is readable on the page. It runs on every path that can
+move the switch (the Settings page, `PUT /settings`, a per-field Reset, a Reset of everything, a
+config import — counted as `servers_guard_stopped` in that response) and on startup, so restarting
+with `false` in the environment does not leave rows stored while it said `true` dialable.
+
+Turning it back on restores **exactly those rows and no others.** The marker exists because
+`enabled` alone cannot say who turned a machine off, and #194 makes putting a machine back its
+owner's decision: a server you had switched off yourself stays off. A row the guard stopped also
+cannot be enabled by hand while the switch is off — `POST /servers/{id}/enable`, a PATCH setting
+`enabled: true`, and the panel toggle all answer 409 — and a row whose owner's account is parked
+(#292) stays out until that account is reactivated. A **tunnel** row is never touched: the router
+dials nothing at its `engine_url`; the agent dials it, on the engine's own machine (#283).
+
+The pass asks only the switch's question, on purpose. A stored URL that fails the guard for some
+*other* reason — a metadata address, credentials in the URL (#275), an address the transport cannot
+parse (#260), a host that no longer resolves — was never forbidden by this switch, so it is not
+blamed on it and not moved. Re-checking on the dial path is #289.
+
+The protection is that settings are **admin-only** — `PUT /settings` requires an admin principal, and a dedicated
 operator token (the least-privilege pattern in `AGENTS.md`) is blocked from users, settings and
 invite-codes — so loosening it is an admin action, recorded like any other settings change, not
 something a server owner can do. A rejected URL returns `422` on the REST API, flashes an error on

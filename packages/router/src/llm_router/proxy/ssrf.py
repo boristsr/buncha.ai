@@ -77,6 +77,20 @@ def _private_or_loopback(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> b
     return ip.is_private or ip.is_loopback
 
 
+def _address_tier(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> str:
+    """Which tier an resolved address belongs to: `blocked`, `private`, or `public`.
+
+    One classifier for both entry points in this module, so the save-time refusal and #277's
+    policy question ("is this stored URL violating the private-address switch?") can never
+    disagree about what an address is.
+    """
+    if _always_blocked(ip):
+        return "blocked"
+    if _private_or_loopback(ip):
+        return "private"
+    return "public"
+
+
 @dataclass(frozen=True)
 class EngineUrlVerdict:
     """What the save-time guard learned while it resolved a direct-mode engine URL.
@@ -179,19 +193,54 @@ def validate_engine_url(url: str, *, allow_private: bool = True) -> EngineUrlVer
         raise ValueError(f"engine_url host does not resolve: {host}")
 
     for info in infos:
-        ip = ipaddress.ip_address(info[4][0])
-        if _always_blocked(ip):
+        tier = _address_tier(ipaddress.ip_address(info[4][0]))
+        if tier == "blocked":
             raise ValueError(
-                f"engine_url resolves to a blocked address ({ip}); internal or "
+                f"engine_url resolves to a blocked address ({info[4][0]}); internal or "
                 "metadata ranges cannot be used as an engine target"
             )
-        if not allow_private and _private_or_loopback(ip):
+        if tier == "private" and not allow_private:
             raise ValueError(
-                f"engine_url resolves to a private/loopback address ({ip}); "
+                f"engine_url resolves to a private/loopback address ({info[4][0]}); "
                 "set LLM_ROUTER_ALLOW_PRIVATE_ENGINE_URLS=true to permit self-hosted engines"
             )
 
     # #284: the transport may dial any of the addresses this host resolves to, so a single answer
     # outside the private tier is enough for a request to leave the machine in the clear.
-    public = any(not _private_or_loopback(ipaddress.ip_address(info[4][0])) for info in infos)
+    public = any(_address_tier(ipaddress.ip_address(info[4][0])) == "public" for info in infos)
     return EngineUrlVerdict(scheme=parsed.scheme, host=host, public=public)
+
+
+def policy_violation(url: str) -> str | None:
+    """#277: does this stored URL break **the private-address switch**, and on which address?
+
+    Narrower on purpose than :func:`validate_engine_url`. That guard answers "may this URL be
+    saved", so it also refuses a missing scheme, a URL with credentials (#275), an address the
+    transport cannot parse (#260), a host that does not resolve, and the always-blocked metadata
+    tier. None of those is the switch's doing: a row that fails one of them was refused at save time
+    whatever `allow_private_engine_urls` says, and blaming the switch for its being taken out of
+    rotation would tell the owner a falsehood about why their machine went dark.
+
+    So this answers exactly one question — is a resolved address in the private/loopback tier — and
+    returns None for anything it cannot classify, including a host that no longer resolves. A row
+    whose DNS answer is gone is unreachable for a reason the health loop already reports.
+
+    A hostname is resolved here, which is the same lookup the save-time guard performs and the one
+    #289 is still deciding about on the dial path. This runs on a settings write, not on a request.
+    """
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or parsed.username or parsed.password:
+        return None
+    host = parsed.hostname
+    if not host:
+        return None
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    try:
+        infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
+    except socket.gaierror:
+        return None
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0])
+        if _address_tier(ip) == "private":
+            return f"resolves to a private or loopback address ({ip})"
+    return None
