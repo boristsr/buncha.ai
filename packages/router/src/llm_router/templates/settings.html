@@ -174,6 +174,48 @@
     </section>
 
     <section class="settings-section">
+      <h2>Vulnerability disclosure</h2>
+      <p class="muted">
+        Where people tell you about a vulnerability. Whatever you set here is published at
+        <code>/.well-known/security.txt</code> (#281), a path anyone can ask for with no credential, so
+        this value is public — and leaving it blank publishes nothing: that path answers 404, which is the
+        honest answer for a deployment with no stated channel.
+      </p>
+      <p class="muted">
+        A <code>mailto:</code> address is the safer value: it is only an address. An <code>https://</code>
+        URL advertises an endpoint on your own infrastructure that any stranger can reach without signing
+        in, which is worth deciding on purpose rather than by default. <code>http://</code> is refused
+        outright — a disclosure report usually carries a working proof of an unpatched flaw, and plain HTTP
+        sends it unencrypted, the same transport the Servers page warns about (#284).
+      </p>
+      <p class="muted">
+        The file also carries an <code>Expires:</code> stamp one year out, recomputed on every response, so
+        it cannot go quietly stale; setting this back to blank is how you retire a contact.
+      </p>
+      <div class="deployment-grid">
+        {% for f in disclosure %}
+          <div class="deployment-field">
+            <div class="field-head">
+              <label for="{{ f.key }}">
+                <strong>{{ f.label }}</strong>
+                {% if f.overridden %}<span class="tag">overridden</span>{% endif %}
+              </label>
+              {{ tip(f) }}
+            </div>
+            <input id="{{ f.key }}" name="{{ f.key }}"
+                   value="{{ f.value if f.value is not none else '' }}">
+            <div class="field-foot">
+              <small class="muted">env default: <code>{{ f.default if f.default is not none else '—' }}</code></small>
+              {% if f.overridden %}
+                <button type="button" class="link" data-reset-setting="{{ f.key }}">Reset to env</button>
+              {% endif %}
+            </div>
+          </div>
+        {% endfor %}
+      </div>
+    </section>
+
+    <section class="settings-section">
       <h2>Tunnel command &amp; deployment</h2>
       <p class="muted">
         The agent image and its container-name base shape the Docker command generated for a tunnel server.

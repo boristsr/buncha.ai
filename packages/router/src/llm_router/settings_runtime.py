@@ -29,7 +29,7 @@ from typing import Any
 
 from sqlmodel import select
 
-from .config import ENV_PREFIX, Settings, get_settings
+from .config import ENV_PREFIX, Settings, get_settings, normalize_security_contact
 from .db import get_session_factory
 from .logging_config import get_logger
 from .models import Setting
@@ -163,6 +163,13 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     # server_name = just "LLM Router". Read at render time, so edits show up on the next page
     # load. (The project repo link is the fixed REPO_URL constant, not a runtime setting.)
     "server_name": (str, None, None),
+    # Vulnerability-disclosure contact (#281): the one value `/.well-known/security.txt` publishes.
+    # Blank — the default — means the path answers 404, so a deployment states nothing it has not
+    # decided to state. It is runtime-editable because the contact is the thing an operator changes
+    # when the person who reads it changes, and a restart should not be the price of that.
+    # `normalize_security_contact` owns the shape (`mailto:` or `https://`), and it is enforced here on
+    # the write as well as at the boot, so the Settings page refuses a bad value as a refusal row.
+    "security_contact": (str, None, None),
 }
 
 
@@ -332,6 +339,7 @@ SETTING_LABELS: dict[str, str] = {
     "allow_public_signup": "Allow public signup",
     "signup_auto_approve": "Auto-approve signups",
     "server_name": "Server name",
+    "security_contact": "Security contact",
 }
 
 
@@ -452,6 +460,12 @@ def _coerce(key: str, value: Any) -> Any:
             # Branding (#45): strip whitespace but allow blank — blank server_name falls back to
             # the project name.
             return str(value).strip()
+        if key == "security_contact":
+            # Refused here, at the write (#281), so the Settings page and `PUT /settings` report one
+            # refusal row instead of publishing a `/.well-known/security.txt` nobody can act on. Blank
+            # is accepted on purpose: it is the operator saying "publish nothing", and it has to be
+            # writable over an environment value, or the only way to take the file down is a restart.
+            return normalize_security_contact(str(value))
         return str(value)
     if lo is not None and val < lo:
         raise ValueError(f"{key} must be >= {lo}")

@@ -804,6 +804,12 @@ Four sections are printed, and every row is a verdict rather than just a status 
 | `header-missing` | the response reads correctly but carries none of the browser-facing hardening headers #281 ships, or one with a weakened value — the half only a live run can see, because a proxy answering a path itself decides its own headers. `Content-Security-Policy` is the exception: it is checked for **presence**, not value (see below) |
 | `server-error` / `unexpected-status` / `unreachable` | the router refused with a 5xx, or the request never landed |
 
+**One path in the battery is allowed to answer 200.** `/.well-known/security.txt` is RFC 8252's
+disclosure file, and the router publishes it when the operator set `security_contact` (#281). A 404 there
+is correct — it means nothing is published — and a 200 is accepted only when the body is actually a
+`Field: value` disclosure file, so a front end answering that path with a page of its own is still
+`unexpected-200`. A HEAD's status is the whole verdict, as everywhere else in the run.
+
 **A pass has to be earned.** The run starts by fetching `/healthz`; if that is not a 200 the run stops
 and says *the pass did not run*, and a proxy that answers 404 to everything trips `control-missing` for
 the same reason — a deployment nobody reached, or a front end that 404s everything, must never read as a

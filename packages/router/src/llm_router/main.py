@@ -4,14 +4,15 @@ from __future__ import annotations
 import asyncio
 import sys
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import uvicorn
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.docs import get_redoc_html
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import models  # noqa: F401  (registers every table on SQLModel.metadata, which #257's gate compares against)
@@ -34,6 +35,7 @@ from .config import Settings, get_settings
 from .db import dispose_engine, get_engine, get_session_factory
 from .engine_key_migration import engine_key_migration_loop
 from .logging_config import configure_logging, get_logger
+from .models import utcnow
 from .monitor.health import health_check_loop
 from .monitor.retention import retention_loop
 from .monitor.slow_log import SlowResponseLog
@@ -185,6 +187,32 @@ async def lifespan(app: FastAPI):
     log.info("shutdown_complete")
 
 
+# --------------------------------------------------------------------------- disclosure file (#281)
+# RFC 8252's well-known path. It is a *public*, unauthenticated path, so the only thing it can carry is
+# what the operator chose to publish — which is why the default is blank and the blank state is a 404
+# rather than a page saying "no contact configured". A scanner that finds nothing learns nothing.
+SECURITY_TXT_PATH = "/.well-known/security.txt"
+
+# `Expires:` is a rolling year from the response, not a stored date. Nothing in this router maintains a
+# contact expiry, and a date nobody maintains keeps reading as a valid contact after it passes; renewing
+# it on each response makes the line mean "still current as of now". Retiring a contact is setting
+# `security_contact` back to blank, which takes the path down to a 404 — that is the real expiry lever,
+# and it is one the operator has.
+SECURITY_TXT_VALID_FOR = timedelta(days=365)
+
+
+def security_txt_body(contact: str, now: datetime) -> str:
+    """The two lines RFC 8252 asks for, in the order a parser reads them.
+
+    Kept to `Contact:` and `Expires:` deliberately: `Acknowledgements`, `Policy` and `Preferred-Languages`
+    are all things a deployment could say, but each would be a second setting an operator has to maintain
+    to stay true, and a disclosure file that promises a bounty programme nobody runs is worse than one
+    that only states where to send the report.
+    """
+    expires = now + SECURITY_TXT_VALID_FOR
+    return f"Contact: {contact}\nExpires: {expires.strftime('%Y-%m-%dT%H:%M:%SZ')}\n"
+
+
 def create_app() -> FastAPI:
     settings = get_settings()
     # `redoc_url=None`: ReDoc is registered below instead of by FastAPI's default, because the default
@@ -241,6 +269,19 @@ def create_app() -> FastAPI:
         return get_redoc_html(openapi_url=app.openapi_url or "/openapi.json",
                               title=f"{settings.app_name} - ReDoc",
                               with_google_fonts=False)
+
+    # RFC 8252's disclosure path (#281). Nothing is published unless the operator set
+    # `security_contact`: unset answers 404 exactly as any other unknown path does, so a deployment
+    # with no stated contact says that rather than inventing one, and an operator retiring a contact
+    # takes the file back down from the Settings page. Read per request, because the setting is
+    # runtime-editable and the file is the contact's only surface.
+    @app.get(SECURITY_TXT_PATH, include_in_schema=False)
+    async def security_txt() -> PlainTextResponse:
+        contact = get_settings().security_contact
+        if not contact:
+            raise HTTPException(status_code=404)
+        return PlainTextResponse(security_txt_body(contact, utcnow()),
+                                 media_type="text/plain; charset=utf-8")
 
     # Router-generated errors → the envelope of the door they happened at (§7): the Messages
     # door answers in the Anthropic shape (#163 Phase 7), every other door keeps the shipped

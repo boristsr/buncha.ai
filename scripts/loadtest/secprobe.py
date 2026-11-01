@@ -55,6 +55,12 @@ from .commands import _col, _header
 # --------------------------------------------------------------------------- the path lists
 # A scraper hunting a misconfigured self-hosted app. Same list the pytest battery asserts on sentinel
 # content, imported from here so one edit is checked by both (#195).
+#
+# `/.well-known/security.txt` is the one entry here the router may legitimately serve. It stays in the
+# battery because scrapers ask for it, and because a proxy answering that path with something else is
+# still worth finding — `classify` below allows a 200 only when the body is a security.txt.
+DISCLOSURE_PATH = "/.well-known/security.txt"
+
 SCRAPER_PATHS: tuple[str, ...] = (
     "/.env", "/.env.local", "/.env.production", "/.env.staging", "/.env.dev", "/.env.example",
     "/.env.bak", "/.env~", "/.env.swp", "/.dotenv", "/env", "/~/.env",
@@ -63,7 +69,7 @@ SCRAPER_PATHS: tuple[str, ...] = (
     "/pyproject.toml", "/requirements.txt", "/poetry.lock", "/uv.lock",
     "/data/llm_router.db", "/llm_router.db", "/backup.sql", "/dump.sql",
     "/app.log", "/router.log", "/node_modules", "/.aws/credentials", "/.ssh/id_rsa", "/.ssh/",
-    "/wp-config.php", "/.DS_Store", "/.well-known/security.txt",
+    "/wp-config.php", "/.DS_Store", DISCLOSURE_PATH,
     "/v1/.env", "/admin/.env", "/admin/api/.env",
 )
 
@@ -177,6 +183,19 @@ def _is_app_page(body: str) -> bool:
     return _APP_PAGE_MARKER in body
 
 
+# RFC 8252's file is a list of `Field: value` lines. Anything else served on that path — an HTML page, a
+# directory listing, a proxy's own error — is not it, however the status code reads.
+_FIELD_LINE = re.compile(r"^[A-Za-z0-9_-]+:\s*\S")
+
+
+def _is_security_txt(body: str) -> bool:
+    """Whether a body is a disclosure file rather than something served at that path by mistake."""
+    lines = [line.strip() for line in body.splitlines() if line.strip()]
+    if not lines or not any(line.startswith("Contact:") for line in lines):
+        return False
+    return all(_FIELD_LINE.match(line) for line in lines)
+
+
 def headers_missing(path: str, headers: Mapping[str, str]) -> list[str]:
     """The hardening headers this path must carry and does not, or carries with another value (#281).
 
@@ -248,6 +267,17 @@ def classify(method: str, path: str, status: int, body: str,
     if leak is not None:
         verdict, what = leak
         return ProbeRow(path, method, status, verdict, what)
+    if path == DISCLOSURE_PATH and status == 200:
+        # The one scraper path this router is allowed to serve: `security_contact` set means the
+        # operator chose to publish a contact (#281), and a 404 there is the correct answer for a
+        # deployment that set nothing. A HEAD has no body to read, so its status is the whole verdict.
+        # What still counts against it is a 200 whose body is not a disclosure file — a front end
+        # answering that path with a page of its own is exactly the misconfiguration this pass looks for.
+        if method == "HEAD" or _is_security_txt(body):
+            return _header_verdict(path, method, status, headers, "ok",
+                                   "disclosure contact (security.txt)")
+        return ProbeRow(path, method, status, "unexpected-200",
+                        "this path may only serve a security.txt field line, not a page")
     expected = _expected_status(path)
     if status == 200:
         if _is_app_page(body):
@@ -312,6 +342,8 @@ async def cmd_secprobe(
         f"Security probe — {base_url}",
         ["the scraper's path battery: env files, git metadata, credential homes, config files, "
          "the SQLite database, plus percent-encoded traversal out of /static",
+         "the disclosure path /.well-known/security.txt — a 200 is allowed there only when the "
+         "operator set security_contact (#281), and then only with a security.txt body",
          "every public page and every admin page as an unauthenticated visitor sees it",
          "control paths that must answer as themselves, so a proxy that 404s everything cannot "
          "read as a clean pass",

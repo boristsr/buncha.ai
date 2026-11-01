@@ -3292,6 +3292,14 @@ _BRANDING_SETTINGS: dict[str, str] = {
     "server_name": "Your instance name. Shown before the project name in the header and on the public landing page, so you can brand the server as your own. Leave blank to show just “LLM Router”.",
 }
 
+# Vulnerability disclosure (#281), its own card for the same reason branding has one: the field is a
+# statement the instance makes in public, and the decision inside it — publish an address, or publish a
+# URL to a form anybody can reach — is not a formatting choice. The card's prose carries that tradeoff
+# once, so the tooltip below carries only what the save itself enforces.
+_DISCLOSURE_SETTINGS: dict[str, str] = {
+    "security_contact": "The contact line `/.well-known/security.txt` publishes, in the form RFC 8252 allows: `mailto:you@example.com`, or an `https://` URL for a disclosure form or page. Anything else is refused when you save it, and blank takes the file down to a 404. Runtime-editable because the person who reads a disclosure mailbox changes more often than the deployment does.",
+}
+
 # Routing & system settings (#76): a short description for each knob the routing cards own
 # (`_ROUTING_GROUPS` below). Surfaced in the settings table as a tooltip behind a small "?" badge.
 _ROUTING_HELP: dict[str, str] = {
@@ -3427,8 +3435,8 @@ _NOTIFY_KEYS = frozenset(_NOTIFY_TOGGLES) | frozenset(_NOTIFY_SETUP) | frozenset
 # Help text is looked up across every grouped card (and the routing/system table) so each field
 # renders its description.
 _SETTING_HELP: dict[str, str] = {
-    **_ROUTING_HELP, **_BRANDING_SETTINGS, **_DEPLOYMENT_SETTINGS, **_ACCOUNT_SETTINGS,
-    **_POSTURE_SETTINGS, **_NOTIFICATION_HELP,
+    **_ROUTING_HELP, **_BRANDING_SETTINGS, **_DISCLOSURE_SETTINGS, **_DEPLOYMENT_SETTINGS,
+    **_ACCOUNT_SETTINGS, **_POSTURE_SETTINGS, **_NOTIFICATION_HELP,
     # The allow-list card has its own prose paragraph, so this only adds what that paragraph does
     # not say: the scope boundary that keeps a wrong entry from locking the operator out.
     "ip_allowlist": "Entries may be separated by lines, commas or spaces, and a bare address becomes a CIDR range covering only that host. Applies to /v1 only. Once the list has any entry, a request whose address the router cannot work out is refused rather than waved through.",
@@ -3616,6 +3624,7 @@ async def settings_page(
         }
 
     branding = [_field(k) for k in _BRANDING_SETTINGS]
+    disclosure = [_field(k) for k in _DISCLOSURE_SETTINGS]
     deployment = [_field(k) for k in _DEPLOYMENT_SETTINGS]
     account = [_field(k) for k in _ACCOUNT_SETTINGS]
     # #279: the posture card's controls carry the value this router treats as protected, read from
@@ -3645,7 +3654,9 @@ async def settings_page(
             })
     # Anything the cards and groups do not claim (a registry key added without a group) still has
     # to be editable, so it lands in a trailing "Other" card instead of vanishing from the page.
-    claimed = {"ip_allowlist"} | set(_DEPLOYMENT_SETTINGS) | set(_ACCOUNT_SETTINGS) | set(
+    claimed = {"ip_allowlist"} | set(_DEPLOYMENT_SETTINGS) | set(_DISCLOSURE_SETTINGS) | set(
+        _ACCOUNT_SETTINGS
+    ) | set(
         _BRANDING_SETTINGS
     ) | set(_POSTURE_SETTINGS) | _NOTIFY_KEYS | {k for _, _, _, keys in _ROUTING_GROUPS for k in keys}
     ungrouped = [_field(key) for key in RUNTIME_SETTINGS if key not in claimed]
@@ -3671,7 +3682,8 @@ async def settings_page(
     session_epoch = await current_epoch(db)
     return render(
         request, "settings.html", user=user,
-        branding=branding, deployment=deployment, account=account, posture=posture,
+        branding=branding, disclosure=disclosure, deployment=deployment, account=account,
+        posture=posture,
         groups=groups,
         advanced=advanced, advanced_count=sum(len(a["fields"]) for a in advanced),
         ungrouped=ungrouped,

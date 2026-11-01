@@ -1118,7 +1118,7 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   "rate_limit_per_ip_unauth_per_min": 30}` in one write however the keys are ordered. The Settings
   page posts the same document to `POST /settings` and behaves the same way: one refused field flashes
   and saves no field. The whitelist is `RUNTIME_SETTINGS` (`settings_runtime.py`):
-  **81 of the 105 settings fields**, and
+  **82 of the 106 settings fields**, and
   `GET /settings` returns exactly that set, so it is also how you tell a runtime-editable key from a
   boot-only one. The families are: the notification bus below, the queue and admission guards
   (`queue_global_depth`, `queue_wait_timeout_s`, `queue_per_server_factor`,
@@ -1142,7 +1142,9 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   #270 — how many sockets one key or one address holds open, and what one session may bank while its
   turn runs),
   body size (`max_request_body_bytes`, and the tighter cap on keyless traffic
-  `anonymous_max_request_body_bytes`, #208), retention and response state, and the instance `server_name`.
+  `anonymous_max_request_body_bytes`, #208), retention and response state, the instance `server_name`,
+  and its disclosure contact `security_contact` (#281 — `mailto:…` or `https://…`, published at
+  `/.well-known/security.txt`, and refused at this route as one `422` row for any other shape).
   Boot-only by design, refused as unknown keys: the two secrets and their helpers —
   `session_secret`, `engine_secret`, `engine_secret_previous` and the retired `secret_key` alias, plus
   `session_epoch` and `engine_key_migrate_interval_s` (#247) — `data_dir`, `host`, `port`, `app_name`,

@@ -47,7 +47,7 @@ source with **unknown names ignored** (`config.py:20-29`). A misspelled variable
 boot: it silently does nothing, so check `GET /admin/api/v1/settings` after setting one. `.env.example`
 is the annotated list of the variables an operator normally touches.
 
-Of the 105 settings fields, 81 are runtime-editable — settable on the Settings page or through
+Of the 106 settings fields, 82 are runtime-editable — settable on the Settings page or through
 `PUT /admin/api/v1/settings` with no restart — and a key outside that set is refused with
 `422 Unknown setting: <key>` (`admin/api.py`, whitelist `settings_runtime.py`).
 `GET /admin/api/v1/settings` returns exactly the runtime-editable set, so it is also how you tell the
@@ -55,11 +55,11 @@ two apart. Everything else below is boot-only: change it in the environment and 
 move as fields are added — the registry and `config.Settings` are the truth, these numbers are a
 signpost.)
 
-The Settings page shows all 81 in cards grouped by what they govern (#205), with the rarely-tuned
+The Settings page shows all 82 in cards grouped by what they govern (#205), with the rarely-tuned
 ones — warm-guard timings, score weights, the residency planner, upstream timeouts, retention
 cadence, `slow_response_log_ms`, the notification bus's cadence and spike thresholds and a few more
 (#251) — inside one collapsed **Advanced** card at the
-bottom. That tier is presentation only: all 81 stay runtime-editable, stay listed by
+bottom. That tier is presentation only: all 82 stay runtime-editable, stay listed by
 `GET /admin/api/v1/settings`, and keep their tooltip naming the key and the variable below, whether
 or not the card is open. Every group splits the same way — the off switch stays on the default page,
 the tuning constants go — so the Notifications card keeps its event switches and its two provider
@@ -85,6 +85,7 @@ Key variables:
 | `LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME` / `_PASSWORD` | — | Optional first-boot admin account (alternative to `data/config.yaml` seeding). Validated on first boot like every other account-creating path: a value that breaks the slug rule or the username (5) / password (8) minimums **refuses the boot** instead of creating a broken admin (#246, below). |
 | `LLM_ROUTER_BOOTSTRAP_PRINT_PASSWORD` | `true` | Prints a generated first-boot password **once, to the console only** — never into the structured JSON logs. Set `false` for headless deploys that seed instead. |
 | `LLM_ROUTER_APP_NAME` | `llm-router` | Boot-only product name. The instance's display name is the separate runtime setting `server_name`, which the header and landing page show ahead of it. |
+| `LLM_ROUTER_SECURITY_CONTACT` | unset | **Runtime-editable** (#281). Where people report a vulnerability to you: `mailto:you@example.com`, or an `https://` URL for a disclosure form or page. Set, the router serves `GET /.well-known/security.txt` with a `Contact:` line and an `Expires:` one year out, recomputed on every response so the file cannot go quietly stale; unset, that path is a 404 exactly like any other unknown path, so a deployment with no stated contact publishes nothing. Anything else is refused — including `http://`, because a disclosure report usually carries a working proof of an unpatched flaw and plain HTTP sends it unencrypted. The path is public and unauthenticated, so whatever you set here is public. On the Settings page it is the **Vulnerability disclosure** card. |
 | `LLM_ROUTER_ALLOW_PRIVATE_ENGINE_URLS` | `true` | Direct-mode SSRF guard (§11, `docs/security.md`). **Runtime-editable**, and the Settings page carries it: setting it `false` closes private/loopback engine URLs without a restart. Link-local, cloud-metadata, multicast and unspecified ranges are blocked regardless. |
 | `LLM_ROUTER_ALLOW_PUBLIC_SIGNUP` | `true` | Runtime-editable. `true` lets visitors submit a signup with no invite code; `false` gates every account behind an invite code. |
 | `LLM_ROUTER_SIGNUP_AUTO_APPROVE` | `false` | Runtime-editable (#39). `true` makes a codeless signup an active account immediately instead of a pending request an admin approves. Invite codes always pre-approve either way. |

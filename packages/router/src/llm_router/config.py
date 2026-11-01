@@ -4,7 +4,7 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # The project repository linked from the public landing page. This is a fixed, source-level
@@ -18,6 +18,48 @@ REPO_URL = "https://github.com/boristsr/buncha.ai"
 # the Settings page can show an operator the variable name behind a control (#205) without
 # hard-coding the prefix a second time.
 ENV_PREFIX = "LLM_ROUTER_"
+
+
+# --------------------------------------------------------------------------- disclosure contact (#281)
+def normalize_security_contact(value: str) -> str:
+    """Validate and trim a vulnerability-disclosure contact, or return ``""`` for "publish nothing".
+
+    Blank is legal and is the default: `/.well-known/security.txt` then answers 404. A stated contact
+    has to be something a reporter can actually use, which is what RFC 8252 says a `Contact:` line
+    carries — a `mailto:` address or an HTTPS URI — so `"security at example"` is refused rather than
+    published as a line nobody can act on. `http://` is refused too, and not for tidiness: a
+    disclosure form over plain HTTP carries the report — often a working proof of an unpatched flaw —
+    across the network unencrypted, and this router's own #284 warning calls that transport out.
+
+    Both write paths raise `ValueError` here rather than each inventing a rule: pydantic's validator
+    below, so a bad `LLM_ROUTER_SECURITY_CONTACT` refuses the boot and names the key, and
+    `settings_runtime._coerce` for the Settings page and `PUT /admin/api/v1/settings`, where the same
+    refusal is one row in the response instead of a broken startup.
+    """
+    contact = (value or "").strip()
+    if not contact:
+        return ""
+    lowered = contact.lower()
+    if lowered.startswith("mailto:"):
+        address = contact[len("mailto:"):].strip()
+        if not address or "@" not in address or any(ch.isspace() for ch in address):
+            raise ValueError("security_contact: a mailto: contact must be one address, "
+                             f"got {contact!r}")
+        return f"mailto:{address}"
+    if lowered.startswith("http://"):
+        raise ValueError("security_contact: a contact URL must be https:// — a disclosure form on "
+                         "plain HTTP sends the report unencrypted")
+    if lowered.startswith("https://"):
+        target = contact[len("https://"):].strip()
+        host = target.split("/", 1)[0].split("?", 1)[0].split(":", 1)[0]
+        # A loopback host is refused rather than published: the file is read by somebody on another
+        # machine, so `https://localhost:8080/report` is a contact nobody can follow. An internal name
+        # is allowed, because an operator on a LAN or an intranet may genuinely mean it.
+        if not host or host.lower() in ("localhost", "127.0.0.1", "0.0.0.0", "::1"):
+            raise ValueError(f"security_contact: {contact!r} names a host only this machine can reach, "
+                             "which is not a contact a reporter can use")
+        return f"https://{target}"
+    raise ValueError(f'security_contact: expected "mailto:…" or "https://…", got {contact!r}')
 
 
 class Settings(BaseSettings):
@@ -50,6 +92,14 @@ class Settings(BaseSettings):
     # repository link is the fixed ``REPO_URL`` constant above (not a setting), so an instance
     # cannot repoint it — a fork edits the constant in source.
     server_name: str = ""
+
+    # Vulnerability-disclosure contact (#281): published verbatim at `/.well-known/security.txt`, the
+    # path security scanners and RFC 8252 look for. Blank is the default and means the router publishes
+    # nothing — the path answers 404, which is the honest answer for a deployment with no stated
+    # contact. Anything else must be `mailto:…` or `https://…`: `normalize_security_contact` says why,
+    # and both write paths (env/config.yaml here, the Settings page and the config API through
+    # `settings_runtime._coerce`) refuse the same way.
+    security_contact: str = ""
 
     # Upstream proxy timeouts (§7).
     upstream_connect_timeout: float = 5.0
@@ -400,6 +450,16 @@ class Settings(BaseSettings):
     node_fast_tps_threshold: float = 50.0
     # Responses API sticky-routing state TTL (§6.8).
     response_state_ttl_s: int = 3600
+
+    @field_validator("security_contact")
+    @classmethod
+    def _check_security_contact(cls, value: str) -> str:
+        """A bad `LLM_ROUTER_SECURITY_CONTACT` refuses the boot rather than publishing a bad file (#281).
+
+        The runtime write path validates the same value in `settings_runtime._coerce`, so the Settings
+        page and the config API refuse it as one row in a response instead of failing startup.
+        """
+        return normalize_security_contact(value)
 
     @property
     def database_url(self) -> str:
