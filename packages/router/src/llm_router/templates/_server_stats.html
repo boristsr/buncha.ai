@@ -37,6 +37,33 @@ are stated in the column labels. `analytics.PER_SERVER_STATS` is the matching fi
    legend names both markers so the page cannot disagree with itself. #}
 {% macro withheld() %}<span class="muted" title="Not shown to you (#206): this figure is part of how someone else's engine is running, so the router does not send it to you. It is withheld, not zero, and not a rate the window failed to measure.">*</span>{% endmacro %}
 
+{# #219: the five figures a tablet reader reaches by expanding a row, and the five visible columns
+   beside them are not. Each label and each explanation is written **once**, here: the column header
+   quotes it as its `title` and the expansion quotes the same macro as the `title` of that figure's
+   name in the definition list, so a reader who never sees the header gets the identical wording a
+   desktop reader gets from hovering it, and the two cannot drift apart. Bodies are single lines for
+   the same reason as the speed macros above — the pages match these cells as substrings. #}
+{% macro label_tokens(window_hours) %}In / Out tok ({{ window_hours }} h){% endmacro %}
+{% macro label_latency_avg() %}Queue / TTFT / Latency avg (ms){% endmacro %}
+{% macro label_ewma_timing() %}TTFT / Latency (EWMA ms){% endmacro %}
+{% macro label_ewma_speed() %}Tok/s (EWMA){% endmacro %}
+{% macro label_pin_warm() %}Pin · Warm{% endmacro %}
+{% macro help_tokens(window_hours) %}Prompt and completion tokens served in the last {{ window_hours }} h. A zero means no engine reported usage for these attempts, not that the prompt was empty; an em dash means the value was never collected.{% endmacro %}
+{% macro help_latency_avg() %}Averaged over served requests only, so a failed attempt cannot pull the numbers down with its partial latency. Written queue wait / TTFT (time to first token) / total latency, in milliseconds.{% endmacro %}
+{% macro help_ewma_timing() %}Live EWMA estimates over the last few requests, written TTFT / total latency. Not an average.{% endmacro %}
+{% macro help_ewma_speed() %}A live estimate from the last few requests rather than a windowed average — this is the number the `fastest` strategy ranks a server on, so it stays separate from the windowed column beside it.{% endmacro %}
+{% macro help_pin_warm() %}Pin hit rate — of the served requests that already had a pin, how many went back to that same server (a first request has none to hit) · warm-ready rate — of the served requests that recorded a model state, how many found the model already loaded.{% endmacro %}
+
+{# The values, also rendered once: the cell and the expansion call the same macro, so an expanded row
+   can never show a number its own hidden column does not. `detail` is #206's ownership flag — a
+   withheld figure stays withheld inside the expansion too, because moving it there changes nothing
+   about whose engine it describes. #}
+{% macro tokens_value(s, detail) %}{% if not detail %}{{ withheld() }}{% else %}{{ s.prompt_tokens | nsep }} / {{ s.completion_tokens | nsep }}{% endif %}{% endmacro %}
+{% macro latency_avg_value(s, detail) %}{% if not detail %}{{ withheld() }}{% else %}{{ s.avg_queue_wait_ms | nsep }} / {{ s.avg_ttft_ms | nsep }} / {{ s.avg_latency_ms | nsep }}{% endif %}{% endmacro %}
+{% macro ewma_timing_value(s, detail) %}{% if not detail %}{{ withheld() }}{% else %}{{ s.ewma_ttfb_ms | nsep }} / {{ s.ewma_latency_ms | nsep }}{% endif %}{% endmacro %}
+{% macro ewma_speed_value(s, detail) %}{% if not detail %}{{ withheld() }}{% else %}{{ s.ewma_tps | nsep }}{% endif %}{% endmacro %}
+{% macro pin_warm_value(s, detail) %}{% if not detail %}{{ withheld() }}{% else %}{{ '%.0f%%' % (s.pin_hit_rate * 100) if s.pin_hit_rate is not none else '—' }} / {{ '%.0f%%' % (s.warm_ready_rate * 100) if s.warm_ready_rate is not none else '—' }}{% endif %}{% endmacro %}
+
 {% macro stats_table(server_rows, window_hours, min_samples, min_text_tokens, only=None) %}
   {# `only` restricts the table to a set of server ids (the Servers page renders the stats of the
      servers its filters actually left visible, so the table and the cards below it always agree). #}
@@ -51,12 +78,17 @@ are stated in the column labels. `analytics.PER_SERVER_STATS` is the matching fi
           <th class="num" title="Every logged attempt attributed to this server in the window, failures included — the Errors and Unsupported columns beside it are slices of this same total, never an addition to it. Out-of-queue refusals (#133) are the router's own admission decision, so no server owns that row.">Requests ({{ window_hours }} h)</th>
           <th class="num" title="Failed attempts over the same window that are this server's fault: an engine's own 4xx or 5xx, a transport failure where the engine never answered, or a failed warm-up probe. A chat-only host asked for speech is not failing, so its &#8220;no such route&#8221; answers are the Unsupported column beside it instead (#234).">Errors ({{ window_hours }} h)</th>
           <th class="num" title="Attempts this engine answered &#8220;no such route&#8221; to — 404, 405, 406 or 501 on a route it does not mount, or a 200 whose body is an error object (#231). The router fails over to a server that can answer, and the host is not demoted or marked degraded for it (#234). These rows are inside the Requests total and outside the Errors one: a server that cannot do speech is a fine server for chat.">Unsupported ({{ window_hours }} h)</th>
-          <th class="num" title="Prompt and completion tokens served in the window.">In / Out tok ({{ window_hours }} h)</th>
-          <th class="num" title="Averaged over served requests only, so a failed attempt's partial latency cannot pull the numbers down. Written queue wait / TTFT (time to first token) / total latency, in milliseconds.">Queue / TTFT / Latency avg (ms)</th>
+          {#- #219: from here down are the five columns the tablet band hides, reached through each row's
+              expand control below. `tablet-hide` is a stylesheet rule, not a template switch: the markup
+              is identical at every width, so nothing is withheld at tablet width that desktop shows, and
+              the phone band's scrolling table keeps all thirteen columns. Each header's prose is the
+              macro the expansion quotes as its definition, so the two cannot drift apart. -#}
+          <th class="num tablet-hide" title="{{ help_tokens(window_hours) }}">{{ label_tokens(window_hours) }}</th>
+          <th class="num tablet-hide" title="{{ help_latency_avg() }}">{{ label_latency_avg() }}</th>
           <th class="num" title="Each request's own rate is worked out first, then these are averaged over the window, written prefill / decode / output. Below {{ min_samples }} served requests the cell reads cold, and a request whose reply was shorter than {{ min_text_tokens }} tokens measures no generation at all (#216).">Tok/s avg ({{ window_hours }} h)</th>
-          <th class="num" title="Live EWMA estimates over the last few requests, written TTFT / total latency. Not an average.">TTFT / Latency (EWMA ms)</th>
-          <th class="num" title="A live estimate from the last few requests rather than a windowed average — this is the number the `fastest` strategy ranks a server on, so it stays separate from the windowed column beside it.">Tok/s (EWMA)</th>
-          <th class="num" title="Pin hit rate — of the served requests that already had a pin, how many went back to that same server (a first request has none to hit) · warm-ready rate — of the served requests that recorded a model state, how many found the model already loaded.">Pin · Warm</th>
+          <th class="num tablet-hide" title="{{ help_ewma_timing() }}">{{ label_ewma_timing() }}</th>
+          <th class="num tablet-hide" title="{{ help_ewma_speed() }}">{{ label_ewma_speed() }}</th>
+          <th class="num tablet-hide" title="{{ help_pin_warm() }}">{{ label_pin_warm() }}</th>
         </tr>
       </thead>
       <tbody>
@@ -115,16 +147,41 @@ are stated in the column labels. `analytics.PER_SERVER_STATS` is the matching fi
                   the rate above stays the server's fault rate, so a chat-only host asked for speech
                   reads clean on the column an operator judges a machine by. -#}
               <td class="num">{% if not detail %}{{ withheld() }}{% else %}{{ s.unsupported | nsep }}{% endif %}</td>
-              <td class="num">{% if not detail %}{{ withheld() }}{% else %}{{ s.prompt_tokens | nsep }} / {{ s.completion_tokens | nsep }}{% endif %}</td>
-              <td class="num">{% if not detail %}{{ withheld() }}{% else %}{{ s.avg_queue_wait_ms | nsep }} / {{ s.avg_ttft_ms | nsep }} / {{ s.avg_latency_ms | nsep }}{% endif %}</td>
+              <td class="num tablet-hide">{{ tokens_value(s, detail) }}</td>
+              <td class="num tablet-hide">{{ latency_avg_value(s, detail) }}</td>
               {#- #216: the triple names its missing gate instead of printing three dashes; the
                   withheld case reads `*` (#230), which is a different statement again (#206). -#}
               <td class="num">{% if not detail %}{{ withheld() }}{% else %}{{ speed_entry(s.prefill_tps, s.decode_tps, s.output_tps, s.speed_samples, s.speed_decode_samples, s.speed_output_samples, min_samples, min_text_tokens, window_hours) }}{% endif %}</td>
-              <td class="num">{% if not detail %}{{ withheld() }}{% else %}{{ s.ewma_ttfb_ms | nsep }} / {{ s.ewma_latency_ms | nsep }}{% endif %}</td>
-              <td class="num">{% if not detail %}{{ withheld() }}{% else %}{{ s.ewma_tps | nsep }}{% endif %}</td>
-              <td class="num">
-                {% if not detail %}{{ withheld() }}{% else %}{{ '%.0f%%' % (s.pin_hit_rate * 100) if s.pin_hit_rate is not none else '—' }}
-                / {{ '%.0f%%' % (s.warm_ready_rate * 100) if s.warm_ready_rate is not none else '—' }}{% endif %}
+              <td class="num tablet-hide">{{ ewma_timing_value(s, detail) }}</td>
+              <td class="num tablet-hide">{{ ewma_speed_value(s, detail) }}</td>
+              <td class="num tablet-hide">{{ pin_warm_value(s, detail) }}</td>
+            </tr>
+            {#- #219: the tablet band above hides those five columns, and this row is what makes them
+                reachable rather than merely absent — an explicit control on every row, not a hidden
+                detail. The figures come from the same macros the hidden cells call, so an expanded row
+                cannot state a number its own column does not. A definition list rather than a second
+                wide table row on purpose: a reader who cannot see the headers has nothing to align a
+                row of numbers against, so each figure is named and then valued. The definition itself is
+                the `title` the header carries — the same wording, reached by the shared tap-safe tooltip
+                (#219 commit 2) rather than printed as a paragraph, because a paragraph of prose inside a
+                scrolling table is what widens it. `data-section` is what ui.js remembers open/closed
+                state per row (#140's pattern). Nothing here is new data: every figure is already in the
+                row, so the live poll (#115, #120) keeps updating the collapsed columns while a row is
+                open, and no id is duplicated — the expansion deliberately carries none of the `live-`
+                hooks. -#}
+            <tr class="tablet-more">
+              <td colspan="8">
+                <details class="stats-more" data-section="stats-more-{{ s.id }}">
+                  <summary title="Five figures this row does not show at tablet width (#219): tokens, the windowed timing average, the two EWMA columns and the pin and warm rates. The same values the desktop columns hold, with the same definitions.">More figures for this server</summary>
+                  <p class="stats-more-hint">Tap a figure's name for what it means — the same definition the column header gives on a wider screen.</p>
+                  <dl>
+                    <div><dt title="{{ help_tokens(window_hours) }}">{{ label_tokens(window_hours) }}</dt><dd>{{ tokens_value(s, detail) }}</dd></div>
+                    <div><dt title="{{ help_latency_avg() }}">{{ label_latency_avg() }}</dt><dd>{{ latency_avg_value(s, detail) }}</dd></div>
+                    <div><dt title="{{ help_ewma_timing() }}">{{ label_ewma_timing() }}</dt><dd>{{ ewma_timing_value(s, detail) }}</dd></div>
+                    <div><dt title="{{ help_ewma_speed() }}">{{ label_ewma_speed() }}</dt><dd>{{ ewma_speed_value(s, detail) }}</dd></div>
+                    <div><dt title="{{ help_pin_warm() }}">{{ label_pin_warm() }}</dt><dd>{{ pin_warm_value(s, detail) }}</dd></div>
+                  </dl>
+                </details>
               </td>
             </tr>
           {% endif %}
@@ -159,5 +216,10 @@ are stated in the column labels. `analytics.PER_SERVER_STATS` is the matching fi
     <strong>Unsupported</strong> counts the attempts an engine answered "no such route" to (#234).
     Both are slices of the Requests column, and a server's error rate is Errors over Requests, so a
     chat-only host asked for speech moves Unsupported alone — routing never demotes it for that.
+    At tablet width (#219, 641–1100 px) five of these columns are hidden and every row gains a
+    <strong>More figures</strong> control holding them — tokens, the timing average, the two EWMA
+    columns and the pin and warm rates — each with the definition the header above it carries. The
+    numbers are the same there, only the reading order differs; the phone band shows all thirteen
+    columns in a table that scrolls.
   </p>
 {% endmacro %}

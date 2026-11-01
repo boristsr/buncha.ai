@@ -2,10 +2,11 @@
 // has a no-JS fallback):
 //
 // 1. Tooltips (#76's affordance, generalised across the admin UI by #219): anything that explains
-//    itself — a `.tip[data-tip]` badge, a `<th title="…">` column header, a status chip, a masked
-//    row's label, a stat tile's rate — reveals its prose on hover (desktop), focus (keyboard) and
-//    tap (touch) through one shared fixed-position #tooltip element, so long explanations never sit
-//    as greyed paragraphs inside the form and never get clipped by a horizontally-scrolling table.
+//    itself — a `.tip[data-tip]` badge, a `<th title="…">` column header, a figure's name in a
+//    definition list, a status chip, a masked row's label, a stat tile's rate — reveals its prose on
+//    hover (desktop), focus (keyboard) and tap (touch) through one shared fixed-position #tooltip
+//    element, so long explanations never sit as greyed paragraphs inside the form and never get
+//    clipped by a horizontally-scrolling table.
 //    The element and this script are mounted once in `base.html`, which is what makes the
 //    affordance available everywhere instead of on the three pages that shipped a copy of it
 //    (#76 Settings, #140 server cards, #170 model params). A binding is delegated to the document,
@@ -102,12 +103,13 @@
     // #170 proved the affordance on model params by enumerating badges; everything else that
     // explains itself — a column header, a status chip, a masked-row label, a graph tile — carries
     // its prose in `title`, and those were the hover-only ones an iPad could not reach at all.
-    document.querySelectorAll("th[title]").forEach(function (th) {
+    document.querySelectorAll("th[title], dt[title]").forEach(function (el) {
       // A `<th>` is not focusable, so the keyboard path this affordance promises did not exist for
       // a header. Focusability is added by the script that can answer it, so a browser that never
       // runs this script keeps exactly the markup it had before (#76's no-JS contract: the native
-      // title is still there, because nothing removed it).
-      th.setAttribute("tabindex", "0");
+      // title is still there, because nothing removed it). #219's tablet expansion puts a column's
+      // definition on a `<dt>` instead of a header, so that name needs the same treatment.
+      el.setAttribute("tabindex", "0");
     });
 
     document.addEventListener("mouseover", function (e) {

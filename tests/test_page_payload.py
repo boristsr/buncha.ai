@@ -84,8 +84,14 @@ KB = 1024
 # config document cannot loosen these keys, and the sentence saying which key is currently running
 # without its protection. Neither is expendable: a reader who cannot see the rule on the page where the
 # knob lives will assume the knob is the whole story.
+# /servers is 146.9 KB (150,468 bytes) after #219 commit 3: every server row gained one expand row — a
+# `<details>` control, a hint line, and the five tablet-hidden figures as a definition list. That is one
+# control per server the operator has to be able to find, and the fixture fleet renders six live
+# servers, so the growth is the affordance itself. The budget moves to 148 KB; nothing was shortened to
+# fit it, and the definitions are tooltips rather than paragraphs partly for this reason — prose inside
+# a scrolling table costs more bytes and widens the table.
 REVIEW_BUDGETS: dict[str, int] = {
-    "/servers": 140 * KB,
+    "/servers": 148 * KB,
     "/model-params": 139 * KB,
     "/model-costs": 56 * KB,
     "/settings": 150 * KB,

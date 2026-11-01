@@ -240,8 +240,34 @@ code { background: var(--well); padding: 0.1rem 0.35rem; border-radius: 4px; fon
    so here each tile takes half the row and grows into it — the gap is 0.75rem, so half the row
    minus half a gap is what actually fits two. An odd last tile stretches across the row, which is
    the same shape the phone layout already produces. */
+/* #219: the tablet keep-list, the maintainer's decision on this ticket (comment 7480) — eight of the
+   thirteen per-server columns are what an operator glances at, and the five timing, token and rate
+   columns are figures you read deliberately. Hiding them is a rule of this band only: desktop has the
+   room for all thirteen, and the phone band's table shows all thirteen and scrolls. The hidden values
+   stay in the DOM and are repeated inside each row's expand row, which is hidden outside this band —
+   so the table markup one page serves is the same at every width, and an expansion cannot disagree
+   with the column it is repeating (both come from the same template macro). `min-width: 0` on the
+   grid items is deliberate: a `<dl>` inside a `<td>` would otherwise push its own width onto a table
+   that is already wider than the viewport, and the scroll would then belong to the numbers too. */
+.tablet-more { display: none; }
+.stats-more > summary {
+  cursor: pointer; color: var(--accent); font-size: 0.85rem; font-weight: 600; list-style: none;
+}
+.stats-more > summary::-webkit-details-marker { display: none; }
+.stats-more > summary::before { content: "▸ "; color: var(--accent); }
+.stats-more[open] > summary::before { content: "▾ "; }
+.stats-more-hint { color: var(--muted); font-size: 0.78rem; margin: 0.35rem 0 0; }
+.stats-more dl {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr));
+  gap: 0.4rem 1rem; margin: 0.45rem 0 0;
+}
+.stats-more dl > div { min-width: 0; }
+.stats-more dt { color: var(--muted); font-size: 0.8rem; font-weight: 600; }
+.stats-more dd { margin: 0; font-size: 0.92rem; font-variant-numeric: tabular-nums; }
 @media (min-width: 641px) and (max-width: 1100px) {
   .stat { flex: 1 1 calc(50% - 0.375rem); min-width: calc(50% - 0.375rem); }
+  .tablet-hide { display: none; }
+  .tablet-more { display: table-row; }
 }
 table.data { width: 100%; border-collapse: collapse; margin: 0.5rem 0 1.5rem; }
 table.data th, table.data td {
