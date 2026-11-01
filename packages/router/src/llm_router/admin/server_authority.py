@@ -693,6 +693,7 @@ async def record_edit(
     *,
     source: str,
     action: str | None = None,
+    announce: bool = True,
 ) -> None:
     """Record an administrator's accepted change to someone else's server, and announce it (#243 D).
 
@@ -710,6 +711,13 @@ async def record_edit(
     later must not rewrite history, and the point of the record is who did it *then*. The notification
     is fire-and-forget (`emit` never raises): an owner who has notifications switched off still gets
     the durable row, and a broken bus must not fail the admin's write.
+
+    `announce=False` writes the row and its log line without the per-server event (#299). One value
+    exists for one reason: the account cascade stops a whole fleet with a single act, and that act
+    already announces itself account-wide (#294's `account_deleted`), so emitting here would post one
+    alert per machine for something that happened once — and the notification bus has a per-minute
+    rate guard, so on a large account the later alerts would be dropped anyway while the rows are not.
+    The row is still the owner's evidence, which is what #243 D is about; only the notice is shared.
     """
     if source not in EDIT_SOURCES:
         raise ValueError(
@@ -740,6 +748,8 @@ async def record_edit(
         source=source,
         changes=changes,
     )
+    if not announce:
+        return  # the durable row and the log line above are the whole record (#299)
     emit(
         ServerEditedByAdmin(
             server_id=server.id,

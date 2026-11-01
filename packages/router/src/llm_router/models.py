@@ -385,8 +385,13 @@ class ServerEdit(SQLModel, table=True):
 
 # The ledger's vocabulary for `serveredit.source` (#285), plain strings like `AUTH_SOURCE_*` above so
 # a new surface can be added without re-typing existing rows. Only the surfaces that actually write a
-# trail row are listed here: an account-disable cascade that records nothing today would add
-# `cascade` together with the row it should write, rather than as a constant nobody passes.
+# trail row are listed here, which is why `cascade` arrived with its writer rather than ahead of it
+# (#299). It is the account cascade, and only one of the cascade's two halves writes: #292 removed the
+# disable's fleet-wide `enabled = False` write, so a suspension changes no server row and therefore has
+# nothing honest to record there — its record is the `accountedit` row and the `account_disabled` event
+# (#292). A *deletion* does change every server of the account, tombstoning it, and that used to leave
+# the server's own trail silent about the biggest thing that ever happened to it while an administrator
+# deleted a single server recorded exactly this tombstone as `rest` or `web`.
 #
 # `config_restore` is a fourth value rather than a note inside `config_import`'s rows because the two
 # say different things about the same document (#286): an ordinary import obeys #243's reduce-only rule
@@ -403,6 +408,12 @@ EDIT_SOURCE_CONFIG_RESTORE = "config_restore"  # a config document imported with
 # `source` because NULL already means "written before anyone recorded which surface" (#285), and
 # an inference row is not that. The actor is named "the router", and no human backs the row.
 EDIT_SOURCE_INFERENCE = "engine_inference"
+# Not a human surface either (#299): the account cascade's tombstone leg. A server that stops because
+# its owner's account was erased did not receive an edit through an API, a form or a document, and a
+# row naming the acting administrator with `rest` would say the person edited this machine one at a
+# time. `announce` is off for these rows — one account-wide notice exists already (#294's
+# `account_deleted`), and five servers must not post five alerts for the one act that caused them.
+EDIT_SOURCE_CASCADE = "cascade"
 # The actor name an inference row carries (#255). It is a sentence fragment, not a username — no
 # account can be named this, and a row that read like a person wrote it is the failure the
 # nullable `actor_id` exists to prevent.
@@ -413,6 +424,7 @@ EDIT_SOURCES = (
     EDIT_SOURCE_CONFIG_IMPORT,
     EDIT_SOURCE_CONFIG_RESTORE,
     EDIT_SOURCE_INFERENCE,
+    EDIT_SOURCE_CASCADE,
 )
 
 # How each surface is said to a person reading the trail (#285). Kept beside the constants so the
@@ -426,6 +438,9 @@ EDIT_SOURCE_LABELS = {
     # #255: not a surface, and the wording says so — a reader who sees "from the admin panel"
     # beside a router-authored row goes looking for the person who pressed the button.
     EDIT_SOURCE_INFERENCE: "by engine inference",
+    # #299: the account cascade, said as the act rather than a surface — a reader of a tombstoned
+    # server's trail should see "by an account deletion" and understand why one row exists per server.
+    EDIT_SOURCE_CASCADE: "by an account deletion",
 }
 
 

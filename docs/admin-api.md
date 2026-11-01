@@ -328,7 +328,7 @@ picked the filter, or a deleted row reads as a server that went missing.
 | Rotate tunnel token | `POST /servers/{id}/regenerate-token` | returns a new `ServerCreated` with a fresh `tunnel_token` + `docker_command`. **Owner-only** (#243 A): on a server the caller does not own it answers `403` — minting a token re-credentials someone else's machine and drops their live agent. `revoke` below stays the admin's lever for stopping a server without taking it over |
 | Take offline now | `POST /servers/{id}/revoke` | drops the live tunnel connection |
 | Soft-delete | `DELETE /servers/{id}` (204) | tombstone: anonymizes the server but keeps its analytics |
-| Read who changed it | `GET /servers/{id}/edits` (#243 D) | the administrator edits this server received while its owner was not in the room, newest first: `{id, actor_name, at, source, changes}` where `changes` are plain sentences (`"max concurrent 8 to 3"`, `"hid 2 model(s): …"`) and `source` is the surface the write arrived on (#285) — `rest`, `web`, `config_import` or `config_restore` (#286: a config import declared as a backup restore), or `null` for a row written before #285 recorded one, which the router reports rather than guessing. Per-model changes appear here too, naming the model (`"changed model 'alpha' defaults: temperature 0.2 → 0.7"`), because the trail is the owner's only view of what happened on their machine while they were away. Owner-or-admin only — a grantee gets `404` — and a tombstoned server still answers, since a deleted server's history is what its owner needs afterwards. `limit` 1–200, default 50. The same rows are rendered for the owner as a page — the panel route `GET /servers/{id}/edits`, with no `/admin/api/v1` prefix (#285) |
+| Read who changed it | `GET /servers/{id}/edits` (#243 D) | the administrator edits this server received while its owner was not in the room, newest first: `{id, actor_name, at, source, changes}` where `changes` are plain sentences (`"max concurrent 8 to 3"`, `"hid 2 model(s): …"`) and `source` is the surface the write arrived on (#285) — `rest`, `web`, `config_import` or `config_restore` (#286: a config import declared as a backup restore), `cascade` for a server tombstoned because its owner's account was deleted (#299), `engine_inference` for a row discovery's fingerprint cycle wrote (#255 — not a surface, and no human backs it), or `null` for a row written before #285 recorded one, which the router reports rather than guessing. Per-model changes appear here too, naming the model (`"changed model 'alpha' defaults: temperature 0.2 → 0.7"`), because the trail is the owner's only view of what happened on their machine while they were away. Owner-or-admin only — a grantee gets `404` — and a tombstoned server still answers, since a deleted server's history is what its owner needs afterwards. `limit` 1–200, default 50. The same rows are rendered for the owner as a page — the panel route `GET /servers/{id}/edits`, with no `/admin/api/v1` prefix (#285) |
 
 `PATCH` example (rename + open sharing to specific users + set an upstream key):
 
@@ -1121,8 +1121,14 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   account now signs in and its admin token still resolves. Since #294 the erasure is an act with a record
   and an announcement like the other two: an `account_deleted` row on the account (`GET /users/{id}/edits`)
   and one `account_deleted` notification naming the servers that were shared beyond the account and
-  **no username** — the per-server audit trail deliberately does not carry cascade deletions, so this row
-  is what explains a vanished shared server later. A grantee of a tombstoned server sees
+  **no username** — this row is what explains a vanished shared server later, since the notification's
+  audience is the people left routing against servers it owned. Since #299 each tombstoned server also
+  carries one row of its own, `source=cascade`, in `GET /servers/{id}/edits`: deleting a single server
+  through its own route has always left that row on the server, so an owner-account delete leaving the
+  machine's trail silent was the inconsistency, and the row is written with its per-server notification
+  suppressed — one act, one `account_deleted` announcement, one row per machine as evidence. A
+  self-delete writes no per-server row (#294's rule that an account acting on itself has nobody to
+  tell). A grantee of a tombstoned server sees
   `404 model_not_found`, because `tombstone_server` removes the server's model rows: the reason lives in
   that row and notification, not in the inference error, which says nothing about an account (#206).
   All four gaps that audit found are now

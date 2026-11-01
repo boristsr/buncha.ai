@@ -8,7 +8,8 @@ arrived on, while the existing `action` text keeps saying **what happened**; the
 what makes a trail row readable.
 
 Pinned here:
-* each of the three surfaces writes its own value — `rest`, `web`, `config_import` — so no value in
+* each of the surfaces writes its own value — `rest`, `web`, `config_import`, `config_restore`,
+  `engine_inference` and `cascade` (#299: the account cascade's tombstone leg) — so no value in
   the vocabulary is a constant nobody passes;
 * `GET /servers/{id}/edits` reports it, and the notification payload and headline say it too;
 * a value outside the vocabulary is refused at the write, so the column cannot drift into free text;
@@ -31,6 +32,7 @@ from llm_router.admin.server_authority import edit_history, record_edit
 from llm_router.db import get_engine, get_session_factory
 from llm_router.main import app
 from llm_router.models import (
+    EDIT_SOURCE_CASCADE,
     EDIT_SOURCE_CONFIG_IMPORT,
     EDIT_SOURCE_CONFIG_RESTORE,
     EDIT_SOURCE_INFERENCE,
@@ -276,6 +278,99 @@ def test_a_config_import_records_the_import_as_its_surface(monkeypatch):
         assert "by a config import" in notices[0].headline()
 
 
+def _all_events(bus: NotificationManager, cap: Capture) -> list:
+    """Every event the bus delivered, drained once. `_notices` filters; this census does not, and
+    #299's assertion is about what the cascade announced *instead* of a per-server notice."""
+    asyncio.run(bus.drain())
+    return list(cap.events)
+
+
+# --------------------------------------------------------------------------- the account cascade (#299)
+def test_deleting_an_account_records_one_row_per_server_it_tombstoned(monkeypatch):
+    """The cascade used to stop a fleet silently: a tombstoned server's own trail said nobody had
+    touched it, at the moment its engine secrets, model rows and routes were gone. Deleting one server
+    through its own route has always written that row as `rest` or `web`, so the two paths disagreed
+    about what a tombstone is worth recording.
+
+    One announcement covers the act (#294's `account_deleted`), so the per-server notice is suppressed
+    here: five machines stopped by one delete is one event, and the bus's rate guard would drop the
+    later alerts while the rows they stand for survive.
+    """
+    _ensure_tables()
+    bus, cap = _fresh_bus(monkeypatch)
+    owner = f"own-casc-{uuid.uuid4().hex[:8]}"
+    with TestClient(app) as c:
+        _login(c)
+        uid = _create_user(c, owner)
+        first, _name = _seed_server(uid)
+        second, _other = _seed_server(uid)
+
+        assert c.delete(f"/admin/api/v1/users/{uid}").status_code == 204
+        assert _sources(first) == [EDIT_SOURCE_CASCADE]
+        assert _sources(second) == [EDIT_SOURCE_CASCADE], \
+            "one row per machine the cascade stopped, not one row for the account"
+
+        events = _all_events(bus, cap)
+        assert not [e for e in events if e.event_name == "server_edited_by_admin"], \
+            "the notice is shared by the act, so a fleet-wide stop must not post one alert per server"
+        deleted = [e for e in events if e.event_name == "account_deleted"]
+        assert len(deleted) == 1, "one account-wide announcement for one act"
+        assert deleted[0].payload()["servers"] == 2
+        assert deleted[0].payload()["shared_servers"] == [], \
+            "the event names the servers that were shared beyond the account (#294), not every machine"
+
+        trail = c.get(f"/admin/api/v1/servers/{first}/edits").json()
+        assert trail[0]["source"] == EDIT_SOURCE_CASCADE, \
+            "a tombstoned server still answers its own trail, and the row says where it came from"
+        assert any("tombstoned when its account was deleted" in change for change in trail[0]["changes"])
+        assert trail[0]["actor_name"] == ADMIN_USER, \
+            "the administrator who performed the erasure is named, not the erased account"
+
+
+def test_the_tombstoned_servers_trail_says_an_account_deletion_arrived(monkeypatch):
+    """An administrator reading a dead machine's history sees the act in prose, not an empty trail."""
+    _ensure_tables()
+    bus, cap = _fresh_bus(monkeypatch)
+    owner = f"own-casc-page-{uuid.uuid4().hex[:8]}"
+    with TestClient(app) as c:
+        _login(c)
+        uid = _create_user(c, owner)
+        sid, name = _seed_server(uid)
+        assert c.delete(f"/admin/api/v1/users/{uid}").status_code == 204
+        _all_events(bus, cap)
+
+        page = c.get(f"/servers/{sid}/edits")
+        assert page.status_code == 200, page.text
+        assert name in page.text
+        assert "This server is deleted" in page.text
+        assert "<td>by an account deletion</td>" in page.text
+        assert "tombstoned when its account was deleted" in page.text
+
+
+def test_an_account_erasing_itself_records_no_per_server_rows(monkeypatch):
+    """#294's rule, applied to #299's rows: an account acting on itself has nobody to tell, and
+    `record_edit` writes nothing when the actor owns the server. Its own `account_deleted` row on the
+    account is the record, and the servers' trails stay as they were."""
+    _ensure_tables()
+    bus, cap = _fresh_bus(monkeypatch)
+    owner = f"own-casc-self-{uuid.uuid4().hex[:8]}"
+    with TestClient(app) as c:
+        _login(c)
+        uid = _create_user(c, owner)
+        sid, _name = _seed_server(uid)
+
+    with TestClient(app) as o:
+        _login_as(o, owner)
+        r = o.post("/admin/api/v1/users/me/delete", json={"password": USER_PASS})
+        assert r.status_code == 200, r.text
+        assert r.json()["servers_tombstoned"] == 1
+
+    assert _sources(sid) == [], "a self-erase is not an administrator edit of somebody else's machine"
+    events = _all_events(bus, cap)
+    assert not [e for e in events if e.event_name == "server_edited_by_admin"]
+    assert len([e for e in events if e.event_name == "account_deleted"]) == 1
+
+
 def _call_sites(text: str, marker: str = "record_edit(") -> list[str]:
     """Every call to `marker` in a module's source, read through to its matching close paren.
 
@@ -320,11 +415,12 @@ def test_every_surface_in_the_vocabulary_has_a_writer():
         "EDIT_SOURCE_CONFIG_IMPORT": EDIT_SOURCE_CONFIG_IMPORT,
         "EDIT_SOURCE_CONFIG_RESTORE": EDIT_SOURCE_CONFIG_RESTORE,
         "EDIT_SOURCE_INFERENCE": EDIT_SOURCE_INFERENCE,
+        "EDIT_SOURCE_CASCADE": EDIT_SOURCE_CASCADE,
     }
     assert set(names.values()) == set(EDIT_SOURCES), "a vocabulary entry nobody even named"
     written: set[str] = set()
     for module in ("servers.py", "web.py", "config_io.py", "model_params.py",
-                   "model_capabilities.py"):
+                   "model_capabilities.py", "account_lifecycle.py"):
         for call in _call_sites((root / module).read_text()):
             written.update(value for name, value in names.items() if name in call)
     discovery = (

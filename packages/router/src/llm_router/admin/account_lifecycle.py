@@ -38,6 +38,7 @@ from ..models import (
     ACCOUNT_EDIT_KIND_DELETED,
     ACCOUNT_EDIT_KIND_DISABLED,
     ACCOUNT_EDIT_KIND_ENABLED,
+    EDIT_SOURCE_CASCADE,
     ClientKey,
     Server,
     ServerUser,
@@ -49,6 +50,7 @@ from ..models import (
 from ..notify import AccountDeleted, AccountDisabled, AccountEnabled
 from .cascade import deactivate_user
 from .credential_revocation import record_account_act
+from .server_authority import record_edit
 
 
 @dataclass(frozen=True)
@@ -286,9 +288,10 @@ async def delete_account(db: AsyncSession, target: User, actor: User) -> Account
     erasure removed:
 
     - the `accountedit` row names the actor as `self` when the account erased itself, which is the
-      only honest answer for an act whose actor no longer has a name worth printing (#243 D's trail is
-      what explains the vanished servers to the people left routing against nothing, since the
-      per-server trail deliberately does not carry cascade deletions);
+      only honest answer for an act whose actor no longer has a name worth printing. The account row
+      is still what explains the erasure to the people left routing against nothing, because it names
+      the servers that were shared and says the account is gone; the per-server rows (#299) say the
+      same thing about one machine, to whoever opens that machine's trail.
     - `account_deleted` names the servers that were shared, never the account. A grantee can act on
       "these hosts are gone"; a username on a notification channel is a copy of what was just erased.
 
@@ -303,6 +306,24 @@ async def delete_account(db: AsyncSession, target: User, actor: User) -> Account
 
     await deactivate_user(db, target.id or -1)
     await db.commit()
+
+    # One trail row per machine the cascade tombstoned (#299). Deleting one server through its own
+    # route already leaves this row on that server; deleting its owner did not, so a tombstoned
+    # server's history claimed nobody had touched it at the moment something had removed its engine
+    # secrets, its models and its routes. `record_edit` writes nothing when the actor owns the
+    # server, so an account erasing itself records no per-server history — #294's rule that a
+    # self-act has nobody to tell, and the account row below says what happened instead.
+    # `announce=False`: the act is announced once, account-wide, by `account_deleted`.
+    for srv in servers:
+        await record_edit(
+            db, srv, actor, [],
+            source=EDIT_SOURCE_CASCADE,
+            action=(
+                "tombstoned when its account was deleted (#299): its engine secrets are wiped, "
+                "its model rows are gone, and it routes no more"
+            ),
+            announce=False,
+        )
 
     facts = AccountDeletion(
         self_service=self_service,

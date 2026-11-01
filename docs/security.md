@@ -349,6 +349,16 @@ survive the cascade on purpose, #168) and says whether the owner left or an admi
 Like the other account-act events it has no `_EVENT_FLAGS` switch — an announcement that could be muted
 from the page performing the act is not an announcement (#288, #292).
 
+A tombstoned server also carries its own record (#299): one `serveredit` row with `source = cascade` per
+machine the cascade stopped, naming the administrator who performed the erasure and saying the tombstone
+came with the account. Deleting a server through its own route has always written that row; deleting its
+owner did not, so a machine's trail read "no administrator has changed this server" at the moment it had
+lost its engine secrets, its model rows and its routes. The per-server notice is suppressed for these
+rows — the act announces itself once, above — and an account erasing itself writes none, because
+`record_edit` records nothing when the actor owns the server (#294's rule). A suspension writes no
+per-server row at all, and none can: #292 removed the fleet-wide `enabled = False` write, so a
+suspension changes no server row to record (§4).
+
 One deviation worth knowing when you answer a support question: `tombstone_server` deletes the server's
 `ServerModel` rows, so a grantee of an erased account's server sees `404 model_not_found` rather than the
 `403 owner_disabled` a suspension produces (§4, §9). The attribution for *why* is in the `account_deleted`
@@ -559,7 +569,8 @@ settings form and the bulk config import (`admin/server_authority.py`):
   (`"max concurrent 8 to 3"`, `"hid 2 model(s): …"`), stored in a `serveredit` row with the actor's
   username copied so a later rename or account deletion cannot rewrite history; no credential or
   token is ever stored in it. Each row also names the **surface** the write arrived on — `rest`,
-  `web`, `config_import` or `config_restore` (#285, and #286 for the restore) — because the same verb is
+  `web`, `config_import` or `config_restore` (#285, and #286 for the restore), or `cascade` for a
+  tombstone that came from deleting the server's owner (#299) — because the same verb is
   reachable from more than one of them
   (revoke, delete and a forced re-probe all exist on both the API and the panel), and "an admin
   revoked its tunnel token" is a different story depending on which. `record_edit` requires the value

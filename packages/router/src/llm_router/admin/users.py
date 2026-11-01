@@ -343,9 +343,11 @@ async def delete_user(
     `POST /users/me/delete`, which re-checks the password rather than trusting an admin token (#294);
     410 for one already deleted; 409 for the last active admin. Deleting an account takes a whole fleet
     out of routing at once, which is the consequence #142's "no user, no server" rule intends. The
-    per-server audit trail (#243 D) records edits and deletions made through the server routes, not the
-    ones this cascade performs — which is why `delete_account` writes one `account_deleted` row on the
-    account instead, so the disappearance of a server somebody was sharing has a record that says why.
+    per-server audit trail (#243 D) records edits and deletions made through the server routes, and the
+    cascade now writes one `source=cascade` row per machine it tombstones (#299) so a server's own trail
+    does not read as untouched at the moment it lost its engine secrets and its routes; `delete_account`
+    adds the `account_deleted` row on the account, which is what explains the disappearance to a grantee
+    and to the account's own history.
     """
     user = await db.get(User, user_id)
     if user is None:
