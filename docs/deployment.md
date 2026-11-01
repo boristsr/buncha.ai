@@ -125,6 +125,54 @@ only runs when the user table is empty, this can never stop an instance that is 
 is a first-boot guard, not a startup gate. Generated fallbacks are untouched: no username still
 becomes `admin`, and no password still generates `token_urlsafe(12)` and prints once to the console.
 
+### What the seed file declares, and who can route what it creates (#26)
+
+`data/config.yaml` is read on the **first boot only**, after the admin above exists, and each section
+is guarded by its own table being empty — so a restart can neither duplicate a seeded row nor
+overwrite one the instance has since acquired. It applies `settings`, `servers` and
+`virtual_profiles` through the same appliers `POST /admin/api/v1/config` uses, so that route's rules
+are the seed's rules too: additive, never deletes, an engine URL checked by the SSRF guard as it
+stands. Prices and capability declarations are not seeded, because a first boot has no discovered
+rows to attach them to.
+
+The section worth writing is a starter pool, which is the reason to seed a file at all:
+
+```yaml
+# data/config.yaml — first boot of a fresh install
+admin:
+  username: admin
+  password: "long-enough-password"
+virtual_profiles:
+  - name: fastest
+    strategy: fastest
+    share_scope: all
+    entries: ["gpu1/llama-3.1-8b", "gpu2/qwen2.5-7b"]
+  - name: any
+    strategy: any
+    share_scope: all
+    entries: []
+```
+
+Two facts about those entries, said here so an operator does not have to infer them:
+
+- **`share_scope` is honoured when an entry creates the pool (#26).** The bootstrap admin owns
+  everything the seed creates, so a pool left at the default `owner` scope is routable by that one
+  account and by nobody else — an install that seeds pools and then shares none of them has
+  produced nothing a second user can address. `all` makes `<admin>/fastest` routable by every
+  account from the first boot. An entry that omits the field stays `owner`-scoped, which is what a
+  file written before #26 means.
+- **An entry never widens a pool that already exists.** On a first boot nothing does, because the
+  table is empty; the same appliers back the import route, and a config document is an artifact
+  people replay, so re-applying an old file must not hand a pool somebody has since narrowed back to
+  every account. A narrowing (`all` → `specific` → `owner`) applies; a widening is skipped and
+  logged as `config_profile_share_skipped` while the entry's `strategy` and `entries` still land
+  (#141's ladder). `owner` in an entry describes whose pool an export captured — it is never an
+  instruction about who should own the row.
+
+Entries are concrete model ids (`<server>/<model>`, or a bare engine id) and are resolved when a
+request runs, not when the file is read: an entry that matches nothing discovered yet contributes
+nothing to a pool instead of failing it, so declaring pools before the fleet is online is normal.
+
 ### Rotating either secret (#247)
 
 Two secrets, one job each, so a rotation is one incident with one remedy — and neither is a runtime

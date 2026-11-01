@@ -1503,10 +1503,16 @@ Bulk, idempotent, **additive** configuration — ideal for declarative agent wor
     "regenerated on import", which would silently cut a connected agent. Exports never carry a token
     (secrets are excluded), so a migrated instance must connect with `connect-instructions` plus a
     `regenerate-token` call.
-  - **a profile's `owner` and `share_scope` are export-only.** `build_config` writes both; the import
-    creates the profile under the account doing the import and applies only `strategy` and
-    `entries` (`_apply_virtual`). Re-importing someone else's export
-    into a multi-user instance does not recreate their ownership or their sharing.
+  - **a profile's `owner` is export-only, and its `share_scope` is honoured only on the create
+    (#26).** `build_config` writes both. The import creates the profile under the account doing the
+    import, whatever `owner` says — assigning it to a named third account would hand somebody else's
+    object to the importer — and takes `share_scope` from the entry on that create, because creating
+    your own pool and sharing it is your own choice (a seeded starter pool nobody can route is not a
+    starter pool). On an entry that matches an existing profile the scope is not widened: the entry
+    may narrow it (`all` → `specific` → `owner`, #141's ladder) and a widening is skipped and logged
+    as `config_profile_share_skipped` while `strategy` and `entries` still apply. Re-importing someone
+    else's export into a multi-user instance therefore does not recreate their ownership, and
+    re-importing an old document cannot re-share a pool somebody has since narrowed.
   - **an import-created server defaults `max_concurrent` to 8** (`_apply_servers`) while
     `POST /servers` defaults it to 1 (`schemas/admin.py:140`). Pass the field explicitly when a fleet
     is being declared.
@@ -1588,11 +1594,15 @@ Document shape (`version: 2`):
 }
 ```
 
-Profile entries are only partly declarative. `strategy` and `entries` are applied (a present
-`entries` list replaces the pool); `owner` and `share_scope` are **export-only** — a created
-profile belongs to the account running the import with the default scope, and an updated one
-keeps the sharing it already has (`_apply_virtual`). Set sharing through
-`PATCH /virtual/{id}` or the page, which enforce the ownership and narrowing rules (#141).
+Profile entries are partly declarative. `strategy` and `entries` are applied (a present `entries`
+list replaces the pool) and `share_scope` is honoured **when the entry creates a profile** (#26) —
+an entry that omits it creates the pool `owner`-scoped, and a created pool always belongs to the
+account running the import whatever `owner` names. On a profile that already exists the sharing
+follows #141's ladder: an entry may narrow it and never widen it, and a refusal is logged as
+`config_profile_share_skipped` with the entry's other fields still applied. Export writes both
+`owner` and `share_scope` so a document says whose pool it captured and how far it reached.
+Set sharing directly through `PATCH /virtual/{id}` or the page, which enforce the ownership and
+narrowing rules (#141).
 
 Server entries carry the #99 availability control: `model_access_mode` (`blocklist` |
 `allowlist` | `disabled`) and `model_selection` (bare engine ids). Present keys are applied

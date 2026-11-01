@@ -60,6 +60,23 @@ async def sharing_widen_check(
     return WIDEN_DETAIL
 
 
+# #26: the ladder above, projected onto a row whose whole audience *is* its scope. A virtual
+# profile's `specific` audience lives in grant rows, which a config entry never carries, so the
+# scope alone decides whether a write can add a viewer — and a document is an artifact people
+# replay, so replaying an old one must not hand a narrowed pool back to everybody.
+_SCOPE_RANK = {ShareScope.owner: 0, ShareScope.specific: 1, ShareScope.all: 2}
+
+
+def scope_narrowing_ok(old_scope: ShareScope, new_scope: ShareScope) -> bool:
+    """True when moving a pool from `old_scope` to `new_scope` cannot add an audience.
+
+    `all` reaches every account, `specific` reaches its grantees, `owner` reaches nobody else, so
+    going down the ladder is always safe and going up is #141's refusal. Equal scopes are allowed:
+    a re-import of the same document is a no-op, not a change worth refusing.
+    """
+    return _SCOPE_RANK[new_scope] <= _SCOPE_RANK[old_scope]
+
+
 # #168 gap 3: a grant may only name a live, active account. The SSR picker presents only
 # shareable candidates (`_shareable_users`), but REST callers can submit any id: an unknown
 # one hits the FK constraint as a 500, and tombstoned or deactivated accounts would land as

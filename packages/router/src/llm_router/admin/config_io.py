@@ -71,7 +71,7 @@ from .server_authority import (
     snapshot,
     split_import_changes,
 )
-from .sharing import sharing_widen_check
+from .sharing import scope_narrowing_ok, sharing_widen_check
 
 # #253: version 2 gives a model price the server it belongs to. Version 1 collected prices by bare
 # model id across every server hosting that id, so two hosts of one id could export only one
@@ -635,6 +635,34 @@ async def _apply_servers(
 
 
 async def _apply_virtual(db: AsyncSession, section: Any, admin_id: int, result: dict[str, int]) -> None:
+    """Apply the `virtual_profiles` section: create what is missing, update what exists.
+
+    **A profile this import creates is shared as its entry says (#26).** The point of the first-boot
+    seed is that a fresh install routes out of the box, and a starter pool that only its owner can
+    route shares that with nobody — a second account gets nothing from a `fastest` pool it cannot
+    name in a request. The importer is creating *their own* row, so taking `share_scope` from the
+    entry is that account deciding how to share their own object; #141's "may narrow, never widen"
+    rule is about acting on **another account's** object and is untouched here. An absent key keeps
+    the column's default (`owner`), which is what an entry written before #26 means.
+
+    **`owner` is read as information, never as an instruction.** Profiles an import creates belong to
+    the account running the import; naming a third account would hand somebody else's object to the
+    importer, and naming an existing row's owner would move it. `build_config` writes the field so a
+    document says whose pool it was, and re-importing someone else's export still does not recreate
+    their ownership.
+
+    **An existing profile keeps its sharing unless the entry tightens it.** The #141 ladder
+    (`all` → `specific` → `owner`) is the test, and here it is not an ownership rule: a config
+    document is an artifact people replay, so re-importing a file written before somebody narrowed
+    a pool must not hand that pool back to every account. A widening is logged and skipped while the
+    entry's `strategy` and `entries` still land, exactly as a refused server field is; a narrowing
+    applies, including under `?restore=true`, which lifts #243's owner boundary but never a widening
+    (#286 says so about servers and the same sentence holds for pools).
+
+    Rows are matched by owner and live name (#168 gap 2), so a restart neither duplicates a seed nor
+    resurrects a tombstone.
+    """
+    log = get_logger("config")
     for entry in section or []:
         if not isinstance(entry, dict):
             continue
@@ -652,11 +680,29 @@ async def _apply_virtual(db: AsyncSession, section: Any, admin_id: int, result: 
             ))
         ).first()
         if existing is None:
-            db.add(VirtualProfile(owner_id=admin_id, name=name, strategy=strategy, entries_json=entries_json))
+            db.add(VirtualProfile(
+                owner_id=admin_id, name=name, strategy=strategy, entries_json=entries_json,
+                share_scope=ShareScope(entry.get("share_scope") or ShareScope.owner.value),
+            ))
             result["profiles_created"] += 1
         else:
             existing.strategy = strategy
             existing.entries_json = entries_json
+            if entry.get("share_scope"):
+                new_scope = ShareScope(entry["share_scope"])
+                if scope_narrowing_ok(existing.share_scope, new_scope):
+                    existing.share_scope = new_scope
+                else:
+                    # Named, and named beside the fields that did land: an operator whose document
+                    # says `all` and whose pool says `owner` needs to know the pool still says
+                    # `owner`, rather than reading `profiles_updated` as though the sharing moved.
+                    log.warning(
+                        "config_profile_share_skipped",
+                        name=name,
+                        reason=(f"would widen a pool's audience from {existing.share_scope.value} to "
+                                f"{new_scope.value}; an import may only narrow it (#26). The entry's "
+                                "strategy and entries were applied."),
+                    )
             db.add(existing)
             result["profiles_updated"] += 1
         await db.commit()

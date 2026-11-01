@@ -477,8 +477,9 @@ async def import_config(
     document omits is left alone, so re-importing the same document is a no-op. Three behaviours to
     know before trusting an import (§6): a tunnel token is minted **only when a server row is
     created**, never on an update, so re-importing cannot silently cut a connected agent (and
-    exports never carry one); a profile created here belongs to the importing account with the
-    default share scope, since `owner` and `share_scope` are export-only; and an import-created
+    exports never carry one); a profile created here belongs to the importing account whatever
+    `owner` names and is shared as its entry says, while an entry matching a profile that already
+    exists may narrow that pool's sharing and never widen it (#26); and an import-created
     server defaults `max_concurrent` to 8, where ``POST /servers`` defaults it to 1. On a server the
     caller does not own, #243's reduce-only rule is applied field by field: a field outside that
     bound is logged as `config_server_field_skipped` and skipped while the rest of the entry still

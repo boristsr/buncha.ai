@@ -232,7 +232,7 @@ Active and planned work, tracked as Gitea issues:
   prompt context size (#27 — the schema and virtual-profile plumbing are already in place).
 - Metering & billing: token usage metering and paid quotas on top of the free routing model
   (#37, future idea).
-- A branded public landing page (#45) and starter virtual profiles seeded from `config.yaml` (#26).
+- A branded public landing page (#45).
 - Longer-term: smart complexity-based routing — send each request to the smallest model that can
   handle it, keeping the big models free — and the fine-tuning & files control plane (#43).
 
@@ -246,7 +246,8 @@ refusal analytics split by transport (#133, #215), a model price list (#217), se
 and shared-prefix name checks (#200, #207), a client-facing realtime session API —
 `GET /v1/realtime` WebSocket routed and load-balanced like streaming chat (#100), per-server
 model availability control (#99), offline-server model caching with exponential `Retry-After`
-backoff (#32), aggregate usage analytics by user and key (#30), and the Python 3.14 upgrade (#41).
+backoff (#32), aggregate usage analytics by user and key (#30), starter pools seeded from
+`data/config.yaml` that carry the sharing their entry names (#26), and the Python 3.14 upgrade (#41).
 
 ## References
 
