@@ -13,7 +13,10 @@ written result behind. Three contracts matter:
   distinct findings, and the app's own HTML page is none of them;
 - **a pass must be earned** — an instance that cannot be reached, or a proxy in front that 404s
   everything, exits non-zero with a report saying the pass did not run, so a skipped pass is visible
-  rather than green.
+  rather than green;
+- **the headers, not only the statuses** (#281) — a correct-looking status set is not proof that the
+  router answered, because a front end answers statuses too, so every response is also checked against
+  the app's own header list and a missing or rewritten value is a finding.
 """
 from __future__ import annotations
 
@@ -27,6 +30,7 @@ import httpx
 import pytest
 
 from llm_router.main import app as router_app
+from llm_router.security_headers import required_headers
 
 _ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(_ROOT) not in sys.path:
@@ -43,6 +47,7 @@ from scripts.loadtest.secprobe import (  # noqa: E402
     ProbeRow,
     classify,
     cmd_secprobe,
+    headers_missing,
 )
 
 # The app's own document, as `base.html` renders it: the marker the probe uses to tell "the app
@@ -180,33 +185,47 @@ def test_a_head_is_verdicted_on_status_alone():
 
 
 # --------------------------------------------------------------------------- the run
+def _router_headers(path: str) -> dict[str, str]:
+    """The headers #281's middleware puts on a response to this path.
+
+    Built from `required_headers` rather than spelled out: that is the app module's own list, and the
+    fake deployment standing in for a live router has to answer with exactly what the app sends, or this
+    file would pin a header set that can drift from the one the middleware writes.
+    """
+    return dict(required_headers(path))
+
+
 def _router_handler(request: httpx.Request) -> httpx.Response:
     """A correct deployment: refusals for the battery, the app's page for its own routes.
 
     Matched on the **raw** path, because `URL.path` is percent-decoded and the traversal forms are the
     whole point of the traversal section — decoding them here would test a different request than the
     one the probe puts on the wire.
+
+    Every response carries the hardening headers, because from #281 on a deployment that answers as
+    *itself* also answers with that header set, and a clean run has to mean both.
     """
     path = request.url.raw_path.decode("ascii").split("?")[0]
+    hardening = _router_headers(path)
     if path == "/healthz" or path == "/readyz":
-        return httpx.Response(200, json={"status": "ok"})
+        return httpx.Response(200, json={"status": "ok"}, headers=hardening)
     if path == "/static/style.css":
-        return httpx.Response(200, text=CSS, headers={"content-type": "text/css"})
+        return httpx.Response(200, text=CSS, headers=hardening | {"content-type": "text/css"})
     if path in ("/openapi.json",):
-        return httpx.Response(200, json={"openapi": "3.1.0", "paths": {}})
+        return httpx.Response(200, json={"openapi": "3.1.0", "paths": {}}, headers=hardening)
     if path in ("/docs", "/redoc"):
-        return httpx.Response(200, text=APP_PAGE)
+        return httpx.Response(200, text=APP_PAGE, headers=hardening)
     if path in ("/", "/login", "/signup"):
-        return httpx.Response(200, text=APP_PAGE)
+        return httpx.Response(200, text=APP_PAGE, headers=hardening)
     if path in ADMIN_PAGES_UNAUTH:
-        return httpx.Response(303, headers={"location": "/login"})
+        return httpx.Response(303, headers=hardening | {"location": "/login"})
     if path in ("/v1/models", "/admin/api/v1/me", "/admin/api/v1/settings"):
-        return httpx.Response(401, json={"error": {"code": "missing_key"}})
+        return httpx.Response(401, json={"error": {"code": "missing_key"}}, headers=hardening)
     if path.startswith("/static/") and path != "/static/%2e%2e/":
-        return httpx.Response(404, json={"detail": "Not Found"})
+        return httpx.Response(404, json={"detail": "Not Found"}, headers=hardening)
     if path == "/static/%2e%2e/":
-        return httpx.Response(200, text=APP_PAGE)  # normalises back to `/`
-    return httpx.Response(404, json={"detail": "Not Found"})
+        return httpx.Response(200, text=APP_PAGE, headers=hardening)  # normalises back to `/`
+    return httpx.Response(404, json={"detail": "Not Found"}, headers=hardening)
 
 
 def _run(handler, **kwargs: object) -> tuple[int, str]:
@@ -274,6 +293,62 @@ def test_an_instance_that_cannot_be_reached_is_not_a_pass(capsys):
     code, _ = _run(refusing)
     assert code == 1
     assert "cannot reach" in capsys.readouterr().out
+
+
+# --------------------------------------------------------------------------- #281: the header half
+def _stripped(request: httpx.Request) -> httpx.Response:
+    """A front end that answers every path correctly and adds none of the hardening headers."""
+    resp = _router_handler(request)
+    for name, _ in required_headers(request.url.raw_path.decode("ascii").split("?")[0]):
+        resp.headers.pop(name, None)
+    return resp
+
+
+def test_a_deployment_without_the_hardening_headers_is_a_finding(capsys):
+    """Statuses alone cannot prove the router is what answered — a proxy answers them too (#281).
+
+    This is the half a pytest battery structurally cannot check: the app always sends these headers, so
+    asserting them against `app` proves only the app. In front of a deployment sits nginx or caddy, which
+    answers `/.env`, `/docs` and even a refusal itself with its own response and its own headers.
+    """
+    code, json_text = _run(_stripped, head_pass=False)
+    assert code == 2, json_text
+    record = json.loads(json_text)
+    assert record["result"] == "FAIL"
+    assert "header-missing" in record["verdicts"]
+    # Every response this run sees is missing them, not one straggler — a single missing row would mean
+    # the middleware covers some surfaces and not others, which is the failure shape #281 was filed on.
+    assert record["verdicts"]["header-missing"] == record["requests"]
+    report = capsys.readouterr().out
+    assert "header-missing" in report
+    assert "x-content-type-options" in report and "cache-control" in report
+    assert "not the router's header set" in report, "the row must say what a bare response means"
+
+
+def test_a_rewritten_header_is_a_finding_too():
+    """A proxy that weakens a value has broken the control while leaving the header present."""
+    def weakened(request: httpx.Request) -> httpx.Response:
+        resp = _router_handler(request)
+        resp.headers["cache-control"] = "public, max-age=3600"
+        resp.headers["x-frame-options"] = "SAMEORIGIN"
+        return resp
+
+    row = classify("GET", "/servers", 303, "", dict(weakened(httpx.Request("GET", "http://r/servers")).headers))
+    assert row.verdict == "header-missing"
+    assert row.finding
+    assert "cache-control=public, max-age=3600" in row.detail
+    assert "x-frame-options=SAMEORIGIN" in row.detail
+
+
+def test_static_assets_are_not_flagged_for_cache_control():
+    """`/static` is exempt from `no-store` (#281), so a cached asset is not a finding.
+
+    Without this, the exemption in the middleware would read as a failure on every live run, and the
+    tempting fix would be to delete the exemption — which is a worse deployment, not a better one.
+    """
+    assert headers_missing("/static/style.css", _router_headers("/static/style.css")) == []
+    row = classify("GET", "/static/style.css", 200, CSS, _router_headers("/static/style.css"))
+    assert row.verdict == "ok", row.detail
 
 
 def test_extra_paths_are_probed_and_the_head_pass_can_be_skipped(capsys):

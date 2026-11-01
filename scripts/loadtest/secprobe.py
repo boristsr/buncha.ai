@@ -29,6 +29,9 @@ What a run answers, per path:
                     path itself, which is precisely the failure this mode exists to catch
     control-missing a control path (/healthz, /static/style.css, /openapi.json, …) that did not answer
                     as itself, which is how a blanket-404 proxy would fake a clean battery
+    header-missing  a response that otherwise reads correctly but carries none of the browser-facing
+                    hardening headers #281 ships — the half only a live run can check, since a proxy
+                    answering these paths itself decides the headers
     unexpected-status / server-error  a status the router never answers for that path
     unreachable     the transport failed — tallied as a finding, so a run that did not happen cannot
                     read as a pass
@@ -39,10 +42,13 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
 import httpx
+
+from llm_router.security_headers import required_headers
 
 from .commands import _col, _header
 
@@ -143,7 +149,7 @@ _MAX_SCANNED_BYTES = 400_000
 # Verdicts that mean the pass did not hold, and therefore decide the exit code.
 FINDING_VERDICTS = frozenset({
     "config-leak", "disclosure", "unexpected-200", "control-missing", "unexpected-status",
-    "server-error", "unreachable",
+    "server-error", "unreachable", "header-missing",
 })
 
 
@@ -171,6 +177,25 @@ def _is_app_page(body: str) -> bool:
     return _APP_PAGE_MARKER in body
 
 
+def headers_missing(path: str, headers: Mapping[str, str]) -> list[str]:
+    """The hardening headers this path must carry and does not, or carries with another value (#281).
+
+    `required_headers` is the middleware's own list, imported rather than copied: a header added for a
+    live run is then asserted against the app too, exactly as the path lists above are (#195's rule that
+    one list owns both passes). A mismatch is reported as well as an absence, because a proxy that
+    rewrites `cache-control` or `x-frame-options` on the way through has weakened the control while
+    leaving the header present.
+    """
+    absent: list[str] = []
+    for name, want in required_headers(path):
+        got = headers.get(name)
+        if got is None:
+            absent.append(name)
+        elif got != want:
+            absent.append(f"{name}={got}")
+    return absent
+
+
 def _hit(body: str) -> tuple[str, str] | None:
     """The first leak signature in a body, as `(verdict, what it looks like)`, or None.
 
@@ -193,11 +218,18 @@ def _hit(body: str) -> tuple[str, str] | None:
     return None
 
 
-def classify(method: str, path: str, status: int, body: str) -> ProbeRow:
+def classify(method: str, path: str, status: int, body: str,
+             headers: dict[str, str] | None = None) -> ProbeRow:
     """The verdict for one response, independent of how it was obtained (so tests can drive it directly).
 
     A HEAD has no body, so its verdict is the status alone — which is still the meaningful half: a proxy
     that serves `/.env` answers 200 to HEAD too.
+
+    `headers` is optional because the body verdicts stand on their own: a proxy that serves `.env` is
+    caught whatever it does with headers, and a header verdict must never hide a leak. When headers are
+    given, a refusal that is otherwise fine but carries no hardening headers (#281) is reported — that
+    is the half only a live run can check, because a reverse proxy in front of the router answers these
+    paths itself and may add nothing.
     """
     if status >= 500:
         return ProbeRow(path, method, status, "server-error",
@@ -209,9 +241,9 @@ def classify(method: str, path: str, status: int, body: str) -> ProbeRow:
     expected = _expected_status(path)
     if status == 200:
         if _is_app_page(body):
-            return ProbeRow(path, method, status, "app-page", "the app's own page")
+            return _header_verdict(path, method, status, headers, "app-page", "the app's own page")
         if expected is not None and 200 in expected:
-            return ProbeRow(path, method, status, "ok", "expected surface")
+            return _header_verdict(path, method, status, headers, "ok", "expected surface")
         return ProbeRow(path, method, status, "unexpected-200",
                         "something served a body where the router serves no file")
     if expected is not None and status not in expected:
@@ -219,8 +251,22 @@ def classify(method: str, path: str, status: int, body: str) -> ProbeRow:
                         f"this path must answer as itself ({expected}) — otherwise the battery below "
                         "could pass only because everything 404s")
     if status in (404, 405, 401, 403, 301, 302, 303, 307, 308):
-        return ProbeRow(path, method, status, "ok", "")
+        return _header_verdict(path, method, status, headers, "ok", "")
     return ProbeRow(path, method, status, "unexpected-status", f"unexpected status {status}")
+
+
+def _header_verdict(path: str, method: str, status: int, headers: dict[str, str] | None,
+                    verdict: str, detail: str) -> ProbeRow:
+    """Keep the body verdict, and name missing hardening headers on top of it (#281)."""
+    if headers is None:
+        return ProbeRow(path, method, status, verdict, detail)
+    missing = headers_missing(path, headers)
+    if not missing:
+        return ProbeRow(path, method, status, verdict, detail)
+    note = f"{detail} " if detail else ""
+    return ProbeRow(path, method, status, "header-missing",
+                    f"{note}{' '.join(missing)} — a proxy answering this path is not the router's "
+                    "header set")
 
 
 def _expected_status(path: str) -> tuple[int, ...] | None:
@@ -259,6 +305,8 @@ async def cmd_secprobe(
          "every public page and every admin page as an unauthenticated visitor sees it",
          "control paths that must answer as themselves, so a proxy that 404s everything cannot "
          "read as a clean pass",
+         "the browser-facing hardening headers #281, on every response this run sees — including the "
+         "refusals, where a proxy's own 404 page answers with none of them",
          "error envelopes scanned for traceback frames and absolute paths, not only for file contents"],
         ["no client key is used and no inference is requested: GET and HEAD only (#195), which is why "
          "this mode is exempt from the load tool's own-fleet rule (AGENTS.md)",
@@ -293,7 +341,7 @@ async def cmd_secprobe(
                 resp = await http.request(method, path)
             except httpx.HTTPError as exc:
                 return ProbeRow(path, method, 0, "unreachable", f"{type(exc).__name__}: {exc}")
-            return classify(method, path, resp.status_code, _body_text(resp.content))
+            return classify(method, path, resp.status_code, _body_text(resp.content), resp.headers)
 
         print("\n--- scraper battery ---")
         for path in scraper:

@@ -46,6 +46,7 @@ from .routing.log_writer import flush_logs, init_log_queue, log_writer_loop
 from .routing.metrics import metrics_snapshot_loop
 from .routing.pins import pin_table
 from .schema_gate import ensure_schema
+from .security_headers import SecurityHeaders
 from .settings_runtime import load_runtime_settings
 from .tunnel import endpoint as tunnel_endpoint
 from .tunnel.protocol import MAX_MESSAGE_BYTES
@@ -208,6 +209,12 @@ def create_app() -> FastAPI:
     # Pure ASGI rather than BaseHTTPMiddleware, so streaming responses are left alone (monitor/slow_log.py).
     app.add_middleware(SlowResponseLog)
 
+    # Browser-facing hardening headers (#281): added last so this is the outermost layer and every
+    # response leaves with them — pages, /v1, the admin API, /static, the docs pages, the health
+    # endpoints and the error envelope. One place, because a header written per route is a header the
+    # next router forgets.
+    app.add_middleware(SecurityHeaders)
+
     @app.get("/healthz")
     async def healthz():
         return {"status": "ok"}
@@ -269,6 +276,11 @@ def serve() -> None:
         # `llm_agent/client.py:118`, which is not a boundary because a hand-written agent chooses its
         # own framing. Naming the constant here makes the protocol the single source of the limit.
         ws_max_size=MAX_MESSAGE_BYTES,
+        # #281: no `server: uvicorn` banner on any response. It is only a software-and-release
+        # advertisement, but it is also the header that tells a stranger which software to go hunting
+        # for. `access_log` is deliberately left at its default — that log is the operational log and
+        # the mechanism #269 is about, so turning the banner off must not silently turn logging off.
+        server_header=False,
     )
 
 
