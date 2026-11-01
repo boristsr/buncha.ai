@@ -124,9 +124,11 @@ pass never depends on minting a credential against the instance under test. Its 
 to the battery), `--no-head`, and `--json-out PATH`.
 
 Stress:   `--requests N` (default 200)  `--concurrency N` (default 16)
+          `--seed N` (#250): fix the random picks — see "Repeating a run" below
           `--stream-pct PCT` (#126): ~PCT% of chat requests ride SSE, the rest JSON
           `--bare-pct PCT` (#200): ~PCT% of requests address the model bare (unqualified)
 Soak:     `--duration SECONDS` (default 3600 = 1h)  `--concurrency N` (default 8)
+          `--seed N` (#250): fix the random picks — see "Repeating a run" below
           `--report-interval SECONDS` (default 30)  `--delay SECONDS` (per-request rate limiter)
           `--failfast-after N` (default 8)  `--failfast-timeout SECONDS` (default 70 — above the
           router's 60s queue timeout, #134)  `--stream-stall-timeout SECONDS` (default 30; 0 disables)
@@ -136,6 +138,7 @@ Soak:     `--duration SECONDS` (default 3600 = 1h)  `--concurrency N` (default 8
           `--stream-pct PCT` (#126): ~PCT% of chat requests ride SSE, the rest JSON
           `--bare-pct PCT` (#200): ~PCT% of requests address the model bare (unqualified)
 Batchsoak: `--duration SECONDS` (default 3600 = 1h)  `--concurrency N` (default 2 sticky workers)
+          `--seed N` (#250): fix the random picks — see "Repeating a run" below
           `--delay SECONDS` (default 6, per-worker floor)  `--jitter SECONDS` (default 4 added at random)
           `--sticky-min/--sticky-max N` (default 15..28 requests per model phase)  `--max-tokens N` (default 24)
           `--no-warmup`  `--burst-every SECONDS` (default 300; 0 disables)  `--burst-k N` (default 4)
@@ -154,6 +157,7 @@ Batchsoak: `--duration SECONDS` (default 3600 = 1h)  `--concurrency N` (default 
           `--lane-pin qualified|bare` (#200): the id form inside those lanes — `qualified` (default)
           holds a lane to its server and ignores `--bare-pct`, `bare` mixes forms inside lanes
 Random:   `--iterations N` (default 50)  `--report-every N` (default 10)
+          `--seed N` (#250): fix the random picks — see "Repeating a run" below
 Features: `--feature short|long|image|tools|queue` (repeatable; default: all five)
           `--context-tokens N` (default 2048)  `--parallel N` (default 8, queue mode)
 Reasoning: `--question TEXT` (fixed multi-step word problem by default)
@@ -164,6 +168,41 @@ Realtime:  `--turns N` (default 2 — comparison turns per model, per style)
            `--duration SECONDS` (default 30 — window the sessions are held open)
            `--max-tokens N` (default 128 — output cap applied *identically* to all three styles;
            large enough that reasoning engines reach visible output, small enough to bound each turn)
+           There is no `--seed` here and none is needed: this mode asks the same question in the same
+           order at the same cap (#97's discipline), so it draws nothing to reproduce.
+
+## Repeating a run (`--seed`, #250)
+
+`random`, `stress`, `soak` and `batchsoak` pick models at random, and until #250 had no way to be given a
+seed: two runs of the same command against the same router drew different sequences, so a report could not
+be re-run and compared, and "run this and you get what I got" was not sayable.
+
+`--seed N` fixes the sequence. It covers everything a run draws from one generator — model and lane picks,
+the sticky phase lengths, the `--jitter` gaps, the `--stream-pct` and `--bare-pct` coin flips, the burst
+targets — so the same command with the same seed over the same model surface issues the same requests.
+
+```text
+python -m scripts.loadtest batchsoak --duration 900 --concurrency 2 --seed 4242
+=== Batch-affinity soak — 12 model(s) (11 chat, 1 embedding), 2 sticky worker(s), 900s ===
+  - seed: 4242 — re-run the same command with --seed 4242 for the same pick sequence
+```
+
+Two things about that header line:
+
+* It is printed **whether or not you passed a seed**. `seed: none` in a report means the sequence was not
+  fixed, so that report is not comparable with another one — which is the state a report used to leave
+  unreadable.
+* The seed is not a guarantee of an identical report. Which *answers* arrive still depends on the router's
+  queues and the engines' state; a seed fixes the offered load, and that is what makes two runs comparable
+  at all. A run whose request count differs (a machine busy elsewhere, an engine that answered slower)
+  consumed a different slice of the same sequence.
+
+**The default stays unseeded on purpose.** A soak exists to sample the machine, not to measure one fixed
+sequence, and quietly defaulting to a seed would make every soak report the same draw. Pass the flag when
+you want reproducibility and quote the number the header printed.
+
+`list`, `probe`, `features`, `reasoning`, `realtime` and `secprobe` have no `--seed`: they draw nothing, and
+a flag they could not honour would read like a reproducibility knob that silently does nothing.
 
 ## Reading the reports
 

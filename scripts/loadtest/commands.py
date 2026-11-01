@@ -340,6 +340,20 @@ def _hist(counter: Counter) -> str:
     return ", ".join(f"{key}={val}" for key, val in counter.most_common())
 
 
+def _seed_note(seed: int | None) -> str:
+    """The header sentence that makes one report comparable with another (#250).
+
+    A soak judges a change — a routing tweak, a queue depth, a new server. If the two runs drew
+    different pick sequences, their reports differ for reasons that have nothing to do with the change,
+    so the sequence has to be nameable: the number here is exactly what `--seed` takes. An unseeded run
+    says so in the same place, because a report that does not mention a seed reads like a reproducible
+    one and is not.
+    """
+    if seed is None:
+        return "seed: none — this run's pick sequence will not repeat (pass --seed N to fix it)"
+    return f"seed: {seed} — re-run the same command with --seed {seed} for the same pick sequence"
+
+
 def _header(title: str, features: list[str], did: list[str]) -> None:
     print(f"\n=== {title} ===")
     print("FEATURE(S) EXERCISED:")
@@ -433,7 +447,7 @@ async def _probe_one(client: RouterClient, spec: ModelSpec, prompt: str, stream:
 
 async def cmd_random(
     client: RouterClient, *, iterations: int, prompt: str, stream: bool, report_every: int,
-    model_filter: str | None = None,
+    model_filter: str | None = None, seed: int | None = None,
 ) -> int:
     models = _select(await client.list_models(), model_filter)
     if not models:
@@ -443,10 +457,11 @@ async def cmd_random(
         "Random probe — random models, random route",
         ["random model selection across the advertised surface", "chat + embeddings routes",
          "routing / model-id resolution for namespaced ids"],
-        [f"{iterations} iterations, each picks a uniformly random advertised model and sends one request"],
+        [_seed_note(seed),
+         f"{iterations} iterations, each picks a uniformly random advertised model and sends one request"],
     )
     stats = Stats()
-    rng = random.Random()
+    rng = random.Random(seed)
     for i in range(iterations):
         spec = rng.choice(models)
         outcome = await client.send(spec, prompt=prompt, stream=stream)
@@ -464,12 +479,13 @@ async def cmd_random(
 async def cmd_stress(
     client: RouterClient, *, requests: int, concurrency: int, prompt: str, stream: bool,
     model_filter: str | None = None, stream_pct: float | None = None, bare_pct: float | None = None,
+    seed: int | None = None,
 ) -> int:
     models = _select(await client.list_models(), model_filter)
     if not models:
         print("no models advertised for this key")
         return 1
-    rng = random.Random()
+    rng = random.Random(seed)
     mix = TransportMix(stream_pct if stream_pct is not None else (100.0 if stream else 0.0), rng)
     forms = IdFormMix(bare_pct or 0.0, rng)  # #200: --bare-pct sends the unqualified id form
     _header(
@@ -480,7 +496,8 @@ async def cmd_stress(
          (f"bare model-id resolution ({forms.pct:.0f}% of requests): a bare id matches every authorized "
           "server hosting it, then a uniquely-named virtual profile" if forms.pct > 0
           else "namespaced model-id resolution only (advertised ids)")],
-        [f"{requests} total requests dispatched as asyncio tasks, capped to {concurrency} concurrent in-flight "
+        [_seed_note(seed),  # #250: the number another run needs to draw the same picks
+         f"{requests} total requests dispatched as asyncio tasks, capped to {concurrency} concurrent in-flight "
          f"requests over a single shared {concurrency}-connection client (so keep-alive reuse is exercised); "
          "a route-shape rejection is retried on the alternate route, so throughput reflects engine "
          "behaviour rather than probe mismatches; an availability refusal is booked as-is and never "
@@ -524,7 +541,7 @@ async def cmd_soak(
     report_interval: float, delay: float, model_filter: str | None = None,
     failfast_after: int = 8, failfast_timeout: float = 70.0,
     cool_off: float = 60.0, cool_off_after: int = 3, cool_off_max: float = 900.0,
-    stream_pct: float | None = None, bare_pct: float | None = None,
+    stream_pct: float | None = None, bare_pct: float | None = None, seed: int | None = None,
 ) -> int:
     try:
         models = _select(await client.list_models(), model_filter)
@@ -535,7 +552,7 @@ async def cmd_soak(
         print("no models advertised for this key")
         return 1
     stats = Stats()
-    rng = random.Random()
+    rng = random.Random(seed)
     # #126: per-request transport choice; pct None → the legacy all-or-nothing `stream` flag.
     mix = TransportMix(stream_pct if stream_pct is not None else (100.0 if stream else 0.0), rng)
     forms = IdFormMix(bare_pct or 0.0, rng)  # #200: --bare-pct sends the unqualified id form
@@ -549,7 +566,8 @@ async def cmd_soak(
           "profile-by-bare-name, and engine ids containing a slash" if forms.pct > 0
           else "namespaced model-id resolution only (advertised ids)"),
          "engine-outage resilience: the run reaches its duration even when part of the fleet dies"],
-        [f"{concurrency} concurrent workers send request-after-request on random models until the time limit",
+        [_seed_note(seed),  # #250: the number another run needs to draw the same picks
+         f"{concurrency} concurrent workers send request-after-request on random models until the time limit",
          "each pick uses the chat/embeddings route-flip fallback, so a route-shape mismatch is retried "
          "and 4xx probe mismatches are separated from 5xx router faults in the final attribution; "
          "availability refusals are booked once and never re-offered (#214), so the run's refusal count "

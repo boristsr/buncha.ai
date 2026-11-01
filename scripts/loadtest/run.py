@@ -41,6 +41,25 @@ def _pct_arg(text: str) -> float:
     return value
 
 
+def _add_seed(parser: argparse.ArgumentParser) -> None:
+    """`--seed` (#250), added only to the modes that actually draw.
+
+    Absent keeps the behaviour every run has always had — an unseeded `random.Random()`, so a soak
+    samples the machine rather than one sequence. Present fixes the pick sequence, which is what makes
+    two reports comparable and lets someone reproduce a failure ("run this and you get what I got"):
+    the header prints the seed, and pasting that number back draws the same picks over the same surface.
+
+    Modes that never draw (`realtime` asks for the same prompt at the same cap in the same order; `list`,
+    `probe`, `features`, `reasoning`, `secprobe` do likewise) deliberately have no such flag — a seed
+    they could not honour would read like a reproducibility knob that silently does nothing.
+    """
+    parser.add_argument(
+        "--seed", type=int, default=None, metavar="N",
+        help="fix the random picks so this run can be repeated and its report compared (#250). "
+             "Absent keeps today's unseeded draw; the seed is echoed in the report header",
+    )
+
+
 def _build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--base-url", default=os.environ.get("LLM_ROUTER_BASE_URL", DEFAULT_BASE_URL))
@@ -67,10 +86,12 @@ def _build_parser() -> argparse.ArgumentParser:
     p_random = sub.add_parser("random", parents=[common], help="random probe: random model each iteration")
     p_random.add_argument("--iterations", type=int, default=50)
     p_random.add_argument("--report-every", type=int, default=10)
+    _add_seed(p_random)
 
     p_stress = sub.add_parser("stress", parents=[common], help="concurrency stress across the model surface")
     p_stress.add_argument("--requests", type=int, default=200)
     p_stress.add_argument("--concurrency", type=int, default=16)
+    _add_seed(p_stress)
     p_stress.add_argument(
         "--stream-pct", type=_pct_arg, default=None, metavar="PCT",
         help="mixed transport run (#126): ~PCT%% of chat requests ride SSE, the rest JSON (embeddings are "
@@ -129,6 +150,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_soak = sub.add_parser("soak", parents=[common], help="long soak with periodic stability summaries")
     p_soak.add_argument("--duration", type=float, default=3600.0, help="seconds to keep loading (default 1h)")
+    _add_seed(p_soak)
     p_soak.add_argument("--concurrency", type=int, default=8)
     p_soak.add_argument(
         "--stream-pct", type=_pct_arg, default=None, metavar="PCT",
@@ -174,6 +196,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="batch-affinity soak for single-model-mode servers: sticky model phases, warm-up sweep, "
              "periodic gate-collision bursts, quiet drain, opt-in per-server attribution",
     )
+    _add_seed(p_batch)
     p_batch.add_argument("--duration", type=float, default=3600.0, help="seconds to keep loading (default 1h)")
     p_batch.add_argument("--concurrency", type=int, default=2, help="steady sticky workers (default 2)")
     p_batch.add_argument(
@@ -311,13 +334,13 @@ async def _dispatch(client: RouterClient, args: argparse.Namespace, json_file: A
     if args.command == "random":
         return await cmd_random(
             client, iterations=args.iterations, prompt=args.prompt, stream=args.stream,
-            report_every=args.report_every, model_filter=args.filter,
+            report_every=args.report_every, model_filter=args.filter, seed=args.seed,
         )
     if args.command == "stress":
         return await cmd_stress(
             client, requests=args.requests, concurrency=args.concurrency,
             prompt=args.prompt, stream=args.stream, model_filter=args.filter,
-            stream_pct=args.stream_pct, bare_pct=args.bare_pct,
+            stream_pct=args.stream_pct, bare_pct=args.bare_pct, seed=args.seed,
         )
     if args.command == "features":
         return await cmd_features(
@@ -340,7 +363,7 @@ async def _dispatch(client: RouterClient, args: argparse.Namespace, json_file: A
             model_filter=args.filter, failfast_after=args.failfast_after,
             failfast_timeout=args.failfast_timeout, cool_off=args.cool_off,
             cool_off_after=args.cool_off_after, cool_off_max=args.cool_off_max,
-            stream_pct=args.stream_pct, bare_pct=args.bare_pct,
+            stream_pct=args.stream_pct, bare_pct=args.bare_pct, seed=args.seed,
         )
     if args.command == "batchsoak":
         sampler = (
@@ -360,6 +383,7 @@ async def _dispatch(client: RouterClient, args: argparse.Namespace, json_file: A
             stream_pct=args.stream_pct, bare_pct=args.bare_pct,
             retry_after_max=args.retry_after_max,
             per_server_concurrency=args.per_server_concurrency, lane_pin=args.lane_pin,
+            seed=args.seed,
         )
     return 2
 

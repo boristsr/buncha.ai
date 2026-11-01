@@ -69,7 +69,16 @@ from typing import Any
 import httpx
 
 from .client import ModelSpec, Outcome, RouterClient, percentile
-from .commands import IdFormMix, Stats, TransportMix, TransportStats, _header, _select, cool_window
+from .commands import (
+    IdFormMix,
+    Stats,
+    TransportMix,
+    TransportStats,
+    _header,
+    _seed_note,
+    _select,
+    cool_window,
+)
 
 WARM_PROMPT = "warm"
 
@@ -213,6 +222,7 @@ async def cmd_batchsoak(
     sampler: object | None = None, json_file: Any | None = None,
     stream_pct: float | None = None, bare_pct: float | None = None,
     retry_after_max: float = 30.0, per_server_concurrency: int = 0, lane_pin: str = "qualified",
+    seed: int | None = None,
 ) -> int:
     try:
         models = _select(await client.list_models(), model_filter)
@@ -235,7 +245,7 @@ async def cmd_batchsoak(
     workers_per_lane = per_server_concurrency if lanes else concurrency
     workers_total = workers_per_lane * len(lanes) if lanes else concurrency
 
-    rng = random.Random()
+    rng = random.Random(seed)
     # #126: per-request transport choice; pct None → the legacy all-or-nothing `stream` flag.
     mix = TransportMix(stream_pct if stream_pct is not None else (100.0 if stream else 0.0), rng)
     # #200: inside fairness lanes the bare form cannot pin a lane's server (a bare id may be served by
@@ -277,7 +287,8 @@ async def cmd_batchsoak(
           "server advertising the most ids no longer receives the most load") if lanes else
          "offered load follows the shared worker pool across the whole surface (the id-count skew "
           "this mode exists to remove; pass --fair-server for per-server fairness)"],
-        ["warm-up: one sequential request per model before the timed phase (skipped with --no-warmup)",
+        [_seed_note(seed),  # #250: the number another run needs to draw the same picks
+         "warm-up: one sequential request per model before the timed phase (skipped with --no-warmup)",
          f"each worker stays on one model for {sticky_min}..{sticky_max} requests, then switches",
          f"burst of {burst_k} concurrent requests on distinct models every {burst_every:.0f}s "
          "(0 disables), colliding with whatever is served",
