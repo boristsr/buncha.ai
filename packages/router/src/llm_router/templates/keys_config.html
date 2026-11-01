@@ -47,27 +47,8 @@
 
   <p><a href="/keys">&larr; Client Keys</a></p>
 
-  <script>
-    // Copy a whole snippet to the clipboard (#123); select the block where unsupported.
-    document.querySelectorAll('.copy-btn').forEach(function (btn) {
-      btn.addEventListener('click', function () {
-        var block = document.getElementById(btn.getAttribute('data-copy-target'));
-        if (!block) return;
-        function flashBtn() {
-          var prev = btn.textContent;
-          btn.textContent = 'Copied';
-          setTimeout(function () { btn.textContent = prev; }, 1200);
-        }
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-          navigator.clipboard.writeText(block.innerText).then(flashBtn, function () {});
-        } else {
-          var range = document.createRange();
-          range.selectNodeContents(block);
-          var sel = window.getSelection();
-          sel.removeAllRanges();
-          sel.addRange(range);
-        }
-      });
-    });
-  </script>
+  {# #281: the copy button is wired by /static/ui.js (#123), mounted for every page in base.html.
+     This page used to carry its own copy of that script — the same clipboard-with-select-fallback
+     the model browser had — and a strict `script-src 'self'` refuses an inline block, so the two
+     copies became one and it moved out. #}
 {% endblock %}

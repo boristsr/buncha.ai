@@ -7,6 +7,10 @@ These tests pin the server side of that contract: the bootstrap runs before the 
 the page never flashes, the toggle control is rendered on every page with its cycle wiring, the
 CSS encodes all three tiers, and the colors that used to hardcode dark assumptions are
 tokenized so the light palette can override them.
+
+Both scripts were inline blocks until #281 moved them into ``/static``, so the two halves of the
+contract are asserted where they now live: the page for the load order (which is the no-flash
+behaviour) and the served files for the code itself.
 """
 from __future__ import annotations
 
@@ -22,14 +26,20 @@ def test_theme_contract() -> None:
         html = page.text
 
         # Bootstrap resolves the stored theme before the stylesheet is applied (no flash) and
-        # flags the document html.js so CSS reveals the toggle control.
-        assert html.index("lr-theme") < html.index("/static/style.css")
-        assert 'document.documentElement.classList.add("js")' in html
+        # flags the document html.js so CSS reveals the toggle control. #281 moved it out of the
+        # template, so what the page owns is the load order — that order *is* the behaviour, since a
+        # script blocks parsing where it sits and the theme must be set before the CSS is applied.
+        assert html.index("/static/theme.js") < html.index("/static/style.css")
+        bootstrap = c.get("/static/theme.js").text
+        assert 'localStorage.getItem("lr-theme")' in bootstrap
+        assert 'document.documentElement.classList.add("js")' in bootstrap
         # The control is server-rendered in the base topbar (every page, public ones too) ...
         assert 'id="theme-toggle"' in html
-        # ... with its Auto -> Light -> Dark cycle wiring shipped in the page.
-        assert 'localStorage.setItem("lr-theme"' in html
-        assert 'removeAttribute("data-theme")' in html
+        # ... with its Auto -> Light -> Dark cycle wiring shipped by base.js, loaded with the rest of
+        # the chrome on every page.
+        chrome = c.get("/static/base.js").text
+        assert 'localStorage.setItem("lr-theme"' in chrome
+        assert 'removeAttribute("data-theme")' in chrome
 
         css = c.get("/static/style.css").text
         # All three resolution tiers are encoded: the dark default, the media-query

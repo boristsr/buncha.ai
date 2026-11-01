@@ -203,6 +203,12 @@ def _wire_ids(client: TestClient, key: str, *, anthropic: bool = False) -> set[s
 
 # --------------------------------------------------------------------------- page reading helpers
 def _section(html: str, heading: str, ends_at: str) -> str:
+    """One `<h2>` section, cut at `ends_at`.
+
+    The Virtual profiles section is cut at `</main>` because it is the last one on the page: what used
+    to end it was the page's own copy script, and #281 moved that into `/static`, so it is no longer
+    part of the rendered HTML.
+    """
     start = html.find(f"<h2>{heading}")
     assert start != -1, f"missing heading {heading}"
     end = html.find(ends_at, start + 1)
@@ -217,7 +223,7 @@ def _copyable_ids(fragment: str) -> set[str]:
 def _requestable_ids(html: str) -> set[str]:
     """Every id the page offers to copy: the concrete rows plus the profile ids listed beside them."""
     concrete = _section(html, "Requestable now", "<h2>Bare model ids")
-    pools = _section(html, "Virtual profiles", "<script>")
+    pools = _section(html, "Virtual profiles", "</main>")
     return _copyable_ids(concrete) | _copyable_ids(pools)
 
 
@@ -508,7 +514,7 @@ def test_the_messages_view_says_a_pool_still_resolves_on_that_wire():
         _seed_model(sid, f"served-{tag}")
         _seed_profile(_admin_id(), f"alias-{tag}", [f"mb-pool-{tag}/served-{tag}"])
 
-        pools = _section(c.get("/models?protocol=anthropic").text, "Virtual profiles", "<script>")
+        pools = _section(c.get("/models?protocol=anthropic").text, "Virtual profiles", "</main>")
         assert "gap in the listing, not in the wire" in pools
         assert "resolves through the same protocol-filtered path" in pools
         assert "lists concrete engine models only" in pools, "the old true sentence still has to be true"
@@ -524,6 +530,6 @@ def test_the_profile_id_column_says_the_router_answers_it_on_either_door():
         _seed_model(sid, f"served-{tag}")
         _seed_profile(_admin_id(), f"tip-{tag}", [f"mb-tip-{tag}/served-{tag}"])
 
-        pools = _section(c.get("/models").text, "Virtual profiles", "<script>")
+        pools = _section(c.get("/models").text, "Virtual profiles", "</main>")
         assert "no engine answers it" not in pools
         assert "the router answers it on either door" in pools

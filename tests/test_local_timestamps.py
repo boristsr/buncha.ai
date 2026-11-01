@@ -2,8 +2,9 @@
 
 The server renders every timestamp as ``<time class="ts" datetime="<ISO-UTC>">`` with a UTC
 fallback, and ships a script that rewrites each to the viewer's local time. These tests assert
-the server side of that contract: the machine-readable UTC attribute (with an explicit offset)
-and the localization script are present in the rendered pages.
+the server side of that contract: the machine-readable UTC attribute (with an explicit offset) is
+present in the rendered pages, and the localization script ships in the file #281 moved it into
+(``/static/base.js``) rather than in the page.
 """
 from __future__ import annotations
 
@@ -85,10 +86,12 @@ def test_request_log_emits_localizable_utc_timestamps():
         _login(c)
         page = c.get("/requests?window=1")
         assert page.status_code == 200
-        # A machine-readable UTC stamp the browser can localize, plus the localization script.
+        # A machine-readable UTC stamp the browser can localize, plus the localization script. #281
+        # moved that script out of `base.html` into /static/base.js — the page's job is the attribute,
+        # the file's job is the wiring, so each is asserted where it now lives.
         assert 'class="ts" datetime="' in page.text
         assert ISO_UTC.search(page.text), "expected an ISO-8601 UTC datetime attribute"
-        assert 'querySelectorAll("time.ts")' in page.text  # base.html localization script shipped
+        assert 'querySelectorAll("time.ts")' in c.get("/static/base.js").text
 
 
 def test_dashboard_and_keys_pages_localize_timestamps():

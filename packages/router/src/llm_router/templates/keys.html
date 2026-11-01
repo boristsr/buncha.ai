@@ -80,7 +80,7 @@
             <td>
               <a href="/keys/{{ k.id }}/config">Config</a>
               <form method="post" action="/keys/{{ k.id }}/revoke" class="inline"
-                    onsubmit="return confirm('Revoke {{ k.name }}?');">
+                    data-confirm="Revoke {{ k.name }}?">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                 <button type="submit" class="link danger">Revoke</button>
               </form>

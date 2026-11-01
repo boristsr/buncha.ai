@@ -287,5 +287,6 @@ def test_consistent_action_row_buttons():
     assert ">Regenerate token<" in window
     assert 'class="inline server-delete"' in window   # the destructive action is separated…
     assert 'class="btn-danger"' in window and ">Delete server<" in window
-    assert "confirm('Delete server actions140-srv?" in window  # …and confirmation-gated
+    assert 'data-confirm="Delete server actions140-srv?' in window  # …and confirmation-gated (#281:
+    # the prose is markup now, not a string inside an inline `onsubmit` handler)
     assert 'class="link' not in window  # no bare-link action buttons left on an owned card

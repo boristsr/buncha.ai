@@ -119,18 +119,24 @@ def test_settings_page_is_grouped_into_section_cards():
 
 def test_settings_page_has_floating_save_bar():
     """#74: the settings form ships a floating Save bar (hidden until a change) plus the
-    change-detection script, while keeping the inline Save button for the no-JS path."""
+    change-detection script, while keeping the inline Save button for the no-JS path.
+
+    #281 moved the wiring out of the page into `/static/settings.js`, so the bar is asserted as
+    markup here and as code in the file that drives it.
+    """
     _ensure_admin()
     with TestClient(app) as c:
         _login(c)
         page = c.get("/settings")
+        wiring = c.get("/static/settings.js").text
     assert page.status_code == 200
     # The floating bar is present but hidden until JS reveals it on a change.
     assert 'class="save-bar" id="save-bar" hidden' in page.text
+    assert 'src="/static/settings.js"' in page.text
     # Change-detection wiring: reveal the bar on input/change of the settings form.
-    assert "getElementById('save-bar')" in page.text
-    assert "addEventListener('input', markDirty)" in page.text
-    assert "addEventListener('change', markDirty)" in page.text
+    assert 'getElementById("save-bar")' in wiring
+    assert "addEventListener(\"input\", markDirty)" in wiring
+    assert "addEventListener(\"change\", markDirty)" in wiring
     # The inline Save button (no-JS path) is still there, alongside the floating one.
     assert page.text.count(">Save settings<") >= 2
 

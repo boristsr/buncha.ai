@@ -247,29 +247,7 @@
     {% endif %}
   {% endif %}
 
-  <script>
-    // Copy a model id to the clipboard; fall back to selecting the cell where unsupported.
-    document.querySelectorAll('.copy-btn').forEach(function (btn) {
-      btn.addEventListener('click', function () {
-        var text = btn.getAttribute('data-copy');
-        function flash() {
-          var prev = btn.textContent;
-          btn.textContent = 'Copied';
-          setTimeout(function () { btn.textContent = prev; }, 1200);
-        }
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-          navigator.clipboard.writeText(text).then(flash, function () {});
-        } else {
-          var code = btn.closest('tr').querySelector('code');
-          if (code) {
-            var range = document.createRange();
-            range.selectNodeContents(code);
-            var sel = window.getSelection();
-            sel.removeAllRanges();
-            sel.addRange(range);
-          }
-        }
-      });
-    });
-  </script>
+  {# #281: the copy button is wired by /static/ui.js, mounted for every page in base.html. This page
+     had its own copy of the same clipboard-with-select-fallback script that keys_config.html had;
+     the two are one now, and a strict `script-src 'self'` needs them outside the template. #}
 {% endblock %}

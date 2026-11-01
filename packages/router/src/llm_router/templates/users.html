@@ -80,14 +80,14 @@
                 <button type="submit" class="link">{{ 'revoke admin' if u.is_admin else 'make admin' }}</button>
               </form>
               <form method="post" action="/users/{{ u.id }}/toggle-active" class="inline"
-                    {% if u.is_active %}onsubmit="return confirm('Disable {{ u.username }}? All their live servers are disabled too (no user, no server); they stay disabled until the account is active again.');"
+                    {% if u.is_active %}data-confirm="Disable {{ u.username }}? All their live servers are disabled too (no user, no server); they stay disabled until the account is active again."
                     {% endif %}>
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                 <button type="submit" class="link">{{ 'disable' if u.is_active else 'enable' }}</button>
               </form>
               {% if u.id != user.id %}
                 <form method="post" action="/users/{{ u.id }}/delete" class="inline"
-                      onsubmit="return confirm('Delete {{ u.username }}? Their keys are revoked and servers tombstoned; request history is kept.');">
+                      data-confirm="Delete {{ u.username }}? Their keys are revoked and servers tombstoned; request history is kept.">
                   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                   <button type="submit" class="link danger">delete</button>
                 </form>
@@ -262,7 +262,7 @@
             <td class="row-actions">
               {% if status == 'active' %}
                 <form method="post" action="/users/invites/{{ inv.code }}/expire" class="inline"
-                      onsubmit="return confirm('Expire invite {{ inv.name or inv.code }} now?');">
+                      data-confirm="Expire invite {{ inv.name or inv.code }} now?">
                   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                   <button type="submit" class="link danger">expire now</button>
                 </form>

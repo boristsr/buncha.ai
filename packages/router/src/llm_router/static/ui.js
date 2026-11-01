@@ -32,6 +32,19 @@
 //    deliberate confirm. The server-rendered rename form (`form.roll-name-fallback`) is this action
 //    without JavaScript, so once the dice works that form is removed and each card keeps one
 //    control.
+//
+// 4. Copy to clipboard (#281): `models.html` and `keys_config.html` each carried their own copy of
+//    this — fifteen lines apiece, one copying a `data-copy` string and one a `data-copy-target`
+//    block, with the same clipboard-with-select-fallback shape. One binding, both spellings, on every
+//    page: a button that cannot copy says nothing, because the text beside it is already selectable.
+//
+// 5. Destructive actions ask first (#281): five pages put `onsubmit="return confirm('…')"` on a form,
+//    which is an inline script and a strict `script-src` refuses it. The prose now sits in
+//    `data-confirm` on the form — still in the markup, so it is still readable and still testable —
+//    and this one delegated handler answers it. The no-JS path is unchanged: the attribute is inert
+//    text and the form submits. Moving it was necessary, and a guard that silently stopped firing on
+//    a revoke-or-delete button would have been worse than the inline script it replaced, so the
+//    handler and the prose are both pinned by tests.
 (function () {
   "use strict";
 
@@ -212,5 +225,52 @@
         if (!window.confirm(message)) e.preventDefault();
       });
     }
+  });
+
+  // #281: one copy affordance for the two pages that each had their own. `data-copy` is the text
+  // itself (a model id cell on the model browser); `data-copy-target` is the id of a block to copy
+  // wholesale (a curl snippet on the Keys configuration page). Where the clipboard is unavailable or
+  // refused, the text is selected instead so the operator can still copy it — which is why a button
+  // that fails silently is not an acceptable fallback.
+  document.addEventListener("click", function (e) {
+    var btn = e.target.closest ? e.target.closest(".copy-btn") : null;
+    if (!btn) return;
+    var target = btn.getAttribute("data-copy-target");
+    var block = target ? document.getElementById(target) : null;
+    var text = target ? (block ? block.innerText : null) : btn.getAttribute("data-copy");
+    if (text === null || text === undefined) return;
+
+    function flashBtn() {
+      var prev = btn.textContent;
+      btn.textContent = "Copied";
+      setTimeout(function () { btn.textContent = prev; }, 1200);
+    }
+    function select(node) {
+      if (!node) return;
+      var range = document.createRange();
+      range.selectNodeContents(node);
+      var sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(flashBtn, function () {});
+    } else {
+      // A snippet block selects as a whole; a model id selects the cell it is printed in, so the
+      // text on the clipboard and the text the selection highlights are the same text.
+      var row = btn.closest("tr");
+      var node = block || (row ? row.querySelector("code") : null);
+      select(node || btn);
+    }
+  });
+
+  // #281: the confirmation that used to be `onsubmit="return confirm('…')"`. Delegated from the
+  // document so a form rendered later, or a form on a page no script of its own loads, is covered;
+  // cancelling prevents the submit, which is what `return false` did.
+  document.addEventListener("submit", function (e) {
+    var form = e.target && e.target.closest ? e.target.closest("form[data-confirm]") : null;
+    if (!form) return;
+    var message = form.getAttribute("data-confirm");
+    if (message && !window.confirm(message)) e.preventDefault();
   });
 })();

@@ -50,7 +50,7 @@
             <td class="muted"><code>{{ f.default if f.default is not none else '—' }}</code></td>
             <td>
               {% if f.overridden %}
-                <button type="button" class="link" onclick="resetSetting('{{ f.key }}')">Reset</button>
+                <button type="button" class="link" data-reset-setting="{{ f.key }}">Reset</button>
               {% endif %}
             </td>
           </tr>
@@ -135,7 +135,7 @@
               <small class="muted">env default: <code>{{ 'true' if f.default else 'false' }}</code> ·
                 protected value: <code>{{ 'true' if f.hardened else 'false' }}</code></small>
               {% if f.overridden %}
-                <button type="button" class="link" onclick="resetSetting('{{ f.key }}')">Reset to env</button>
+                <button type="button" class="link" data-reset-setting="{{ f.key }}">Reset to env</button>
               {% endif %}
             </div>
           </div>
@@ -165,7 +165,7 @@
             <div class="field-foot">
               <small class="muted">env default: <code>{{ f.default if f.default is not none else '—' }}</code></small>
               {% if f.overridden %}
-                <button type="button" class="link" onclick="resetSetting('{{ f.key }}')">Reset to env</button>
+                <button type="button" class="link" data-reset-setting="{{ f.key }}">Reset to env</button>
               {% endif %}
             </div>
           </div>
@@ -205,7 +205,7 @@
             <div class="field-foot">
               <small class="muted">env default: <code>{{ f.default if f.default is not none else '—' }}</code></small>
               {% if f.overridden %}
-                <button type="button" class="link" onclick="resetSetting('{{ f.key }}')">Reset to env</button>
+                <button type="button" class="link" data-reset-setting="{{ f.key }}">Reset to env</button>
               {% endif %}
             </div>
           </div>
@@ -304,7 +304,7 @@
             <div class="field-foot">
               <small class="muted">env default: <code>{{ 'true' if f.default else 'false' }}</code></small>
               {% if f.overridden %}
-                <button type="button" class="link" onclick="resetSetting('{{ f.key }}')">Reset to env</button>
+                <button type="button" class="link" data-reset-setting="{{ f.key }}">Reset to env</button>
               {% endif %}
             </div>
           </div>
@@ -335,7 +335,7 @@
             {% if f.overridden %}<span class="tag">overridden</span>{% endif %}
             <small class="muted">env default: <code>{{ 'true' if f.default else 'false' }}</code></small>
             {% if f.overridden %}
-              <button type="button" class="link" onclick="resetSetting('{{ f.key }}')">Reset to env</button>
+              <button type="button" class="link" data-reset-setting="{{ f.key }}">Reset to env</button>
             {% endif %}
           </div>
         {% endfor %}
@@ -413,8 +413,12 @@
     </div>
   </form>
 
+  {# #281: the confirmations these two destructive forms used to carry as
+     `onsubmit="return confirm('…')"` are now `data-confirm`, answered by one delegated handler in
+     /static/ui.js. The prose stays in the markup — a reviewer and a test can still read what a
+     button asks — and an inline event handler is the thing a strict `script-src 'self'` refuses. #}
   <form method="post" id="reset-all-form" action="/settings/reset" class="inline"
-        onsubmit="return confirm('Reset all settings to their environment defaults?');">
+        data-confirm="Reset all settings to their environment defaults?">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   </form>
 
@@ -427,7 +431,7 @@
   {# #247: global sign-out. The confirm names what it does not touch, because an operator who
      reaches for this button mid-rotation needs to know inference keeps running. #}
   <form method="post" id="signout-form" action="/settings/session-epoch" class="inline"
-        onsubmit="return confirm('Sign every browser session out? Your own session ends too. Client keys, admin API tokens and tunnel agent connections keep working.');">
+        data-confirm="Sign every browser session out? Your own session ends too. Client keys, admin API tokens and tunnel agent connections keep working.">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   </form>
 
@@ -435,37 +439,11 @@
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   </form>
 
-  <script>
-    function resetSetting(key) {
-      if (!confirm('Reset ' + key + ' to its environment default?')) return;
-      var f = document.getElementById('reset-one');
-      f.action = '/settings/reset/' + key;
-      f.submit();
-    }
-
-    // #74: reveal a floating Save bar the first time any setting changes, so an unsaved edit
-    // is obvious and stays reachable at the bottom of the viewport. Progressive enhancement —
-    // the inline Save button above is the no-JS path.
-    (function () {
-      var form = document.querySelector('.settings-form');
-      var bar = document.getElementById('save-bar');
-      if (!form || !bar) return;
-      var dirty = false;
-      function markDirty() {
-        if (dirty) return;
-        dirty = true;
-        bar.hidden = false;
-        // Lift the page so the fixed bar never covers the last row of content.
-        document.body.classList.add('has-save-bar');
-      }
-      form.addEventListener('input', markDirty);
-      form.addEventListener('change', markDirty);
-    })();
-
-    // #76 / #205: the "?" badges are wired by /static/ui.js, mounted for every page in
-    // base.html (#219) — hover, focus and tap through the shared fixed-position tooltip, with
-    // data-id as the identifier line above the prose. Without JS the description still shows as
-    // a native title tooltip and the "?" still signals that more info is available. #144's
-    // collapsed blocks keep their per-browser open/closed state through the same script.
-  </script>
+  {# #281: this page's own behaviour — reset one setting to its environment default, and #74's
+     floating Save bar — moved into /static/settings.js, which only this page loads. `resetSetting()`
+     was a global function called from six `onclick` attributes; the buttons now carry the key they
+     reset as `data-reset-setting`, so which setting a button touches is still in the markup and only
+     the sentence asking lives in the script. #76 / #205's "?" badges are unchanged: those are wired by
+     the shared /static/ui.js that base.html mounts on every page. #}
+  <script src="/static/settings.js"></script>
 {% endblock %}

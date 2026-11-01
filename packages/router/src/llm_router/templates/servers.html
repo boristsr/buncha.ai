@@ -552,7 +552,7 @@
                    rename itself and the flash says what moved. ui.js removes this form once the
                    dice can answer a click, leaving one control per card. #}
                 <form method="post" action="/servers/{{ s.id }}/roll-name" class="inline roll-name-fallback"
-                      onsubmit="return confirm('Rename {{ s.name }} to a new generated name? Clients that address {{ s.name }}/<model> must change it.');">
+                      data-confirm="Rename {{ s.name }} to a new generated name? Clients that address {{ s.name }}/<model> must change it.">
                   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                   <button type="submit" class="btn-secondary"
                           title="Rename this server to a fresh generated name. Its models are advertised as <name>/<model>, so clients must update their config.">New generated name</button>
@@ -562,7 +562,7 @@
               <a class="btn-secondary" href="/model-params?server={{ s.id }}"
                  title="Per-model generation defaults for this server's models: the router fills them into a request only where the request left the field unset.">Model params</a>
               <form method="post" action="/servers/{{ s.id }}/delete" class="inline server-delete"
-                    onsubmit="return confirm('Delete server {{ s.name }}? Its metrics and history are kept.');">
+                    data-confirm="Delete server {{ s.name }}? Its metrics and history are kept.">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                 <button type="submit" class="btn-danger">Delete server</button>
               </form>

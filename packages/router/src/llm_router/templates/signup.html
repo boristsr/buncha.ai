@@ -49,6 +49,7 @@
     <label>Password
       <input type="password" name="password" autocomplete="new-password" required
              minlength="{{ MIN_PASSWORD_LEN }}" title="At least {{ MIN_PASSWORD_LEN }} characters"
+             data-min-password-len="{{ MIN_PASSWORD_LEN }}"
              {% if fe.get('password') %}aria-invalid="true"{% endif %}>
       <small class="hint">At least {{ MIN_PASSWORD_LEN }} characters.</small>
       <small class="field-error pw-live">{{ fe.get('password', '') }}</small>
@@ -74,20 +75,10 @@
     </button>
   </form>
   <p>Already have an account? <a href="/login">Sign in</a>.</p>
-  <script>
-    // Live password feedback: explain an invalid password inline instead of only blocking submit.
-    (function () {
-      var min = {{ MIN_PASSWORD_LEN }};
-      var pw = document.querySelector('input[name="password"]');
-      var live = document.querySelector('.pw-live');
-      if (!pw || !live) return;
-      function check() {
-        var ok = pw.value.length >= min;
-        pw.setAttribute('aria-invalid', ok ? 'false' : 'true');
-        live.textContent = ok ? '' : 'Password must be at least ' + min + ' characters.';
-      }
-      pw.addEventListener('input', check);
-      pw.addEventListener('blur', check);
-    })();
-  </script>
+  {# #281: live password feedback moved into /static/signup.js. The minimum length used to be
+     interpolated into the script (`var min = {{ MIN_PASSWORD_LEN }}`); the input now carries it as
+     `data-min-password-len` beside the `minlength` the browser enforces, both written from the same
+     variable, so the message cannot drift from the constraint — and no template value reaches a
+     script, which is what the strict `script-src 'self'` requires. #}
+  <script src="/static/signup.js"></script>
 {% endblock %}
