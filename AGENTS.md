@@ -28,17 +28,12 @@ development guide: [`docs/development.md`](docs/development.md).
    agent working in this repo; load it explicitly with the `skill` tool (id
    `llm-router-configure`) or `@llm-router-configure`.
 7. **Load-test tooling:** [`scripts/loadtest/README.md`](scripts/loadtest/README.md) — `list` / `probe` /
-   `random` / `stress` / `soak` / `batchsoak` / `features` / `reasoning` / `realtime` against a live
-   router, plus `fake_engine` (a fixed-latency echo engine, so throughput and priority can be measured
-   without a real backend): recommended load profiles, the full flag reference, how to read the reports
-   and reconcile them with the requestlog, safe kill patterns, and a worked queue-stress example. The
-   tool speaks the **client-key proxy** surface; `mint_key` mints one only on the machine holding the
-   router's database, so against a remote router mint with `POST /admin/api/v1/keys` instead. Put load
-   only on fleets you own. **`secprobe` (#195) is the exception: it needs no credential and puts no
-   load.** It sends GET and HEAD only, so it produces no queue pressure and no engine work — that is what
-   lets the security pass run against a deployment you administer but have no reason to load. It is still
-   a probe of that deployment's paths, so never run it against a server somebody else owns without their
-   permission.
+   `random` / `stress` / `soak` / `batchsoak` / `features` / `reasoning` / `realtime` / `secprobe` against a
+   live router, plus `fake_engine` (a fixed-latency echo engine, so throughput and priority can be measured
+   without a real backend): the full flag reference, recommended load profiles, how to read the reports and
+   reconcile them with the requestlog, safe kill patterns, and a worked queue-stress example. Which mode to
+   pick, and the rules that keep a run from damaging someone's fleet or this machine, are summarised in
+   **Load testing a live fleet** below.
 
 ## Two different APIs — do not confuse them
 
@@ -67,6 +62,43 @@ curl -s "${AUTH[@]}" "$BASE/admin/api/v1/servers/7"   # wait for "routable": tru
 
 Direct mode (`"connect_mode":"direct"`) is live immediately — the create runs a health
 check that also discovers models. Tunnel mode needs the agent container to connect.
+
+## Load testing a live fleet
+
+`scripts/loadtest` speaks the **proxy** surface, so it needs a client key (`sk-lr-…`), never an admin
+token; mint a throwaway one per run — `mint_key` only works on the machine holding the router's
+database, so against a remote router use `POST /admin/api/v1/keys` (`priority: high`, key shown once).
+Pick the mode by the question being asked, not by how hard you want to push:
+
+| Question | Mode | Why |
+|---|---|---|
+| Does every advertised model answer on the right route? | `probe` | one request per model, sequential — a census, not load |
+| How does the router admit, queue and fail over? | `stress` with `--concurrency` **above** the summed `max_concurrent` of the fleet | the refusals are the measurement: `503 queue_full` vs `504 queue_timeout`, `queue_events` |
+| Is a warm fleet stable over time? | `soak --filter <family> --concurrency 4 --delay 0.5 --duration 3600` | steady-state drift: reconnects, late-run 5xx, `max_consecutive_failures` |
+| Does a single-model-mode server survive real engine churn? | `batchsoak` (`--sticky-min 1 --sticky-max 100` for medium churn, `--fair-server` for equal offered load) | sticky same-model phases are the shape these engines want; a uniform `soak` over all their models spends the run cold-loading (`--delay` is the rate limiter, not a cosmetic pause) |
+
+- **Match client patience to the router's queue.** `--timeout` must stay **above**
+  `queue_wait_timeout_s` (default 60 s) so an oversubscribed fleet produces the router's own
+  `504 queue_timeout` — a measured admission decision, visible in `queue_events` — rather than the
+  client hanging up mid-queue, which records a client-side `status 0` and leaves the server-side half
+  burning engine time as an orphan. Sub-second `--timeout` is only for measuring client abandonment
+  on purpose. `--failfast-timeout` follows the same rule (default 70 s sits above the queue timeout).
+- **Repeating a run:** `--seed N` (#250) fixes the draw sequence on the modes that pick models at
+  random (`random`, `stress`, `soak`, `batchsoak`), so a report can be re-run and compared. Quote the
+  number the header prints; `seed: none` means that report is not comparable with another. The default
+  is unseeded so a soak samples the machine instead of replaying one draw.
+- **Put load only on fleets you own.** `secprobe` (#195) is the exception: it needs no credential and sends
+  GET and HEAD only, so it produces no queue pressure and no engine work — that is what lets the security
+  pass run against a deployment you administer but have no reason to load. It is still a probe of that
+  deployment's paths, so never run it against a server somebody else owns without their permission.
+- **Kill a run by pattern, never by port**: `pkill -f 'scripts.loadtest'`. `lsof -ti:8000 | xargs kill`
+  matches every process holding a socket on that port — including the agent harness testing the router,
+  which is how two OpenCode servers were lost on 2026-10-16. Kill the router's `-sTCP:LISTEN` socket
+  only, or target it by name/PID (see *Free port 8000 carefully* below).
+- **Read the report against the requestlog**, not on its own: the client's failure buckets are transport
+  vs refusal, and the ledger's per-refusal rows are the router's side of the same run. Full flag
+  reference, worked queue-stress example and `fake_engine` are in
+  [`scripts/loadtest/README.md`](scripts/loadtest/README.md).
 
 ## Rules an agent must respect
 

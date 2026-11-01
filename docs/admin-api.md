@@ -246,7 +246,7 @@ readable server without retyping a slug. It is deliberately weak:
   not one of the analytics fields kept from a grantee (#206).
 
 Surfaces render it *beside* the slug, never in place of it (`ServerOut.display_name`, the Servers
-page cards, the per-server stats tables, `GET /admin/api/v1/live` rows). `null` means "no label", so
+page cards, the per-server stats tables, `GET /admin/api/v1/analytics/live` rows). `null` means "no label", so
 an upgraded instance keeps showing exactly what it showed before. Relabelling is free:
 
 ```bash
@@ -1280,7 +1280,10 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   `baseline_rpm` are per minute at any window rather than per window (#235): widening the window steadies the
   reading without quietly softening the floor. The event's `requests` stays the raw count over the window, which
   is truthful beside `window_s`. Event gating
-  (`notify_status_enabled`, `notify_signup_enabled`, `notify_login_storm_enabled` (#244),
+  (`notify_status_enabled`, `notify_spike_enabled` — the spike detector's own switch, and it stops the
+  **scan**, not only the event: while it is off the window/floor keys below decide nothing and the baseline
+  history stops advancing, so a later re-enable compares against windows recorded before the gap,
+  `notify_signup_enabled`, `notify_login_storm_enabled` (#244),
   `notify_server_edit_enabled` (#243 — notifies a server's owner when an administrator changes it),
   `notify_servers` allow-list — empty = every server) and `notify_gotify_priority` (0 quiet .. 10 loud).
   Several events have no switch of their own: `signup_storm` (#290) is not in `_EVENT_FLAGS`, so the master

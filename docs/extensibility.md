@@ -9,7 +9,7 @@
 > requests, and a cross-protocol request resolves as "no route" (404). Cross-protocol *body translation*
 > remains a deliberately deferred, separate decision (`proxy/wire.py:33-34` says so in the code, not only
 > in this document). The client-facing door #163 was written for is now live: `POST /v1/messages` and
-> `POST /v1/messages/count_tokens` are mounted routes (`proxy/router.py:1336-1362`), so §4 and §5 below
+> `POST /v1/messages/count_tokens` are mounted routes (`proxy/router.py:1744-1785`), so §4 and §5 below
 > describe the friction as it stood at assessment time and each item says what replaced it.
 
 Written against the code on `devnext` after #84 / #85 / #87 / #89 (engine fingerprinting, capability
@@ -25,7 +25,7 @@ upstream servers), which this analysis informs.
 |---|---|
 | Are engines modular today? | **Yes.** Seam A landed: `proxy/engines/` is a one-file-per-family adapter registry, and the proxy has a protocol dimension (Seam B) — OpenAI stays verbatim, and a different protocol reaches the hot path only through its adapter. |
 | How hard to add a new **OpenAI-compatible** engine family? | **Small, as designed.** One new `proxy/engines/<family>.py` registering an `EngineAdapter`, listed once in that package's bundled imports; no core-loop edits, no proxy change, no DB migration. Its protocol support (does the engine also speak Anthropic natively?) comes only from the protocol probe battery (`proxy/protocols.py`) — nobody pins it (#239). |
-| How well would someone add **Anthropic as a server** (the router calls an Anthropic Messages-API endpoint as an upstream)? | **Landed as same-protocol pass-through (#192).** Clients speaking Anthropic `/v1/messages` are forwarded unchanged to engines whose *origin* answers that route — decided by the inference-free probe battery (`proxy/protocols.py:10-13`), not by the fingerprinted family name, because LM Studio, llama.cpp, Ollama and vLLM each gained the Messages route at different versions and behind deployment flags. An OpenAI client → Anthropic-speaking engine pair is a 404 "no route": cross-protocol *translation* is the separately deferred decision, and nothing in the tree does it. |
+| How well would someone add **Anthropic as a server** (the router calls an Anthropic Messages-API endpoint as an upstream)? | **Landed as same-protocol pass-through (#192).** Clients speaking Anthropic `/v1/messages` are forwarded unchanged to engines whose *origin* answers that route — decided by the inference-free probe battery (`proxy/protocols.py:10-17`), not by the fingerprinted family name, because LM Studio, llama.cpp, Ollama and vLLM each gained the Messages route at different versions and behind deployment flags. An OpenAI client → Anthropic-speaking engine pair is a 404 "no route": cross-protocol *translation* is the separately deferred decision, and nothing in the tree does it. |
 | How well would someone add **Anthropic as a client API** (clients call the router using Anthropic `/v1/messages`)? | **Landed (#163).** `POST /v1/messages` and `POST /v1/messages/count_tokens` are mounted on the same `/v1` origin and ride the same lifecycle as the OpenAI routes — protocol-filtered eligibility, warm gate, queue/slots, failover, Anthropic-shaped usage accounting, `x-api-key` as a client credential, and Anthropic-shaped router-raised errors. Design record: `docs/anthropic.md`; client surface: `docs/api.md` §10. |
 | Is the architecture *ready* for this, or a *lot* of work? | **Ready — and one protocol beyond OpenAI has already been added this way.** Both seams from §6 landed. Adding another API standard = a protocol name in `proxy/protocols.py` + probe-battery signals + a `WireAdapter` in `proxy/wire.py` + engine-adapter knowledge + a mounted route (that is exactly the shape #192 + #163 took for Anthropic). Cross-protocol *translation* is the one open design question. |
 
@@ -64,9 +64,9 @@ The two halves are cleanly separated:
 - **Proxy half** (`_handle`, `transport.build_client`, the queue/slot machinery) decides *how a request is
   routed and forwarded*. It still never branches on `engine_type`. What changed is that it no longer
   assumes OpenAI: `_handle` picks `wire_for(endpoint.protocol)` from the endpoint descriptor
-  (`proxy/router.py:165-196`) and the wire adapter supplies the engine-side path, the engine credential
-  headers, the usage scan and the model-name echo (`proxy/wire.py:368`); candidate resolution filters to
-  servers speaking the request's protocol (`proxy/eligibility.py:165`).
+  (`proxy/router.py:1101`) and the wire adapter supplies the engine-side path, the engine credential
+  headers, the usage scan and the model-name echo (`proxy/wire.py:322-327`); candidate resolution filters to
+  servers speaking the request's protocol (`proxy/eligibility.py:262`).
 
 That is the whole story for Anthropic, and it is why the door needed no routing work: a second client wire
 is a protocol name, a probe battery, a wire adapter and a mounted route — not a hot-path rewrite. Cross-
@@ -202,11 +202,11 @@ one.
 ### 5c. Add Anthropic **as a client-facing API** — **Landed (#163)**
 
 `POST /v1/messages` and `POST /v1/messages/count_tokens` are mounted on the same `/v1` origin
-(`proxy/router.py:1336-1362`), with the design record in `docs/anthropic.md` and the client-facing
+(`proxy/router.py:1744-1785`), with the design record in `docs/anthropic.md` and the client-facing
 contract in `docs/api.md` §10. Where the prediction and the implementation differ is worth recording:
 
 - The routes did **not** need a router outside the OpenAI endpoint table. `_ENDPOINTS` gained a `protocol`
-  dimension and `required_fields` on the descriptor (`proxy/router.py:189,195`), so one table still owns
+  dimension and `required_fields` on the descriptor (`proxy/router.py:209-216`), so one table still owns
   every door — and because it owns them, the same lookup decides which error envelope a router-raised
   failure answers in.
 - The routing core was reused exactly as predicted: `resolve_candidates_full`, `_order_choices`,
@@ -214,11 +214,11 @@ contract in `docs/api.md` §10. Where the prediction and the implementation diff
 - The front door itself needed less than the section expected. Validation is thin (`messages` +
   `max_tokens` present; system blocks, tool schemas, thinking history and sampling params ride through
   unparsed and byte-identical), `x-api-key` is accepted as a client credential with Bearer keeping
-  precedence (`auth/keys.py:89-98`), router-raised errors answer in the Anthropic envelope
-  (`proxy/errors.py:29,58`), the response echoes the model name the client asked for so a virtual profile
+  precedence (`auth/keys.py:172-180`), router-raised errors answer in the Anthropic envelope
+  (`proxy/errors.py:29,73-80`), the response echoes the model name the client asked for so a virtual profile
   answers `claude-*` names with zero renaming, and `count_tokens` falls back to a documented
   `max(1, ceil(chars / 4))` estimate marked `estimated: true` with a token-NULL log row when no authorized
-  engine serves the route (`proxy/router.py:830-841`).
+  engine serves the route (`proxy/router.py:1060-1072,1776-1784`).
 
 For the next client wire, that is the recipe: a protocol name and probe signals in `proxy/protocols.py`, a
 `WireAdapter` in `proxy/wire.py`, an `_ENDPOINTS` descriptor carrying the protocol and its required fields,
@@ -327,8 +327,8 @@ Deliberately **not** landed: request/response *body translation* — translation
 decision, so the first translating adapter will grow those hooks (`proxy/wire.py:33-35`). Mounting
 `/v1/messages` for clients was Seam B's unfinished half at the time of writing and #163 landed it, so the
 `_ENDPOINTS` entry is no longer dark: that descriptor now also drives the thin required-field check, the
-warm gate (`_WARM_GATE_PATHS`, `proxy/router.py:135-136`), and the chat-family classification
-(`proxy/router.py:252`). Acceptance: `tests/test_anthropic_passthrough.py` drives `_handle` against mock
+warm gate (`_WARM_GATE_PATHS`, `proxy/router.py:171-172`), and the chat-family classification
+(`proxy/router.py:310`). Acceptance: `tests/test_anthropic_passthrough.py` drives `_handle` against mock
 Anthropic engines (byte-identical relay, usage rows in the canonical columns, bidirectional protocol
 filtering, failover, queue/slot admission) and its mounted-route cases drive the door over HTTP against the
 running router app.
@@ -349,7 +349,7 @@ running router app.
 4. **Still open:** the cross-protocol translation decision — wanted only if OpenAI ⇄ Anthropic pairing is
    ever wanted — and **#57**, hosted cloud providers as upstream servers (an open `future-idea`, out of v1
    scope). It builds on the same protocol vocabulary, but discovery today fetches the OpenAI `/v1/models`
-   list only (`proxy/discovery.py:203`), so a host that answers that path in Anthropic's shape has no
+   list only (`proxy/discovery.py:330`), so a host that answers that path in Anthropic's shape has no
    protocol-aware discovery route to be cached through.
 
 ---

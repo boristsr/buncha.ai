@@ -172,9 +172,13 @@ loop. `engine_url` is SSRF-guarded, but **private and loopback addresses are all
 `http://127.0.0.1:8000` and `http://10.0.0.5:8000` are valid targets. Only link-local (including the
 `169.254.169.254` metadata address), multicast, unspecified and reserved ranges are always refused;
 set the flag `False` to also refuse private/loopback on a multi-tenant deployment. A refused URL
-answers `422` on the create or PATCH — the guard runs where a URL is written, never later, so it can
-never be the reason an existing server goes `degraded`. Steps 5 (client key + test call) are
-identical.
+answers `422` on the create or PATCH. That flag is also a **revocation switch** (#277): writing it
+`false` takes every stored direct server whose URL is already private out of routing at that moment —
+no restart, no re-save, and the row is badged `guard off` (`disabled_by_guard: "private_engine_urls"`)
+and cannot be enabled by hand meanwhile — and writing it `true` again puts back exactly those rows and
+nothing a person had switched off. So a server you did not touch can leave rotation because an
+operator moved a setting: read `disabled_by_guard` before you debug the engine. Steps 5 (client key +
+test call) are identical.
 
 ## MCP alternative (agent-native)
 
@@ -201,7 +205,7 @@ unless you pass `?deleted=all` (`docs/mcp.md`).
 |---|---|
 | List servers | `GET /admin/api/v1/servers?deleted=active\|deleted\|all` |
 | Edit fields (partial) | `PATCH /admin/api/v1/servers/{id}` — `name`, `engine_url`, `max_concurrent`, `node_type`, `share_scope`, `enabled`, `share_user_ids`, `model_access_mode` / `model_selection` (#99), `single_model_mode` (#98), `allow_nested_router` (#139), `upstream_api_key`, `display_name` (#207). Omitted means unchanged; `upstream_api_key: ""` clears the key. `protocols` is not editable (#239) — sending it answers 422, since what an engine speaks is reported by its probe and nobody pins it; re-probe with `POST /servers/{id}/refresh`. On a server you do not own, sharing fields may only **narrow** (#141) |
-| Gate routing off/on | `POST /admin/api/v1/servers/{id}/disable` · `/enable` (operator switch, independent of health) |
+| Gate routing off/on | `POST /admin/api/v1/servers/{id}/disable` · `/enable` (operator switch, independent of health). `/enable` is the owner's own act — a non-owner gets `403` (#194) — and it is also refused `409` on a **direct** server whose engine URL is private while `allow_private_engine_urls` is off (#277): that row returns when the switch returns |
 | Rotate tunnel token | `POST /admin/api/v1/servers/{id}/regenerate-token` → new `tunnel_token` + `docker_command` |
 | Drop the live tunnel now | `POST /admin/api/v1/servers/{id}/revoke` |
 | Soft-delete (tombstone) | `DELETE /admin/api/v1/servers/{id}` (204) — keeps analytics, frees the name |
@@ -236,19 +240,27 @@ see golden rule 5.
   a wrong token and a foreign object look identical. A **deleted** server answers `410`.
 - **`409` / `422`** on create — name already taken among active rows, or not a valid slug.
 - **`routable` stays false** — the agent never connected (check the docker container is running and
-  `ROUTER_URL`/`TUNNEL_TOKEN` are correct), or the engine has no models / `engine_url` is wrong.
+  `ROUTER_URL`/`TUNNEL_TOKEN` are correct), or the engine has no models / `engine_url` is wrong, or
+  `enabled` is false: read `disabled_by_guard` before debugging the engine, since `private_engine_urls`
+  means the private-engine URL switch put the row out of rotation (#277) and it comes back when that
+  switch returns, not from an `enable` call.
 - **`404 model_not_found` on `/v1`** — no server this key may use hosts that name. A bare engine id
   is fine and becomes a candidate on *every* authorized server hosting it, with scoring choosing
   among them; `server/model` pins to one server, and note that a bare HF-style `org/model` is read
   as that server's copy whenever a server named `org` exists. A bare profile name resolves only when
   it is your own profile or unique among the profiles you may use; `user/profile` is unambiguous.
-  A server that hosts the model but is offline answers `503 model_unavailable` with `Retry-After`
-  instead (#32), and a host that denies a required capability answers `400 capability_not_supported`
-  (#64).
+  A server that hosts the model but is not routable answers `503 model_unavailable` with `Retry-After`
+  instead (#32) — that includes one switched off, including by the private-engine URL guard (#277).
+  A model hosted *only* on servers whose owning account is deactivated answers `403 owner_disabled`
+  with no `Retry-After` (#292): retrying cannot reactivate an account. A host that denies a required
+  capability answers `400 capability_not_supported` (#64).
 - **Server `status: degraded`** — the health loop failed to reach it `health_failure_threshold` times
   in a row (wrong host/port, engine down, a wrong engine key answering 401), or discovery refused it
-  as a nested LLM Router (#139), which also tombstones its cached models. The SSRF guard is never a
-  cause: it only runs where a URL is written and answers `422` there.
+  as a nested LLM Router (#139), which also tombstones its cached models. The SSRF guard is not a
+  cause of `degraded`: it moves `enabled`, not `status`, so a row it stopped reads online-or-degraded
+  with `enabled: false` and `disabled_by_guard` naming the switch (#277). A URL it refuses at write
+  time answers `422`, and the same switch taking already-stored rows out of rotation answers `409`
+  to any attempt to enable them back (#277).
 
 ## Agent checklist
 

@@ -98,8 +98,8 @@ server that had just refused, turned a queue refusal into a fabricated request-s
 route, and recorded the flip's transport instead of the one the run sent — run D measured 2.01 refusal
 rows per client refusal against a router that had only ever said `queue_full`. The #64 capability denial
 (`capability_not_supported`) is terminal for the same reason: every candidate had already answered
-*false*, so the other route holds the same answer (`client.py:170-186` is the never-flip set). Transport
-failures are terminal too: the request never reached a route to misclassify.
+*false*, so the other route holds the same answer (`scripts/loadtest/client.py:170-186` is the
+never-flip set). Transport failures are terminal too: the request never reached a route to misclassify.
 
 ## Common flags
 
@@ -435,7 +435,7 @@ The two extremes have both been measured: switch every request (uniform soak —
 never switch (B5's single-model pin — clean queue/priority signal, but the engines never swap).
 For realistic engine load go between them **on `batchsoak`, which owns the sticky flags**:
 `--sticky-min 1 --sticky-max 100` — each worker stays on one model for a random 1–100 requests, then
-switches to a *different* model (the re-pick excludes the current one, `batchsoak.py:396-397`, so every
+switches to a *different* model (the re-pick excludes the current one, `batchsoak.py:405-411`, so every
 phase end is a real swap). Start chat-only (`--filter <chat
 family>`) before adding embeddings to the churn pool, and calibrate prompt/`--max-tokens` so the
 engines actually generate — B5's hello prompt made oMLX answer in ~1.4 completion tokens, which
@@ -535,7 +535,7 @@ kind* of outage it was:
   abandoning slots the drain had already paid for.
 - **Per-model cool-off, escalating:** a model failing `--cool-off-after` (default 3) requests in a row
   is skipped from the pick pool. `batchsoak` prints the event as a `[cool-off] <model> for Ns …` line
-  (`batchsoak.py:390`); plain `soak` reports it as the `cooling_off=N` count in each checkpoint and
+  (`batchsoak.py:401-403`); plain `soak` reports it as the `cooling_off=N` count in each checkpoint and
   totals `cool_off_events` in the final summary. The window *escalates*:
   each successive cool-off of the same model doubles it (`--cool-off` base, default 60 s, growing
   60 → 120 → 240 … up to `--cool-off-max`, default 900 s), and the model's own next success resets
@@ -545,9 +545,9 @@ kind* of outage it was:
   continue anyway, and `cool_off_events` counts how often cooling fired.
 - **Retry-After deferral (`--retry-after-max`, default 30 s; 0 disables, #182 — batchsoak only):** several
   of the router's refusals carry a `Retry-After` telling the client when to come back — the warm gate's
-  `503 model_warming` (`proxy/router.py:1298`), `503 queue_full` which hints 1 s (`routing/scheduler.py:442`),
-  a rate-cap `429` (`proxy/ratelimit.py:62`), and a relayed engine 503 that keeps its own hint
-  (`proxy/router.py:1183,1234`). A refusal hinting within the cap is treated as a *scheduled deferral*,
+  `503 model_warming` (`proxy/router.py:1699-1702`), `503 queue_full` which hints 1 s (`routing/scheduler.py:447-450`),
+  a rate-cap `429` (`proxy/ratelimit.py:163-171`), and a relayed engine 503 that keeps its own hint
+  (`proxy/router.py:1491,1583`). A refusal hinting within the cap is treated as a *scheduled deferral*,
   not a verdict: batchsoak sleeps the hint (plus ≤1 s jitter), then re-issues the same request **once**. The
   re-issued request never starts past the issue deadline (deferrals are never issued into the quiet
   drain), only the final outcome books cool-off/stats — a deferral the client honored does not advance
@@ -694,7 +694,7 @@ mode replaces that pool with **one lane per server, `N` sticky workers each** (`
   `[lanes]` line, and `--json-out` adds `lanes`. The header always states the active lane pin, so a
   report cannot present lane numbers whose placement meaning is ambiguous. With `--admin-token` the
   final summary also prints each lane's offered load as `<server>=workers/max_concurrent=ratio x`
-  (`batchsoak.py:176-191`) — equal workers is what the mode guarantees, the ratio is what says which
+  (`batchsoak.py:185-201`) — equal workers is what the mode guarantees, the ratio is what says which
   server is actually **saturated** rather than which one the tool loaded hardest. Without the token
   that line says `capacity unknown` per lane, because `max_concurrent` comes from the admin snapshot.
 - `--concurrency` is unused in this mode; the run prints `workers=lane_count × N`. 0 (the default)

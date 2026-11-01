@@ -49,7 +49,12 @@ def build_server(client: RouterClient) -> MCPServer:
 
     @mcp.tool()
     async def get_server(server_id: int) -> dict[str, Any]:
-        """Fetch one server, including online / model_count / routable status."""
+        """Fetch one server, including online / model_count / routable status.
+
+        `disabled_by_guard` says why an `enabled: false` row is out of rotation when a policy, not a
+        person, turned it off: `private_engine_urls` means the private-engine URL switch did (#277),
+        so it comes back on its own when that switch is lifted and `enable_server` cannot force it.
+        """
         return await client.get_server(server_id)
 
     @mcp.tool()
@@ -123,7 +128,9 @@ def build_server(client: RouterClient) -> MCPServer:
         Enabled (#33, #194): `enabled=false` takes any server out of rotation, including one you
         do not own. Switching a foreign server back on is the owner's call — a `true` that would
         flip a disabled foreign server answers 403; echoing `true` for a server that is already
-        enabled is a no-op and still applies your other fields.
+        enabled is a no-op and still applies your other fields. A `true` on a `direct` server whose
+        `engine_url` is private or loopback is refused 409 while `allow_private_engine_urls` is off
+        (#277): that switch put the row out of rotation and it returns when the switch returns.
 
         Model availability (#99): model_access_mode = blocklist (all discovered except the
         selected), allowlist (only the selected), or disabled (none). model_selection replaces
@@ -170,6 +177,11 @@ def build_server(client: RouterClient) -> MCPServer:
         Only the server's owner may call this (#194). An admin running the fleet may disable,
         un-share, revoke or delete someone else's server, but enabling it spends that owner's
         resources on a decision they were not part of, so it answers 403.
+
+        Also refused 409 while `allow_private_engine_urls` is off and the server is `direct` with an
+        `engine_url` that resolves to a private or loopback address (#277): that switch stopped the
+        row, so it returns when the switch returns and this call cannot bring it back meanwhile.
+        Lift the switch in Settings, or re-point `engine_url` outside the private tier.
         """
         return await client.enable_server(server_id)
 

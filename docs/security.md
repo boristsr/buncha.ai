@@ -1027,9 +1027,9 @@ of single addresses or CIDR ranges — `203.0.113.7`, `192.168.0.0/16`, `2001:db
 configured on the admin Settings page (one entry per line) or via config import. An **empty
 list (the default) accepts every address**, so enabling it is purely additive.
 
-Enforcement runs in the `/v1` auth dependency (`auth/keys.py:102-110`), before any routing work, so
+Enforcement runs in the `/v1` auth dependency (`auth/keys.py:205-216`), before any routing work, so
 it covers every HTTP door — OpenAI-shaped and Anthropic-shaped. The realtime socket applies the same
-check when it upgrades (`proxy/realtime.py:190`), before any turn is accepted. A disallowed address
+check when it upgrades (`proxy/realtime.py:261-265`), before any turn is accepted. A disallowed address
 gets a `403` with the OpenAI error envelope and code `ip_not_allowed`. Matching **fails closed**:
 once a list is configured, a request whose address cannot be determined is rejected rather than
 waved through.
