@@ -101,6 +101,31 @@ check that also discovers models. Tunnel mode needs the agent container to conne
   (`pkill -f 'llm-router'`) / PID instead. Same discipline applies to any port OpenCode is
   testing in this machine.
 
+### Triage: what may be scheduled without approval (#295)
+
+The maintainer set this rule for unattended batches on 2026-10-31, after being asked to approve tickets
+the agent had logged itself. It is scheduling discipline, not authority: everything above still binds.
+
+- **Self-logged tracking tickets need no approval.** A ticket written from a finding, a doc
+  contradiction, or a measured behaviour the code does not match is scheduled and executed without
+  asking. Waiting for an approval nobody needs to give is the stall this rule removes.
+- **Two things do need the maintainer:** a change that **reverses or relaxes a recorded decision**,
+  and a **steering question** — a policy choice with more than one defensible answer, where picking
+  one silently would be guessing.
+- **How to tell which it is:** grep the ticket for steering language before scheduling rather than
+  assuming. When a ticket contains both a workable half and a steering half, split the steering half
+  into its own `decision` ticket and put the scope note on the original — that is what
+  #276 → #288 and #277 → #289 did.
+- **The `decision` label is the signal**, and the one place a maintainer has to read to find what
+  waits on them. Nothing else on a ticket means "waiting on you".
+- **Approval given is recorded, not assumed.** Where a maintainer answers in chat rather than on the
+  ticket, the answer is posted as a ticket comment before the ticket moves — the pattern used for
+  #244 (7459), #219 (7480), #208 (7484), #250 (7604) and #106 (7618).
+
+An agent still may not reverse a recorded decision, and still may not act on a ticket whose answer
+has not arrived. The `decision` label's meaning, the ownership and secrets rules, one-ticket-per-commit,
+and the "log first, investigate after" rule (#158) are untouched by this subsection.
+
 ## Writing back to the maintainer
 
 The reader of a reply is the project's maintainer, not another agent. They know the product well, but
