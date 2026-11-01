@@ -984,8 +984,11 @@ For a hostile-admin or multi-tenant deployment:
    `uv run python -m scripts.loadtest secprobe --base-url "$BASE" --json-out secprobe.jsonl` — which
    runs the whole battery (env files, `.git/config`, `data/llm_router.db`, credential homes, `/static`
    traversal), every public and admin surface unauthenticated, and the error envelopes, then writes a
-   written result and exits non-zero on any finding (#195). A proxy or static handler in front of the
-   router is the thing that can break this, and the app's own test suite cannot see it.
+   written result and exits non-zero on any finding (#195). It also checks the browser-facing hardening
+   headers on every response it sees (#281, §13) — the half only a live run can see, because a proxy
+   answering a path itself decides its own headers — and it allows a 200 on one path only, the disclosure
+   file, and only when the body really is a security.txt. A proxy or static handler in front of the
+   router is the thing that can break either, and the app's own test suite cannot see it.
 11. If the MCP server runs over HTTP rather than stdio, give it its own inbound credential
     (`LLM_ROUTER_MCP_AUTH_TOKEN`, #272) and a `LLM_ROUTER_MCP_ALLOWED_HOSTS` list for any wildcard
     bind. Without the first the process refuses to start, which is the point: its tools mint tunnel
@@ -1002,3 +1005,92 @@ For a hostile-admin or multi-tenant deployment:
     `PUT /admin/api/v1/settings` and the Settings page accept either direction — there the operator is
     deciding about the router in front of them — and the page groups the three keys on a **Security
     posture** card that tags any one currently running unprotected.
+13. Publish a disclosure contact (`LLM_ROUTER_SECURITY_CONTACT`, #281). Blank is the default and it
+    publishes nothing: `/.well-known/security.txt` answers 404 exactly like an unknown path. A
+    `mailto:` address is the safer value — an `https://` disclosure URL advertises an endpoint on your
+    infrastructure that any stranger can reach without signing in, and `http://` is refused outright
+    because a report over plain HTTP carries the proof of an unpatched flaw unencrypted (§10).
+
+---
+
+## 13. Browser-facing response hardening (#281)
+
+Everything above is about what the router **accepts**. This section is about what it **says** on the way
+out — the half a template change can break without any route, credential or setting being involved.
+
+Before #281 the router put nothing of the sort on any response. Measured across 15 read-only GETs on a
+running instance — pages, JSON, a static asset, the docs pages, two unauthenticated refusals — the
+complete header set on `/` was `date`, `server`, `content-length`, `content-type`, `set-cookie`: five
+lines about a page that controls the fleet. #105's review found no XSS sink (autoescape is on, the one
+`| safe` is fed only numbers), so this is defence-in-depth for a change that has not happened yet, which
+is exactly when such a control has to exist: the page that would need it is a cookie-authenticated admin
+page, and #276 shows a stolen `lr_session` already survives a password change.
+
+* **One list, one place.** `llm_router/security_headers.py` owns the header set and the policy, and the
+  load tool's `secprobe` imports that same list (#195's rule), so a header the app must send is the
+  header a live run demands. It is added by a pure-ASGI middleware mounted outermost — pages, `/v1`, the
+  admin REST API, `/static`, the docs pages, the health endpoints and the error envelope are all
+  covered, and streaming, SSE and realtime responses are not re-framed on the way out, for the same
+  reason as `monitor/slow_log.py` (#221). An existing header is never overwritten: `/v1` relays only
+  `content-type` and `retry-after` from an engine (#267), so nothing collides today, and the rule stops a
+  future relay decision from silently replacing a control this module owns.
+* **What each header is worth here.** `X-Content-Type-Options: nosniff` — the one header that protects
+  against content the router did not author, since an engine's answer is relayed byte-for-byte and this
+  router's origin is then speaking for it. `Referrer-Policy: same-origin` — admin paths carry ids and
+  operator-authored server and model names, so a link out of an admin page would otherwise hand the
+  fleet's internal names to whoever owns the target. `X-Frame-Options: DENY` plus CSP
+  `frame-ancestors 'none'` — a second control behind `SameSite=Lax`, and the one needed the moment anyone
+  sets `SameSite=None`. `Cache-Control: no-store` on everything that describes the deployment or a
+  request — the dashboard carries the request log — and deliberately not under `/static`, where the
+  assets are cacheable and describe nothing.
+* **`server: uvicorn` is removed at the server**, not the app: `serve()` passes `server_header=False`. It
+  is only a version banner, but it is the one header that names which software and release to go hunting
+  for. The access log is not turned off as a side effect (#269's operational log is the reason that
+  matters). Your front proxy adds its own `Server` header — see `docs/deployment.md` §3 if you want the
+  deployment unadvertised end to end.
+* **The policy.** `default-src 'self'`, `script-src 'self'`, `style-src 'self' 'unsafe-inline'`,
+  `img-src 'self'`, `connect-src 'self'`, `frame-ancestors 'none'`, `base-uri 'none'`,
+  `object-src 'none'`, `form-action 'self'`. No `report-uri`, because there is no collector here and a
+  policy that reports to a made-up URL is noise; put a collector in front if you want one, and remember
+  that two policies are enforced as their intersection. `'unsafe-inline'` appears in `style-src` only and
+  is stated rather than apologised for: four templates put a `style="…"` on an element — analytics' bars,
+  Settings' hidden reset form — and CSS cannot execute the way script does. `img-src 'self'` is enough
+  because the router serves no third-party image and no `data:` URI; the graphs are inline SVG inside the
+  document, which is not a fetch. `connect-src 'self'` is enough because the admin UI's three fetches
+  (dashboard tiles, the sharing picker's search, the roll-name dice) are its own endpoints.
+* **Why the strict `script-src` is affordable.** #281's first step moved every inline `<script>` block and
+  every inline event handler out of the templates into `/static`, with the per-row facts left in the
+  markup as attributes — `data-confirm="Delete server X? Its metrics and history are kept."`,
+  `data-reset-setting="pin_ttl_s"` — and one delegated handler in `ui.js` answering them. A destructive
+  confirmation that stops firing looks exactly like a confirmation that was never asked for, so the move
+  was tested as a move: `tests/test_no_inline_script.py` pins that no page serves inline JavaScript and
+  that each behaviour still lives in a file the page that needs it loads. With that true,
+  `script-src 'self'` turns #105's "there is no XSS sink today" into "a template change cannot invent
+  one": script written into a response body, or fetched from a host the operator never published, does
+  not run.
+* **The two docs pages are exempted, not vendored.** `/docs`, `/docs/oauth2-redirect` and `/redoc` load
+  Swagger UI and ReDoc from `cdn.jsdelivr.net`, and Swagger's page needs `'unsafe-inline'` because FastAPI
+  writes the `SwaggerUIBundle({…})` initialiser inline. The router does not author those pages, and
+  `/openapi.json` is public by design (`docs/admin-api.md`), so the exemption is three exact paths — not
+  a `/docs` prefix, because the admin surface's `/{path:path}` catch-all means a path merely *named*
+  nearby is one the router answers. Vendoring the bundles would mean shipping a copy of somebody else's
+  JavaScript and keeping it current, which is a larger supply chain than the header exists to close.
+  ReDoc is registered by the app with `with_google_fonts=False`, which is what narrows its exemption to
+  one CDN and no inline script. Everything else about those pages still applies: `nosniff`,
+  `X-Frame-Options`, `no-store`, `frame-ancestors 'none'`, `base-uri 'none'`.
+* **`/.well-known/security.txt`** (RFC 8252) is published only when `security_contact` is set, and blank
+  is the default — the path answers 404 exactly like an unknown path, so a deployment with no stated
+  contact says that instead of inventing a contact nobody reads. The one accepted pair of lines is
+  `Contact:` and `Expires:`, with `Expires:` recomputed a year out on every response so the file cannot go
+  quietly stale; retiring a contact is blanking the setting. `mailto:` or `https://` only, validated on
+  the write (the boot, the Settings page, `PUT /settings`) rather than at the render, and `http://`
+  refused for the reason in §10. The Settings page's **Vulnerability disclosure** card carries the
+  mailto-vs-public-form tradeoff, because that decision belongs to the operator.
+* **The deployment half.** `secprobe --base-url …` (#195, checklist item 10) demands this list from a
+  live instance, because a proxy that answers a path itself decides its own headers. The four headers are
+  checked for their **values** — a proxy rewriting one has weakened the control while leaving it present —
+  and the policy for **presence only**: two policies intersect, so a front end adding a stricter one has
+  hardened the response and must not be reported as a finding. A probe cannot tell a *replaced* policy
+  from an *added* one, so if your front end rewrites `Content-Security-Policy`, pin the value yourself;
+  `tests/test_security_headers.py` is the reference for what the app sends. `docs/deployment.md` §3 is the
+  proxy-side runbook.

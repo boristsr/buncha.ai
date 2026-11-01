@@ -227,6 +227,36 @@ docker compose ps            # healthcheck reports healthy once /healthz returns
 
 Open `http://<host>:8000/` and log in (bootstrap admin, or register via an invite code).
 
+### What a front proxy does to the router's response headers (#281)
+
+The router writes its own browser-facing headers — `X-Content-Type-Options`, `Referrer-Policy`,
+`X-Frame-Options`, `Cache-Control: no-store`, and a strict `Content-Security-Policy` — in a middleware
+mounted outside everything, so they are on the response before it reaches your proxy and a proxy passes
+them through untouched by default. Three things are worth deciding on purpose:
+
+- **Adding your own `Content-Security-Policy` is fine, and usually better.** A browser enforces two
+  policies as their **intersection**, so a stricter front-end policy hardens the response rather than
+  replacing the router's. What it must not do is add `'unsafe-inline'` to `script-src`, or add one policy
+  and then `proxy_hide_header` the router's: that is the one move that makes the header decorative.
+  Nginx's `add_header` inheritance has a related footgun — a `location` that declares any `add_header`
+  stops inheriting the ones declared above it — so put your policy at the `server` level or repeat it.
+- **Rewriting a value is a finding.** `secprobe` (#195) checks those four headers for their shipped
+  values on a live run, so a proxy that rewrites `x-frame-options` or `cache-control` is reported. It
+  cannot tell a *replaced* CSP from an *added* one — a probe reads one header value, not two — so if your
+  front end replaces the policy, pin the expected value yourself. `llm_router/security_headers.py` is the
+  source of the shipped policy and `tests/test_security_headers.py` asserts it.
+- **`Server` still gets advertised, by your proxy.** The router stops uvicorn's banner
+  (`server_header=False`), which is the only header that names the software and release to go hunting
+  for; nginx and Caddy add their own, so set `server_tokens off;` (nginx) or the equivalent if you want
+  the deployment unadvertised end to end.
+
+One collision to avoid: the router serves `/.well-known/security.txt` when `security_contact` is set.
+ACME challenges live under `/.well-known/acme-challenge/`, so the usual TLS front-end config does not
+overlap — but a `location /.well-known/ { … }` block that answers the whole prefix does swallow it.
+Verify with `curl -s $BASE/.well-known/security.txt` after any proxy change, and run
+`secprobe --base-url "$BASE"` (#195), which asks that path too and reports a page served there as a
+finding.
+
 ### Optional standalone TLS (`tls` profile)
 
 For a VPS with no front proxy, the `tls` profile adds nginx (80/443) + a certbot sidecar.
