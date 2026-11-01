@@ -204,9 +204,31 @@
           {% if s.engine_type == 'llm_router' %}
             <span class="tag" title="{% if s.allow_nested_router %}nested router: allowed (#139) — you have told the router this server's engine may be another LLM Router, so the ids that router advertises are routed as they come{% else %}nested router: refused (#139) — engine_url points at another LLM Router, so its models are pulled from the catalogue and this server takes no traffic. Point the URL at a real engine, or tick 'Allow nested router' in the Connection settings to route it anyway{% endif %}">nested router: {{ 'allowed' if s.allow_nested_router else 'refused' }}</span>
           {% endif %}
+          {# #197: the route matrix, read from the stored blob once per card so the header badges and the
+             settings paragraph underneath cannot disagree. #}
+          {% set matrix = route_matrix_map.get(s.id) %}
           {% if owned %}
             <span class="muted">{{ s.connect_mode.value }} · {{ model_counts.get(s.id, 0) }}{% if model_counts.get(s.id, 0) != live_models | length %}/{{ live_models | length }}{% endif %} model(s)</span>
             {% if s.engine_api_key_enc %}<span class="tag">key set</span>{% endif %}
+            {# #197: which of the router's other routed surfaces this engine answers, beside the protocol
+               tag above that says which wire it speaks. Owner and admin only: which routes a host mounts
+               describes how somebody's engine is deployed, the same class of fact as the per-model
+               capabilities in the table below, and a grantee is not told those (#206). A badge appears
+               only for a route the probe decided — green for one it proved mounted, spelled `no …` for one
+               it proved absent — and everything undecided collapses into one grey tag naming the routes
+               and the reason. An unmeasured route must never read as a refusal (#239's rule, which exists
+               because a wrong refusal takes a working host out of routing). Each badge's tooltip carries
+               its own evidence and probe stamp, so an operator can see how a verdict was reached without
+               shell access; the engine-key caveat is in there too, because an unkeyed probe reads a keyed
+               engine's mounted routes as auth refusals and under-reports them. #}
+            {% if matrix and matrix.probed %}
+              {% for badge in matrix.badges %}
+                <span class="tag {{ 'tag-supported' if badge.verdict == 'supported' else 'tag-refused' }}" title="{{ badge.title }}">{{ badge.label }}</span>
+              {% endfor %}
+              {% if matrix.pending %}<span class="tag tag-muted" title="{{ matrix.pending }}">not measured</span>{% endif %}
+            {% elif matrix %}
+              <span class="tag tag-muted" title="{{ matrix.note }}">routes not probed</span>
+            {% endif %}
             {# #284: plain HTTP to a public engine. Amber rather than red on purpose: the row routes
                normally, and an operator who terminates TLS on their own leg has chosen this. Only the
                owner and an admin see it — a grantee is not told how someone else's machine is wired
@@ -430,6 +452,13 @@
                      what its engine was actually observed to answer, and an engine nobody has asked
                      yet says *not probed* rather than implying it cannot speak the Anthropic door. #}
                   <p class="hint">Wire protocols: <strong>{% if protocols_map.get(s.id) %}{{ protocols_map.get(s.id, []) | map('protocol_label') | join(', ') }}{% else %}not probed yet{% endif %}</strong> — {% if protocols_map.get(s.id) %}what the engine's own probe answered the last time it ran; 'Refresh models' asks it again. Nothing pins this (#192, #239).{% else %}the protocol probe has never run on this engine, so nothing is known about what it speaks. Routing still sends it OpenAI /v1 traffic — that floor is an assumption, not a finding — and 'Refresh models' is what asks the engine, inference-free, whether it also answers /v1/messages (#192, #239).{% endif %}</p>
+                  {# #197: the route matrix, one dimension wider than the line above it and under the same
+                     no-pin rule: discovery's probe is the only writer, so this paragraph reports an answer
+                     and offers no control. It carries the counts, the probe stamp and whether the battery
+                     ran with the engine key, which is the difference between "this engine does not mount
+                     that" and "we could not ask" — the second one is fixed by storing the key, not by
+                     believing the first. #}
+                  <p class="hint">Route matrix: <strong>{{ matrix.summary if matrix.probed else 'not probed yet' }}</strong> — {{ matrix.note }}</p>
                   {# #149: the engine key is part of *how the router reaches the engine* (sent
                      to the engine URL, direct or relayed by the tunnel agent), so it lives in
                      this section as plain fields — the standalone Engine API key group is gone.
@@ -579,7 +608,7 @@
             <div class="server-actions">
               <form method="post" action="/servers/{{ s.id }}/refresh" class="inline">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                <button type="submit" class="btn-secondary" title="Re-probe the engine now: re-detect its engine family, re-read context and capabilities for every advertised model, and re-run the protocol probe — its answer replaces the wire protocols this card reports (#239). Each model's probed 'embeddings' observation is re-derived too, and withdrawn for a door the probe cannot decide. Your declared tags, model params and prices are left alone.">Refresh models</button>
+                <button type="submit" class="btn-secondary" title="Re-probe the engine now: re-detect its engine family, re-read context and capabilities for every advertised model, re-run the protocol probe — its answer replaces the wire protocols this card reports (#239) — and re-run the route probe, which replaces the route matrix badges on this card whole, including any route the engine has since mounted or dropped (#197). Each model's probed 'embeddings' observation is re-derived too, and withdrawn for a door the probe cannot decide. Your declared tags, model params and prices are left alone.">Refresh models</button>
               </form>
               {% if s.connect_mode.value == 'tunnel' and mine %}
                 {# #243 A: minting a token is the owner's lever — it re-credentials the machine and

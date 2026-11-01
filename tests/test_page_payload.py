@@ -90,8 +90,16 @@ KB = 1024
 # servers, so the growth is the affordance itself. The budget moves to 148 KB; nothing was shortened to
 # fit it, and the definitions are tooltips rather than paragraphs partly for this reason — prose inside
 # a scrolling table costs more bytes and widens the table.
+# /servers is 149.1 KB (152,655 bytes) after #197: every card gained the route matrix's read-only view —
+# on this fixture no engine has been route-probed, so each row carries one `routes not probed` tag with
+# the tooltip explaining what that state means, plus the settings sentence that says it in full. On a
+# fleet whose engines *have* been probed the cost is per badge rather than per card (roughly a hundred
+# bytes each, tooltip included), which is why the badges cover only the routes a probe decided and leave
+# the undecided ones to a single tag naming them: nine badges per card would be a table in the tag line.
+# The budget moves to 150 KB; the tooltips are the ticket's definition of the three verdicts, so they
+# stay.
 REVIEW_BUDGETS: dict[str, int] = {
-    "/servers": 148 * KB,
+    "/servers": 150 * KB,
     "/model-params": 139 * KB,
     "/model-costs": 56 * KB,
     "/settings": 150 * KB,

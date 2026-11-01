@@ -38,6 +38,7 @@ import socket
 import threading
 import time
 import uuid
+from datetime import datetime
 from pathlib import Path
 
 import httpx
@@ -66,18 +67,24 @@ from llm_router.proxy.route_matrix import (
     UNSUPPORTED,
     detect_routes,
     matrix_authenticated,
+    matrix_badges,
     matrix_evidence,
     matrix_explanation,
     matrix_json,
+    matrix_pending_note,
     matrix_probed_at,
     matrix_summary,
+    matrix_view,
     stored_matrix,
 )
 from llm_router.proxy.transport import build_client
+from llm_router.security import hash_password
 
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
 REPO = Path(__file__).resolve().parents[1]
+PROBED = datetime(2026, 11, 2, 0, 0, 0)
+STAMP = PROBED.isoformat()
 
 CONTROL_BODY = "no such route"
 
@@ -442,18 +449,76 @@ def test_a_stored_document_may_not_invent_a_verdict_or_a_route():
 
 def test_the_explanation_names_the_path_the_evidence_and_the_key_caveat():
     supported = matrix_explanation("embeddings", SUPPORTED, ["post_400"], authenticated=True,
-                                   probed_at="2026-11-02T00:00:00")
+                                   probed_at=STAMP)
     assert "/v1/embeddings" in supported and "post_400" in supported and "2026-11-02T00:00:00" in supported
     assert "no stored engine key" not in supported
 
     refused = matrix_explanation("images", UNSUPPORTED, ["post_404"], authenticated=True,
-                                 probed_at="2026-11-02T00:00:00")
+                                 probed_at=STAMP)
     assert "/v1/images/generations" in refused
 
     unkeyed = matrix_explanation("audio_speech", UNMEASURED, ["auth_refused"], authenticated=False,
                                  probed_at=None)
     assert "no stored engine key" in unkeyed and "never run" in unkeyed
     assert "/v1/audio/speech" in unkeyed
+
+
+# --------------------------------------------------------------------------- the card's view
+def test_a_badge_appears_only_for_a_decided_route_and_spells_a_refusal_as_one():
+    """Two badges for a decided pair, no badge for the seven the probe could not decide.
+
+    Nine tags would turn the card's tag line into a second table; the row answers "can this host do
+    speech?" at a glance. A refusal is spelled `no images` as well as coloured grey, because the colour
+    alone is information a reader may not have — a grey tablet or colour-blindness keeps the word.
+    """
+    blob = matrix_json({"embeddings": SUPPORTED, "images": UNSUPPORTED},
+                       {"embeddings": ["post_400", "options_405", "validation_names_input"],
+                        "images": ["post_404", "route_absent_agreed_by_control"]},
+                       authenticated=True, probed_at=PROBED)
+    badges = matrix_badges(stored_matrix(blob), matrix_evidence(blob),
+                           authenticated=True, probed_at=STAMP)
+    assert [b["label"] for b in badges] == ["embeddings", "no images"], badges
+    assert [b["verdict"] for b in badges] == [SUPPORTED, UNSUPPORTED]
+    # Each badge carries its own evidence, so a tooltip can answer "how do you know?" per route.
+    assert "validation_names_input" in badges[0]["title"]
+    assert "route_absent_agreed_by_control" in badges[1]["title"]
+    assert "2026-11-02T00:00:00" in badges[0]["title"]
+    assert "no stored engine key" not in badges[0]["title"]
+
+
+def test_the_pending_tag_names_the_open_routes_and_says_what_to_do():
+    """The undecided routes are listed, not counted, because the count invites the wrong fix."""
+    blob = matrix_json({"embeddings": SUPPORTED}, {"embeddings": ["post_400"]},
+                       authenticated=False, probed_at=PROBED)
+    note = matrix_pending_note(stored_matrix(blob), authenticated=False, probed_at=STAMP)
+    assert note is not None
+    assert "audio_speech" in note and "count_tokens" in note and "embeddings," not in note
+    assert "no stored engine key" in note and "2026-11-02T00:00:00" in note
+    assert "not a refusal" in note
+
+    # A battery that decided everything leaves no tag at all — `0 not measured` would only be noise.
+    everything = matrix_json(dict.fromkeys(ROUTE_NAMES, SUPPORTED), {},
+                             authenticated=True, probed_at=PROBED)
+    assert matrix_pending_note(stored_matrix(everything), authenticated=True,
+                               probed_at=STAMP) is None
+
+
+def test_the_cards_view_reports_a_never_probed_engine_as_unknown_in_one_sentence():
+    view = matrix_view("{}")
+    assert view["probed"] is False and view["badges"] == []
+    assert "never run" in view["note"] and "not a refusal" in view["note"]
+    assert view["summary"] == f"0 supported · 0 refused · {len(ROUTE_NAMES)} not measured"
+    assert matrix_view(None)["probed"] is False, "a row predating #197 reads as never probed"
+
+    blob = matrix_json({"embeddings": SUPPORTED, "images": UNSUPPORTED}, {},
+                       authenticated=False, probed_at=PROBED)
+    probed = matrix_view(blob)
+    assert probed["probed"] is True
+    assert probed["summary"] == "1 supported · 1 refused · 7 not measured"
+    assert "1 supported · 1 refused · 7 not measured" in probed["note"]
+    assert "2026-11-02T00:00:00" in probed["note"]
+    assert "without an engine key" in probed["note"]
+    assert len(probed["badges"]) == 2 and probed["pending"] is not None
 
 
 # --------------------------------------------------------------------------- discovery: cadence and the only writer
@@ -752,6 +817,7 @@ def test_a_config_document_can_neither_seed_nor_replace_the_matrix():
 def test_the_guides_state_the_matrix_its_verdicts_and_the_no_pin_rule():
     guide = (REPO / "docs" / "admin-api.md").read_text()
     assert "`route_matrix`" in guide and "`route_matrix_evidence`" in guide
+    assert "badge row" in guide, "the card's read-only view is undocumented"
     assert "unmeasured" in guide and "supported" in guide and "unsupported" in guide
     assert "`config_server_route_matrix_ignored`" in guide
 
@@ -763,3 +829,127 @@ def test_the_guides_state_the_matrix_its_verdicts_and_the_no_pin_rule():
 
     security = (REPO / "docs" / "security.md").read_text()
     assert "route matrix" in security.lower() or "route_matrix" in security
+
+
+# --------------------------------------------------------------------------- the card's badge row
+def _card(page: str, name: str) -> str:
+    """One server's card, sliced out of the page (#192's helper shape), so an assertion is about this
+    card and not about whatever other servers this test database happens to hold."""
+    cards = page.split('<div class="card server-card server-row">')[1:]
+    return next(card for card in cards if f"<strong>{name}</strong>" in card)
+
+
+def _login_as(client: TestClient, username: str, password: str) -> None:
+    client.get("/login")
+    r = client.post(
+        "/login",
+        data={"username": username, "password": password,
+              "csrf_token": client.cookies.get("lr_csrf")},
+        follow_redirects=False,
+    )
+    assert r.status_code == 303, r.text
+
+
+def test_the_card_badges_the_routes_the_probe_decided_and_says_what_it_could_not():
+    """The read-only badge row (#197 comment 8060's items 2-4), on a stored matrix rather than a live
+    engine: what the card renders is the stored document, so this pins the rendering and the wording.
+
+    Three things have to be legible at once — which routes were proved mounted, which were proved
+    absent, and which the probe could not decide — and the third must not read as a refusal. The tooltip
+    is part of the assertion because an operator has to be able to see the evidence, the probe stamp and
+    the engine-key caveat without shell access.
+    """
+    owner_name = f"matrixweb-owner-{uuid.uuid4().hex[:8]}"
+    owner_pass = "matrixpass123"
+    viewer_name = f"matrixweb-viewer-{uuid.uuid4().hex[:8]}"
+    engine_url = "http://127.0.0.1:59997"
+    stamp = PROBED.isoformat()
+    probed_name = f"matrixweb-probed-{uuid.uuid4().hex[:8]}"
+    blank_name = f"matrixweb-blank-{uuid.uuid4().hex[:8]}"
+    blob = matrix_json(
+        {"embeddings": SUPPORTED, "images": UNSUPPORTED},
+        {"embeddings": ["post_400", "options_405", "validation_names_input"],
+         "images": ["post_404", "route_absent_agreed_by_control"]},
+        authenticated=False,
+        probed_at=PROBED,
+    )
+
+    async def _seed() -> int:
+        engine = get_engine()
+        async with engine.begin() as conn:
+            await conn.run_sync(SQLModel.metadata.create_all)
+        factory = get_session_factory()
+        async with factory() as session:
+            owner = User(username=owner_name, password_hash=hash_password(owner_pass), is_admin=True)
+            viewer = User(username=viewer_name, password_hash=hash_password("viewerpass123"))
+            session.add(owner)
+            session.add(viewer)
+            await session.commit()
+            await session.refresh(owner)
+            # Shared with everyone: the viewer's card is the second half of this test, and #206's rule is
+            # that a grantee sees the route nothing, not how someone else's engine is deployed.
+            live = Server(
+                owner_id=owner.id, name=probed_name, connect_mode=ConnectMode.direct,
+                engine_url=engine_url, share_scope=ShareScope.all, route_matrix_json=blob,
+            )
+            blank = Server(
+                owner_id=owner.id, name=blank_name, connect_mode=ConnectMode.direct,
+                engine_url=engine_url, share_scope=ShareScope.all,
+            )
+            session.add(live)
+            session.add(blank)
+            await session.commit()
+            await session.refresh(live)
+            return live.id
+
+    server_id = asyncio.run(_seed())
+
+    async def _stored() -> str:
+        factory = get_session_factory()
+        async with factory() as session:
+            return (await session.get(Server, server_id)).route_matrix_json
+
+    with TestClient(router_app) as client:
+        _login_as(client, owner_name, owner_pass)
+        page = client.get("/servers").text
+
+        probed = _card(page, probed_name)
+        assert 'class="tag tag-supported"' in probed and ">embeddings</span>" in probed
+        assert 'class="tag tag-refused"' in probed and ">no images</span>" in probed
+        assert ">not measured</span>" in probed
+        # Per-badge evidence, the stamp, and the caveat that changes what a reader should do next.
+        assert "validation_names_input" in probed and stamp in probed
+        assert "no stored engine key" in probed
+        assert "route_absent_agreed_by_control" in probed
+        # The undecided routes are named rather than counted, and the summary reads the same words.
+        assert "1 supported · 1 refused · 7 not measured" in probed
+        assert "audio_speech" in probed and "count_tokens" in probed
+        assert "not a refusal" in probed
+
+        blank = _card(page, blank_name)
+        assert ">routes not probed</span>" in blank
+        assert "The route probe has never run" in blank
+        assert 'class="tag tag-supported"' not in blank, "an absence must not badge as a verdict"
+
+        # Nothing on the page writes the column: no field, and a crafted POST binds to nothing (#239's
+        # shape, generalised).
+        assert 'name="route_matrix"' not in page
+        csrf = client.cookies.get("lr_csrf")
+        r = client.post(
+            f"/servers/{server_id}",
+            data={"name": probed_name, "engine_url": engine_url, "max_concurrent": "4",
+                  "node_type": "auto", "share_scope": "all", "csrf_token": csrf,
+                  "route_matrix": "supported"},
+            follow_redirects=False,
+        )
+        assert r.status_code == 303, r.text
+        assert asyncio.run(_stored()) == blob, "the card reports the probe's answer, and only that"
+
+    with TestClient(router_app) as client:
+        _login_as(client, viewer_name, "viewerpass123")
+        shared = _card(client.get("/servers").text, probed_name)
+        # #206: which routes a host mounts is how the owner deployed it, the same class of fact as the
+        # per-model capabilities the grantee's model table already omits.
+        assert "tag-supported" not in shared and "tag-refused" not in shared
+        assert "Route matrix:" not in shared
+        assert "no images" not in shared

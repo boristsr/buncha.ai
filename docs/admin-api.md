@@ -681,6 +681,15 @@ on a create or `PATCH` body is a 422 that says so, a config entry naming it is i
 `config_server_route_matrix_ignored`, and an export never carries it — a document cannot seed what an
 engine's own answers decide.
 
+**On the Servers page it is a badge row beside the protocol tag.** A green badge for each route the probe
+proved mounted, a grey `no <route>` badge for each it proved absent, and one grey `not measured` tag
+naming the routes it could not decide and why — no badge for an undecided route, because that is not a
+fact about the engine. Each badge's own tooltip carries its evidence (`validation_names_input`,
+`route_absent_agreed_by_control`, …), the probe stamp, and whether the battery ran with the stored engine
+key. Owner and administrator only: which routes a host mounts describes how somebody's engine is
+deployed, the same class of fact as the per-model capability tags a grantee's model table already omits
+(#206). The server's settings section repeats the counts, the stamp and the key caveat in one sentence.
+
 **Routing does not read this yet.** #233's in-process route-gap memory still decides dispatch: an engine
 that does not mount a route answers the client itself, and the router remembers that refusal for the
 process. The matrix is where that fact is *stored* — durable, per server, with its evidence — and moving

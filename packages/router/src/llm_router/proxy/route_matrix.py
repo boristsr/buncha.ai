@@ -284,6 +284,132 @@ def matrix_summary(verdicts: dict[str, str]) -> str:
     )
 
 
+def matrix_badges(
+    verdicts: dict[str, str],
+    evidence: dict[str, list[str]],
+    *,
+    authenticated: bool,
+    probed_at: str | None,
+) -> list[dict[str, str]]:
+    """The card's badge row: one badge per route the battery *decided*, in registry order.
+
+    Deliberately not one badge per route. An engine that mounts three of these surfaces prints three
+    supported tags and leaves the rest to the pending tag beside them; nine tags would turn the card's
+    tag line into a second table, and the row's job is to answer "can this host do speech?" at a glance
+    (#219's tablet discipline). Only the two decided words become badges — an `unmeasured` route is not a
+    fact about the engine, so it gets no badge of its own.
+
+    Each badge carries its own `title`, the sentence from :func:`matrix_explanation`: comment 8060's item
+    4 requires an operator to read *how* a badge was reached without shell access, and the evidence
+    differs per route (`validation_names_input` here, `corroborated_options_and_validation` there), so it
+    cannot live in one shared tooltip.
+    """
+    badges: list[dict[str, str]] = []
+    for route in ROUTES:
+        verdict = verdicts.get(route.name)
+        if verdict not in (SUPPORTED, UNSUPPORTED):
+            continue
+        badges.append({
+            "verdict": verdict,
+            # A refusal is spelled as one rather than only coloured: `no images` survives a reader who
+            # cannot see the colour, and it matches the words a request there actually answers.
+            "label": route.name if verdict == SUPPORTED else f"no {route.name}",
+            "title": matrix_explanation(
+                route.name, verdict, evidence.get(route.name, []),
+                authenticated=authenticated, probed_at=probed_at,
+            ),
+        })
+    return badges
+
+
+def matrix_pending_note(
+    verdicts: dict[str, str], *, authenticated: bool, probed_at: str | None
+) -> str | None:
+    """Tooltip for the card's `not measured` tag: which routes the battery could not decide, and why.
+
+    Returns None when every route is decided, so the tag disappears rather than printing `0 not
+    measured`. The names are listed because a count alone invites the wrong action: six undecided routes
+    beside a stored `authenticated: false` has one fix (store the engine key), while six undecided routes
+    on a gateway that answers 200 everywhere has none.
+    """
+    pending = [
+        name for name in ROUTE_NAMES
+        if verdicts.get(name, UNMEASURED) not in (SUPPORTED, UNSUPPORTED)
+    ]
+    if not pending:
+        return None
+    stamp = f" Battery last ran {probed_at}." if probed_at else " The battery has never run here."
+    auth = (
+        "" if authenticated
+        else " This server has no stored engine key, so a keyed route can answer the probe with an "
+             "auth refusal — store the key and refresh before reading too much into these."
+    )
+    return (
+        f"Not measured: the probe could not decide {', '.join(pending)}.{stamp}{auth} "
+        "An unmeasured route is not a refusal — the Refresh models button asks the engine again (#197)."
+    )
+
+
+def matrix_never_probed_note() -> str:
+    """Tooltip for a server whose battery has never run: unknown, and what would make it known."""
+    return (
+        "The route probe has never run on this engine, so nothing is known about which of the router's "
+        "other surfaces it mounts (#197). Unknown is not a refusal: routing still dispatches on what an "
+        "engine actually answers. The Refresh models button asks it, inference-free."
+    )
+
+
+def matrix_settings_note(raw: str | None) -> str:
+    """One sentence for the settings section: the counts, the stamp, the key caveat, and who writes it.
+
+    The paragraph beside the wire-protocols one (#192, #239) is the card's longer-form answer, and it
+    says the three things an operator needs before deciding to refresh: what is known, when it was
+    asked, and whether the ask carried the engine key.
+    """
+    verdicts = stored_matrix(raw)
+    if not verdicts:
+        return matrix_never_probed_note()
+    probed = matrix_probed_at(raw)
+    stamp = f"The battery last ran {probed}." if probed else "The battery has never run here."
+    authenticated = matrix_authenticated(raw)
+    key = (
+        "It ran with this server's stored engine key."
+        if authenticated
+        else "It ran without an engine key, so a keyed route may have answered the probe with an auth "
+             "refusal and reads as not measured."
+    )
+    return (
+        f"{matrix_summary(verdicts)}. {stamp} {key} Nothing pins any of it: discovery's probe is the only "
+        "writer, the Refresh models button replaces the whole answer, and an unmeasured route is not a refusal "
+        "(#197, #239's rule)."
+    )
+
+
+def matrix_view(raw: str | None) -> dict[str, Any]:
+    """Everything one card needs from one stored blob, read once.
+
+    The template gets a ready-made view rather than four maps to line up: a card asks whether this
+    engine was probed at all, which routes it decided, what is still open, and the longer sentence for
+    the settings section. Building it here keeps the parsing and the three-word vocabulary in one place
+    and keeps the template free of storage shapes.
+    """
+    verdicts = stored_matrix(raw)
+    evidence = matrix_evidence(raw)
+    probed_at = matrix_probed_at(raw)
+    authenticated = bool(matrix_authenticated(raw))
+    return {
+        "probed": bool(verdicts),
+        "summary": matrix_summary(verdicts),
+        "badges": matrix_badges(
+            verdicts, evidence, authenticated=authenticated, probed_at=probed_at
+        ),
+        "pending": matrix_pending_note(
+            verdicts, authenticated=authenticated, probed_at=probed_at
+        ),
+        "note": matrix_settings_note(raw),
+    }
+
+
 # --------------------------------------------------------------------------- the battery
 async def detect_routes(
     clients: dict[str, httpx.AsyncClient], *, authenticated: bool
