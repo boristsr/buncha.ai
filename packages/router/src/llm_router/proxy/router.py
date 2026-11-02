@@ -876,6 +876,54 @@ def _pin_has_capacity(server: Server, model: str) -> bool:
     return not sched.queue_full()
 
 
+def _can_start_now(server: Server, sm: ServerModel | None, model: str) -> bool:
+    """#314: could this candidate *begin* the request this instant — a slot it may take, no
+    waiter ahead of it, and the model already resident.
+
+    Deliberately synchronous and engine-free: it is read once per candidate on the hot path,
+    so it consults only the scheduler's counters and the stored load-state column that warmth
+    keeps current between health cycles (#227 rule 4). `ready` is the same fact the ranking
+    tier and #122's pin gate already trust; a model the router has not proven resident is not
+    startable, because the alternative to queueing behind a warm server is paying a load —
+    and #312's whole premise is that a load dwarfs generation speed.
+
+    `headroom(model)` is already 0 on a single-model server busy with a different model (#98),
+    and a model with a warm-up probe in flight cannot be granted a slot (#103), so both of
+    those engine facts are included by reuse rather than re-derived here.
+    """
+    sched = scheduler_registry.peek(server.id)
+    if sched is not None:
+        if sched.closed or model in sched.probing:
+            return False
+        if sched.queued > 0 or sched.headroom(model) <= 0:
+            return False
+    return sm is None or sm.status == ModelStatus.ready
+
+
+def _prefer_startable(choices: list[Choice], engine_path: str) -> list[Choice]:
+    """#314: put the candidates that can start now ahead of the ones that can only queue.
+
+    Two groups, each keeping its own ranked order. Reordering rather than dropping is the
+    point: a busy candidate stays the fallback when every startable one fails, so a flaky
+    resident peer cannot cost the request the queue it would have been served from today.
+    Every read is synchronous and the list is short — one entry per authorized server
+    offering the model.
+
+    This is #122's rule generalised from the pin to every candidate: a request must not be
+    parked behind waiters on a busy machine while an idle, resident one is available. A hard
+    route is untouched, because a `previous_response_id` turn resolves to exactly one
+    candidate (§6.8) and there is nothing to reorder.
+    """
+    startable = [
+        not route_gaps.has(c.server.id, engine_path) and _can_start_now(c.server, c.sm, c.model)
+        for c in choices
+    ]
+    if not any(startable):
+        return choices
+    ready = [c for c, ok in zip(choices, startable, strict=True) if ok]
+    return ready + [c for c, ok in zip(choices, startable, strict=True) if not ok]
+
+
 async def _order_choices(
     cands: list[tuple[Server, ServerModel]], profile, request_priority: KeyPriority,
     principal: KeyPrincipal, requested: str,
@@ -1261,6 +1309,12 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
     # first candidate + one failover: with the fleet down, walking every server on every client request
     # turns one outage into a retry storm. Retries still happen only before any bytes are streamed, so
     # widening the route-absent walk cannot double-serve a response.
+    # #314: the walk order. A candidate that can start the request immediately is tried before
+    # one that could only queue it, so a saturated warm server no longer holds the request while
+    # an idle resident peer sits unused. Ordering inside each group is unchanged, so the pin, the
+    # profile strategy and the score ranking all still decide *between* comparable machines.
+    choices = _prefer_startable(choices, engine_path)
+
     attempts = 0  # expensive attempts only — a route-absent answer never spends this (#233)
     last_error: httpx.HTTPError | None = None
     last_failure: tuple[int, dict[str, str], bytes, str] | None = None
@@ -1284,6 +1338,11 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
     # #247: candidates whose stored engine credential this router cannot read. They are skipped,
     # not retried, and if nothing else answers the client is told which server is misconfigured.
     unreadable_servers: list[str] = []
+    # #314: candidates refused admission because their queue was full. A full queue costs nothing
+    # (no slot, no wait), so the walk moves on; if nothing else answers, the refusal below says
+    # that every candidate was full — it does not name them, because #206 withholds a shared
+    # server's load from the caller.
+    queue_full_skipped: list[str] = []
 
     async def failover_pause() -> None:
         # #104: a transparent retry must not hammer an engine that is mid-swap or wedged.
@@ -1388,7 +1447,22 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 except Exception:  # shadow telemetry is never allowed to break a request
                     pass
         except OpenAIAPIError as exc:
-            # queue_full (503) / queue_timeout (504) / server_offline (503) / client_cancelled
+            if exc.code == "queue_full" and len(choices) > 1:
+                # #314: a full queue is a hop, not an answer. Nothing was spent — no slot taken,
+                # no wait paid — so the walk moves to the next candidate instead of ending the
+                # request. Before this, one machine's full queue blocked failover to a peer that
+                # could have taken the request, and the caller's only information was that some
+                # queue was full.
+                #
+                # `queue_timeout` deliberately stays terminal: that caller has already paid
+                # `queue_wait_timeout_s` on the machine it chose, and queueing again elsewhere
+                # would double a wait the client may no longer have (#309 §4.5). It becomes a
+                # backlog wait, and therefore re-dispatchable, when #315 moves the queue.
+                # `server_offline` and #169's `client_cancelled` are terminal for the same reason
+                # they always were — the request has nowhere to go, or nobody is left to answer.
+                queue_full_skipped.append(ch.server.name)
+                continue
+            # queue_timeout (504) / server_offline (503) / client_cancelled
             # (499, #169) is terminal for
             # this request. The refusal *is* the answer, so it gets its own null-server row
             # (#133) — including the queue wait the refusal ended, which no success row
@@ -1699,6 +1773,33 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             503, "The model is warming up on its only server; retry shortly",
             "server_error", code="model_warming",
             headers={"retry-after": str(max(1, warm_retry_after))},
+        )
+    if queue_full_skipped and last_error is None:
+        # Every machine that could have taken the request answered "queue full" (#314), and no
+        # candidate ever reached an engine. The answer is still the refusal a caller expects — 503,
+        # `queue_full`, a `Retry-After` — but it says that *every* candidate was full rather than
+        # blaming one machine the caller cannot see (#206 withholds a shared server's load, so a
+        # refusal must not leak it by naming it). It outranks `endpoint_not_supported` below: a
+        # full machine does implement the route, so claiming none does would be a lie. One
+        # null-server row (#133): a refusal is not an engine attempt, and nothing waited, so
+        # `queue_wait_ms` stays 0 — that is the difference between this and `queue_timeout`.
+        _record_refusal(
+            ctx.principal, ctx.requested, ctx.virtual_profile, status=503,
+            error_class="queue_full",
+            model_resolved=resolved if requested is not None else None,
+            request_priority=ctx.request_priority, streamed=stream,
+        )
+        # Which machines were full is for the operator's log, not the caller: #206 withholds a
+        # shared server's load, and this list is exactly that.
+        log.warning(
+            "queue_full_all_candidates",
+            servers=queue_full_skipped,
+            model=resolved or ctx.requested,
+            key_id=ctx.principal.key_id,
+        )
+        raise OpenAIAPIError(
+            503, "Every server that could take this request has a full queue; try again shortly",
+            "rate_limit_error", code="queue_full", headers={"retry-after": "1"},
         )
     if missing_endpoint:
         if path == _COUNT_TOKENS and payload is not None:

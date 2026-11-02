@@ -443,7 +443,7 @@ the same conditions in the Anthropic envelope — §10.)
 | `previous_response_id_not_found` | 400 | Chain expired, never recorded, owned by another key, or the caller has no credential at all (#208: a keyless request records no chain and may not continue one). |
 | `response_not_found` | 404 | Unknown (or another key's) `response_id`. A keyless caller is refused every id (#208) — it owns none, and an id with no owner must not become readable by whoever guesses it. |
 | `sticky_target_unavailable` | 503 | The server that owns the response chain is offline. |
-| `queue_full` | 503 | The chosen server's queue is at `queue_per_server_factor × max_concurrent`, or the fleet-wide queue is at `queue_global_depth`. `Retry-After: 1` — this is admission pressure, not a failure (`routing/scheduler.py:439-443`). |
+| `queue_full` | 503 | The chosen server's queue is at `queue_per_server_factor × max_concurrent`, or the fleet-wide queue is at `queue_global_depth`. `Retry-After: 1` — this is admission pressure, not a failure (`routing/scheduler.py:439-443`). With more than one candidate the walk does **not** stop here (#314): a full queue cost nothing — no slot, no wait — so the request tries the next candidate, and only when every candidate that could have taken it is full does the caller get this 503, with the message saying that every candidate was full rather than blaming one machine the caller may not be able to see (#206). |
 | `queue_timeout` | 504 | A waiter still queued after `queue_wait_timeout_s` gives up. The same code covers both waits, plain and family-affinity-held (`routing/scheduler.py:478-490`). |
 | `server_offline` | 503 | The server went offline or degraded *while the request was queued*, so a waiter never dispatches into an engine that vanished mid-queue (`routing/scheduler.py:496-497`). |
 | `client_cancelled` | 499 | The client disconnected while the request was still queued (#169). Nothing is delivered — there is no client left to receive it — but the requestlog records the refusal with a null server and no engine attempt (`routing/scheduler.py:471-473`). |
@@ -473,6 +473,28 @@ time: a request for a different model waits in that server's admission queue unt
 being served has fully drained, then freed slots follow the usual request-order priority.
 Waiting is normal queue admission — `503 queue_full` at queue capacity, `504 queue_timeout`
 after `queue_wait_timeout_s` — and scoring prefers other eligible servers while one is busy.
+
+**A request is not parked behind waiters when another candidate could start it now (#314).** The
+candidate walk is ordered by whether a machine can *begin* the request this instant: a slot it may
+take, nobody already queued ahead of it, no warm-up probe in flight for that model (#103), and the
+stored load state reading `ready` — the same fact the warm tier and #122's pin gate trust, kept current
+between health cycles by the warm guard's own observations (#227 rule 4). Candidates that can start now
+keep their relative order, and the ones that can only queue keep theirs behind it, so the pin, a
+profile's strategy and the score ranking still decide between comparable machines. A busy candidate
+stays in the walk rather than being dropped: when every machine that could start fails, the request
+queues where it would have queued today. A machine whose model the router has not proven resident is
+not "startable", so a cold idle server never takes a request away from a warm busy one — the alternative
+to a short queue would be paying a model load, and a load dwarfs generation. This is #122's rule for
+pins ("not worth the pin when idle candidates sit behind it") applied to every candidate, and it is
+step one toward the single dispatch queue (#315), where what a machine can serve decides what a waiting
+request is handed to.
+
+The visible consequence for a virtual profile is that a pool entry's position is now a *preference*
+rather than a hard commitment while that machine cannot start: a `custom` pool listing a busy server
+first sends the request to the idle second entry, and `fastest`/`best` lose their first choice to an
+idle peer for the duration of the busy one's queue. The order still decides between machines that are
+comparable on this axis, and a request that must wait still waits on the machine the strategy chose.
+
 Each refusal row records the request's own transport (#215): `streamed = 1` when the refusal was
 answered on a streaming request, SSE or a realtime turn, so a refusal family that only fires on
 the streaming path stays visible to a `streamed = 1` ledger query instead of collapsing into the

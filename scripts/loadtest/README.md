@@ -101,6 +101,15 @@ rows per client refusal against a router that had only ever said `queue_full`. T
 *false*, so the other route holds the same answer (`scripts/loadtest/client.py:170-186` is the
 never-flip set). Transport failures are terminal too: the request never reached a route to misclassify.
 
+> **What a `queue_full` refusal means changed on #314, so read older reports with care.** The client
+> rule above is untouched, but the *router* now walks on past a machine whose queue is full and tries
+> the next candidate, because a full queue cost it nothing — no slot, no wait. It answers `503
+> queue_full` only when every candidate that could have taken the request was full. A run's
+> `queue_events` therefore drops in **count** (a full machine is now a hop, not an answer) and in
+> **meaning** (a remaining row says the whole fleet was full, not one server). `queue_timeout` is still
+> terminal at the router — that caller already paid `queue_wait_timeout_s` on the machine it chose — so
+> comparing a pre-#314 report with a later one is comparing different questions.
+
 ## Common flags
 
 ```text
