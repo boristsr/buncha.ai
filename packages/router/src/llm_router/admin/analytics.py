@@ -147,6 +147,27 @@ async def get_live(
     return await analytics.server_status(db, user_id=user.id, is_admin=user.is_admin)
 
 
+@router.get("/queue")
+async def get_queue(
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(session_scope),
+) -> dict:
+    """Who is waiting right now, grouped by the model they are waiting for (#314).
+
+    A live snapshot of the admission queues, in the shape the scheduling model wants (#315): the
+    question is "there is a backlog for model X", not "server N has a queue of k". Each row gives
+    the waiting count, how long the longest waiter has been waiting, and the machines holding them.
+    Ordered longest-wait first, because that is the model a scheduler should act on.
+
+    Read-only, and nothing routes on it yet — #312's replication rule is the first consumer. The
+    ledger holds the history of refusals (#133); this is the present, which is what a capacity
+    decision needs. A server the viewer does not own contributes nothing at all: its load is
+    withheld everywhere else in the fleet views (#206), so a count assembled from it would still be
+    a statement about it. A model whose backlog is entirely on such machines is absent, not zero.
+    """
+    return await analytics.queue_backlog(db, user_id=user.id, is_admin=user.is_admin)
+
+
 @router.get("/dashboard")
 async def get_dashboard(
     minutes: int = Query(default=60, ge=10, le=360),
@@ -154,21 +175,25 @@ async def get_dashboard(
     db: AsyncSession = Depends(session_scope),
 ) -> dict:
     """One poll payload for the live dashboard (#120): live per-server state, the in-flight and
-    queued totals, the live realtime sockets per key (#270), and the per-minute graph series for the
-    last `minutes` minutes.
+    queued totals, the waiting population by model (#314), the live realtime sockets per key (#270),
+    and the per-minute graph series for the last `minutes` minutes.
 
     The SSR page renders the same numbers on first paint; ``static/dashboard.js`` polls this
     endpoint every few seconds so the page updates without a manual refresh. Totals are summed
     over the servers this viewer can see — the same scope as the server table — so the tiles
     never describe traffic the page cannot account for. A server shared with the viewer reports
     no live state at all (#206), so it contributes nothing to the totals: the tiles count the
-    servers the viewer owns, which is what they can act on.
+    servers the viewer owns, which is what they can act on. ``backlog`` follows the same rule:
+    it is per model rather than per server (#314), because "a backlog for model X" is the
+    question the scheduling model asks, and a machine whose load is withheld contributes no
+    waiters to it.
     """
     servers = await analytics.server_status(db, user_id=user.id, is_admin=user.is_admin)
     series = await analytics.minute_series(db, minutes=minutes, user_id=_scope(user))
     # #270: realtime sockets ride beside the scheduler's counters rather than inside them — an idle
     # session takes no slot, so the two totals below can read 0 while a key holds four open.
     realtime = await analytics.realtime_session_rows(db, user_id=user.id, is_admin=user.is_admin)
+    backlog = await analytics.queue_backlog(db, user_id=user.id, is_admin=user.is_admin)
     return {
         "servers": servers,
         "totals": {
@@ -177,6 +202,7 @@ async def get_dashboard(
             "queued": sum(s["queued"] for s in servers if s["queued"] is not None),
             "realtime": sum(r["sessions"] for r in realtime),
         },
+        "backlog": backlog["models"],
         "realtime": realtime,
         "series": [
             {

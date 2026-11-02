@@ -338,6 +338,34 @@ class ServerScheduler:
         self.probing.clear()
 
 
+@dataclass(frozen=True)
+class BacklogServer:
+    """One server's share of a model's waiting population (#314's reader)."""
+
+    server_id: int
+    waiting: int
+    oldest_wait_s: float
+
+
+@dataclass(frozen=True)
+class ModelBacklog:
+    """Every request still waiting for one engine model, across every server (#314).
+
+    This is the shape the maintainer's scheduling model asks for: *"we are getting a backlog of
+    requests for such and such model"* — not a queue depth on one machine. #312's replication rule
+    and #315's dispatch trigger are both meant to read this, which is why it lives beside the
+    heaps it counts rather than in a metrics module that would have to be kept in step with them.
+
+    `model` is the engine model id the waiters target; `""` is the model-agnostic lane (a
+    capability endpoint, or a caller from before #98 that named no model).
+    """
+
+    model: str
+    waiting: int
+    oldest_wait_s: float
+    servers: list[BacklogServer]
+
+
 class SchedulerRegistry:
     def __init__(self) -> None:
         self._by_server: dict[int, ServerScheduler] = {}
@@ -362,6 +390,49 @@ class SchedulerRegistry:
 
     def global_queued(self) -> int:
         return sum(s.queued for s in self._by_server.values())
+
+    def backlog_by_model(self) -> list[ModelBacklog]:
+        """Waiting requests grouped by the model they target, across every server (#314).
+
+        Read from the heaps rather than from the `queued` counters: those say how many waiters a
+        server holds, not what they are waiting *for*, and the model is the whole point of this
+        reader. The scan is bounded by the queue limits themselves (`queue_per_server_factor ×
+        max_concurrent` per server, `queue_global_depth` fleet-wide), so it is cheap enough for a
+        dashboard poll and for a scheduler deciding whether to volunteer a machine — it is not on
+        the request path.
+
+        Two kinds of entry are not a backlog. A cancelled one: #169 drops a waiter from the
+        accounting the moment its client vanishes, but the heap entry itself stays until something
+        pops it (lazy deletion), so a departed caller must be skipped here. And a waiter whose slot
+        future is already resolved: it has been granted, so it is no longer waiting.
+        """
+        now = time.monotonic()
+        by_model: dict[str, dict[int, tuple[int, float]]] = {}
+        for server_id, sched in self._by_server.items():
+            for heap in (sched.owner_heap, sched.shared_heap):
+                for entry in heap:
+                    if entry.cancelled or entry.future.done():
+                        continue
+                    seen = by_model.setdefault(entry.model, {}).get(server_id)
+                    count, earliest = seen or (0, entry.enqueue_time)
+                    by_model[entry.model][server_id] = (
+                        count + 1, min(earliest, entry.enqueue_time),
+                    )
+        rows: list[ModelBacklog] = []
+        for model, per_server in by_model.items():
+            rows.append(ModelBacklog(
+                model=model,
+                waiting=sum(count for count, _ in per_server.values()),
+                oldest_wait_s=round(now - min(e for _, e in per_server.values()), 3),
+                servers=[
+                    BacklogServer(sid, count, round(now - earliest, 3))
+                    for sid, (count, earliest) in sorted(per_server.items())
+                ],
+            ))
+        # Most urgent first: the model with the longest-waiting request is the one a scheduler
+        # should act on, which is what makes this list directly readable by #312 and #315.
+        rows.sort(key=lambda b: (-b.oldest_wait_s, -b.waiting, b.model))
+        return rows
 
     def fail_server(self, server_id: int, exc: BaseException) -> None:
         sched = self._by_server.get(server_id)

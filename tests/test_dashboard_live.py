@@ -331,13 +331,17 @@ def test_dashboard_endpoint_payload_totals_and_live_state():
             r = c.get("/admin/api/v1/analytics/dashboard")
             assert r.status_code == 200
             data = r.json()
-            assert set(data) == {"servers", "totals", "realtime", "series"}
+            assert set(data) == {"servers", "totals", "backlog", "realtime", "series"}
             # Only this test's server is active (conftest tombstones leftovers), so the
             # server list and the summed totals can be asserted exactly.
             assert [s["id"] for s in data["servers"]] == [sid]
             mine = data["servers"][0]
             assert mine["active"] == 2 and mine["queued"] == 3  # live scheduler state
             assert data["totals"] == {"active": 2, "queued": 3, "realtime": 0}
+            # #314: `queued` counts machines, the backlog counts waiters per model. Nothing waits
+            # here — `_prime` sets the counter without queueing — so the reader reports an empty list
+            # rather than inventing a row for a server that has a queue counter only.
+            assert data["backlog"] == []
             series = data["series"]
             assert len(series) == 60
             assert all(set(b) == {"minute", "count", "errors", "unsupported",

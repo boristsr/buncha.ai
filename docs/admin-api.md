@@ -929,7 +929,8 @@ neither route is a backup — §8's runbook is)
 
 **Analytics** (the whole read surface, under *Analytics* below) —
 `GET /admin/api/v1/analytics/dashboard`, `GET /admin/api/v1/analytics/live`,
-`GET /admin/api/v1/analytics/summary`, `GET /admin/api/v1/analytics/timeseries`,
+`GET /admin/api/v1/analytics/queue`, `GET /admin/api/v1/analytics/summary`,
+`GET /admin/api/v1/analytics/timeseries`,
 `GET /admin/api/v1/analytics/servers`, `GET /admin/api/v1/analytics/models`,
 `GET /admin/api/v1/analytics/users`, `GET /admin/api/v1/analytics/keys`,
 `GET /admin/api/v1/analytics/requests`, `GET /admin/api/v1/analytics/refusals`,
@@ -1484,6 +1485,20 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   and `null` for every withheld field, and the in-flight / queued tiles sum only the servers the
   caller owns. See §4.4f for the rule (`analytics.sees_server_detail()`, owner-or-admin), the
   withheld field list, and what a grantee keeps.
+- `GET /admin/api/v1/analytics/queue` — **who is waiting right now, for which model (#314)**. A live
+  snapshot of the admission queues rather than history: `{"total_waiting": n, "models": [{"model",
+  "waiting", "oldest_wait_s", "servers": [{"id", "name", "display_name", "waiting",
+  "oldest_wait_s"}]}]}`, ordered by the longest-waiting model first. It answers *"there is a backlog
+  for model X"* rather than *"server N has a queue of k"*, which is the question the scheduling model
+  asks (#315) and the input #312's replication rule and #315's dispatch trigger are meant to read.
+  `queued` on the tiles still counts waiters per machine; this counts them per model, and the two
+  disagree in exactly the useful case — one model backloged across several machines. A cancelled
+  waiter (#169) and a waiter already granted a slot are not counted. Nothing routes on this yet.
+  #206's withholding is stricter here than on the tiles: a machine the caller does not own contributes
+  **no waiters at all**, because a count assembled from it would still be a statement about its load.
+  A model whose whole backlog sits on such machines is therefore absent from `models`, not reported as
+  zero — for that viewer, silence is the honest answer. `/dashboard` carries the same list as
+  `backlog`, so one poll answers both questions.
 - `GET /analytics/users`, `/keys`, `/requests` scope a non-admin to "their own requests + the
   requests that ran on servers they own" (#25). The **figures** of another account's traffic are
   the server owner's load and stay; the **identities** behind them are masked (#206). In `users`

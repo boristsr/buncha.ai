@@ -52,6 +52,7 @@ ADMIN_OPS = [
     ("post", "/admin/api/v1/invite-codes/{code}/expire"),  # #240
     ("get", "/admin/api/v1/analytics/summary"),
     ("get", "/admin/api/v1/analytics/dashboard"),  # #120
+    ("get", "/admin/api/v1/analytics/queue"),  # #314
 ]
 
 

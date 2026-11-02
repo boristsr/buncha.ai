@@ -670,15 +670,11 @@ async def recent_errors(
     return out
 
 
-async def server_status(db: AsyncSession, *, user_id: int | None, is_admin: bool) -> list[dict]:
-    """Live per-server view: DB status + in-memory active/queued + EWMA metrics.
-
-    Each row says whether the viewer *owns* it (`owned`), and for a server merely shared with
-    them the owner's own fields (#206) come back as ``None`` rather than a value or a zero —
-    `GET /admin/api/v1/servers` already refuses a foreign server outright, so the analytics
-    surfaces must not answer "how is someone else's engine configured and how loaded is it".
-    Rows carry both `name` (the addressing slug) and `display_name` (#207, may be None); renderers
-    show the label when present and the slug alongside, never the label in place of the slug.
+async def _visible_servers(db: AsyncSession, *, user_id: int | None, is_admin: bool) -> list[Server]:
+    """The servers this viewer may see: the ones they own, plus any shared with everybody or with
+    them specifically (#206). One query for the fleet views that need it, because the server table,
+    the live tiles and the queue reader must answer the visibility question the same way — a figure
+    that a viewer may not see must not reach them through a different door.
     """
     stmt = select(Server).where(Server.deleted_at.is_(None)).order_by(Server.id)
     if not is_admin:
@@ -693,7 +689,20 @@ async def server_status(db: AsyncSession, *, user_id: int | None, is_admin: bool
             Server.share_scope == ShareScope.all,
             granted,
         ))
-    servers = (await db.exec(stmt)).all()
+    return list((await db.exec(stmt)).all())
+
+
+async def server_status(db: AsyncSession, *, user_id: int | None, is_admin: bool) -> list[dict]:
+    """Live per-server view: DB status + in-memory active/queued + EWMA metrics.
+
+    Each row says whether the viewer *owns* it (`owned`), and for a server merely shared with
+    them the owner's own fields (#206) come back as ``None`` rather than a value or a zero —
+    `GET /admin/api/v1/servers` already refuses a foreign server outright, so the analytics
+    surfaces must not answer "how is someone else's engine configured and how loaded is it".
+    Rows carry both `name` (the addressing slug) and `display_name` (#207, may be None); renderers
+    show the label when present and the slug alongside, never the label in place of the slug.
+    """
+    servers = await _visible_servers(db, user_id=user_id, is_admin=is_admin)
 
     owner_ids = {s.owner_id for s in servers}
     owner_names = (
@@ -742,6 +751,52 @@ async def server_status(db: AsyncSession, *, user_id: int | None, is_admin: bool
                 row[key] = None
         out.append(row)
     return out
+
+
+async def queue_backlog(db: AsyncSession, *, user_id: int | None, is_admin: bool) -> dict:
+    """Who is waiting, for which model, and how long the longest of them has waited (#314).
+
+    The scheduling model the maintainer set (#315) asks for the backlog **per model** — "we are
+    getting a backlog of requests for this model" — rather than a queue depth per machine, and
+    #312's replication rule and #315's dispatch trigger are both meant to read this. It is a live
+    snapshot of the scheduler's heaps, not history: what happened is already in the ledger as
+    refusal rows (#133), and a load decision needs the present, not the past.
+
+    #206's withholding applies per server, and here it bites: a machine the viewer does not own
+    reports no load figure anywhere else in the fleet views, so its waiters are *left out* of the
+    count rather than masked into it — a number built from invisible machines would still be a
+    number about them. A model whose whole backlog sits on such machines is therefore absent from
+    the list, not reported as zero: for a viewer who cannot see that machine's load, silence is the
+    honest answer.
+    """
+    servers = {s.id: s for s in await _visible_servers(db, user_id=user_id, is_admin=is_admin)}
+    models: list[dict] = []
+    for row in scheduler_registry.backlog_by_model():
+        visible = [
+            s for s in row.servers
+            if s.server_id in servers
+            and sees_server_detail(servers[s.server_id].owner_id, user_id, is_admin)
+        ]
+        if not visible:
+            continue
+        models.append({
+            "model": row.model,
+            "waiting": sum(s.waiting for s in visible),
+            "oldest_wait_s": max(s.oldest_wait_s for s in visible),
+            "servers": [
+                {
+                    "id": s.server_id,
+                    "name": servers[s.server_id].name,
+                    # #207: the operator's label beside the slug, as every fleet table renders it.
+                    "display_name": servers[s.server_id].display_name,
+                    "waiting": s.waiting,
+                    "oldest_wait_s": s.oldest_wait_s,
+                }
+                for s in visible
+            ],
+        })
+    # The registry's urgency order survives the visibility filter: longest-waiting model first.
+    return {"total_waiting": sum(m["waiting"] for m in models), "models": models}
 
 
 async def realtime_session_rows(db: AsyncSession, *, user_id: int | None, is_admin: bool) -> list[dict]:
