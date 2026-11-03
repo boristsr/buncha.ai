@@ -312,10 +312,62 @@ The shortest path, using **cached vs uncached input tokens (#66)** as the worked
 5. **Templates** — render it in `analytics.html`, `requests.html`, `dashboard.html`.
 6. **Tests** — unit-test the pure helper, seed rows to assert aggregation, and (where it matters)
    assert the end-to-end capture through a mock engine. See `tests/test_cached_tokens.py`.
+7. **Docs** — the same commit updates the documentation the change moved: a new route appears in
+   `docs/admin-api.md` or `docs/api.md`, a new setting joins the catalogue (and therefore
+   `docs/settings.md`), a new MCP tool joins `docs/mcp.md`. See the next subsection — the guards
+   notice it when you forget.
 
 For a UI-only feature, the loop is usually: template (`templates/*.html`) → `static/style.css` or a
 `static/*.js` enhancement → a `TestClient` test asserting the rendered markup. Keep the no-JS path
 working and the submitted field contract unchanged.
+
+### Documentation currency (per change, and at milestone close)
+
+The maintainer's rule on #109, 2026-10-31: *"this should be an ongoing thing. Somewhat regular
+documentation currency reviews, especially before releases."* #291 turned the derivable half of that
+into a guard, so "the docs drifted again" is something the suite says rather than something a reader
+notices.
+
+**What the suite checks** (`tests/test_docs_currency.py`, all reading the live app instead of a
+hand-written list):
+
+| Claim | Truth it is read from | Fails when |
+|---|---|---|
+| Every `/admin/api/v1/...` operation is named in `docs/admin-api.md`, and the guide names no operation the app does not offer | `app.openapi()` | a route ships undocumented, or the guide documents a route that has gone (#280 found `GET /admin/api/v1/live`, which answered 404) |
+| Every `/v1` endpoint the app serves is named in `docs/api.md`, and the guide's "Not implemented" table stays true | `app.openapi()`, plus the WebSocket routes | a new proxy endpoint is missing from the surface table, or a served path is listed as unsupported |
+| Every runtime setting is renderable by the Settings page, and every boot-only one is named in `docs/deployment.md` or declared startup state | `settings_runtime.RUNTIME_SETTINGS`, `config.Settings`, `settings_catalog` | a field is added with no label, or a boot-only secret is settable but named nowhere an operator looks |
+| The variables `docs/deployment.md`'s tables and `.env.example` name both exist | `config.Settings` + deployment.md's "Names that look like settings but are not" | a guide or the starter file grows a variable nothing reads — `.env` ignores unknown names, so a typo runs on the default forever |
+| Every registered MCP tool is in `docs/mcp.md`'s tools table, and the table names no tool that is not registered | `build_server(...).list_tools()` | a tool ships with no entry, or the guide promises a tool nobody registered |
+| The packaged entry points and the `llm-router` subcommands are what the docs name | each package's `[project.scripts]`, `llm_router.cli` | the docs name a command that does not exist (#287's subcommand question is why this is guarded before it matters) |
+| The version is one number everywhere it is stated | `packages/*/pyproject.toml`, `llm_router.__version__`, the published OpenAPI | a release bumps some of them and leaves the docs and `/openapi.json` on the old one |
+
+Two things the guard deliberately does **not** do, because both were measured to be wrong:
+
+* **It does not grep templates for setting keys.** 74 of the runtime keys appear nowhere in
+  `templates/*.html` — the Settings page renders its cards from `settings_catalog.py` — so a
+  template-based check would be red about the page being undocumented while the page is fine.
+* **It does not match a path's parameter name.** `docs/api.md` writes `GET /v1/responses/{id}` where
+  the schema says `{response_id}`, and `GET /v1/models/{model}` where it says `{model_id}`; matching
+  literal schema strings reports three documented endpoints as undocumented. Matching is on the path
+  shape with every `{…}` collapsed.
+
+The same file proves the guards are not vacuous: it re-runs each matcher against a doctored copy of the
+guide (an operation deleted, a route invented) and asserts the matcher *reports* it. A guard written to
+pass on today's docs proves nothing until it is shown to fail on a stale one.
+
+**The practice, per change** — after the tests pass:
+
+1. Run the guards (`uv run pytest tests/test_docs_currency.py tests/test_settings_reference.py
+   tests/test_settings_catalog.py -q`, or the whole suite, which includes them).
+2. Run `scripts/docwriter` on the interface prose the change touched (§ *Rewriting interface prose and
+   docs copy*) rather than retyping it: it refuses a rewrite that renames or invents an identifier.
+3. Read the prose those files describe and fix only what the change made false. Prose is not derivable,
+   so this half stays a human read — the guards exist to stop the derivable half from drifting silently.
+
+**The practice, at milestone close** — the same three steps over the milestone's diff instead of one
+ticket's, which is what #109 does when it lands a pass. #108's census is the record of what the docs
+cover today; #291 is what keeps that census from quietly going stale. The release procedure below runs
+this pass as one of its steps.
 
 ## Working with tickets
 
@@ -337,3 +389,41 @@ Work is tracked as Gitea issues on `boristsr/buncha.ai`. The lifecycle an agent 
   **`awaiting-review`** and leave the ticket open — the maintainer closes it. If the fix is
   complete but you think it needs more coverage, add **`needs-more-testing`** as well and leave it
   open. `awaiting-action` marks a ticket blocked on someone else's answer.
+
+## Releasing a version
+
+Nothing in the tree builds or publishes a release: there are no pipeline files, and the only tag
+(`clusterA-old`) predates this repo's layout. So a release is the steps below, in this order, run by a
+person. #316 is the ticket that turns them into a blocking check, and it is deliberately later — a
+gate that refuses a tag nobody has yet produced would be written against a version that does not exist.
+
+1. **Version bump.** `version` in `packages/router/pyproject.toml`, `packages/agent/pyproject.toml`
+   and `packages/mcp/pyproject.toml`, and `llm_router.__version__` — the three packages ship together,
+   and the published `/openapi.json` reports the same number. A release that bumps some of them leaves
+   the API documentation and the footer describing a build that is not the one running:
+   `tests/test_docs_currency.py` fails when those four numbers disagree, so step 1 is checked rather
+   than trusted.
+2. **Rehearse the migration from the previous release.** Take a database stamped at the head the last
+   release ran, and climb it with
+   `uv run alembic -c packages/router/alembic.ini upgrade head`. This is the one step no test stands in
+   for: `tests/test_warm_gate_ledger.py` proves the revision chain is linear with a single head, and
+   #257's schema gate makes an app that is ahead of or behind its database **refuse to boot** rather
+   than half-work (§ *The migration gotcha*, and `docs/deployment.md` §6). Neither says the climb from
+   *last release's* head succeeds — and that failure appears in someone's deployment, after the tag
+   exists, where the schema gate refuses to boot and names the revision in the database, the revision
+   this build needs, and the command to run.
+3. **Run the gate on the release commit.** `make check` — lint, mypy, ty, then the full suite. The
+   suite carries a live-pass exception: several tickets stay open with `needs-more-testing` because
+   their check needs real hardware (a loaded model on a single-model machine, `secprobe` against a
+   deployment). Name in the release notes which of those the release ships unverified rather than
+   implying the suite covered them.
+4. **Run the documentation currency pass** — the subsection above, over the release's diff: the guards,
+   then `scripts/docwriter` on the interface prose the release touched, then reading the prose it
+   changed. This is #109's recurring review, and a release is the moment an operator reads the docs.
+5. **Tag, then build the images.** `git tag -a vX.Y.Z` on the commit that passed steps 3 and 4, push it,
+   then build and publish `Dockerfile.router` and `Dockerfile.agent` (`docs/deployment.md` §1 and §5).
+   Images built from a different commit than the tag make the version in the footer a claim about code
+   nobody shipped.
+6. **Say what changed.** Release notes written from the milestone's tickets, and the tickets themselves
+   carry the commit hash and `done`. A release whose notes are a file diff is a release nobody can
+   upgrade against.

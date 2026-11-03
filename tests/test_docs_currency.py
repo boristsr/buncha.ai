@@ -1,0 +1,655 @@
+"""#291: documentation currency as a guard the suite runs, not an event someone remembers.
+
+The maintainer's ask on #109 (2026-10-31) was that doc-currency reviews become *"an ongoing thing,
+somewhat regular, especially before releases"*. #109 has since landed two passes, both by hand — the
+right method for prose and the wrong one for anything derivable, because a hand-counted number drifts
+again the same way it was counted. #291's half is the derivable part: every claim below is read from
+the running app, the registry, the packaged metadata or the CLI, so a change that moves a documented
+fact without updating its document fails here.
+
+Each guard is also shown to **fail** on a doctored document. A matcher written against today's docs
+proves nothing otherwise — that is the direction the ticket calls out, and #280's real find was a guide
+naming `GET /admin/api/v1/live`, a path that answered 404.
+
+Three traps were measured before writing these, and each is asserted as a fact here so a later
+"simplification" cannot re-introduce it:
+
+* **Parameter names differ between the schema and the guide.** `docs/api.md` writes
+  `GET /v1/responses/{id}` where the schema says `{response_id}` and `GET /v1/models/{model}` where it
+  says `{model_id}`. Matching the schema's literal strings reports three documented endpoints as
+  undocumented. Every path here is compared with its `{…}` segments collapsed.
+* **Runtime keys are not template literals.** The Settings page renders its cards from
+  `settings_catalog.py`, so most runtime keys appear in no `.html` file; grepping templates would be
+  red while the page is fine.
+* **MCP tools are documented with their signature.** `docs/mcp.md` writes
+  `` `list_servers(deleted="active")` ``, so a naive search for `` `list_servers` `` reports most tools
+  missing. The guard matches the signature form the table actually uses.
+
+What stays a human read is prose, and `docs/development.md`'s currency step says so: this file checks
+that the step and the release procedure still exist, not that their sentences are good.
+"""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import importlib
+import re
+import tomllib
+from pathlib import Path
+from typing import Any
+
+import httpx
+from fastapi.routing import APIRoute, APIWebSocketRoute
+
+from llm_router import __version__, cli, settings_catalog
+from llm_router.config import Settings
+from llm_router.main import app
+from llm_router.settings_runtime import RUNTIME_SETTINGS, env_var_name
+from llm_router_mcp.client import RouterClient
+from llm_router_mcp.server import build_server
+
+REPO = Path(__file__).resolve().parents[1]
+ADMIN_GUIDE = REPO / "docs" / "admin-api.md"
+PROXY_GUIDE = REPO / "docs" / "api.md"
+MCP_GUIDE = REPO / "docs" / "mcp.md"
+DEPLOYMENT = REPO / "docs" / "deployment.md"
+REFERENCE = REPO / "docs" / "settings.md"
+DEVELOPMENT = REPO / "docs" / "development.md"
+ENV_EXAMPLE = REPO / ".env.example"
+AGENTS = REPO / "AGENTS.md"
+
+ADMIN_PREFIX = "/admin/api/v1"
+PROXY_PREFIX = "/v1"
+HTTP_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
+# The proxy's catch-all door: it answers every unmatched `/v1/...` with the OpenAI 404 envelope
+# (#233's `endpoint_not_supported`), so it is not an endpoint and no guide lists it as one.
+CATCH_ALL = "/v1/{}"
+# The section whose whole purpose is naming `/v1` paths the router does **not** serve. The reverse
+# guard reads it, because a guide that promises an endpoint the app lacks is the drift it exists to
+# catch — and a guide that honestly says "not implemented" is not drift.
+NOT_IMPLEMENTED_HEADING = "## 2. Not implemented"
+_OPERATION = re.compile(r"\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+`?(/[A-Za-z0-9_{}./-]+)")
+_CONVERTER = re.compile(r"\{([^}:]+):[^}]+\}")
+# Spelled-out counts, for the one place a guide writes a number as a word.
+_NUMBER_WORDS = {1: "One", 2: "Two", 3: "Three", 4: "Four", 5: "Five"}
+
+
+# --------------------------------------------------------------------------- the two matchers
+def shape(path: str) -> str:
+    """The path with its parameter names collapsed: `{model_id}`, `{model}` and `{id}` are one shape."""
+    return re.sub(r"\{[^}]*\}", "{}", _CONVERTER.sub(r"{\1}", path.rstrip("/")))
+
+
+def named_operations(text: str, prefix: str) -> set[tuple[str, str]]:
+    """Every ``METHOD `/path``` a guide writes under `prefix`, shapes normalised.
+
+    Deliberately method-aware rather than path-only: a guide that names `GET /admin/api/v1/users` does
+    not document the `POST` beside it, and a path-level check would call that covered.
+    """
+    return {(m.group(1), shape(m.group(2)))
+            for m in _OPERATION.finditer(text) if m.group(2).startswith(prefix)}
+
+
+def flatten(node: Any, prefix: str = "") -> list[tuple[str, Any]]:
+    """Every route under `node`, unwrapping FastAPI's include wrappers (#242's technique).
+
+    `_IncludedRouter` keeps its children on `original_router` and its prefix on `include_context`, so a
+    walk over `app.routes` alone sees 23 entries and none of the app's actual paths.
+    """
+    out: list[tuple[str, Any]] = []
+    for route in getattr(node, "routes", []):
+        included = getattr(route, "original_router", None)
+        if included is not None:
+            context = getattr(route, "include_context", None)
+            out.extend(flatten(included, prefix + getattr(context, "prefix", "")))
+        else:
+            out.append((prefix + route.path, route))
+    return out
+
+
+def served_operations(prefix: str, *, exclude_shapes: frozenset[str] = frozenset()) -> set[tuple[str, str]]:
+    """Every HTTP method the app really offers under `prefix`, read off the route tree.
+
+    The route tree rather than `/openapi.json`, because a route declared `include_in_schema=False` is
+    still a route an operator can reach, and the guide's promise is about behaviour.
+    """
+    return {(method, shape(path))
+            for path, route in flatten(app) if path.startswith(prefix)
+            for method in (getattr(route, "methods", None) or set()) & HTTP_METHODS
+            if isinstance(route, APIRoute) and shape(path) not in exclude_shapes}
+
+
+def websocket_paths() -> set[str]:
+    """Paths served as WebSocket upgrades — invisible to the OpenAPI schema, and real (#100)."""
+    return {shape(path) for path, route in flatten(app) if isinstance(route, APIWebSocketRoute)}
+
+
+def not_implemented_paths(text: str) -> set[str]:
+    """The `/v1` paths a guide declares unsupported, from its own "Not implemented" section."""
+    start = text.index(NOT_IMPLEMENTED_HEADING)
+    end = text.find("\n## ", start + len(NOT_IMPLEMENTED_HEADING))
+    section = text[start: end if end != -1 else len(text)]
+    return {shape(match.group(1)).removesuffix("/{}")
+            for match in re.finditer(r"(/v1/[A-Za-z0-9_/{}-]+)", section)}
+
+
+# --------------------------------------------------------------------------- admin REST surface
+def test_every_admin_operation_the_app_offers_is_named_in_the_rest_guide() -> None:
+    """The forward direction: a route that ships with no entry in `docs/admin-api.md` is red."""
+    served = served_operations(ADMIN_PREFIX)
+    named = named_operations(ADMIN_GUIDE.read_text(encoding="utf-8"), ADMIN_PREFIX)
+    missing = sorted(served - named)
+    assert missing == [], f"{len(missing)} admin operations are undocumented: {missing}"
+    assert served, "the guard read nothing: no admin operation found on the app"
+
+
+def test_the_rest_guide_names_no_admin_operation_the_app_does_not_offer() -> None:
+    """The reverse direction, which is the half #280 needed (#291).
+
+    The guide's own text is the claim under test here. `GET /admin/api/v1/live` is the historical find:
+    a documented route that answered 404, invisible to a forward-only check.
+    """
+    served = served_operations(ADMIN_PREFIX)
+    named = named_operations(ADMIN_GUIDE.read_text(encoding="utf-8"), ADMIN_PREFIX)
+    invented = sorted(named - served)
+    assert invented == [], f"the guide documents operations that do not exist: {invented}"
+
+
+def test_the_route_guard_fails_on_a_doctored_rest_guide() -> None:
+    """Non-vacuity, both ways: dropping a route hides it, inventing one is reported.
+
+    `GET /admin/api/v1/engine-keys` is dropped from a copy of the real guide, and
+    `GET /admin/api/v1/live` — #280's actual find — is added to it.
+    """
+    text = ADMIN_GUIDE.read_text(encoding="utf-8")
+    served = served_operations(ADMIN_PREFIX)
+    target = ("GET", shape("/admin/api/v1/engine-keys"))
+    assert target in named_operations(text, ADMIN_PREFIX), "the fixture lost its subject"
+    stripped = "\n".join(line for line in text.splitlines() if "GET /admin/api/v1/engine-keys" not in line)
+    assert len(stripped) < len(text)
+    assert target in served - named_operations(stripped, ADMIN_PREFIX), (
+        "the matcher still finds a route the document no longer names, so it is not reading the document"
+    )
+    doctored = text + "\n- `GET /admin/api/v1/live` — a route nobody implemented\n"
+    assert ("GET", shape("/admin/api/v1/live")) in named_operations(doctored, ADMIN_PREFIX) - served, (
+        "a fabricated route passes the reverse check, so the check cannot find #280's kind of drift"
+    )
+
+
+# --------------------------------------------------------------------------- proxy surface
+def test_every_v1_endpoint_the_app_serves_is_named_in_the_proxy_guide() -> None:
+    """`docs/api.md` §1 is the surface an OpenAI client codes against; the catch-all is not an endpoint."""
+    served = served_operations(PROXY_PREFIX, exclude_shapes=frozenset({CATCH_ALL}))
+    named = named_operations(PROXY_GUIDE.read_text(encoding="utf-8"), PROXY_PREFIX)
+    missing = sorted(served - named)
+    assert missing == [], f"{len(missing)} /v1 endpoints are undocumented: {missing}"
+
+
+def test_the_proxy_guard_fails_on_a_dropped_surface_row() -> None:
+    """Non-vacuity for the forward direction: a surface row deleted from §1 is reported missing."""
+    text = PROXY_GUIDE.read_text(encoding="utf-8")
+    served = served_operations(PROXY_PREFIX, exclude_shapes=frozenset({CATCH_ALL}))
+    target = ("POST", shape("/v1/moderations"))
+    assert target in served and target in named_operations(text, PROXY_PREFIX)
+    stripped = "\n".join(line for line in text.splitlines() if "`POST /v1/moderations`" not in line)
+    assert len(stripped) < len(text), "the fixture's subject is not a row of its own"
+    assert target in served - named_operations(stripped, PROXY_PREFIX), (
+        "the matcher still finds an endpoint the guide no longer lists"
+    )
+
+
+def test_the_proxy_guide_promises_no_v1_endpoint_the_app_lacks() -> None:
+    """A `/v1` path with a method in front of it must be served, be the WebSocket, or be declared out.
+
+    The two allowances are read from the app and the document rather than hard-coded: `/v1/realtime` is
+    a `APIWebSocketRoute` (#100), so no schema entry exists for it, and everything in §2 is a path the
+    guide says the router does not support.
+    """
+    text = PROXY_GUIDE.read_text(encoding="utf-8")
+    served = served_operations(PROXY_PREFIX, exclude_shapes=frozenset({CATCH_ALL}))
+    allowed = websocket_paths() | not_implemented_paths(text)
+    claimed = named_operations(text, PROXY_PREFIX)
+    invented = sorted(c for c in claimed if c not in served and c[1] not in allowed)
+    assert invented == [], f"the proxy guide offers endpoints the app does not have: {invented}"
+
+
+def test_the_not_implemented_table_stays_true() -> None:
+    """The other direction for §2: a path declared unsupported must still be unsupported.
+
+    A path that later gains a route while staying in that table tells a client it cannot do something the
+    router now does — which reads to the SDK as a provider limitation, not as a router change.
+    """
+    text = PROXY_GUIDE.read_text(encoding="utf-8")
+    # HTTP only: §2's closing sentence also mentions the realtime path's *audio wire*, and that path
+    # is a WebSocket upgrade rather than an endpoint the table declares out (#100).
+    served = {path for _method, path in served_operations(PROXY_PREFIX)}
+    declared = not_implemented_paths(text)
+    assert declared, "the guide lost its 'Not implemented' section, so the guard has nothing to check"
+    live = sorted(p for p in declared if p in served)
+    assert live == [], f"declared unsupported but served: {live}"
+
+
+def test_matching_on_the_schema_literal_spelling_would_call_documented_endpoints_missing() -> None:
+    """The trap this file is written around, measured rather than asserted in prose."""
+    text = PROXY_GUIDE.read_text(encoding="utf-8")
+    literal_misses = sorted({shape(path) for path, route in flatten(app)
+                             if path.startswith(PROXY_PREFIX) and isinstance(route, APIRoute)
+                             and shape(path) != CATCH_ALL and path not in text})
+    assert literal_misses, ("the guide now spells every /v1 path exactly as the schema does — at which "
+                            "point the shape-based matcher is still correct, but this measurement is "
+                            "the reason it was written")
+    named = {p for _m, p in named_operations(text, PROXY_PREFIX)}
+    assert all(path in named for path in literal_misses), literal_misses
+
+
+# --------------------------------------------------------------------------- settings documentation
+def boot_only_fields() -> list[str]:
+    return [key for key in Settings.model_fields if key not in RUNTIME_SETTINGS]
+
+
+@contextlib.contextmanager
+def label_removed(key: str):
+    """Un-catalogue one runtime key, as a contributor who added the field and forgot the entry would.
+
+    Restored on the way out, because `settings_catalog` is the module the page imports and a test that
+    left a label missing would break the next one that renders it.
+    """
+    label = settings_catalog.SETTING_LABELS.pop(key)
+    try:
+        yield
+    finally:
+        settings_catalog.SETTING_LABELS[key] = label
+
+
+def settings_page_gaps() -> list[str]:
+    """Every way the Settings page could fail to render a runtime key, as problem strings.
+
+    Split out of the guard so the non-vacuity test can break the catalog and see the gap reported —
+    a catalog entry removed by a key added without one is exactly what this catches.
+    """
+    problems: list[str] = []
+    for key in RUNTIME_SETTINGS:
+        if key not in settings_catalog.SETTING_LABELS:
+            problems.append(f"{key} has no display label")
+        if not settings_catalog.SETTING_MEANINGS.get(key):
+            problems.append(f"{key} has no meaning line")
+        if not settings_catalog.placement(key).startswith("Settings page"):
+            problems.append(f"{key} is placed somewhere other than a page card")
+    for key in sorted(set(settings_catalog.SETTING_LABELS) - set(RUNTIME_SETTINGS)):
+        problems.append(f"{key} has a page label but is not runtime-editable")
+    return sorted(problems)
+
+
+def undocumented_boot_only(deployment_text: str | None = None) -> list[str]:
+    """Boot-only fields an operator could not find in the deployment guide (#291's env-name guard).
+
+    Named, not tabulated: `docs/settings.md`'s ownership table says deployment.md carries the
+    boot-only settings an operator is *expected* to set and `docs/settings.md` carries all of them
+    (#303's answer), so requiring a table row for `bootstrap_admin_password` would demand the guide
+    repeat a row it deliberately leaves to the reference. What must not happen is a boot-only field
+    whose variable name appears nowhere an operator looks.
+
+    The legitimate exception is derived rather than asserted: `settings_catalog.DERIVED_FLAGS` is
+    startup state the router reports rather than a value anyone sets, and those rows say so in
+    `docs/settings.md` instead of earning an environment row they would lie about.
+    """
+    deployment = DEPLOYMENT.read_text(encoding="utf-8") if deployment_text is None else deployment_text
+    return sorted(key for key in boot_only_fields()
+                  if key not in settings_catalog.DERIVED_FLAGS
+                  and f"`{env_var_name(key)}`" not in deployment)
+
+
+def guide_files() -> list[Path]:
+    """Every document a contributor may leave stale, including the agent-facing ones."""
+    return [*sorted((REPO / "docs").glob("*.md")), AGENTS, REPO / "README.md"]
+
+
+NON_SETTINGS_HEADING = "### Names that look like settings but are not"
+
+
+def declared_non_settings(text: str | None = None) -> set[str]:
+    """`LLM_ROUTER_*` names deployment.md declares are read by something other than `Settings`."""
+    deployment = DEPLOYMENT.read_text(encoding="utf-8") if text is None else text
+    start = deployment.index(NON_SETTINGS_HEADING)
+    end = deployment.find("\n### ", start + len(NON_SETTINGS_HEADING))
+    names = {match.group(1) for match in
+             re.finditer(r"`(LLM_ROUTER_[A-Z0-9_]+)`", deployment[start:end])}
+    assert names, f"deployment.md lost {NON_SETTINGS_HEADING!r}"
+    return names
+
+
+def table_named_variables(deployment_text: str | None = None) -> set[str]:
+    """`LLM_ROUTER_*` names inside `docs/deployment.md`'s tables — the half it claims to own."""
+    deployment = DEPLOYMENT.read_text(encoding="utf-8") if deployment_text is None else deployment_text
+    return {match.group(1) for line in deployment.splitlines() if line.startswith("| `")
+            for match in re.finditer(r"`(LLM_ROUTER_[A-Z0-9_]+)`", line)}
+
+
+def test_every_runtime_setting_is_renderable_by_the_settings_page() -> None:
+    """The catalog is the page's source; a runtime key with no label or meaning cannot be shown.
+
+    Checked against `settings_catalog`, never against the templates — see the measurement below.
+    """
+    assert settings_page_gaps() == []
+
+
+def test_most_runtime_keys_appear_in_no_template_so_a_template_grep_would_lie() -> None:
+    """#291's measured reason for reading the catalog: the page is generated from it."""
+    templates = "\n".join(p.read_text(encoding="utf-8")
+                          for p in (REPO / "packages/router/src/llm_router/templates").glob("*.html"))
+    absent = [key for key in RUNTIME_SETTINGS if key not in templates]
+    assert len(absent) > len(RUNTIME_SETTINGS) // 2, (
+        "the Settings page stopped being catalog-driven; if these literals really moved into the "
+        "templates, this guard's premise changed and the check should move with it"
+    )
+
+
+def test_the_page_guard_fails_on_a_key_the_catalog_lost() -> None:
+    """Non-vacuity: a settings field added without a catalogue line is the case this catches."""
+    victim = sorted(RUNTIME_SETTINGS)[0]
+    with label_removed(victim):
+        assert settings_page_gaps() == [f"{victim} has no display label"]
+
+
+def test_every_boot_only_setting_is_an_env_row_or_declared_startup_state() -> None:
+    """A field you can only set in the environment has to be findable in the environment guide (#291)."""
+    assert undocumented_boot_only() == []
+
+    assert set(boot_only_fields()) >= settings_catalog.DERIVED_FLAGS, (
+        "a derived startup flag is runtime-editable, so it is not startup state"
+    )
+    reference = REFERENCE.read_text(encoding="utf-8")
+    for key in settings_catalog.DERIVED_FLAGS:
+        assert f"| `{key}` |" in reference, f"{key} is in neither document"
+        assert "startup state" in reference.split(f"| `{key}` |", 1)[1].split("\n", 1)[0]
+
+
+def test_the_environment_table_names_no_variable_that_does_not_exist() -> None:
+    """The reverse direction for the environment table: a name there is a promise to an operator.
+
+    Deployment.md's tables name 36 variables today — boot-only ones and the runtime keys an operator
+    is pointed at. Any of them being a misspelling is the failure mode the guide itself warns about:
+    `env_file` ignores unknown names, so a typo in a guide becomes a deployment that quietly runs on
+    the default forever.
+    """
+    named = table_named_variables()
+    assert named, "deployment.md has no variable rows to check, which would make this vacuous"
+    fields = {"LLM_ROUTER_" + name.upper() for name in Settings.model_fields}
+    invented = sorted(named - fields - declared_non_settings())
+    assert invented == [], f"the guide's tables name variables nothing reads: {invented}"
+
+
+def test_the_env_guide_guard_fails_on_a_secret_it_never_names() -> None:
+    """Non-vacuity: #293's `LLM_ROUTER_PII_SECRET` is a boot-only secret this guard insists on."""
+    text = DEPLOYMENT.read_text(encoding="utf-8")
+    stripped = "\n".join(line for line in text.splitlines()
+                         if "LLM_ROUTER_PII_SECRET" not in line)
+    assert len(stripped) < len(text), "the vault secret is named nowhere in deployment.md to begin with"
+    assert undocumented_boot_only(stripped) == ["pii_secret"], (
+        "deleting every mention of the vault secret left it looking documented"
+    )
+    assert undocumented_boot_only() == [], "the real guide should not trip it"
+
+
+def test_the_guide_counts_are_the_registry_counts_not_numbers_someone_retyped() -> None:
+    """The signpost sentences are checked against derived values, so the test carries no count either.
+
+    Four documents and one docstring state these numbers (#106's census, #303's reference). Each is
+    rebuilt from `Settings` and `RUNTIME_SETTINGS` here: a field added without restating a sentence fails
+    with that sentence named, which is the drift #291 exists to stop.
+    """
+    fields, runtime, boot = len(Settings.model_fields), len(RUNTIME_SETTINGS), len(boot_only_fields())
+    deployment = _flat(DEPLOYMENT.read_text(encoding="utf-8"))
+    assert f"Of the {fields} settings fields, {runtime} are runtime-editable" in deployment
+    assert f"The Settings page shows all {runtime} in cards" in deployment
+    assert f"all {runtime} stay runtime-editable" in deployment
+
+    reference = _flat(REFERENCE.read_text(encoding="utf-8"))
+    assert f"of the {fields} settings fields, **{runtime} are runtime-editable**" in reference
+    assert f"and **{boot} are boot-only**" in reference
+    assert f"All {fields} fields" in reference
+    assert f"{_NUMBER_WORDS[len(settings_catalog.DERIVED_FLAGS)]} of these rows are startup state" \
+        in reference
+
+    rest_guide = _flat(ADMIN_GUIDE.read_text(encoding="utf-8"))
+    assert f"**{runtime} of the {fields} settings fields**" in rest_guide
+    from llm_router.admin import api as admin_api
+
+    assert f"{runtime} of the router's {fields} settings fields" in _flat(
+        admin_api.read_settings.__doc__ or "")
+
+
+def test_the_starter_file_names_only_real_settings_or_declared_non_settings() -> None:
+    """`.env.example` is a starter file, not an index — but every name in it must mean something.
+
+    Both directions: a variable the app never reads is a misspelling that silently does nothing (the
+    `env_file` behaviour `docs/deployment.md` §2 warns about), and a declared "looks like a setting but
+    is not" name that *is* a settings field would send an operator to the wrong place.
+    """
+    fields = {"LLM_ROUTER_" + name.upper() for name in Settings.model_fields}
+    written = {m.group(1) for m in re.finditer(r"(?m)^#?\s*(LLM_ROUTER_[A-Z0-9_]+)\s*=",
+                                               ENV_EXAMPLE.read_text(encoding="utf-8"))}
+    assert written, ".env.example names no variable at all"
+    unknown = written - fields
+    declared = declared_non_settings()
+
+    assert unknown <= declared, (
+        f"the starter file names variables nothing reads: {sorted(unknown - declared)}"
+    )
+    assert sorted(declared & fields) == [], f"declared non-settings that are real fields: {sorted(declared & fields)}"
+
+
+def test_the_starter_file_guard_fails_on_a_name_nobody_reads() -> None:
+    """Non-vacuity for the env-name guard: a typo'd variable is exactly what it catches."""
+    text = ENV_EXAMPLE.read_text(encoding="utf-8") + "\n# LLM_ROUTER_QUEU_WAIT_TIMEOUT_S=45\n"
+    written = {m.group(1) for m in re.finditer(r"(?m)^#?\s*(LLM_ROUTER_[A-Z0-9_]+)\s*=", text)}
+    fields = {"LLM_ROUTER_" + name.upper() for name in Settings.model_fields}
+    assert "LLM_ROUTER_QUEU_WAIT_TIMEOUT_S" in written - fields
+
+
+# --------------------------------------------------------------------------- MCP surface
+def registered_tools() -> list[str]:
+    """The tool names the MCP server actually registers, read from the server itself."""
+    server = build_server(RouterClient(httpx.AsyncClient()))
+    return sorted(tool.name for tool in asyncio.run(server.list_tools()))
+
+
+def documented_tools(text: str) -> set[str]:
+    """Tool names in `docs/mcp.md`'s table, matched in the signature form the table uses."""
+    return {match.group(1) for line in text.splitlines() if line.startswith("| `")
+            for match in re.finditer(r"`([a-z][a-z_]+)\(", line)}
+
+
+def test_every_registered_mcp_tool_is_in_the_tools_table() -> None:
+    """A tool an agent can call that the guide does not list is a capability nobody finds (#291)."""
+    tools = registered_tools()
+    documented = documented_tools(MCP_GUIDE.read_text(encoding="utf-8"))
+    missing = sorted(set(tools) - documented)
+    assert missing == [], f"MCP tools with no table entry: {missing}"
+    assert len(tools) >= 12, "the MCP server's surface shrank; check the removal was deliberate"
+
+
+def test_the_tools_table_names_no_tool_the_server_does_not_register() -> None:
+    """And the reverse: the guide promising a tool nobody registered."""
+    tools = set(registered_tools())
+    invented = sorted(documented_tools(MCP_GUIDE.read_text(encoding="utf-8")) - tools)
+    assert invented == [], f"documented MCP tools that do not exist: {invented}"
+
+
+def test_a_naive_name_search_reports_documented_tools_as_missing() -> None:
+    """The signature trap: the table writes `list_servers(deleted="active")`, not `list_servers`."""
+    text = MCP_GUIDE.read_text(encoding="utf-8")
+    tools = registered_tools()
+    naive_misses = [name for name in tools if f"`{name}`" not in text]
+    assert naive_misses, ("every tool name now appears bare somewhere in the guide; the signature form "
+                          "is still the right matcher, and this measurement is why")
+    assert all(name in documented_tools(text) for name in naive_misses)
+
+
+def test_the_mcp_guard_fails_on_a_doctored_table() -> None:
+    """Drop a row and the guard must notice the tool is gone."""
+    text = MCP_GUIDE.read_text(encoding="utf-8")
+    tools = set(registered_tools())
+    victim = next(name for name in sorted(tools)
+                  if any(line.startswith(f"| `{name}(") for line in text.splitlines()))
+    stripped = "\n".join(line for line in text.splitlines() if not line.startswith(f"| `{victim}("))
+    assert len(stripped) < len(text)
+    assert victim in tools - documented_tools(stripped), (
+        f"removing the {victim}() row left it looking documented"
+    )
+
+
+# --------------------------------------------------------------------------- entry points and version
+def console_scripts() -> dict[str, tuple[str, str]]:
+    """Every packaged command as `name -> (module, attribute)`, read from each pyproject."""
+    out: dict[str, tuple[str, str]] = {}
+    for package in ("router", "agent", "mcp"):
+        pyproject = REPO / "packages" / package / "pyproject.toml"
+        scripts = tomllib.load(pyproject.open("rb"))["project"].get("scripts", {})
+        for name, target in scripts.items():
+            module, _, attribute = target.partition(":")
+            out[name] = (module, attribute)
+    return out
+
+
+def advertised_subcommands() -> set[str]:
+    """The names `llm-router` accepts, read off the help text an operator is shown (#287)."""
+    return {match.group(1) for match in re.finditer(r"^  ([a-z][a-z-]+)\s", cli.HELP, re.M)}
+
+
+def documented_subcommands() -> set[str]:
+    """`llm-router <subcommand>` spellings the docs use, backticks only.
+
+    Backticks only, because prose writes the bare command beside ordinary words and hyphenated names
+    are different commands: `llm-router-mcp` is the MCP server, `llm-router-agent` an image, and
+    neither is a subcommand.
+    """
+    return {match.group(1) for path in guide_files()
+            for match in re.finditer(r"`(?:uv run )?llm-router ([a-z][a-z-]+)",
+                                     path.read_text(encoding="utf-8"))}
+
+
+def test_the_packaged_commands_resolve_to_their_targets() -> None:
+    """A console script that cannot be imported is an install that fails at the user's first command."""
+    scripts = console_scripts()
+    assert scripts, "no package declares a [project.scripts] entry"
+    for name, (module, attribute) in scripts.items():
+        target = getattr(importlib.import_module(module), attribute)
+        assert callable(target), f"{name} points at a non-callable {module}:{attribute}"
+
+
+def test_the_rest_guide_and_the_cli_agree_about_subcommands() -> None:
+    """#287's surface, kept honest in both directions.
+
+    The router entry point is a dispatcher, so a doc naming `llm-router something` is promising a
+    command. Anything the docs name must be accepted, and anything the CLI advertises must be written
+    down somewhere.
+    """
+    advertised = advertised_subcommands()
+    assert {"run", "restore-preflight"} <= advertised, f"cli.HELP lost a subcommand: {advertised}"
+    documented = documented_subcommands()
+    invented = sorted(documented - advertised)
+    assert invented == [], f"docs name llm-router subcommands that do not exist: {invented}"
+    undocumented = sorted(advertised - {"run"} - documented)
+    assert undocumented == [], f"subcommands the CLI advertises that no doc explains: {undocumented}"
+
+
+def test_an_unknown_subcommand_boots_nothing() -> None:
+    """The behaviour the entry point's docstring promises, checked here because the docs state it.
+
+    A typo in a systemd unit must not start a server, and `run` must not swallow arguments. Neither call
+    starts anything: the refusal paths are the only ones exercised.
+    """
+    out, err = {"buf": ""}, {"buf": ""}
+
+    class _Sink:
+        def __init__(self, store: dict[str, str]) -> None:
+            self.store = store
+
+        def write(self, text: str) -> int:
+            self.store["buf"] += text
+            return len(text)
+
+    writer, errors = _Sink(out), _Sink(err)
+    assert cli.dispatch(["restore-preflightx"], out=writer, err=errors) == 2
+    assert out["buf"] == "", "an unknown subcommand wrote to stdout"
+    assert cli.USAGE in err["buf"], "the refusal did not show the usage line"
+    assert "restore-preflightx" in err["buf"] and "not started" in err["buf"]
+    assert cli.dispatch(["run", "--reload"], out=writer, err=errors) == 2
+    assert "takes no arguments" in err["buf"]
+
+
+def test_the_version_is_one_number_everywhere_it_is_stated() -> None:
+    """The release step's own drift check (#291's release procedure, step 1).
+
+    The version is written in four places — three pyprojects, `llm_router.__version__`, and the literal
+    the FastAPI app publishes — and `/openapi.json` is the copy an agent reads before calling. A bump
+    that misses one of them ships an image and an API document that disagree about what is running.
+    """
+    versions = {path.name: tomllib.load(path.open("rb"))["project"]["version"]
+                for path in (REPO / "packages/router/pyproject.toml",
+                             REPO / "packages/agent/pyproject.toml",
+                             REPO / "packages/mcp/pyproject.toml")}
+    versions["llm_router.__init__"] = __version__
+    versions["openapi"] = app.openapi()["info"]["version"]
+    distinct = sorted(set(versions.values()))
+    assert len(distinct) == 1, f"the release number disagrees with itself: {versions}"
+    assert distinct[0] == __version__, versions
+
+
+# --------------------------------------------------------------------------- the practice itself
+def _flat(text: str) -> str:
+    """Whitespace-normalised: the sentences wrap differently in a markdown table than in a docstring."""
+    return " ".join(text.split())
+
+
+def _section(text: str, heading: str) -> str:
+    """One heading's body, up to the next heading of any level."""
+    assert heading in text, f"docs/development.md has lost the heading {heading!r}"
+    tail = text.split(heading, 1)[1]
+    cuts = [c for c in (tail.find("\n## "), tail.find("\n### ")) if c != -1]
+    return tail[: min(cuts)] if cuts else tail
+
+
+def test_the_contributing_guide_carries_the_currency_step_and_the_release_procedure() -> None:
+    """#291's second and third halves: the cadence and the release order, in the contributing guide.
+
+    Both belong inside `docs/development.md` rather than in a separate document, so a contributor
+    following the feature loop meets them. The assertions are about the facts each passage must carry,
+    not its wording.
+    """
+    development = DEVELOPMENT.read_text(encoding="utf-8")
+    currency = _section(development, "### Documentation currency (per change, and at milestone close)")
+    assert "docwriter" in currency, "the step dropped the doc tool (#109) in favour of hand-editing"
+    assert "tests/test_docs_currency.py" in currency, "the step does not name the guards it runs"
+    assert "per change" in currency.lower() and "milestone close" in currency.lower(), (
+        "the cadence must say it applies per change and at milestone close (#109's ask)"
+    )
+    assert "prose" in currency, "the step must say which half stays a human read"
+
+    release = _section(development, "## Releasing a version")
+    lowered = release.lower()
+    for step in ("pyproject.toml", "alembic", "make check", "documentation currency", "git tag",
+                 "dockerfile.router"):
+        assert step in lowered, f"the release procedure lost {step!r}"
+    assert "no pipeline" in release.lower() or "nothing in the tree" in release.lower(), (
+        "the procedure must say plainly that no pipeline enforces it yet"
+    )
+    assert "#316" in release, "the enforcement half (#316) is not pointed at"
+
+
+def test_the_operating_guide_points_contributors_at_the_currency_step() -> None:
+    """AGENTS.md is what an unattended run reads first, and agents write most of these docs (#291)."""
+    guide = AGENTS.read_text(encoding="utf-8")
+    assert "docs/development.md" in guide
+    assert "Documentation currency" in guide or "Keeping the docs true" in guide
+    assert "test_docs_currency" in guide, "the pointer does not say where the checks live"
+
+
+def test_every_test_file_named_in_the_docs_exists() -> None:
+    """A guide that cites a test file that has gone away sends a reader somewhere that is not there."""
+    named = {found for path in guide_files()
+             for found in re.findall(r"tests/test_[a-z0-9_]+\.py", path.read_text(encoding="utf-8"))}
+    assert named, "no test file is referenced anywhere in the docs, which would itself be suspicious"
+    missing = sorted(name for name in named if not (REPO / name).exists())
+    assert missing == [], f"docs reference test files that do not exist: {missing}"

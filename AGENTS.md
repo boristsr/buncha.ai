@@ -34,6 +34,13 @@ development guide: [`docs/development.md`](docs/development.md).
    reconcile them with the requestlog, safe kill patterns, and a worked queue-stress example. Which mode to
    pick, and the rules that keep a run from damaging someone's fleet or this machine, are summarised in
    **Load testing a live fleet** below.
+8. **Keeping the docs true:** [`docs/development.md` § Documentation currency](docs/development.md) and
+   [`docs/development.md` § Releasing a version](docs/development.md) — agents are the majority authors of
+   the docs in this repo, so this is your step, not a reviewer's. The derivable half is guarded
+   (`tests/test_docs_currency.py`: routes, `/v1` surface, settings, MCP tools, entry points, the version
+   number), so a change that moves a documented fact and does not update the doc fails the suite. Update the
+   docs in the same commit as the change; run the docwriter on interface prose you rewrote; read only the
+   prose your change affected.
 
 ## Two different APIs — do not confuse them
 
