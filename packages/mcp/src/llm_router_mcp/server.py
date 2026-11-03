@@ -34,7 +34,11 @@ INSTRUCTIONS = (
     "mode; run that command on the host, then poll get_server until 'routable' is true "
     "(enabled + live + at least one discovered model). list_models returns the exact "
     "<server>/<model_id> ids inference clients send to /v1. Secrets are only ever returned by "
-    "create_server and regenerate_token."
+    "create_server and regenerate_token. export_config and import_config round-trip the whole "
+    "declarative config — settings, servers, profiles, per-server model prices and capability "
+    "overlays — and import_config answers per-section counters, including posture_skipped: a "
+    "security-posture loosening in the document is refused unless the call itself carries "
+    "acknowledge_posture (#279)."
 )
 
 
@@ -260,6 +264,55 @@ def build_server(client: RouterClient) -> MCPServer:
         excluded, so the number reflects what is actually serveable right now.
         """
         return await client.model_capacity(model)
+
+    @mcp.tool()
+    async def export_config(format: str = "json") -> Any:
+        """Read the whole declarative config of this router as one document.
+
+        It carries the runtime settings the router runs with, `servers`, `virtual_profiles`,
+        `model_costs` (per server+model, #253) and `model_capabilities` — the sections that a
+        capability overlay or a price can only be written through, since no other tool exposes them.
+        `format="yaml"` returns the same document as text.
+
+        It is configuration, not a backup: it never contains tunnel tokens, engine keys, client keys,
+        admin tokens, passwords, request history or discovered-model rows, and it cannot restore them
+        — that is a database file restore with its own procedure (#287). Tombstoned servers and
+        profiles are excluded, so exporting and re-importing cannot bring back something deleted.
+        """
+        return await client.export_config(format)
+
+    @mcp.tool()
+    async def import_config(document: Any, format: str = "json",
+                            acknowledge_posture: bool = False) -> dict[str, Any]:
+        """Apply a config document: additive, idempotent, and it never deletes anything.
+
+        Send the `export_config` object as `document`, or YAML text with `format="yaml"`. Entries that
+        match existing rows are updated on the fields the document names and everything else is left
+        alone, so re-importing the same document is a no-op. Read the per-section counters in the
+        answer rather than assuming the document applied: `servers_skipped`, `costs_skipped` and
+        `capabilities_skipped` say what was refused and why a re-import of the same text changes
+        nothing. Three behaviours to know before trusting an import: a tunnel token is minted only
+        when a server row is **created**, never on an update; a profile created here belongs to the
+        account this token belongs to and may narrow an existing pool's sharing but never widen it
+        (#141); and an import-created server defaults `max_concurrent` to 8, where `create_server`
+        defaults it to 1.
+
+        `acknowledge_posture` is how a security-posture loosening gets through (#279). The document
+        carries `cookie_secure`, `allow_private_engine_urls` and `trust_forwarded_for`, so importing
+        one onto a hardened box would take its protections off in a call that answers 200; such a
+        move is therefore refused — the row is skipped, counted as **`posture_skipped`**, and logged
+        — while the rest of the document applies. `posture_skipped: 1` means this, and it stays 1 if
+        you re-import the same document: the acknowledgement belongs on the call, so the permission
+        never travels inside the artifact it loosens. Pass `acknowledge_posture=true` to apply it
+        deliberately; the answer then reports `posture_applied` and `posture_changed`, each key with
+        its old and new value. Tightening a key is never refused, and a key already matching is a
+        no-op.
+
+        There is no `restore` parameter (#286): `POST /config?restore=true` lifts the rule that stops
+        an admin rewriting a server they do not own, and an agent must not cross that boundary from
+        a tool call — a restore is an operator's decision made on the REST surface.
+        """
+        return await client.import_config(document, format, acknowledge_posture)
 
     return mcp
 

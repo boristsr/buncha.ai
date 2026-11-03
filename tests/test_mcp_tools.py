@@ -5,14 +5,22 @@ Two layers are locked:
 - the tool logic (RouterClient) drives the real admin REST API end-to-end — create a
   server, read back its routable signal, edit/enable/disable/revoke it, and list models —
   using a single admin token, exercised in-process against the ASGI app.
+
+#297 adds the whole-config document, and it is checked on both layers too: the request the tools
+build (`GET`/`POST /admin/api/v1/config`, `format`, and `acknowledge_posture` only when the caller
+asked for it, #279) is asserted against a recording transport, and a refused posture row is asserted
+to reach the agent as the `posture_skipped` counter rather than as a silent 200.
 """
 from __future__ import annotations
 
+import json
 import os
 import uuid
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 
 import httpx
+import pytest
 from sqlmodel import select
 
 from llm_router.auth.tokens import hash_token
@@ -74,6 +82,8 @@ async def test_mcp_server_exposes_expected_tools():
         "list_servers", "get_server", "create_server", "update_server",
         "enable_server", "disable_server", "revoke_server", "list_models",
         "model_capacity", "connect_instructions",
+        # #297: the config document is what makes a capability overlay or a price reachable at all.
+        "export_config", "import_config",
     }
     assert required <= names, f"missing tools: {required - names}"
 
@@ -202,3 +212,145 @@ async def test_error_from_rest_is_surfaced():
             assert exc.status_code == 404
         else:  # pragma: no cover
             raise AssertionError("expected RouterAPIError for a missing server")
+
+
+# --------------------------------------------------------------------------- config document (#297)
+def _recording_client(handler: Callable[[httpx.Request], httpx.Response]) -> RouterClient:
+    """A RouterClient whose transport only records what the tools asked for.
+
+    The shape of the call is the contract here — which route, which query parameters, which body —
+    and a recording transport states it exactly, the way `curl` would be read on the command line.
+    """
+    return RouterClient(httpx.AsyncClient(
+        transport=httpx.MockTransport(handler),
+        base_url="http://testserver",
+        headers={"Authorization": "Bearer test-token"},
+    ))
+
+
+async def test_export_config_reads_the_config_route_in_either_format():
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        if request.url.params.get("format") == "yaml":
+            # The route answers YAML text, which is why the client cannot always call `.json()`.
+            return httpx.Response(200, text="version: 2\nservers: []\n",
+                                  headers={"content-type": "application/x-yaml"})
+        return httpx.Response(200, json={"version": 2, "settings": {}, "servers": []})
+
+    rc = _recording_client(handler)
+    try:
+        doc = await rc.export_config()
+        yaml_doc = await rc.export_config("yaml")
+    finally:
+        await rc.aclose()
+
+    assert doc["version"] == 2
+    assert yaml_doc.startswith("version: 2")  # text, not a parsed object
+    assert [(r.method, r.url.path) for r in calls] == [
+        ("GET", "/admin/api/v1/config"), ("GET", "/admin/api/v1/config")]
+    assert [r.url.params["format"] for r in calls] == ["json", "yaml"]
+
+
+async def test_import_config_posts_the_document_and_adds_the_acknowledgement_only_when_asked():
+    """#279's rule stated as a wire shape: the permission rides on the call, and the default call
+    must be byte-for-byte an unacknowledged import."""
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(200, json={"settings": 1, "posture_skipped": 1,
+                                         "posture_applied": 0})
+
+    doc = {"version": 2, "settings": {"trust_forwarded_for": True}}
+    rc = _recording_client(handler)
+    try:
+        first = await rc.import_config(doc)
+        second = await rc.import_config(doc, acknowledge_posture=True)
+    finally:
+        await rc.aclose()
+
+    assert first["posture_skipped"] == 1, "the counter a refused row produces must survive"
+    assert second["posture_applied"] == 0
+    assert [(r.method, r.url.path) for r in calls] == [
+        ("POST", "/admin/api/v1/config"), ("POST", "/admin/api/v1/config")]
+    assert "acknowledge_posture" not in calls[0].url.params  # the plain call cannot loosen
+    assert calls[1].url.params["acknowledge_posture"] == "true"
+    assert [json.loads(r.content) for r in calls] == [doc, doc]  # the document never carries it
+    assert [r.url.params["format"] for r in calls] == ["json", "json"]
+
+
+async def test_a_yaml_document_is_sent_as_text_with_its_content_type():
+    """`POST /config` reads the body verbatim and decides by `format`, so YAML cannot be sent as JSON."""
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(200, json={"settings": 0})
+
+    rc = _recording_client(handler)
+    try:
+        await rc.import_config("version: 2\nsettings:\n  server_name: Omni\n", fmt="yaml")
+    finally:
+        await rc.aclose()
+
+    assert len(calls) == 1
+    assert calls[0].headers["content-type"] == "application/x-yaml"
+    assert calls[0].content.decode().startswith("version: 2")
+    assert calls[0].url.params["format"] == "yaml"
+
+
+async def test_a_document_and_a_format_that_do_not_match_are_refused_before_the_call():
+    """The mistake an agent actually makes: pasting YAML text into a json import, or the reverse."""
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:  # pragma: no cover - must not run
+        calls.append(request)
+        return httpx.Response(200, json={})
+
+    rc = _recording_client(handler)
+    try:
+        with pytest.raises(ValueError, match="yaml config document must be sent as text"):
+            await rc.import_config({"version": 2}, fmt="yaml")
+        with pytest.raises(ValueError, match="json config document must be the exported object"):
+            await rc.import_config("version: 2\n", fmt="json")
+    finally:
+        await rc.aclose()
+    assert calls == []
+
+
+async def test_a_refused_posture_row_reaches_the_agent_as_a_counter():
+    """End to end, through the real route: the tool result says what was refused (#279).
+
+    `trust_forwarded_for` is hardened at `false` here, so proposing `true` is the laxing move an
+    import must refuse. Asserting it through `RouterClient` is the point — a tool that returned only
+    "200 OK" would leave an agent re-importing the same document twice to "fix" a row that was never
+    going to apply.
+    """
+    async with admin_client() as rc:
+        try:
+            doc = await rc.export_config()
+            assert {"version", "settings", "servers", "virtual_profiles"} <= set(doc)
+
+            replay = await rc.import_config(doc)
+            assert replay["posture_skipped"] == 0 and replay["servers_created"] == 0
+
+            doc["settings"]["trust_forwarded_for"] = True
+            refused = await rc.import_config(doc)
+            assert refused["posture_skipped"] == 1, refused
+            assert refused["posture_applied"] == 0
+            assert refused["posture_changed"] == {}
+            assert (await rc.export_config())["settings"].get("trust_forwarded_for") is None, (
+                "the refused row must not have been written"
+            )
+
+            forced = await rc.import_config(doc, acknowledge_posture=True)
+            assert forced["posture_applied"] == 1 and forced["posture_skipped"] == 0
+            assert forced["posture_changed"] == {"trust_forwarded_for": [False, True]}
+            assert (await rc.export_config())["settings"]["trust_forwarded_for"] is True
+        finally:
+            # Back to the hardened value — a tightening, so it needs no acknowledgement. Leaving
+            # `trust_forwarded_for` on would make every later request in this process read its
+            # client address from a header nobody sent.
+            await rc.import_config({"settings": {"trust_forwarded_for": False}})

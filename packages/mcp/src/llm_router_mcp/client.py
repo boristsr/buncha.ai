@@ -56,8 +56,16 @@ class RouterClient:
         *,
         json: dict[str, Any] | None = None,
         params: dict[str, Any] | None = None,
+        content: str | None = None,
+        headers: dict[str, str] | None = None,
+        raw: bool = False,
     ) -> Any:
-        resp = await self._client.request(method, path, json=json, params=params)
+        # `content`/`headers` exist for the YAML config document (#297): the REST route reads the
+        # request body verbatim and decides by `?format=`, so a YAML body cannot be sent as JSON.
+        # `raw` returns the response text for the same reason — `?format=yaml` answers
+        # `application/x-yaml`, which is not JSON.
+        resp = await self._client.request(method, path, json=json, params=params,
+                                          content=content, headers=headers)
         if resp.status_code == 204:
             return None
         if resp.status_code >= 400:
@@ -66,6 +74,8 @@ class RouterClient:
             except ValueError:
                 detail = resp.text
             raise RouterAPIError(resp.status_code, detail)
+        if raw:
+            return resp.text
         return resp.json()
 
     # ---- server management ---------------------------------------------------------------
@@ -136,3 +146,53 @@ class RouterClient:
         if model:
             path = f"{path}/{model}"
         return await self._call("GET", path)
+
+    # ---- whole-config document (#297) ------------------------------------------------------
+    async def export_config(self, fmt: str = "json") -> Any:
+        """The declarative config document (#279, #253): runtime settings the router runs with,
+        servers, virtual profiles, per-(server, model) prices and capability overlays.
+
+        `fmt="yaml"` returns the document as text, which is what `GET /config?format=yaml` answers.
+        Deliberately no secrets in it — no tunnel tokens, engine keys, client keys, admin tokens —
+        and no request history or discovered-model rows: it is configuration, not a backup (#287).
+        """
+        return await self._call("GET", "/admin/api/v1/config", params={"format": fmt},
+                                raw=fmt != "json")
+
+    async def import_config(self, document: Any, fmt: str = "json",
+                            acknowledge_posture: bool = False) -> dict[str, Any]:
+        """Apply a config document: additive, idempotent, never destructive.
+
+        `document` is the exported object for `fmt="json"`, or YAML text for `fmt="yaml"` — the body
+        is sent verbatim and the route decides by `format`, exactly as a `curl -d "$DOC"` call does.
+        `acknowledge_posture` rides as a query parameter and is **omitted when false**, so the
+        default call cannot loosen `cookie_secure`, `allow_private_engine_urls` or
+        `trust_forwarded_for` (#279): the permission belongs on the call, never in the document.
+        The returned per-section counters are where a refused posture row shows up
+        (`posture_skipped`), alongside `settings`, `servers_created`/`servers_updated`,
+        `profiles_*`, `costs_*` and `capabilities_*`.
+        """
+        params: dict[str, Any] = {"format": fmt}
+        if acknowledge_posture:
+            params["acknowledge_posture"] = True
+        if fmt == "yaml":
+            if not isinstance(document, str):
+                raise ValueError(
+                    "a yaml config document must be sent as text; pass format='json' with the "
+                    "exported object instead"
+                )
+            content: str | None = document
+            headers: dict[str, str] | None = {"Content-Type": "application/x-yaml"}
+            body: dict[str, Any] | None = None
+        else:
+            if isinstance(document, str):
+                raise ValueError(
+                    "a json config document must be the exported object, not a string; pass it "
+                    "directly, or use format='yaml' for YAML text"
+                )
+            content = None
+            headers = None
+            body = document
+        data: dict[str, Any] = await self._call("POST", "/admin/api/v1/config", json=body,
+                                               params=params, content=content, headers=headers)
+        return data

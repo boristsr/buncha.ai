@@ -1689,6 +1689,13 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
 
 Bulk, idempotent, **additive** configuration — ideal for declarative agent workflows.
 
+Both routes are also **MCP tools** — `export_config(format)` and
+`import_config(document, format, acknowledge_posture)` (#297) — so an agent that drives only MCP
+tools can read a fleet's configuration, declare a capability overlay or a model price, and
+acknowledge a posture loosening in its own call. The MCP import exposes `acknowledge_posture` and
+deliberately **not** `restore`: lifting the owner-boundary rule for a backup (#286) is an operator's
+decision made on this surface, not something an agent crosses from a tool call.
+
 - `GET /config?format=json|yaml` — export the config surface (never secrets or ephemeral state).
 - `POST /config?format=json|yaml` — apply a config document. Creates missing entries and updates
   mutable fields; **never deletes**. These behaviours an agent has to know before it trusts an import:

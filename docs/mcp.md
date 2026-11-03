@@ -9,11 +9,14 @@ It is a thin client over the documented [admin REST API](admin-api.md): every to
 REST call, so ownership (owner-or-admin), SSRF guards, slug rules, and the shown-once secret
 rules all apply unchanged. The agent never sees the router's internals — just the tools.
 
-**The tools cover servers and models only** — 12 tools over 9 REST paths. Everything else the admin API
-offers has no tool, and an agent should go to REST rather than discover that by trying: client keys, admin
-tokens, users and pending sign-ups, invite codes, runtime settings, the engine-key and session-epoch levers,
-whole-config import/export, analytics, model prices, generation defaults, capability declarations and
-capability overlays. `admin-api.md` §5 lists every route in one place, so "is this reachable, and through
+**The tools cover servers, models, and the whole-config document** — 14 tools over 10 REST paths.
+Everything else the admin API offers has no tool, and an agent should go to REST rather than
+discover that by trying: client keys, admin tokens, users and pending sign-ups, invite codes,
+analytics, generation defaults, the engine-key and session-epoch levers. Runtime settings, model
+prices and capability declarations or overlays have no tool of their own but **do** round-trip
+through `export_config` / `import_config` (#297) — the config document is the only surface that
+carries them, and the import answer counts what it refused rather than reporting a silent success.
+`admin-api.md` §5 lists every route in one place, so "is this reachable, and through
 what" is one lookup.
 
 ## Run it
@@ -151,6 +154,8 @@ runbook for the full flow lives at
 | `connect_instructions(server_id)` | Copy-pasteable agent command **without** rotating the token (non-destructive). |
 | `list_models(capabilities=None, protocol=None, window=None)` | Concrete models routable from this token's servers, with exact `<server>/<model_id>` ids, plus a speed profile (#86): prefill/decode/output tokens-per-second and the sample counts behind them. Capabilities arrive in three layers so you can tell who said what — `capabilities` is the engine's own answer (#85), `declared_capabilities` the operator's word, `protocol_capabilities` what one wire was observed to do, and `effective_capabilities` the map routing acts on, precedence declared > door > floor (#64); an absent flag is unknown, not unsupported. `capabilities="tools,vision"` keeps only models that *say* they can do all of them, and `protocol` evaluates the search on one door and returns only servers speaking it — so a silent engine's models are findable only once their owner declared the tag, and embeddings on the `anthropic` door never match (the Messages API has no embeddings endpoint). `window` is the speed look-back: 1h / 24h / 7d / 30d. |
 | `model_capacity(model=None)` | Concurrency a model can back: live servers offering it × their `max_concurrent`. Omit `model` for all models; pass a bare model id for one model + its contributing servers. |
+| `export_config(format="json")` | The whole declarative config in one call: runtime settings this router runs with, `servers`, `virtual_profiles`, `model_costs` (per server+model, #253) and `model_capabilities` — the sections a capability overlay or a price can be written through, since nothing else in the tool surface carries them. `format="yaml"` returns the same document as text. It is configuration, not a backup (#287): no tunnel tokens, engine keys, client keys, admin tokens, passwords, request history or discovered-model rows, and tombstoned servers and profiles are excluded so a round trip cannot resurrect something deleted (#229). |
+| `import_config(document, format="json", acknowledge_posture=false)` | Applies that document — additive, idempotent, never destructive: a missing entry is created, an existing one is updated on the fields the document names, everything else is left alone, and re-importing the same text is a no-op. `document` is the exported object, or YAML text with `format="yaml"`. The answer is per-section counters, and they are the thing to read: `servers_skipped` / `costs_skipped` / `capabilities_skipped` say what was refused. Three behaviours to know (see `admin-api.md` §6): a tunnel token is minted **only when a server row is created**, never on an update; a profile created here belongs to the importing account and may narrow an existing pool's sharing but never widen it (#141); an import-created server defaults `max_concurrent` to 8, where `create_server` defaults it to 1. `acknowledge_posture` (#279) is the only way a **loosening** of `cookie_secure`, `allow_private_engine_urls` or `trust_forwarded_for` gets through: without it the row is skipped, counted as `posture_skipped`, logged, and the rest of the document still applies — so re-importing the same document does not force it, and the permission never travels inside the artifact it loosens. With it the answer reports `posture_applied` and `posture_changed` (old and new value per key). Tightening is never refused. There is **no `restore` parameter** (#286): `?restore=true` lifts the rule that stops an admin rewriting a server they do not own, and that boundary is an operator's decision made on the REST surface, not something an agent crosses from a tool call. |
 
 ## The configure-a-live-server flow
 
@@ -166,7 +171,7 @@ one (that invalidates the previous token).
 
 ## Supporting REST endpoints
 
-Four admin endpoints sit under the tools and are also usable directly by scripts:
+Five admin endpoint groups sit under the tools and are also usable directly by scripts:
 
 - `GET /admin/api/v1/model-catalog` — the discovered-model catalog scoped to the caller
   (own servers, or all for an admin): `public_id`, `server`, `model_id`, `status`,
@@ -176,9 +181,14 @@ Four admin endpoints sit under the tools and are also usable directly by scripts
   concurrency capacity (#83): live, enabled servers offering the model × their `max_concurrent`,
   with the contributing servers listed. `404` when no live server offers the model.
 - `GET /admin/api/v1/servers/{id}/connect-instructions` — the non-destructive connect info.
+- `GET` and `POST /admin/api/v1/config` — the whole-config document the last two tools wrap.
+  The REST surface takes the same `?format=yaml`, plus `?acknowledge_posture=true` (#279) and
+  `?restore=true` (#286); `restore` has **no** tool parameter on purpose, so a cross-owner restore
+  is a script or console call, never an agent's.
 
 ## Tests
 
 `tests/test_mcp_tools.py` exercises the tool logic in-process against the real ASGI app
-(create → routable → list models → enable/disable/revoke) and asserts the MCP server
+(create → routable → list models → enable/disable/revoke, and export → import → the counters a
+refused posture row produces, #297) and asserts the MCP server
 registers the expected tool surface.
