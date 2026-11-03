@@ -315,6 +315,23 @@ If every candidate reports a capability gap, the client gets:
            "type": "invalid_request_error", "param": null, "code": "endpoint_not_supported"}}
 ```
 
+When it is the **route probe** rather than a live request that ruled the candidates out (#311, the
+matrix in §4 and `docs/admin-api.md` §4.4e), the same 404 names the servers it excluded and says how to
+re-ask the engine — the verdict is stored on those servers, and a machine that stops taking this route
+with no explanation reads as a bug rather than as a probe finding:
+
+```json
+{"error": {"message": "No authorized server implements /v1/embeddings for model 'apoc/bge'. The route probe found no such route on box-anon; press Refresh models on a server to ask its engine again (#197).",
+           "type": "invalid_request_error", "param": null, "code": "endpoint_not_supported"}}
+```
+
+That skip runs before the candidate's slot is taken, and only where an answer would cost engine time —
+a model this router has not proven resident — so a model load or a warm-up probe is never paid for a route
+the origin has already proven absent (#103's guard is what would otherwise spend it). Two limits hold it
+to what a probe is allowed to decide (#305's rule): it needs a verdict probed **with** the server's
+engine key, and a route that has since answered on a real request stops being skipped. A server whose
+model is already resident is dispatched as it always was, and `unmeasured` changes nothing at all.
+
 A capability the *model* cannot do is answered differently from a route the *engine* does not
 implement, because the two facts come from different places and the second is discovered only by
 trying (§4, #64):
@@ -373,10 +390,11 @@ resident (#310) — and stores the answer per server as its **route matrix**:
 `supported`, `unsupported` or `unmeasured` for `/v1/completions`, `/v1/responses`, `/v1/embeddings`,
 `/v1/images/generations`, the three `/v1/audio` routes, `/v1/moderations` and `/v1/messages/count_tokens`,
 each with the signals that reached it. `unmeasured` is what an engine that was not asked, or a probe that
-could not decide, reports — never a refusal. Routing still dispatches on the in-process memory above
-tonight, so nothing in this section changes what a client sees; the matrix is the admin-side record
-(`route_matrix` on every server response, `docs/admin-api.md` §4.4e) and the thing routing will read when
-that switch lands.
+could not decide, reports — never a refusal. Dispatch consults it in one place only (#311): a candidate
+whose stored verdict for this path is `unsupported` is passed over before its slot is taken, so a cold
+model is not loaded and no warm-up probe is spent on a route the origin has already proven absent — see
+the refusal wording above for what the client sees when that leaves nothing. Everything else still runs
+on the in-process memory below, which stays the authority for what an engine refused on a real request.
 
 Because a remembered gap is skipped before the candidate's slot is taken, that candidate logs
 **nothing** — so a gap row in the ledger is an attempt that learned something new, and the row says
@@ -433,7 +451,7 @@ the same conditions in the Anthropic envelope — §10.)
 | `invalid_api_key` | 401 | The key is unknown, revoked, disabled, or retired by a password change that required all clients to log in again (#288 — mint a new key, a script cannot re-authenticate itself). Also a key whose **account is deactivated** (#292): the account still signs in to the admin panel and still manages what it owns, so this is the one place that fact reaches an inference client. A socket already upgraded when the key is revoked later is closed with this code, because the key is re-checked on the turn (`auth/keys.py:98`, `proxy/realtime.py:187,291`). |
 | `ip_not_allowed` | 403 | The source address is outside `ip_allowlist`. An empty list allows every address; a configured list fails closed, including an address it cannot resolve (`auth/keys.py:104-109`). |
 | `owner_disabled` | 403 | The requested model is hosted only on servers whose **owning account is deactivated** (#292). Deliberately **not** a 503 and deliberately **no** `Retry-After`: an account's state is not load, and retrying cannot change it — only an administrator can reactivate the account. The message does not name the owning account, because a grantee may not read somebody else's username from an inference error (#206); the Servers page says it to that owner and to an admin. A model with at least one genuinely retryable host still answers `model_unavailable` below. |
-| `endpoint_not_supported` | 404 | Path outside the API surface, or no authorized server implements it. |
+| `endpoint_not_supported` | 404 | Path outside the API surface, or no authorized server implements it. When the route probe (#197) is what ruled the candidates out rather than a live request, the message names those servers and says *Refresh models* re-asks the engine (#311) — the verdict is stored, so an operator needs the fix rather than a guess. Nothing was paid for: no slot, no warm-up probe, no model load. |
 | `model_not_found` | 404 | No authorized server hosts that model — or its host blocks it under the #99 availability control (§4), or a sticky chain's model was blocked after the chain was created. |
 | `model_unavailable` | 503 | Model is cached on a server the key may use, but that server is currently offline / degraded / disabled; `Retry-After` gives the next retry time (#32). |
 | `capability_not_supported` | 400 | Every authorized server answers `false` for a capability this request needs (#64, §4). `param` is `model`, the message names the capability and why the request needed it, and no engine was contacted — an engine's own opaque "unsupported task type" never tells the client which capability it lacked. |

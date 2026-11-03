@@ -235,8 +235,10 @@ class Server(SQLModel, table=True):
     # `unmeasured`, plus the signal names that reached them, whether the battery ran with the engine
     # key, and when it ran. Same shape and same ownership rule as the column above (#239): discovery's
     # fingerprint cycle is the only writer, there is no pin, and an empty column means *never probed*
-    # rather than "nothing supported". Routing does not read it yet — #233's in-process route-gap memory
-    # still decides dispatch, and moving it onto this column is its own ticket.
+    # rather than "nothing supported". Routing reads it in exactly one place (#311): a proven
+    # `unsupported` verdict stops a candidate from taking a slot, a warm-up probe or a model load for a
+    # route the origin cannot answer — it ranks nothing, and #233's in-process route-gap memory stays
+    # the authority for what an engine refused on a real request.
     route_matrix_json: str = Field(
         default="{}", sa_column=Column(Text, nullable=False, server_default="{}")
     )

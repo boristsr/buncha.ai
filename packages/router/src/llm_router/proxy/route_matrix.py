@@ -86,9 +86,12 @@ away is what otherwise clears it.
 
 This module is the **only writer** of ``Server.route_matrix_json``, exactly as ``protocols.py`` is the
 only writer of ``protocols_json`` (#239): a hand-set value could only ever be overwritten by the next
-re-probe, so there is no pin and no admin field. Routing does not read this column yet — #233's
-in-process :mod:`llm_router.proxy.route_gaps` memory still decides dispatch, and moving routing onto the
-durable matrix is its own ticket. The card is the matrix's read-only view tonight.
+re-probe, so there is no pin and no admin field. :func:`route_proven_absent` is dispatch's only reader
+(#311), and it reads the column in exactly one place — to avoid paying a load or a warm-up for a route
+the origin has already proven it does not mount. Everything else about dispatch is still
+#233's in-process :mod:`llm_router.proxy.route_gaps` memory, which stays the authority for refusals an
+engine gave on a real request; ranking candidates on a verdict, and moving dispatch onto the matrix
+wholesale, are separate tickets. The card is the matrix's read-only view.
 """
 from __future__ import annotations
 
@@ -462,6 +465,60 @@ def matrix_view(raw: str | None) -> dict[str, Any]:
         ),
         "note": matrix_settings_note(raw),
     }
+
+
+# --------------------------------------------------------------------------- dispatch's read
+def route_proven_absent(raw: str | None, path: str) -> bool:
+    """Dispatch's one question about a stored matrix: has this origin proven this path absent (#311)?
+
+    This is a reader and nothing else, because of #305's recorded decision: a route verdict is **one of
+    three inputs** — route support from the origin, capability of the model, load state of the model —
+    and it must not remove a machine on its own. What it is allowed to do is stop the router paying
+    engine time for work the origin cannot return, so this answers only that, and the caller decides
+    whether this candidate was about to pay anything (:func:`llm_router.proxy.router`'s walk skips a slot,
+    a warm-up probe and a load on a True, and otherwise dispatches exactly as it did before).
+
+    Four answers are False, each for its own reason:
+
+    * ``supported`` or ``unmeasured`` — an undecided route is not a refusal (#239's rule), so an engine
+      the battery could not read is dispatched exactly as today;
+    * a path outside :data:`ROUTE_BY_PATH` — the chat floor, `/v1/messages` and realtime have no row,
+      because the battery only runs on a cycle whose ``GET /v1/models`` answered, so chat is proven by
+      construction and a request on a route that was never measured is not evidence of anything;
+    * a matrix recorded **unauthenticated** — that flag records whether the battery carried this server's
+      stored engine key, and without it a path can be hidden behind an auth layer rather than absent
+      (comment 4925's keyed-engine lesson: a refusal to let the probe ask says nothing about the route).
+      Whether an unkeyed probe's agreeing 404 pair is trustworthy enough to skip on is **#319**'s
+      question, so tonight this says *not proven absent* for every server with no stored engine key;
+    * an empty or corrupt blob — never probed, which is the same as unmeasured for everything.
+
+    Note what this deliberately does **not** consult: #233's in-process memory of refusals seen on real
+    requests. That table stays the authority for what an engine actually answered (#311's scope note),
+    and the walk defers to it — a route that has answered on a live request outranks this column, so a
+    verdict that went stale cannot keep a working host out of routing for longer than one refresh.
+    """
+    route = ROUTE_BY_PATH.get(path)
+    if route is None:
+        return False
+    if matrix_authenticated(raw) is not True:
+        return False
+    return stored_matrix(raw).get(route.name) == UNSUPPORTED
+
+
+def absent_route_refusal(named: str, server_names: list[str]) -> str:
+    """The message behind an `endpoint_not_supported` whose candidates were ruled out by the probe (#311).
+
+    The names are in the sentence because a machine that disappears from routing with no explanation
+    sends an operator hunting for a bug that does not exist: the verdict is stored on that server's row,
+    and the reply has to say which servers it excluded and what re-asks the engine. *Refresh models*
+    re-probes and replaces the whole answer, which is how a verdict that went stale — an engine that
+    mounted the route behind a build flag without its version moving — gets undone.
+    """
+    named_servers = ", ".join(sorted(set(server_names))) or "the servers it tried"
+    return (
+        f"No authorized server implements {named}. The route probe found no such route on "
+        f"{named_servers}; press Refresh models on a server to ask its engine again (#197)."
+    )
 
 
 # --------------------------------------------------------------------------- the battery

@@ -678,7 +678,7 @@ probed under:
 |---|---|
 | `route_matrix_evidence` | the signal names each verdict rests on (`options_405`, `post_404`, `validation_names_input`, `self_naming_200_rejection`, …) — the card-side equivalent of the log line |
 | `route_matrix_probed_at` | when the battery last ran, ISO-8601; `null` when it never has. There is **no TTL**: an answer does not expire on a clock, it is replaced by the next re-probe (#233's rule). Reading the age is how a stale answer becomes noticeable enough to act on (#254) |
-| `route_matrix_authenticated` | whether the battery ran **with** the server's stored engine key. `false` means a keyed route may have answered the probe with an auth refusal, so its `unmeasured` verdicts need a different next action (store the engine key) than a decidable-but-unmounted one. `null` means nothing has run |
+| `route_matrix_authenticated` | whether the battery ran **with** the server's stored engine key. `false` means a keyed route may have answered the probe with an auth refusal, so its `unmeasured` verdicts need a different next action (store the engine key) than a decidable-but-unmounted one. `null` means nothing has run. It also gates #311's dispatch skip: an `unsupported` verdict only stops a request paying for a load or a warm-up when this is `true` (#319 asks whether an unkeyed probe should count too) |
 
 The battery is inference-free on the same two patterns as 4.4d — one `OPTIONS` and one `POST` carrying
 a model id and no generation field, per path, plus one control `POST` per door, all refused before
@@ -703,10 +703,19 @@ key. Owner and administrator only: which routes a host mounts describes how some
 deployed, the same class of fact as the per-model capability tags a grantee's model table already omits
 (#206). The server's settings section repeats the counts, the stamp and the key caveat in one sentence.
 
-**Routing does not read this yet.** #233's in-process route-gap memory still decides dispatch: an engine
-that does not mount a route answers the client itself, and the router remembers that refusal for the
-process. The matrix is where that fact is *stored* — durable, per server, with its evidence — and moving
-dispatch onto it is its own ticket (#248 covers making the same knowledge declarable by an operator).
+**Routing reads it in exactly one place (#311), and nothing else about dispatch moved.** A candidate whose
+verdict for the path the request is asking for is `unsupported`, on a model this router has not proven
+resident, is passed over *before* its slot is taken: no queue wait, no warm-up probe, no model load spent
+on a route the origin cannot answer. Everything else behaves as it did — `supported` and `unmeasured` are
+dispatched normally, a verdict recorded **unauthenticated** never skips (whether an unkeyed probe's
+agreeing `404` pair may is **#319**), a route that has answered on a real request outranks the column
+(#233's memory stays the authority, per #305's rule that a verdict must not remove a machine on its own),
+and a machine that is already warm is still dispatched because its own `404` costs nothing. When every
+candidate was ruled out this way the client gets the `endpoint_not_supported` 404 **naming those servers**
+and saying *Refresh models* re-asks the engine — `docs/api.md` §4 has the wording. Ranking candidates on
+verdicts, and moving dispatch onto this column wholesale, are separate tickets (#248 covers making the
+same knowledge declarable by an operator; #312 is where route, capability and load state are decided
+together).
 
 ### 4.4f What a shared server reveals to its grantees (#206)
 

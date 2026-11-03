@@ -31,8 +31,10 @@ Five things these tests pin:
   input on create and PATCH (#239's no-pin rule), ignored with a warning on a config document, and
   absent from an export.
 
-Routing does not read the matrix yet — #233's in-process memory still decides dispatch — so nothing here
-asserts a dispatch behaviour.
+Routing now reads the matrix in one narrow place (#311) — enough to stop paying for a load or a warm-up
+on a route the origin proved absent — so this file asserts that reader's rules, and
+`tests/test_matrix_dispatch_skip.py` asserts what it does to a live candidate walk. #233's in-process
+memory is still the authority for what an engine refused on a real request.
 """
 from __future__ import annotations
 
@@ -72,6 +74,7 @@ from llm_router.proxy.route_matrix import (
     SUPPORTED,
     UNMEASURED,
     UNSUPPORTED,
+    absent_route_refusal,
     detect_routes,
     matrix_authenticated,
     matrix_badges,
@@ -82,6 +85,7 @@ from llm_router.proxy.route_matrix import (
     matrix_probed_at,
     matrix_summary,
     matrix_view,
+    route_proven_absent,
     stored_matrix,
 )
 from llm_router.proxy.transport import build_client
@@ -1100,6 +1104,13 @@ def test_the_guides_state_the_matrix_its_verdicts_and_the_no_pin_rule():
 
     api = (REPO / "docs" / "api.md").read_text()
     assert "route matrix" in api.lower(), "the client guide never says who decides a route's support"
+    # #311: dispatch now reads the column, so both guides have to carry the consequence — the admin guide
+    # that a verdict can stop a spend, and the client guide the refusal it produces (servers named, and
+    # the refresh that undoes a stale verdict). Wrapped prose, so compare flat.
+    assert "#311" in guide, "the admin guide still says routing does not read the matrix"
+    assert "Refresh models" in api, "the client guide omits the action that fixes a stale verdict"
+    assert "route probe found no such route" in " ".join(api.split()), \
+        "the refusal wording #311 answers with is undocumented"
 
     security = (REPO / "docs" / "security.md").read_text()
     assert "route matrix" in security.lower() or "route_matrix" in security
@@ -1107,6 +1118,61 @@ def test_the_guides_state_the_matrix_its_verdicts_and_the_no_pin_rule():
     # is that it names a model the engine has already loaded. Wrapped prose, so compare flat.
     assert "already loaded" in " ".join(security.split()), \
         "the security guide still claims the probe sends no model key"
+
+
+# --------------------------------------------------------------------------- dispatch's read (#311)
+def test_dispatch_reads_only_a_proven_absent_verdict_for_the_route_it_is_asking_for():
+    """#311: routing's one question about the column, and the answers that all mean "not proven absent"."""
+    absent = matrix_json({"embeddings": UNSUPPORTED}, {"embeddings": ["post_404"]},
+                         authenticated=True, probed_at=None)
+    assert route_proven_absent(absent, "/v1/embeddings") is True
+    # A path the battery has no row for is not evidence of anything — the chat floor, the Messages route,
+    # realtime, and anything outside the router's own route table. #197's registry is closed, and a chat
+    # request is proven by construction (the battery only runs when `/v1/models` answered).
+    for unrouted in ("/v1/chat/completions", "/v1/messages", "/v1/realtime", "/v1/batches"):
+        assert route_proven_absent(absent, unrouted) is False, unrouted
+    # The two other words are dispatched exactly as before: a supported route obviously stays eligible, and
+    # an undecided one is not a refusal (#239's rule).
+    for verdict in (SUPPORTED, UNMEASURED):
+        blob = matrix_json({"embeddings": verdict}, {}, authenticated=True, probed_at=None)
+        assert route_proven_absent(blob, "/v1/embeddings") is False, verdict
+
+
+def test_a_verdict_recorded_without_the_engine_key_never_skips_a_dispatch():
+    """An unauthenticated battery may have been refused rather than answered, so it proves nothing to
+    dispatch (#311's acceptance rule; #319 asks whether an engine with no stored key should count)."""
+    absent = matrix_json({"embeddings": UNSUPPORTED}, {"embeddings": ["post_404"]},
+                         authenticated=False, probed_at=None)
+    assert route_proven_absent(absent, "/v1/embeddings") is False, \
+        "a 404 read through an auth layer is not a fact about the route"
+    # Nothing has ever run: `null` rather than False, and equally inert. So is a corrupt blob, which
+    # reads as never-probed rather than as anything about the engine.
+    assert matrix_authenticated(absent) is False
+    for raw in (None, "", "{}", "not json", "[1,2]"):
+        assert route_proven_absent(raw, "/v1/embeddings") is False, raw
+
+
+def test_the_refusal_names_the_servers_the_probe_ruled_out_and_the_refresh_that_fixes_it():
+    """A machine that stops taking a route with no explanation reads as a bug, so the message carries the
+    verdict's source and the operator's fix (#311)."""
+    message = absent_route_refusal("/v1/embeddings for model 'apoc/bge'", ["box-anon"])
+    assert message.startswith("No authorized server implements /v1/embeddings for model 'apoc/bge'.")
+    assert "box-anon" in message, "the operator has to know which server went quiet"
+    assert "Refresh models" in message, "a stale verdict needs the action, not just the fact"
+    # Names collapse and sort, so the same server twice reads as one, and the order is stable for a test
+    # or a client config that compares messages.
+    assert "box-anon, strata" in absent_route_refusal("/v1/x", ["strata", "box-anon", "strata"])
+
+
+def test_the_matrix_keeps_one_writer_now_that_routing_reads_it():
+    """#311 adds a reader and must add no writer: discovery's probe cycle is still the only place the
+    column is assigned, so a dispatch that skips a candidate cannot quietly rewrite a verdict (#239)."""
+    writers = sorted(
+        str(path.relative_to(REPO))
+        for path in (REPO / "packages" / "router" / "src" / "llm_router").rglob("*.py")
+        if ".route_matrix_json =" in path.read_text() or "route_matrix_json=" in path.read_text()
+    )
+    assert writers == ["packages/router/src/llm_router/proxy/discovery.py"], writers
 
 
 # --------------------------------------------------------------------------- the card's badge row
