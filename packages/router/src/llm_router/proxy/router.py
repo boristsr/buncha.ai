@@ -512,7 +512,8 @@ def _record_refusal(
     """One RequestLog row for an out-of-queue refusal (#133).
 
     The router answered 5xx — or 499 `client_cancelled` (#169) — before any engine attempt:
-    `model_unavailable`, `model_warming`, `server_offline`, `queue_full`, `queue_timeout`,
+    `model_unavailable`, `model_warming`, `model_load_failed` (#312: a machine inside the window
+    where its load attempt failed), `server_offline`, `queue_full`, `queue_timeout`,
     `client_cancelled`, and the sticky-chain `sticky_target_unavailable`. The row carries
     the refusal, not an attempt: `server_id`
     stays NULL because a refusal is the router's admission decision, not any server's
@@ -1355,6 +1356,12 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
     # verdict lives on that server's row, so a machine that goes quiet with no explanation reads as a bug
     # rather than as a probe finding, and the operator's fix for a stale verdict is *Refresh models*.
     matrix_skipped: list[str] = []
+    # #312: candidates remembered as unable to load this model (#312's load-failure memory). The
+    # names go in the log line at the refusal, not in the refusal itself — #206 withholds a foreign
+    # shared server's load state, and this is that state. `load_failed_retry` is the longest window
+    # left among them, which is what makes that refusal's `Retry-After` a real number.
+    load_failed_servers: list[str] = []
+    load_failed_retry = 0
     # #103: candidates held out by the warm-handoff gate (probe cooldown / load-timeout).
     # If nothing else answers, the client gets one honest 503 model_warming rather than
     # an engine 500 it would misread as a broken request.
@@ -1414,6 +1421,23 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 verdict_probed_at=matrix_probed_at(ch.server.route_matrix_json),
             )
             continue
+        # #312: this machine already failed to load this model, and the failure is remembered for
+        # `warm_cooldown_s`. Skipped before the slot like a #233 gap and a #311 verdict: a load that
+        # cannot happen must not be attempted by every request queued behind the first one, so this
+        # costs no queue time, no warm-up probe and no attempt row. The router's own current fact
+        # about residency outranks the memory — a model proven resident on this row loaded somehow,
+        # so the remembered failure is stale and goes rather than refusing a machine that can serve.
+        if resolved is not None and warmth.load_failed(ch.server.id, resolved):
+            if ch.sm is not None and ch.sm.status == ModelStatus.ready:
+                warmth.forget_load_failure(ch.server.id, resolved)
+            else:
+                load_failed_servers.append(ch.server.name)
+                load_failed_retry = max(
+                    load_failed_retry, warmth.load_failure_retry_after(ch.server.id, resolved)
+                )
+                log.info("load_failure_skip", server_id=ch.server.id, server=ch.server.name,
+                         model=resolved, retry_after_s=load_failed_retry)
+                continue
         forward_body = raw_body
         rewrite_model = requested is not None and resolved != requested
         # #150: generation defaults stored on this candidate's model row. Fill-missing only:
@@ -1810,6 +1834,42 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
     if last_failure is not None:
         status, hdrs, content, ct = last_failure
         return Response(content=content, status_code=status, headers=hdrs, media_type=ct)
+    if load_failed_servers and last_error is None and not warm_skipped:
+        # Every machine that could serve this model is inside the window where its load attempt
+        # failed (#312), and nothing reached an engine. Deliberately *not* the warming refusal:
+        # "the model is warming up, retry shortly" promises a load that is happening, and here the
+        # engine has just spent real time failing one. The `Retry-After` is the window that is left,
+        # which is the number a caller can act on — the ticket's complaint was that a refusal gave no
+        # idea whether coming back was worth the wait.
+        # Placed above the `missing_endpoint` 404 on purpose: when one machine was ruled out by #311
+        # and another by this memory, "no authorized server implements this route" would be wrong
+        # about the second one — it does mount the route, it cannot load. A caller who waits the hint
+        # out is asking a real engine; a caller told 404 never comes back.
+        # Which machines is the operator's fact, not the caller's: #206 withholds a foreign shared
+        # server's *load state*, and "this one failed to load it" is exactly that, so the names ride
+        # the log line below the way `queue_full_all_candidates` does (#314). Recorded as its own
+        # class so a report can count the capacity this loses (#133's null-server refusal row).
+        _record_refusal(
+            ctx.principal, ctx.requested, ctx.virtual_profile, status=503,
+            error_class="model_load_failed",
+            model_resolved=resolved if requested is not None else None,
+            request_priority=ctx.request_priority, streamed=stream,
+        )
+        log.warning(
+            "model_load_failed_all_candidates",
+            servers=sorted(set(load_failed_servers)),
+            model=resolved or ctx.requested,
+            key_id=ctx.principal.key_id,
+            retry_after_s=load_failed_retry,
+        )
+        raise OpenAIAPIError(
+            503,
+            "The model could not be loaded on any server that could take this request; the router "
+            "will ask those engines again when its load-failure window ends, so wait for the "
+            "Retry-After rather than retrying at once (#312)",
+            "server_error", code="model_load_failed",
+            headers={"retry-after": str(max(1, load_failed_retry))},
+        )
     if warm_skipped and last_error is None:
         # Every reachable candidate was held out by the warm gate (#103) and nothing ever
         # reached an engine: the model is loading (or its probe just failed). Say so, with

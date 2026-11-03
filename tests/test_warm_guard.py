@@ -14,7 +14,12 @@ upstream 5xx, the `model_warming` 503 + Retry-After when every candidate is gate
 the scheduler-level probing gate + pin-headroom rule (#122) that keeps queue grants from
 re-entering the swap window, the engine-wide single-flight probe gate (#180) that
 stops two cold models' probes from colliding in one swap window, and the busy-vs-broken
-probe-cooldown split (#181). Embeddings ride the same gate
+probe-cooldown split (#181). #312 adds the load-failure memory: a load that spent real time failing —
+a slow probe, or a wait out of a load the engine reported as `loading` — is remembered for
+`warm_cooldown_s`, the requests behind it are refused `model_load_failed` + Retry-After before a slot
+is taken and without a second engine round trip, an instant swap-signature refusal is *not*
+remembered, and both re-asking the engine and the model row proving residency end the memory.
+Embeddings ride the same gate
 (#154), and the window the gate spends carrying an engine through a load is recorded on the attempt row
 as `warm_gate_ms` (#211) — outside `latency_ms`, and NULL on any attempt where the gate did not run.
 
@@ -52,6 +57,7 @@ from llm_router.models import (
     ClientKey,
     ConnectMode,
     KeyPriority,
+    ModelStatus,
     RequestLog,
     Server,
     ServerModel,
@@ -795,7 +801,7 @@ async def test_instant_probe_failure_takes_the_short_busy_cooldown_and_reprobes_
         external={wedged: None},     # the engine is stuck mid-swap from the start...
         busy_probe_refusal=True,     # ...so any probe arriving now is refused in ms
     )
-    engine, router, key, _sid, client = await _boot(engine_app, max_concurrent=1)
+    engine, router, key, sid, client = await _boot(engine_app, max_concurrent=1)
     try:
         # Explicit knobs with headroom (#226): the probe refusal is answered in milliseconds by
         # the mock, but a saturated box adds its scheduling delay on top of that round trip, and
@@ -805,6 +811,9 @@ async def test_instant_probe_failure_takes_the_short_busy_cooldown_and_reprobes_
         with _settings(warm_busy_cooldown_s=1.0, warm_instant_failure_ms=800):
             r1 = await _chat(client, key, cold)
             r2 = await _chat(client, key, cold)  # immediate retry: still inside the short cooldown
+            # #312: a mid-swap refusal is not a failed load, so nothing is remembered — the next
+            # arrival must re-probe rather than be refused on a memory of this one.
+            assert not warmth.load_failed(sid, cold)
             await asyncio.sleep(1.3)
             r3 = await _chat(client, key, cold)  # cooldown expired: a second probe must reach the engine
         for r in (r1, r2, r3):
@@ -829,7 +838,9 @@ async def test_slow_probe_failure_keeps_the_long_cooldown():
     """#181's other class: a probe that spent real time before failing — here 300 ms, above
     warm_instant_failure_ms — is a failed load, not a busy engine. The full warm_cooldown_s
     applies: an immediate re-arrival is refused (Retry-After close to the full cooldown)
-    without a second probe."""
+    without a second probe. #312 names that second refusal `model_load_failed` rather than
+    `model_warming`, and skips the candidate before its slot: the engine said it could not do
+    this load, so a waiter is not charged a second attempt at it."""
     uid = uuid.uuid4().hex[:8]
     model = f"c2s-{uid}"
     events: list[tuple[str, str, int]] = []
@@ -840,13 +851,125 @@ async def test_slow_probe_failure_keeps_the_long_cooldown():
     try:
         r1 = await _chat(client, key, model)
         r2 = await _chat(client, key, model)  # immediate retry: must hit the long cooldown
-        for r in (r1, r2):
-            assert r.status_code == 503 and r.json()["error"]["code"] == "model_warming", r.text
+        assert r1.status_code == 503 and r1.json()["error"]["code"] == "model_warming", r1.text
+        assert r2.status_code == 503 and r2.json()["error"]["code"] == "model_load_failed", r2.text
         ra2 = int(r2.headers["retry-after"])
         assert 4 <= ra2 <= get_settings().warm_cooldown_s + 1, ra2  # ~30 s left, not ~3
         assert _kinds(events) == [(model, "probe")], events  # exactly one probe: cooldown held
     finally:
         await _teardown(client, engine, router)
+
+
+async def test_a_failed_load_is_remembered_so_no_waiter_pays_the_wait_twice():
+    """#312's load-failure memory on the Tier-1 path, measured on the engine's own traffic.
+
+    A wedged LM Studio load (native state says `loading` forever, which is what an engine that does
+    not load on request reports) makes the first request pay `warm_wait_timeout_s` polling and then
+    refuse `model_warming`. Without the memory the next request pays that wait again, and every
+    request queued behind it does: on a fleet this is the most expensive repeat the router has. With
+    it the second request is refused `model_load_failed` before its slot — no polling wait, no slot,
+    no attempt row — carrying the rest of the window as `Retry-After`, and the ledger records both
+    refusals as null-server rows (#133)."""
+    uid = uuid.uuid4().hex[:8]
+    model = f"lmswedged-{uid}"
+    events: list[tuple[str, str, int]] = []
+    engine_app = _make_jit_engine({model: 0.6}, events, kind="lmstudio", external={model: None})
+    engine, router, key, sid, client = await _boot(engine_app)
+    try:
+        with _settings(warm_state_cache_s=0.3, warm_wait_timeout_s=0.6, warm_cooldown_s=60.0):
+            r1 = await _chat(client, key, model)
+            assert r1.status_code == 503, r1.text
+            assert r1.json()["error"]["code"] == "model_warming"  # it paid the wait: it learned the load failed
+            assert int(r1.headers["retry-after"]) >= 1
+            assert warmth.load_failed(sid, model)
+
+            r2 = await _chat(client, key, model)
+            assert r2.status_code == 503, r2.text
+            assert r2.json()["error"]["code"] == "model_load_failed"
+            assert 1 <= int(r2.headers["retry-after"]) <= get_settings().warm_cooldown_s + 1
+            assert events == []          # the engine was never asked a second time, in either door
+        rows = await _log_rows(model)
+        assert [(r.status, r.error_class, r.server_id) for r in rows] == [
+            (503, "model_warming", None),     # the refusal that paid the wait
+            (503, "model_load_failed", None),  # #312: the refusal that did not
+        ], [(r.status, r.error_class, r.server_id) for r in rows]
+    finally:
+        await _teardown(client, engine, router)
+
+
+async def test_relearning_the_engine_ends_the_load_failure_memory():
+    """#312's memory ends when something says the engine's state may have moved, not on a grudge:
+    invalidating the server's learned warmth (what a rediscovered engine and a reconnecting agent
+    do) makes the next arrival re-ask the engine — the `model_warming` wait again, not the
+    remembered refusal."""
+    uid = uuid.uuid4().hex[:8]
+    model = f"lmsrelearn-{uid}"
+    events: list[tuple[str, str, int]] = []
+    engine_app = _make_jit_engine({model: 0.6}, events, kind="lmstudio", external={model: None})
+    engine, router, key, sid, client = await _boot(engine_app)
+    try:
+        with _settings(warm_state_cache_s=0.3, warm_wait_timeout_s=0.6, warm_cooldown_s=60.0):
+            r1 = await _chat(client, key, model)
+            assert r1.status_code == 503 and r1.json()["error"]["code"] == "model_warming", r1.text
+            assert warmth.load_failed(sid, model)
+
+            warmth.invalidate_server(sid)
+            assert not warmth.load_failed(sid, model)
+            r2 = await _chat(client, key, model)
+            assert r2.status_code == 503, r2.text
+            assert r2.json()["error"]["code"] == "model_warming"  # the engine was asked again
+            assert events == []
+    finally:
+        await _teardown(client, engine, router)
+
+
+async def test_a_proven_resident_model_outranks_the_load_failure_memory():
+    """#312's memory is evidence about a load attempt, never a fact about residency: the model row
+    this router holds says `ready`, so the remembered failure is stale and dispatch re-asks the
+    engine instead of refusing on it. The refusal here is the wait's own `model_warming` — the
+    router went and looked."""
+    uid = uuid.uuid4().hex[:8]
+    model = f"lmsresident-{uid}"
+    events: list[tuple[str, str, int]] = []
+    engine_app = _make_jit_engine({model: 0.6}, events, kind="lmstudio", external={model: None})
+    engine, router, key, sid, client = await _boot(engine_app)
+    try:
+        with _settings(warm_state_cache_s=0.3, warm_wait_timeout_s=0.6, warm_cooldown_s=60.0):
+            r1 = await _chat(client, key, model)
+            assert r1.status_code == 503 and r1.json()["error"]["code"] == "model_warming", r1.text
+            assert warmth.load_failed(sid, model)
+
+            factory = get_session_factory()
+            async with factory() as session:
+                row = (await session.exec(
+                    select(ServerModel).where(
+                        ServerModel.server_id == sid, ServerModel.model_id == model
+                    )
+                )).first()
+                assert row is not None
+                row.status = ModelStatus.ready
+                session.add(row)
+                await session.commit()
+
+            r2 = await _chat(client, key, model)
+            assert r2.status_code == 503, r2.text
+            assert r2.json()["error"]["code"] == "model_warming"  # residency outranked the memory
+            assert events == []
+    finally:
+        await _teardown(client, engine, router)
+
+
+def test_cold_load_patience_sits_between_the_queue_wait_and_the_probe_timeout():
+    """#312's patience half: `warm_wait_timeout_s` is 120 s by default. Below `queue_wait_timeout_s`
+    it skips a server that was about to serve; above `warm_probe_timeout_s` a wait could outlive the
+    probe that carries the same load. Asserted on the class default, because the test suite overrides
+    these knobs to fractions of a second."""
+    from llm_router.config import Settings
+
+    defaults = {k: f.default for k, f in Settings.model_fields.items()}
+    assert defaults["warm_wait_timeout_s"] == 120.0
+    assert defaults["queue_wait_timeout_s"] < defaults["warm_wait_timeout_s"]
+    assert defaults["warm_wait_timeout_s"] < defaults["warm_probe_timeout_s"]
 
 
 async def test_fast_4xx_probe_is_inconclusive_real_request_still_served():

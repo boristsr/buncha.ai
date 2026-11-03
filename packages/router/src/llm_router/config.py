@@ -422,9 +422,20 @@ class Settings(BaseSettings):
     # never manufactures extra 504s), then re-evaluates. Waiting out the bound answers 503
     # model_warming + Retry-After with no engine attempt.
     warm_probe_wait_s: float = 45.0
-    # When the engine reports the model as "loading", wait this long for it to finish.
-    warm_wait_timeout_s: float = 60.0
-    # After a failed warm probe, skip that candidate for this long.
+    # When the engine reports the model as "loading", wait this long for it to finish. #312 raised
+    # it from 60 s to 120 s: a real load on a big model is longer than the queue wait, so the router
+    # has to be more patient than the caller's queue or it skips a machine that was about to serve.
+    # The cost of that patience is bounded by the load-failure memory below — an expired wait is
+    # recorded as a failed load, so the requests queued behind it do not each pay it again. Keep it
+    # under `warm_probe_timeout_s` (180), which is the bound on the probe that carries a load.
+    warm_wait_timeout_s: float = 120.0
+    # After a failed warm probe, skip that candidate for this long. #312 extends the same window to a
+    # failed **load**: a probe that spent real time and failed, or a load the engine reported as
+    # "loading" whose wait ran out, is remembered here so the requests queued behind it do not each
+    # pay for another doomed attempt. One knob rather than two because the promise is identical — how
+    # often a struggling engine is asked again — and a load failure usually heals on its own (the
+    # memory ends early when the model proves resident, a request is served, a probe answers, or the
+    # server's learned warmth is invalidated).
     warm_cooldown_s: float = 30.0
     # #181: a probe failure carrying the swap-window signature (a 5xx that answers within
     # warm_instant_failure_ms) means the engine is mid-swap, not that the load is broken:

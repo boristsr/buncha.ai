@@ -92,7 +92,8 @@ marking the model failed (#113's bad-vector-shape case is the reason it exists).
 same guess but sends each pick once, with no flip — a misclassified model fails there rather than
 being retried on the other route.
 An **availability refusal is terminal and never re-routed** (#214): `queue_full`, `queue_timeout`,
-`model_warming`, `model_unavailable`, `server_offline`, `sticky_target_unavailable` and `client_cancelled`
+`model_warming`, `model_load_failed`, `model_unavailable`, `server_offline`, `sticky_target_unavailable`
+and `client_cancelled`
 are the router's capacity answer, not a route signal. Re-booking them doubled the offered load on the
 server that had just refused, turned a queue refusal into a fabricated request-shape 400 on the flipped
 route, and recorded the flip's transport instead of the one the run sent — run D measured 2.01 refusal
@@ -250,7 +251,8 @@ The **`fault buckets`** line (#134, run B2 evidence) classifies every failure by
 family — because a healthy-but-full router and a broken router used to look identical in one 5xx blob:
 
 - **availability** — the router's own admission/capacity refusals: `503 queue_full` / `model_warming`
-  / `server_offline` / `model_unavailable`, `504 queue_timeout`, sticky `sticky_target_unavailable`,
+  / `model_load_failed` / `server_offline` / `model_unavailable`, `504 queue_timeout`, sticky
+  `sticky_target_unavailable`,
   plus their stream-path twins (`http_503`/`http_504`, which carry no JSON error envelope). These are
   *fleet pressure*, not faults — and they are the client-side mirror of the #133 null-server refusal
   rows, so this bucket is countable on both sides of the ledger (see "Reconciling" below).
@@ -501,7 +503,8 @@ The client report and `RequestLog` are two views of one ledger. The rules that m
   row histogram to contain classes the client report cannot show.
 - **Out-of-queue refusals log one null-server row each (#133).** Requests the router never
   dispatched — `503 queue_full`, `504 queue_timeout`, `model_unavailable` / `server_offline`
-  (#32/#124), warm-guard `model_warming` (#103), sticky `sticky_target_unavailable` — are answered
+  (#32/#124), warm-guard `model_warming` (#103), load-failure `model_load_failed` (#312), sticky
+  `sticky_target_unavailable` — are answered
   before any engine attempt, and each writes exactly one RequestLog row with `server_id = NULL`:
   its refusal class, the model/profile name the client asked for, and for the queue family the
   wait the refusal ended. Client `by_status` counts reconcile row-for-row with these rows; per-
@@ -554,7 +557,8 @@ kind* of outage it was:
   continue anyway, and `cool_off_events` counts how often cooling fired.
 - **Retry-After deferral (`--retry-after-max`, default 30 s; 0 disables, #182 — batchsoak only):** several
   of the router's refusals carry a `Retry-After` telling the client when to come back — the warm gate's
-  `503 model_warming` (`proxy/router.py:1699-1702`), `503 queue_full` which hints 1 s (`routing/scheduler.py:447-450`),
+  `503 model_warming` (`proxy/router.py:1699-1702`), `503 model_load_failed`, which hints the rest of the
+  window a failed load is remembered for (#312), `503 queue_full` which hints 1 s (`routing/scheduler.py:447-450`),
   a rate-cap `429` (`proxy/ratelimit.py:163-171`), and a relayed engine 503 that keeps its own hint
   (`proxy/router.py:1491,1583`). A refusal hinting within the cap is treated as a *scheduled deferral*,
   not a verdict: batchsoak sleeps the hint (plus ≤1 s jitter), then re-issues the same request **once**. The

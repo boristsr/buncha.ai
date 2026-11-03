@@ -29,7 +29,18 @@ A probe failure sets a cooldown: further requests skip the candidate
 without hammering the engine, and the client gets a 503 `model_warming` with
 Retry-After instead of a storm of upstream 500s. An instant swap-signature probe failure
 re-checks after the shorter `warm_busy_cooldown_s` (#181): "engine mid-swap" is not
-"load broken".
+"load broken". A failure that spent real time is also remembered as a **failed load** (#312) —
+the load is the expensive failure in this fleet, so dispatch consults that memory before taking a
+slot and a doomed load costs no queue time, no warm-up probe and no engine round trip. It is
+bounded by `warm_cooldown_s` rather than held forever, because a load failure is
+usually transient (out of memory while another model is resident, an engine mid-restart), and it
+ends early whenever something says the engine's state has moved: a probe that answered, a served
+dispatch, the model proved resident, or the server's learned warmth being invalidated. A load the
+engine reports as *loading* is the other half of the same memory — when `warm_wait_timeout_s` runs
+out, that expired wait is recorded as a failed load too, so the requests queued behind it do not
+each pay another full load-wait. A candidate refused this way is skipped before the slot, and when
+nothing else answers the caller gets 503 `model_load_failed` with a Retry-After that is the
+remaining window — a wait that can actually end — instead of "warming, retry shortly".
 
 All state is in-memory: a restart re-derives it from the engines (native state) or the
 first probe (opaque). `warm_guard_enabled: False` is a kill switch.
@@ -65,6 +76,19 @@ log = get_logger("warmth")
 # `_cooldown`: probe just failed — do not re-probe until the deadline.
 _warm: dict[tuple[int, str], float] = {}
 _cooldown: dict[tuple[int, str], float] = {}
+# #312: (server_id, model) → monotonic deadline until which a load must not be attempted. A load
+# is the most expensive failure in this fleet — the engine spends `warm_probe_timeout_s` or
+# `warm_wait_timeout_s` saying it cannot do it — so every request queued behind the first one must
+# not pay for the same doomed attempt. Bounded by a clock on purpose (#312's own wording, "the same
+# shape as `warm_cooldown_s`"): a failed load is usually transient — out of memory while another
+# model is resident, an engine mid-restart — and a memory with no deadline would blacklist a machine
+# until an operator noticed. It is the same window as the probe cooldown, because the promise is the
+# same one: how often a struggling engine is asked again. Anything that says the engine's state has
+# moved drops it early: a probe that answered, a served dispatch, the model proved resident, or
+# `invalidate_server` (a recovered engine rediscovered, an agent reconnecting). An instant
+# swap-signature failure is deliberately absent from it: "mid-swap" is not "broken", and #181's
+# short busy cooldown is the right bound for that.
+_load_failed: dict[tuple[int, str], float] = {}
 # server_id → (monotonic fetch time, native map or None when the engine is opaque).
 _native: dict[int, tuple[float, dict[str, str] | None]] = {}
 _locks: dict[int, asyncio.Lock] = {}
@@ -87,6 +111,7 @@ def reset() -> None:
     """Drop all learned state (test isolation / server removal)."""
     _warm.clear()
     _cooldown.clear()
+    _load_failed.clear()
     _native.clear()
     _locks.clear()  # locks bind to the loop they were created on; never reuse across tests
     _probe_gates.clear()
@@ -173,6 +198,9 @@ async def _publish_warm(server_id: int, model: str, single_model: bool) -> None:
     """Publish a warm observation from an asynchronous site: this model is resident, and on a
     single-model engine every other model the router still flagged warm was swapped out."""
     evicted = _confirm(server_id, model, single_model)
+    # #312: the engine says this model is resident, which is an observation about the engine and
+    # therefore exactly what drops a remembered load failure.
+    _load_failed.pop((server_id, model), None)
     await _write_verdict(server_id, model, ModelStatus.ready)
     for other in evicted:
         await _write_verdict(server_id, other, ModelStatus.unloaded)
@@ -181,6 +209,9 @@ async def _publish_warm(server_id: int, model: str, single_model: bool) -> None:
 def confirm(server_id: int, model: str, single_model: bool) -> None:
     """Router hook: a dispatch succeeded → the engine is warm for `model`."""
     evicted = _confirm(server_id, model, single_model)
+    # #312: a served request proves the load happened, so the remembered failure for this pair goes
+    # with it — the memory ends at the first evidence that the load succeeded, ahead of its window.
+    _load_failed.pop((server_id, model), None)
     _publish(server_id, model, ModelStatus.ready)
     for other in evicted:
         _publish(server_id, other, ModelStatus.unloaded)
@@ -202,28 +233,90 @@ def demote(server_id: int, model: str) -> None:
 
 
 def invalidate_server(server_id: int) -> None:
-    """#132: forget every learned verdict about one server — warmth, cooldowns, cached
-    native state. A server that was degraded/offline and is rediscovered online may sit
-    on a restarted engine (nothing resident) while a pre-outage `_warm` entry still
+    """#132: forget every learned verdict about one server — warmth, cooldowns, remembered load
+    failures, cached native state. A server that was degraded/offline and is rediscovered online may
+    sit on a restarted engine (nothing resident) while a pre-outage `_warm` entry still
     claims it is loaded; that stale flag would let the guard admit the first dispatch
     straight into the cold swap window the guard exists to shield. After this call the
     next arrival re-derives from native state or pays a probe."""
     warm = [key for key in _warm if key[0] == server_id]
     cooldown = [key for key in _cooldown if key[0] == server_id]
+    failed = [key for key in _load_failed if key[0] == server_id]
     for key in warm:
         _warm.pop(key, None)
     for key in cooldown:
         _cooldown.pop(key, None)
+    # #312: this is the memory's "something says the engine's state may have moved" clause — a
+    # server rediscovered after an outage (possibly a restarted engine) and an agent reconnecting to
+    # its engine both land here, so a load failure that was really a transient engine fault is
+    # re-asked on the next arrival rather than held for the rest of the window.
+    for key in failed:
+        _load_failed.pop(key, None)
     native = _native.pop(server_id, None)
-    if warm or cooldown or native is not None:
+    if warm or cooldown or failed or native is not None:
         log.info("warmth_invalidated", server_id=server_id, dropped_warm=len(warm),
-                 dropped_cooldown=len(cooldown), dropped_native=native is not None)
+                 dropped_cooldown=len(cooldown), dropped_load_failed=len(failed),
+                 dropped_native=native is not None)
+
+
+def load_failed(server_id: int, model: str) -> bool:
+    """Is this pair remembered as a load that failed, inside its window (#312)?
+
+    Synchronous, and it only drops an entry whose window has already run out, so dispatch can consult
+    it before taking a slot: a load that cannot happen must not be attempted by every request queued
+    behind the first one.
+    """
+    until = _load_failed.get((server_id, model))
+    if until is None:
+        return False
+    if until <= time.monotonic():
+        _load_failed.pop((server_id, model), None)
+        return False
+    return True
+
+
+def load_failure_retry_after(server_id: int, model: str) -> int:
+    """Seconds left on this pair's load-failure window: the `Retry-After` its refusal carries.
+
+    Honest to give because the memory is a clock and not a grudge — the window ends on its own, and
+    an observation about the engine (a probe that answered, a served dispatch, the model proved
+    resident, `invalidate_server`) ends it sooner.
+    """
+    return max(1, math.ceil(_load_failed.get((server_id, model), 0.0) - time.monotonic()))
+
+
+def record_load_failure(server_id: int, model: str, *, cause: str, latency_ms: int,
+                        probe: int | None) -> None:
+    """Remember that this machine could not bring this model up (#312).
+
+    The two places that learn it are a warm-up probe that spent real time and failed, and a load the
+    engine reported as `loading` whose wait ran out. The window is `warm_cooldown_s`, the same bound
+    a failed probe gets, because the promise is the same one: how often a struggling engine is asked
+    again. Held by a clock rather than forever on purpose — the common causes (out of memory while
+    another model is resident, an engine mid-restart) heal by themselves, and a machine blacklisted
+    until an operator notices would take its traffic out of the fleet on a transient fault.
+    """
+    until = time.monotonic() + max(0.0, get_settings().warm_cooldown_s)
+    _load_failed[(server_id, model)] = until
+    log.warning("warm_load_failed", server_id=server_id, model=model, probe=probe,
+                latency_ms=latency_ms, cause=cause,
+                retry_after_s=max(1, math.ceil(until - time.monotonic())))
+
+
+def forget_load_failure(server_id: int, model: str) -> None:
+    """Drop one remembered load failure — the router's own current fact about residency (#312)."""
+    _load_failed.pop((server_id, model), None)
 
 
 def retry_after(server_id: int, model: str, reason: str) -> int:
     """Retry-After hint for the 503 `model_warming` refusal."""
     if reason == "cooldown":
         return max(1, math.ceil(_cooldown.get((server_id, model), 0.0) - time.monotonic()))
+    if reason == "loading_timeout":
+        # #312: this wait has just recorded a failed load, so the hint is that window rather than
+        # the 5 s guess below — the next arrival is refused `model_load_failed` until it ends, and a
+        # client told "5" would retry into a refusal that costs it nothing but changes nothing.
+        return load_failure_retry_after(server_id, model)
     return 5
 
 
@@ -378,6 +471,13 @@ async def _probe_under_gate(
     busy = status is not None and status >= 500 and latency_ms <= settings.warm_instant_failure_ms
     cooldown_s = settings.warm_busy_cooldown_s if busy else settings.warm_cooldown_s
     _cooldown[(server.id, model)] = time.monotonic() + cooldown_s
+    # #312: only a failure that spent real time is remembered as a failed load. An instant 5xx is
+    # the swap signature (#181) — the engine is busy moving a model, not broken — so it keeps only
+    # the short busy cooldown. A slow 5xx, a probe read timeout or a transport error is the engine
+    # saying it cannot bring this model up, and on an opaque engine this probe *is* the load.
+    if not busy:
+        record_load_failure(server.id, model, cause="probe_failed", latency_ms=latency_ms,
+                            probe=status)
     log.warning("warm_probe_failed", server_id=server.id, model=model, probe=status,
                 latency_ms=latency_ms, cooldown_s=cooldown_s, busy=busy)
     return False, "probe_failed"
@@ -428,6 +528,13 @@ async def ensure_warm(
                     await _publish_warm(server.id, model, server.single_model_mode)
                     log.info("warm_native_warmed", server_id=server.id, model=model)
                     return True, "native_warmed"
+            # #312: the engine said "loading" and the wait ran out. On an engine that does not load
+            # on request — LM Studio answers a cold model with "Please load a model" rather than
+            # loading it — a reported load can sit there indefinitely, and without the memory every
+            # waiter behind this one pays another full `warm_wait_timeout_s` for a load that will not
+            # finish. That is the most expensive repeat in the router, and it is what this records.
+            record_load_failure(server.id, model, cause="loading_timeout",
+                                latency_ms=int(settings.warm_wait_timeout_s * 1000), probe=None)
             return False, "loading_timeout"
         # state == NOT_LOADED, or the model is absent from the native map: probe.
 

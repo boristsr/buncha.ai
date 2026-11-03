@@ -168,8 +168,8 @@ def _retry_after_s(resp: httpx.Response) -> float | None:
 
 
 AVAILABILITY_CLASSES = {
-    "model_unavailable", "model_warming", "server_offline", "queue_full", "queue_timeout",
-    "sticky_target_unavailable",
+    "model_unavailable", "model_warming", "model_load_failed", "server_offline", "queue_full",
+    "queue_timeout", "sticky_target_unavailable",
 }
 # Faults the router reports *about an engine*: it attempted dispatch and the engine/upstream failed.
 _ENGINE_CLASSES = {"engine_error", "upstream_error"}

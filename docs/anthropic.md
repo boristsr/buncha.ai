@@ -125,8 +125,9 @@ the error (`to_response` vs `to_anthropic_response`). OpenAI-door rendering is u
 errors bypass this table (they are pass-through, §5).
 
 The Anthropic shape is canonical: `type` + `message` only — `code`/`param` have no slot, the
-message text carries the detail. Any router 503 (`model_unavailable` *and* `model_warming`:
-busy now, retry later) reads as 529 `overloaded_error` with `Retry-After` preserved; other
+message text carries the detail. Any router 503 (`model_unavailable`, `model_warming` and
+`model_load_failed` #312: capacity the caller should wait on, `Retry-After` in the envelope's
+headers) reads as 529 `overloaded_error` with `Retry-After` preserved; other
 router 5xx collapse to 500 `api_error`, unmapped 4xx to 400 `invalid_request_error`.
 
 | Router condition (OpenAI-wire today) | Anthropic rendering |

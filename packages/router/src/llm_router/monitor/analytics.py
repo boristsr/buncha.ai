@@ -124,8 +124,8 @@ def _failed(conds: list) -> list:
     Engine-attempt failures set `error_class` on a server-attributed row, which is how a
     status-0 transport failure (the engine never answered) is captured alongside upstream
     4xx/5xx. Out-of-queue refusals (`queue_full` / `queue_timeout` / `server_offline` /
-    `model_unavailable` / `model_warming`) are logged as null-server rows carrying their
-    refusal class (#133), so this predicate counts them too — outage windows and refusal
+    `model_unavailable` / `model_warming` / `model_load_failed`) are logged as null-server rows
+    carrying their refusal class (#133), so this predicate counts them too — outage windows and refusal
     load enter every window aggregate here. Per-server views deliberately exclude the
     null-server rows: a refusal was the router's admission decision, not the server's fault.
 
@@ -576,9 +576,9 @@ async def errors_by_class(
     Engine-attempt classes are `upstream_5xx` / `upstream_4xx` / `transport_error` /
     `warm_probe_failed`; a failed row without a class (pre-dispatch aborts) groups under
     "other". Out-of-queue refusals (#133) surface with their refusal class
-    (`model_unavailable` / `model_warming` / `server_offline` / `queue_full` /
-    `queue_timeout`) on null-server rows; with `server_ids` set they drop out — a refusal
-    is the fleet's admission decision, not one server's failure (see `_failed`).
+    (`model_unavailable` / `model_warming` / `model_load_failed` / `server_offline` /
+    `queue_full` / `queue_timeout`) on null-server rows; with `server_ids` set they drop out — a
+    refusal is the fleet's admission decision, not one server's failure (see `_failed`).
     """
     conds = _failed(_window([], since, user_id))
     if server_ids is not None:

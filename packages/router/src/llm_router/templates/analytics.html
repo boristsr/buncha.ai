@@ -162,7 +162,9 @@
     <code>transport_error</code> (engine never answered), <code>warm_probe_failed</code> (the warm-up
     probe reached that engine and failed, #103). Admission refusals (#133) appear here too —
     <code>queue_full</code>, <code>queue_timeout</code>, <code>server_offline</code>,
-    <code>model_unavailable</code>, <code>model_warming</code> — as rows with no server: the router
+    <code>model_unavailable</code>, <code>model_warming</code>, <code>model_load_failed</code> (#312:
+    the engine failed to load that model, and the machine is inside the window where that is remembered)
+    — as rows with no server: the router
     refused them before selecting one, so they count in the window totals, this table and the hour
     chart above, but never in a per-server breakdown. Any other class the router logs appears here as
     it is logged, and a row with no class groups under 'other'. The two gap-shaped classes —
@@ -174,7 +176,7 @@
   {% if error_classes %}
     <table class="data">
       <thead><tr>
-        <th title="The router's own name for the failure kind (#125). An engine attempt reads `upstream_5xx`, `upstream_4xx`, `transport_error` or `warm_probe_failed`, an abort before dispatch groups under `other`, and a request the router refused before picking a server carries its admission class — `model_unavailable`, `model_warming`, `server_offline`, `queue_full` or `queue_timeout` (#133). Grouped across every server and key in the window; the Requests page lists the same rows one by one.">Error class</th>
+        <th title="The router's own name for the failure kind (#125). An engine attempt reads `upstream_5xx`, `upstream_4xx`, `transport_error` or `warm_probe_failed`, an abort before dispatch groups under `other`, and a request the router refused before picking a server carries its admission class — `model_unavailable`, `model_warming`, `model_load_failed`, `server_offline`, `queue_full` or `queue_timeout` (#133). Grouped across every server and key in the window; the Requests page lists the same rows one by one.">Error class</th>
         <th title="Attempts logged as a failure in this class. A single client request that failed over appears once per engine attempt (#66), so this can exceed the number of client requests it came from.">Failed attempts</th>
         <th title="The HTTP statuses these attempts ended with. A `0` in this list is a transport failure — the engine never answered — not a status a client saw (#125).">Status codes</th>
         <th title="The most recent attempt in this class, in UTC; your browser shows local time once JavaScript runs (#40).">Last seen</th>
@@ -205,7 +207,7 @@
     <table class="data">
       <thead><tr>
         <th title="The model or virtual-profile name the client asked for. The router refused before choosing a server, so this is the demand that never reached an engine (#133), named as the client wrote it.">Model / profile</th>
-        <th title="Why the router refused, in its own admission terms: `model_unavailable` (no eligible server offers that model), `model_warming` (the engine is still loading it, #103), `server_offline` (nothing reachable, #114), `queue_full` (the queue is at its cap) or `queue_timeout` (a slot never came, §6). Not an engine's error, and no server owns it.">Refusal class</th>
+        <th title="Why the router refused, in its own admission terms: `model_unavailable` (no eligible server offers that model), `model_warming` (the engine is still loading it, #103), `model_load_failed` (an engine spent real time failing to load it, and the router is not asking that machine again yet, #312), `server_offline` (nothing reachable, #114), `queue_full` (the queue is at its cap) or `queue_timeout` (a slot never came, §6). Not an engine's error, and no server owns it.">Refusal class</th>
         <th title="Requests refused in this class inside the window. They are already counted in the error totals above, and are separated here only because they are the router's decision rather than an engine fault.">Refused requests</th>
         <th title="The most recent refusal in this class, in UTC; your browser shows local time once JavaScript runs (#40).">Last seen</th>
       </tr></thead>
