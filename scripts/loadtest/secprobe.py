@@ -105,6 +105,11 @@ CONTROLS: tuple[tuple[str, tuple[int, ...]], ...] = (
     # the paths itself cannot hide behind a login redirect.
     ("/admin/api/v1/me", (401,)),
     ("/admin/api/v1/settings", (401,)),
+    # The deletion vault (#293): the only admin route that returns erased personal data. A proxy in
+    # front that answered it itself, or a deployment where the admin door is looser than it looks, is
+    # exactly the leak this line exists to find, so it is probed unauthenticated beside the others.
+    ("/admin/api/v1/users/1/pii-vault", (401,)),
+    ("/admin/api/v1/users/1/pii-vault/identity?reason=load-test", (401,)),
 )
 
 # --------------------------------------------------------------------------- what a leak looks like on the wire

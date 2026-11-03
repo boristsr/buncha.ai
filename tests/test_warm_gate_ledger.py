@@ -69,7 +69,11 @@ ACCOUNT_KIND_REVISION = "d1f4a9c7b2e8"
 GUARD_REVISION = "e3b7d1c9a4f2"
 # #197: `server.route_matrix_json`, the durable route matrix (#192's shape one dimension wider).
 ROUTE_MATRIX_REVISION = "ab6d3f7c2e91"
-HEAD_REVISION = ROUTE_MATRIX_REVISION
+# #293: `deletionvault`, the encrypted identity an erasure destroys. A new table rather than a column,
+# which is why its revision creates a table through the skew-tolerant helpers (#257) instead of an
+# `add_column` — and why an upgrade onto it starts empty: nothing is kept until the next erasure.
+DELETION_VAULT_REVISION = "b7c1e4a9d2f5"
+HEAD_REVISION = DELETION_VAULT_REVISION
 
 
 def _login(client: TestClient) -> None:
@@ -194,6 +198,8 @@ def test_the_migration_is_the_single_head_of_the_chain():
         "#277 did not extend #292's revision"
     assert revisions[ROUTE_MATRIX_REVISION] == GUARD_REVISION, \
         "#197 did not extend #277's revision"
+    assert revisions[DELETION_VAULT_REVISION] == ROUTE_MATRIX_REVISION, \
+        "#293 did not extend #197's revision"
 
 
 def test_a_database_written_before_the_column_upgrades_to_rows_that_read_null(tmp_path):

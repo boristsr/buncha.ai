@@ -50,6 +50,7 @@ from ..models import (
 from ..notify import AccountDeleted, AccountDisabled, AccountEnabled
 from .cascade import deactivate_user
 from .credential_revocation import record_account_act
+from .pii_vault import capture
 from .server_authority import record_edit
 
 
@@ -284,8 +285,12 @@ async def delete_account(db: AsyncSession, target: User, actor: User) -> Account
     `deactivate_user` runs unchanged — the username becomes a tombstone marker, the email and password
     go, keys are revoked rather than deleted, servers and profiles are tombstoned rather than deleted,
     grant rows are dropped, and the live tunnel sockets close (#168 gap 1). What this adds on top is
-    the audit row and the notification, both **after** the cascade so neither can copy an identity the
-    erasure removed:
+    the vault row (#293), then the audit row and the notification, both **after** the cascade so
+    neither can copy an identity the erasure removed:
+
+    - `pii_vault.capture` runs **before** the cascade, because it is copying the identity the cascade
+      destroys. It is the one write point for all three erasure surfaces, and it is absent from
+      #292's disable path on purpose — a suspension keeps its account readable.
 
     - the `accountedit` row names the actor as `self` when the account erased itself, which is the
       only honest answer for an act whose actor no longer has a name worth printing. The account row
@@ -303,6 +308,15 @@ async def delete_account(db: AsyncSession, target: User, actor: User) -> Account
     keys, servers, shared = await _fleet(db, target.id or -1)
     profiles = await _profiles(db, target.id or -1)
     self_service = actor.id == target.id
+
+    # #293: copy the identity the cascade is about to destroy, **before** it is destroyed. Written on
+    # this session so the vault row and the erasure commit together — a deletion that could not keep
+    # its vault row should not half-happen, and a vault row for an account nobody erased is worse than
+    # no vault row. Nothing else in the router has this job: the page, the REST route and the
+    # self-service route all come through here, which is #168's single-cascade rule, so one write point
+    # covers all three surfaces. #292's *disable* does not come here, and correctly gains no row — a
+    # suspension keeps the account manageable, so its identity is still readable in its own row.
+    await capture(db, target)
 
     await deactivate_user(db, target.id or -1)
     await db.commit()

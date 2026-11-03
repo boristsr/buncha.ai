@@ -84,6 +84,9 @@ SETTING_LABELS: dict[str, str] = {
     "warm_instant_failure_ms": "Instant-failure window",
     "failover_backoff_s": "Failover backoff",
     "request_log_retention_days": "Request log retention",
+    # #293: the vault's window. Named apart from the request-log row because it is a different promise
+    # — how long an erased account stays identifiable, not how long traffic history is kept.
+    "deleted_account_pii_retention_days": "Deleted-account identity retention",
     "retention_interval_s": "Retention job interval",
     "notify_enabled": "All notifications",
     "notify_disabled_providers": "Silenced providers",
@@ -222,6 +225,10 @@ ROUTING_HELP: dict[str, str] = {
     "warm_instant_failure_ms": "A 5xx that comes back from a single-model engine faster than this is read as the model-swap signature, not a broken engine. On a warm-up probe it takes the shorter busy cooldown; on a served request it drops that model's warm verdict, so the next arrival is re-checked before real traffic goes out.",
     "failover_backoff_s": "Pause before transparently retrying the next server after an upstream 5xx or connection failure, so failover never hammers an engine that is mid-swap or wedged. 0 disables the pause.",
     "request_log_retention_days": "How many days of request logs and server metrics to keep before the retention job prunes older rows.",
+    # #293. The wording has to carry both halves of the promise in one line: that erasure is immediate
+    # on the live rows, and that this window is the only thing that survives it. A reader answering an
+    # erasure request reads this row first, so it names the ceiling and the per-subject alternative.
+    "deleted_account_pii_retention_days": "How many days a deleted account's encrypted identity stays readable before the retention job purges it (#293). Erasure anonymizes the account's own rows at once; this window is what an abuse investigation can still read. 0 turns the vault off and keeps nothing. The ceiling is 90 days wherever this is set, and one account can be held past its window instead of raising this for every account.",
     "retention_interval_s": "How often the retention job runs to prune old request logs, metrics, and expired routing state.",
     "upstream_connect_timeout": "Maximum seconds to open a connection to an upstream engine before giving up.",
     "upstream_read_timeout": "Maximum seconds to wait for data from an upstream engine once connected. Raise for slow or very large generations.",
@@ -323,6 +330,10 @@ BOOT_ONLY_HELP: dict[str, str] = {
     "session_secret": "Signs the session, CSRF and flash cookies. Set it once and keep it: unset, the router mints a secret for this process, says so at startup, and every cookie it has issued dies with that process. It encrypts nothing — protecting upstream keys is `engine_secret`'s job (#247).",
     "engine_secret": "Encrypts each server's upstream API key at rest (#247). Unset, keys are encrypted under a key derived from the session secret — the pre-#247 behaviour — and those rows become unreadable at the next restart if that secret is itself ephemeral.",
     "engine_secret_previous": "Retired engine secrets still accepted for decryption, as a JSON list. This is what turns a rotation into a procedure: keep the old value here until the Settings page's re-encrypt counts show zero rows on its key id, then drop it.",
+    # #293. Boot-only like the other two secrets, and for the same reason as it has its *own* value: the
+    # drain that re-encrypts engine keys (#247) does not touch personal data, so sharing a secret would
+    # leave vault rows on a key nobody is re-encrypting.
+    "pii_secret": "Encrypts the deletion vault (#293): the username, email and source addresses an erased account would otherwise leave unreadable. Its own secret on purpose — sharing `engine_secret` would couple personal data to a credential-rotation drain that does not re-encrypt it, and a rotation would quietly move PII onto a key nothing reads. Unset, there is no vault: an erasure anonymizes immediately and keeps nothing, which is #292's behaviour and the safe default. A database restored from a backup written under another value reports its rows as unreadable rather than guessing.",
     "secret_key": "Retired name of `session_secret` (#247), still read so an upgrade that has not renamed its variable does not silently boot with a fresh random secret. Startup logs that it folded the value in; rename the variable at the next deploy.",
     "session_secret_is_ephemeral": "Not a setting: startup records whether `session_secret` was unset and the router minted one for this process, which is the state that means no session survives a restart. Read-only, and the change to make is setting `session_secret`, not this.",
     "session_secret_from_legacy_name": "Not a setting: startup records whether the session secret came from the retired `secret_key` name (#247). Read-only; the fix is renaming the variable, not editing a value.",
@@ -459,9 +470,12 @@ ROUTING_GROUPS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
         ),
     ),
     (
-        "retention", "Request log retention",
-        "How long request rows, metrics, and routing state are kept before the retention job prunes them.",
-        ("request_log_retention_days", "retention_interval_s"),
+        "retention", "Data retention",
+        "How long request rows, metrics, and routing state are kept before the retention job prunes "
+        "them, and how long an erased account's encrypted identity survives it (#293). The vault's "
+        "window is separate on purpose: traffic history is a debugging choice, and keeping a deleted "
+        "account identifiable is a privacy promise with a ceiling.",
+        ("request_log_retention_days", "deleted_account_pii_retention_days", "retention_interval_s"),
     ),
     (
         "security", "Sign-in & sign-up guards",

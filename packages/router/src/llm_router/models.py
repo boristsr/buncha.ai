@@ -720,6 +720,56 @@ class AccountEdit(SQLModel, table=True):
     at: datetime = Field(default_factory=utcnow)
 
 
+class DeletionVault(SQLModel, table=True):
+    """The identity a deleted account's erasure destroys, kept encrypted and bounded (#293).
+
+    #292 made deletion an anonymization: the username becomes a tombstone marker and the email goes,
+    so an abuse investigation opened the day after an account is erased has nothing to investigate.
+    This row is that consequence handled — the identity is copied here, under its own secret, before
+    the cascade destroys it, and the retention job deletes the row when the window closes.
+
+    What is stored, and what is not. The encrypted payload carries the things an investigation needs
+    and nothing else: the username, the email, the source addresses that account's requests arrived
+    from, the labels of its client keys, and counts. **No traffic content** — request rows never held
+    prompt bodies, and this table holds none either, so a vault row says who an account was, not what
+    it asked for. The columns below are metadata: they must be readable without the secret, because
+    an operator has to be able to see that a row exists, when it expires, and whether it is held, from
+    a page that is not going to decrypt anything. `key_ref` is the *id* of the key that produced the
+    ciphertext (`security.key_id`, a hash prefix, not a secret), which is what makes an unreadable row
+    reportable instead of mysterious — the same discipline #247 applies to stored engine credentials.
+
+    `hold` is the escape valve, and the reason it is a column rather than a setting: keeping one
+    subject's identity past the window must not require raising the retention period for every account
+    on the router. It is set with a reason and the acting admin's username, copied rather than joined
+    so a later rename or deletion cannot rewrite it, and clearing it puts the row back on the ordinary
+    clock. `read_count` is how "who looked at this, and how often" is answerable — the log line names
+    every read, and this says how many there were.
+
+    A row is never rendered in a listing: the Users page shows the anonymized projection, and only the
+    one decrypting route returns plaintext, to an admin, with a reason recorded.
+    """
+
+    __tablename__ = "deletionvault"
+    __table_args__ = (Index("ix_deletionvault_created", "created_at"),)
+    id: int | None = Field(default=None, primary_key=True)
+    # The tombstone row's id. The account keeps its id after deletion (#168 keeps history
+    # attributed), so this is a stable handle on a subject whose name no longer exists.
+    user_id: int = Field(foreign_key="user.id", index=True)
+    # `security.wrap_key`'s envelope: `lrk1:<key-id>:<fernet token>`. Text because a ciphertext is
+    # not a short identifier — it is the whole payload, and it must never be truncated.
+    pii_enc: str = Field(sa_column=Column(Text, nullable=False))
+    key_ref: str
+    created_at: datetime = Field(default_factory=utcnow)
+    # Extended past the retention window while an incident is open. The row ages normally again the
+    # moment this is cleared, and the purge skips held rows whatever the clock says.
+    hold: bool = False
+    hold_reason: str | None = None
+    hold_by: str | None = None
+    held_at: datetime | None = None
+    read_count: int = 0
+    last_read_at: datetime | None = None
+
+
 class ResponseState(SQLModel, table=True):
     """Responses API sticky routing (§6.8)."""
     __tablename__ = "response_state"

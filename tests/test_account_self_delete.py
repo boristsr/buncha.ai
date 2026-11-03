@@ -673,7 +673,8 @@ def test_the_ticket_adds_no_setting_and_no_notification_switch():
     """No field, so the settings-count signposts stay true untouched (#242), and `account_deleted`
     joins the account-act events that cannot be muted from the page that performs the act (#288, #292)."""
     fields, runtime = len(Settings.model_fields), len(RUNTIME_SETTINGS)
-    assert (fields, runtime) == (106, 82)
+    # (108, 83) since #293 added the vault's window and its secret; #294 still adds nothing here.
+    assert (fields, runtime) == (108, 83)
     assert "account_deleted" not in _EVENT_FLAGS
 
 

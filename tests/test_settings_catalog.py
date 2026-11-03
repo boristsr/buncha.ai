@@ -104,7 +104,7 @@ def _settings_page() -> str:
 
 
 def test_the_catalogue_covers_every_settings_field():
-    """All 106 `Settings` fields have a meaning line, including the 24 boot-only ones (#303).
+    """Every `Settings` field has a meaning line, including the boot-only ones (#303).
 
     The page cannot show a boot-only key, so the reference is the only surface that can — which is
     why the meaning has to exist for a key no control edits. #108's answer is that every settings
@@ -120,8 +120,9 @@ def test_the_catalogue_covers_every_settings_field():
         "a settings field has no meaning line: add it to the catalogue, or the reference omits a "
         "field it claims to name"
     )
-    assert len(fields) == 106 and len(RUNTIME_SETTINGS) == 82, (
-        "the 106-field / 82-runtime-editable signposts in the guides need restating (#106)"
+    assert len(fields) == 108 and len(RUNTIME_SETTINGS) == 83, (
+        "the 108-field / 83-runtime-editable signposts in the guides need restating (#106; #293 "
+        "added the vault's window and its own boot secret)"
     )
     for key in fields - set(RUNTIME_SETTINGS):
         assert settings_catalog.SETTING_MEANINGS[key], key

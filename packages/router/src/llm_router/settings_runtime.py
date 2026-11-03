@@ -29,7 +29,7 @@ from typing import Any
 
 from sqlmodel import select
 
-from .config import ENV_PREFIX, Settings, get_settings, normalize_security_contact
+from .config import ENV_PREFIX, PII_RETENTION_CEILING_DAYS, Settings, get_settings, normalize_security_contact
 from .db import get_session_factory
 from .logging_config import get_logger
 from .models import Setting
@@ -101,6 +101,10 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     "warm_instant_failure_ms": (int, 0, 60_000),
     "failover_backoff_s": (float, 0.0, 30.0),
     "request_log_retention_days": (int, 1, 3650),
+    # #293: `0` disables the vault (erasure stays immediate), and the ceiling is the ticket's rule
+    # rather than a tuning limit — an unlimited or very long window recreates the problem the vault
+    # exists to avoid. `BOUND_HELP` below is what makes the refusal say that instead of a bare number.
+    "deleted_account_pii_retention_days": (int, 0, PII_RETENTION_CEILING_DAYS),
     "retention_interval_s": (float, 60.0, 86_400.0),
     # Notification framework (#110): master switch + per-provider disable list; the spike
     # knobs are read fresh on every bus tick, so edits take effect within one cadence.
@@ -340,6 +344,21 @@ def _pair_rule(key: str, value: Any, *, view: Any = None) -> None:
         )
 
 
+# A bound whose number is a *rule* rather than a tuning limit gets the sentence an operator can act
+# on, appended to the arithmetic refusal (#293's 90-day ceiling is the case that motivated this:
+# "must be <= 90" reads like a maximum value, when the truth is that keeping a deleted account
+# identifiable past 90 days is not something this router permits). Keys with an ordinary bound get
+# nothing and keep the bare message.
+BOUND_HELP: dict[str, str] = {
+    "deleted_account_pii_retention_days": (
+        f" — {PII_RETENTION_CEILING_DAYS} days is the ceiling on how long a deleted account's "
+        "encrypted identity may stay readable. Keep one account past its window with "
+        "POST /admin/api/v1/users/{id}/pii-vault/hold (#293) instead of raising this for every "
+        "account, and 0 turns the vault off entirely."
+    ),
+}
+
+
 def _coerce(key: str, value: Any) -> Any:
     typ, lo, hi = RUNTIME_SETTINGS[key]
     if typ is bool:
@@ -378,9 +397,9 @@ def _coerce(key: str, value: Any) -> Any:
             return normalize_security_contact(str(value))
         return str(value)
     if lo is not None and val < lo:
-        raise ValueError(f"{key} must be >= {lo}")
+        raise ValueError(f"{key} must be >= {lo}{BOUND_HELP.get(key, '')}")
     if hi is not None and val > hi:
-        raise ValueError(f"{key} must be <= {hi}")
+        raise ValueError(f"{key} must be <= {hi}{BOUND_HELP.get(key, '')}")
     return val
 
 

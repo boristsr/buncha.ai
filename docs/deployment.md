@@ -32,13 +32,15 @@ the virtualenv plus the Alembic migration scripts. It runs as a **non-root** use
 ## 2. Configuration
 
 Copy the example env file and fill in **both** secrets (#247 — one for browser sessions, one for
-stored upstream keys):
+stored upstream keys). A **third** secret is optional and only needed if you want a deleted account's
+identity to stay readable for an abuse investigation (#293):
 
 ```bash
 cp .env.example .env
 # Generate a secret:
 python -c "import secrets; print(secrets.token_urlsafe(48))"   # -> LLM_ROUTER_SESSION_SECRET
 python -c "import secrets; print(secrets.token_urlsafe(48))"   # -> LLM_ROUTER_ENGINE_SECRET
+python -c "import secrets; print(secrets.token_urlsafe(48))"   # -> LLM_ROUTER_PII_SECRET, optional (#293)
 ```
 
 Every `Settings` field is read from an environment variable named `LLM_ROUTER_` plus the field name in
@@ -47,7 +49,7 @@ source with **unknown names ignored** (`config.py:20-29`). A misspelled variable
 boot: it silently does nothing, so check `GET /admin/api/v1/settings` after setting one. `.env.example`
 is the annotated list of the variables an operator normally touches.
 
-Of the 106 settings fields, 82 are runtime-editable — settable on the Settings page or through
+Of the 108 settings fields, 83 are runtime-editable — settable on the Settings page or through
 `PUT /admin/api/v1/settings` with no restart — and a key outside that set is refused with
 `422 Unknown setting: <key>` (`admin/api.py`, whitelist `settings_runtime.py`).
 `GET /admin/api/v1/settings` returns exactly the runtime-editable set, so it is also how you tell the
@@ -55,11 +57,11 @@ two apart. Everything else below is boot-only: change it in the environment and 
 move as fields are added — the registry and `config.Settings` are the truth, these numbers are a
 signpost.)
 
-The Settings page shows all 82 in cards grouped by what they govern (#205), with the rarely-tuned
+The Settings page shows all 83 in cards grouped by what they govern (#205), with the rarely-tuned
 ones — warm-guard timings, score weights, the residency planner, upstream timeouts, retention
 cadence, `slow_response_log_ms`, the notification bus's cadence and spike thresholds and a few more
 (#251) — inside one collapsed **Advanced** card at the
-bottom. That tier is presentation only: all 82 stay runtime-editable, stay listed by
+bottom. That tier is presentation only: all 83 stay runtime-editable, stay listed by
 `GET /admin/api/v1/settings`, and keep their tooltip naming the key and the variable below, whether
 or not the card is open. Every group splits the same way — the off switch stays on the default page,
 the tuning constants go — so the Notifications card keeps its event switches and its two provider
@@ -85,6 +87,7 @@ Key variables:
 | `LLM_ROUTER_SESSION_SECRET` | — | **Required.** Signs the session, CSRF and flash cookies. Generate once, keep stable. Unset, the router generates an ephemeral secret for this process and logs `ephemeral_session_secret`, saying plainly that sessions will not survive a restart. Never leave it unset in production. It encrypts nothing: upstream keys live under `LLM_ROUTER_ENGINE_SECRET` (#247). |
 | `LLM_ROUTER_ENGINE_SECRET` | unset | Encrypts each server's upstream API key at rest. Unset, keys are encrypted under a key derived from the session secret (the pre-#247 behaviour) and startup logs `engine_secret_unset` — including that those stored keys become unreadable at the next restart if the session secret is itself ephemeral. Set it and re-encrypt once after upgrading; see "Rotating either secret" below. |
 | `LLM_ROUTER_ENGINE_SECRET_PREVIOUS` | `[]` | Retired engine secrets still accepted for decryption, as a JSON list (same shape as `LLM_ROUTER_IP_ALLOWLIST`). This is what turns a rotation into a procedure: keep the old value here until the re-encrypt counts show zero rows on its key id, then drop it. |
+| `LLM_ROUTER_PII_SECRET` | unset | Encrypts the deletion vault (#293): the username, email and source addresses an erased account would otherwise leave unreadable, kept for `deleted_account_pii_retention_days` and then purged. Its own secret on purpose — sharing `LLM_ROUTER_ENGINE_SECRET` would couple personal data to the credential-rotation drain above, which does not re-encrypt it. Unset, there is no vault: an erasure anonymizes immediately and keeps nothing, which is #292's behaviour and the safe default. Generate once and keep it stable, like the other two; a database restored under a different value reports its vault rows as unreadable rather than guessing at them. `docs/security.md` §6. |
 | `LLM_ROUTER_SESSION_EPOCH` | unset | Sign every browser out at startup (#247). Any value **different from the one last applied** bumps the stored epoch, which refuses every cookie browsers hold — including cookies still signed by a secret this router accepts. An unchanged environment is a no-op, so the variable can stay in the file. Browsers only: client keys, admin API tokens and tunnel agents keep working. |
 | `LLM_ROUTER_ENGINE_KEY_MIGRATE_INTERVAL_S` | `30` | Boot-only cadence of the background pass that moves stored upstream keys onto the current engine key (#247). One pass also runs at startup, which is what decouples keys written before the split from the session secret. The Settings page's re-encrypt action does not wait for it. |
 | `LLM_ROUTER_SECRET_KEY` | — | **Retired name of `LLM_ROUTER_SESSION_SECRET`** (#247). Still read, so an upgrade that has not renamed its variable does not silently boot with a fresh random secret — `get_settings()` folds it into `session_secret` and startup logs `session_secret_name_retired`. Rename it at your next deploy. |
@@ -591,7 +594,11 @@ A database backup is **not** restorable on its own: the stored upstream API keys
 `LLM_ROUTER_ENGINE_SECRET`, so the environment that produced them must still be in force (or that
 value must be back in `LLM_ROUTER_ENGINE_SECRET_PREVIOUS`). Restore an old database after rotating
 the engine secret and those servers answer `server_misconfigured` until their keys are re-entered —
-and raise the session epoch afterwards, so the restored cookies cannot be replayed (#247).
+and raise the session epoch afterwards, so the restored cookies cannot be replayed (#247). The
+deletion vault (#293) has the same dependency under a different secret: rows written under the
+`LLM_ROUTER_PII_SECRET` that was in force at the backup's point become unreadable if that value has
+since changed, and the router reports each one as `409` naming the key id it wants rather than
+reading it as "no identity was kept".
 
 ### Which restore is the right tool (#286 vs #287)
 
@@ -672,7 +679,12 @@ bug when they are read from the restored dashboard:
   a collapse rather than a rewind;
 - anything the retention job had pruned — request logs and server metrics older than
   `request_log_retention_days` — **comes back**. That is a consequence of restoring an older file rather
-  than a defect in one, and it is why an instance restored from an old backup has to be pruned again.
+  than a defect in one, and it is why an instance restored from an old backup has to be pruned again;
+- **deleted accounts' vaulted identities come back too** (#293). A row the retention job had already
+  purged is in the older file, so restoring it re-creates PII the router had promised to delete — and
+  only the `LLM_ROUTER_PII_SECRET` in force at the backup's point can read it. Read
+  `GET /admin/api/v1/users/{id}/pii-vault` after a restore to see what came back and when each row is
+  due again, and hold or wait out the window rather than editing rows by hand.
 
 Back up before you restore, if the live database is still readable: the online backup in this section is
 safe to take while the router runs, and it is the only way back from a restore you did not want.

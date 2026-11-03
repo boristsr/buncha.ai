@@ -33,6 +33,7 @@ error responses**. Everything below maps to a concrete setting or code path.
 | Admin API token (`lr-admin-…`) | once, at creation | SHA-256 hash | Bearer auth for the admin REST API |
 | Tunnel token (`tun-…`) | once, in the agent command | SHA-256 hash | per-server, regenerable |
 | Upstream engine API key | never again | Fernet-encrypted at rest | encrypted with `engine_secret`; the stored value names its key id. For a tunnel server it is decrypted per request and delivered to that row's **own** agent over the tunnel — deliberate, see below |
+| A deleted account's identity (#293) | only on an explicit, reason-stated admin read | Fernet-encrypted at rest | encrypted with its own `pii_secret`, purged at `deleted_account_pii_retention_days` (ceiling 90). The router's only decrypting route is `GET /admin/api/v1/users/{id}/pii-vault/identity`, and every read is logged — see the vault section below |
 | Gotify app token | never | environment variable only | env-only by design (#110), sent as the `X-Gotify-Key` header — see §5 (#274) |
 | Session cookie (`lr_session`) | n/a | signed, not stored | itsdangerous `URLSafeTimedSerializer`, payload = user id + session epoch (#247) + issue stamp (#276) |
 | CSRF token (`lr_csrf`) | n/a | double-submit cookie + form field | guards SSR forms only |
@@ -252,7 +253,9 @@ is wiped at tombstone time:
   Virtual page.
 
 There is no permanent-purge path in v1; tombstoned rows are hidden from routing and shown
-badged in the admin UI.
+badged in the admin UI. The one exception is the deletion vault (#293): the copy of the identity this
+anonymization destroys is kept encrypted for a bounded window and *is* deleted when it closes, because
+a copy of personal data with no end date is the thing this table must not become (§2's vault section).
 
 ### Disabling is a routing control, not an access revocation (#245)
 
@@ -318,6 +321,7 @@ socket, and "deleted" would come to mean two things. What that cascade does:
 - **Nothing is purged.** There is no permanent-purge path in v1: the account row, its metrics and its
   request rows outlive it, because analytics history is not the account's identity. Request rows store
   usage as token counts, not prompts, so what erasure has to remove is identity and address, not traffic.
+  The one thing that *is* purged is the vault row described below, and it is purged on a clock.
 
 **The password is the proof, not the credential.** A bearer token or a cookie is an account's *access*,
 and this act has no undo, so access alone is not evidence the person holding it wants it. Both self
@@ -365,8 +369,60 @@ One deviation worth knowing when you answer a support question: `tombstone_serve
 notification and the audit row, not in the inference error — a 404 says "this catalog entry is gone",
 which is true, and does not name an account to a caller who has no need to know one.
 
-No setting is added, so the settings-count signposts in `docs/deployment.md` stay put, and the notification
-is emitted by the same bus as every other account act.
+No setting was added by #294, so its own commit left the settings-count signposts in
+`docs/deployment.md` alone; they moved afterwards because #293 added the vault's retention window and
+its secret.
+
+### The deletion vault (#293): what an erasure keeps, for how long, and who may read it
+
+**Purged is not "never existed".** An erasure anonymizes the account's own rows immediately — and,
+when `LLM_ROUTER_PII_SECRET` is configured, it first copies the identity that anonymization destroys
+into one encrypted row: the username, the email, the source addresses that account's requests arrived
+from, the labels its owner gave their client keys, and counts. That row is the router's only remaining
+record of who the subject was, and it is what an abuse investigation opened after an erasure reads.
+Say so plainly when you answer an erasure request: identity persists, encrypted and admin-only, for
+`deleted_account_pii_retention_days` (default **30 days**), and then the retention job deletes the row.
+
+Why a window rather than immediate erasure. GDPR prescribes no period for this: Article 5(1)(e) asks
+for a retention period that is documented, purpose-driven and actually enforced, and Recital 49
+recognises security processing as a legitimate purpose. A router that keeps source addresses and key
+labels for traffic it has already logged has, in practice, no way to attribute abuse to an account the
+moment that account is deleted — the tombstone keeps `RequestLog` attributed by id, but nothing that
+says who held it. The window is the narrow form of that capability: enough time to investigate, no
+more, with an upper bound written in code rather than in prose.
+
+**The bound is 90 days, in code.** `deleted_account_pii_retention_days` is runtime-editable between 0
+and `PII_RETENTION_CEILING_DAYS` (90). The ceiling is the CCTV-class upper bound a security-processing
+justification supports without an incident-specific case, so it is the most an operator may choose
+anywhere — including the environment, where a larger value is clamped rather than obeyed — and raising
+one account's row past it is not possible either: a hold defers *that subject's* purge, it does not
+extend the ceiling for anyone else. `0` turns the vault off, which restores #292's immediate,
+unrecoverable erasure and purges rows already written on the next retention run.
+
+**Its own secret, and the reason it is separate.** The vault encrypts under `LLM_ROUTER_PII_SECRET`,
+not `LLM_ROUTER_ENGINE_SECRET` (#247's Fernet and key-id machinery, the same `lrk1:<key-id>:<token>`
+envelope). Coupling the two would mean a credential rotation silently moves personal data onto a key
+the rotation's drain does not re-encrypt — the drain's whole purpose is server credentials, and it
+would not know to touch this table. Unset, there is no vault and no plaintext fallback: an erasure
+anonymizes and keeps nothing, and logs `pii_vault_skipped` so the absence is explainable afterwards.
+Rows name the key id that produced them, so a row this process cannot read *reports* that, naming the
+key it wants, instead of crashing or reading as "nothing was kept".
+
+**Reads are the sensitive half, so they are one route.** `GET /admin/api/v1/users/{id}/pii-vault`
+reports existence, age, expiry, hold, read count and the key id with **no decrypting**;
+`GET …/pii-vault/identity?reason=…` is the router's only decrypting route, admin-only, and it requires
+a stated reason (3–300 characters) that is logged in `pii_vault_read` beside the acting admin and the
+subject. The row's `read_count` advances on every attempt, including a failed decrypt, because an
+attempt is a fact worth seeing. A vault row appears in no listing page, no notification, and no config
+export (`docs/admin-api.md` §5 documents the four routes): the Users page keeps showing the anonymized
+projection, and nothing in the admin HTML or `admin/config_io.py` touches the table — asserted in
+`tests/test_deletion_vault.py` so a future page cannot quietly put PII in a listing.
+
+**What the vault never holds is traffic.** `RequestLog` stores token counts and not prompt bodies, and
+the vault copies none either: a row says who an account was and where its requests came from, not what
+it asked for. A database backup therefore carries the vault, and `docs/deployment.md` §8's restore
+runbook states the two consequences: a restore under another `LLM_ROUTER_PII_SECRET` cannot read the
+rows, and restoring an older file brings back identities the purge had already deleted.
 
 ### Credential invalidation and the ≤60 s key-cache window (#168)
 
@@ -1228,6 +1284,13 @@ For a hostile-admin or multi-tenant deployment:
     `mailto:` address is the safer value — an `https://` disclosure URL advertises an endpoint on your
     infrastructure that any stranger can reach without signing in, and `http://` is refused outright
     because a report over plain HTTP carries the proof of an unpatched flaw unencrypted (§10).
+14. Decide what an erasure keeps (§2's deletion vault, #293). Leaving `LLM_ROUTER_PII_SECRET` unset is a
+    real answer — an erasure then removes the identity outright and nothing can be reconstructed after
+    it — but then an abuse report about an account that has gone is unanswerable. If you set it, keep
+    `deleted_account_pii_retention_days` at its default 30 rather than at the 90-day ceiling, and use
+    `POST /admin/api/v1/users/{id}/pii-vault/hold` for the one subject an open incident is about instead
+    of raising the window for everybody. Reads of the identity are logged with the acting admin and a
+    stated reason, so `GET …/pii-vault`'s `read_count` is how you notice somebody looking.
 
 ---
 

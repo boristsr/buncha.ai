@@ -7,6 +7,11 @@ owner's state rather than writing to them, #142 refined by #292), reset a passwo
 history survives).
 Signup requests that arrived without an invite code are approved (creating the account)
 or denied here.
+
+#293 added the four `/{user_id}/pii-vault*` routes: the only surface in the router that returns a
+deleted account's identity, and the only one that decrypts. They are admin-only for a reason — the
+subject of a vault row can no longer own or administer anything, so ownership rules have nothing to
+grant and the only legitimate caller is the operator investigating them.
 """
 from __future__ import annotations
 
@@ -23,6 +28,9 @@ from ..schemas.admin import (
     AccountSelfDelete,
     CredentialRevocationOut,
     PendingSignupOut,
+    PiiVaultHoldIn,
+    PiiVaultIdentityOut,
+    PiiVaultStatusOut,
     UserCreate,
     UserOut,
     UserUpdate,
@@ -31,6 +39,8 @@ from ..security import hash_password, verify_password
 from .account_lifecycle import SELF_DELETE_REFUSAL, delete_account, set_account_active
 from .credential_revocation import invalidate_credentials, revocation_history
 from .name_checks import email_taken, username_taken
+from .pii_vault import VaultUnreadable, clear_hold, get_row, read_identity, set_hold
+from .pii_vault import status as vault_status
 
 router = APIRouter(prefix="/admin/api/v1/users", tags=["admin-users"])
 
@@ -319,6 +329,131 @@ async def user_edits(
     """
     rows = await revocation_history(db, user_id)
     return [CredentialRevocationOut(**row) for row in rows]
+
+
+# --------------------------------------------------------------------------- deleted-account identity (#293)
+# Declared after `/{user_id}/edits` and before the `DELETE /{user_id}` route so the literal suffixes
+# cannot be read as an integer path parameter. Every route here is admin-only: a vault row is PII
+# belonging to a subject who can no longer administer anything, so ownership rules have nothing to
+# grant — the only caller is the operator investigating them.
+async def _vault_user(db: AsyncSession, user_id: int) -> User:
+    """The subject of a vault read, live or tombstoned (#293).
+
+    A deleted account is exactly the case this table answers for, so `deleted_at` must not filter it
+    out — unlike every other surface, which refuses tombstoned rows.
+    """
+    user = await db.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    return user
+
+
+@router.get("/{user_id}/pii-vault", response_model=PiiVaultStatusOut)
+async def pii_vault_status(
+    user_id: int,
+    admin: User = Depends(require_admin),
+    db: AsyncSession = Depends(session_scope),
+) -> PiiVaultStatusOut:
+    """Whether a deleted account's identity is still held, and until when (admin only, #293).
+
+    No identity in the answer. It reports existence, age, expiry, hold, read count and the key id the
+    row was written under, which is what an operator needs to answer "can I still find out who this
+    was, and who has already looked" without decrypting anything — the reason this route is not the
+    sensitive one. A 404 means no row: the vault was off when the account was deleted
+    (`LLM_ROUTER_PII_SECRET` unset or `deleted_account_pii_retention_days=0`), or the window has closed
+    and the purge removed it. Those are different histories and the retention log tells them apart.
+    """
+    await _vault_user(db, user_id)
+    row = await get_row(db, user_id)
+    if row is None:
+        raise HTTPException(
+            status_code=404,
+            detail="No vault row for this account: the vault was off when it was deleted, or the "
+                   "retention window has closed and the purge removed the row.",
+        )
+    return PiiVaultStatusOut(**vault_status(row))
+
+
+@router.get("/{user_id}/pii-vault/identity", response_model=PiiVaultIdentityOut)
+async def pii_vault_identity(
+    user_id: int,
+    reason: str = Query(min_length=3, max_length=300),
+    admin: User = Depends(require_admin),
+    db: AsyncSession = Depends(session_scope),
+) -> PiiVaultIdentityOut:
+    """Decrypt one deleted account's identity, for an admin who states why (#293).
+
+    The only route in the router that returns erased PII, and it is the reason the table exists: an
+    abuse investigation opened after an erasure. `reason` is required because the read has to be
+    explainable afterwards to the people the router holds data about — it lands in the `pii_vault_read`
+    log line beside the actor, and the row's `read_count` moves too (including on a failed decrypt,
+    because an attempt is a fact worth seeing).
+
+    Refused: 404 for no row, and 409 when the row cannot be decrypted with this process's
+    `LLM_ROUTER_PII_SECRET` — a database restored from a backup taken under another secret (#287) is
+    the realistic case. That refusal names the key id the row wants and the remedy, and returns nothing
+    else: failing closed is the whole point, so a mismatched secret must not read as "no identity was
+    kept" and must not become a 500.
+    """
+    await _vault_user(db, user_id)
+    try:
+        result = await read_identity(db, user_id, admin, reason)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc.args[0])) from exc
+    except VaultUnreadable as exc:
+        raise HTTPException(status_code=409, detail=f"{exc}. {exc.remedy}") from exc
+    identity = result["identity"]
+    return PiiVaultIdentityOut(
+        username=identity.get("username") or "",
+        email=identity.get("email"),
+        addresses=list(identity.get("addresses") or []),
+        key_labels=list(identity.get("key_labels") or []),
+        counts=dict(identity.get("counts") or {}),
+        status=PiiVaultStatusOut(**result["status"]),
+    )
+
+
+@router.post("/{user_id}/pii-vault/hold", response_model=PiiVaultStatusOut)
+async def pii_vault_hold(
+    user_id: int,
+    payload: PiiVaultHoldIn,
+    admin: User = Depends(require_admin),
+    db: AsyncSession = Depends(session_scope),
+) -> PiiVaultStatusOut:
+    """Keep one subject's identity past the window while an incident is open (admin only, #293).
+
+    A hold is per subject and recorded, which is the point: the alternative is raising
+    `deleted_account_pii_retention_days` for the whole router to keep one account's data, which keeps
+    everybody's. The reason and the acting admin's username are stored on the row, and clearing the
+    hold puts the row back on the ordinary clock. Nothing here extends the ceiling — 90 days is still
+    the most any *unheld* row can wait.
+    """
+    await _vault_user(db, user_id)
+    try:
+        row = await set_hold(db, user_id, admin, payload.reason)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc.args[0])) from exc
+    return PiiVaultStatusOut(**vault_status(row))
+
+
+@router.delete("/{user_id}/pii-vault/hold", response_model=PiiVaultStatusOut)
+async def pii_vault_clear_hold(
+    user_id: int,
+    admin: User = Depends(require_admin),
+    db: AsyncSession = Depends(session_scope),
+) -> PiiVaultStatusOut:
+    """End a hold, so the row ages normally again from now (admin only, #293).
+
+    Clearing does not accelerate anything: the row's own `created_at` still decides its expiry, so an
+    incident closed late can purge the identity on the very next retention run — which is the honest
+    reading of "the window applies again", and why `expires_at` is not reset here.
+    """
+    await _vault_user(db, user_id)
+    try:
+        row = await clear_hold(db, user_id, admin)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc.args[0])) from exc
+    return PiiVaultStatusOut(**vault_status(row))
 
 
 @router.delete("/{user_id}", status_code=204)

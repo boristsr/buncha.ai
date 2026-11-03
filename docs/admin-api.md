@@ -911,6 +911,11 @@ grantee, or anyone when shared), `PATCH /admin/api/v1/virtual/{profile_id}`,
 `PATCH /admin/api/v1/users/{user_id}`, `DELETE /admin/api/v1/users/{user_id}`,
 `POST /admin/api/v1/users/me/delete` (#294 — the account erasing *itself*, no admin rights needed),
 `GET /admin/api/v1/users/{user_id}/edits` (#288's credential-revocation trail beside #243 D's),
+`GET /admin/api/v1/users/{user_id}/pii-vault`,
+`GET /admin/api/v1/users/{user_id}/pii-vault/identity` (#293 — the only route that returns a deleted
+account's erased identity, and the only one that decrypts),
+`POST /admin/api/v1/users/{user_id}/pii-vault/hold`,
+`DELETE /admin/api/v1/users/{user_id}/pii-vault/hold`,
 `GET /admin/api/v1/users/pending`, `POST /admin/api/v1/users/pending/{pending_id}/approve`,
 `DELETE /admin/api/v1/users/pending/{pending_id}` (deny: the row is discarded, not tombstoned)
 
@@ -1308,6 +1313,35 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   A #294 self-delete is the one row whose `actor_name` is not a username: it reads `self`, because the
   account that acted has been anonymized by the act itself, and the row is still written because it is
   what explains a vanished shared server to the people left routing against nothing.
+- **`GET /users/{id}/pii-vault` — whether a deleted account's identity is still held (#293).**
+  `404` when there is no row — the vault was off when the account was deleted
+  (`LLM_ROUTER_PII_SECRET` unset or `deleted_account_pii_retention_days=0`), or the retention window
+  closed and the purge removed it. Otherwise `{created_at, expires_at, retention_days, ceiling_days,
+  held, hold_reason, hold_by, held_at, read_count, last_read_at, key_ref, readable}`. **No identity in
+  the answer**: this is what an operator reads to decide whether to decrypt at all. `expires_at` is
+  `null` while the row is held, because a date the purge will ignore would be a lie about when the
+  data goes away, and `readable` says whether *this* process's `LLM_ROUTER_PII_SECRET` can read it —
+  the fact a database restore under another secret changes (§8's runbook). `key_ref` is a key *id*,
+  not a secret: it is what to look for in the environment.
+- **`GET /users/{id}/pii-vault/identity?reason=…` — the decrypted identity, and the router's only
+  decrypting route (#293).** `reason` is required (3–300 characters): the read has to be explainable
+  afterwards, so it lands in the `pii_vault_read` log line beside the acting admin, and the row's
+  `read_count` advances too — including on a failed decrypt, since an attempt is a fact worth seeing.
+  Returns `{username, email, addresses, key_labels, counts, status}`: identity and source addresses
+  only, **never traffic content** — request rows hold no prompt bodies and neither does the vault, so a
+  row says who an account was, not what it asked for. `addresses` is capped at the 20 most recent
+  source addresses. `404` for no row; `409` when the row cannot be decrypted with the secret in force
+  here, naming the key id it wants and the remedy rather than reading a key mismatch as "nothing was
+  kept" — a restore from a backup taken under another `LLM_ROUTER_PII_SECRET` is the realistic case,
+  and it fails closed.
+- **`POST /users/{id}/pii-vault/hold` `{reason}` / `DELETE …/hold` — keeping one subject past the
+  window (#293).** A hold exists so an open incident does not have to raise
+  `deleted_account_pii_retention_days` for every account on the router to keep one row: the reason and
+  the acting admin's username are stored on the row (username copied, so a later rename or deletion
+  cannot rewrite who asked). Clearing the hold puts the row back on the ordinary clock — its own
+  `created_at` still decides the expiry, so an incident closed late can purge the identity on the very
+  next retention run. A hold does not extend the 90-day ceiling, which binds every unheld row however
+  this is set.
 
 ### Invite codes (`/invite-codes`) — admin only
 - `POST /invite-codes` `{name, max_uses, expires_in_days}`, `GET /invite-codes`,
@@ -1335,7 +1369,7 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   "rate_limit_per_ip_unauth_per_min": 30}` in one write however the keys are ordered. The Settings
   page posts the same document to `POST /settings` and behaves the same way: one refused field flashes
   and saves no field. The whitelist is `RUNTIME_SETTINGS` (`settings_runtime.py`):
-  **82 of the 106 settings fields**, and
+  **83 of the 108 settings fields**, and
   `GET /settings` returns exactly that set, so it is also how you tell a runtime-editable key from a
   boot-only one. The families are: the notification bus below, the queue and admission guards
   (`queue_global_depth`, `queue_wait_timeout_s`, `queue_per_server_factor`,

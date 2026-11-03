@@ -86,7 +86,9 @@ def test_the_run_covers_every_public_surface_not_just_the_proxy():
         assert path in ADMIN_PAGES_UNAUTH
     control_paths = [p for p, _ in CONTROLS]
     for path in ("/healthz", "/readyz", "/static/style.css", "/openapi.json", "/docs", "/redoc",
-                 "/v1/models", "/admin/api/v1/me", "/admin/api/v1/settings"):
+                 "/v1/models", "/admin/api/v1/me", "/admin/api/v1/settings",
+                 "/admin/api/v1/users/1/pii-vault",
+                 "/admin/api/v1/users/1/pii-vault/identity?reason=load-test"):
         assert path in control_paths, path
 
 
@@ -219,7 +221,11 @@ def _router_handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, text=APP_PAGE, headers=hardening)
     if path in ADMIN_PAGES_UNAUTH:
         return httpx.Response(303, headers=hardening | {"location": "/login"})
-    if path in ("/v1/models", "/admin/api/v1/me", "/admin/api/v1/settings"):
+    if path in ("/v1/models", "/admin/api/v1/me", "/admin/api/v1/settings") \
+            or path.startswith("/admin/api/v1/users/"):
+        # The admin door refuses before any route runs, so every admin API path answers as itself to
+        # an unauthenticated caller — including the deletion vault's routes (#293), which are in the
+        # control battery precisely because they are the only ones that return erased personal data.
         return httpx.Response(401, json={"error": {"code": "missing_key"}}, headers=hardening)
     if path.startswith("/static/") and path != "/static/%2e%2e/":
         return httpx.Response(404, json={"detail": "Not Found"}, headers=hardening)

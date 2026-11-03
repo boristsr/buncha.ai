@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -18,6 +19,34 @@ REPO_URL = "https://github.com/boristsr/buncha.ai"
 # the Settings page can show an operator the variable name behind a control (#205) without
 # hard-coding the prefix a second time.
 ENV_PREFIX = "LLM_ROUTER_"
+
+
+# --------------------------------------------------------------------------- deletion vault (#293)
+# The hard ceiling on how long a deleted account's identity may stay readable, enforced in code rather
+# than left to the setting. GDPR prescribes no period — Article 5(1)(e) asks for one that is
+# documented, purpose-driven and actually enforced — and the security-processing basis (Recital 49)
+# supports a short window, not an open one. 90 days is the CCTV-class upper bound regulators treat as
+# reasonable without an incident-specific justification, so it is the most an operator may choose, and
+# the runtime write refuses beyond it in words rather than as an arithmetic bound.
+#
+# It lives here rather than in `settings_runtime` because three readers need the same number and one of
+# them is a boot value: the runtime write's bound, the purge's cutoff (an environment value above the
+# ceiling must not make the purge wait longer), and the vault's own refusal.
+PII_RETENTION_CEILING_DAYS = 90
+
+
+def pii_retention_days(settings: Any | None = None) -> int:
+    """The retention window in force, clamped to the ceiling, with `0` meaning "vault disabled".
+
+    Read live rather than cached: the window is runtime-editable, and the purge, the vault's write and
+    the status route all have to agree on the same number in the same request — so the argument is
+    optional and defaults to the live settings object, which is what every caller wants. The clamp is
+    the point — `LLM_ROUTER_DELETED_ACCOUNT_PII_RETENTION_DAYS=365` is a value the runtime write
+    refuses but the environment can still carry, and an unclamped purge would obey it.
+    """
+    settings = settings or get_settings()
+    return min(max(int(getattr(settings, "deleted_account_pii_retention_days", 0)), 0),
+               PII_RETENTION_CEILING_DAYS)
 
 
 # --------------------------------------------------------------------------- disclosure contact (#281)
@@ -153,6 +182,14 @@ class Settings(BaseSettings):
     # the Settings page show zero rows on that key id — dropping a key that still has rows on it
     # makes those servers' engine calls fail.
     engine_secret_previous: list[str] = Field(default_factory=list, repr=False)
+    # Encrypts the deletion vault (#293): the identity a deleted account's erasure destroys, kept for
+    # the retention window. Deliberately its own secret rather than `engine_secret`: vault rows are
+    # personal data, and coupling them to a credential-rotation drain would mean a secret rotation
+    # silently moves PII onto a key that drain does not re-encrypt. Boot-only, like the other two.
+    # Unset means no vault: an erasure then anonymizes immediately, with no investigation trail — the
+    # safe failure is losing the trail, not storing PII in plaintext.
+    # Generate with: python -c "import secrets; print(secrets.token_urlsafe(48))"
+    pii_secret: str = Field(default="", repr=False)
     # Retired name (#247): `LLM_ROUTER_SECRET_KEY` used to be the single secret. It is still read
     # so an upgrade does not silently drop a deployment's secret — get_settings() folds it into
     # `session_secret` and says so in the log. Nothing else reads it, and it is not a runtime setting.
@@ -405,6 +442,14 @@ class Settings(BaseSettings):
     # expired ResponseState, on this cadence.
     request_log_retention_days: int = 30
     retention_interval_s: float = 3600.0
+    # #293: how long a deleted account's identity stays in the encrypted deletion vault before the
+    # retention job purges it. Erasure anonymizes the live rows immediately; this window is the
+    # security-investigation half only (GDPR names no period — Art. 5(1)(e) wants one that is
+    # documented, purpose-driven and enforced, and Recital 49 recognises security processing).
+    # `0` turns the vault off and restores #292's immediate, unrecoverable erasure. The ceiling is
+    # 90 days in code, not in this field's bound alone: an environment value above it cannot make the
+    # purge wait longer either.
+    deleted_account_pii_retention_days: int = 30
 
     # Notification framework (#110): router events (server status flips, traffic spikes,
     # pending signups) fan out to pluggable providers — built-in: the structured log, plus

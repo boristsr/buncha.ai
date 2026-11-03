@@ -688,6 +688,61 @@ class UserOut(BaseModel):
     keys_invalidated: int | None = None
 
 
+class PiiVaultStatusOut(BaseModel):
+    """What can be said about a deleted account's vault row without decrypting it (#293).
+
+    Deliberately no identity fields: this is what a page or an operator may read on the way to deciding
+    whether to decrypt at all. `expires_at` is None while the row is held — a date the purge will ignore
+    would be a lie about when the data goes away — and `readable` says whether this process's
+    `LLM_ROUTER_PII_SECRET` can read the row, which is the fact a restore under a different secret
+    changes (#287's runbook caveat) and the one an operator needs before asking for the identity.
+    `key_ref` is a key *id*, not a secret: it is what to look for in the environment.
+    """
+
+    user_id: int
+    created_at: datetime
+    expires_at: datetime | None
+    retention_days: int
+    ceiling_days: int
+    held: bool
+    hold_reason: str | None = None
+    hold_by: str | None = None
+    held_at: datetime | None = None
+    read_count: int
+    last_read_at: datetime | None = None
+    key_ref: str
+    readable: bool
+
+
+class PiiVaultIdentityOut(BaseModel):
+    """The decrypted identity of one deleted account, returned only to an admin who stated a reason (#293).
+
+    Identity and address, never traffic content: `counts` says how much the account had, `addresses`
+    says where its requests came from, and `key_labels` are the labels its owner gave their keys — a
+    label is a hint about a compromised credential, not a credential. This body is the reason the whole
+    table is encrypted: it is PII, and every read of it is logged with the actor and the reason.
+    """
+
+    username: str
+    email: str | None = None
+    addresses: list[str] = []
+    key_labels: list[str] = []
+    counts: dict[str, int]
+    status: PiiVaultStatusOut
+
+
+class PiiVaultHoldIn(BaseModel):
+    """Why one subject's identity is being kept past the retention window (#293).
+
+    The reason is required and bounded: a hold is an extension of a privacy promise, so "because" is not
+    an acceptable answer, and the sentence is what the next reader of the row — including whoever
+    decides whether to clear it — has to be able to act on. It is recorded in plaintext, because it
+    describes the *operator's* decision rather than the subject's identity.
+    """
+
+    reason: str = Field(min_length=3, max_length=300)
+
+
 class CredentialRevocationOut(BaseModel):
     """One recorded act on an account that changed what it could do (#288's revocation, #292's
     suspension and lift, #294's erasure).
