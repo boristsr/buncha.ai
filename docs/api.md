@@ -367,8 +367,9 @@ an engine can mount a route behind a build flag without its version string movin
 operator's refresh notices.
 
 **The durable version of that fact is a probe finding, not a memory (#197).** Discovery's fingerprint
-cycle asks each routed surface once with an inference-free pair — an `OPTIONS` reply and an empty-body
-`POST` answered before any model resolves — and stores the answer per server as its **route matrix**:
+cycle asks each routed surface once with an inference-free pair — an `OPTIONS` reply and a `POST` that
+names a model the engine has already loaded and asks for no generation, an empty body when nothing is
+resident (#310) — and stores the answer per server as its **route matrix**:
 `supported`, `unsupported` or `unmeasured` for `/v1/completions`, `/v1/responses`, `/v1/embeddings`,
 `/v1/images/generations`, the three `/v1/audio` routes, `/v1/moderations` and `/v1/messages/count_tokens`,
 each with the signals that reached it. `unmeasured` is what an engine that was not asked, or a probe that

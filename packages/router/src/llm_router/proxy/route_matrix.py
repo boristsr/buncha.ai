@@ -31,24 +31,51 @@ Three verdicts, and the third is the important one (#66's discipline, #239's rul
   route must not read as "known not to support it": that is exactly the lie #239 removed for
   protocols, and it is what makes an excluded route like System One legible as *not measured*.
 
+The probe body is ``{"model": "<one id this engine has loaded>"}`` and nothing else (#310). LM
+Studio refuses an empty body by complaining about the *model* — ``Missing required parameter:
+'model'``, ``No models loaded`` — which says nothing about the route, and that left all nine of its
+surfaces `unmeasured` on `box-anon`. Naming a model makes that route's own schema speak: with a
+resident id, LM Studio answered ``'prompt' field is required`` and ``Invalid type for 'input'``,
+which are claims about the path.
+
+**Resident, and only resident.** LM Studio loads a model when a request names one it has not
+loaded, so an advertised-but-cold id is not free: measured on `box-anon` on 2026-11-04, naming the
+first advertised id left it `loaded` where it had been `not loaded`. A battery cannot spend a load —
+that is #197's first rule, and on a single-model host a load evicts somebody's model — so discovery
+names only an id the engine's own load-state read reports as loaded, and otherwise posts #197's
+empty body. The empty body still proves LM Studio's absent paths, because its refusal there quotes
+the *path* (see the self-naming rule below) rather than a model; only its mounted chat-adjacent
+routes stay `unmeasured` until something is resident, which is the honest answer, not a guess.
+
+The body still carries no ``messages``, ``input``, ``prompt`` or ``file``, so nothing can generate,
+and a reply that refuses the *model* rather than the route stays `unmeasured`: a model problem is not
+a route verdict.
+
 The claim rules mirror the two batteries the router already trusts:
 
-* **supported (conclusive)** — the engine rejects the empty body with a 400/422/415 that names the
-  field *that route's own schema* demands (``'input' field is required`` on `/v1/embeddings`,
-  ``'prompt'`` on `/v1/images/generations`). A catch-all handler cannot name a route it does not
-  know about; this is the same evidence #64's embeddings probe already treats as "mounted and
-  validating before any model resolves".
-* **supported (corroborated)** — ``OPTIONS`` answers 405 *and* the empty POST answers 400/422/415.
-  Either alone is a maybe: LM Studio's ``OPTIONS`` lies (it answers a 200 method listing on paths it
-  does mount, #139's evidence comment 4925), and a gateway's default 422 says nothing about a path.
-* **unsupported** — the empty POST answers 404 **and** the origin's answer for the control path is
-  404 too, with neither body blaming a model. Engines disagree about an unknown path far too much to
-  assume it (Strata 404s, LM Studio answers 200 with an error body, oMLX 405s every OPTIONS, Ollama's
-  shim 404s "model not found" on a route it serves), so the origin supplies its own definition of
-  "nothing listens here" — the same control the embeddings probe uses.
+* **supported (conclusive)** — the engine rejects the probe with a 400/422/415 that names the field
+  *that route's own schema* demands (``'input' field is required`` on `/v1/embeddings`, ``'prompt'``
+  on `/v1/images/generations`). A catch-all handler cannot name a route it does not know about; this
+  is the same evidence #64's embeddings probe already treats as "mounted and validating before any
+  model resolves".
+* **supported (corroborated)** — ``OPTIONS`` answers 405 *and* the POST answers 400/422/415. Either
+  alone is a maybe: LM Studio's ``OPTIONS`` lies (it answers a 200 method listing on paths it does
+  mount, #139's evidence comment 4925), and a gateway's default 422 says nothing about a path.
+* **unsupported (absent, agreed)** — the POST answers 404 **and** the origin's answer for the control
+  path is 404 too, with neither body blaming a model. Engines disagree about an unknown path far too
+  much to assume it (Strata 404s, LM Studio answers 200 with an error body, oMLX 405s every OPTIONS,
+  Ollama's shim 404s "model not found" on a route it serves), so the origin supplies its own
+  definition of "nothing listens here" — the same control the embeddings probe uses.
+* **unsupported (the origin says so in words)** — the POST answers 200 with an error body that quotes
+  *the requested path* back (``Unexpected endpoint or method. (POST /v1/audio/speech)``, LM Studio's
+  measured shape on `box-anon`) and the control path gives the identical sentence quoting *its* own
+  path (#310). That is a negative the origin stated about this path rather than a catch-all: a gateway
+  that 200s with a generic body quotes nothing and stays `unmeasured`, and requiring the control to
+  agree is what keeps a mounted route whose error happens to name its own path from being read as
+  absent.
 * **unmeasured** — an auth refusal (comment 4925's keyed-engine lesson: a 401 says nothing about the
-  route), a catch-all 200, a 404 the control path disagrees with, a reply that blames a model, a
-  transport failure.
+  route), a catch-all 200 that quotes no path, a 404 the control path disagrees with, a reply that
+  refuses the model, a transport failure.
 
 Cadence is the fingerprint gate, not the health gate (#239's reasoning): ``discovery.py`` runs this
 only when it is re-deriving the engine's family and version — registration, "Refresh models", a tunnel
@@ -127,6 +154,33 @@ ROUTE_NAMES: tuple[str, ...] = tuple(r.name for r in ROUTES)
 # later cycle answer "does the durable matrix already know about this path?" without re-deriving it.
 ROUTE_BY_PATH: dict[str, Route] = {r.path: r for r in ROUTES}
 VALIDATION_STATUSES = (400, 422, 415)
+
+# The probe body (#310): one model the engine has loaded, and nothing else. Naming it is what turns LM
+# Studio's ``Missing required parameter: 'model'`` into the route's own schema error; requiring it to be
+# resident is what stops the naming from loading a model, and the absence of every field below is what
+# keeps the request unable to generate. `tests/test_route_matrix.py` asserts the bodies the battery
+# actually emits against this set, so a field added here cannot quietly turn a probe into a request.
+PROBE_MODEL_FIELD = "model"
+GENERATION_FIELDS: frozenset[str] = frozenset({
+    "messages", "prompt", "input", "file", "audio", "image", "images", "text", "content",
+    "max_tokens", "max_completion_tokens", "temperature", "top_p", "stream", "n", "stop",
+    "size", "response_format", "tools", "functions",
+})
+
+
+def probe_body(model: str | None) -> dict[str, str]:
+    """The one body the battery posts, to every route and to the control path.
+
+    ``model`` is an id this engine reported **loaded** on this cycle, so naming it cannot start a load
+    (#310's rule, measured against LM Studio). `{}` when there is nothing resident to name — an engine
+    that has loaded nothing, or a family that publishes no load state at all — which is #197's original
+    shape, chosen over inventing an id the engine never mentioned or loading one it did not want
+    loaded. A route and its control path are asked with the *same* body, because the claim rules compare
+    the two replies: two bodies would be two different questions, and the comparison is the whole point
+    of the control.
+    """
+    return {PROBE_MODEL_FIELD: model} if model else {}
+
 
 # What a badge means in words, for the card's tooltip and any later refusal message. The path is
 # spelled out because a badge called `embeddings` has to say which route it measured — the capability
@@ -412,9 +466,17 @@ def matrix_view(raw: str | None) -> dict[str, Any]:
 
 # --------------------------------------------------------------------------- the battery
 async def detect_routes(
-    clients: dict[str, httpx.AsyncClient], *, authenticated: bool
+    clients: dict[str, httpx.AsyncClient],
+    *,
+    authenticated: bool,
+    probe_model: str | None = None,
 ) -> tuple[dict[str, str], dict[str, list[str]]]:
     """Probe one origin for every routed surface it mounts; return ``(verdicts, signals)``.
+
+    ``probe_model`` is one model id this origin reported **loaded** on this cycle (#310). It is named
+    in every probe body so the reply comes from the route's own schema instead of from model
+    resolution, and it is never a cold id because naming a cold one makes some engines load it. None
+    means there was nothing resident to name, and the battery posts #197's empty body.
 
     ``clients`` maps a door to a client already addressed at the origin with **that door's credential
     shape**: the OpenAI door's surfaces are asked with the OpenAI wire (the stored engine key travels as
@@ -424,11 +486,11 @@ async def detect_routes(
 
     Every route answers, always with one of the three words: a battery that ran leaves no gap, so a
     later cycle cannot keep a stale verdict for a surface it just failed to decide. Requests are
-    inference-free — one ``OPTIONS`` and one empty-body ``POST`` per path, plus one control ``POST`` per
-    door — which is what lets this ride a health-triggered cycle without touching a model.
+    inference-free — one ``OPTIONS`` and one generation-free ``POST`` per path, plus one control
+    ``POST`` per door — which is what lets this ride a health-triggered cycle without touching a model.
     """
     caches = {door: ProbeCache(client) for door, client in clients.items()}
-    controls = {door: await _control(caches[door]) for door in caches}
+    controls = {door: await _control(caches[door], probe_model) for door in caches}
     verdicts: dict[str, str] = {}
     signals: dict[str, list[str]] = {}
     for route in ROUTES:
@@ -437,27 +499,27 @@ async def detect_routes(
             verdicts[route.name] = UNMEASURED
             signals[route.name] = ["door_not_probed"]
             continue
-        verdict, found = await _verdict(route, cache, controls[route.door])
+        verdict, found = await _verdict(route, cache, controls[route.door], probe_model=probe_model)
         verdicts[route.name] = verdict
         signals[route.name] = found
     return verdicts, signals
 
 
-async def _control(cache: ProbeCache) -> tuple[int | None, str]:
+async def _control(cache: ProbeCache, probe_model: str | None) -> tuple[int | None, str]:
     """The origin's own answer for a path it cannot know about, as ``(status, text)``.
 
-    Same control path as the #64 embeddings probe, one call per door per cycle: it is what makes a 404
-    on a matrix route mean "this origin answers 404 when it routes nothing" instead of "this gateway
-    404s everything, including routes it serves".
+    Same control path as the #64 embeddings probe, one call per door per cycle, and the **same body** a
+    route gets: it is what makes a 404 — or #310's path-quoting 200 — on a matrix route mean "this
+    origin answers this way when it routes nothing" instead of "this gateway answers this way".
     """
-    return await _empty_post(cache, PROBE_CONTROL_PATH)
+    return await _empty_post(cache, PROBE_CONTROL_PATH, probe_model)
 
 
 async def _verdict(
-    route: Route, cache: ProbeCache, control: tuple[int | None, str]
+    route: Route, cache: ProbeCache, control: tuple[int | None, str], *, probe_model: str | None
 ) -> tuple[str, list[str]]:
     """One route's verdict and the signal names that reached it."""
-    status, text = await _empty_post(cache, route.path)
+    status, text = await _empty_post(cache, route.path, probe_model)
     options = await cache.options(route.path)
     signals: list[str] = []
     if options == 405:
@@ -473,12 +535,17 @@ async def _verdict(
         return UNMEASURED, [*signals, "auth_refused"]
     if status in VALIDATION_STATUSES and _names_required_field(route, text):
         # Conclusive: the refusal names this route's own required field, which only a handler for
-        # this route can produce.
+        # this route can produce. Read before the model rules below: a reply that names this route's
+        # schema is the engine talking about the path even if it also happens to mention a model.
         return SUPPORTED, [*signals, f"validation_names_{route.required_field}"]
-    if status == 404 and _blames_model(text):
-        # A route that validated `model` first and then 404'd is mounted (Ollama's /v1 shim).
+    if _refuses_the_model(text, probe_model) or (status == 404 and _mentions_model(text, probe_model)):
+        # A complaint about the model is not an answer about the route: #310 measured LM Studio
+        # refusing `/v1/embeddings` with `No models loaded. Please load a model…`, which #197 recorded
+        # as undecided and correctly so. The 404 branch keeps #64's embeddings rule loose — a shim
+        # that resolves the model first 404s about the model, and that route *exists*, so it must
+        # never become a gap.
         return UNMEASURED, [*signals, "reply_blames_model"]
-    if status == 404 and control[0] == 404 and not _blames_model(control[1]):
+    if status == 404 and control[0] == 404 and not _mentions_model(control[1], probe_model):
         return UNSUPPORTED, [*signals, "route_absent_agreed_by_control"]
     if status == 404:
         return UNMEASURED, [*signals, "404_not_agreed_by_control"]
@@ -488,20 +555,27 @@ async def _verdict(
         if options == 405:
             return SUPPORTED, [*signals, "corroborated_options_and_validation"]
         return UNMEASURED, [*signals, "validation_unconfirmed"]
+    if status == 200 and _rejects_path(text, route.path) and _rejects_the_control(control, probe_model):
+        # #310: LM Studio answers a path it does not mount with 200 and quotes that path in the
+        # sentence. The control reply has to say the same thing about *its* path — without that, this
+        # is the catch-all #197 already refused to read, and a mounted route whose error body happens
+        # to name its own path would become a refusal.
+        return UNSUPPORTED, [*signals, "self_naming_200_rejection"]
     if status == 200:
         # LM Studio's catch-all answers 200 with an error body. Nothing about this path is proven.
         return UNMEASURED, [*signals, "catch_all_200"]
     return UNMEASURED, [*signals, f"undecidable_{status}"]
 
 
-async def _empty_post(cache: ProbeCache, path: str) -> tuple[int | None, str]:
-    """POST an empty JSON body and report ``(status, raw text)``; status None on a transport failure.
+async def _empty_post(cache: ProbeCache, path: str, probe_model: str | None) -> tuple[int | None, str]:
+    """POST the probe body and report ``(status, raw text)``; status None on a transport failure.
 
     Raw text rather than parsed JSON: the conclusive claim reads a sentence out of the reply, and the
     engines that produce it do not all answer JSON (the #64 embeddings probe keeps the same rule for the
-    same reason). An empty body carries no `model`, so nothing can resolve, load or generate.
+    same reason). The body carries one model the engine reported loaded, and no generation field, so it
+    can neither load nor generate; with nothing resident to name it carries nothing at all (#197's shape).
     """
-    return await cache.post_raw(path, {})
+    return await cache.post_raw(path, probe_body(probe_model))
 
 
 def _names_required_field(route: Route, text: str) -> bool:
@@ -514,10 +588,70 @@ def _names_required_field(route: Route, text: str) -> bool:
     return bool(re.search(rf"\b{re.escape(route.required_field)}\b", text.lower()))
 
 
-def _blames_model(text: str) -> bool:
-    """True when a reply says something about a *model* rather than about the path.
+# What an engine says when the *model* is the problem, in words rather than as a field name. The probe
+# body now names one resident id (#310), so a reply can contain "model" merely by quoting what we
+# sent — a FastAPI/Pydantic error echoes the request — and reading that as a model-level refusal would
+# turn every conclusive claim back into `unmeasured`, which is the regression this rule exists to
+# avoid. A negation beside the word is the difference: `model not found` (Ollama's shim, #64) and
+# `No models loaded` (LM Studio, #310) both say the model is the problem; an echoed field name does not.
+_MODEL_REFUSAL = re.compile(
+    r"\b(?:no|not|unknown|invalid|missing|unsupported|unavailable|cannot|unable|expired|deleted)"
+    r"[\w'\" .:/,-]{0,40}?\bmodels?\b"
+    r"|\bmodels?\b[\w'\" .:/,-]{0,40}?\b(?:not|no|unknown|invalid|missing|unavailable|unsupported)\b",
+    re.IGNORECASE,
+)
 
-    #64's embeddings rule copied verbatim: a 404 that blames a model came from a route that exists and
-    validated first, so it must never be read as a gap.
+# The words an engine uses to say "nothing is mounted here" inside a body it returns at 200. Quoting
+# the path is only half of #310's rule: a 200 error that names its own path while complaining about
+# something else (a bad request, a model) is not a statement about routing.
+_REJECTION_MARKERS: tuple[str, ...] = (
+    "error", "unexpected", "not found", "no route", "no handler", "no endpoint",
+    "not supported", "unsupported", "unknown",
+)
+
+
+def _engine_words(text: str, probe_model: str | None) -> str:
+    """The reply with the probe's own vocabulary removed — the id we named, and the field-name form.
+
+    `{"model": "demo-model"}` echoed back is the router's sentence, not the engine's. A plain-language
+    `model not found` survives, because its `model` is not followed by the `:`, `,` or `]` that a JSON
+    or form field name is.
     """
-    return "model" in text.lower()
+    lowered = text.lower()
+    if probe_model:
+        lowered = lowered.replace(probe_model.lower(), " ")
+    return re.sub(r"[\"'`]?model[\"'`]?\s*[:=}\],]", " ", lowered)
+
+
+def _mentions_model(text: str, probe_model: str | None = None) -> bool:
+    """True when a reply says something about a *model* rather than quoting our own request back.
+
+    #64's embeddings rule carried over, deliberately loose for the 404 branches: an OpenAI-compatible
+    shim that validates `model` first 404s about the model, and that route exists, so a 404 that
+    mentions a model must never be read as a gap.
+    """
+    return "model" in _engine_words(text, probe_model)
+
+
+def _refuses_the_model(text: str, probe_model: str | None = None) -> bool:
+    """True when the reply's complaint is that the model is absent, unknown, invalid or not loaded.
+
+    This is #310's rule: a model problem is not a route verdict, in either direction. It reads a
+    negation beside the word so an echoed `model` field cannot silence a conclusive claim.
+    """
+    return bool(_MODEL_REFUSAL.search(_engine_words(text, probe_model)))
+
+
+def _rejects_path(text: str, path: str) -> bool:
+    """True when a reply states that *this* path is not mounted, quoting the path back (#310)."""
+    lowered = text.lower()
+    return path.lower() in lowered and any(marker in lowered for marker in _REJECTION_MARKERS)
+
+
+def _rejects_the_control(control: tuple[int | None, str], probe_model: str | None) -> bool:
+    """The corroboration #310's self-naming rule needs: the control path rejects its own path the same way."""
+    return (
+        control[0] == 200
+        and _rejects_path(control[1], PROBE_CONTROL_PATH)
+        and not _mentions_model(control[1], probe_model)
+    )

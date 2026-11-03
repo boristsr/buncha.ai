@@ -42,7 +42,7 @@ from ..tunnel.registry import registry
 from .engine_enrich import enrich_models
 from .engine_fingerprint import fingerprint_engine
 from .engine_state import load_state_from
-from .engines import ProbeCache, adapter_for, enriches, normalize_capabilities
+from .engines import LOADED, ProbeCache, adapter_for, enriches, normalize_capabilities
 from .protocols import ANTHROPIC, OPENAI, detect_protocols, probe_door_capabilities
 from .route_gaps import GAP_FORGOT_REFRESH, GAP_FORGOT_VERSION, route_gaps
 from .route_matrix import detect_routes, matrix_json
@@ -375,6 +375,9 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
         body_ok = resp.status_code == 200
         if body_ok:
             entries = resp.json().get("data", [])
+        # The ids this origin advertised on this cycle, computed once: the fingerprint block below
+        # needs them to choose a probe model (#310) and the enrichment step needs the same set.
+        advertised_ids = [str(e["id"]) for e in entries if isinstance(e, dict) and e.get("id")]
         if need_fingerprint:
             # #139: fingerprint even when /v1/models refused — a router upstream answers 401
             # here unless engine_api_key is one of its client keys, and the llm_router
@@ -430,11 +433,32 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
                     # route half of the capability matrix comment 8074 asks for. Each door's
                     # surfaces are probed on that door's own credential shape, because comment 4925's
                     # live evidence is that a keyed origin answers 401 to the wrong header and a 401
-                    # says nothing about the route. One OPTIONS and one empty-body POST per path, so
-                    # the whole battery stays inference-free and rides this gate rather than a timer.
+                    # says nothing about the route. One OPTIONS and one generation-free POST per
+                    # path, so the whole battery stays inference-free and rides this gate rather than a
+                    # timer. #310 names one model in that body, because an engine that resolves the
+                    # model before its route schema answers the probe about the *model* instead, and
+                    # #197's empty body left every LM Studio surface unreadable.
+                    #
+                    # The id must be one this engine **already has loaded**. Measured on `box-anon`
+                    # on 2026-11-04: naming the first advertised id loaded it — that model went
+                    # `unloaded` → `ready` during the battery, and LM Studio's own `/api/v0/models`
+                    # agreed afterwards. A probe that spends a load breaks #197's first rule, and on a
+                    # single-model host it can evict someone's resident model for a fact the operator
+                    # only wanted to know. The native load-state read costs nothing here (#227): on a
+                    # fingerprint cycle LM Studio's `/api/v0/models` is already this cycle's cached
+                    # body. A family that publishes no load state yields None, and an engine with
+                    # nothing resident names nothing: both keep #197's empty body, which still proves
+                    # LM Studio's absent paths, because its refusal quotes the *path* and not a model.
+                    probe_states = await load_state_from(
+                        client, engine_type, advertised_ids=advertised_ids, probe=probe)
+                    probe_model = next(
+                        (m for m in advertised_ids if probe_states and probe_states.get(m) == LOADED),
+                        None,
+                    )
                     route_verdicts, route_signals = await detect_routes(
                         {OPENAI: client, ANTHROPIC: battery},
                         authenticated=bool(server.engine_api_key_enc),
+                        probe_model=probe_model,
                     )
                 finally:
                     if battery is not client:
@@ -464,6 +488,11 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
                     verdicts=dict(sorted(route_verdicts.items())),
                     signals={k: v for k, v in sorted(route_signals.items()) if v},
                     authenticated=bool(server.engine_api_key_enc),
+                    # #310: which resident id the battery spoke to, or None when nothing was safe to
+                    # name. "Every route unreadable because the engine would not name a model",
+                    # "unreadable because nothing here is resident", and "unreadable for some other
+                    # reason" are three different operator actions, and only this line tells them apart.
+                    probe_model=probe_model,
                 )
         effective_engine = engine_type if engine_type is not None else cached_engine
         # #139: fresh detection or stored fingerprint — this server's engine endpoint is
@@ -484,7 +513,6 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
         # steady server is not re-probed every health cycle. On a recovery (#132) every model
         # is re-read: the native state is the only proof a rediscovered model is actually
         # loaded, and a rebooted engine advertises everything as available while hosting nothing.
-        advertised_ids = [str(e["id"]) for e in entries if isinstance(e, dict) and e.get("id")]
         adapter = adapter_for(effective_engine)
         # #218: a cached row with no context length is re-read on an ordinary cycle too, not only
         # on a recovery or a forced reprobe. Families that answer every model in one native GET

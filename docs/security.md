@@ -948,9 +948,12 @@ Discovery's fingerprint cycle asks each routed surface (`/v1/embeddings`, `/v1/a
 `/v1/messages/count_tokens`, …) whether the origin mounts it. The security properties are #192's,
 copied deliberately:
 
-* **No inference, no loads.** Per path the battery sends one `OPTIONS` and one `POST` with an empty JSON
-  body — no `model` key, so nothing can resolve, load or generate. It rides the engine-fingerprint
-  cadence, not the health timer, so a steady engine is asked once.
+* **No inference, no loads.** Per path the battery sends one `OPTIONS` and one `POST` carrying only a
+  `model` key — and that key holds a model the engine's own load-state read reports as **already
+  loaded** (#310), so naming it cannot start a load. With nothing resident the body is empty. There is
+  never a `messages`, `input`, `prompt`, `text` or `file` field, so no handler can produce a
+  completion, an embedding, an image or a transcription. It rides the engine-fingerprint cadence, not
+  the health timer, so a steady engine is asked once.
 * **No new outbound targets.** Every request goes to the server's already-stored `engine_url`, through
   the same transport a proxied request uses, so the #6 guard has already classified that address and a
   tunnel row is relayed to its agent exactly as inference is. A server fingerprinted as another LLM
@@ -961,10 +964,12 @@ copied deliberately:
   path for probes. The stored `route_matrix_authenticated` flag says whether that battery ran with a key
   at all, which is what makes an under-reported route diagnosable without anyone quoting the key.
 * **The log carries no material.** `discovery_route_matrix` records verdicts, status codes, signal names
-  (which include a schema *field name* such as `validation_names_input`) and whether a key was present —
-  not the engine key, not a response body, not the URL. A matrix that exceeded its 4 KiB bound is logged
-  as `discovery_route_matrix_rejected` and not written; the blob itself holds verdicts and signal names,
-  so there is nothing in it worth redacting.
+  (which include a schema *field name* such as `validation_names_input`), whether a key was present, and
+  the model id the battery named if any (#310) — an id the engine advertised itself and the Models page
+  already shows, so it is a fact about the host and not a credential. It never logs the engine key, a
+  response body, or the URL. A matrix that exceeded its 4 KiB bound is logged as
+  `discovery_route_matrix_rejected` and not written; the blob itself holds verdicts and signal names, so
+  there is nothing in it worth redacting.
 * **Nobody can write a verdict about someone else's engine.** The matrix is read-only, discovery is its
   only writer, a create or `PATCH` naming `route_matrix` is 422, and a config entry naming it is ignored
   with `config_server_route_matrix_ignored`. That closes the gap an operator pin would have opened: an

@@ -155,9 +155,9 @@ def _make_engine(tag: str, models: dict[str, Any], served: list[str]) -> FastAPI
     async def _chat(request: Request):
         body = await request.json()
         if not body.get("messages"):
-            # #197's route battery arrives here with an empty body, the way a real engine's
-            # validation layer answers it, and — like the embeddings and Messages probes beside it
-            # — a probe is not recorded as a served request.
+            # #197's route battery arrives here with a model id or an empty body and no `messages`,
+            # the way a real engine's validation layer answers it, and — like the embeddings and
+            # Messages probes beside it — a probe is not recorded as a served request.
             return JSONResponse({"error": "'messages' field is required"}, status_code=400)
         served.append(f"{tag}:/v1/chat/completions")
         return {

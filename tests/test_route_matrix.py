@@ -17,6 +17,11 @@ Five things these tests pin:
   failure.
 * **the credential shape** — each door is probed with the header that door expects, because a keyed
   origin answers 401 to the wrong one and a 401 is deliberately not a verdict.
+* **the probe body and LM Studio's answers (#310)** — `{"model": <one id the engine reports loaded>}`,
+  or #197's empty body when nothing is resident, and nothing that could generate, on the routes *and*
+  on the control path; a reply that refuses the model is not a route verdict in either direction; and a
+  200 whose error body quotes the requested path back, with the control path quoting its own, is a
+  proven negative. The cold case is asserted at discovery level, because naming a cold id loads it.
 * **the cadence** — the battery rides the fingerprint gate, so an ordinary health cycle leaves the stored
   matrix alone and only a re-probe replaces it. No TTL, no clock.
 * **the storage** — one size-bounded JSON document, key-stable, `{}` meaning never probed, with the
@@ -57,7 +62,9 @@ from llm_router.main import app as router_app
 from llm_router.models import ConnectMode, EngineType, Server, ShareScope, User
 from llm_router.proxy.protocols import ANTHROPIC, OPENAI, PROBE_CONTROL_PATH
 from llm_router.proxy.route_matrix import (
+    GENERATION_FIELDS,
     MATRIX_VERDICTS,
+    PROBE_MODEL_FIELD,
     ROUTE_BY_PATH,
     ROUTE_LABELS,
     ROUTE_NAMES,
@@ -99,12 +106,34 @@ def _engine_app(
     default_post: tuple[int, str] = (404, CONTROL_BODY),
     default_options: int = 404,
     require_key: bool = False,
+    quote_path: bool = False,
+    captured: list[tuple[str, dict]] | None = None,
+    load_state: str | None = None,
 ) -> FastAPI:
+    """A mock origin that answers the battery the way real frameworks do.
+
+    `quote_path` makes `default_post` a template — `{path}` becomes the requested path — which is LM
+    Studio's shape (#310): the catch-all sentence quotes the path it refused. Literal braces in such a
+    template are doubled, because it is expanded with `str.format`. `captured` records every POST body
+    it was sent, so a test can assert the request shape rather than only the reply. `load_state` adds
+    LM Studio's native `/api/v0/models`, carrying `demo-model` with that state and the keys its adapter
+    detects — what makes a discovery cycle able to say "this one is resident" (#310).
+    """
     app = FastAPI()
 
     @app.get("/v1/models")
     async def models():
         return {"object": "list", "data": [{"id": "demo-model", "object": "model", "owned_by": "one"}]}
+
+    if load_state is not None:
+        @app.get("/api/v0/models")
+        async def native_models():
+            # LM Studio-rich objects: the adapter's detection keys, and the per-model `state` its
+            # load-state read is built from (#103's Tier 1).
+            return {"version": "0.9.0", "data": [{
+                "id": "demo-model", "object": "model", "type": "llm", "publisher": "mock",
+                "max_context_length": 4096, "state": load_state,
+            }]}
 
     @app.api_route("/{path:path}", methods=["GET", "POST", "OPTIONS"])
     async def catch_all(request: Request, path: str):
@@ -115,14 +144,26 @@ def _engine_app(
             return JSONResponse(status_code=401, content={"error": {"message": "API key required"}})
         if request.method == "OPTIONS":
             return JSONResponse(status_code=default_options, content={})
+        if captured is not None and request.method == "POST":
+            try:
+                body = await request.json()
+            except Exception:  # a probe that sent no JSON at all is itself the finding
+                body = {}
+            captured.append((full, body if isinstance(body, dict) else {}))
         status, text = posts.get(full, default_post)
+        if quote_path and full not in posts:
+            text = text.format(path=full)
         return PlainTextResponse(text, status_code=status)
 
     return app
 
 
-def _validating_origin() -> FastAPI:
-    """Every routed surface answers an empty POST by naming its own required field: the conclusive
+def _validating_origin(
+    captured: list[tuple[str, dict]] | None = None,
+    *,
+    load_state: str | None = None,
+) -> FastAPI:
+    """Every routed surface answers the probe by naming its own required field: the conclusive
     signal, the shape a real vLLM/LM Studio deployment produces before any model resolves."""
     posts = {
         r.path: (400, f"missing required field: {r.required_field}")
@@ -133,7 +174,8 @@ def _validating_origin() -> FastAPI:
     # names `file`, which is what makes the claim conclusive.
     posts["/v1/audio/transcriptions"] = (415, "expected multipart/form-data with a file part")
     # The Messages door counts tokens, and its schema demands `messages`.
-    return _engine_app(posts, default_post=(404, CONTROL_BODY), default_options=405)
+    return _engine_app(posts, default_post=(404, CONTROL_BODY), default_options=405, captured=captured,
+                       load_state=load_state)
 
 
 def _catch_all_origin() -> FastAPI:
@@ -211,6 +253,7 @@ async def _battery(
     *,
     authenticated_clients: bool = False,
     doors: tuple[str, ...] = (OPENAI, ANTHROPIC),
+    probe_model: str | None = None,
 ):
     """Run the battery against a mock origin, unkeyed by default. Returns (verdicts, signals).
 
@@ -230,7 +273,8 @@ async def _battery(
         else:
             clients = {door: httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}") for door in doors}
         try:
-            return await detect_routes(clients, authenticated=authenticated_clients)
+            return await detect_routes(clients, authenticated=authenticated_clients,
+                                       probe_model=probe_model)
         finally:
             for client in clients.values():
                 await client.aclose()
@@ -301,6 +345,212 @@ def test_a_404_that_blames_a_model_is_never_a_gap():
         verdicts, signals = await _battery(_model_blaming_origin())
         assert verdicts == dict.fromkeys(ROUTE_NAMES, UNMEASURED), verdicts
         assert all("reply_blames_model" in s for s in signals.values())
+
+    asyncio.run(_run())
+
+
+
+# --------------------------------------------------------------------------- #310: the probe body and LM Studio's shapes
+PROBE_MODEL = "demo-model"  # the id every mock origin above advertises on /v1/models
+LMS_CATCH_ALL = '{{"error":"Unexpected endpoint or method. (POST {path})"}}'
+
+
+def _lm_studio_origin(captured: list | None = None) -> FastAPI:
+    """#310's measured shapes from `box-anon`, quoted as the engine actually answers.
+
+    The three chat-adjacent surfaces answer the probe with their own schema error once a model is
+    named; every surface it does not mount answers 200 with a sentence quoting the requested path
+    back; `OPTIONS` is the method listing that proves nothing (#139's lying-OPTIONS evidence).
+    """
+    posts = {
+        "/v1/completions": (400, "'prompt' field is required"),
+        "/v1/responses": (400, "Invalid type for 'input' : expected string or array of strings"),
+        "/v1/embeddings": (400, "'input' field is required"),
+    }
+    return _engine_app(posts, default_post=(200, LMS_CATCH_ALL), default_options=200,
+                       quote_path=True, captured=captured)
+
+
+def _bodies(seen: list[tuple[str, dict]], path: str) -> list[dict]:
+    """Every body the mock origin was posted at one path, in the order they arrived."""
+    return [body for asked, body in seen if asked == path]
+
+
+def test_the_probe_body_names_one_advertised_model_and_nothing_that_generates():
+    """`{"model": id}` and nothing else, on every route *and* on its control path (#310).
+
+    Naming a model is what turns LM Studio's `Missing required parameter: 'model'` into the route's own
+    schema answer. The control path gets the identical body because the claim rules compare the two
+    replies — two different bodies would be two different questions, and then the control would be
+    corroborating nothing.
+    """
+    async def _run():
+        seen: list[tuple[str, dict]] = []
+        verdicts, _ = await _battery(_validating_origin(seen), probe_model=PROBE_MODEL)
+        assert verdicts == dict.fromkeys(ROUTE_NAMES, SUPPORTED), verdicts
+        for route in ROUTES:
+            assert _bodies(seen, route.path) == [{PROBE_MODEL_FIELD: PROBE_MODEL}], route.name
+        # One control call per door (POSTs are not cached between the two clients), each asked the
+        # *same* question as the routes: two different bodies would be two different questions, and the
+        # comparison between them is the whole point of the control.
+        assert _bodies(seen, PROBE_CONTROL_PATH) == \
+            [{PROBE_MODEL_FIELD: PROBE_MODEL}] * 2, \
+            "the control path must be asked the same question the routes are, once per door"
+        assert "/v1/chat/completions" not in [path for path, _ in seen], "the battery asked a generating path"
+        fields = {key for _path, body in seen for key in body}
+        assert fields == {PROBE_MODEL_FIELD}, fields
+        assert not fields & GENERATION_FIELDS, "a probe body that can generate is not a probe"
+
+    asyncio.run(_run())
+
+
+def test_a_battery_with_nothing_to_name_keeps_the_empty_body():
+    """`/v1/models` refused means no advertised id: #197's empty body, not an invented model name."""
+    async def _run():
+        seen: list[tuple[str, dict]] = []
+        await _battery(_validating_origin(seen), probe_model=None)
+        assert seen, "nothing was recorded, so this assertion proves nothing"
+        assert all(body == {} for _path, body in seen), seen[:3]
+
+    asyncio.run(_run())
+
+
+def test_naming_the_model_makes_lms_routes_readable_and_its_absent_paths_refused():
+    """The card this fixes: nine grey badges on `box-anon` become three claims and six refusals."""
+    async def _run():
+        verdicts, signals = await _battery(_lm_studio_origin(), probe_model=PROBE_MODEL)
+        required = {"completions": "prompt", "responses": "input", "embeddings": "input"}
+        for name, field in required.items():
+            assert verdicts[name] == SUPPORTED, verdicts
+            assert f"validation_names_{field}" in signals[name], signals[name]
+        for name in ("images", "audio_speech", "audio_transcriptions", "audio_translations",
+                     "moderations", "count_tokens"):
+            assert verdicts[name] == UNSUPPORTED, verdicts
+            assert "self_naming_200_rejection" in signals[name], signals[name]
+
+    asyncio.run(_run())
+
+
+def test_a_catch_all_200_that_quotes_no_path_still_proves_nothing():
+    """A generic 200 error body is not a negative: the path-quoting rule must not fire on it."""
+    async def _run():
+        verdicts, signals = await _battery(_catch_all_origin(), probe_model=PROBE_MODEL)
+        assert verdicts == dict.fromkeys(ROUTE_NAMES, UNMEASURED), verdicts
+        assert all("catch_all_200" in s for s in signals.values()), signals
+
+    asyncio.run(_run())
+
+
+def test_a_200_the_control_path_does_not_agree_with_is_not_a_refusal():
+    """Corroboration is the whole difference between LM Studio's sentence and a gateway's."""
+    async def _run():
+        origin = _engine_app({PROBE_CONTROL_PATH: (200, "gateway index page")},
+                             default_post=(200, LMS_CATCH_ALL), default_options=200, quote_path=True)
+        verdicts, signals = await _battery(origin, probe_model=PROBE_MODEL)
+        assert verdicts == dict.fromkeys(ROUTE_NAMES, UNMEASURED), verdicts
+        assert all("catch_all_200" in s for s in signals.values()), signals
+
+    asyncio.run(_run())
+
+
+def test_a_200_that_blames_the_model_is_never_read_as_a_refusal():
+    """Nothing loaded answers `No models loaded … (POST /v1/embeddings)`: a model problem, quoted path and all."""
+    async def _run():
+        origin = _engine_app(
+            {}, default_post=(200, '{{"error":"No models loaded. Load a model first (POST {path})"}}'),
+            default_options=200, quote_path=True,
+        )
+        verdicts, signals = await _battery(origin, probe_model=PROBE_MODEL)
+        assert verdicts == dict.fromkeys(ROUTE_NAMES, UNMEASURED), verdicts
+        assert all("reply_blames_model" in s for s in signals.values()), signals
+        assert all("self_naming_200_rejection" not in s for s in signals.values())
+
+    asyncio.run(_run())
+
+
+def test_a_model_refusal_does_not_corroborate_a_support_claim():
+    """OPTIONS 405 beside `No models loaded` says the model is missing, not that the route exists."""
+    async def _run():
+        origin = _engine_app({}, default_post=(400, "No models loaded. Please load a model first."),
+                             default_options=405)
+        verdicts, signals = await _battery(origin, probe_model=PROBE_MODEL)
+        assert verdicts == dict.fromkeys(ROUTE_NAMES, UNMEASURED), verdicts
+        assert all("reply_blames_model" in s for s in signals.values()), signals
+        assert all("corroborated_options_and_validation" not in s for s in signals.values())
+
+    asyncio.run(_run())
+
+
+def test_a_validation_reply_that_echoes_the_probed_model_is_still_conclusive():
+    """A framework's 422 echoes `{"model": …}`; our own field name is not the engine blaming a model.
+
+    This is the regression #310 would otherwise introduce: the echo contains the word `model`, and a
+    loose reading of it would collapse every conclusive claim back into `unmeasured` — which is the
+    exact state this ticket was filed to end.
+    """
+    async def _run():
+        posts = {
+            route.path: (422, json.dumps({"detail": [{
+                "type": "missing", "loc": ["body", route.required_field],
+                "msg": "Field required", "input": {PROBE_MODEL_FIELD: PROBE_MODEL},
+            }]}))
+            for route in ROUTES
+        }
+        verdicts, signals = await _battery(_engine_app(posts, default_options=405),
+                                          probe_model=PROBE_MODEL)
+        assert verdicts == dict.fromkeys(ROUTE_NAMES, SUPPORTED), verdicts
+        for route in ROUTES:
+            assert f"validation_names_{route.required_field}" in signals[route.name], signals[route.name]
+            assert "reply_blames_model" not in signals[route.name], signals[route.name]
+
+    asyncio.run(_run())
+
+
+# --------------------------------------------------------------------------- #310's safety rule
+def _cold_origin(captured: list[tuple[str, dict]] | None = None) -> FastAPI:
+    """An LM Studio-like origin that advertises one model and has it **not loaded**.
+
+    The fingerprint cycle reads this shape natively (`/api/v0/models` is what LM Studio's adapter
+    detects and what `load_state_from` reads), so it is the case #310 has to get right: naming an
+    advertised-but-cold id makes LM Studio load it, and a probe may not spend a load.
+    """
+    return _validating_origin(captured, load_state="not-loaded")
+
+
+def test_discovery_names_a_loaded_model_and_never_a_cold_one():
+    """Nothing is resident, so every probe body stays empty — measured, not assumed (#310).
+
+    On `box-anon` the first advertised id went `not loaded` → `loaded` while the battery ran: LM
+    Studio loads whatever a request names. The body therefore carries an id only when the engine's
+    own load-state read reports it loaded, and #197's empty body otherwise.
+    """
+    from llm_router.proxy.discovery import discover_server
+
+    async def _run():
+        seen: list[tuple[str, dict]] = []
+        server, task, sid, calls = await _serve(_cold_origin(seen))
+        try:
+            with capture_logs() as events:
+                assert await discover_server(sid)
+            assert seen, "nothing was recorded, so this assertion proves nothing"
+            assert all(body == {} for _path, body in seen), seen[:4]
+            assert not {key for _path, body in seen for key in body}, seen[:4]
+            probe = [e for e in events if e.get("event") == "discovery_route_matrix"]
+            assert len(probe) == 1
+            assert probe[0]["probe_model"] is None, "a cold id was named, and naming it costs a load"
+            assert calls.get("POST /v1/chat/completions", 0) == 0, calls
+        finally:
+            await _shutdown((server, task))
+
+    asyncio.run(_run())
+
+
+def test_a_404_that_blames_a_model_is_still_never_a_gap_with_the_body_named():
+    """#64's shim rule survives the new body: Ollama 404s `model not found` on a route it serves."""
+    async def _run():
+        verdicts, signals = await _battery(_model_blaming_origin(), probe_model=PROBE_MODEL)
+        assert verdicts == dict.fromkeys(ROUTE_NAMES, UNMEASURED), verdicts
+        assert all("reply_blames_model" in s for s in signals.values()), signals
 
     asyncio.run(_run())
 
@@ -575,7 +825,8 @@ def test_discovery_proves_the_matrix_without_touching_a_model():
     from llm_router.proxy.discovery import discover_server
 
     async def _run():
-        server, task, sid, calls = await _serve(_validating_origin())
+        seen: list[tuple[str, dict]] = []
+        server, task, sid, calls = await _serve(_validating_origin(seen, load_state="loaded"))
         try:
             with capture_logs() as events:
                 assert await discover_server(sid)
@@ -588,10 +839,25 @@ def test_discovery_proves_the_matrix_without_touching_a_model():
                 # legitimately carries a second POST. Nothing else is asked twice.
                 expected = 2 if route.path == "/v1/embeddings" else 1
                 assert calls.get(f"POST {route.path}", 0) == expected, calls
+            # #310: this cycle's native load-state read reports `demo-model` loaded, so the battery
+            # names it and the reply comes from the route's schema instead of from model resolution.
+            # Naming a *resident* id is the whole rule — a cold one would be loaded by the act of
+            # naming it — and #64's door-capability probe keeps its empty body on purpose, which is
+            # why `/v1/embeddings` and the control path each carry one body of each shape.
+            named = {PROBE_MODEL_FIELD: PROBE_MODEL}
+            for route in ROUTES:
+                bodies = _bodies(seen, route.path)
+                assert named in bodies, (route.path, bodies)
+            assert named in _bodies(seen, PROBE_CONTROL_PATH), _bodies(seen, PROBE_CONTROL_PATH)
+            assert _bodies(seen, "/v1/embeddings").count({}) == 1, _bodies(seen, "/v1/embeddings")
+            assert all(body == {} for path, body in seen
+                       if path not in {r.path for r in ROUTES} | {PROBE_CONTROL_PATH}), seen[:4]
+            assert not {key for _p, body in seen for key in body} - {PROBE_MODEL_FIELD}, seen[:4]
             probe = [e for e in events if e.get("event") == "discovery_route_matrix"]
             assert len(probe) == 1
             assert probe[0]["verdicts"] == dict.fromkeys(ROUTE_NAMES, SUPPORTED)
             assert probe[0]["authenticated"] is False
+            assert probe[0]["probe_model"] == PROBE_MODEL, "the log has to say what it named"
             assert probe[0]["signals"]["embeddings"], "the log has to carry the evidence too"
         finally:
             await _shutdown((server, task))
@@ -820,6 +1086,14 @@ def test_the_guides_state_the_matrix_its_verdicts_and_the_no_pin_rule():
     assert "badge row" in guide, "the card's read-only view is undocumented"
     assert "unmeasured" in guide and "supported" in guide and "unsupported" in guide
     assert "`config_server_route_matrix_ignored`" in guide
+    # #310's two signals: the guide has to name the body the probe sends and the reply it can read.
+    # Sentences here wrap, so compare flat rather than line by line.
+    flat = " ".join(guide.split())
+    assert "<a loaded model>" in guide, "the guide still says the probe names any advertised model"
+    assert "never spend a load" in flat, "the reason the probe names only a resident model is undocumented"
+    assert "`self_naming_200_rejection`" in guide, "LM Studio's proven negative is undocumented"
+    assert "No models loaded" in flat, "the model-refusal rule is undocumented"
+
 
     mcp = (REPO / "docs" / "mcp.md").read_text()
     assert "`route_matrix`" in mcp, "the agent-facing surface still lists only the protocol set"
@@ -829,6 +1103,10 @@ def test_the_guides_state_the_matrix_its_verdicts_and_the_no_pin_rule():
 
     security = (REPO / "docs" / "security.md").read_text()
     assert "route matrix" in security.lower() or "route_matrix" in security
+    # #310 rewrote this guide's "no `model` key" claim: the body does carry one, and the safety promise
+    # is that it names a model the engine has already loaded. Wrapped prose, so compare flat.
+    assert "already loaded" in " ".join(security.split()), \
+        "the security guide still claims the probe sends no model key"
 
 
 # --------------------------------------------------------------------------- the card's badge row

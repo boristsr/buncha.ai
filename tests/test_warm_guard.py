@@ -409,6 +409,12 @@ def _make_jit_engine(
                 {"error": {"message": f"model {model} not found", "type": "invalid_request_error"}},
                 status_code=404,
             )
+        if "input" not in body:
+            # #310's route battery asks this path with a resident model id and no `input`, and every
+            # engine measured answers this sentence before anything resolves — a probe is not served
+            # traffic, so it is not recorded. Serving an embedding here would make the mock answer a
+            # probe like an engine that generates, which is the shape these tests exist to exclude.
+            return JSONResponse({"error": "'input' field is required"}, status_code=400)
         if states[model] == LOADING:
             until = external_until.get(model)
             if not is_probe:

@@ -626,29 +626,42 @@ routed surfaces that origin actually mounts:
 
 | Route | Verdict key | What the probe asks |
 |---|---|---|
-| `POST /v1/completions` | `completions` | empty POST, expects `prompt` |
-| `POST /v1/responses` | `responses` | empty POST, expects `input` |
-| `POST /v1/embeddings` | `embeddings` | empty POST, expects `input` |
-| `POST /v1/images/generations` | `images` | empty POST, expects `prompt` |
-| `POST /v1/audio/speech` | `audio_speech` | empty POST, expects `text` |
-| `POST /v1/audio/transcriptions` | `audio_transcriptions` | empty POST, expects `file` |
-| `POST /v1/audio/translations` | `audio_translations` | empty POST, expects `file` |
-| `POST /v1/moderations` | `moderations` | empty POST, expects `input` |
-| `POST /v1/messages/count_tokens` | `count_tokens` | empty POST on the Anthropic door, expects `messages` |
+| `POST /v1/completions` | `completions` | `{"model": <a loaded model>}`, expects `prompt` |
+| `POST /v1/responses` | `responses` | `{"model": <a loaded model>}`, expects `input` |
+| `POST /v1/embeddings` | `embeddings` | `{"model": <a loaded model>}`, expects `input` |
+| `POST /v1/images/generations` | `images` | `{"model": <a loaded model>}`, expects `prompt` |
+| `POST /v1/audio/speech` | `audio_speech` | `{"model": <a loaded model>}`, expects `text` |
+| `POST /v1/audio/transcriptions` | `audio_transcriptions` | `{"model": <a loaded model>}`, expects `file` |
+| `POST /v1/audio/translations` | `audio_translations` | `{"model": <a loaded model>}`, expects `file` |
+| `POST /v1/moderations` | `moderations` | `{"model": <a loaded model>}`, expects `input` |
+| `POST /v1/messages/count_tokens` | `count_tokens` | the same body on the Anthropic door, expects `messages` |
+
+The body names **one model this origin has already loaded** and nothing else (#310). LM Studio refuses
+an empty body by complaining about the model — `Missing required parameter: 'model'`, `No models
+loaded` — which says nothing about the route and left every LM Studio surface `unmeasured`; naming a
+model makes the route's own schema answer instead. **Only an already-loaded one:** LM Studio loads a
+model when a request names a cold id, measured on `box-anon` on 2026-11-04 where the first
+advertised id went `not loaded` → `loaded` during the battery. A probe must never spend a load, so
+discovery picks from the engine's own load-state read and posts an empty body when nothing is resident
+(or the family publishes no load state). No `messages`, `input`, `prompt` or `file` is ever sent, so
+the probe cannot generate. A reply that refuses the *model* stays `unmeasured`: a model problem is not
+a route verdict.
 
 Each answers one of **three** words, and the third is the load-bearing one:
 
-* **`supported`** — the engine rejected the empty body with 400/422/415 naming the field *that route's
-  own schema* demands (`'input' is required` on `/v1/embeddings`), which only a handler for that route
-  can produce; or `OPTIONS` answered 405 **and** the POST answered a validation error — two maybes that
+* **`supported`** — the engine rejected the probe with 400/422/415 naming the field *that route's own
+  schema* demands (`'input' is required` on `/v1/embeddings`), which only a handler for that route can
+  produce; or `OPTIONS` answered 405 **and** the POST answered a validation error — two maybes that
   corroborate each other.
-* **`unsupported`** — the POST answered 404 **and** the origin's answer for a path it cannot know about
-  (`/v1/lm-router-probe-unrouted`) is 404 too, with neither body blaming a model. Engines disagree about
-  an unknown path far too much to assume it, so the origin supplies its own definition of "nothing
-  listens here".
+* **`unsupported`** — two ways, both needing the origin's own words. The POST answered 404 **and** the
+  origin's answer for a path it cannot know about (`/v1/lm-router-probe-unrouted`) is 404 too, with
+  neither body blaming a model; **or** the POST answered 200 with an error body that quotes the
+  requested path back — LM Studio's `Unexpected endpoint or method. (POST /v1/audio/speech)` — and the
+  control path answers the same sentence quoting *its* path (#310). Engines disagree about an unknown
+  path far too much to assume it, so the origin supplies its own definition of "nothing listens here".
 * **`unmeasured`** — everything else: an auth refusal (a keyed engine 401s an unkeyed probe of a route it
-  really mounts), a catch-all 200, a 404 the control path disagrees with, a reply that blames a model, a
-  transport failure, a door nobody probed.
+  really mounts), a catch-all 200 that quotes no path, a 404 the control path disagrees with, a reply
+  that refuses the model, a transport failure, a door nobody probed.
 
 **An empty map means nobody has asked** (#239's rule carried onto the new dimension), and a `unmeasured`
 verdict is never read as "not supported": a wrong `unsupported` takes a working host out of routing,
@@ -663,13 +676,13 @@ probed under:
 
 | Field | Meaning |
 |---|---|
-| `route_matrix_evidence` | the signal names each verdict rests on (`options_405`, `post_404`, `validation_names_input`, …) — the card-side equivalent of the log line |
+| `route_matrix_evidence` | the signal names each verdict rests on (`options_405`, `post_404`, `validation_names_input`, `self_naming_200_rejection`, …) — the card-side equivalent of the log line |
 | `route_matrix_probed_at` | when the battery last ran, ISO-8601; `null` when it never has. There is **no TTL**: an answer does not expire on a clock, it is replaced by the next re-probe (#233's rule). Reading the age is how a stale answer becomes noticeable enough to act on (#254) |
 | `route_matrix_authenticated` | whether the battery ran **with** the server's stored engine key. `false` means a keyed route may have answered the probe with an auth refusal, so its `unmeasured` verdicts need a different next action (store the engine key) than a decidable-but-unmounted one. `null` means nothing has run |
 
-The battery is inference-free on the same two patterns as 4.4d — one `OPTIONS` and one empty-body `POST`
-per path, plus one control `POST` per door, all answered before any model resolves — and it runs on the
-engine-fingerprint cadence only (first probe, engine re-derivation, *Refresh models*), so a steady server
+The battery is inference-free on the same two patterns as 4.4d — one `OPTIONS` and one `POST` carrying
+a model id and no generation field, per path, plus one control `POST` per door, all refused before
+anything can generate — and it runs on the engine-fingerprint cadence only (first probe, engine re-derivation, *Refresh models*), so a steady server
 is probed once and a verdict cannot move between two health cycles. Each door is asked with the credential
 shape that door expects, through the same transport a real request uses. `discovery_route_matrix` logs the
 verdicts, the signals and whether the key was present; a matrix that grew past its 4 KiB bound is logged
