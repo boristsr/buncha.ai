@@ -309,6 +309,20 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p_sec.set_defaults(head_pass=True)
     p_sec.add_argument(
+        "--admin-token", default=os.environ.get("LLM_ROUTER_ADMIN_TOKEN"),
+        help="admin bearer token (or LLM_ROUTER_ADMIN_TOKEN), used only by --engine-addresses to read "
+             "GET /admin/api/v1/servers and /settings (#289); the rest of this mode asks for no "
+             "credential at all",
+    )
+    p_sec.add_argument(
+        "--engine-addresses", dest="engine_addresses", action="store_true",
+        help="classify the stored engine host of every direct server against the engine-address policy "
+             "(#289), from this machine's resolver, so a host whose DNS answer has moved into a "
+             "forbidden range is reported before the router's health cycle takes that server out of "
+             "rotation. Needs --admin-token; without it the pass prints that it was skipped",
+    )
+    p_sec.set_defaults(engine_addresses=False)
+    p_sec.add_argument(
         "--json-out", help="append one JSON record for the run to this file: per-verdict counts and every "
                            "finding, so a security pass leaves a machine-readable artifact in the report "
                            "instead of only console text (#195)",
@@ -454,6 +468,7 @@ def _execute(args: argparse.Namespace, api_key: str, json_file: Any = None) -> i
             return asyncio.run(cmd_secprobe(
                 args.base_url, request_timeout=args.probe_timeout, verify=not args.insecure,
                 extra_paths=tuple(args.extra_paths), head_pass=args.head_pass, json_file=json_file,
+                admin_token=args.admin_token, engine_addresses=args.engine_addresses,
             ))
         return asyncio.run(_run(args, api_key, json_file))
     except KeyboardInterrupt:

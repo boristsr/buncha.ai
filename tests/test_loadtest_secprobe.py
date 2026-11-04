@@ -24,6 +24,7 @@ import asyncio
 import io
 import json
 import pathlib
+import socket
 import sys
 
 import httpx
@@ -44,8 +45,10 @@ from scripts.loadtest.secprobe import (  # noqa: E402
     PUBLIC_PAGES,
     SCRAPER_PATHS,
     STATIC_TRAVERSALS,
+    AddressRow,
     ProbeRow,
     classify,
+    classify_engine_address,
     cmd_secprobe,
     headers_missing,
 )
@@ -473,3 +476,161 @@ def test_the_checklist_points_at_the_command_rather_than_at_curl_lines():
     assert "secprobe" in readme and "no client key" in readme.lower()
     agents = (_ROOT / "AGENTS.md").read_text(encoding="utf-8")
     assert "secprobe" in agents, "the load tool's own-fleet rule must name the exempt mode"
+    assert "--engine-addresses" in readme and "--engine-addresses" in agents, \
+        "#289's pass has to be documented where the mode is documented"
+
+
+# --------------------------------------------------------------------------- stored engine addresses (#289)
+MOVED_HOST = "engine.moved.test"
+OK_HOST = "engine.ok.test"
+
+
+def _patch_dns(monkeypatch, answers: dict[str, str]) -> None:
+    """One resolver for both readers: the tool's own lookup and the policy classifier.
+
+    An unknown name fails rather than reaching a real resolver, which is also what keeps a run of these
+    tests off the network.
+    """
+    def fake(host: str, port: int = 0, **kwargs: object) -> list[object]:
+        if host not in answers:
+            raise socket.gaierror(f"no answer for {host}")
+        return [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", (answers[host], port))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake)
+
+
+def _fleet_handler(token: str, *, allow_private: bool = True, switched_off: bool = False):
+    """A deployment whose battery is clean and whose admin API answers the two reads the pass makes.
+
+    `switched_off` is #277's marker on one row, to check that a run prints the router's own verdict
+    beside this machine's rather than overwriting it.
+    """
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.raw_path.decode("ascii").split("?")[0]
+        hardening = _router_headers(path)
+        authorized = request.headers.get("authorization") == f"Bearer {token}"
+        if path == "/admin/api/v1/settings" and authorized:
+            return httpx.Response(200, json={"allow_private_engine_urls": allow_private},
+                                  headers=hardening)
+        if path == "/admin/api/v1/servers" and authorized:
+            return httpx.Response(200, json=[
+                {"id": 1, "name": "moved", "connect_mode": "direct",
+                 "engine_url": f"http://{MOVED_HOST}:8080",
+                 "disabled_by_guard": "engine_address" if switched_off else None,
+                 "guard_reason": "resolves to a blocked address (169.254.169.254)"
+                                 if switched_off else None},
+                {"id": 2, "name": "healthy", "connect_mode": "direct",
+                 "engine_url": f"http://{OK_HOST}:8080", "disabled_by_guard": None},
+                {"id": 3, "name": "tunnelled", "connect_mode": "tunnel",
+                 "engine_url": f"http://{MOVED_HOST}:8080", "disabled_by_guard": None},
+            ], headers=hardening)
+        return _router_handler(request)
+
+    return handler
+
+
+def test_a_direct_host_that_moved_into_the_metadata_range_is_a_finding(capsys, monkeypatch):
+    """The #289 exposure, readable from outside the router: the row still routes, the answer is bad.
+
+    The tunnel row is not classified at all (#283: that URL is dialed on the engine's machine), which is
+    why two rows are checked rather than three.
+    """
+    _patch_dns(monkeypatch, {MOVED_HOST: "169.254.169.254", OK_HOST: "8.8.8.8"})
+    code, text = _run(_fleet_handler("adm"), admin_token="adm", engine_addresses=True)
+
+    assert code == 2, text
+    record = json.loads(text)
+    assert record["engine_addresses"]["checked"] == 2
+    assert [f["verdict"] for f in record["engine_addresses"]["findings"]] == ["blocked"]
+    assert record["engine_addresses"]["verdicts"] == {"allowed": 1, "blocked": 1}
+    report = capsys.readouterr().out
+    assert "--- stored engine addresses (#289) ---" in report
+    assert "169.254.169.254" in report and "RESULT: FAIL" in report
+
+
+def test_a_private_host_is_only_a_finding_when_the_router_says_private_is_forbidden(monkeypatch):
+    """The pass asks the router which question to ask, instead of assuming the shipped default.
+
+    Same host, two switch values: permitted while `allow_private_engine_urls` is on, forbidden with it
+    off — the same `allow_private` the router's own pass hands the classifier.
+    """
+    _patch_dns(monkeypatch, {MOVED_HOST: "192.168.1.40", OK_HOST: "8.8.8.8"})
+
+    permitted = json.loads(_run(_fleet_handler("adm", allow_private=True), admin_token="adm",
+                                engine_addresses=True)[1])
+    assert permitted["engine_addresses"]["findings"] == []
+
+    forbidden = json.loads(_run(_fleet_handler("adm", allow_private=False), admin_token="adm",
+                                engine_addresses=True)[1])
+    assert [f["verdict"] for f in forbidden["engine_addresses"]["findings"]] == ["private-forbidden"]
+
+
+def test_a_host_that_answers_nothing_is_reported_and_is_not_a_finding(capsys, monkeypatch):
+    """A resolver outage is availability, not exposure — the rule the router's own pass applies."""
+    _patch_dns(monkeypatch, {OK_HOST: "8.8.8.8"})
+    code, text = _run(_fleet_handler("adm"), admin_token="adm", engine_addresses=True)
+
+    assert code == 0, text
+    record = json.loads(text)
+    assert record["engine_addresses"]["verdicts"] == {"allowed": 1, "unresolved": 1}
+    assert record["engine_addresses"]["findings"] == []
+    assert "unresolved" in capsys.readouterr().out
+
+
+def test_the_router_marked_it_and_this_machine_cannot_see_it(capsys, monkeypatch):
+    """Where the two resolvers disagree, the report prints both instead of declaring a clean fleet.
+
+    The router's answer is the one routing obeys, so "allowed from here" alone would read as a pass on a
+    server the fleet has already stopped.
+    """
+    _patch_dns(monkeypatch, {MOVED_HOST: "8.8.8.8", OK_HOST: "8.8.8.8"})
+    code, text = _run(_fleet_handler("adm", switched_off=True), admin_token="adm",
+                      engine_addresses=True)
+
+    assert code == 0, text
+    record = json.loads(text)
+    assert record["engine_addresses"]["verdicts"] == {"allowed": 1, "router-marked": 1}
+    report = capsys.readouterr().out
+    assert "engine_address" in report and "routing obeys" in report
+
+
+def test_a_pass_asked_without_a_token_fails_and_says_why(capsys):
+    """Asking for the pass and not being able to run it is not a clean line in the report (#195)."""
+    code, text = _run(_router_handler, engine_addresses=True)
+
+    assert code == 2, text
+    record = json.loads(text)
+    assert "admin token" in record["engine_addresses"]["skipped"]
+    assert record["engine_addresses"]["checked"] == 0
+    report = capsys.readouterr().out
+    assert "SKIPPED" in report and "did not run" in report
+
+
+def test_the_classifier_is_the_routers_own_predicate_not_a_second_definition_of_forbidden():
+    """The tool asks `engine_address_verdict`, so a policy change cannot leave the report behind."""
+    _server = {"id": 1, "name": "s", "connect_mode": "direct",
+               "engine_url": "http://169.254.169.254/x", "disabled_by_guard": None}
+    row = classify_engine_address(_server, allow_private=True)
+    assert isinstance(row, AddressRow) and row.verdict == "blocked"
+    assert row.finding and "169.254.169.254" in row.detail
+    assert classify_engine_address(
+        {"id": 2, "name": "t", "connect_mode": "tunnel", "engine_url": "http://x.test"},
+        allow_private=True) is None
+
+
+def test_engine_addresses_is_a_secprobe_flag_and_carries_the_token(monkeypatch):
+    """The flag exists, defaults off, and the token reaches the command (#289 scope 7)."""
+    args = run_module._build_parser().parse_args(
+        ["secprobe", "--base-url", "http://127.0.0.1:9", "--engine-addresses",
+         "--admin-token", "tok"])
+    assert args.engine_addresses is True and args.admin_token == "tok"
+
+    seen: dict[str, object] = {}
+
+    async def fake(*_args: object, **kwargs: object) -> int:
+        seen.update(kwargs)
+        return 0
+
+    monkeypatch.setattr(run_module, "cmd_secprobe", fake)
+    assert run_module.main(["secprobe", "--engine-addresses", "--admin-token", "tok"]) == 0
+    assert seen["engine_addresses"] is True and seen["admin_token"] == "tok"

@@ -37,17 +37,31 @@ What a run answers, per path:
                     read as a pass
 
 Exit codes: 0 clean, 2 findings, 1 the instance could not be reached at all.
+
+`--engine-addresses` (#289) adds one more pass, and it is the only part of this mode that needs an
+admin token: the run reads the fleet through `GET /admin/api/v1/servers` plus the switch through
+`GET /admin/api/v1/settings` (both GETs, nothing written) and classifies every **direct** server's
+stored engine host with the same `engine_address_verdict` the router asks on its health cycle. That is
+the reading that comes *before* a disabling — a host whose DNS answer has moved into the metadata range
+shows up here while the server is still routing, which is the whole value of asking outside the router.
+The lookup is this machine's, so the report prints what was seen here beside what the router marked the
+row with, and a run without the token prints that the pass was skipped rather than printing nothing.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import re
+import socket
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 
+from llm_router.models import GUARD_ENGINE_ADDRESS
+from llm_router.proxy.ssrf import engine_address_verdict
 from llm_router.security_headers import CSP_HEADER, csp_absent, required_headers
 
 from .commands import _col, _header
@@ -177,6 +191,135 @@ class ProbeRow:
     @property
     def finding(self) -> bool:
         return self.verdict in FINDING_VERDICTS
+
+
+# --------------------------------------------------------------------------- stored engine addresses (#289)
+# The engine-address policy is asked in three places: where a URL is saved, on the router's health
+# cycle since #289, and here — the same classifier, run from the machine doing the security pass, over
+# the fleet the admin API reports. This is the reading that comes *before* a disabling: a host whose
+# DNS answer has moved somewhere forbidden shows up as a row in the report while the server is still
+# routing, which is the point of asking the question outside the router.
+#
+# The lookup is made from here, so where the deployment resolves differently from this machine the two
+# answers differ. The row therefore prints both what this machine saw and what the router marked the
+# row with, and never claims to know the router's resolver. Each row costs two lookups — the policy's
+# answer through the router's own predicate, then the addresses to print — which a pass that runs once
+# can afford and which keeps this from being a second definition of what a forbidden address is.
+ADDRESS_FINDING_VERDICTS = frozenset({"blocked", "private-forbidden"})
+
+
+@dataclass(frozen=True)
+class AddressRow:
+    """One direct server's stored engine host, classified against the policy the router runs."""
+
+    server_id: int
+    server_name: str
+    host: str
+    verdict: str
+    detail: str = ""
+
+    @property
+    def finding(self) -> bool:
+        return self.verdict in ADDRESS_FINDING_VERDICTS
+
+
+def _answers_from_here(url: str) -> list[str]:
+    """What this machine's resolver answers for the URL's host; [] when it answers nothing."""
+    parsed = urlparse(url)
+    if not parsed.hostname:
+        return []
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    try:
+        infos = socket.getaddrinfo(parsed.hostname, port, proto=socket.IPPROTO_TCP)
+    except OSError:
+        return []
+    return sorted({str(info[4][0]) for info in infos})
+
+
+def classify_engine_address(server: Mapping[str, Any], *, allow_private: bool) -> AddressRow | None:
+    """One row of `GET /admin/api/v1/servers`, read against the engine-address policy.
+
+    None is returned for a row this pass has no business classifying: a tunnel server's `engine_url` is
+    dialed by the agent on the engine's own machine (#283), so an address verdict about it describes
+    nothing the router sends — reporting one would be a finding about a machine this router never dials.
+
+    A host that answers no address is `unresolved` and is **not** a finding, the same rule the router's
+    own pass applies (#289): a resolver outage is an availability event, and calling it a policy failure
+    would report a fleet as exposed because the laptop running the pass has no DNS.
+    """
+    server_id = int(server.get("id") or 0)
+    name = str(server.get("name") or "?")
+    if server.get("connect_mode") != "direct":
+        return None
+    url = str(server.get("engine_url") or "")
+    host = urlparse(url).hostname or ""
+    guard = server.get("disabled_by_guard")
+    verdict = engine_address_verdict(url, allow_private=allow_private)
+    if verdict is not None:
+        marked = (
+            f" — the router has already taken it out of rotation ({guard}, {server.get('guard_reason')})"
+            if guard == GUARD_ENGINE_ADDRESS else ""
+        )
+        return AddressRow(
+            server_id, name, host,
+            "blocked" if verdict.tier == "blocked" else "private-forbidden",
+            verdict.reason + marked,
+        )
+    answers = _answers_from_here(url)
+    if not answers:
+        return AddressRow(server_id, name, host, "unresolved",
+                          "this machine's resolver answered nothing for it")
+    if guard == GUARD_ENGINE_ADDRESS:
+        # The two resolvers disagree, and the router's is the one routing obeys: printing this is the
+        # case a report must not hide, because "allowed from here" alone would read as a clean pass on
+        # a server the fleet has already stopped.
+        return AddressRow(
+            server_id, name, host, "router-marked",
+            f"allowed from here ({', '.join(answers[:3])}), but the router marked it {guard} (#289): "
+            f"{server.get('guard_reason') or 'its resolver answers differently'} — that answer is the "
+            "one routing obeys",
+        )
+    return AddressRow(server_id, name, host, "allowed", ", ".join(answers[:3]))
+
+
+async def engine_address_pass(
+    http: httpx.AsyncClient, *, admin_token: str
+) -> tuple[list[AddressRow], str | None]:
+    """Read the fleet through the admin API and classify its stored direct engine hosts.
+
+    Returns the rows, or `([], reason)` when the pass could not run — a pass that did not happen is
+    reported as such rather than as an empty list, which is #195's rule that a skipped check must not
+    read as a pass.
+
+    Two GETs: `/settings` for the switch the question depends on (assuming the default would make the
+    pass answer a different question than the router is answering) and `/servers` for the stored URLs.
+    Both are reads, so this stays inside the mode's no-load rule: no inference, no writes, no queue.
+    """
+    headers = {"Authorization": f"Bearer {admin_token}"}
+    settings = await http.get("/admin/api/v1/settings", headers=headers)
+    if settings.status_code != 200:
+        return [], f"GET /admin/api/v1/settings answered {settings.status_code}"
+    policy = settings.json()
+    if not isinstance(policy, Mapping):
+        return [], "GET /admin/api/v1/settings did not answer a settings object"
+    allow_private = bool(policy.get("allow_private_engine_urls", True))
+
+    servers = await http.get("/admin/api/v1/servers", headers=headers)
+    if servers.status_code != 200:
+        return [], f"GET /admin/api/v1/servers answered {servers.status_code}"
+    payload = servers.json()
+    if not isinstance(payload, list):
+        return [], "GET /admin/api/v1/servers did not answer a list"
+
+    rows: list[AddressRow] = []
+    for server in payload:
+        if isinstance(server, Mapping):
+            row = await asyncio.to_thread(
+                classify_engine_address, server, allow_private=allow_private
+            )
+            if row is not None:
+                rows.append(row)
+    return rows, None
 
 
 def _body_text(content: bytes) -> str:
@@ -333,6 +476,8 @@ async def cmd_secprobe(
     head_pass: bool = True,
     json_file: Any = None,
     transport: httpx.AsyncBaseTransport | None = None,
+    admin_token: str | None = None,
+    engine_addresses: bool = False,
 ) -> int:
     """Run the battery against a live instance, print the report, return the exit code.
 
@@ -343,25 +488,38 @@ async def cmd_secprobe(
     scraper = list(SCRAPER_PATHS) + [p for p in extra_paths if p not in SCRAPER_PATHS]
     pages = list(PUBLIC_PAGES) + list(ADMIN_PAGES_UNAUTH)
     controls = [p for p, _ in CONTROLS]
-    _header(
-        f"Security probe — {base_url}",
-        ["the scraper's path battery: env files, git metadata, credential homes, config files, "
-         "the SQLite database, plus percent-encoded traversal out of /static",
-         "the disclosure path /.well-known/security.txt — a 200 is allowed there only when the "
-         "operator set security_contact (#281), and then only with a security.txt body",
-         "every public page and every admin page as an unauthenticated visitor sees it",
-         "control paths that must answer as themselves, so a proxy that 404s everything cannot "
-         "read as a clean pass",
-         "the browser-facing hardening headers #281, on every response this run sees — including the "
-         "refusals, where a proxy's own 404 page answers with none of them",
-         "error envelopes scanned for traceback frames and absolute paths, not only for file contents"],
-        ["no client key is used and no inference is requested: GET and HEAD only (#195), which is why "
+    features = [
+        "the scraper's path battery: env files, git metadata, credential homes, config files, "
+        "the SQLite database, plus percent-encoded traversal out of /static",
+        "the disclosure path /.well-known/security.txt — a 200 is allowed there only when the "
+        "operator set security_contact (#281), and then only with a security.txt body",
+        "every public page and every admin page as an unauthenticated visitor sees it",
+        "control paths that must answer as themselves, so a proxy that 404s everything cannot "
+        "read as a clean pass",
+        "the browser-facing hardening headers #281, on every response this run sees — including the "
+        "refusals, where a proxy's own 404 page answers with none of them",
+        "error envelopes scanned for traceback frames and absolute paths, not only for file contents",
+    ]
+    did = [
+        "no client key is used and no inference is requested: GET and HEAD only (#195), which is why "
          "this mode is exempt from the load tool's own-fleet rule (AGENTS.md)",
-         "a finding is a non-zero exit AND a row in this report, so a security pass that was skipped "
+        "a finding is a non-zero exit AND a row in this report, so a security pass that was skipped "
          "or could not reach the instance is visible in the run's record (#195 comment 5303)",
-         "what this cannot prove: that the app has no other route serving a file. That half is the "
-         "pytest battery, which plants a sentinel .env and searches every body for it"],
-    )
+        "what this cannot prove: that the app has no other route serving a file. That half is the "
+         "pytest battery, which plants a sentinel .env and searches every body for it",
+    ]
+    if engine_addresses:
+        features.append(
+            "the stored engine addresses of every direct server (#289): the same policy the router "
+            "asks on its health cycle, asked here from this machine's resolver, so a host whose DNS "
+            "answer has moved is visible in the report before it becomes a disabling"
+        )
+        did.append(
+            "the address pass reads GET /admin/api/v1/settings and /servers with an admin token and "
+            "writes nothing; its lookup is this machine's, so a row prints both what was seen here and "
+            "what the router marked, and a run without that token says it was skipped"
+        )
+    _header(f"Security probe — {base_url}", features, did)
     print(f"  base URL: {base_url}")
     print(f"  paths: {len(scraper)} scraper + {len(STATIC_TRAVERSALS)} traversal + {len(pages)} pages"
           f" + {len(controls)} controls" + (f" + {len(extra_paths)} extra" if extra_paths else ""))
@@ -419,7 +577,31 @@ async def cmd_secprobe(
                 print(f"  {_col(str(row.status) if row.status else 'ERR', 4)}  {_col(row.verdict, 15)}  "
                       f"{_col(path, 40)}  {row.detail}")
 
+        address_rows: list[AddressRow] = []
+        address_skip: str | None = None
+        if engine_addresses:
+            print("\n--- stored engine addresses (#289) ---")
+            if not admin_token:
+                address_skip = "no admin token supplied"
+                print("  SKIPPED: this pass reads GET /admin/api/v1/servers and "
+                      "/admin/api/v1/settings, so it needs --admin-token (or "
+                      "LLM_ROUTER_ADMIN_TOKEN). A skipped pass is not a pass: nothing here says the "
+                      "fleet's engine hosts are where the policy expects them.")
+            else:
+                address_rows, address_skip = await engine_address_pass(http, admin_token=admin_token)
+                if address_skip:
+                    print(f"  SKIPPED: {address_skip} — the fleet's engine hosts were not checked.")
+                for row in address_rows:
+                    print(f"  {_col(row.verdict, 16)}  {_col(row.server_name, 24)}  "
+                          f"{_col(row.host, 28)}  {row.detail}")
+                allowed = sum(1 for r in address_rows if r.verdict == "allowed")
+                print(f"  checked: {len(address_rows)} direct server(s)   allowed from here: {allowed}")
+
     findings = [r for r in rows if r.finding]
+    address_findings = [r for r in address_rows if r.finding]
+    # A pass that was *asked for* and could not run is itself a failure to check, not a clean line in
+    # the report (#195 comment 5303: a skipped pass must not read as a pass).
+    address_missing = engine_addresses and address_skip is not None
     by_verdict: dict[str, int] = {}
     for row in rows:
         by_verdict[row.verdict] = by_verdict.get(row.verdict, 0) + 1
@@ -427,16 +609,36 @@ async def cmd_secprobe(
     print("\n--- security summary ---")
     print(f"  requests: {len(rows)}   paths: {len({r.path for r in rows})}")
     print("  verdicts: " + "  ".join(f"{v}={n}" for v, n in sorted(by_verdict.items())))
-    if findings:
-        print(f"  findings: {len(findings)}")
+    by_address: dict[str, int] = {}
+    for row in address_rows:
+        by_address[row.verdict] = by_address.get(row.verdict, 0) + 1
+    if engine_addresses:
+        counted = "  ".join(f"{v}={n}" for v, n in sorted(by_address.items()))
+        print(f"  engine addresses (#289): {len(address_rows)} direct server(s) checked"
+              + (f"   {counted}" if counted else "")
+              + (f"   skipped: {address_skip}" if address_skip else ""))
+    if findings or address_findings or address_missing:
+        print(f"  findings: {len(findings) + len(address_findings)}"
+              + ("   address pass: incomplete" if address_missing else ""))
         for row in findings:
             print(f"    {row.method} {row.path} -> {row.status} {row.verdict} [{row.detail}]")
-        print("  RESULT: FAIL — see the rows above; a security pass that finds something is not a pass")
+        for row in address_findings:
+            print(f"    server #{row.server_id} '{row.server_name}' host {row.host} -> "
+                  f"{row.verdict} [{row.detail}]")
+        if address_missing and not findings and not address_findings:
+            print("  RESULT: FAIL — the address pass you asked for did not run, and a check that did "
+                  "not happen is not a pass (#195). Supply --admin-token, or drop --engine-addresses.")
+        else:
+            print("  RESULT: FAIL — see the rows above; a security pass that finds something is not a "
+                  "pass")
         exit_code = 2
     else:
         print("  findings: 0")
         print("  RESULT: PASS — no path served a config file, no envelope disclosed a path. The app-level "
-              "guarantee is pinned by tests/test_env_probe_hardening.py (#195).")
+              "guarantee is pinned by tests/test_env_probe_hardening.py (#195)."
+              + (" An address pass that was skipped would have said so above; a pass that ran and found "
+                 "nothing says the stored hosts answer where the policy permits, as seen from here."
+                 if engine_addresses else ""))
         exit_code = 0
 
     if json_file is not None:
@@ -452,6 +654,19 @@ async def cmd_secprobe(
             ],
             "result": "PASS" if exit_code == 0 else "FAIL",
         }
+        if engine_addresses:
+            # Recorded even when the pass was skipped, with the reason, so an artifact cannot look like
+            # a clean run of a check that never ran (#195 comment 5303).
+            record["engine_addresses"] = {
+                "checked": len(address_rows),
+                "verdicts": by_address,
+                "skipped": address_skip,
+                "findings": [
+                    {"server_id": r.server_id, "server_name": r.server_name, "host": r.host,
+                     "verdict": r.verdict, "detail": r.detail}
+                    for r in address_findings
+                ],
+            }
         json_file.write(json.dumps(record) + "\n")
         json_file.flush()
     return exit_code

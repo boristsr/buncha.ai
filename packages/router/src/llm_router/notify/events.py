@@ -40,8 +40,15 @@ delivers them:
   owner as well as to whoever moved the switch, and the settings response reaches only one of them.
 - ``engine_guard_released``: putting that switch back on put one of those servers back (#277). Only
   the servers the guard had stopped travel on this event, never one a person had switched off.
+- ``engine_address_blocked``: the health cycle resolved a stored direct-mode server's engine host to
+  an address this router has never permitted — the always-blocked metadata set, or the private tier
+  while the switch is off — and took the server out of rotation (#289). Nothing about the stored URL or
+  the settings row changed; the DNS answer did. There is deliberately no release event beside it: the
+  guard does not re-enable (#194), and the switch going back on must not sweep a moved address into
+  rotation either, so the stop is the whole announcement and the payload carries the fix.
 
-Neither of the pair above has a mute setting, like ``account_deleted`` and the account events: they
+None of the three engine-guard events above has a mute setting, like ``account_deleted`` and the
+account events: they
 announce a protection being put on or taken off a live fleet, which is not something an operator can
 silence per event type.
 
@@ -537,4 +544,49 @@ class EngineGuardReleased:
         return (
             f"Server '{self.server_name}' back in routing: {self.actor_name} restored the "
             "private-engine URL switch (#277)"
+        )
+
+
+@dataclass(frozen=True)
+class EngineAddressBlocked:
+    """One server left routing because its engine address **moved** somewhere forbidden (#289).
+
+    #277's event says a policy changed and this row is now on the wrong side of it. This one says the
+    opposite: nothing about the settings row or the stored URL changed, and the DNS answer did. A host
+    that resolved to a permitted address when the row was saved can later answer with the link-local
+    metadata range, and until this ticket the router kept dialing it — the always-blocked tier was only
+    ever consulted at save time, which #277's module named as the remaining hole.
+
+    There is deliberately no release event to pair with this one. #277's undo is visible because the
+    switch that stopped a row also puts it back; nothing puts a moved-address row back — the guard does
+    not re-enable (#194), and the switch going on must not sweep it into rotation either. So the stop
+    is the whole announcement, and the fix is in its payload: re-point the URL at the engine's real
+    address, then enable the server. The address is named rather than the URL, as above.
+    """
+
+    server_id: int
+    server_name: str
+    reason: str
+    actor_name: str = "the router's health cycle"
+
+    @property
+    def event_name(self) -> str:
+        return "engine_address_blocked"
+
+    def payload(self) -> dict[str, object]:
+        return {
+            "server_id": self.server_id,
+            "server_name": self.server_name,
+            "actor_name": self.actor_name,
+            "reason": self.reason,
+            # The switch cannot help here: an always-blocked answer is forbidden whatever it says, and
+            # a private answer only stops being forbidden if the switch goes back on and the owner then
+            # enables the row. So the sentence names both the re-point and the enable.
+            "fix": "re-point the engine URL at the engine's real address, then enable the server",
+        }
+
+    def headline(self) -> str:
+        return (
+            f"Server '{self.server_name}' taken out of routing by {self.actor_name}: {self.reason} "
+            "and it will not come back by itself (#289)"
         )

@@ -756,7 +756,9 @@ def test_the_marker_column_is_nullable_and_carries_no_default():
     nullable with no server_default.
     """
     migrations = list((REPO / "packages" / "router" / "alembic" / "versions").glob("*.py"))
-    this = [m for m in migrations if "disabled_by_guard" in m.read_text(encoding="utf-8")]
+    # Match the column's **definition**, not the word: #289's revision explains its own marker by
+    # naming this column in prose, and a docstring mention is not a second ALTER of the same column.
+    this = [m for m in migrations if "sa.Column('disabled_by_guard'" in m.read_text(encoding="utf-8")]
     assert len(this) == 1, "the column is added by exactly one revision"
     text = this[0].read_text(encoding="utf-8")
     assert "nullable=True" in text and "server_default" not in text

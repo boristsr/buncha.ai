@@ -913,7 +913,43 @@ dials nothing at its `engine_url`; the agent dials it, on the engine's own machi
 The pass asks only the switch's question, on purpose. A stored URL that fails the guard for some
 *other* reason — a metadata address, credentials in the URL (#275), an address the transport cannot
 parse (#260), a host that no longer resolves — was never forbidden by this switch, so it is not
-blamed on it and not moved. Re-checking on the dial path is #289.
+blamed on it and not moved.
+
+**The address is asked again on the health cycle (#289).** A stored host can move underneath its row:
+a name that resolved to a LAN address when the row was saved can answer with `169.254.169.254` a month
+later, and no settings write notices, because nothing about the settings row or the stored URL
+changed. Since #289 the health cycle re-runs the guard for every **enabled, not-deleted `direct`** row
+before it probes anything — including a row already `degraded`, since an unreachable engine is still an
+address the policy has to be asked about — one lookup per row per `health_check_interval_s`, made in a
+worker thread, and none on the request path, where the same lookup would be paid per request for a fact
+that moves at most a few times a day. It asks through the same classifier the save path uses, so the two
+cannot disagree about what an address is, and it asks **both tiers**: an answer in the always-blocked set
+leaves routing whatever the switch says, and a private one only while the switch forbids it. The row is
+marked `disabled_by_guard = engine_address` and `guard_reason` records the sentence the verdict made
+(`resolves to a blocked address (169.254.169.254)`); `engine_address_guard_stopped` is logged with the
+tier and the address, `engine_address_blocked` is emitted so the owner hears it, and the card badges
+`address off` with that address in its tooltip — read from the row, never looked up at render time
+(#284's rule that a page render pays no DNS).
+
+Nothing puts such a row back by itself. The guard does not re-enable (#194), and the switch going on
+does not claim it either: #277's release pass reads only `private_engine_urls` rows, because sweeping a
+moved-address row into rotation whenever somebody turned a switch on is how a metadata endpoint gets
+dialled again. The way back is to re-point `engine_url` and then the owner enables it, which clears the
+marker and the reason; while the address is still forbidden, all three enable surfaces answer `409`,
+and with the switch **on** they still refuse an always-blocked address.
+
+**A host that fails to resolve is not a verdict.** DNS going away is availability, and that is the same
+cycle's existing story — `health_probe_failed`, then `degraded` after the threshold — so a resolver
+outage darkens nothing rather than reporting a healthy fleet as exposed. A **tunnel** row is never
+looked at (the agent dials its URL on the engine's own machine, #283), a row a person had switched off
+keeps its own cause rather than taking the guard's, a tombstoned row is gone, and a parked owner's row
+is not visited at all (#292).
+
+The name is the risk, so a host you do not control is worth storing as an address: a literal IP cannot
+be re-pointed by somebody else's DNS, while a name can, and #289 then refuses the row rather than
+dialling whatever it now means. `scripts/loadtest secprobe --engine-addresses` (#195) reads the fleet
+through the admin API and reports which stored direct hosts resolve somewhere forbidden **from the
+machine running the pass**, so the exposure is readable before it becomes a disabling.
 
 The protection is that settings are **admin-only** — `PUT /settings` requires an admin principal, and a dedicated
 operator token (the least-privilege pattern in `AGENTS.md`) is blocked from users, settings and

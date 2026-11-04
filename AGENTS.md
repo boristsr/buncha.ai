@@ -96,8 +96,10 @@ Pick the mode by the question being asked, not by how hard you want to push:
   is unseeded so a soak samples the machine instead of replaying one draw.
 - **Put load only on fleets you own.** `secprobe` (#195) is the exception: it needs no credential and sends
   GET and HEAD only, so it produces no queue pressure and no engine work — that is what lets the security
-  pass run against a deployment you administer but have no reason to load. It is still a probe of that
-  deployment's paths, so never run it against a server somebody else owns without their permission.
+  pass run against a deployment you administer but have no reason to load. Its `--engine-addresses` pass
+  (#289) does take an admin token, but only for two admin GETs and a local DNS lookup per stored host, so
+  it still asks nothing of an engine. It is still a probe of that deployment's paths, so never run it
+  against a server somebody else owns without their permission.
 - **Kill a run by pattern, never by port**: `pkill -f 'scripts.loadtest'`. `lsof -ti:8000 | xargs kill`
   matches every process holding a socket on that port — including the agent harness testing the router,
   which is how two OpenCode servers were lost on 2026-10-16. Kill the router's `-sTCP:LISTEN` socket

@@ -167,13 +167,27 @@ class ClientKey(SQLModel, table=True):
 
 
 # #277: why a server is out of rotation because a **policy** turned it off rather than a person.
-# Exactly one value today, and the sentence a card prints for it lives in `templates/servers.html`
-# beside the badge. The column exists so that lifting the policy can put back exactly the machines the
+# Two values, one per guard (#277's switch, #289's moved address), and the sentence a card prints for
+# each lives in `templates/servers.html` beside the badge. The column exists so that lifting the policy
+# can put back exactly the machines the
 # policy stopped: `enabled` alone cannot tell "the operator's switch turned this off" from "its owner
 # turned it off", and #194 says re-enabling is the owner's decision, so a blanket re-enable on the way
 # back would spend other people's machines on their behalf. Nullable on #66's rule — a row written
 # before this column carries no guard verdict, which is the same as "nobody turned it off".
 GUARD_PRIVATE_ENGINE_URLS = "private_engine_urls"
+
+# #289: the second reason a policy takes a row out of rotation — the engine **address moved**.
+# The column above answers "the switch went off and this URL is in the private tier", which is a
+# decision about policy that gets undone when the switch goes back on. This value answers a different
+# fact: the host stored in `engine_url` still says the same thing, but what it resolves to *today* is
+# somewhere the guard has never permitted — a link-local or cloud-metadata address, a multicast or
+# unspecified one, or the private tier while the switch is off. DNS is the thing that changed, not the
+# settings row, so nothing gets to undo this on its own: #277's release pass puts back exactly the rows
+# its own switch stopped (`disabled_by_guard == private_engine_urls`), and sweeping a moved-address row
+# back in because somebody turned a switch on would put a metadata endpoint back in rotation. The row
+# comes back the way every other row does — its owner re-enables it, which clears the marker (#194).
+# Same rule as above: routing reads `enabled` and ignores this column, which is a cause.
+GUARD_ENGINE_ADDRESS = "engine_address"
 
 
 class Server(SQLModel, table=True):
@@ -239,12 +253,24 @@ class Server(SQLModel, table=True):
     # Manual on/off switch (#33): independent of health. A disabled server is never a routing
     # candidate even while its tunnel is connected or a probe reports it online.
     enabled: bool = True
-    # #277: which policy took this server out of rotation, or None when a person did. Set only by
+    # #277, #289: which policy took this server out of rotation, or None when a person did. Set by
     # `admin.engine_policy.reconcile_engine_urls` when `allow_private_engine_urls` goes off and the
-    # stored `engine_url` no longer passes the guard. Cleared when the policy lifts and the URL
-    # passes again, and by any enable the owner performs themselves. Not a second on/off switch:
-    # routing reads `enabled` and ignores this column, which is a cause, not a state.
+    # stored `engine_url` no longer passes the guard, and by `enforce_engine_addresses` when the
+    # health cycle resolves that host somewhere the guard forbids. Cleared when the switch lifts and
+    # the URL passes again, and by any enable the owner performs themselves — never by the address
+    # pass, which has no release (#194). Not a second on/off switch: routing reads `enabled` and
+    # ignores this column, which is a cause, not a state.
     disabled_by_guard: str | None = None
+    # The sentence the guard that took this row out produced, kept so the card and the API can name
+    # **which** address the guard saw (#289: "resolves to a blocked address (169.254.169.254)"). The
+    # marker says who did it; without this the card could only say a guard did it and send the owner to
+    # work out what to re-point. Cleared with the marker, never read by routing, and never a second
+    # source of truth about the address: it is a record of the verdict the pass made at the moment it
+    # moved the row, not a live lookup — a page render must not pay for DNS, which is #284's rule for
+    # `insecure_transport`, and an answer that drifts between renders would describe the resolver
+    # rather than the decision. Nullable on #66's rule: rows written before #277 have no guard verdict
+    # either, and #277's rows have only the marker.
+    guard_reason: str | None = None
     # Offline backoff (#32): consecutive failed health probes since the last success, and the
     # wall-clock time before which the router will next retry the server. Drives the exponential
     # Retry-After returned for requests to models cached on this server while it is unavailable.

@@ -184,6 +184,10 @@ def _to_out(
         # URL is the reason" from "its owner turned it off" — the first returns when the switch
         # returns, the second only when the owner says so.
         disabled_by_guard=server.disabled_by_guard,
+        # #289: the sentence that caused it, so a scripted caller (and the card) can read the address
+        # the guard saw instead of working out what to re-point. Present whenever a guard moved the
+        # row; None when a person did, or when nobody knows who.
+        guard_reason=server.guard_reason,
     )
 
 

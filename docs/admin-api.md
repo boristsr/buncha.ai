@@ -366,14 +366,22 @@ server already enabled is a no-op and still applies its other fields, so a read-
 round trip (or a narrowing edit) keeps working. The server's owner, and only they, can enable it;
 the SSR switch refuses the same action with an error flash.
 
-**A second refusal on the same switch (#277).** Even its owner cannot enable a `direct` server whose
-`engine_url` resolves to a private or loopback address while `allow_private_engine_urls` is off:
-`POST /servers/{id}/enable`, a `PATCH` with `"enabled": true` and the SSR toggle all answer `409`
-naming both things to change (turn the switch back on, or re-point the engine URL). Otherwise the
-revocation the switch performed would be undone one card at a time. `GET /servers` says which one
-turned a row off through `disabled_by_guard`: `private_engine_urls` means the switch did, and the row
-returns by itself when the switch returns; `null` means a person did, and only that person can undo
-it.
+**A second refusal on the same switch (#277, widened by #289).** Even its owner cannot enable a
+`direct` server whose `engine_url` resolves to a private or loopback address while
+`allow_private_engine_urls` is off: `POST /servers/{id}/enable`, a `PATCH` with `"enabled": true` and
+the SSR toggle all answer `409` naming both things to change (turn the switch back on, or re-point the
+engine URL). Otherwise the revocation the switch performed would be undone one card at a time. #289
+adds the other half of the guard: an address that resolves into the **always-blocked** set is refused
+on the same three surfaces **whatever the switch says**, with a refusal naming the address and only the
+URL as the thing to change — a click must not be able to aim the router at a cloud-metadata endpoint.
+`GET /servers` says which one turned a row off through `disabled_by_guard`:
+`private_engine_urls` means the switch did, and the row returns by itself when the switch returns;
+`engine_address` means the health cycle resolved its host somewhere forbidden (#289), and **nothing
+brings it back by itself** — re-point `engine_url` and then the owner enables it, which clears the
+marker; `null` means a person did, and only that person can undo it. `guard_reason` carries the
+sentence the guard produced ("resolves to a blocked address (169.254.169.254)"), recorded when the row
+moved rather than re-resolved at read time, so a caller can see which address was meant without paying
+a lookup and without getting an answer that drifted between reads.
 
 **The rest of that authority (#243).** #194 settled one direction of one field; #243
 settles the rest, and the same rule is enforced on all three write surfaces — REST `PATCH`, the
@@ -1550,7 +1558,9 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   still happening. The engine-URL pair, `engine_guard_stopped` and `engine_guard_released` (#277), is
   the same case one step further: the switch that moves a machine out of routing is a global setting,
   so the owner of that machine is not the person editing it and has no page from which to mute the
-  notice about their own server. `account_deleted` is stricter still about *content*: it carries no username, only the
+  notice about their own server. `engine_address_blocked` (#289) joins them for the same reason and has
+  no release counterpart: the health cycle stopped the row because its host's DNS answer moved, nothing
+  that could unmute it knows about that move, and nothing puts the row back by itself. `account_deleted` is stricter still about *content*: it carries no username, only the
   servers that were shared (§2 of `docs/security.md`), because the account it describes has just been
   anonymized. Notification **secrets** are env-only
   by design — Gotify's `LLM_ROUTER_NOTIFY_GOTIFY_URL` / `_TOKEN` never become Setting rows and are

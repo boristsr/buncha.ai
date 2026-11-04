@@ -11,6 +11,11 @@ discovery. Liveness differs by mode:
 Either way, `health_failure_threshold` consecutive probe failures mark a server
 `degraded` (excluded from routing); the next success returns it to `online`. A single
 blip never flaps a server out of routing.
+
+Before any probe, the cycle re-runs the engine-address guard (#289): every direct row in rotation
+gets one DNS lookup and the same verdict the save-time guard would give it today, and a row whose
+address has moved somewhere policy forbids is taken out of rotation instead of dialed. See
+`admin.engine_policy.enforce_engine_addresses` for why it belongs here and not on the request path.
 """
 from __future__ import annotations
 
@@ -18,6 +23,7 @@ import asyncio
 
 from sqlmodel import select
 
+from ..admin.engine_policy import enforce_engine_addresses
 from ..config import get_settings
 from ..db import get_session_factory
 from ..logging_config import get_logger
@@ -52,6 +58,12 @@ async def health_check_cycle() -> None:
     probe (or a server that is disabled / whose tunnel is down and so is not probed) advances it,
     so requests to that server's cached models get a growing Retry-After until it recovers.
 
+    It also re-runs the engine-address guard (#289) before probing: a stored host can resolve
+    somewhere the save-time guard would have refused, and this is the only place that gets noticed.
+    That pass is tried and discarded here on purpose — a router that cannot resolve a name should keep
+    probing its engines rather than stop the cycle (#128's rule that one bad row must not abort the
+    rest).
+
     A server whose owner's account is deactivated or tombstoned is **not visited at all** (#292).
     That is a different thing from a disabled server: a manual switch-off is the engine's own
     unavailability, so its backoff should grow and tell clients to come back later — whereas an
@@ -63,6 +75,13 @@ async def health_check_cycle() -> None:
     """
     log = get_logger("health")
     threshold = get_settings().health_failure_threshold
+
+    # #289: the address guard, once per cycle, before anything is dialed. Broad on purpose for the
+    # same reason as the per-row catch below — a pass that cannot finish must not stop the probes.
+    try:
+        await enforce_engine_addresses()
+    except Exception as exc:  # pragma: no cover - defensive
+        log.warning("health_engine_address_guard_failed", error=str(exc))
 
     factory = get_session_factory()
     async with factory() as session:

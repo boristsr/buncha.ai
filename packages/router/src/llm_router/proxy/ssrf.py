@@ -37,6 +37,12 @@ its own leg, and refusing it would break those operators.
 
 Callers translate the raised :class:`ValueError` into the right surface (REST ``422``,
 SSR flash, or a skipped import row).
+
+The **address** half of this guard is not save-only: a stored host can move underneath its row, so
+:func:`engine_address_violation` re-asks it for every direct server on each health cycle (#289) and
+takes a server out of rotation when today's answer is somewhere policy forbids. The rest of what this
+function refuses — credentials (#275), a URL the transport cannot parse (#260) — is a defect in the
+stored string rather than in DNS, and stays a save-time refusal.
 """
 from __future__ import annotations
 
@@ -239,8 +245,9 @@ def policy_violation(url: str) -> str | None:
     returns None for anything it cannot classify, including a host that no longer resolves. A row
     whose DNS answer is gone is unreachable for a reason the health loop already reports.
 
-    A hostname is resolved here, which is the same lookup the save-time guard performs and the one
-    #289 is still deciding about on the dial path. This runs on a settings write, not on a request.
+    A hostname is resolved here, which is the same lookup the save-time guard performs and the same
+    lookup #289's health-cycle pass performs to answer the wider question — neither runs on the dial
+    path. This one runs on a settings write.
     """
     parsed = urlparse(url)
     if parsed.scheme not in ("http", "https") or parsed.username or parsed.password:
@@ -258,3 +265,77 @@ def policy_violation(url: str) -> str | None:
         if _address_tier(ip) == "private":
             return f"resolves to a private or loopback address ({ip})"
     return None
+
+
+@dataclass(frozen=True)
+class EngineAddressVerdict:
+    """#289: the one address in a stored engine URL that today's DNS puts outside the policy.
+
+    Returned by :func:`engine_address_verdict` rather than as a bare string because two callers need
+    two different things out of the same lookup: the health pass wants a sentence for the card and the
+    notification, and an enable needs to know **which** rule it is enforcing — an always-blocked answer
+    cannot be fixed by the switch while a private one can, and sending the operator to the wrong
+    control is worse than sending them to no control.
+
+    ``tier`` is :func:`_address_tier`'s vocabulary restricted to the two answers that are violations:
+    ``blocked`` for the always-blocked set, ``private`` for the private tier while the switch forbids
+    it. An address the policy permits produces no verdict at all, which is the common case.
+    """
+
+    tier: str
+    address: str
+
+    @property
+    def reason(self) -> str:
+        if self.tier == "blocked":
+            return f"resolves to a blocked address ({self.address})"
+        return f"resolves to a private or loopback address ({self.address})"
+
+
+def engine_address_verdict(url: str, *, allow_private: bool = True) -> EngineAddressVerdict | None:
+    """#289: does this stored URL resolve, **right now**, somewhere the router must not dial?
+
+    :func:`policy_violation` answers one narrow question for #277's switch — is an address in the
+    private/loopback tier — and says nothing about the always-blocked set on purpose, because the
+    switch did not stop that address and telling an owner it did would be a falsehood about why their
+    machine went dark. This is the wider question, and until now nothing asked it after the save: a
+    row stored while its host resolved somewhere permitted stays stored, and the host can then move
+    underneath it. The shape the ticket was written about is a name that used to be somebody's LAN and
+    now answers with the link-local metadata range, or with an address the operator never approved —
+    the router keeps dialing it, and only the save-time guard ever knew it was bad.
+
+    So both tiers are answered together here, with the switch's current value as the only input beyond
+    today's lookup, through the same :func:`_address_tier` the save path uses: the health cycle and the
+    door cannot disagree about what an address is.
+
+    A lookup that fails is **not** a verdict, exactly as above: DNS going away is an availability event
+    the health loop already reports (`health_probe_failed` leading to `degraded`), and calling it a
+    policy failure would take engines dark over a transient resolver outage. A malformed URL is None
+    too — its scheme, its credentials (#275) and its parseability (#260) belong to the save-time
+    refusal, and a row already in the database cannot be blamed on its address.
+    """
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or parsed.username or parsed.password:
+        return None
+    host = parsed.hostname
+    if not host:
+        return None
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    try:
+        infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
+    except socket.gaierror:
+        return None
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0])
+        tier = _address_tier(ip)
+        if tier == "blocked":
+            return EngineAddressVerdict(tier="blocked", address=str(ip))
+        if tier == "private" and not allow_private:
+            return EngineAddressVerdict(tier="private", address=str(ip))
+    return None
+
+
+def engine_address_violation(url: str, *, allow_private: bool = True) -> str | None:
+    """The same answer as :func:`engine_address_verdict`, in the one sentence a card or log prints."""
+    verdict = engine_address_verdict(url, allow_private=allow_private)
+    return None if verdict is None else verdict.reason

@@ -1,4 +1,4 @@
-"""#277: ``allow_private_engine_urls`` is a revocation switch, not only a save-time guard.
+"""#277 and #289: the engine-URL policy is enforced on the running fleet, not only where a URL is saved.
 
 The switch has always been read where an engine URL is **saved** (`validate_engine_url`), and
 nowhere else. So the sentence an operator reads before changing it — "setting it `false` closes
@@ -6,7 +6,10 @@ private/loopback engine URLs without a restart" (`docs/deployment.md`) — was f
 left every already-stored loopback engine dialable, `enabled`, `online` and routable, and a
 completion still returned 200 (measured, ticket comment 7178). Half of this ticket is that promise
 becoming true: the switch now re-reads the stored rows and takes the ones it forbids out of
-rotation.
+rotation. #289 is the half a settings write cannot see, which is the *address* a stored host resolves
+to: a row saved while its name answered with a permitted address stays saved, and DNS can move
+underneath it, so `enforce_engine_addresses` re-asks the guard once per health cycle — both tiers —
+and takes a moved row out of rotation.
 
 Why a marker column rather than flipping `enabled` both ways. Lifting the switch has to put back
 exactly the machines **it** stopped. `enabled` alone cannot tell "this switch took it off" from
@@ -15,6 +18,12 @@ re-enable would spend other people's hardware on their behalf, which is precisel
 to stop. `Server.disabled_by_guard` records the *cause*, so a release is an un-apply of the
 router's own action rather than a new policy decision. It is a cause, not a second on/off switch:
 routing reads `enabled` and never reads this column.
+
+The two causes are kept apart on purpose. #277's marker means "the switch took this, and the switch
+puts it back"; #289's means "the address moved, and nothing puts this back by itself". A release pass
+that swept moved-address rows in whenever the switch went on would put a cloud-metadata endpoint back
+into rotation, so the release pass reads only `private_engine_urls` rows and a moved-address row waits
+for its owner to re-enable it (#194).
 
 What this pass deliberately does **not** touch:
 
@@ -25,11 +34,12 @@ What this pass deliberately does **not** touch:
 * **rows whose owner account is parked** — #292's rule, applied to this path too: releasing a
   server is putting load on a machine whose owner is locked out of their own administration, so
   the release waits and a reactivation plus the owner's own switch brings it back;
-* **URLs that fail the guard for some other reason** — a metadata address, credentials (#275), an
-  address the transport cannot parse (#260), a host that does not resolve. `policy_violation`
-  answers only the switch's question, so a row is never blamed on the switch for a defect the
-  switch never forbade. The always-blocked tier is a different hole and stays #289's, which is
-  about re-checking on the dial path.
+* **URLs that fail the save-time guard for some other reason** — credentials (#275), an address the
+  transport cannot parse (#260), a host that does not resolve. `policy_violation` answers only the
+  switch's question, so a row is never blamed on the switch for a defect the switch never forbade.
+  #289's pass answers the address question instead, including the always-blocked tier the save path
+  refuses and nothing else ever consulted; a lookup that fails is an availability event rather than a
+  policy verdict, so a resolver outage darkens nothing.
 
 Nothing here is a per-server audit row. #243 D records *an administrator acting on somebody
 else's server*; this is a policy applying to the fleet, and the audited act is the settings write.
@@ -38,6 +48,7 @@ server card says which guard left it off.
 """
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field
 
 from sqlmodel import select
@@ -46,10 +57,14 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from ..config import get_settings
 from ..db import get_session_factory
 from ..logging_config import get_logger
-from ..models import GUARD_PRIVATE_ENGINE_URLS, ConnectMode, Server
-from ..notify import EngineGuardReleased, EngineGuardStopped, emit
+from ..models import GUARD_ENGINE_ADDRESS, GUARD_PRIVATE_ENGINE_URLS, ConnectMode, Server
+from ..notify import EngineAddressBlocked, EngineGuardReleased, EngineGuardStopped, emit
 from ..proxy.eligibility import inactive_owner_ids
-from ..proxy.ssrf import policy_violation, validate_engine_url
+from ..proxy.ssrf import (
+    engine_address_verdict,
+    policy_violation,
+    validate_engine_url,
+)
 
 # The one setting this module reacts to. Named here, not read from `settings_runtime`, so this
 # module stays a leaf: `settings_runtime` imports it (lazily) and must not import it back.
@@ -181,6 +196,7 @@ async def reconcile_engine_urls(*, actor_name: str = "the router") -> GuardRepor
                 if violation is not None and server.enabled:
                     server.enabled = False
                     server.disabled_by_guard = GUARD_PRIVATE_ENGINE_URLS
+                    server.guard_reason = violation
                     db.add(server)
                     row = GuardRow(server_id=server.id or 0, server_name=server.name, detail=violation)
                     report.stopped.append(row)
@@ -193,6 +209,7 @@ async def reconcile_engine_urls(*, actor_name: str = "the router") -> GuardRepor
                     # what holds the row down. The row stays disabled — that switch is a person's —
                     # but the card stops crediting the guard for it.
                     server.disabled_by_guard = None
+                    server.guard_reason = None
                     db.add(server)
                     report.unmarked.append(
                         GuardRow(server_id=server.id or 0, server_name=server.name,
@@ -219,6 +236,7 @@ async def reconcile_engine_urls(*, actor_name: str = "the router") -> GuardRepor
                 continue
             server.enabled = True
             server.disabled_by_guard = None
+            server.guard_reason = None
             db.add(server)
             report.released.append(
                 GuardRow(server_id=server.id or 0, server_name=server.name,
@@ -242,24 +260,149 @@ async def reconcile_engine_urls(*, actor_name: str = "the router") -> GuardRepor
     return report
 
 
-async def enable_refusal(db: AsyncSession, server: Server) -> str | None:
-    """The sentence refusing to put this row back while the switch forbids its engine URL.
+@dataclass(frozen=True)
+class AddressGuardReport:
+    """What one health-cycle address pass did (#289), in the shape the cycle logs.
 
-    #194 already says an enable is the owner's decision; this is the other half of the same gate —
-    an owner who has the switch off cannot put a private-target row back into rotation either,
-    because the router would then dial an address its own policy forbids. The refusal names both
-    things to change (the switch, or the URL) rather than sending the operator to look for the
-    third thing, and it is read on all three enable surfaces.
+    `checked` counts the rows it actually resolved, which is the number that says whether the pass ran
+    at all on a fleet of direct servers: a report with `checked: 0` and `stopped: 0` on a router that
+    has ten direct rows is a pass that did not happen, and conflating that with a clean fleet is the
+    mistake #195's report exists to make visible. Rows out of rotation, tunnel rows, and a parked
+    owner's rows are not counted because they are not looked at — an address verdict about a row the
+    router is not dialing is not news, and overwriting another guard's cause on a disabled row is the
+    confusion the marker column exists to prevent.
     """
-    if get_settings().allow_private_engine_urls:
-        return None
+
+    switch_on: bool
+    checked: int = 0
+    stopped: list[GuardRow] = field(default_factory=list)
+
+    @property
+    def moved(self) -> int:
+        return len(self.stopped)
+
+
+async def enforce_engine_addresses() -> AddressGuardReport:
+    """#289: re-ask the guard about every direct row in rotation, with **today's** DNS.
+
+    The save-time guard was the only place the always-blocked tier was ever consulted, so a host whose
+    DNS answer moved after the row was stored — a name that used to be somebody's LAN and now answers
+    with the link-local metadata range — stayed `enabled`, `online` and routable, and the router kept
+    sending prompts and the engine's key to a metadata endpoint. #277 closed the same hole for the
+    *switch* by re-reading the rows on a settings write; a settings write cannot see a DNS change, so
+    this closes it on the cycle that already runs every `health_check_interval_s`: one lookup per direct
+    row, and none on the dispatch path, where the same lookup would be paid per request for a fact that
+    moves at most a few times a day.
+
+    Both tiers are answered, through the same classifier the save path uses, with the switch's current
+    value as the only setting in the question: an address that has moved into the always-blocked set is
+    taken out whatever the switch says, and a private one only while the switch forbids it.
+
+    A forbidden answer takes the row out of rotation under its own marker and leaves it there. This
+    pass never re-enables anything (#194), and #277's release pass cannot see these rows because that
+    pass reads only `private_engine_urls` — a moved address is not something turning a switch on should
+    undo. The row comes back when its owner re-enables it, and only after the address is permitted
+    again, which is what :func:`enable_refusal` enforces at the door.
+
+    A lookup that fails is not a verdict: a resolver outage would otherwise darken a healthy fleet, and
+    the probe on this same cycle already reports an unreachable engine through `health_probe_failed`
+    and the degraded rule. Malformed URLs produce no verdict either — credentials (#275) and a
+    transport-unparseable URL (#260) are save-time refusals, not address facts.
+
+    `getaddrinfo` is blocking and this cycle runs on the loop that serves inference, so every lookup is
+    made in a worker thread.
+    """
+    log = get_logger("security")
+    switch_on = bool(getattr(get_settings(), PRIVATE_ENGINE_URLS_KEY, True))
+    stopped: list[GuardRow] = []
+    checked = 0
+
+    factory = get_session_factory()
+    async with factory() as db:
+        rows = (
+            await db.exec(
+                select(Server).where(
+                    Server.connect_mode == ConnectMode.direct,
+                    Server.deleted_at.is_(None),
+                    Server.enabled.is_(True),
+                )
+            )
+        ).all()
+        parked = await inactive_owner_ids(db)
+
+        for server in rows:
+            if server.owner_id in parked:
+                # #292: the cycle does not visit a parked owner's machine at all, and this pass does
+                # not claim it either — a marker here would say the guard knows something about a row
+                # whose owner cannot administer it.
+                continue
+            checked += 1
+            verdict = await asyncio.to_thread(
+                engine_address_verdict, server.engine_url or "", allow_private=switch_on
+            )
+            if verdict is None:
+                continue
+            server.enabled = False
+            server.disabled_by_guard = GUARD_ENGINE_ADDRESS
+            server.guard_reason = verdict.reason
+            db.add(server)
+            row = GuardRow(server_id=server.id or 0, server_name=server.name, detail=verdict.reason)
+            stopped.append(row)
+            emit(EngineAddressBlocked(server_id=server.id or 0, server_name=server.name,
+                                      reason=verdict.reason))
+            log.warning(
+                "engine_address_guard_stopped",
+                server_id=server.id,
+                server_name=server.name,
+                tier=verdict.tier,
+                address=verdict.address,
+                allow_private_engine_urls=switch_on,
+            )
+        await db.commit()
+
+    report = AddressGuardReport(switch_on=switch_on, checked=checked, stopped=stopped)
+    if report.stopped:
+        log.info(
+            "engine_address_guard_reconciled",
+            checked=report.checked,
+            stopped=len(report.stopped),
+            allow_private_engine_urls=switch_on,
+        )
+    return report
+
+
+async def enable_refusal(db: AsyncSession, server: Server) -> str | None:
+    """The sentence refusing to put this row back while its engine address is forbidden.
+
+    #194 already says an enable is the owner's decision; this is the other half of the same gate — an
+    owner cannot put a row the router's own policy forbids back into rotation. #277 wrote it for the
+    switch, and #289 widens it to the address the host resolves to today, because an enable is the one
+    way a row this guard stopped can be put back by hand and a click should not be able to aim the
+    router at a metadata endpoint: the always-blocked tier is refused whatever the switch says, exactly
+    as at save. The refusal names the thing to change — the URL, or the switch — rather than sending
+    the operator to look for the third thing, and it is read on all three enable surfaces.
+
+    Same lookup as the save path and the health pass, so the three cannot disagree about what an
+    address is, and it runs in a worker thread for the same reason: an enable is an HTTP handler. A
+    host that does not resolve gives no verdict and no refusal — being unreachable is not a reason to
+    refuse somebody's machine.
+    """
     if server.connect_mode is not ConnectMode.direct:
         return None
-    violation = policy_violation(server.engine_url or "")
-    if violation is None:
+    switch_on = bool(getattr(get_settings(), PRIVATE_ENGINE_URLS_KEY, True))
+    verdict = await asyncio.to_thread(
+        engine_address_verdict, server.engine_url or "", allow_private=switch_on
+    )
+    if verdict is None:
         return None
+    if verdict.tier == "blocked":
+        return (
+            f"Cannot enable this server: its engine URL {verdict.reason}, and that address is never a "
+            "legitimate engine target (#289). Re-point the engine URL at the engine's real address — "
+            "the private-engine URL switch cannot put this row back."
+        )
     return (
-        f"Cannot enable this server: its engine URL {violation}, and the switch that permits "
+        f"Cannot enable this server: its engine URL {verdict.reason}, and the switch that permits "
         "private or loopback engine URLs (allow_private_engine_urls) is off (#277). Turn that "
         "switch back on in Settings, or re-point the engine URL at an address outside the private "
         "tier."
@@ -270,6 +413,9 @@ def cleared_on_enable(server: Server) -> None:
     """Drop the guard's claim on a row its owner has just switched on themselves.
 
     Without this, a row the guard stopped and the owner then enabled by hand would still read as
-    the guard's doing — and the next release would report it as something it had put back.
+    the guard's doing — and the next release would report it as something it had put back. #289's
+    marker is cleared here too, which is the only way such a row ever leaves that marker: the address
+    pass has no release, so an owner's enable ends the claim and nothing else does.
     """
     server.disabled_by_guard = None
+    server.guard_reason = None

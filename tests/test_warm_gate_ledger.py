@@ -78,7 +78,11 @@ DELETION_VAULT_REVISION = "b7c1e4a9d2f5"
 # revision both creates the table and drops the column it backfilled from, so `downgrade` has to rebuild
 # the documents — the reason it is the one revision in this chain that carries a two-way data migration.
 ROUTE_VERDICT_REVISION = "c7e2b9d5a8f3"
-HEAD_REVISION = ROUTE_VERDICT_REVISION
+# #289: `server.guard_reason`, nullable — the sentence a guard produced when it took a row out, so the
+# card and the API can name the address without a lookup at render time. The marker says who did it;
+# this says what it saw.
+GUARD_REASON_REVISION = "d4a8f2c6b9e1"
+HEAD_REVISION = GUARD_REASON_REVISION
 
 
 def _login(client: TestClient) -> None:
@@ -207,6 +211,8 @@ def test_the_migration_is_the_single_head_of_the_chain():
         "#293 did not extend #197's revision"
     assert revisions[ROUTE_VERDICT_REVISION] == DELETION_VAULT_REVISION, \
         "#332 did not extend #293's revision"
+    assert revisions[GUARD_REASON_REVISION] == ROUTE_VERDICT_REVISION, \
+        "#289 did not extend #332's revision"
 
 
 def test_a_database_written_before_the_column_upgrades_to_rows_that_read_null(tmp_path):

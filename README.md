@@ -72,8 +72,10 @@ static datacenter behind it.
   the engine that produced it, overriding everything else.
 - **Manual enable/disable per server** (web + REST): an operator switch that gates routing
   independent of health probes — disable a box to stop new requests while in-flight streams
-  finish, re-enable to restore it instantly, unless the private-engine URL switch owns that row
-  (`disabled_by_guard`, #277): then it returns when the switch returns, not from an enable.
+  finish, re-enable to restore it instantly, unless a guard owns that row (`disabled_by_guard`):
+  #277's `private_engine_urls` returns when the private-engine URL switch returns, and #289's
+  `engine_address` — the stored host's DNS answer moved somewhere the policy forbids — returns
+  only after the engine URL is re-pointed and its owner enables it.
 - Failover before the first byte, mid-stream cancellation on client disconnect, capability-gap
   failover when an engine advertises a model but not the endpoint.
 

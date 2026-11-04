@@ -83,7 +83,7 @@ API instead: `POST /admin/api/v1/keys` (`{"name": …, "priority": "high"}`, key
 | `features` | Single-feature matrix: short / long / image / tools / queue, on both transports | 1-per-model or N-at-one-model |
 | `reasoning` | Reasoning-effort comparison: same question × each effort, per model, both transports | 1 baseline + 1-per-effort-per-model |
 | `realtime` | Realtime websocket sessions on `/v1/realtime`: style comparison, concurrent sessions, sustained sessions + reconnects | 1-per-model-per-style, N-at-one-model, held sessions |
-| `secprobe` | Security probe (#195): the scraper's path battery, every public and admin surface unauthenticated, control paths that must answer as themselves, and the browser-facing hardening headers #281 — each for its value, the CSP for its presence; verdicts written to the report | **none** — GET/HEAD only, no credential, no inference |
+| `secprobe` | Security probe (#195): the scraper's path battery, every public and admin surface unauthenticated, control paths that must answer as themselves, and the browser-facing hardening headers #281 — each for its value, the CSP for its presence; verdicts written to the report. `--engine-addresses` adds the stored engine-host classification (#289) | **none** — GET/HEAD only, no credential, no inference (`--engine-addresses` wants an admin token for two admin GETs, still no writes) |
 
 `probe`, `stress` and `soak` use a **route-flip fallback**: the `/v1/models` *list*
 carries no capability flags, so the tool guesses chat-vs-embedding from the model id (and the owning
@@ -132,6 +132,24 @@ never-flip set). Transport failures are terminal too: the request never reached 
 pass never depends on minting a credential against the instance under test. Its own flags are
 `--probe-timeout SECONDS` (default 10 — it never waits on a completion), `--path PATH` (repeatable, adds
 to the battery), `--no-head`, and `--json-out PATH`.
+
+`--engine-addresses` (#289) is the one part of it that does want a credential: with
+`--admin-token TOKEN` (or `LLM_ROUTER_ADMIN_TOKEN`) the run also reads
+`GET /admin/api/v1/settings` and `/servers` — two GETs, nothing written — and classifies the stored
+engine host of every **direct** server with the same `engine_address_verdict` the router's health cycle
+asks, printing `allowed`, `blocked`, `private-forbidden`, `unresolved` or `router-marked` per row and
+counting the first two as findings (exit 2). That is the reading available *before* a server is taken
+out of rotation: a host whose DNS answer has moved into the metadata range shows up while the server is
+still routing. The lookup is the machine running the pass, so a row prints what was seen here beside
+what the router marked it with, and `unresolved` is not a finding — a resolver outage is availability,
+not policy, the same rule the router applies. Without the token the pass prints that it was **skipped**
+and says so in the `--json-out` record, because a check that did not run must not read as a clean pass
+(#195 comment 5303).
+
+```bash
+uv run python -m scripts.loadtest secprobe --base-url https://router.example \
+  --admin-token "$ADMIN_TOKEN" --engine-addresses
+```
 
 Stress:   `--requests N` (default 200)  `--concurrency N` (default 16)
           `--seed N` (#250): fix the random picks — see "Repeating a run" below
