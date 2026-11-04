@@ -556,6 +556,20 @@ AUTH_SOURCE_KEY = "key"                # authenticated with a client key
 AUTH_SOURCE_ANONYMOUS = "anonymous"    # no credential, admitted under allow_anonymous_access
 
 
+# The ledger's vocabulary for `RequestLog.error_class` when the reason a request ended is the
+# **caller**, not any machine: #169 wrote it for a waiter cancelled in the queue, #322 for an
+# attempt abandoned mid-answer. Spelled once here so the queue's refusal, the dispatch abort and
+# the analytics views that must not read it as an engine fault cannot drift apart — the same
+# discipline that puts `GAP_ERROR_CLASSES` in `proxy/route_gaps.py` (#234).
+CLIENT_CANCELLED = "client_cancelled"
+# Rows that say "the caller hung up" rather than "this server is failing", so they are out of the
+# fault predicate (`monitor/analytics._faults`) for the same reason route gaps are: an operator's
+# error column answers "is this machine failing?", and a client closing its socket says nothing
+# about a machine. They stay in `_failed` (#125), because the error-class listing, the refusal
+# counts and the Requests page must still see that a caller left.
+CALLER_GONE_CLASSES = frozenset({CLIENT_CANCELLED})
+
+
 class RequestLog(SQLModel, table=True):
     __table_args__ = (
         Index("ix_requestlog_ts", "ts"),

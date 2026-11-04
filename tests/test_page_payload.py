@@ -98,11 +98,15 @@ KB = 1024
 # the undecided ones to a single tag naming them: nine badges per card would be a table in the tag line.
 # The budget moves to 150 KB; the tooltips are the ticket's definition of the three verdicts, so they
 # stay.
+# /settings is 151.5 KB (155,161 bytes) after #322: one more runtime card — `cancel_inflight_on
+# disconnect`, its label, its control and the tooltip that says what closing an abandoned attempt
+# does and does not promise. That is the whole growth, and it is the knob itself rather than markup
+# around it, so the budget moves to 155 KB and nothing was shortened to fit.
 REVIEW_BUDGETS: dict[str, int] = {
     "/servers": 150 * KB,
     "/model-params": 139 * KB,
     "/model-costs": 56 * KB,
-    "/settings": 150 * KB,
+    "/settings": 155 * KB,
 }
 
 # Lines that hold nothing but spaces or tabs, as a share of the page. That is the specific residue of a

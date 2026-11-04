@@ -49,7 +49,7 @@ source with **unknown names ignored** (`config.py:20-29`). A misspelled variable
 boot: it silently does nothing, so check `GET /admin/api/v1/settings` after setting one. `.env.example`
 is the annotated list of the variables an operator normally touches.
 
-Of the 108 settings fields, 83 are runtime-editable — settable on the Settings page or through
+Of the 109 settings fields, 84 are runtime-editable — settable on the Settings page or through
 `PUT /admin/api/v1/settings` with no restart — and a key outside that set is refused with
 `422 Unknown setting: <key>` (`admin/api.py`, whitelist `settings_runtime.py`).
 `GET /admin/api/v1/settings` returns exactly the runtime-editable set, so it is also how you tell the
@@ -57,11 +57,11 @@ two apart. Everything else below is boot-only: change it in the environment and 
 move as fields are added — the registry and `config.Settings` are the truth, these numbers are a
 signpost.)
 
-The Settings page shows all 83 in cards grouped by what they govern (#205), with the rarely-tuned
+The Settings page shows all 84 in cards grouped by what they govern (#205), with the rarely-tuned
 ones — warm-guard timings, score weights, the residency planner, upstream timeouts, retention
 cadence, `slow_response_log_ms`, the notification bus's cadence and spike thresholds and a few more
 (#251) — inside one collapsed **Advanced** card at the
-bottom. That tier is presentation only: all 83 stay runtime-editable, stay listed by
+bottom. That tier is presentation only: all 84 stay runtime-editable, stay listed by
 `GET /admin/api/v1/settings`, and keep their tooltip naming the key and the variable below, whether
 or not the card is open. Every group splits the same way — the off switch stays on the default page,
 the tuning constants go — so the Notifications card keeps its event switches and its two provider

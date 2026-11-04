@@ -488,9 +488,14 @@ server-side up to `queue_wait_timeout_s` (default 60 s; the waiting depth per se
 `queue_global_depth`). The load client's `--timeout` (default 120 s) must stay **above** the
 router's wait timeout: then an oversubscribed fleet produces the router's own
 `504 queue_timeout` — a measured router decision, visible in `queue_events` — instead of the
-client hanging up mid-queue, which records a client-side `status 0` transport failure while the
-server-side half keeps burning engine time and lands as an orphan (the drain lesson of #98).
-Only set `--timeout` *below* the queue timeout when measuring client abandonment on purpose —
+client hanging up mid-queue, which records a client-side `status 0` transport failure and now also
+ends the router's side of the request: since #322 a dispatched attempt is cancelled within one
+`client_disconnect_poll_s` of its client going, so the slot returns and the ledger writes its own
+`499 client_cancelled` row against the server that was working rather than leaving an orphan that
+kept burning engine time to the read timeout (#321 measured exactly that on a two-slot machine; the
+drain lesson of #98 is still why a stuck slot starves everyone behind it). A client that abandons a
+**queued** request looks the same as before #169: null-server `499` row. Only set `--timeout` *below*
+the queue timeout when measuring client abandonment on purpose —
 and then read the transport line accordingly. The same rule governs `--failfast-timeout` (#134):
 its default 70 s sits **above** the 60 s queue timeout, so an armed fail-fast cuts genuinely wedged
 attempts without miscounting a legitimate queue drain as a stall.
@@ -616,10 +621,12 @@ tail -f /tmp/opencode/soak_2h.txt      # checkpoints land live, even mid-run
 
 The same rule governs an **agent's own harness shell**: a B5 run launched through OpenCode's
 background-shell tool was reclaimed mid-session when the session idled (~70 min in), taking all
-four load clients down with it. The kill left kill-records in the ledger (`499 client_cancelled`
-rows with `server_id NULL`, already the #169 disconnect fingerprint) that read like fleet trouble
-unless you reconcile against the known kill window — launch detached, keep the PIDs in a file,
-and record the launch/kill times when reporting.
+four load clients down with it. The kill left kill-records in the ledger that read like fleet
+trouble unless you reconcile against the known kill window — `499 client_cancelled` rows,
+`server_id NULL` when the clients died while queued (#169) and attributed to the server that was
+answering when they died mid-attempt (#322, which also means such a row carries a real
+`latency_ms`: the seconds the machine spent on work nobody was waiting for). Launch detached, keep
+the PIDs in a file, and record the launch/kill times when reporting.
 
 **Stopping a detached run (or a router) safely.** Kill a run by pattern, `pkill -f 'scripts.loadtest'`,
 never by port. `lsof -ti:8000 | xargs kill` matches every process *holding a socket* on that port —

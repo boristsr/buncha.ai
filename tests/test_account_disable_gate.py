@@ -1007,9 +1007,10 @@ def test_the_ticket_adds_no_setting_and_no_notification_switch():
     because this ticket promised to add no field), and neither account-act event joins `_EVENT_FLAGS`.
     """
     fields, runtime = len(Settings.model_fields), len(RUNTIME_SETTINGS)
-    # #293 added one field (`deleted_account_pii_retention_days`) and one boot-only secret, so the
-    # signpost moved to (108, 83); #292 itself still adds nothing configurable.
-    assert (fields, runtime) == (108, 83)
+    # #293 added one field (`deleted_account_pii_retention_days`) and one boot-only secret, and #322
+    # added one runtime switch (`cancel_inflight_on_disconnect`), so the signpost moved to (109, 84);
+    # #292 itself still adds nothing configurable.
+    assert (fields, runtime) == (109, 84)
     repo = Path(__file__).resolve().parents[1]
     assert f"Of the {fields} settings fields, {runtime} are runtime-editable" in \
         (repo / "docs" / "deployment.md").read_text(encoding="utf-8")

@@ -43,6 +43,7 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     "queue_wait_timeout_s": (float, 0.0, 3600.0),
     "family_affinity_max_wait_s": (float, 0.0, 3600.0),  # #154, read per drain
     "cancel_queued_on_disconnect": (bool, None, None),  # #169 kill switch, read per admission
+    "cancel_inflight_on_disconnect": (bool, None, None),  # #322 kill switch, read per attempt
     "client_disconnect_poll_s": (float, 0.05, 30.0),  # #169 disconnect-check cadence
     "pin_ttl_s": (int, 1, 86_400),
     # Conversation identity telemetry (#165 Phase 1): all read per request, so web-UI edits take

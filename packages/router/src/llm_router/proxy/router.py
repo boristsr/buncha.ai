@@ -36,9 +36,10 @@ the bottom of this module, never FastAPI's ``{"detail": …}``. See ``docs/api.m
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 
 import httpx
@@ -56,6 +57,7 @@ from ..logging_config import get_logger
 from ..models import (
     AUTH_SOURCE_ANONYMOUS,
     AUTH_SOURCE_KEY,
+    CLIENT_CANCELLED,
     KeyPriority,
     ModelStatus,
     ResponseState,
@@ -73,7 +75,7 @@ from ..routing.metrics import metrics_registry
 from ..routing.pins import pin_table
 from ..routing.priority import parse_request_priority, priority_rank
 from ..routing.residency import residency_planner
-from ..routing.scheduler import Slot, acquire_slot, scheduler_registry
+from ..routing.scheduler import Slot, acquire_slot, scheduler_registry, watch_client_disconnect
 from ..routing.scoring import rank_candidates
 from ..routing.virtual import order_pool
 from . import multipart
@@ -638,6 +640,86 @@ async def _buffered_answer(resp: httpx.Response, client: httpx.AsyncClient, ctx:
         slot.release()
         _record_failure(ctx, ch, resolved, 502, ANSWER_TOO_LARGE, start)
         raise
+
+
+def _record_abandon(ctx: _Ctx, ch: Choice, resolved: str | None, start: float) -> None:
+    """One ledger row for an attempt its **caller** abandoned (#322, #321's ledger half).
+
+    Same class #169 writes while queued — `499 client_cancelled` — so "the caller hung up" is one
+    bucket across both phases rather than two. The row keeps its `server_id`, unlike #169's
+    null-server refusal, because an engine really was asked and really spent the time: #321's
+    measured run burned 900 s of a two-slot machine on three requests whose clients had already
+    timed out, and a row that names no machine cannot answer "which one was held". `latency_ms` is
+    the attempt's real wall time, which is exactly that capacity.
+
+    What the row does **not** do is call anything a fault. `metrics_registry` is not touched at
+    all — no EWMA latency sample (a truncated attempt is not a latency), no success/failure
+    outcome, no warmth movement — because a client closing its socket says nothing about an engine.
+    `client_cancelled` is likewise out of Analytics' fault predicate (`monitor/analytics._faults`)
+    for the same reason #234 took the route-gap rows out of it: an operator's error column answers
+    "is this machine failing?", and a caller leaving is not an answer to that question. The row
+    still counts as a failed request (#125's `_failed`), so the Requests page, the error-class
+    listing and the outage windows keep seeing it.
+    """
+    _log_row(ctx, ch, resolved, status=499, error_class=CLIENT_CANCELLED,
+             latency_ms=int((time.monotonic() - start) * 1000), ttft_ms=None, streamed=False)
+
+
+async def _watched_step[T](
+    work: Awaitable[T], ctx: _Ctx, ch: Choice, resolved: str | None,
+    start: float, client: httpx.AsyncClient, slot: Slot,
+    disconnect_check: Callable[[], Awaitable[bool]] | None,
+    *, resp: httpx.Response | None = None,
+) -> T:
+    """Await one long step of a non-streaming attempt while watching for its caller (#322).
+
+    #169 stopped looking once the slot was granted, so an attempt outlived its client by as much as
+    `upstream_read_timeout`: on #321's run that held both slots of a two-slot engine for 300 s and
+    starved every later request into `queue_timeout`. The same poll — `client_disconnect_poll_s`,
+    `routing/scheduler.watch_client_disconnect`, no second cadence — now runs across the two awaits
+    that can be long: the engine's response head and the buffered answer.
+
+    Three states, because a dispatched attempt does not always have a client behind it: connected,
+    gone, and **nothing to poll** (an internal load — #334's pre-warm, arriving through #315's
+    shared queue). The third is `disconnect_check is None` and is *not* a disconnect: reading it as
+    one would cancel every pre-warm the instant it started.
+
+    A confirmed disconnect ends the walk, not just this step: close in #264's order
+    (`resp.aclose()` — the tunnel transport turns that into the agent's `cancel` frame and a direct
+    transport aborts httpx — then `client.aclose()`, then `slot.release()`), record the
+    caller's own class, and raise. No failover, no fault attempt, no penalty (#214's rule for
+    refusals: there is nobody left to answer). The engine's side of what follows is the engine's
+    business — closing the connection is the whole obligation (#322 item 7).
+    """
+    if disconnect_check is None:
+        return await work
+
+    task = asyncio.ensure_future(work)
+    poller = asyncio.ensure_future(watch_client_disconnect(disconnect_check, task))
+    try:
+        done, _ = await asyncio.wait((task, poller), return_when=asyncio.FIRST_COMPLETED)
+        if task in done:
+            # Answered, or failed on its own: whatever the engine said is still the fact the
+            # dispatch loop acts on, including the `httpx.HTTPError` that becomes a failover.
+            return task.result()
+        task.cancel()
+        # The cancelled step's own error is nobody's answer, and its cancellation is a
+        # `CancelledError`, not an `Exception`: swallowing only the former would let an abandoned
+        # attempt cancel the request task instead of answering with the caller's own refusal.
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await task
+        if resp is not None:
+            await resp.aclose()
+        await client.aclose()
+        slot.release()
+        _record_abandon(ctx, ch, resolved, start)
+        raise OpenAIAPIError(
+            499, "Client disconnected during dispatch", "server_error", code=CLIENT_CANCELLED,
+        )
+    finally:
+        poller.cancel()
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await poller
 
 
 async def _complete_success(ctx: _Ctx, ch: Choice, resolved: str | None, start: float,
@@ -1420,6 +1502,14 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
     # that every candidate was full — it does not name them, because #206 withholds a shared
     # server's load from the caller.
     queue_full_skipped: list[str] = []
+    # #322: #169's disconnect watch continues **over the attempt**, not only through the queue, so a
+    # caller that hangs up stops holding its slot and its engine's time instead of running on to
+    # `upstream_read_timeout` — #321 measured 93 % of one machine's engine time going to clients who
+    # had already gone. Read per request, like the queued switch, so a Settings edit takes effect on
+    # the next request. `None` is the third state #322 item 9 names — nothing to poll behind the
+    # attempt, e.g. a router-authored load — and it is never read as a disconnect.
+    inflight_check = (request.is_disconnected
+                      if get_settings().cancel_inflight_on_disconnect else None)
 
     async def failover_pause() -> None:
         # #104: a transparent retry must not hammer an engine that is mid-swap or wedged.
@@ -1722,7 +1812,13 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             # buffered the whole body before returning, which is exactly how an engine got to choose
             # the router's memory. The body is read below, once, under `max_response_body_bytes`.
             req = client.build_request("POST", engine_path, headers=headers, content=forward_body)
-            resp = await client.send(req, stream=True)
+            # Waiting for the head is the long part of most attempts, and on #321's run it is where
+            # an abandoned caller held a slot for 300 s: the engine only answers when it has
+            # generated, so the disconnect watch belongs here as much as on the read below.
+            resp = await _watched_step(
+                client.send(req, stream=True), ctx, ch, resolved, start, client, slot,
+                inflight_check,
+            )
             if endpoint.retry_on_missing and resp.status_code in _UNSUPPORTED:
                 # The engine advertises this model but has no such route: fail over rather
                 # than serve the failure, and do not treat it as a health signal (§7). Nothing is
@@ -1747,7 +1843,10 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             # closed as soon as it is in hand. `resp.content` is then populated exactly as
             # `client.post` left it, so `_passthrough_json`, `resp.json()` and `_complete_success`
             # below are all unchanged.
-            await _buffered_answer(resp, client, ctx, ch, resolved, start, slot)
+            await _watched_step(
+                _buffered_answer(resp, client, ctx, ch, resolved, start, slot),
+                ctx, ch, resolved, start, client, slot, inflight_check, resp=resp,
+            )
             if resp.status_code == 503 and "retry-after" in resp.headers:  # forward, don't penalize (§7)
                 await client.aclose()
                 _route_answered(ctx, ch)  # a cold answer is still an answer about this route

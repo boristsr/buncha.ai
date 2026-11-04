@@ -14,7 +14,15 @@ from llm_router import models
 from llm_router.auth.tokens import generate_client_key, hash_token
 from llm_router.db import get_engine, get_session_factory
 from llm_router.main import app
-from llm_router.models import ClientKey, ConnectMode, RequestLog, Server, User, utcnow
+from llm_router.models import (
+    CLIENT_CANCELLED,
+    ClientKey,
+    ConnectMode,
+    RequestLog,
+    Server,
+    User,
+    utcnow,
+)
 from llm_router.monitor import analytics
 from llm_router.security import hash_password
 
@@ -260,6 +268,115 @@ def test_server_owner_sees_all_traffic_on_their_servers():
     assert foreign[0]["key_id"] is None  # not linkable back to the guest's key
     assert foreign[0]["client_ip"] is not None  # a masked row is still diagnosable as a source
     assert sum(1 for r in mine if r["username"] == info["guest"]) == 0
+
+
+def _seed_abandonments() -> dict:
+    """One server, one real fault, and the two rows that say the **caller** left (#322).
+
+    All one account's rows in one window, scoped to that account so no other test's rows join:
+      served 200 · `upstream_5xx` 500 · `client_cancelled` 499 attributed to the server,
+      carrying the 120 s it spent answering a client that had already timed out (#321's shape) ·
+      `client_cancelled` 499 on a null server (#169's queued cancellation).
+
+    Faults are therefore 1 and refusals 1; the failed count is 3.
+    """
+    tag = uuid.uuid4().hex[:10]
+    owner = f"abandon-owner-{tag}"
+    info: dict = {}
+
+    async def _go() -> None:
+        engine = get_engine()
+        async with engine.begin() as conn:
+            await conn.run_sync(models.SQLModel.metadata.create_all)
+        factory = get_session_factory()
+        async with factory() as session:
+            u = User(username=owner, password_hash=hash_password("passw0rd123"), is_admin=False)
+            session.add(u)
+            await session.commit()
+            await session.refresh(u)
+            owner_id = u.id
+            assert owner_id is not None
+
+            srv = Server(owner_id=owner_id, name=f"abandon-{tag}", connect_mode=ConnectMode.direct,
+                         engine_url="http://127.0.0.1:1")
+            session.add(srv)
+            await session.commit()
+            await session.refresh(srv)
+
+            key = ClientKey(user_id=owner_id, name=f"abandon-key-{tag}",
+                            key_hash=hash_token(generate_client_key()), key_prefix="sk-lr-ab")
+            session.add(key)
+            await session.commit()
+            await session.refresh(key)
+
+            model = f"abandon-{tag}"
+
+            def log(status: int, error_class: str | None, server_id: int | None,
+                    latency_ms: int | None) -> RequestLog:
+                return RequestLog(
+                    ts=utcnow(), model_requested=model, model_resolved=model,
+                    user_id=owner_id, key_id=key.id, server_id=server_id, status=status,
+                    latency_ms=latency_ms, error_class=error_class,
+                )
+
+            session.add_all([
+                log(200, None, srv.id, 100),
+                log(500, "upstream_5xx", srv.id, 90),
+                # #322: an engine really was asked and really spent the time, so the row keeps
+                # its server and its duration — that duration is the capacity the caller cost.
+                log(499, CLIENT_CANCELLED, srv.id, 120_000),
+                # #169: nothing was dialled, so the row names no machine and has no engine time.
+                log(499, CLIENT_CANCELLED, None, None),
+            ])
+            await session.commit()
+            info.update(server_id=srv.id, key_name=key.name, model=model, owner_id=owner_id)
+
+    asyncio.run(_go())
+    return info
+
+
+def test_a_caller_that_hung_up_is_not_that_servers_fault():
+    """#322 (#321's ledger half): `client_cancelled` leaves `errors` in every view and stays
+    in #125's failed count.
+
+    A dispatched attempt its caller abandoned is attributed to the server that was working and
+    carries that machine's seconds — which is precisely why it must not sit in the error column
+    beside the engine's own 5xx: the operator's question there is "is this box failing?", and a
+    client closing its socket does not answer it. #169's queued cancellation is the same class
+    with no server. Both stay on the Requests page and in the error-class listing, because those
+    answer "what ended badly".
+    """
+    info = _seed_abandonments()
+    assert analytics._is_caller_gone(CLIENT_CANCELLED) is True
+    assert analytics._is_fault(499, CLIENT_CANCELLED) is False, (
+        "the Python-side twin must agree with `_faults`, or the in-memory aggregates disagree")
+    assert analytics._is_fault(499, "upstream_5xx") is True
+
+    since = utcnow() - timedelta(hours=1)
+    uid = info["owner_id"]
+
+    s = _run(lambda db: analytics.summary(db, since=since, user_id=uid))
+    assert s["total"] == 4 and s["errors"] == 1 and s["unsupported"] == 0, s
+    assert s["refusals"] == 1, "#169's queued cancellation is still a refusal (#133 shape)"
+    assert s["error_rate"] == 0.25, "one fault over four rows: neither cancellation moves it"
+
+    servers = _run(lambda db: analytics.usage_by_server(db, since=since, user_id=uid, limit=1000))
+    row = next(r for r in servers if r["server_id"] == info["server_id"])
+    assert (row["count"], row["errors"], row["unsupported"]) == (3, 1, 0), row
+
+    fleet = _run(lambda db: analytics.routing_report(db, since=since, user_id=uid))
+    assert fleet["errors"] == 1 and fleet["error_rate"] == 0.25, fleet
+
+    per_server = _run(lambda db: analytics.routing_by_server(db, since=since, user_id=uid,
+                                                             limit=1000))
+    r = next(x for x in per_server if x["server_id"] == info["server_id"])
+    # The abandoned attempt is a request on that server and not a served one, and it is still
+    # not an error: its seconds are the finding (#321), its status is not the server's fault.
+    assert (r["requests"], r["served"], r["errors"], r["error_rate"]) == (3, 1, 1, 0.333), r
+
+    classes = _run(lambda db: analytics.errors_by_class(db, since=since, user_id=uid))
+    cancel = next(c for c in classes if c["error_class"] == CLIENT_CANCELLED)
+    assert cancel["count"] == 2 and cancel["statuses"] == "499", classes
 
 
 # --------------------------------------------------------------------------- #234: gaps are not faults

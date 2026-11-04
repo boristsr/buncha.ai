@@ -37,7 +37,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
 from ..config import get_settings
-from ..models import Server
+from ..models import CLIENT_CANCELLED, Server
 from ..proxy.errors import OpenAIAPIError
 
 _seq = itertools.count()
@@ -466,16 +466,21 @@ class Slot:
             self._sched.release(self._model)
 
 
-async def _watch_disconnect(
-    check: Callable[[], Awaitable[bool]], slot_future: asyncio.Future[bool]
+async def watch_client_disconnect(
+    check: Callable[[], Awaitable[bool]], done: asyncio.Future[object]
 ) -> bool:
-    """Poll a transport's disconnect signal until the client vanishes or the wait ends.
+    """Poll a transport's disconnect signal until the client vanishes or `done` settles.
 
     ASGI delivers `http.disconnect` only to whoever reads the receive channel, so detection
     is a poll at `client_disconnect_poll_s` (re-read each cycle: runtime edits apply live).
     A check that itself raises counts as disconnected — transports raise once they are gone.
+
+    Shared by the two phases a caller can vanish in: while queued (#169, `acquire_slot`)
+    and while dispatched (#322, `proxy.router`), so one cadence and one definition of
+    "gone" covers both. `done` is whatever the caller is waiting on — the slot future or
+    the in-flight engine call — and finishing it ends the poll just as well.
     """
-    while not slot_future.done():
+    while not done.done():
         try:
             if await check():
                 return True
@@ -502,9 +507,9 @@ async def acquire_slot(
     `disconnect_check` (#169), when given, is awaited on a poll while the request is
     *queued*: a vanished client cancels its queue entry at once (499 `client_cancelled`)
     instead of occupying queue capacity and warm-up effort for a response nobody awaits.
-    Cancellation applies only while queued — if a slot is granted first, the request
-    dispatches normally even if the poller also fired; cancelling an in-flight upstream
-    call is a separate review step. The check is transport code, so the caller injects it.
+    A slot granted before the poll fires outranks it here — the dispatch itself is watched
+    by the caller instead, since #322 extended cancel-on-disconnect past the queue. The
+    check is transport code, so the caller injects it.
 
     Raises OpenAI-format 503 (queue full), 504 (queue timeout), or 499 (client
     disconnected while queued) per §6.2.
@@ -534,7 +539,7 @@ async def acquire_slot(
                 await asyncio.wait_for(entry.future, timeout=settings.queue_wait_timeout_s)
             else:
                 poller = asyncio.ensure_future(
-                    _watch_disconnect(disconnect_check, entry.future)
+                    watch_client_disconnect(disconnect_check, entry.future)
                 )
                 done, _ = await asyncio.wait(
                     (entry.future, poller), timeout=settings.queue_wait_timeout_s,
@@ -549,7 +554,7 @@ async def acquire_slot(
                     entry.future.cancel()
                     raise OpenAIAPIError(
                         499, "Client disconnected while queued", "server_error",
-                        code="client_cancelled",
+                        code=CLIENT_CANCELLED,
                     )
                 if entry.future not in done:
                     sched.cancel_waiter(entry)

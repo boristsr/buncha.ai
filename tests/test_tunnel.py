@@ -34,6 +34,7 @@ from llm_router.db import get_session_factory
 from llm_router.logging_config import get_logger
 from llm_router.main import app as router_app
 from llm_router.models import (
+    CLIENT_CANCELLED,
     AdminApiToken,
     ClientKey,
     ConnectMode,
@@ -443,11 +444,14 @@ class _FakeAgent:
         self._uri = uri
         self._token = token
         self._model_id = model_id
-        self.mode = "ok"  # "ok" | "error" | "die_mid_stream" | "huge_answer"
+        self.mode = "ok"  # "ok" | "error" | "die_mid_stream" | "huge_answer" | "hold"
         self.pre_frames: list[str] = []  # sent verbatim, right after the handshake
         # `cancel` ids the router sent us: an answer nobody is reading is supposed to be aborted,
         # so a test that refuses one has to be able to see the abort (#266).
         self.cancels: list[int] = []
+        # The chat request `hold` mode left unanswered (#322): the router is only obliged to
+        # abort *that* one, and discovery's refused probes produce cancels of their own.
+        self.held: int | None = None
         # What the agent claims its engine is. The router logs this value, so a test has to be able
         # to hand it something the router's own save surfaces would have refused (#275).
         self.hello_engine_url = "http://127.0.0.1:1"
@@ -518,6 +522,19 @@ class _FakeAgent:
                                    "headers": [["content-type", "application/json"]]})
             await _send_frame(ws, {"type": "res_data", "id": rid, "fin": True,
                                    "data": b64e(b"y" * (4 * 1024 * 1024))})
+            return
+        if self.mode == "hold":
+            # #322: a chat request gets no answer at all, so the router waits for a head that
+            # never comes and the only thing that can end the attempt is its client going away.
+            # Returning rather than sleeping is deliberate: this loop is what reads the router's
+            # `cancel` frame, so blocking here would hide the very thing the test asserts. Other
+            # routes are refused outright, as `error` does, because discovery probes them and a
+            # held probe would leave the server unroutable for the whole run.
+            if path.startswith("/v1/chat/completions"):
+                self.held = rid  # so the test can name the request the router must abort
+                return
+            await _send_frame(ws, {"type": "error", "id": rid, "code": "engine_gone",
+                                   "message": "not this route"})
             return
         completion = json.dumps({
             "id": "chatcmpl-fake", "object": "chat.completion", "model": self._model_id,
@@ -1117,6 +1134,67 @@ async def test_a_tunnel_answer_over_the_response_cap_is_refused_before_it_is_hel
             )
         assert served.status_code == 200, f"the tunnel survived the refusal: {served.text}"
         assert registry.is_online(server_id), "one oversized answer is not an outage"
+    finally:
+        if agent.task is not None:
+            agent.task.cancel()
+        router_server.should_exit = True
+        try:
+            await asyncio.wait_for(router_task, timeout=5)
+        except (TimeoutError, asyncio.CancelledError, Exception):
+            pass
+
+
+# --------------------------------------------------------------------------- a caller that hangs up (#322)
+async def test_an_abandoned_tunnel_request_tells_its_agent_to_stop() -> None:
+    """#322 over a tunnel: closing the router's half of a non-streaming attempt is what carries
+    the abort to the agent, and the slot comes back while the agent still holds its own.
+
+    #169 could only abort while queued, so a caller that timed out mid-attempt left the agent's
+    engine generating for nobody — #321 measured 900 s of a two-slot machine spent that way. Here
+    the agent never answers its chat request (discovery's probes are refused, as in `error` mode)
+    and the client's own timeout fires at 0.4 s: the router must
+    notice within one `client_disconnect_poll_s`, cancel the pending tunnel request (the agent
+    reads that as its `cancel` frame), and free the single slot inside a poll rather than at the
+    transport's 30 s head timeout.
+    """
+    router_port = _free_port()
+    router_server, router_task = await _start(router_app, router_port)
+    server_id, token, key = await _tunnel_row("tunnel-abandon", max_concurrent=1)
+    model = f"abandon-{server_id}"
+    agent = _FakeAgent(f"ws://127.0.0.1:{router_port}/tunnel", token, model)
+    agent.mode = "hold"
+    agent.start()
+
+    try:
+        await asyncio.wait_for(agent.connected.wait(), timeout=15)
+        await _wait_online(server_id, model)
+        async with httpx.AsyncClient(
+            base_url=f"http://127.0.0.1:{router_port}",
+            headers={"Authorization": f"Bearer {key}"}, timeout=0.4,
+        ) as client:
+            with pytest.raises(httpx.TimeoutException):
+                await client.post(
+                    "/v1/chat/completions",
+                    json={"model": model, "messages": [{"role": "user", "content": "hi"}]},
+                )
+        # Measured from the moment the client is gone: 40 waits of 0.05 s is 2 s, against the 30 s
+        # the transport would otherwise wait for a head. Without #322 the slot stays held for that
+        # whole window, which is #321's ghost work.
+        for _ in range(40):
+            if await _active(server_id) == 0:
+                break
+            await asyncio.sleep(0.05)
+        assert await _active(server_id) == 0, "the abandoned attempt kept the only slot"
+
+        assert agent.held is not None, "the agent never saw the chat request"
+        assert agent.cancels.count(agent.held) == 1, (
+            f"the router never told its agent to stop the held request: {agent.cancels}")
+
+        rows = await _rows(model)
+        assert [(r.status, r.error_class, r.server_id) for r in rows] == [
+            (499, CLIENT_CANCELLED, server_id)], rows
+        assert rows[0].latency_ms is not None and rows[0].latency_ms < 3_000, rows[0].latency_ms
+        assert registry.is_online(server_id), "a caller leaving is not an outage on the tunnel"
     finally:
         if agent.task is not None:
             agent.task.cancel()

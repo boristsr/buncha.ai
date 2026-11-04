@@ -496,8 +496,13 @@ unload one model to load another, which can terminate in-flight requests to the 
   (`503 queue_full`), and giving up after `queue_wait_timeout_s` is a `504 queue_timeout`.
   A client that disconnects while still queued is cancelled immediately (#169): the waiter
   drops out of the queue, freed depth is available to connected waiters, and the requestlog
-  records `499 client_cancelled` (null-server refusal row, no engine attempt).
-  `cancel_queued_on_disconnect` turns the behavior off; `client_disconnect_poll_s` sets the check cadence.
+  records `499 client_cancelled` (null-server refusal row, no engine attempt). Since #322 the
+  same watch also covers a **dispatched** non-streaming request: its engine connection is closed
+  (a tunnel agent is told to cancel with that close), the slot returns at once, and the row reads
+  `499 client_cancelled` against the server that was working — out of the fault aggregates, so a
+  caller's own timeout is not counted as an engine failure (#321).
+  `cancel_queued_on_disconnect` and `cancel_inflight_on_disconnect` turn the two phases off
+  separately; `client_disconnect_poll_s` sets the shared check cadence.
 - Load scoring knows the gate: a single-model server busy on another model scores with zero
   headroom for this model, so routing prefers a server that can actually take the request; a
   pinned server in that state does not jump the queue.
@@ -1489,7 +1494,7 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   "rate_limit_per_ip_unauth_per_min": 30}` in one write however the keys are ordered. The Settings
   page posts the same document to `POST /settings` and behaves the same way: one refused field flashes
   and saves no field. The whitelist is `RUNTIME_SETTINGS` (`settings_runtime.py`):
-  **83 of the 108 settings fields**, and
+  **84 of the 109 settings fields**, and
   `GET /settings` returns exactly that set, so it is also how you tell a runtime-editable key from a
   boot-only one. The families are: the notification bus below, the queue and admission guards
   (`queue_global_depth`, `queue_wait_timeout_s`, `queue_per_server_factor`,
@@ -1633,7 +1638,12 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   (404/405/406/501) and `unsupported_error_body` (#231) — which routing already keeps out of a
   server's health verdict, so a chat-only host asked for speech moves `unsupported` alone and leaves
   `error_rate` untouched. The two are disjoint and together are #125's failed count; both are slices
-  of `requests`, never additions to it. The per-server views (`/servers`, `/routing/servers`, and the
+  of `requests`, never additions to it. Neither one is `client_cancelled` (#322): a caller that hung
+  up is a third thing nobody caused, so that class leaves `errors` in every view — including the
+  queued cancellations #169 already logged — while staying in #125's failed count, in the
+  `error_class` listing, and on the Requests page. Its dispatched rows keep their `server_id` and
+  their real `latency_ms`, because the machine really was held, and that duration is the capacity an
+  abandoned caller cost (#321). The per-server views (`/servers`, `/routing/servers`, and the
   Servers page's rollup, which merges them) carry `unsupported` beside `errors`, and it is withheld
   from a viewer who does not own the server, like every other windowed field (#206). `error_class`
   listings still show the gap classes, because each such row really is a failed attempt.

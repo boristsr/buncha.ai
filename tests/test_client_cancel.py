@@ -1,4 +1,4 @@
-"""#169: a client that vanishes while queued is cancelled out of the queue.
+"""A client that vanishes is cancelled out of the queue (#169) and out of the attempt (#322).
 
 The B4a lesson (#156): under overload the router kept tens of thousands of queue
 entries for clients that had already gone — queue capacity and warm-up effort spent on
@@ -7,13 +7,23 @@ drops a queued waiter as soon as its ASGI transport reports `http.disconnect`:
 `499 client_cancelled` lands in the requestlog as a null-server refusal row (#133 shape,
 its own fault bucket for #134), and the queue depth frees for connected waiters.
 
-The tests cover both halves of the explicit rule the ticket demands:
+The tests cover both halves of the explicit rule #169 demands:
 - cancelled **while queued** — a raw socket closes mid-queue and the entry disappears
   within a few poll cycles (real uvicorn, real sockets, no mocks);
-- **granted dispatches** — a request that already holds its slot is never cancelled,
-  even when the disconnect signal fires simultaneously;
-plus the kill switch (`cancel_queued_on_disconnect=False` restores the pre-#169 dispatch-
-anyway behavior) and queue-order integrity around a cancelled waiter.
+- **the granted slot outranks the queued poller** — a request that already holds its slot
+  is not cancelled by *that* poller, even when the signal fires simultaneously;
+plus the queued kill switch (`cancel_queued_on_disconnect=False` restores the pre-#169
+dispatch-anyway behaviour) and queue-order integrity around a cancelled waiter.
+
+#322 extended the same watch **over the dispatched attempt**, because #169's boundary cost
+engine time: #321 measured a two-slot `2080ti` spending 900 of its 671 engine seconds on
+callers who had already timed out. So this file also covers:
+- abandoned **dispatch** — a client whose own timeout fires mid-attempt gets the slot back
+  within one poll, with one attributed `499 client_cancelled` row and the engine asked once;
+- its kill switch (`cancel_inflight_on_disconnect=False`), which is also the only way the third
+  state is reached today — no client to poll — and must never read as a disconnect;
+- the two switches being independent: with only the queued one off, a vanished waiter is still
+  granted its slot and then abandoned a poll later.
 """
 from __future__ import annotations
 
@@ -26,6 +36,7 @@ import time
 import uuid
 
 import httpx
+import pytest
 import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient  # noqa: F401  (mirrors test_refusal_log's harness imports)
@@ -37,6 +48,7 @@ from llm_router.config import get_settings
 from llm_router.db import get_engine, get_session_factory
 from llm_router.main import app as router_app
 from llm_router.models import (
+    CLIENT_CANCELLED,
     ClientKey,
     ConnectMode,
     KeyPriority,
@@ -48,6 +60,7 @@ from llm_router.models import (
 from llm_router.proxy.discovery import discover_server
 from llm_router.proxy.errors import OpenAIAPIError
 from llm_router.routing.log_writer import flush_logs
+from llm_router.routing.metrics import metrics_registry
 from llm_router.routing.scheduler import acquire_slot, scheduler_registry
 from llm_router.security import hash_password
 
@@ -164,9 +177,11 @@ async def _bare_server(owner_id: int, name: str, max_concurrent: int) -> Server:
     return server
 
 
-def _make_engine(model: str, slow_s: float) -> FastAPI:
+def _make_engine(model: str, slow_s: float,
+                 hits: dict[str, int] | None = None) -> FastAPI:
     """Mock engine advertising one model; every completion takes `slow_s` so slots stay
-    held while other clients queue."""
+    held while other clients queue. `hits` counts the completions it was actually asked to
+    answer, which is how #322 sees that an abandoned attempt is not repeated elsewhere."""
     app = FastAPI(openapi_version=None)
 
     @app.get("/v1/models")
@@ -176,6 +191,8 @@ def _make_engine(model: str, slow_s: float) -> FastAPI:
     @app.post("/v1/chat/completions")
     async def _chat(request: Request):
         body = await request.json()
+        if hits is not None:
+            hits["asked"] += 1
         if slow_s:
             await asyncio.sleep(slow_s)
         return {
@@ -297,7 +314,11 @@ async def test_client_socket_close_cancels_queued_waiter():
 async def test_kill_switch_restores_dispatch_anyway():
     """`cancel_queued_on_disconnect=False` routes exactly as before #169: the vanished
     client stays queued, eventually gets its slot, and the dispatch completes (the dead
-    response is dropped by the transport, the row is a normal 200)."""
+    response is dropped by the transport, the row is a normal 200).
+
+    #322 gave the dispatched phase its own switch, so "pre-#169 exactly" now needs both off:
+    with only the queued one off, the vanished waiter is still granted and then cancelled as
+    soon as it holds its slot — that combination is the next test."""
     uid = uuid.uuid4().hex[:8]
     model = f"ccoff-{uid}"
     engine_port, router_port = _free_port(), _free_port()
@@ -308,7 +329,7 @@ async def test_kill_switch_restores_dispatch_anyway():
         key = await _create_key(admin_id)
         server_id = await _create_server(admin_id, engine_port,
                                          name=f"ccoff-srv-{uid}", max_concurrent=1)
-        with _settings(cancel_queued_on_disconnect=False):
+        with _settings(cancel_queued_on_disconnect=False, cancel_inflight_on_disconnect=False):
             async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}",
                                          timeout=30) as c:
                 holder = asyncio.create_task(_chat(c, key, model))
@@ -335,6 +356,137 @@ async def test_kill_switch_restores_dispatch_anyway():
     assert sorted(_shape(rows)) == [
         (200, None, True), (200, None, True), (200, None, True),
     ], _shape(rows)
+
+
+async def test_queued_switch_off_still_cancels_once_granted():
+    """The two switches are independent, and half-off is a state an operator can reach: with
+    `cancel_queued_on_disconnect=False` the vanished client keeps its queue entry (so it is not
+    dropped out of the order), but the dispatched watch — on by default since #322 — ends the
+    attempt as soon as it holds the slot. That gap is exactly #321's ghost work: the caller had
+    gone long before the grant, and the engine spent its seconds anyway."""
+    uid = uuid.uuid4().hex[:8]
+    model = f"ccmix-{uid}"
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(_make_engine(model, slow_s=1.5), engine_port)
+    router = await _start(router_app, router_port)
+    try:
+        admin_id = await _seed_admin()
+        key = await _create_key(admin_id)
+        server_id = await _create_server(admin_id, engine_port,
+                                         name=f"ccmix-srv-{uid}", max_concurrent=1)
+        with _settings(cancel_queued_on_disconnect=False):
+            async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}",
+                                         timeout=30) as c:
+                holder = asyncio.create_task(_chat(c, key, model))
+                await _wait_sched(server_id, lambda s: s.active == 1)
+                sock = _raw_queued_request(router_port, key, model)
+                await _wait_sched(server_id, lambda s: s.queued == 1)
+                sock.close()
+                await asyncio.sleep(0.8)  # several polls past where #169 would have dropped it
+                sched = scheduler_registry.peek(server_id)
+                assert sched is not None and sched.queued == 1, "the queued switch is off"
+
+                r_hold = await holder
+                assert r_hold.status_code == 200
+                # Granted at the drain, cancelled a poll later: the slot does not stay held.
+                await _wait_sched(server_id, lambda s: s.active == 0 and s.queued == 0)
+    finally:
+        await _shutdown(engine, router)
+
+    rows = await _log_rows(model)
+    # Two rows only: one served, one abandoned after its grant — never a retried attempt.
+    assert sorted(_shape(rows)) == [
+        (200, None, True), (499, CLIENT_CANCELLED, True),
+    ], _shape(rows)
+
+
+# --------------------------------------------------------------------------- #322: the dispatched phase
+async def test_abandoned_dispatch_returns_its_slot_and_names_the_caller():
+    """#322: a client that hangs up **after** its slot was granted no longer owns that slot for
+    the rest of the engine's answer. One request on a max_concurrent=1 server whose engine takes
+    3 s to answer, with the client's own timeout at 0.4 s — the shape #321 measured on `2080ti`
+    (client gave up at 120 s, engine held the slot to its 300 s read timeout). The router must
+    notice within a poll interval, hand the slot back while the engine is still working, ask that
+    engine once (a caller that is gone is not a reason to try another machine), and write one row
+    that names the machine it held — unlike #169's null-server refusal.
+    """
+    uid = uuid.uuid4().hex[:8]
+    model = f"cd-{uid}"
+    hits: dict[str, int] = {"asked": 0}
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(_make_engine(model, slow_s=3.0, hits=hits), engine_port)
+    router = await _start(router_app, router_port)
+    try:
+        admin_id = await _seed_admin()
+        key = await _create_key(admin_id)
+        server_id = await _create_server(admin_id, engine_port,
+                                         name=f"cd-srv-{uid}", max_concurrent=1)
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}",
+                                     timeout=0.4) as c:
+            with pytest.raises(httpx.TimeoutException):
+                await _chat(c, key, model)
+        # Measured from the moment the client is gone (its socket closes as the `async with`
+        # exits): the poll interval is 0.25 s, so a watching router frees the slot well inside
+        # 2 s. Pre-#322 the slot stayed held until the engine answered at ~3 s, so this wait
+        # *is* the measurement — it is the difference between a cancelled attempt and #321's
+        # ghost work.
+        await _wait_sched(server_id, lambda s: s.active == 0, max_wait_s=2.0)
+    finally:
+        await _shutdown(engine, router)
+
+    assert hits["asked"] == 1, f"the walk went back to an engine after its caller left: {hits}"
+    rows = await _log_rows(model)
+    assert _shape(rows) == [(499, CLIENT_CANCELLED, True)], _shape(rows)
+    row = rows[0]
+    assert row.server_id == server_id, "#322's row names the machine that was held (#321)"
+    assert row.error_class == CLIENT_CANCELLED, "the same bucket #169 uses while queued"
+    # The attempt's real wall time is the capacity that caller cost; it must be well short of
+    # the engine's 3 s answer, which is the proof the row was written at the cancel.
+    assert row.latency_ms is not None and 300 <= row.latency_ms < 2_500, row.latency_ms
+    assert row.queue_wait_ms is not None and row.queue_wait_ms < 100, (
+        f"it never queued: {row.queue_wait_ms}")
+    assert metrics_registry.peek(server_id) is None, (
+        "a caller leaving is not an engine fault: no EWMA sample, no outcome, no demotion")
+
+
+async def test_kill_switch_lets_an_abandoned_dispatch_run_on():
+    """`cancel_inflight_on_disconnect=False` is #322's kill switch — and the only way the
+    third state is reached today: with the switch off there is **no client to poll**, and that
+    must never read as a disconnect, or every router-authored load (#334's pre-warm arriving
+    through #315's queue) would cancel the instant it started. The attempt therefore runs to
+    the engine's answer exactly as before #322: the slot is held for the whole generation and
+    the row is a plain served 200.
+    """
+    uid = uuid.uuid4().hex[:8]
+    model = f"cdoff-{uid}"
+    hits: dict[str, int] = {"asked": 0}
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(_make_engine(model, slow_s=1.5, hits=hits), engine_port)
+    router = await _start(router_app, router_port)
+    try:
+        admin_id = await _seed_admin()
+        key = await _create_key(admin_id)
+        server_id = await _create_server(admin_id, engine_port,
+                                         name=f"cdoff-srv-{uid}", max_concurrent=1)
+        with _settings(cancel_inflight_on_disconnect=False):
+            async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}",
+                                         timeout=0.4) as c:
+                with pytest.raises(httpx.TimeoutException):
+                    await _chat(c, key, model)
+            # The client is gone and nothing is watching: several poll intervals later the
+            # slot is still held, which is pre-#322 behaviour stated as an assertion.
+            await _wait_sched(server_id, lambda s: s.active == 1)
+            await asyncio.sleep(0.8)
+            sched = scheduler_registry.peek(server_id)
+            assert sched is not None and sched.active == 1, (
+                "a switch-off attempt must not be cancelled: it has no client to poll")
+            await _wait_sched(server_id, lambda s: s.active == 0)
+    finally:
+        await _shutdown(engine, router)
+
+    assert hits["asked"] == 1
+    rows = await _log_rows(model)
+    assert _shape(rows) == [(200, None, True)], _shape(rows)
 
 
 # --------------------------------------------------------------------------- queue mechanics
@@ -389,9 +541,11 @@ async def test_cancelled_waiter_frees_depth_without_stranding_others():
 
 
 async def test_granted_slot_beats_a_simultaneous_disconnect():
-    """The explicit #169 rule: cancellation applies only while queued. A slot granted
-    mid-race outranks the disconnect poller — the request proceeds to dispatch even
-    though the poller would have cancelled it a moment later."""
+    """#169's rule at the queue: a slot granted mid-race outranks *this* poller, so the
+    request proceeds to dispatch even though the queued poller would have cancelled it a
+    moment later. Since #322 the dispatched attempt has its own watch, in the router rather
+    than in the scheduler, so a granted slot no longer means the request is immune to its
+    client leaving — see the abandoned-dispatch tests above."""
     uid = uuid.uuid4().hex[:8]
     admin_id = await _seed_admin()
     server = await _bare_server(admin_id, f"ccg-{uid}", max_concurrent=1)

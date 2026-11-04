@@ -50,6 +50,7 @@ SETTING_LABELS: dict[str, str] = {
     "queue_wait_timeout_s": "Queue wait timeout",
     "family_affinity_max_wait_s": "Family affinity wait",
     "cancel_queued_on_disconnect": "Cancel queued on disconnect",
+    "cancel_inflight_on_disconnect": "Cancel dispatched on disconnect",
     "client_disconnect_poll_s": "Disconnect poll interval",
     "pin_ttl_s": "Conversation pin TTL",
     "conv_telemetry_enabled": "Conversation telemetry",
@@ -189,8 +190,9 @@ ROUTING_HELP: dict[str, str] = {
     "queue_per_server_factor": "How many requests may wait on one server: its queue limit is this many times the server's own slot count. A server whose queue reaches that limit counts as saturated, and the next request for it is refused rather than queued.",
     "queue_wait_timeout_s": "How long a request may sit in a server's queue waiting for a free slot before the router gives up and answers a queue-timeout error. The wait is for a slot on the server already chosen: when it expires the router does not try another one.",
     "family_affinity_max_wait_s": "On a single-model server, how long a waiting request of another model family (chat versus embedding) may be passed over while the router keeps serving the family it last served. An engine that reloads on every family switch pays one reload per alternation, so draining one family at a time avoids reloads; the bound is what stops one family monopolising the engine. 0 disables the preference.",
-    "cancel_queued_on_disconnect": "Drop a request from a server's queue as soon as its client disconnects, so the queue slot and any warm-up effort go to clients still waiting. Such a request is logged as 499 client_cancelled and no engine is ever asked to answer it. A request that already got its slot runs to the end — this covers only the waiting phase. Turn off to route exactly as before #169.",
-    "client_disconnect_poll_s": "How often, in seconds, a queued request checks whether its client is still connected. It polls because ASGI delivers the disconnect message only to the code reading that connection, and nobody is reading it while the request waits. A change here applies to requests already waiting.",
+    "cancel_queued_on_disconnect": "Drop a request from a server's queue as soon as its client disconnects, so the queue slot and any warm-up effort go to clients still waiting. Such a request is logged as 499 client_cancelled and no engine is ever asked to answer it. The dispatched phase has its own switch since #322, `cancel_inflight_on_disconnect`; turning this off restores exactly the pre-#169 behaviour for the waiting phase.",
+    "cancel_inflight_on_disconnect": "Stop a request that already holds a slot as soon as its client disconnects: the router closes the connection to the engine, gives the slot back at once and logs the request as 499 client_cancelled without counting it against the server or trying another machine. Closing is the whole obligation — a tunnel server's agent receives the cancel with that close and the engine decides what to do about its own generation. This is what stops a caller who timed out from holding a slot until the engine's own read timeout runs out; #321 measured a machine spending most of its engine time on requests nobody was waiting for. A streaming response needs no switch here, because the web server already ends that task when its client goes. Turn off to let a dispatched request run to the end exactly as before #322.",
+    "client_disconnect_poll_s": "How often, in seconds, a request checks whether its client is still connected — while it is queued (#169) and, since #322, while its engine is still answering. It polls because ASGI delivers the disconnect message only to the code reading that connection, and nobody is reading it while the request waits. A change here applies to requests already waiting.",
     "pin_ttl_s": "How long a client key's requests for one model id keep going back to the server that served them, so that server's cache stays warm. Each request restarts the countdown; a pin survives a restart and is dropped at once if the server goes offline. It is a preference, not a guarantee: a pinned server whose model is no longer ready, that is out of free slots, or that already has others queued, is not jumped ahead of an idle one.",
     "conv_telemetry_enabled": "Conversation identity telemetry (#165): the router fingerprints each chat request's message chain and records in the request log which conversation it continues, its turn number and its size. This is measurement for conversation-aware scheduling, and nothing in routing reads it. Off means nothing is hashed and those request-log columns stay empty rather than showing a zero.",
     "conv_block_chars": "Conversation telemetry (#165): roughly how many message characters make one fingerprint block. Blocks are cut at message boundaries and stand in for the cached prefix a later request could reuse, so a smaller value spots shared prefixes more finely and a larger one keeps the recorded tree smaller.",
@@ -420,7 +422,8 @@ ROUTING_GROUPS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
             "rate_limit_per_key_per_min", "rate_limit_per_ip_unauth_per_min",
             "anonymous_max_request_body_bytes",
             "rate_limit_per_ip_per_min", "family_affinity_max_wait_s",
-            "cancel_queued_on_disconnect", "client_disconnect_poll_s",
+            "cancel_queued_on_disconnect", "cancel_inflight_on_disconnect",
+            "client_disconnect_poll_s",
             "realtime_max_sessions_per_key", "realtime_max_sessions_per_ip",
             "realtime_max_queued_events",
         ),
@@ -522,8 +525,9 @@ ADVANCED_KEYS: frozenset[str] = frozenset({
     # instrumented chain. `pin_ttl_s` and `conv_telemetry_enabled` stay visible.
     "conv_block_chars", "conv_ttl_s",
     # Admission details below the ones that answer "my users are getting 503s": family-affinity
-    # wait and the disconnect poll rate. Queue depth, factor, timeout, rate limits and
-    # `cancel_queued_on_disconnect` stay on the default page.
+    # wait and the disconnect poll rate. Queue depth, factor, timeout, rate limits and both
+    # cancel-on-disconnect switches (#169's queued half, #322's dispatched half) stay on the
+    # default page: they are what an operator reaches for when clients start getting refused.
     "family_affinity_max_wait_s", "client_disconnect_poll_s",
     # Failover's pause. Probe interval, failure threshold and tunnel keepalive stay: those are the
     # "why is my server marked degraded" knobs.

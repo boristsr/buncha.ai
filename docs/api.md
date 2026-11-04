@@ -520,7 +520,7 @@ the same conditions in the Anthropic envelope — §10.)
 | `queue_full` | 503 | The chosen server's queue is at `queue_per_server_factor × max_concurrent`, or the fleet-wide queue is at `queue_global_depth`. `Retry-After: 1` — this is admission pressure, not a failure (`routing/scheduler.py:439-443`). With more than one candidate the walk does **not** stop here (#314): a full queue cost nothing — no slot, no wait — so the request tries the next candidate, and only when every candidate that could have taken it is full does the caller get this 503, with the message saying that every candidate was full rather than blaming one machine the caller may not be able to see (#206). |
 | `queue_timeout` | 504 | A waiter still queued after `queue_wait_timeout_s` gives up. The same code covers both waits, plain and family-affinity-held (`routing/scheduler.py:478-490`). |
 | `server_offline` | 503 | The server went offline or degraded *while the request was queued*, so a waiter never dispatches into an engine that vanished mid-queue (`routing/scheduler.py:496-497`). |
-| `client_cancelled` | 499 | The client disconnected while the request was still queued (#169). Nothing is delivered — there is no client left to receive it — but the requestlog records the refusal with a null server and no engine attempt (`routing/scheduler.py:471-473`). |
+| `client_cancelled` | 499 | The client disconnected, in either of two phases. **Queued** (#169): nothing was delivered and nothing was dialled, so the requestlog records a null-server refusal row with no engine attempt (`routing/scheduler.py`). **Dispatched** (#322): the router was already holding a slot and the engine was already working, so it closes that connection — which is what tells a tunnel server's agent to abort its in-flight engine call — returns the slot before anything is recorded, and stops the candidate walk rather than trying another machine. The row keeps its `server_id` and its real `latency_ms`, because the engine really was held, and `client_cancelled` is out of the fault aggregates so a caller's own timeout never reads as an engine failure (#321). `cancel_queued_on_disconnect` and `cancel_inflight_on_disconnect` are separate kill switches; `client_disconnect_poll_s` sets the cadence both phases share. |
 | `upstream_error` | 502 | Every candidate failed at the transport level. |
 | `stream_error` | 502 | A realtime turn whose upstream stream failed after the response had been created, so there is no status line left to change; the turn ends with an `error` frame and `response.failed`, and **the session stays open and usable** for the next turn (§8, `proxy/realtime.py:577-584`). |
 | `rate_limit_exceeded` | 429 | Per-key cap reached (`rate_limit_per_key_per_min`, default `0` = no cap); `Retry-After` gives the seconds to wait. |
@@ -591,9 +591,20 @@ it reports the model resident, a request is served, a probe answers, or the serv
 invalidated.
 A request whose **client disconnects while it is still queued** is cancelled at once (#169):
 the queue slot frees for connected waiters and the requestlog records `499 client_cancelled`
-(null-server refusal row, no engine attempt). Cancellation applies only while queued — a
-request that already holds a slot dispatches normally. `cancel_queued_on_disconnect` (default
-on) is the kill switch; `client_disconnect_poll_s` sets how often queued waiters check their client.
+(null-server refusal row, no engine attempt). Since **#322** the same watch continues **over the
+dispatched attempt**: a non-streaming request races `client_disconnect_poll_s` polling against the
+two awaits that can be long — waiting for the engine's response head, and reading its answer — and
+on a confirmed disconnect the router closes that connection (`resp.aclose()` then `client.aclose()`;
+a tunnel server receives the `cancel` frame with the close, and what the engine then does with its
+generation is the engine's business), gives the slot straight back, and stops the walk: no second
+attempt, no fault attempt consumed, no health or error-rate movement, no `Retry-After`. The row reads
+`499 client_cancelled` too, but attributed to the server that was working and carrying the attempt's
+real duration, which is the capacity that caller cost (#321 measured 93 % of one machine's engine
+time going to clients who had already timed out). A **streaming** response needs none of this: the web
+server cancels the response task when its client goes, and that task's `finally` closes the upstream
+and returns the slot exactly as it does today. `cancel_queued_on_disconnect` and
+`cancel_inflight_on_disconnect` (both default on) are separate kill switches, one per phase;
+`client_disconnect_poll_s` sets how often either phase checks its client.
 
 What sustained saturation actually looks like on **servers shared with nobody but their owner**
 (live read for #135,

@@ -313,9 +313,15 @@ class Settings(BaseSettings):
     # Cancel-on-disconnect while queued (#169): a queued request races its ASGI disconnect —
     # when the client vanishes before a slot is granted, the queue entry is dropped at once
     # (499 `client_cancelled`, no engine attempt) so queue capacity and warm-up effort go to
-    # connected clients. The poll runs only while queued: a request that already holds a slot
-    # dispatches normally (cancelling an in-flight upstream call is a separate review step).
+    # connected clients. The poll runs only while queued.
     cancel_queued_on_disconnect: bool = True
+    # Cancel-on-disconnect while dispatched (#322): the same poll continues over a non-streaming
+    # attempt, so a caller that hangs up stops holding its slot and its engine's time. The attempt
+    # is closed (`resp.aclose()` then `client.aclose()` — which is what carries the cancel to a
+    # tunnel agent) and its slot goes back before anything is recorded, the walk stops, and nothing
+    # penalizes the server: a caller leaving is not an engine fault. Streaming is untouched — the
+    # response task is already cancelled by the ASGI server and its `finally` closes the upstream.
+    cancel_inflight_on_disconnect: bool = True
     client_disconnect_poll_s: float = 0.25
     pin_ttl_s: int = 600
     # Virtual-model stickiness (#82): how long a server's "last used model" signal stays fresh. A

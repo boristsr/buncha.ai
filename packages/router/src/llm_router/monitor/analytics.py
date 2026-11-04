@@ -18,6 +18,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..models import (
     AUTH_SOURCE_ANONYMOUS,
+    CALLER_GONE_CLASSES,
     ClientKey,
     RequestLog,
     Server,
@@ -147,6 +148,14 @@ def _failed(conds: list) -> list:
 # rejects half its traffic must not read healthier than one that serves it.
 _GAP_ROWS = RequestLog.error_class.in_(GAP_ERROR_CLASSES)
 _NOT_GAP = or_(RequestLog.error_class.is_(None), RequestLog.error_class.not_in(GAP_ERROR_CLASSES))
+# #322: a caller that hung up is a third thing neither machine caused. The row is server-attributed
+# — the engine really was asked and really spent the time (#321) — so without this exclusion an
+# abandoned attempt sits in a server's error column beside its own 5xx, which is the lie #321 was
+# filed about. `upstream_4xx` stays a fault: an engine refusing a request is an answer about the
+# engine. A client closing its socket is not.
+_NOT_CALLER_GONE = or_(
+    RequestLog.error_class.is_(None), RequestLog.error_class.not_in(CALLER_GONE_CLASSES)
+)
 
 
 def _is_gap(error_class: str | None) -> bool:
@@ -154,14 +163,26 @@ def _is_gap(error_class: str | None) -> bool:
     return error_class in GAP_ERROR_CLASSES
 
 
+def _is_caller_gone(error_class: str | None) -> bool:
+    """Python-side twin of `_NOT_CALLER_GONE` (#322)."""
+    return error_class in CALLER_GONE_CLASSES
+
+
 def _is_fault(status: int, error_class: str | None) -> bool:
-    """Python-side twin of `_faults`: #125's failed row, minus #234's gap rows."""
-    return (status >= 400 or error_class is not None) and not _is_gap(error_class)
+    """Python-side twin of `_faults`: #125's failed row, minus #234's gap rows and #322's."""
+    return (status >= 400 or error_class is not None) and not (
+        _is_gap(error_class) or _is_caller_gone(error_class)
+    )
 
 
 def _faults(conds: list) -> list:
-    """Add the *fault* predicate (#234): `_failed` minus the rows whose engine said "no such route"."""
-    conds.append(and_(or_(RequestLog.status >= 400, RequestLog.error_class.is_not(None)), _NOT_GAP))
+    """Add the *fault* predicate (#234, #322): `_failed` minus the rows that say "no such route"
+    and the rows that say "the caller hung up" — neither answers whether a machine is failing."""
+    conds.append(and_(
+        or_(RequestLog.status >= 400, RequestLog.error_class.is_not(None)),
+        _NOT_GAP,
+        _NOT_CALLER_GONE,
+    ))
     return conds
 
 
@@ -174,9 +195,13 @@ def _unsupported(conds: list) -> list:
 # The same two predicates as 1/0 `case` expressions, for the grouped views that sum per row in one
 # query (`usage_by_*`, and the per-server table on the Servers page). Both live here so a grouped
 # aggregate cannot quietly use the old `status >= 400 or error_class IS NOT NULL` shape and put the
-# gap rows back into a server's fault count (#234).
+# gap rows back into a server's fault count (#234), nor the abandoned attempts back after #322.
 _FAULT_FLAG = case(
-    (and_(or_(RequestLog.status >= 400, RequestLog.error_class.is_not(None)), _NOT_GAP), 1),
+    (and_(
+        or_(RequestLog.status >= 400, RequestLog.error_class.is_not(None)),
+        _NOT_GAP,
+        _NOT_CALLER_GONE,
+    ), 1),
     else_=0,
 )
 _GAP_FLAG = case((_GAP_ROWS, 1), else_=0)
@@ -185,9 +210,10 @@ _GAP_FLAG = case((_GAP_ROWS, 1), else_=0)
 async def summary(db: AsyncSession, *, since: datetime, user_id: int | None = None) -> dict:
     """Totals, fault rate, average latency/TTFT and token totals over the window.
 
-    `errors` are faults (#125's failed rows minus #234's route gaps), `unsupported` are the route
-    gaps, and `error_rate` is faults over all rows — a chat-only server asked for a route it does
-    not have moves `unsupported`, never the rate.
+    `errors` are faults (#125's failed rows minus #234's route gaps and #322's abandoned
+    attempts), `unsupported` are the route gaps, and `error_rate` is faults over all rows — a
+    chat-only server asked for a route it does not have moves `unsupported`, never the rate, and so
+    does a caller that hung up mid-answer.
     """
     conds = _window([], since, user_id)
     total = await db.scalar(select(func.count()).select_from(RequestLog).where(*conds)) or 0

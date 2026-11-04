@@ -76,8 +76,10 @@ static datacenter behind it.
   #277's `private_engine_urls` returns when the private-engine URL switch returns, and #289's
   `engine_address` — the stored host's DNS answer moved somewhere the policy forbids — returns
   only after the engine URL is re-pointed and its owner enables it.
-- Failover before the first byte, mid-stream cancellation on client disconnect, capability-gap
-  failover when an engine advertises a model but not the endpoint.
+- Failover before the first byte, capability-gap failover when an engine advertises a model but not
+  the endpoint, and cancel-on-disconnect in **both** phases: a queued waiter is dropped (#169) and
+  a dispatched non-streaming attempt is closed at the engine with its slot returned at once (#322),
+  so a caller who hung up stops holding a machine.
 
 **Connectivity**
 - **Tunnel mode**: outbound-only WebSocket tunnel with heartbeat liveness — register a home

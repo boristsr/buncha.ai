@@ -109,7 +109,11 @@ them (the agent never stores the key).
 - Mid-stream upstream failure: the stream ends where the engine stopped (identical to the OpenAI wire
   today). If the engine emitted an Anthropic `error` event before dying, it relayed. The router
   **synthesizes no error events** in v1.
-- Client disconnect keeps the existing cancel semantics (#169), queued and in-flight alike.
+- Client disconnect keeps the existing cancel semantics (#169), and since #322 they cover the
+  dispatched attempt too: a non-streaming request whose client goes is closed at the engine and its
+  slot returns at once, and a streamed one is ended by the web server cancelling the response task,
+  exactly as on the OpenAI wire. The ledger class is `client_cancelled` in both phases, and it is
+  out of the fault aggregates (#321).
 - `_USAGE_INJECT_PATHS` stays OpenAI-only: Anthropic streams carry usage in their own events, so this wire
   gets no `stream_options` injection and no usage-event suppression (#192 decision, restated).
 
