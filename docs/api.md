@@ -328,9 +328,15 @@ with no explanation reads as a bug rather than as a probe finding:
 That skip runs before the candidate's slot is taken, and only where an answer would cost engine time —
 a model this router has not proven resident — so a model load or a warm-up probe is never paid for a route
 the origin has already proven absent (#103's guard is what would otherwise spend it). Two limits hold it
-to what a probe is allowed to decide (#305's rule): it needs a verdict probed **with** the server's
-engine key, and a route that has since answered on a real request stops being skipped. A server whose
-model is already resident is dispatched as it always was, and `unmeasured` changes nothing at all.
+to what a probe is allowed to decide (#305's rule): the verdict must be `unsupported` rather than
+`unmeasured`, and a route that has since answered on a real request stops being skipped. Whether the
+battery carried the server's engine key is **not** one of them (#319, maintainer's answer of 2026-11-04):
+the engine the router reaches without a key is the engine it routes to, so an agreeing `404` pair from an
+unkeyed battery says as much about that surface as a keyed one — "it would mount the route if a key were
+stored" is not a fact the router can use, because no key is stored. `route_matrix_authenticated` still
+reports which battery asked, since that is what makes a route hidden behind an auth layer diagnosable.
+A server whose model is already resident is dispatched as it always was, and `unmeasured` changes nothing
+at all.
 
 A capability the *model* cannot do is answered differently from a route the *engine* does not
 implement, because the two facts come from different places and the second is discovered only by

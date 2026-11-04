@@ -972,11 +972,11 @@ def test_storing_replaces_every_row_so_a_dropped_route_cannot_keep_a_stale_suppo
 
 def test_the_assembly_rules_the_readers_depend_on():
     """The two facts that were per-document are per-row now, and the reassembly is what dispatch and the
-    card actually read (#332): any unkeyed row makes the whole matrix unauthenticated, because dispatch
-    requires True (#311) and a majority vote would let one keyed route authorise a skip on an unkeyed one;
-    the stamp is the **latest**, which is the honest answer to "when was this machine last asked" once
-    #329 lets one route's verdict come from the shipped table and another from the origin; and a row naming
-    a route this build does not know is dropped rather than reported (#66)."""
+    card actually read (#332): any unkeyed row makes the whole matrix read as unauthenticated — since #319
+    that is the card's provenance rather than a gate on dispatch, and a majority vote would still misstate
+    which battery asked. The stamp is the **latest**, which is the honest answer to "when was this machine
+    last asked" once #329 lets one route's verdict come from the shipped table and another from the origin;
+    and a row naming a route this build does not know is dropped rather than reported (#66)."""
     keyed = RouteVerdict(
         server_id=1, route="embeddings", verdict=SUPPORTED, signals_json='["post_400"]',
         probed_at=PROBED, authenticated=True,
@@ -988,8 +988,9 @@ def test_the_assembly_rules_the_readers_depend_on():
     assert matrix_authenticated(document_from_rows([keyed])) is True
     assert matrix_authenticated(document_from_rows([keyed, unkeyed])) is False
     assert matrix_probed_at(document_from_rows([keyed, unkeyed])) == PROBED.replace(hour=9).isoformat()
-    assert route_proven_absent(document_from_rows([unkeyed]), "/v1/images/generations") is False, \
-        "an unkeyed battery's refusal proves nothing to dispatch (#311)"
+    assert route_proven_absent(document_from_rows([unkeyed]), "/v1/images/generations") is True, \
+        "#319: the aggregate flag is the card's provenance, not a gate on dispatch — a row's own " \
+        "agreeing 404 is a statement about the engine as configured"
 
     stranger = RouteVerdict(server_id=1, route="not_a_route", verdict=SUPPORTED, signals_json="[]")
     assert stored_matrix(document_from_rows([keyed, unkeyed, stranger])) == {
@@ -1684,16 +1685,23 @@ def test_dispatch_reads_only_a_proven_absent_verdict_for_the_route_it_is_asking_
         assert route_proven_absent(blob, "/v1/embeddings") is False, verdict
 
 
-def test_a_verdict_recorded_without_the_engine_key_never_skips_a_dispatch():
-    """An unauthenticated battery may have been refused rather than answered, so it proves nothing to
-    dispatch (#311's acceptance rule; #319 asks whether an engine with no stored key should count)."""
+def test_a_verdict_recorded_without_the_engine_key_still_stops_a_dispatch_paying_for_it():
+    """#319, maintainer's answer of 2026-11-04: trust follows how the server is configured, not what a
+    credential could reveal. An engine reached with no key is the engine the router routes to, so its
+    agreeing `404` pair is a true statement about the surface the router can use."""
     absent = matrix_json({"embeddings": UNSUPPORTED}, {"embeddings": ["post_404"]},
                          authenticated=False, probed_at=None)
-    assert route_proven_absent(absent, "/v1/embeddings") is False, \
-        "a 404 read through an auth layer is not a fact about the route"
+    assert route_proven_absent(absent, "/v1/embeddings") is True, \
+        "an unkeyed battery's proven absence is still an absence (#319)"
+    assert matrix_authenticated(absent) is False, \
+        "the flag keeps reporting the battery's shape, which is what the card needs (comment 4925)"
+    # An unmeasured word stays inert whatever the key says (#239): a battery that could not read a route
+    # has said nothing about it, keyed or not.
+    for verdict in (SUPPORTED, UNMEASURED):
+        blob = matrix_json({"embeddings": verdict}, {}, authenticated=False, probed_at=None)
+        assert route_proven_absent(blob, "/v1/embeddings") is False, verdict
     # Nothing has ever run: `null` rather than False, and equally inert. So is a corrupt blob, which
     # reads as never-probed rather than as anything about the engine.
-    assert matrix_authenticated(absent) is False
     for raw in (None, "", "{}", "not json", "[1,2]"):
         assert route_proven_absent(raw, "/v1/embeddings") is False, raw
 

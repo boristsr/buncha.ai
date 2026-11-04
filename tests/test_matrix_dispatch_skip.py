@@ -26,9 +26,9 @@ Five behaviours, and the negatives are the point:
 * a proven-absent route on a **cold** model is skipped before the slot is taken — zero engine requests,
   and the refusal names the ruled-out servers plus *Refresh models*;
 * the walk still reaches a server that does mount the route;
-* a matrix recorded **unauthenticated** never skips (that flag says the battery carried the engine key,
-  and without it a `404` may be an auth layer rather than an absent path — #319 asks whether an engine
-  with no stored key should count anyway);
+* a matrix recorded **without** an engine key skips exactly like a keyed one (#319, answered
+  2026-11-04: the flag says which battery asked, and an engine reached with no credential is the engine
+  the router routes to, so its agreeing `404` pair is about the surface in use);
 * `unmeasured`, and a model this router has already proven **resident**, both reproduce today's behaviour
   exactly, refusal message included;
 * a route that has answered on a real request outranks the stored verdict (#233 stays the authority,
@@ -202,8 +202,9 @@ async def _create_server(owner_id: int, engine_port: int, tag: str, router_port:
     """A single-model server, discovered so its model rows *and* its route matrix exist.
 
     Single-model is the ticket's hazard: that is the shape whose warm-handoff guard (#103) loads a model
-    before the engine's `404` can arrive. `engine_key` is what makes the stored matrix *authenticated* —
-    the battery runs with the server's credential, and without it #311 is not allowed to skip at all.
+    before the engine's `404` can arrive. `engine_key` makes the stored matrix report *authenticated* —
+    which battery asked it. Since #319 that is provenance and not a gate: the tests here pass a key where
+    they want the keyed report and leave it out where they want the unkeyed one.
     """
     async with get_session_factory()() as session:
         server = Server(
@@ -359,10 +360,11 @@ async def test_the_walk_still_reaches_the_server_that_mounts_the_route():
 
 
 # --------------------------------------------------------------------------- what must not skip
-async def test_a_matrix_recorded_without_the_engine_key_never_skips():
-    """A battery that ran without a credential may have been refused rather than answered, so its
-    agreeing `404` pair proves nothing to dispatch (#311's acceptance rule). The engine still gets the
-    request, and the refusal says nothing about a probe."""
+async def test_a_matrix_recorded_without_the_engine_key_skips_too():
+    """#319, maintainer's answer of 2026-11-04: trust follows the server's configuration, not a credential
+    that could be added. A battery with no stored key asked the engine exactly what routing would later
+    ask it, so its agreeing `404` pair is a true statement about the surface in use — the same skip a keyed
+    battery gets, and the same honest refusal naming the server it ruled out."""
     tag, port, router_port = "unkeyed", _free_port(), _free_port()
     model = f"matrix-no-key-{uuid.uuid4().hex[:6]}"
     engine = await _start(_origin(tag, model, mounts=False, control_agrees=True), port)
@@ -378,10 +380,12 @@ async def test_a_matrix_recorded_without_the_engine_key_never_skips():
         assert resp.status_code == 404, resp.text
         body = resp.json()["error"]
         assert body["code"] == "endpoint_not_supported"
-        assert "route probe" not in body["message"], \
-            "an unauthenticated verdict has no business naming itself in a refusal"
-        assert f"{tag}-{router_port}" not in body["message"], "and no server gets excluded by it"
-        assert _paid_for(tag, ABSENT) >= 1, "today's dispatch: the engine answers the client itself"
+        assert "route probe" in body["message"], "the verdict came from the probe, and says so"
+        assert f"{tag}-{router_port}" in body["message"], "and names the server it excluded"
+        assert "Refresh models" in body["message"]
+        assert _paid_for(tag, ABSENT) == 0, \
+            "a cold model would have paid a warm-up probe and a load — #319 is what makes an " \
+            "unkeyed fleet stop paying it"
     finally:
         route_gaps.clear()
         await _shutdown(engine, router)

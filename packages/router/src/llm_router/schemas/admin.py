@@ -322,7 +322,9 @@ class ServerOut(BaseModel):
     # `route_matrix_probed_at` says when the battery last ran, and `route_matrix_authenticated` says
     # whether it ran with the engine key — the two qualifiers comment 4925's live evidence demands, since
     # an unkeyed battery reads a keyed engine's mounted routes as auth refusals and under-reports them.
-    # Read-only like
+    # #319 answers what that flag used to gate: it is provenance for whoever reads the map, not a trust
+    # condition on dispatch — an engine the router reaches with no key is the engine it routes to, so an
+    # unkeyed battery's proven absence stops a spend too. Read-only like
     # `protocols`: discovery's fingerprint cycle is the only writer, and naming `route_matrix` on a
     # create or edit body is a 422 rather than a silent 200.
     route_matrix: dict[str, str] = Field(default_factory=dict)

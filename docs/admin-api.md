@@ -686,8 +686,10 @@ path, plus one control `POST` per door). Four rules keep that from becoming a gu
   a request, a stale refusal costs a working host its traffic;
 * **what ships is only what a battery has actually answered on a real machine**, with the host, version,
   date and key state quoted in the verdict's evidence — today that is oMLX 0.7.2 (all nine, keyed,
-  `box-anon`, 2026-11-03) and Strata 0.1.45 (`responses` and `count_tokens` only, because its battery
-  ran without an engine key and #311 refuses to trust an unkeyed refusal). LM Studio ships no band at all:
+  `box-anon`, 2026-11-03) and Strata 0.1.45 (`responses` and `count_tokens` only: its battery ran
+  without an engine key, so the seven negatives it produced are one machine's agreeing `404` pair rather
+  than something this router will claim about every deployment of the family — #330 decides whether a
+  shipped claim may carry that). LM Studio ships no band at all:
   it publishes no version on any surface the router reads (#358), so a band could not be scoped to
   anything. llama.cpp ships none either, because its `/v1/embeddings` route is a **launch flag**
   (`--embedding`) rather than a fact about the family — a version-keyed claim would answer a question the
@@ -714,7 +716,7 @@ probed under:
 | `route_matrix_evidence` | the signal names each verdict rests on (`options_405`, `post_404`, `validation_names_input`, `self_naming_200_rejection`, …) — the card-side equivalent of the log line |
 | `route_matrix_sources` | **who decided each verdict** (#329), one entry per route the map above reports: `origin-answer` is what this engine replied to the probe, `known-by-version` is what the support matrix shipped with this router says about the engine's family and version, without asking it. `native-read` is the third name in this vocabulary and nothing writes it yet (#317). Same keys as `route_matrix` — a route nobody settled is in neither map, because there is no verdict to attribute. Only `origin-answer` is something dispatch acts on today (#330 decides the rest) |
 | `route_matrix_probed_at` | when the battery last ran, ISO-8601; `null` when it never has. There is **no TTL**: an answer does not expire on a clock, it is replaced by the next re-probe (#233's rule). Reading the age is how a stale answer becomes noticeable enough to act on (#254) |
-| `route_matrix_authenticated` | whether the battery ran **with** the server's stored engine key. `false` means a keyed route may have answered the probe with an auth refusal, so its `unmeasured` verdicts need a different next action (store the engine key) than a decidable-but-unmounted one. `null` means nothing has run. It also gates #311's dispatch skip: an `unsupported` verdict only stops a request paying for a load or a warm-up when this is `true` (#319 asks whether an unkeyed probe should count too) |
+| `route_matrix_authenticated` | whether the battery ran **with** the server's stored engine key. `false` means a keyed route may have answered the probe with an auth refusal, so its `unmeasured` verdicts need a different next action (store the engine key) than a decidable-but-unmounted one. `null` means nothing has run. It is provenance, not a trust gate: since **#319** (maintainer's answer, 2026-11-04) an `unsupported` verdict stops a request paying for a load or a warm-up whatever this says, because the engine as configured — with no key — is the engine the router routes to |
 
 The battery is inference-free on the same two patterns as 4.4d — one `OPTIONS` and one `POST` carrying
 a model id and no generation field, per path, plus one control `POST` per door, all refused before
@@ -769,8 +771,9 @@ the badges are shipped knowledge rather than answers (#329).
 verdict for the path the request is asking for is `unsupported`, on a model this router has not proven
 resident, is passed over *before* its slot is taken: no queue wait, no warm-up probe, no model load spent
 on a route the origin cannot answer. Everything else behaves as it did — `supported` and `unmeasured` are
-dispatched normally, a verdict recorded **unauthenticated** never skips (whether an unkeyed probe's
-agreeing `404` pair may is **#319**), a route that has answered on a real request outranks the column
+dispatched normally, a verdict recorded **without** the engine key skips the same as a keyed one (**#319**:
+the flag records which battery asked, and an engine reached with no credential is the engine the router
+routes to), a route that has answered on a real request outranks the column
 (#233's memory stays the authority, per #305's rule that a verdict must not remove a machine on its own),
 and a machine that is already warm is still dispatched because its own `404` costs nothing. When every
 candidate was ruled out this way the client gets the `endpoint_not_supported` 404 **naming those servers**

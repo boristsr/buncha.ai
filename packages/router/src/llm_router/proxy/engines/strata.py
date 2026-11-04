@@ -18,12 +18,14 @@ from .base import (
 )
 
 # Measured on `box-anon` on 2026-11-03, at Strata 0.1.45. Only two of the nine answers are
-# shipped, and that restraint is the point: the battery ran **without an engine key**, and #311 refuses
-# to read an unkeyed refusal as a fact about a route — a path can be hidden behind an auth layer rather
-# than absent (comment 4925's keyed-engine lesson, and #319's open question). So the two *positive*
-# answers, which came from the route's own validation sentence rather than from an absence, are shipped,
-# and the seven 404s stay the battery's to make. `apoc` runs Strata 0.1.51 and matches nothing here, so
-# it keeps its full battery rather than inheriting a claim about a build nobody asked.
+# shipped, and that restraint is the point: the battery ran **without an engine key**, so the seven
+# negatives are that one machine's agreeing `404` pair rather than a claim this router is willing to
+# make about every Strata 0.1.45 deployment. #319 (answered 2026-11-04) now lets dispatch act on an
+# unkeyed refusal *from the origin that gave it*, and #330 decides whether a shipped claim may do the
+# same; until that lands, the two *positive* answers — each from the route's own validation sentence
+# rather than from an absence — are what this band carries, and the seven 404s stay the battery's to
+# make. `apoc` runs Strata 0.1.51 and matches nothing here, so it keeps its full battery rather than
+# inheriting a claim about a build nobody asked.
 STRATA_0_1_45 = KnownBand(
     since="0.1.45",
     until="0.1.45",

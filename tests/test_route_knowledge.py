@@ -11,8 +11,9 @@ things these tests pin:
   only direction safe to get wrong: an extra probe costs a request, a stale refusal costs a working host its
   traffic (#64's rule).
 * **only measured facts ship.** Every band names the host, version and date it came from, and a surface the
-  battery could not decide stays unset rather than becoming a silent refusal — an unkeyed battery's 404s are
-  not shipped at all (#311).
+  battery could not decide stays unset rather than becoming a silent refusal. What one machine's battery
+  proved is not yet a claim about the family: Strata's seven unkeyed `404`s stay the battery's until #330
+  says a shipped verdict may carry that authority.
 * **every family states a position.** A family that ships nothing says so with a reason, so a new adapter
   module cannot inherit silence; and every band covers every route in the registry, so widening the registry
   cannot slip past the table.
@@ -84,8 +85,9 @@ MEASURED_OMLX_0_7_2 = {
     "count_tokens": SUPPORTED,
 }
 # What `box-anon` answered on 2026-11-03 **without an engine key**: two positive answers, each
-# from its route's own validation sentence, and seven 404s an unkeyed probe is not entitled to call
-# refusals (#311). Only the two positives ship.
+# from its route's own validation sentence, and seven agreeing `404`s. #319 makes those refusals true of
+# *that* origin, which is not the same claim as "Strata 0.1.45 routes nothing there", so only the two
+# positives ship.
 MEASURED_STRATA_0_1_45 = {"responses": SUPPORTED, "count_tokens": SUPPORTED}
 
 # #64's door-capability probe posts the embeddings route and the control path on the OpenAI door. Those two
@@ -182,9 +184,10 @@ def test_a_band_covers_its_own_range_and_pads_a_trailing_zero():
 
 def test_the_shipped_bands_answer_exactly_what_a_battery_measured():
     """The table is curated data, not folklore: oMLX 0.7.2 carries the nine answers its keyed battery
-    recorded, and Strata 0.1.45 carries **only** the two positives from its unkeyed run — a 404 read through
-    an auth layer is not a fact about a route (#311), so shipping those refusals is how a router's own
-    assumption would quietly take a machine out of routing."""
+    recorded, and Strata 0.1.45 carries **only** the two positives from its unkeyed run. #319 decided that
+    an unkeyed refusal is true of the engine that gave it; widening the band to that machine's seven
+    `404`s is a claim about every deployment of the family, which is #330's to authorise — and shipping it
+    early is how a router's assumption quietly takes a machine out of routing."""
     omlx = {name: claim.mounted for name, claim in routes_known_at("omlx", "0.7.2").settled().items()}
     assert omlx == {name: verdict == SUPPORTED for name, verdict in MEASURED_OMLX_0_7_2.items()}
     assert set(omlx) == set(ROUTE_NAMES), "that battery decided all nine, so the band answers all nine"
@@ -193,7 +196,7 @@ def test_the_shipped_bands_answer_exactly_what_a_battery_measured():
     assert {name: claim.mounted for name, claim in strata.items()} == {
         name: verdict == SUPPORTED for name, verdict in MEASURED_STRATA_0_1_45.items()
     }
-    assert set(strata) == set(MEASURED_STRATA_0_1_45), "an unkeyed battery's 404s stay the battery's (#311)"
+    assert set(strata) == set(MEASURED_STRATA_0_1_45), "an unkeyed battery's 404s stay the battery's (#330)"
 
 
 def _shipped_bands() -> list[tuple[str, KnownBand]]:

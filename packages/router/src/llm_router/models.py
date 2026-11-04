@@ -365,7 +365,7 @@ class RouteVerdict(SQLModel, table=True):
     `matrix_evidence`, `matrix_probed_at`, `matrix_authenticated` and `route_proven_absent` keep their
     signatures and `route_matrix.py` stays the only writer (#239's rule, unchanged). Two facts that used
     to be per-document are per-row now and are reassembled on read: `authenticated` as "any row says
-    False → False" (dispatch requires True, so a mixed set must read as unauthenticated) and `probed_at`
+    False → False" (the card's provenance — since #319 dispatch no longer gates on it) and `probed_at`
     as the latest stamp.
 
     `route` is one of `proxy.route_matrix.ROUTE_NAMES` — the registry is closed, and

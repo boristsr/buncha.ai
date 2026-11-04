@@ -544,10 +544,11 @@ def document_from_rows(rows: Sequence[RouteVerdict]) -> str:
     of refusals (#239's rule for protocols).
 
     The two qualifiers that used to sit on the document are re-derived here. ``authenticated`` is False if
-    **any** row says so: dispatch requires True (#311), so a set where one route was probed unkeyed has to
-    read as unauthenticated rather than win on a majority. ``probed_at`` is the latest stamp, which is the
-    honest answer to "when was this machine last asked?" once **#329** lets one route's verdict come from
-    the shipped table and another from the origin, at different moments.
+    **any** row says so — not because dispatch gates on it any more (**#319** answered that an unkeyed
+    verdict counts), but because a mixed set is honestly "part of this machine was asked through a
+    credential and part was not", and the card's wording depends on it. ``probed_at`` is the latest stamp,
+    which is the honest answer to "when was this machine last asked?" once **#329** lets one route's
+    verdict come from the shipped table and another from the origin, at different moments.
 
     A row naming a route this build does not know is dropped rather than reported, the same way an unknown
     key in a hand-written document is dropped: a verdict nobody can name is not a fact about the engine.
@@ -911,24 +912,30 @@ def route_proven_absent(raw: str | None, path: str) -> bool:
     whether this candidate was about to pay anything (:func:`llm_router.proxy.router`'s walk skips a slot,
     a warm-up probe and a load on a True, and otherwise dispatches exactly as it did before).
 
-    Four answers are False, each for its own reason:
+    Three answers are False, each for its own reason:
 
     * ``supported`` or ``unmeasured`` — an undecided route is not a refusal (#239's rule), so an engine
       the battery could not read is dispatched exactly as today;
     * a path outside :data:`ROUTE_BY_PATH` — the chat floor, `/v1/messages` and realtime have no row,
       because the battery only runs on a cycle whose ``GET /v1/models`` answered, so chat is proven by
       construction and a request on a route that was never measured is not evidence of anything;
-    * a matrix recorded **unauthenticated** — that flag records whether the battery carried this server's
-      stored engine key, and without it a path can be hidden behind an auth layer rather than absent
-      (comment 4925's keyed-engine lesson: a refusal to let the probe ask says nothing about the route).
-      Whether an unkeyed probe's agreeing 404 pair is trustworthy enough to skip on is **#319**'s
-      question, so tonight this says *not proven absent* for every server with no stored engine key;
     * a verdict whose source is not ``origin-answer`` (#329) — a shipped-table verdict is not this
       origin's answer, and #305's recorded rule reserves this skip for a proven one. #329 lands the
       table, the source labels and the badge that says who said what; whether a shipped verdict may
       stop a spend, and remove a candidate under #327, is **#330**'s decision and is sequenced after
       this ticket. Landing it here would put #330's authority into routing through the storage change
       that only made it visible.
+
+    What this deliberately does **not** require is a keyed battery (**#319**, maintainer's answer of
+    2026-11-04): ``route_matrix_authenticated`` is provenance for the card, not a trust gate at dispatch.
+    An engine the router reaches without a credential *is* the engine the router routes to, so its
+    agreeing ``404`` pair is a true statement about the surface this router can use — "it would mount the
+    route if a key were present" is irrelevant, because it is not present. The two facts that make a
+    verdict trustworthy are still the ones the battery enforces: the word is ``unsupported`` rather than
+    ``unmeasured``, and the route's ``404`` agrees with the control path's (#310's rule that an origin
+    answering a known path some other way is never called absent). A keyed engine that refuses the probe
+    is untouched by this: it answers 401, which is undecidable, so it stores no verdict for dispatch to
+    act on.
 
     An empty or corrupt document reads the same as unmeasured: no rows, never probed.
 
@@ -939,8 +946,6 @@ def route_proven_absent(raw: str | None, path: str) -> bool:
     """
     route = ROUTE_BY_PATH.get(path)
     if route is None:
-        return False
-    if matrix_authenticated(raw) is not True:
         return False
     if matrix_sources(raw).get(route.name, DEFAULT_SOURCE) != SOURCE_ORIGIN_ANSWER:
         return False

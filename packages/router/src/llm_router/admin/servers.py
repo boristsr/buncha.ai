@@ -168,6 +168,7 @@ def _to_out(
         # qualifiers ride along because a verdict is only as good as the conditions it was probed
         # under — comment 4925's keyed engine reads its mounted routes as auth refusals to an unkeyed
         # battery, so `route_matrix_authenticated: false` changes what a caller should do with the map.
+        # Since #319 it is that report and nothing more: dispatch reads a verdict whatever this says.
         route_matrix=stored_matrix(route_matrix),
         route_matrix_evidence=matrix_evidence(route_matrix),
         # #329: who decided each verdict, for every route the map above reports. A caller deciding what
