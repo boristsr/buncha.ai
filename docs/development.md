@@ -420,10 +420,14 @@ gate that refuses a tag nobody has yet produced would be written against a versi
    at, the host and date in its `evidence`, one entry per registry route, and `None` for every surface the
    battery could not decide. Do **not** widen an existing band to cover a build nobody asked: a band scoped
    past its measurement is the claim #330 refuses to let cost a machine its traffic, and the fail-open
-   answer for an unknown version is a full battery, not a guess. A family whose version the router cannot
-   read (LM Studio today, #358) keeps its `RouteKnowledge(reason=…)` and pays the battery until it has a
-   version to scope a band to. `tests/test_route_knowledge.py` holds these rules, including that every
-   family states a position and that no band ever skips a dispatch it has not earned.
+   answer for an unknown version is a full battery, not a guess. Since **#330** a shipped `unsupported` is
+   not only a card entry — it takes that host out of candidacy for the surface, so widening a band's
+   *content* moves traffic and is the maintainer's call, which is why Strata 0.1.45's seven unkeyed
+   negatives are still waiting on #359 rather than being folded into the next release. A family whose
+   version the router cannot read (LM Studio today, #358) keeps its `RouteKnowledge(reason=…)` and pays the
+   battery until it has a version to scope a band to. `tests/test_route_knowledge.py` holds these rules,
+   including that every family states a position and that no band rules a host out for a build it has not
+   measured.
 4. **Run the gate on the release commit.** `make check` — lint, mypy, ty, then the full suite. The
    suite carries a live-pass exception: several tickets stay open with `needs-more-testing` because
    their check needs real hardware (a loaded model on a single-model machine, `secprobe` against a

@@ -173,8 +173,9 @@ def _to_out(
         route_matrix_evidence=matrix_evidence(route_matrix),
         # #329: who decided each verdict, for every route the map above reports. A caller deciding what
         # to *do* with a verdict has to read this: `route_matrix` alone cannot tell an engine's own
-        # refusal from an assumption this router ships about its family, and only the first of those is
-        # something dispatch may act on (#330's question).
+        # refusal from an assumption this router ships about its family. #330 answered what each of those
+        # is worth — the origin's answer and the shipped table both carry routing authority, a
+        # `native-read` inference carries none — so this map is how a caller tells the two apart.
         route_matrix_sources=matrix_source_map(route_matrix),
         route_matrix_probed_at=matrix_probed_at(route_matrix),
         route_matrix_authenticated=matrix_authenticated(route_matrix),

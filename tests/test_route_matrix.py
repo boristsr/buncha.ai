@@ -101,6 +101,7 @@ from llm_router.proxy.route_matrix import (
     matrix_summary,
     matrix_view,
     probed_rows,
+    route_absence_source,
     route_proven_absent,
     settled_rows,
     store_matrix,
@@ -1125,19 +1126,47 @@ def test_the_writer_stores_exactly_the_rows_it_is_given():
     asyncio.run(_run())
 
 
-def test_a_shipped_verdict_never_stops_a_dispatch():
-    """#329's boundary, and the reason the source column exists before #330 decides anything: a verdict the
-    engine never gave is not #305's proven refusal, so the skip stays reserved for `origin-answer` even
-    with the engine key present and the word `unsupported`."""
+def test_a_shipped_verdict_carries_the_same_routing_authority_as_the_origin_s_word():
+    """#330, maintainer's answer of 2026-11-04: "the point of the compatibility matrix is the aid routing
+    and queuing so requests are only dispatched to what can handle it." A `known-by-version` `unsupported`
+    therefore rules its host out exactly as an `origin-answer` one does — the table is scoped to the family
+    *and* the version band it was measured at, and *Refresh models* ignores it and asks (#329's scope 6).
+    The source is still reported, because the two facts need different next actions from an operator."""
     shipped = matrix_json({"embeddings": UNSUPPORTED}, {}, authenticated=True, probed_at=None,
                           sources={"embeddings": SOURCE_KNOWN_BY_VERSION})
-    assert route_proven_absent(shipped, "/v1/embeddings") is False, \
-        "a shipped assumption must not take a machine out of routing before #330 says so"
+    assert route_proven_absent(shipped, "/v1/embeddings") is True, \
+        "a shipped claim is a claim about routing now (#330)"
+    assert route_absence_source(shipped, "/v1/embeddings") == SOURCE_KNOWN_BY_VERSION, \
+        "the refusal has to be able to say who said it (#330's scope 7)"
     answered = matrix_json({"embeddings": UNSUPPORTED}, {"embeddings": ["post_404"]},
                            authenticated=True, probed_at=None,
                            sources={"embeddings": SOURCE_ORIGIN_ANSWER})
-    assert route_proven_absent(answered, "/v1/embeddings") is True, "the origin's own word still skips"
-    assert route_proven_absent(answered, "/v1/embeddings") is True
+    assert route_proven_absent(answered, "/v1/embeddings") is True, "the origin's own word rules out too"
+    assert route_absence_source(answered, "/v1/embeddings") == SOURCE_ORIGIN_ANSWER
+
+
+def test_a_native_read_inference_still_stops_nothing():
+    """#317's tier rule, which #330 kept for native reads: an inference read off a native endpoint is a
+    fact about *this* machine's models, not about a route, so it may cancel a probe and rank a candidate
+    but never removes a host. Nothing writes this source yet — that is why the authority list is written
+    against the source name rather than inferred from the verdict word."""
+    inferred = matrix_json({"embeddings": UNSUPPORTED}, {"embeddings": ["native_capabilities"]},
+                           authenticated=True, probed_at=None,
+                           sources={"embeddings": "native-read"})
+    assert route_proven_absent(inferred, "/v1/embeddings") is False, \
+        "tier 1 may cancel a probe and rank, never remove (#317, kept by #330)"
+    assert route_absence_source(inferred, "/v1/embeddings") is None
+    # A source this build does not name proves nothing either (#66's rule for an unknown value).
+    unknown = matrix_json({"embeddings": UNSUPPORTED}, {}, authenticated=True, probed_at=None,
+                          sources={"embeddings": "learned-from-somewhere-else"})
+    assert route_proven_absent(unknown, "/v1/embeddings") is False
+    # The word alone never rules anything out: `supported` and `unmeasured` are dispatched whatever
+    # their source says.
+    for verdict in (SUPPORTED, UNMEASURED):
+        for source in (SOURCE_ORIGIN_ANSWER, SOURCE_KNOWN_BY_VERSION, "native-read"):
+            blob = matrix_json({"embeddings": verdict}, {}, authenticated=True, probed_at=None,
+                               sources={"embeddings": source})
+            assert route_proven_absent(blob, "/v1/embeddings") is False, (verdict, source)
 
 
 def test_a_shipped_verdict_is_labelled_as_one_where_an_operator_reads_it():
@@ -1155,12 +1184,15 @@ def test_a_shipped_verdict_is_labelled_as_one_where_an_operator_reads_it():
     assert "no images (known)" in labels and "embeddings" in labels, labels.keys()
     assert "Nothing was asked of this engine" in labels["no images (known)"]
     assert "#330" in labels["no images (known)"], \
-        "the tooltip has to say routing does not act on it yet"
+        "the tooltip has to say this verdict decides routing, not only that it was never asked"
+    assert "routing does act on it" in " ".join(labels["no images (known)"].split())
     assert "battery on mock-host" not in labels["embeddings"], "an origin's verdict keeps its own evidence"
     assert view["sources"]["images"] == SOURCE_KNOWN_BY_VERSION
     assert view["sources"]["embeddings"] == SOURCE_ORIGIN_ANSWER
     assert "support matrix shipped with this router" in view["note"] and "images" in view["note"]
-    assert "not act on them yet" in " ".join(view["note"].split())
+    assert "routing does act on them" in " ".join(view["note"].split()), \
+        "#330 gave these verdicts authority, so the settings copy must say so beside the refresh that " \
+        "replaces them"
 
 
 def test_the_payload_says_who_decided_each_verdict_of_a_shared_server():
@@ -1724,6 +1756,18 @@ def test_the_refusal_names_the_servers_the_probe_ruled_out_and_the_refresh_that_
     # Names collapse and sort, so the same server twice reads as one, and the order is stable for a test
     # or a client config that compares messages.
     assert "box-anon, strata" in absent_route_refusal("/v1/x", ["strata", "box-anon", "strata"])
+    # #330's second kind of exclusion says who ruled the host out, because a caller told the same sentence
+    # as an engine's own refusal would go looking for an engine bug that was never asked about.
+    shipped = absent_route_refusal("/v1/x", [], ["box-anon"])
+    assert "route probe found no such route" not in shipped
+    assert "shipped support matrix" in shipped and "box-anon" in shipped
+    assert "rather than an answer from them" in shipped and "Refresh models" in shipped
+    # A fleet with both kinds names both, in the two clauses, and still ends on the one action that fixes
+    # either (#330's scope 7).
+    both = absent_route_refusal("/v1/x", ["box-anon"], ["box-anon"])
+    assert "The route probe found no such route on box-anon" in both
+    assert "shipped support matrix (#329) says no such route for box-anon" in both
+    assert both.count("Refresh models") == 1
 
 
 def test_the_matrix_keeps_one_writer_now_that_routing_reads_it():

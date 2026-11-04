@@ -91,9 +91,12 @@ cannot settle — and no control ``POST`` either, on a door whose every surface 
 settled carries ``source: known-by-version`` instead of ``origin-answer``, and precedence is the same
 bottom-tier, fill-only rule #318 chose for a known-model list: this origin's own recorded answer always
 outranks the shipped claim and survives the cycle, and *Refresh models* asks the engine all nine routes
-so the operator's recovery action is still the truth. What a shipped verdict may **do** is #330's
-question — dispatch keeps reading only an origin's own answer tonight (:func:`route_proven_absent`), and
-:func:`matrix_source_map` is what says who decided each one.
+so the operator's recovery action is still the truth. What a shipped verdict may **do** is answered
+(**#330**, maintainer, 2026-11-04): it carries routing authority, so :func:`route_absence_source` accepts
+it beside the origin's own answer and a host the table rules out for a surface is not a candidate for that
+surface. :func:`matrix_source_map` is what says who decided each one, and it is what keeps that authority
+auditable — the badge, the settings paragraph and the refusal all name the source rather than implying the
+engine said it. A ``native-read`` inference is the one source with no authority (#317's tier rule, kept).
 
 This module is the **only writer** of the route matrix's rows
 (:class:`llm_router.models.RouteVerdict`), exactly as ``protocols.py`` is the only writer of
@@ -104,18 +107,20 @@ a per-route *source*, what lets **#327**/**#330** ask a fleet-wide question, and
 size ceiling, whose failure mode was logging a refusal and writing nothing at all. The **document is still
 the module's shape and the API's payload**: :func:`store_matrix` expands a verdict set into rows,
 :func:`load_matrix` and :func:`load_matrices` reassemble it, and :func:`stored_matrix`, :func:`matrix_view`,
-:func:`matrix_evidence`, :func:`matrix_probed_at`, :func:`matrix_authenticated` and
-:func:`route_proven_absent` keep their signatures against that assembled document.
-:func:`route_proven_absent` is what routing reads (#327, maintainer's answer reversing #305's boundary),
-and it is read in one place only — :func:`llm_router.proxy.eligibility.route_absent_servers` drops every
-host that has proven the path the client is asking for absent, so the request goes to a server that mounts
-the route instead of being dispatched onto one that cannot answer it. That replaces #311's narrower rule of
-passing such a host over inside the candidate walk, which kept it in the set and skipped it only where an
-answer would cost a load or a warm-up probe. The chat floor, `/v1/messages` and realtime have no rows, so
-nothing is proven about them. Everything else about dispatch is still #233's in-process
-:mod:`llm_router.proxy.route_gaps` memory, which stays the authority for refusals an engine gave on a real
-request and outranks a stored verdict; ranking candidates on a verdict is a separate ticket. The card is
-the matrix's read-only view.
+:func:`matrix_evidence`, :func:`matrix_probed_at`, :func:`matrix_authenticated`,
+:func:`route_proven_absent` and :func:`route_absence_source` keep their signatures against that assembled
+document. :func:`route_absence_source` is what routing reads (#327, maintainer's answer reversing #305's
+boundary, with the routing authority #330 gave the shipped table), and it is read in one place only —
+:func:`llm_router.proxy.eligibility.route_absent_servers` drops every host whose verdict says the path the
+client is asking for is not mounted, whether that verdict came from this engine or from the shipped matrix,
+so the request goes to a server that mounts the route instead of being dispatched onto one that cannot
+answer it. That replaces #311's narrower rule of passing such a host over inside the candidate walk, which
+kept it in the set and skipped it only where an answer would cost a load or a warm-up probe. A
+`native-read` inference is the one verdict routing ignores (#317's tier rule, kept by #330). The chat
+floor, `/v1/messages` and realtime have no rows, so nothing is proven about them. Everything else about
+dispatch is still #233's in-process :mod:`llm_router.proxy.route_gaps` memory, which stays the authority
+for what an engine answered on a real request and outranks a stored verdict; ranking candidates on a
+verdict is a separate ticket. The card is the matrix's read-only view.
 """
 from __future__ import annotations
 
@@ -152,9 +157,10 @@ MAX_SIGNALS_PER_ROUTE = 3
 # Who decided a verdict (#329's column). Two sources exist today: the origin's own probe answer, and the
 # support matrix shipped with this router (`known-by-version`), settled from the engine's family and
 # version without dialing anything. A native read (`native-read`, #317's tier-1 inference) is the third
-# name in this vocabulary and nothing produces it yet. #330 decides routing authority from this value
-# rather than from the verdict word alone. Spelled as text, not an enum, so a build that does not know a
-# source yet reads it as unknown instead of failing to load (#66's rule).
+# name in this vocabulary and nothing produces it yet. Routing authority is read from this value rather
+# than from the verdict word alone (**#330**, maintainer's answer of 2026-11-04: "the point of the
+# compatibility matrix is the aid routing and queuing"). Spelled as text, not an enum, so a build that
+# does not know a source yet reads it as unknown instead of failing to load (#66's rule).
 SOURCE_ORIGIN_ANSWER = "origin-answer"
 SOURCE_KNOWN_BY_VERSION = "known-by-version"
 # A row or a document that records no source is read as this. #332 prefilled every backfilled row with
@@ -162,6 +168,17 @@ SOURCE_KNOWN_BY_VERSION = "known-by-version"
 # defaulting the other way would make eligibility stop trusting every verdict stored before #329 — the
 # silent removal of #327's exclusion, which is the direction this codebase never guesses in.
 DEFAULT_SOURCE = SOURCE_ORIGIN_ANSWER
+
+# Which sources may take a host out of candidacy (#330's answer). The origin's own word and the shipped
+# table are both statements about the surface this router can actually use: the table is scoped to the
+# family *and* the exact version band it was measured at, so a build it has not seen settles nothing
+# (#329's scope 4) and a wrong claim is one *Refresh models* away (#329's scope 6).
+#
+# `native-read` is deliberately absent, and that is #317's tier rule surviving #330: an inference read off
+# a native endpoint is about *this* machine and may cancel a probe or rank a candidate, but it is not a
+# claim about a route, so it never removes a host or skips a load. An unknown source is absent too — a
+# vocabulary this build does not know is not evidence of anything (#66).
+ROUTING_TRUSTED_SOURCES: frozenset[str] = frozenset({SOURCE_ORIGIN_ANSWER, SOURCE_KNOWN_BY_VERSION})
 
 
 class Route:
@@ -265,8 +282,8 @@ def matrix_explanation(
     A ``known-by-version`` verdict gets its own sentence rather than the probe's with a caveat appended
     (#329): the first words have to say that nothing was asked of this machine, because the same two
     words — `supported`, `unsupported` — otherwise read as an observation of the engine in front of the
-    operator. It also states the consequence that matters on the card: routing does not act on a shipped
-    verdict yet, and *Refresh models* replaces it with an answer from this engine.
+    operator. It also states the consequence that matters on the card: routing does act on a shipped
+    verdict (#330), and *Refresh models* replaces it with an answer from this engine.
     """
     label = ROUTE_LABELS.get(name, name)
     if source == SOURCE_KNOWN_BY_VERSION:
@@ -282,8 +299,9 @@ def matrix_explanation(
         evidence = f" ({', '.join(signals)})" if signals else ""
         return (
             f"{head}{evidence}. Nothing was asked of this engine for it (#329 saves those requests), and "
-            "routing does not act on a shipped verdict yet (#330 decides that). Refresh models asks this "
-            "engine the whole set, and its answer replaces the assumption."
+            "routing does act on it (#330), so a server can be left out of a request on this router's "
+            "knowledge rather than on its engine's answer. Refresh models asks this engine the whole set, "
+            "and its answer replaces the assumption."
         )
     if verdict == SUPPORTED:
         head = f"Supported: the probe found this engine answers {label}"
@@ -442,8 +460,9 @@ def settled_rows(
 
     ``authenticated`` is this cycle's engine-key presence, written on the table's rows too: the column
     records whether the *server* has a stored key — which is what the card's caveat says — and says
-    nothing about a verdict no probe produced. Whether such a verdict may stop a spend is #330's
-    decision, decided from ``source``, not from this flag.
+    nothing about a verdict no probe produced. Whether such a verdict may take a host out of candidacy is
+    decided from ``source``, not from this flag: **#330** answered yes for ``known-by-version`` on
+    2026-11-04, and :data:`ROUTING_TRUSTED_SOURCES` is where that authority lives.
     """
     kept = {row.route: row for row in stored if row.route in ROUTE_NAMES}
     rows: dict[str, VerdictRow] = {}
@@ -847,7 +866,9 @@ def matrix_settings_note(raw: str | None) -> str:
 
     #329 adds a fourth: how much of what is known was never asked of this machine at all. Naming the
     count and the routes is what makes a card that reads as fully decided legible as partly shipped
-    knowledge, and it says plainly that routing does not act on those verdicts yet (#330's decision).
+    knowledge — and since **#330** that distinction matters operationally rather than only descriptively,
+    because those verdicts are what leaves a host out of candidacy for a surface, so the paragraph has to
+    say where the claim came from and what replaces it.
     """
     verdicts = stored_matrix(raw)
     if not verdicts:
@@ -868,7 +889,8 @@ def matrix_settings_note(raw: str | None) -> str:
     shipped = (
         f" {len(known)} of these ({', '.join(known)}) are what the support matrix shipped with this "
         "router says about the engine's family and version rather than what this engine answered (#329), "
-        "and routing does not act on them yet (#330)."
+        "and routing does act on them (#330) — Refresh models asks the engine and its answer replaces "
+        "the assumption."
         if known else ""
     )
     return (
@@ -906,69 +928,107 @@ def matrix_view(raw: str | None) -> dict[str, Any]:
 
 
 # --------------------------------------------------------------------------- eligibility's read
-def route_proven_absent(raw: str | None, path: str) -> bool:
-    """A stored matrix's one question about a path: has this origin proven it absent (#327)?
+def route_absence_source(raw: str | None, path: str) -> str | None:
+    """Which trusted source proves this path absent, or ``None`` when nothing does (#327's read, #330's authority).
+
+    Returning the source rather than a bare yes is what lets the refusal say *who* said it: an operator
+    reading "the route probe found no such route on a" has a stale verdict to refresh, and one reading
+    "the shipped support matrix says no such route for b" has a shipped claim whose fix is the same button
+    but a different expectation — that engine was never asked.
 
     This is a reader and nothing else. What acts on it is #327 (maintainer's answer, reversing #305's
-    boundary): :func:`llm_router.proxy.eligibility.route_absent_servers` uses it to drop the host from the
+    boundary) together with **#330** (maintainer's answer of 2026-11-04, giving the shipped table routing
+    authority): :func:`llm_router.proxy.eligibility.route_absent_servers` uses it to drop the host from the
     candidate set for that surface, so the request goes to a server that mounts the route rather than being
     dispatched onto one that cannot answer it. #311's narrower rule — keep the host in the walk and pass it
-    over only where an answer would cost a model load or a warm-up probe — went away with that answer, which
-    is why this answers a question about the *route* and says nothing about residency, warmth or queue.
+    over only where an answer would cost a model load or a warm-up probe — went away with #327, which is why
+    this answers a question about the *route* and says nothing about residency, warmth or queue.
 
-    Three answers are False, each for its own reason:
+    Three answers are ``None``, each for its own reason:
 
     * ``supported`` or ``unmeasured`` — an undecided route is not a refusal (#239's rule), so an engine
-      the battery could not read is dispatched exactly as it was before this filter existed;
+      the battery could not read, and an engine family the table has not measured, are dispatched exactly
+      as they were before this filter existed;
     * a path outside :data:`ROUTE_BY_PATH` — the chat floor, `/v1/messages` and realtime have no row,
       because the battery only runs on a cycle whose ``GET /v1/models`` answered, so chat is proven by
       construction and a request on a route that was never measured is not evidence of anything;
-    * a verdict whose source is not ``origin-answer`` (#329) — a shipped-table verdict is not this
-      origin's answer, and #329's own boundary reserves this read for a proven one. #329 lands the
-      table, the source labels and the badge that says who said what; whether a shipped verdict may
-      take a host out of candidacy is **#330**'s decision and is sequenced after #327. Landing it here
-      would put #330's authority into routing through the storage change that only made it visible.
+    * a source outside :data:`ROUTING_TRUSTED_SOURCES` (#330) — a ``native-read`` inference stays tier 1
+      (#317: it may cancel a probe and rank a candidate, never remove a host or skip a load), and a source
+      this build does not name proves nothing. An empty or corrupt document reads the same as unmeasured:
+      no rows, never probed.
 
     What this deliberately does **not** require is a keyed battery (**#319**, maintainer's answer of
     2026-11-04): ``route_matrix_authenticated`` is provenance for the card, not a trust gate on candidacy.
     An engine the router reaches without a credential *is* the engine the router routes to, so its
     agreeing ``404`` pair is a true statement about the surface this router can use — "it would mount the
-    route if a key were present" is irrelevant, because it is not present. The two facts that make a
-    verdict trustworthy are still the ones the battery enforces: the word is ``unsupported`` rather than
-    ``unmeasured``, and the route's ``404`` agrees with the control path's (#310's rule that an origin
-    answering a known path some other way is never called absent). A keyed engine that refuses the probe
-    is untouched by this: it answers 401, which is undecidable, so it stores no verdict for routing to
-    act on.
-
-    An empty or corrupt document reads the same as unmeasured: no rows, never probed.
+    route if a key were present" is irrelevant, because it is not present. The two facts that make an
+    origin's verdict trustworthy are still the ones the battery enforces: the word is ``unsupported``
+    rather than ``unmeasured``, and the route's ``404`` agrees with the control path's (#310's rule that an
+    origin answering a known path some other way is never called absent). A keyed engine that refuses the
+    probe is untouched by this: it answers 401, which is undecidable, so it stores no verdict for routing
+    to act on. A shipped verdict's equivalent discipline is its band: ``since == until``, measured on a
+    named host on a named date (:mod:`llm_router.proxy.engines`), because an assumption about a build the
+    fleet never asked must not cost that build its traffic.
 
     Note what this deliberately does **not** consult: #233's in-process memory of refusals seen on real
     requests. That table stays the authority for what an engine actually answered, and the caller defers to
     it — :func:`llm_router.proxy.eligibility.route_absent_servers` forgives a path that has since answered
-    on a live request, so a verdict that went stale cannot keep a working host out of routing for longer
-    than one refresh.
+    on a live request, so a verdict that went stale, or a shipped claim that was simply wrong, cannot keep
+    a working host out of routing for longer than one answered request or one refresh.
     """
     route = ROUTE_BY_PATH.get(path)
     if route is None:
-        return False
-    if matrix_sources(raw).get(route.name, DEFAULT_SOURCE) != SOURCE_ORIGIN_ANSWER:
-        return False
-    return stored_matrix(raw).get(route.name) == UNSUPPORTED
+        return None
+    if stored_matrix(raw).get(route.name) != UNSUPPORTED:
+        return None
+    source = matrix_sources(raw).get(route.name, DEFAULT_SOURCE)
+    return source if source in ROUTING_TRUSTED_SOURCES else None
 
 
-def absent_route_refusal(named: str, server_names: list[str]) -> str:
-    """The message behind an `endpoint_not_supported` whose candidates were ruled out by the probe (#327).
+def route_proven_absent(raw: str | None, path: str) -> bool:
+    """:func:`route_absence_source` as a yes-or-no question: has a trusted source proven this path absent?
+
+    Kept because most readers only want the verdict word, and because #317's tier-1 acceptance is asserted
+    through it: a ``native-read`` ``unsupported`` answers False here even though the verdict column says the
+    route is not mounted, which is the whole difference between an inference about *this* machine and a
+    claim about a route.
+    """
+    return route_absence_source(raw, path) is not None
+
+
+def absent_route_refusal(
+    named: str, server_names: Sequence[str], shipped_names: Sequence[str] = ()
+) -> str:
+    """The message behind an `endpoint_not_supported` whose candidates a stored verdict ruled out (#327).
 
     The names are in the sentence because a machine that disappears from routing with no explanation
     sends an operator hunting for a bug that does not exist: the verdict is stored on that server's row,
     and the reply has to say which servers it excluded and what re-asks the engine. *Refresh models*
     re-probes and replaces the whole answer, which is how a verdict that went stale — an engine that
     mounted the route behind a build flag without its version moving — gets undone.
+
+    #330 adds the second kind of exclusion, and it has to say so: a host ruled out by the shipped support
+    matrix was never asked about this route, so a caller reading the same sentence as an engine's own
+    refusal would look for an engine bug that is not there. The remedy is identical — *Refresh models*
+    ignores the table and asks (#329's scope 6) — which is why both clauses still end on that action.
     """
-    named_servers = ", ".join(sorted(set(server_names))) or "the servers it tried"
+    origin = ", ".join(sorted(set(server_names)))
+    shipped = ", ".join(sorted(set(shipped_names)))
+    clauses: list[str] = []
+    if origin:
+        clauses.append(f"The route probe found no such route on {origin}")
+    if shipped:
+        clauses.append(
+            f"the shipped support matrix (#329) says no such route for {shipped}, "
+            "which is this router's knowledge of those engines' family and version rather than an "
+            "answer from them"
+        )
+    if not clauses:
+        clauses.append("the route probe found no such route on the servers it tried")
     return (
-        f"No authorized server implements {named}. The route probe found no such route on "
-        f"{named_servers}; press Refresh models on a server to ask its engine again (#197)."
+        f"No authorized server implements {named}. "
+        + "; ".join(clauses)
+        + "; press Refresh models on a server to ask its engine again (#197)."
     )
 
 

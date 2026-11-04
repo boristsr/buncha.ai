@@ -20,12 +20,14 @@ from .base import (
 # Measured on `box-anon` on 2026-11-03, at Strata 0.1.45. Only two of the nine answers are
 # shipped, and that restraint is the point: the battery ran **without an engine key**, so the seven
 # negatives are that one machine's agreeing `404` pair rather than a claim this router is willing to
-# make about every Strata 0.1.45 deployment. #319 (answered 2026-11-04) now lets dispatch act on an
-# unkeyed refusal *from the origin that gave it*, and #330 decides whether a shipped claim may do the
-# same; until that lands, the two *positive* answers — each from the route's own validation sentence
-# rather than from an absence — are what this band carries, and the seven 404s stay the battery's to
-# make. `apoc` runs Strata 0.1.51 and matches nothing here, so it keeps its full battery rather than
-# inheriting a claim about a build nobody asked.
+# make about every Strata 0.1.45 deployment. #319 (answered 2026-11-04) lets dispatch act on an unkeyed
+# refusal *from the origin that gave it*, and #330 (answered the same day) gives a shipped claim the same
+# routing authority — which is precisely why the content question is still open rather than settled by
+# that answer: shipping the seven now moves traffic, and whether one unkeyed deployment's `404` pair
+# describes the family is the maintainer's call, logged as #359. So the two *positive* answers — each from
+# the route's own validation sentence rather than from an absence — are what this band carries, and the
+# seven 404s stay the battery's to make. `apoc` runs Strata 0.1.51 and matches nothing here, so it keeps
+# its full battery rather than inheriting a claim about a build nobody asked.
 STRATA_0_1_45 = KnownBand(
     since="0.1.45",
     until="0.1.45",

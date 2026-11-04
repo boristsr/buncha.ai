@@ -277,7 +277,10 @@ stated per family and never defaulted — a family that ships nothing says so wi
 `RouteKnowledge(reason=…)`, and `knowledgeable_engines()` is the derived set a test uses to fail an adapter
 that left it unset. A family that ships no band (LM Studio, whose version no surface publishes — #358;
 llama.cpp, whose `/v1/embeddings` route is a launch flag rather than a family fact) is a deliberate
-statement, not an omission, and contributes no verdict.
+statement, not an omission, and contributes no verdict. A band is a routing decision and not only a probe
+saving: since **#330** a shipped `unsupported` takes that host out of candidacy for the surface exactly as
+the engine's own refusal does, which is why a band claims only what a battery answered on a named build of
+the family, and why widening one's content is the maintainer's call rather than an adapter author's (#359).
 
 **What an `enrich()` costs per health cycle (#218).** Discovery re-reads a model when its stored
 `context_length` is `NULL`, not only when the model is new: an engine that publishes the window on its

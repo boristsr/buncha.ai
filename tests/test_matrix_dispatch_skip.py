@@ -27,7 +27,7 @@ engine that `404`s `/v1/embeddings`, and a capability the model is *known* to la
 before the candidate walk runs at all. A route with no door — completions, the audio surfaces, images,
 moderations — is where dispatch still gets to the spend, which is why these tests do not use embeddings.
 
-Five behaviours, and the negatives are the point:
+Six behaviours, and the negatives are the point:
 
 * a proven-absent route takes that host out of the candidate set — zero engine requests, and the refusal
   names the excluded servers plus *Refresh models*;
@@ -41,6 +41,12 @@ Five behaviours, and the negatives are the point:
 * a resident model is no longer an exemption (that was #311's condition, and #327 deletes it);
 * a route that has answered on a real request outranks the stored verdict (#233 stays the authority,
   #305's surviving rule), and the chat floor is untouched because the battery has no row for it.
+
+**#330** adds a second kind of verdict to the same filter, and the last five cases are about it: a host
+settled by the shipped support matrix — an oMLX 0.7.2 fingerprint, whose battery dialled nothing at all —
+is excluded exactly like one whose engine refused, its refusal says which of the two ruled it out, a build
+the table has not measured (0.7.3) still asks its engine and still keeps its traffic, a live answer
+outranks a shipped claim as it outranks a probe's, and a fleet holding both kinds names both.
 """
 from __future__ import annotations
 
@@ -76,9 +82,13 @@ from llm_router.proxy.discovery import discover_server
 from llm_router.proxy.protocols import PROBE_CONTROL_PATH
 from llm_router.proxy.route_gaps import route_gaps
 from llm_router.proxy.route_matrix import (
+    SOURCE_KNOWN_BY_VERSION,
+    SOURCE_ORIGIN_ANSWER,
+    SUPPORTED,
     UNSUPPORTED,
     load_matrix,
     matrix_authenticated,
+    matrix_source_map,
     stored_matrix,
 )
 from llm_router.routing.log_writer import flush_logs
@@ -90,6 +100,9 @@ ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
 ABSENT = "/v1/completions"
 CHAT = "/v1/chat/completions"
 COUNT = "/v1/messages/count_tokens"
+# #330's dispatch route: oMLX 0.7.2's shipped band says `images` is not mounted, and no capability door
+# stands in front of a plain prompt-only image request, so the verdict is the only thing that can exclude.
+IMAGES = "/v1/images/generations"
 ENGINE_KEY = "sk-engine-key-for-the-probe"
 NOT_FOUND = {"error": {"message": "Not Found", "type": "invalid_request_error"}}
 
@@ -109,7 +122,8 @@ def _advertise(model: str, *, resident: bool) -> dict:
 
 
 def _origin(tag: str, model: str, *, mounts: bool, control_agrees: bool,
-            resident: bool = False, count_absent: bool = False) -> FastAPI:
+            resident: bool = False, count_absent: bool = False,
+            images_absent: bool = False) -> FastAPI:
     """A chat host that answers `/v1/completions` in one of the shapes #197 has to tell apart.
 
     * `mounts` — serves it, so its verdict is `supported` and nothing here excludes it;
@@ -126,6 +140,10 @@ def _origin(tag: str, model: str, *, mounts: bool, control_agrees: bool,
     and the two handlers above it make the mock speak Anthropic (an `OPTIONS` 405 plus a validation
     refusal on an empty body), because the count door is an Anthropic-protocol route: without a claimed
     dialect it would never be a candidate at all, and the exclusion would not be what the test measured.
+
+    `images_absent` gives the same shape on `/v1/images/generations` — a route #330's shipped table also
+    claims, so a fleet mixing an origin-probed host with a table-settled one can be measured in one
+    request. It rides `control_agrees`, which is what decides whether that `404` becomes a verdict.
     """
     app = FastAPI()
     hits = HITS.setdefault(tag, {})
@@ -166,11 +184,115 @@ def _origin(tag: str, model: str, *, mounts: bool, control_agrees: bool,
             count(COUNT)
             return JSONResponse(NOT_FOUND, status_code=404)
 
+    if images_absent:
+        @app.post(IMAGES)
+        async def _images():
+            count(IMAGES)
+            return JSONResponse(
+                NOT_FOUND if control_agrees else {"detail": "'prompt' is a required type"},
+                status_code=404 if control_agrees else 422,
+            )
+
     @app.post(PROBE_CONTROL_PATH)
     async def _control():
         if control_agrees:
             return JSONResponse(NOT_FOUND, status_code=404)
         return {"ok": True}
+
+    @app.api_route("/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"],
+                   include_in_schema=False)
+    async def _catch_all(request: Request):
+        if request.method == "POST":
+            count(request.url.path)
+        return {"object": "chat.completion", "id": "chat-1", "model": model,
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": "hi"},
+                             "finish_reason": "stop"}]}
+
+    return app
+
+
+# --------------------------------------------------------------------------- a shipped-table origin (#330)
+def _omlx_origin(tag: str, model: str, *, version: str = "0.7.2",
+                 mounts_images: bool = False) -> FastAPI:
+    """The same chat host, fingerprinted as **oMLX** at ``version`` — #330's dispatch case.
+
+    Detection needs `/health` carrying `engine_pool` and the version in the FastAPI schema, and
+    `openapi_url=None` is what lets the mock's own schema answer: FastAPI serves its own first, and its
+    `0.1.0` would match no band (`tests/test_route_knowledge.py`'s mock does the same for the reason
+    stated there). At `0.7.2` the shipped table settles all nine surfaces (#329), so discovery's battery
+    asks this origin **nothing** about a route and the verdict routing later acts on is the shipped claim
+    — `images: unsupported`, measured on `box-anon` on 2026-11-03. At any version the table has not
+    measured, the band matches nothing, the battery dials all nine, and the origin's own answer decides
+    (#329's fail-open scope).
+
+    `mounts_images` is the unmeasured-build behaviour: a newer oMLX that really serves the route. At
+    `0.7.2` the engine still `404`s images, so a request the router does send — one that names the machine
+    (#327's exemption) — comes back as that engine's own refusal rather than the router's exclusion, which
+    is the difference #330's message has to keep.
+    """
+    app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
+    hits = HITS.setdefault(tag, {})
+
+    def count(path: str) -> None:
+        hits[path] = hits.get(path, 0) + 1
+
+    @app.get("/openapi.json")
+    async def _schema():
+        return {"openapi": "3.1.0", "info": {"title": "oMLX", "version": version}, "paths": {}}
+
+    @app.get("/health")
+    async def _health():
+        return {"engine_pool": {model: {"ready": True}}}
+
+    @app.get("/v1/models")
+    async def _models():
+        return {"object": "list", "data": [{
+            "id": model, "object": "model", "owned_by": "omlx", "status": "loaded",
+        }]}
+
+    @app.options(IMAGES)
+    async def _images_options():
+        """`405` when this build routes the path for POST, `404` when it does not: #197's corroboration
+        signal, which is what turns the validation reply below into `supported` for a build the shipped
+        table has not measured."""
+        return Response(status_code=405 if mounts_images else 404)
+
+    @app.post(IMAGES)
+    async def _images(request: Request):
+        count(IMAGES)
+        if not mounts_images:
+            return JSONResponse(NOT_FOUND, status_code=404)
+        body = await request.json()
+        if "prompt" not in body:
+            # The probe's body names only a model, so a mounted route answers with its own schema
+            # complaint — #197's conclusive claim, and what makes the unmeasured build's verdict the
+            # origin's word rather than the table's.
+            return JSONResponse(
+                {"detail": "'prompt' is a required type. Validation errors: - 'prompt' required"},
+                status_code=422)
+        return {"created": 1762300000, "data": [{"url": "http://127.0.0.1/mock.png"}]}
+
+    # The two requests #64's capability overlay owes the OpenAI door. The validation sentence naming
+    # `input` is what makes it report `embedding: true` rather than a refusal, so the door answers the
+    # way box-anon did instead of adding a second exclusion these tests are not measuring.
+    @app.post("/v1/embeddings")
+    async def _embeddings(request: Request):
+        count("/v1/embeddings")
+        if not await request.json():
+            return JSONResponse({"detail": "'input' is a required type"}, status_code=422)
+        return {"object": "list", "data": [{"object": "embedding", "index": 0, "embedding": [0.0]}]}
+
+    @app.post(PROBE_CONTROL_PATH)
+    async def _control():
+        count(PROBE_CONTROL_PATH)
+        return JSONResponse(NOT_FOUND, status_code=404)
+
+    @app.post("/v1/chat/completions")
+    async def _chat(request: Request):
+        count("/v1/chat/completions")
+        return {"object": "chat.completion", "id": "chat-1", "model": model,
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": "hi"},
+                             "finish_reason": "stop"}]}
 
     @app.api_route("/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"],
                    include_in_schema=False)
@@ -286,7 +408,8 @@ async def _model_row(server_id: int) -> ServerModel:
     return row
 
 
-async def _premise(server_id: int, *, authenticated: bool, resident: bool = False) -> None:
+async def _premise(server_id: int, *, authenticated: bool, resident: bool = False,
+                   route_name: str = "completions") -> None:
     """The test's premise checked rather than assumed: the durable verdict and the load state the walk
     reads are the ones this mock means to present. A premise that drifts must fail here rather than
     quietly turn a "nothing was paid for" assertion into a trivially true one.
@@ -294,8 +417,9 @@ async def _premise(server_id: int, *, authenticated: bool, resident: bool = Fals
     # #332: the walk reads rows, so the premise check reads them the same way — assembled into the
     # document every reader of the matrix takes.
     document = await _matrix(server_id)
-    assert stored_matrix(document).get("completions") == UNSUPPORTED, \
-        "the battery must prove this route absent for the walk to have anything to read"
+    assert stored_matrix(document).get(route_name) == UNSUPPORTED, \
+        "a verdict must exist for this route — from the battery or from the shipped table (#330) — " \
+        "for the exclusion to have anything to read"
     assert matrix_authenticated(document) is authenticated
     assert (await _model_row(server_id)).status is (
         ModelStatus.ready if resident else ModelStatus.unloaded
@@ -316,7 +440,7 @@ async def _rows(model: str) -> list[RequestLog]:
 
 
 async def _post(router_port: int, key: str, path: str, model: str) -> httpx.Response:
-    body = ({"model": model, "prompt": "hello"} if path == ABSENT
+    body = ({"model": model, "prompt": "hello"} if path in (ABSENT, IMAGES)
             else {"model": model, "messages": [{"role": "user", "content": "hi"}]})
     async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}",
                                  headers={"Authorization": f"Bearer {key}"}, timeout=30.0) as c:
@@ -640,3 +764,166 @@ async def test_a_route_that_answered_on_a_real_request_outranks_the_verdict():
     finally:
         route_gaps.clear()
         await _shutdown(engine, router)
+
+
+# --------------------------------------------------------------------------- #330: the shipped table decides candidacy too
+async def test_a_shipped_verdict_excludes_a_host_the_battery_never_asked():
+    """#330, maintainer's answer of 2026-11-04: *"the point of the compatibility matrix is the aid routing
+    and queuing so requests are only dispatched to what can handle it."* A `known-by-version` verdict
+    therefore rules its host out beside an engine's own refusal. The premise is the whole point of the
+    case: this origin was asked **nothing** about `/v1/images/generations`, so the only thing excluding it
+    is this router's knowledge of oMLX 0.7.2 — measured on `box-anon`, never on this mock."""
+    tag, port, router_port = "shipped-images", _free_port(), _free_port()
+    model = f"matrix-shipped-{uuid.uuid4().hex[:6]}"
+    engine = await _start(_omlx_origin(tag, model), port)
+    router = await _start(router_app, router_port)
+    route_gaps.clear()
+    try:
+        admin_id = await _admin_id()
+        key = await _create_key(admin_id)
+        server_id = await _create_server(admin_id, port, tag, router_port, engine_key=ENGINE_KEY)
+        await _premise(server_id, authenticated=True, resident=True, route_name="images")
+        assert matrix_source_map(await _matrix(server_id))["images"] == SOURCE_KNOWN_BY_VERSION, \
+            "the exclusion must rest on the table, not on an answer this origin gave"
+        assert _paid_for(tag, IMAGES) == 0, "discovery dialled nothing for a settled route (#329's saving)"
+
+        resp = await _post(router_port, key, IMAGES, model)
+        assert resp.status_code == 404, resp.text
+        body = resp.json()["error"]
+        assert body["code"] == "endpoint_not_supported"
+        assert "shipped support matrix" in body["message"], \
+            "a caller told the probe's sentence would go looking for an engine bug nobody asked about"
+        assert "route probe found no such route" not in body["message"]
+        assert f"{tag}-{router_port}" in body["message"] and "Refresh models" in body["message"]
+        assert _paid_for(tag, IMAGES) == 0, \
+            "no slot, no load, no round trip spent on a route the table rules out"
+        assert await _rows(model) == [], "a non-candidate logs nothing, and a route refusal is no attempt"
+
+        served = await _post(router_port, key, CHAT, model)
+        assert served.status_code == 200, served.text
+        assert _paid_for(tag, CHAT) >= 1, "the table's negatives are about routed surfaces, not the floor"
+    finally:
+        route_gaps.clear()
+        await _shutdown(engine, router)
+
+
+async def test_a_shipped_verdict_does_not_veto_a_caller_that_names_the_machine():
+    """#327's exemption is unchanged by #330 — it is about who the caller asked for, not about who decided
+    the verdict — so `server/model` reaches the engine and gets *its* `404`, with no trace of the router's
+    exclusion in the message."""
+    tag, port, router_port = "shipped-named", _free_port(), _free_port()
+    model = f"matrix-shipped-named-{uuid.uuid4().hex[:6]}"
+    engine = await _start(_omlx_origin(tag, model), port)
+    router = await _start(router_app, router_port)
+    route_gaps.clear()
+    try:
+        admin_id = await _admin_id()
+        key = await _create_key(admin_id)
+        server_id = await _create_server(admin_id, port, tag, router_port, engine_key=ENGINE_KEY)
+        await _premise(server_id, authenticated=True, resident=True, route_name="images")
+
+        resp = await _post(router_port, key, IMAGES, f"{tag}-{router_port}/{model}")
+        assert resp.status_code == 404, resp.text
+        assert "shipped support matrix" not in resp.json()["error"]["message"], \
+            "the named machine answered, so this is its refusal and not the router's exclusion"
+        assert _paid_for(tag, IMAGES) >= 1, "the named machine is dispatched, table notwithstanding"
+    finally:
+        route_gaps.clear()
+        await _shutdown(engine, router)
+
+
+async def test_a_build_the_table_has_not_measured_is_still_asked_and_still_served():
+    """#329's fail-open scope is what makes #330's authority safe: `0.7.3` matches no band, so the battery
+    dials all nine, the verdict is this origin's own word, and a host that really mounts the route keeps
+    its traffic. A band scoped past its measurement is the one thing that would make this test fail."""
+    tag, port, router_port = "omlx-unmeasured", _free_port(), _free_port()
+    model = f"matrix-unmeasured-build-{uuid.uuid4().hex[:6]}"
+    engine = await _start(_omlx_origin(tag, model, version="0.7.3", mounts_images=True), port)
+    router = await _start(router_app, router_port)
+    route_gaps.clear()
+    try:
+        admin_id = await _admin_id()
+        key = await _create_key(admin_id)
+        server_id = await _create_server(admin_id, port, tag, router_port, engine_key=ENGINE_KEY)
+        document = await _matrix(server_id)
+        assert matrix_source_map(document)["images"] == SOURCE_ORIGIN_ANSWER, \
+            "no band covers 0.7.3, so nothing here is this router's assumption"
+        assert stored_matrix(document)["images"] == SUPPORTED, \
+            "the battery dialled it and the engine answered its own schema"
+
+        resp = await _post(router_port, key, IMAGES, model)
+        assert resp.status_code == 200, resp.text
+        assert _paid_for(tag, IMAGES) >= 1, "a build nobody measured is dispatched like any other"
+    finally:
+        route_gaps.clear()
+        await _shutdown(engine, router)
+
+
+async def test_a_real_answer_outranks_a_shipped_verdict_too():
+    """#305's surviving rule applied to the table rather than to a probe: once this engine has answered the
+    route on a live request, the shipped row decides nothing. That is what bounds the damage of a wrong
+    band — one answered request, not a refresh somebody has to notice — and it is the rule #330 was
+    allowed to land with."""
+    tag, port, router_port = "shipped-outranked", _free_port(), _free_port()
+    model = f"matrix-shipped-outrank-{uuid.uuid4().hex[:6]}"
+    engine = await _start(_omlx_origin(tag, model), port)
+    router = await _start(router_app, router_port)
+    route_gaps.clear()
+    try:
+        admin_id = await _admin_id()
+        key = await _create_key(admin_id)
+        server_id = await _create_server(admin_id, port, tag, router_port, engine_key=ENGINE_KEY)
+        await _premise(server_id, authenticated=True, resident=True, route_name="images")
+
+        first = await _post(router_port, key, IMAGES, model)
+        assert first.status_code == 404 and _paid_for(tag, IMAGES) == 0
+        assert "shipped support matrix" in first.json()["error"]["message"]
+
+        route_gaps.route_answered(server_id, IMAGES)
+        _reset(tag)
+        asked = await _post(router_port, key, IMAGES, model)
+        assert asked.status_code == 404, asked.text
+        assert _paid_for(tag, IMAGES) >= 1, "a live answer outranks a shipped claim as it outranks a probe's"
+        assert "shipped support matrix" not in asked.json()["error"]["message"]
+    finally:
+        route_gaps.clear()
+        await _shutdown(engine, router)
+
+
+async def test_a_fleet_with_both_kinds_of_verdict_names_both():
+    """The two exclusions share a remedy and describe different facts, so a fleet that has both says both
+    (#330's scope 7): the operator learns one engine refused and one engine was never asked, and presses
+    *Refresh models* on both."""
+    probed, shipped, router_port = "probe-ruled", "table-ruled", _free_port()
+    probed_port, shipped_port = _free_port(), _free_port()
+    model = f"matrix-mixed-{uuid.uuid4().hex[:6]}"
+    engines = [
+        await _start(_origin(probed, model, mounts=False, control_agrees=True, images_absent=True),
+                     probed_port),
+        await _start(_omlx_origin(shipped, model), shipped_port),
+    ]
+    router = await _start(router_app, router_port)
+    route_gaps.clear()
+    try:
+        admin_id = await _admin_id()
+        key = await _create_key(admin_id)
+        probed_id = await _create_server(admin_id, probed_port, probed, router_port,
+                                        engine_key=ENGINE_KEY)
+        shipped_id = await _create_server(admin_id, shipped_port, shipped, router_port,
+                                         engine_key=ENGINE_KEY)
+        await _premise(probed_id, authenticated=True, route_name="images")
+        await _premise(shipped_id, authenticated=True, resident=True, route_name="images")
+        assert matrix_source_map(await _matrix(probed_id))["images"] == SOURCE_ORIGIN_ANSWER
+        assert matrix_source_map(await _matrix(shipped_id))["images"] == SOURCE_KNOWN_BY_VERSION
+
+        resp = await _post(router_port, key, IMAGES, model)
+        assert resp.status_code == 404, resp.text
+        message = resp.json()["error"]["message"]
+        assert f"no such route on {probed}-{router_port}" in message
+        assert f"no such route for {shipped}-{router_port}" in message
+        assert "rather than an answer from them" in message
+        assert message.count("Refresh models") == 1, "one remedy for both, named once"
+        assert _paid_for(probed, IMAGES) == 0 and _paid_for(shipped, IMAGES) == 0
+    finally:
+        route_gaps.clear()
+        await _shutdown(*engines, router)

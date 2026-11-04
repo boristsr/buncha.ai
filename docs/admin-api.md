@@ -688,10 +688,11 @@ path, plus one control `POST` per door). Four rules keep that from becoming a gu
   date and key state quoted in the verdict's evidence — today that is oMLX 0.7.2 (all nine, keyed,
   `box-anon`, 2026-11-03) and Strata 0.1.45 (`responses` and `count_tokens` only: its battery ran
   without an engine key, so the seven negatives it produced are one machine's agreeing `404` pair rather
-  than something this router will claim about every deployment of the family — #330 decides whether a
-  shipped claim may carry that). LM Studio ships no band at all:
-  it publishes no version on any surface the router reads (#358), so a band could not be scoped to
-  anything. llama.cpp ships none either, because its `/v1/embeddings` route is a **launch flag**
+  than something this router claims about every deployment of the family). Whether those seven belong in
+  the band is **#359**'s open question, and it is a decision rather than a detail precisely because a
+  shipped `unsupported` now moves traffic — see below. LM Studio ships no band at all: it publishes no
+  version on any surface the router reads (#358), so a band could not be scoped to anything. llama.cpp
+  ships none either, because its `/v1/embeddings` route is a **launch flag**
   (`--embedding`) rather than a fact about the family — a version-keyed claim would answer a question the
   family does not own;
 * **the engine's own recorded word outranks the table.** A route this origin has answered keeps its stored
@@ -704,9 +705,16 @@ path, plus one control `POST` per door). Four rules keep that from becoming a gu
   shipped knowledge. *Refresh models* ignores the table and asks the engine all nine, so the operator's
   recovery action is still the truth.
 
-**Routing does not act on a shipped verdict yet (#329's boundary).** The eligibility read (#327) stays
-reserved for `source: origin-answer`, so a table-settled `unsupported` costs a candidate nothing — whether
-a shipped verdict may take a host out of candidacy is **#330**'s decision.
+**Routing acts on a shipped verdict (#330, maintainer's answer of 2026-11-04).** The eligibility read
+(#327) accepts `source: origin-answer` *and* `source: known-by-version`, so a table-settled `unsupported`
+takes its host out of candidacy for that surface exactly as the engine's own refusal does — *"the point of
+the compatibility matrix is the aid routing and queuing so requests are only dispatched to what can handle
+it"*. A `native-read` inference keeps #317's tier rule and rules out nothing. Two things stop the authority
+from becoming a guess: a band is scoped to the exact version it was measured at, so a build this fleet has
+not seen settles nothing, and #233's live memory outranks the table — the first request on which that
+engine really answers the route puts the host back in candidacy, without waiting for anyone to notice the
+table was wrong. The refusal a client gets names which source ruled a host out (`docs/api.md` §4), so a
+shipped assumption never reads as an engine's own rejection.
 
 Three qualifiers ride beside the verdicts, because a verdict is only as good as the conditions it was
 probed under:
@@ -714,7 +722,7 @@ probed under:
 | Field | Meaning |
 |---|---|
 | `route_matrix_evidence` | the signal names each verdict rests on (`options_405`, `post_404`, `validation_names_input`, `self_naming_200_rejection`, …) — the card-side equivalent of the log line |
-| `route_matrix_sources` | **who decided each verdict** (#329), one entry per route the map above reports: `origin-answer` is what this engine replied to the probe, `known-by-version` is what the support matrix shipped with this router says about the engine's family and version, without asking it. `native-read` is the third name in this vocabulary and nothing writes it yet (#317). Same keys as `route_matrix` — a route nobody settled is in neither map, because there is no verdict to attribute. Only `origin-answer` is something dispatch acts on today (#330 decides the rest) |
+| `route_matrix_sources` | **who decided each verdict** (#329), one entry per route the map above reports: `origin-answer` is what this engine replied to the probe, `known-by-version` is what the support matrix shipped with this router says about the engine's family and version, without asking it. `native-read` is the third name in this vocabulary and nothing writes it yet (#317). Same keys as `route_matrix` — a route nobody settled is in neither map, because there is no verdict to attribute. This is also where routing's authority comes from (#330): `origin-answer` and `known-by-version` both take a host out of candidacy for a surface, `native-read` rules out nothing (#317's tier rule, kept by #330), and a source this build does not name proves nothing (#66). Nothing else reports the difference, so an agent deciding what a verdict is worth reads this map rather than the verdict word |
 | `route_matrix_probed_at` | when the battery last ran, ISO-8601; `null` when it never has. There is **no TTL**: an answer does not expire on a clock, it is replaced by the next re-probe (#233's rule). Reading the age is how a stale answer becomes noticeable enough to act on (#254) |
 | `route_matrix_authenticated` | whether the battery ran **with** the server's stored engine key. `false` means a keyed route may have answered the probe with an auth refusal, so its `unmeasured` verdicts need a different next action (store the engine key) than a decidable-but-unmounted one. `null` means nothing has run. It is provenance, not a trust gate: since **#319** (maintainer's answer, 2026-11-04) an `unsupported` verdict takes that host out of candidacy whatever this says, because the engine as configured — with no key — is the engine the router routes to |
 
@@ -770,20 +778,25 @@ the badges are shipped knowledge rather than answers (#329).
 **Routing reads it as an eligibility rule (#327, which reverses #305's boundary).** A host whose verdict
 for the path the request is asking for is `unsupported` is not a candidate for that request at all: the
 request goes to a server that mounts the route instead of being dispatched onto one that cannot answer it.
-#311 was built to the older rule and passed such a host over only when dispatching would first pay for a
-model load or a warm-up probe, so a model already resident there was still dispatched and still returned
+Which sources say that is **#330**'s answer — `origin-answer` and `known-by-version` both exclude, a
+`native-read` inference excludes nothing (#317's tier rule, kept). #311 was built to the older rule and
+passed such a host over only when dispatching would first pay for a model load or a warm-up probe, so a
+model already resident there was still dispatched and still returned
 that engine's own `404`; #327's answer removes that condition, and the exclusion now rests on the same
 evidence whether or not the model is warm. What survives unchanged — `supported` and `unmeasured` are
 dispatched normally, a verdict recorded **without** the engine key excludes the same as a keyed one
 (**#319**: the flag records which battery asked, and an engine reached with no credential is the engine the
 router routes to), a route that has answered on a real request outranks the column (#233's memory stays the
 authority: a durable answer must never contradict the engine's live behaviour), and #310's control-path
-agreement is still what turns a `404` into a verdict. The exception is a caller that **names the machine**
+agreement is still what turns a `404` into a verdict. A shipped claim's equivalent discipline is its band:
+`since == until`, measured on a named host on a quoted date, so a build this fleet has not seen settles
+nothing and a wrong claim is one *Refresh models* away (#329). The exception is a caller that **names the machine**
 (`2080ti/qwen3.5-0.8b`): that request is sent there, and the engine answers it in its own words. A bare id
 is not that exception, and neither is the router's sticky pin (`pin_ttl_s`) or a virtual profile's pool pin
 — those are this router's bookkeeping and its owner's choice, not the caller's request. When every
 candidate is ruled out this way the client gets the `endpoint_not_supported` 404 **naming those servers**
-and saying *Refresh models* re-asks the engine — `docs/api.md` §4 has the wording. One answer deliberately
+and saying **which source ruled each one out** (#330), and that *Refresh models* re-asks the engine —
+`docs/api.md` §4 has the wording. One answer deliberately
 survives the exclusion: `/v1/messages/count_tokens` still gets §9's heuristic
 `{"input_tokens": N, "estimated": true}` when every host's verdict rules the count door out, because a
 context-budget UI can use a number marked as estimated and cannot use a 404. Ranking candidates on

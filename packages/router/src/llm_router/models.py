@@ -350,10 +350,11 @@ class RouteVerdict(SQLModel, table=True):
     Three reasons the table is the right shape, none of them speed — the parse and the indexed read
     measured within 8 µs of each other on this fleet:
 
-    * **A per-route fact needs a per-route row.** #329 gives each verdict its own `source` (`origin-answer`
-      today; `known-by-version` and `native-read` next), and #330 decides authority from that source. A
-      document holds one source for nine routes, so the shape could not carry the fact the next ticket
-      needs.
+    * **A per-route fact needs a per-route row.** #329 gives each verdict its own `source`
+      (`origin-answer`, `known-by-version`, and `native-read` as the third name in that vocabulary), and
+      #330 decided authority from that source: the origin's word and the shipped table may take a host out
+      of candidacy, a native inference may not. A document holds one source for nine routes, so the shape
+      could not carry the fact that ticket needed.
     * **A document has a ceiling and the ceiling fails quietly.** Over the old bound the serializer raised,
       discovery logged `discovery_route_matrix_rejected` and wrote nothing, so widening the vocabulary cost
       a machine its whole matrix — and after #330 that is a machine losing its load skips and its candidate

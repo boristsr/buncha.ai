@@ -332,7 +332,9 @@ class ServerOut(BaseModel):
     # #329: who decided each of the verdicts above, one entry per reported route — `origin-answer` for
     # what the engine itself replied to, `known-by-version` for what the support matrix shipped with this
     # router says about the engine's family and version. Same key set as `route_matrix`, so a caller
-    # reading the two never has to guess about a route missing from one.
+    # reading the two never has to guess about a route missing from one. This is also the field that says
+    # what a verdict is worth to routing (#330): both of those sources take their host out of candidacy
+    # for a surface, a `native-read` inference does not (#317's tier rule, kept).
     route_matrix_sources: dict[str, str] = Field(default_factory=dict)
     route_matrix_probed_at: str | None = None
     route_matrix_authenticated: bool | None = None

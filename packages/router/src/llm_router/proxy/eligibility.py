@@ -34,7 +34,14 @@ from .errors import OpenAIAPIError
 from .protocols import OPENAI, parse_protocols
 from .requirements import Requirements
 from .route_gaps import GAP_ROUTE_ANSWERED, route_gaps
-from .route_matrix import ROUTE_BY_PATH, absent_route_refusal, load_matrices, route_proven_absent
+from .route_matrix import (
+    ROUTE_BY_PATH,
+    SOURCE_KNOWN_BY_VERSION,
+    SOURCE_ORIGIN_ANSWER,
+    absent_route_refusal,
+    load_matrices,
+    route_absence_source,
+)
 
 
 def _is_live(server: Server, *, owner_active: bool) -> bool:
@@ -243,30 +250,40 @@ async def authorized_servers(
     return out
 
 
-async def route_absent_servers(db: AsyncSession, server_ids: list[int], engine_path: str) -> set[int]:
-    """Hosts whose stored route matrix proves ``engine_path`` absent (#327's route axis).
+async def route_absent_servers(
+    db: AsyncSession, server_ids: list[int], engine_path: str
+) -> dict[int, str]:
+    """Hosts a trusted verdict rules out for ``engine_path``, keyed by the source that ruled them out (#327, #330).
 
-    One batched read of the verdict rows (#332), then :func:`route_proven_absent` per host: the word has
-    to be ``unsupported``, the origin's ``404`` has to agree with its control path (#310), and the
-    verdict has to be the origin's own answer rather than this router's shipped support table (#329).
-    Whether the battery carried the server's engine key is not a condition (#319). Paths outside the
-    battery's registry — the chat floor, ``/v1/messages``, realtime — have no rows and so prove nothing.
+    One batched read of the verdict rows (#332), then :func:`route_absence_source` per host. Three sources
+    answer, and the dict says which: an origin whose own ``404`` agrees with its control path (#310),
+    with or without an engine key (#319), and the shipped support matrix settled at this engine's exact
+    family and version (#329, given routing authority by **#330**). A ``native-read`` inference rules out
+    nothing (#317's tier rule, which #330 keeps), and paths outside the battery's registry — the chat floor,
+    ``/v1/messages``, realtime — have no rows and so prove nothing.
 
-    #233's memory outranks the stored verdict: a host that has answered this route on a live request in
-    this process said something about the *engine*, not about a probe, and #305's surviving rule is that
-    a durable answer must never contradict the engine's live behaviour. So a route that has since
-    answered is a candidate again even while the column still says absent — that is what stops a
-    mis-probe costing a host its traffic until somebody presses Refresh models.
+    #233's memory outranks any verdict, including a shipped one: a host that has answered this route on a
+    live request in this process said something about the *engine*, not about a probe or a table, and #305's
+    surviving rule is that a durable answer must never contradict the engine's live behaviour. So a route
+    that has since answered is a candidate again even while the column still says absent — that is what stops
+    a mis-probe, or a shipped claim about a build this router has not actually asked, from costing a host its
+    traffic until somebody presses Refresh models.
+
+    The source comes back rather than a bare set because the refusal has to name it (#330 scope 7): "the
+    probe found no route on a" and "the shipped matrix says no route for b" need the same fix but describe
+    different facts, and a caller who is told the second one is not sent looking for an engine bug.
     """
     if ROUTE_BY_PATH.get(engine_path) is None:
-        return set()
+        return {}
     matrices = await load_matrices(db, server_ids)
-    return {
-        server_id
-        for server_id, raw in matrices.items()
-        if route_proven_absent(raw, engine_path)
-        and route_gaps.forgotten_paths(server_id).get(engine_path) != GAP_ROUTE_ANSWERED
-    }
+    out: dict[int, str] = {}
+    for server_id, raw in matrices.items():
+        source = route_absence_source(raw, engine_path)
+        if source is not None and (
+            route_gaps.forgotten_paths(server_id).get(engine_path) != GAP_ROUTE_ANSWERED
+        ):
+            out[server_id] = source
+    return out
 
 
 async def candidates_for_model(
@@ -288,15 +305,17 @@ async def candidates_for_model(
     route" 404 — it means every server that hosts this model said no, which is the caller's
     `_fail` to classify (and the router answers it with its own 400 envelope).
 
-    #327 adds the third dimension, the route surface, and it excludes like #64 does: on a host the
-    battery has proven unable to answer the path the client is asking for (:func:`route_absent_servers`),
-    the request is placed on a server that mounts the route instead of being dispatched onto a host that
-    cannot answer it and failed. That replaces #311's dispatch-time pass-over, which let such a host stay
-    in the candidate set and only skipped it when the answer would cost a model load — so a resident model
-    on a host with no such route was still dispatched and still returned the engine's own ``404``.
-    ``named_server`` is the caller's exception (#327, maintainer's answer): the branch that pins to a
-    server named in the request sends the request there whatever the verdict says, because that caller
-    asked for this machine rather than for a machine that supports the surface.
+    #327 adds the third dimension, the route surface, and it excludes like #64 does: on a host a trusted
+    verdict rules out for the path the client is asking for (:func:`route_absent_servers`), the request is
+    placed on a server that mounts the route instead of being dispatched onto a host that cannot answer it
+    and failed. That replaces #311's dispatch-time pass-over, which let such a host stay in the candidate
+    set and only skipped it when the answer would cost a model load — so a resident model on a host with no
+    such route was still dispatched and still returned the engine's own ``404``. **#330** widened what counts
+    as a trusted verdict: the origin's own answer *and* the shipped support matrix at this engine's exact
+    family and version, which is the point of carrying that table. A ``native-read`` inference still excludes
+    nothing (#317's tier rule, kept). ``named_server`` is the caller's exception (#327, maintainer's answer):
+    the branch that pins to a server named in the request sends the request there whatever the verdict says,
+    because that caller asked for this machine rather than for a machine that supports the surface.
     """
     servers = [s for s in servers if protocol in parse_protocols(s.protocols_json)]
     if not servers:
@@ -323,9 +342,10 @@ async def candidates_for_model(
     # #64: a server that answers `false` is not a candidate for this request at all. Unknown
     # rows are kept — dropping them would 400 every model on an engine that reports nothing.
     cands = [(s, sm) for s, sm in cands if not capability_gap(sm, protocol, requirements)]
-    # #327: a host the origin has proven unable to answer this surface is not a candidate either.
-    # Unknown is kept on the same principle as #64's silent rows — `unmeasured` is not a refusal
-    # (#239), so an engine the battery could not read stays eligible.
+    # #327: a host a trusted verdict rules out for this surface is not a candidate either — its engine's
+    # own answer, or the shipped support matrix at its exact family and version (#330). Unknown is kept on
+    # the same principle as #64's silent rows: `unmeasured` is not a refusal (#239), and neither is a
+    # `native-read` inference (#317's tier rule, which #330 keeps).
     if engine_path is not None and not named_server:
         absent = await route_absent_servers(db, [s.id for s, _sm in cands], engine_path)
         if absent:
@@ -442,8 +462,9 @@ async def _profile_candidates(
     or not part of this server's offering.
 
     #327: `engine_path` narrows the pool by route surface, with `caller_named=False` — a pool member
-    pinned to a server is the owner's choice, not this client's, so a host the origin proved unable to
-    answer this surface is dropped from the pool rather than dispatched onto.
+    pinned to a server is the owner's choice, not this client's, so a host a trusted verdict rules out for
+    this surface is dropped from the pool rather than dispatched onto, whether that verdict is the engine's
+    own answer or the shipped matrix's (#330).
     """
     try:
         entries = json.loads(profile.entries_json)
@@ -575,15 +596,19 @@ async def _every_host_denied(
 async def _every_route_absent(
     db: AsyncSession, principal: KeyPrincipal, model_strings: list[str], engine_path: str | None,
     protocol: str,
-) -> list[str] | None:
-    """Server names, when this model is hosted here and every host's origin proved this surface absent (#327).
+) -> tuple[list[str], list[str]] | None:
+    """(Probe-ruled names, table-ruled names) when this model is hosted here and every host's verdict rules
+    this surface out (#327, #330); ``None`` when the plain 404 is the honest reply.
 
     Mirrors :func:`_every_host_denied` and for the same reason: read with ``require_live=False``, and
     ``_match_model`` called *without* ``engine_path`` so the hosts this filter would drop are exactly the
     ones being looked at. Two answers stay ``None`` rather than becoming a route refusal — a model no
     authorized server hosts at all ("unknown" and "no host mounts this route" are different facts, as they
-    are on the column), and any host whose verdict is ``unmeasured`` or whose route has since answered on
-    a live request, because nothing was proven about it and the plain 404 is the honest reply.
+    are on the column), and any host whose verdict is ``unmeasured``, ruled only by a ``native-read``
+    inference, or whose route has since answered on a live request, because nothing was proven about it.
+
+    The two lists are kept apart for the message (#330 scope 7): a probe finding and a shipped assumption
+    need the same fix and describe different facts.
     """
     if engine_path is None:
         return None
@@ -596,9 +621,12 @@ async def _every_route_absent(
     if not hosts:
         return None
     absent = await route_absent_servers(db, [s.id for s in hosts], engine_path)
-    if absent != {s.id for s in hosts}:
+    if set(absent) != {s.id for s in hosts}:
         return None
-    return sorted({s.name for s in hosts})
+    return (
+        sorted({s.name for s in hosts if absent[s.id] == SOURCE_ORIGIN_ANSWER}),
+        sorted({s.name for s in hosts if absent[s.id] == SOURCE_KNOWN_BY_VERSION}),
+    )
 
 
 async def resolve_candidates_full(
@@ -623,9 +651,10 @@ async def resolve_candidates_full(
     (retrying is honest), a server that refuses answers 400 (retrying is not), and a model nobody
     hosts answers 404.
 
-    ``engine_path`` (#327) adds the route axis to candidacy: a host the origin has proven unable to
-    answer that surface is excluded, and a request whose every host is excluded answers the same honest
-    404 an engine's own gap answer produces, naming those hosts and *Refresh models*. A request pinned to
+    ``engine_path`` (#327) adds the route axis to candidacy: a host a trusted verdict rules out for that
+    surface is excluded, and a request whose every host is excluded answers the same honest 404 an engine's
+    own gap answer produces, naming those hosts and *Refresh models* — and saying, for a host ruled out by
+    the shipped support matrix rather than by its engine, which of the two it was (#330). A request pinned to
     a named server is exempt — that caller asked for a machine, not for a machine that supports the
     surface. ``client_path`` is only what the refusal quotes: today every wire pair is a pass-through so
     the two are the same string, and the caller-visible wording has to keep naming the path the client
@@ -637,7 +666,7 @@ async def resolve_candidates_full(
     async def _fail(model_strings: list[str]) -> OpenAIAPIError:
         """404 for a genuinely unknown model; 503 + Retry-After when it lives only on an
         unavailable server (#32); 400 `capability_not_supported` when every host refuses (#64);
-        404 `endpoint_not_supported` when every host's origin proved this surface absent (#327)."""
+        404 `endpoint_not_supported` when every host's verdict rules this surface out (#327, #330)."""
         err = await _unavailable_error(db, principal, model_strings, protocol, requirements)
         if err is not None:
             return err
@@ -645,16 +674,17 @@ async def resolve_candidates_full(
                 db, principal, model_strings, protocol, requirements):
             return capability_denied(requested, requirements)
         if named_in_refusal is not None:
-            hosts = await _every_route_absent(db, principal, model_strings, engine_path, protocol)
-            if hosts is not None:
+            ruled_out = await _every_route_absent(db, principal, model_strings, engine_path, protocol)
+            if ruled_out is not None:
                 # Quoted in the shape #311 established: `No authorized server implements /v1/embeddings
-                # for model 'x'` plus which servers the probe ruled out and what re-asks the engine.
+                # for model 'x'`, which servers each kind of verdict ruled out, and what re-asks the engine.
                 named = (
                     named_in_refusal if requested is None
                     else f"{named_in_refusal} for model '{requested}'"
                 )
+                probed, shipped = ruled_out
                 return OpenAIAPIError(
-                    404, absent_route_refusal(named, hosts),
+                    404, absent_route_refusal(named, probed, shipped),
                     "invalid_request_error", code="endpoint_not_supported",
                 )
         return _not_found(requested)

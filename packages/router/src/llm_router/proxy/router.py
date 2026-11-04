@@ -93,7 +93,7 @@ from .errors import OpenAIAPIError, fmt_cap
 from .protocols import ANTHROPIC, OPENAI, parse_protocols
 from .requirements import Requirements, requirements_for
 from .route_gaps import GAP_ENDPOINT, GAP_ERROR_BODY, route_gaps
-from .route_matrix import absent_route_refusal
+from .route_matrix import SOURCE_KNOWN_BY_VERSION, SOURCE_ORIGIN_ANSWER, absent_route_refusal
 from .transport import build_client
 from .wire import (
     RESPONSES_FAMILY,
@@ -956,9 +956,10 @@ async def _capability_candidates(
     server whose engine does not actually implement the endpoint (§7).
 
     #327: the route axis applies here too, and with no model in the request there is nothing for a
-    caller to have named, so every host the origin proved unable to answer this surface is dropped.
-    When that leaves nothing, the answer is the same named 404 the model path gives — these servers
-    are hosted-and-excluded rather than unknown, and an operator needs to know which rows to refresh.
+    caller to have named, so every host a trusted verdict rules out for this surface is dropped — the
+    engine's own answer or the shipped matrix's (#330). When that leaves nothing, the answer is the same
+    named 404 the model path gives, saying which of the two ruled each server out: these servers are
+    hosted-and-excluded rather than unknown, and an operator needs to know which rows to refresh.
     """
     servers = [
         s for s in await authorized_servers(db, principal)
@@ -975,7 +976,11 @@ async def _capability_candidates(
         if absent:
             if len(absent) == len(servers):
                 raise OpenAIAPIError(
-                    404, absent_route_refusal(engine_path, [s.name for s in servers]),
+                    404, absent_route_refusal(
+                        engine_path,
+                        sorted(s.name for s in servers if absent[s.id] == SOURCE_ORIGIN_ANSWER),
+                        sorted(s.name for s in servers if absent[s.id] == SOURCE_KNOWN_BY_VERSION),
+                    ),
                     "invalid_request_error", code="endpoint_not_supported",
                 )
             servers = [s for s in servers if s.id not in absent]

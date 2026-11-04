@@ -12,8 +12,8 @@ things these tests pin:
   traffic (#64's rule).
 * **only measured facts ship.** Every band names the host, version and date it came from, and a surface the
   battery could not decide stays unset rather than becoming a silent refusal. What one machine's battery
-  proved is not yet a claim about the family: Strata's seven unkeyed `404`s stay the battery's until #330
-  says a shipped verdict may carry that authority.
+  proved is not yet a claim about the family: Strata's seven unkeyed `404`s stay the battery's until the
+  maintainer says the band may carry them (#359).
 * **every family states a position.** A family that ships nothing says so with a reason, so a new adapter
   module cannot inherit silence; and every band covers every route in the registry, so widening the registry
   cannot slip past the table.
@@ -21,8 +21,10 @@ things these tests pin:
   `POST` and no control `POST`, while *Refresh models* still asks the engine everything.
 * **precedence.** The engine's own recorded answer outranks the table, the table fills only what nobody has
   ever answered here, and a route neither settled gets no row.
-* **the boundary.** A shipped verdict never stops a dispatch (#330 decides that), and it is labelled as
-  shipped wherever an operator or an agent reads it.
+* **the authority.** A shipped verdict rules its host out of candidacy exactly as an engine's own refusal
+  does (**#330**), so these tests also hold the two directions that keep that from moving traffic on a
+  guess: an unknown version settles nothing, and a `native-read` inference rules out nothing (#317's tier
+  rule, kept). Every verdict still says who decided it, wherever an operator or an agent reads it.
 """
 from __future__ import annotations
 
@@ -62,6 +64,7 @@ from llm_router.proxy.route_matrix import (
     matrix_source_map,
     matrix_view,
     probed_rows,
+    route_absence_source,
     route_proven_absent,
     store_matrix,
     stored_matrix,
@@ -185,9 +188,10 @@ def test_a_band_covers_its_own_range_and_pads_a_trailing_zero():
 def test_the_shipped_bands_answer_exactly_what_a_battery_measured():
     """The table is curated data, not folklore: oMLX 0.7.2 carries the nine answers its keyed battery
     recorded, and Strata 0.1.45 carries **only** the two positives from its unkeyed run. #319 decided that
-    an unkeyed refusal is true of the engine that gave it; widening the band to that machine's seven
-    `404`s is a claim about every deployment of the family, which is #330's to authorise — and shipping it
-    early is how a router's assumption quietly takes a machine out of routing."""
+    an unkeyed refusal is true of the engine that gave it, and #330 decided that a shipped claim carries
+    routing authority — which is why widening this band to that machine's seven `404`s is a decision and not
+    a detail: it takes every Strata 0.1.45 host out of candidacy for seven surfaces. That question is
+    **#359**'s, and until it is answered a band ships only what its own battery proved."""
     omlx = {name: claim.mounted for name, claim in routes_known_at("omlx", "0.7.2").settled().items()}
     assert omlx == {name: verdict == SUPPORTED for name, verdict in MEASURED_OMLX_0_7_2.items()}
     assert set(omlx) == set(ROUTE_NAMES), "that battery decided all nine, so the band answers all nine"
@@ -474,14 +478,14 @@ def test_an_ordinary_health_cycle_writes_no_verdict_of_its_own():
     asyncio.run(_run())
 
 
-# --------------------------------------------------------------------------- what a shipped verdict may not do
-def test_a_shipped_verdict_never_removes_a_candidate_from_routing():
-    """#329 lands the table and its provenance; it does **not** hand routing a new authority. #305 reserves
-    #311's skip for a refusal the origin itself gave, so a `known-by-version` `unsupported` — keyed,
-    confident, and about a route this fleet really refused once — dispatches exactly as it did before #329.
-    The server here is keyed, which removes #319's unkeyed excuse from the answer: the only thing stopping
-    the skip is that nobody asked *this* engine. Whether a shipped verdict should stop a spend is #330's
-    decision, taken on this column."""
+# --------------------------------------------------------------------------- what a shipped verdict may do
+def test_a_shipped_verdict_removes_its_host_from_candidacy():
+    """#330, maintainer's answer of 2026-11-04: the compatibility matrix exists so requests go only to what
+    can handle them, so a `known-by-version` `unsupported` rules its host out of candidacy for that surface
+    beside an engine's own refusal (#327). The server here is keyed, which keeps #319's unkeyed rule out of
+    the answer: what excludes this host is a claim nobody asked *this* engine to make, and the two things
+    that make that safe are the band's exact version scope (#329) and *Refresh models* ignoring the table
+    and asking. The origin still answers nothing for that route — the saving is the point."""
     images = PATH_OF["images"]
 
     async def _run():
@@ -494,11 +498,13 @@ def test_a_shipped_verdict_never_removes_a_candidate_from_routing():
             assert stored_matrix(raw)["images"] == UNSUPPORTED
             assert matrix_source_map(raw)["images"] == SOURCE_KNOWN_BY_VERSION
             assert matrix_authenticated(raw) is True, \
-                "the battery ran keyed, so #319's unkeyed rule is not what makes this False"
-            assert route_proven_absent(raw, images) is False, \
-                "an assumption is not a proven absence (#330 decides that)"
+                "the battery ran keyed, so #319 is not what makes this True"
+            assert route_proven_absent(raw, images) is True, \
+                "a shipped claim is a claim about routing now (#330)"
+            assert route_absence_source(raw, images) == SOURCE_KNOWN_BY_VERSION, \
+                "the refusal has to say who ruled the host out (#330's scope 7)"
             assert _only_battery_traffic(calls) == CAPABILITY_PROBE, \
-                "nothing was asked of this origin about images, so dispatch cannot cite an answer"
+                "routing acts on the table without ever dialling this origin for it (#329's saving)"
         finally:
             await rm._shutdown((server, task))
 
@@ -591,7 +597,10 @@ def test_a_row_settled_from_the_table_carries_no_stamp_and_no_signal_names_it_ne
             document = json.loads(await load_matrix(session, sid))
             assert document["probed_at"] is None
             assert document["sources"]["images"] == SOURCE_KNOWN_BY_VERSION
-            assert route_proven_absent(json.dumps(document), "/v1/images/generations") is False
+            # #330: authority comes from the source, and an unstamped row is still that source's claim. The
+            # absence of a probe stamp is what tells an operator *when* to distrust this, not whether
+            # routing already does.
+            assert route_proven_absent(json.dumps(document), "/v1/images/generations") is True
 
     asyncio.run(_run())
 
@@ -606,17 +615,26 @@ def _flat(name: str) -> str:
     return " ".join(_guide(name).split())
 
 
-def test_the_guides_say_what_ships_where_it_came_from_and_what_it_does_not_do():
+def test_the_guides_say_what_ships_where_it_came_from_and_what_it_decides():
     """Docs are part of this ticket: an operator reading a badge has to learn from the guide that the claim
-    is shipped, where it was measured, and that routing does not act on it yet."""
+    is shipped, where it was measured, and that it decides routing (#330) — the last of those is the whole
+    reason the first two matter."""
     assert "`route_matrix_sources`" in _guide("admin-api.md")
     assert "known-by-version" in _flat("admin-api.md") and "origin-answer" in _flat("admin-api.md")
     assert "measured at" in _flat("admin-api.md"), "the guide does not say a band is scoped to its build"
-    assert "Routing does not act on a shipped verdict" in _guide("admin-api.md")
+    assert "Routing acts on a shipped verdict" in _guide("admin-api.md"), \
+        "#330 answered this, and a guide that still promises the old boundary hides what moves traffic"
     assert "box-anon" in _flat("admin-api.md"), "the guide hides where the claim came from"
+    assert "#359" in _flat("admin-api.md"), \
+        "the band's open content question needs pointing at the ticket that holds it, not at #330"
 
-    assert "known-by-version" in _flat("api.md"), "the client guide does not say dispatch ignores it"
+    assert "known-by-version" in _flat("api.md"), "the client guide does not name the shipped source"
+    assert "native-read" in _flat("api.md"), \
+        "the one verdict routing ignores has to be named where the authority is written"
     assert "route_matrix_sources" in _flat("mcp.md"), "the agent-facing tool says nothing about sources"
+    assert "#330" in _flat("mcp.md"), "the agent guide still says dispatch trusts only the origin's word"
     assert "route_knowledge" in _flat("extensibility.md"), "the adapter seam does not mention the new hook"
     assert "Refresh the shipped support matrix" in _guide("development.md"), \
         "the release steps cannot move the table, so nothing says how a band gets added"
+    assert "#359" in _flat("development.md"), \
+        "a release step that widens a band without saying it now moves traffic is a trap"

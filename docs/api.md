@@ -315,7 +315,7 @@ If every candidate reports a capability gap, the client gets:
            "type": "invalid_request_error", "param": null, "code": "endpoint_not_supported"}}
 ```
 
-When it is the **route probe** rather than a live request that ruled the candidates out (#327, the
+When it is a **stored verdict** rather than a live request that ruled the candidates out (#327, the
 matrix in §4 and `docs/admin-api.md` §4.4e), the same 404 names the servers it excluded and says how to
 re-ask the engine — the verdict is stored on those servers, and a machine that stops taking this route
 with no explanation reads as a bug rather than as a probe finding:
@@ -325,20 +325,42 @@ with no explanation reads as a bug rather than as a probe finding:
            "type": "invalid_request_error", "param": null, "code": "endpoint_not_supported"}}
 ```
 
+A host ruled out by the **shipped support matrix** was never asked about this route, and #330 gives that
+verdict the same candidacy authority as an engine's own answer, so the message says which of the two it
+was rather than implying the engine refused. The remedy is identical — *Refresh models* ignores the table
+and asks — which is why both clauses end on that action:
+
+```json
+{"error": {"message": "No authorized server implements /v1/embeddings. the shipped support matrix (#329) says no such route for box-anon, which is this router's knowledge of those engines' family and version rather than an answer from them; press Refresh models on a server to ask its engine again (#197).",
+           "type": "invalid_request_error", "param": null, "code": "endpoint_not_supported"}}
+```
+
+A fleet with both kinds gets both clauses in one message.
+
 That exclusion happens while the candidates are being chosen, before any slot is taken, so a model load or
-a warm-up probe is never paid for a route the origin has already proven absent (#103's guard is what would
-otherwise spend it). It also costs nothing else: #311 left such a host in the candidate set and passed it
-over only when an answer would cost engine time, so a resident model on a host with no such route was still
+a warm-up probe is never paid for a route a trusted verdict has already ruled out (#103's guard is what
+would otherwise spend it). It also costs nothing else: #311 left such a host in the candidate set and passed
+it over only when an answer would cost engine time, so a resident model on a host with no such route was still
 dispatched and still returned that engine's own `404`. #327 makes the verdict decide candidacy instead, on
 the maintainer's rule that a request should go to a server that supports the surface.
 
+Which verdicts count as trusted is **#330**'s answer (maintainer, 2026-11-04: *"the point of the
+compatibility matrix is the aid routing and queuing so requests are only dispatched to what can handle
+it"*): `origin-answer` and `known-by-version` both rule a host out, a `native-read` inference rules out
+nothing (#317's tier rule, kept — it may cancel a probe and rank a candidate, but it is a fact about this
+machine's models and not about a route), and a source this build does not name proves nothing (#66). The
+authority is read from `route_matrix_sources`, never from the verdict word alone.
+
 Three limits hold it to what a probe is allowed to decide: the verdict must be `unsupported` rather than
 `unmeasured`, the origin's `404` must agree with its control path (#310), and a route that has since
-answered on a real request stops excluding anything (#233's memory outranks the stored verdict). Whether
-the battery carried the server's engine key is **not** one of them (#319, maintainer's answer of
-2026-11-04): the engine the router reaches without a key is the engine it routes to, so an agreeing
-`404` pair from an unkeyed battery says as much about that surface as a keyed one. `route_matrix_authenticated`
-still reports which battery asked, since that is what makes a route hidden behind an auth layer diagnosable.
+answered on a real request stops excluding anything (#233's memory outranks the stored verdict, and it
+outranks a shipped claim too — a table that is simply wrong about a build costs that host one answered
+request, not a refresh it has to notice). Whether the battery carried the server's engine key is **not**
+one of them (#319, maintainer's answer of 2026-11-04): the engine the router reaches without a key is the
+engine it routes to, so an agreeing `404` pair from an unkeyed battery says as much about that surface as a
+keyed one. `route_matrix_authenticated` still reports which battery asked, since that is what makes a route
+hidden behind an auth layer diagnosable. A shipped claim's equivalent discipline is its band: exact
+version, measured host, quoted date, and nothing settled for a build the fleet has not seen (#329).
 
 The one exemption is a caller that **names the machine**: `2080ti/qwen3.5-0.8b` asks for that host, not for
 a host that supports the surface, so the request is sent there and the engine answers the client itself —
@@ -413,14 +435,16 @@ a refusal. Part of that matrix can be answered **without asking** (#329): the ro
 family mounts at each version it has measured on a real machine, applies it the moment the engine is
 fingerprinted as that family and version, and dials only the rest. A shipped verdict reports its source as
 `known-by-version` rather than `origin-answer`, so nothing downstream has to trust a sentence on the card
-to tell the two apart. **Eligibility** reads the matrix (#327), and only where the origin itself answered:
-a candidate whose stored verdict for the path the client is asking for is `unsupported` is not a candidate
-at all, so the request goes to a server that mounts the route rather than being dispatched onto one that
-cannot answer it. Dispatch itself no longer consults it — #311's pass-over inside the candidate walk is
-gone, because a host the verdict rules out never reaches the walk — and the only request that still reaches
-such a host is one that names that machine. A shipped verdict is not such a verdict yet (#329's boundary;
-**#330** decides whether it becomes one). Everything else still runs on the in-process memory below, which
-stays the authority for what an engine refused on a real request.
+to tell the two apart. **Eligibility** reads the matrix (#327): a candidate whose stored verdict for the
+path the client is asking for is `unsupported` is not a candidate at all, so the request goes to a server
+that mounts the route rather than being dispatched onto one that cannot answer it. It reads both sources
+(**#330**, maintainer's answer of 2026-11-04): the origin's own reply and the shipped table carry the same
+candidacy authority, because that is the point of carrying the table, and a `native-read` inference is the
+one verdict routing ignores (#317's tier rule, kept). Dispatch itself no longer consults it — #311's
+pass-over inside the candidate walk is gone, because a host the verdict rules out never reaches the walk —
+and the only request that still reaches such a host is one that names that machine. Everything else still
+runs on the in-process memory below, which stays the authority for what an engine refused on a real request
+and outranks any stored verdict, including a shipped one.
 
 Because a remembered gap is skipped before the candidate's slot is taken, that candidate logs
 **nothing** — so a gap row in the ledger is an attempt that learned something new, and the row says
@@ -481,7 +505,7 @@ the same conditions in the Anthropic envelope — §10.)
 | `invalid_api_key` | 401 | The key is unknown, revoked, disabled, or retired by a password change that required all clients to log in again (#288 — mint a new key, a script cannot re-authenticate itself). Also a key whose **account is deactivated** (#292): the account still signs in to the admin panel and still manages what it owns, so this is the one place that fact reaches an inference client. A socket already upgraded when the key is revoked later is closed with this code, because the key is re-checked on the turn (`auth/keys.py:98`, `proxy/realtime.py:187,291`). |
 | `ip_not_allowed` | 403 | The source address is outside `ip_allowlist`. An empty list allows every address; a configured list fails closed, including an address it cannot resolve (`auth/keys.py:104-109`). |
 | `owner_disabled` | 403 | The requested model is hosted only on servers whose **owning account is deactivated** (#292). Deliberately **not** a 503 and deliberately **no** `Retry-After`: an account's state is not load, and retrying cannot change it — only an administrator can reactivate the account. The message does not name the owning account, because a grantee may not read somebody else's username from an inference error (#206); the Servers page says it to that owner and to an admin. A model with at least one genuinely retryable host still answers `model_unavailable` below. |
-| `endpoint_not_supported` | 404 | Path outside the API surface, or no authorized server implements it. When the route probe (#197) is what ruled the candidates out rather than a live request, the message names those servers and says *Refresh models* re-asks the engine (#327) — the verdict is stored, so an operator needs the fix rather than a guess. Nothing was paid for: no slot, no warm-up probe, no model load, and no engine round trip at all. |
+| `endpoint_not_supported` | 404 | Path outside the API surface, or no authorized server implements it. When a stored route verdict (#197, #329) is what ruled the candidates out rather than a live request, the message names those servers and says **which source ruled each one out** — the route probe, or the support matrix shipped with this router (#327, #330) — and that *Refresh models* re-asks the engine. The verdict is stored, so an operator needs the fix rather than a guess. Nothing was paid for: no slot, no warm-up probe, no model load, and no engine round trip at all. |
 | `model_not_found` | 404 | No authorized server hosts that model — or its host blocks it under the #99 availability control (§4), or a sticky chain's model was blocked after the chain was created. |
 | `model_unavailable` | 503 | Model is cached on a server the key may use, but that server is currently offline / degraded / disabled; `Retry-After` gives the next retry time (#32). |
 | `capability_not_supported` | 400 | Every authorized server answers `false` for a capability this request needs (#64, §4). `param` is `model`, the message names the capability and why the request needed it, and no engine was contacted — an engine's own opaque "unsupported task type" never tells the client which capability it lacked. |
