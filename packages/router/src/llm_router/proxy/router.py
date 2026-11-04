@@ -87,18 +87,13 @@ from .eligibility import (
     is_live,
     model_is_available,
     resolve_candidates_full,
+    route_absent_servers,
 )
 from .errors import OpenAIAPIError, fmt_cap
 from .protocols import ANTHROPIC, OPENAI, parse_protocols
 from .requirements import Requirements, requirements_for
-from .route_gaps import GAP_ENDPOINT, GAP_ERROR_BODY, GAP_ROUTE_ANSWERED, route_gaps
-from .route_matrix import (
-    ROUTE_BY_PATH,
-    absent_route_refusal,
-    load_matrices,
-    matrix_probed_at,
-    route_proven_absent,
-)
+from .route_gaps import GAP_ENDPOINT, GAP_ERROR_BODY, route_gaps
+from .route_matrix import absent_route_refusal
 from .transport import build_client
 from .wire import (
     RESPONSES_FAMILY,
@@ -908,25 +903,6 @@ def _can_start_now(server: Server, sm: ServerModel | None, model: str) -> bool:
     return sm is None or sm.status == ModelStatus.ready
 
 
-def _pays_for_a_cold_model(ch: Choice, resolved: str | None) -> bool:
-    """Would sending this request here spend engine time making the model able to answer at all (#311)?
-
-    Engine-free and synchronous, the same discipline as :func:`_can_start_now`: the decision has to be
-    made *before* anything is dialled, so it reads only the stored load-state row that warmth keeps
-    current between health cycles (#227 rule 4). `ready` is the single state that proves a load is not
-    coming; `loading` and `unloaded` both mean the request in front of us is what makes this engine
-    resolve the model — the warm gate's probe on a single-model server (#103), or the request itself on
-    an engine that loads whatever a request names. A candidate with no model row says nothing about
-    residency, so it counts as paying: guessing "resident" is the direction that can still buy a load.
-
-    Deliberately *not* the same predicate as :func:`_can_start_now`, which also asks about queue
-    headroom: this is about what the engine would spend, not about whether it can take the request now.
-    #311 skips on a proven-absent route only where an answer would cost something, so a resident model is
-    dispatched as it always was — its engine's own 404 is cheap, and it is what feeds #233's memory.
-    """
-    return resolved is not None and (ch.sm is None or ch.sm.status != ModelStatus.ready)
-
-
 def _prefer_startable(choices: list[Choice], engine_path: str) -> list[Choice]:
     """#314: put the candidates that can start now ahead of the ones that can only queue.
 
@@ -971,11 +947,18 @@ async def _order_choices(
     return choices, pinned_id
 
 
-async def _capability_candidates(db: AsyncSession, principal: KeyPrincipal) -> list[tuple[Server, ServerModel]]:
+async def _capability_candidates(
+    db: AsyncSession, principal: KeyPrincipal, engine_path: str | None = None
+) -> list[tuple[Server, ServerModel]]:
     """Candidates for an endpoint that names no model (moderations): every authorized live
     server, scored the same way a model request is. The synthesized `ServerModel` is a
     scoring placeholder — it is never forwarded, and `retry_on_missing` routes around any
     server whose engine does not actually implement the endpoint (§7).
+
+    #327: the route axis applies here too, and with no model in the request there is nothing for a
+    caller to have named, so every host the origin proved unable to answer this surface is dropped.
+    When that leaves nothing, the answer is the same named 404 the model path gives — these servers
+    are hosted-and-excluded rather than unknown, and an operator needs to know which rows to refresh.
     """
     servers = [
         s for s in await authorized_servers(db, principal)
@@ -987,6 +970,15 @@ async def _capability_candidates(db: AsyncSession, principal: KeyPrincipal) -> l
             404, "No server is available to this key", "invalid_request_error",
             code="model_not_found", param="model",
         )
+    if engine_path is not None:
+        absent = await route_absent_servers(db, [s.id for s in servers], engine_path)
+        if absent:
+            if len(absent) == len(servers):
+                raise OpenAIAPIError(
+                    404, absent_route_refusal(engine_path, [s.name for s in servers]),
+                    "invalid_request_error", code="endpoint_not_supported",
+                )
+            servers = [s for s in servers if s.id not in absent]
     return [
         (s, ServerModel(server_id=s.id, model_id=_CAPABILITY_MODEL, status=ModelStatus.ready))
         for s in servers
@@ -1021,7 +1013,13 @@ async def _sticky_choices(db: AsyncSession, state: ResponseState, principal: Key
                           protocol: str = OPENAI) -> list[Choice]:
     """Hard-route a chain turn to the server holding its conversation state (§6.8). The model is
     already known to match the request (checked by ``_chain_matches``); the chain's model is
-    served and the request's ``previous_response_id`` is forwarded so the engine continues it."""
+    served and the request's ``previous_response_id`` is forwarded so the engine continues it.
+
+    #327's route axis is deliberately not applied here. This is not the pin #327 refuses to exempt
+    (`pin_ttl_s`, which only reorders candidates): the caller is holding a handle to state that exists on
+    this machine alone, so this is closer to naming a machine than to letting the router choose, and
+    routing the turn elsewhere would strand the chain. The engine's own answer stays the client's answer.
+    """
     # A chain belongs to the key that opened it. #208 makes that unconditional for a keyless
     # caller: it never records a chain, so it must never continue one either — there is no
     # identity that could own the conversation state this routes against.
@@ -1255,6 +1253,11 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
     choices: list[Choice] | None = None
     pinned_id: int | None = None
     sticky_route = False
+    # #327: set when eligibility ruled every candidate out on `/v1/messages/count_tokens`, where §9's
+    # estimate is the answer instead of the exclusion's 404. Declared here, beside the other walk inputs,
+    # because the sticky branch below never resolves candidates and the answer check after `_Ctx` reads it
+    # on every path.
+    count_estimate = False
     # A previous_response_id whose chain was built on a different model (or a different named
     # server) than the client now requests: honor the model choice and drop the chain.
     ignore_prev = False
@@ -1288,12 +1291,25 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
 
     if choices is None:
         cands: list[tuple[Server, ServerModel]] | None = None
+        # #327: eligibility answers a request whose every host has proven this surface absent, before any
+        # slot is taken. On the count-tokens path that answer must not be the client's answer, so it is
+        # caught below and turned into §9's estimate instead — see `count_estimate`.
         if requested is not None:
             try:
                 cands, profile = await resolve_candidates_full(
-                    db, principal, requested, protocol=endpoint.protocol, requirements=requirements)
+                    db, principal, requested, protocol=endpoint.protocol, requirements=requirements,
+                    engine_path=engine_path, client_path=path)
             except OpenAIAPIError as exc:
-                if not endpoint.fanout:
+                if path == _COUNT_TOKENS and payload is not None and exc.code == "endpoint_not_supported":
+                    # §9: when every candidate that could serve this model has no count route, the
+                    # context-budget UI gets a router-computed number marked as estimated, not a 404 it
+                    # cannot use. #311 kept that answer on its own because it passed such candidates over
+                    # inside the walk, where the estimate is written; eligibility raises before the walk
+                    # now (#327), so the same answer is taken here rather than being preempted by the
+                    # exclusion's refusal. Nothing is paid for it — no slot, no engine round trip — and the
+                    # row is the estimate row the post-walk branch would have written.
+                    count_estimate = True
+                elif not endpoint.fanout:
                     # 5xx refusals are out-of-queue rows (#133); #64's capability refusal is too —
                     # the router answered before any engine attempt, and `server_id` stays NULL
                     # because the refusal is the router's decision, not any server's failure.
@@ -1310,12 +1326,23 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                             request_priority=request_priority, conv=conv, streamed=stream,
                         )
                     raise
-        if cands is None:
+        if cands is None and not count_estimate:
             # No model to route on (moderations, or a moderation model this router does not
             # list): route on the endpoint instead, and leave `model` untouched in the body.
-            cands = await _capability_candidates(db, principal)
-            profile = requested = None
-        choices, pinned_id = await _order_choices(cands, profile, request_priority, principal, logged_model)
+            try:
+                cands = await _capability_candidates(db, principal, engine_path)
+            except OpenAIAPIError as exc:
+                # The same §9 rule as above, for a count request that names no model: the answer is
+                # the router's estimate whichever way the fleet was ruled out.
+                if path == _COUNT_TOKENS and payload is not None and exc.code == "endpoint_not_supported":
+                    count_estimate = True
+                else:
+                    raise
+            else:
+                profile = requested = None
+        if cands is not None:
+            choices, pinned_id = await _order_choices(
+                cands, profile, request_priority, principal, logged_model)
 
     ctx = _Ctx(principal=principal, requested=logged_model, request_priority=request_priority,
                virtual_profile=logged_model if profile is not None else None, path=path,
@@ -1325,6 +1352,15 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                conv_turn_no=conv.turn_no if conv else None,
                conv_prefix_blocks=conv.prefix_blocks if conv else None,
                conv_chain_chars=conv.chain_chars if conv else None)
+    if count_estimate:
+        # §9's answer for a fleet with no count route, taken before the walk because #327 excludes those
+        # hosts at eligibility: the number is the router's own estimate and is marked as such, and the row
+        # is the estimate row the post-walk branch would have written — `model_resolved` NULL (nothing
+        # resolved), latency 0 (nothing dialled, nothing waited), every token column NULL so an estimate
+        # cannot pollute usage or cost analytics (#66).
+        _record_estimate(ctx, None, 0)
+        return JSONResponse({"input_tokens": _estimate_input_tokens(payload),
+                             "estimated": True}, status_code=200)
     headers = _forward_headers(request)
 
     # Two retry rules, split by what the engine answered (#233). A route-absent answer (404/405/406/501)
@@ -1357,11 +1393,9 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
     # #233: candidates skipped because this process already knows they have no such route. If nothing
     # else answered, the honest reply is still `endpoint_not_supported`, not a transport failure.
     gap_skipped = False
-    # #311: candidates the *stored* route matrix has proven unable to answer this path, where dispatching
-    # them would first pay for a model load or a warm-up probe. They are named in the refusal below: the
-    # verdict lives on that server's row, so a machine that goes quiet with no explanation reads as a bug
-    # rather than as a probe finding, and the operator's fix for a stale verdict is *Refresh models*.
-    matrix_skipped: list[str] = []
+    # #311's pass-over used to live here. Since #327 a host the origin proved unable to answer this
+    # surface is never a candidate at all — `eligibility.candidates_for_model` drops it before the walk —
+    # so there is nothing to accumulate and nothing to name in the refusal below.
     # #312: candidates remembered as unable to load this model (#312's load-failure memory). The
     # names go in the log line at the refusal, not in the refusal itself — #206 withholds a foreign
     # shared server's load state, and this is that state. `load_failed_retry` is the longest window
@@ -1391,17 +1425,6 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
         if backoff > 0 and attempts < _MAX_ATTEMPTS and attempts < len(choices):
             await asyncio.sleep(backoff)
 
-    # #332: the matrix read for this walk, once for the whole candidate set rather than once per
-    # candidate. Only asked on a path the battery measures — the chat floor, `/v1/messages` and realtime
-    # have no verdict rows (#197's registry), so on those paths this costs no query at all. Beside the
-    # `ServerModel` query `eligibility.candidates_for_model` already ran for these same ids, which is the
-    # shape #308's answer was measured against.
-    matrix_documents = (
-        await load_matrices(db, [ch.server.id for ch in choices])
-        if engine_path in ROUTE_BY_PATH
-        else {}
-    )
-
     for ch in choices:
         if attempts >= _MAX_ATTEMPTS:
             break
@@ -1415,36 +1438,8 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             gap_skipped = True
             continue
         resolved = ch.model if requested is not None else None
-        # `"{}"` is the never-probed document. The walk only reaches here on a path the battery measures,
-        # and `load_matrices` answers every candidate id it was given, so the default is a
-        # type-completeness fallback rather than a state a server can be in (#332: one read per request,
-        # and this is the only place dispatch looks at the matrix).
-        matrix_document = matrix_documents.get(ch.server.id, "{}")
-        if (
-            _pays_for_a_cold_model(ch, resolved)
-            and route_proven_absent(matrix_document, engine_path)
-            # #233's memory outranks a stored verdict: an engine that answered this route on a real
-            # request said something about the *engine*, not about a probe, and #305's rule is that a route
-            # verdict must not remove a machine on its own. So a route that has since answered is
-            # dispatched again even while the stored verdict still says absent — that is what keeps a
-            # mis-probe from costing a host its traffic until somebody refreshes.
-            and route_gaps.forgotten_paths(ch.server.id).get(engine_path) != GAP_ROUTE_ANSWERED
-        ):
-            # Skipped before the slot is taken, exactly like a #233 gap: no queue time, no warm-up
-            # probe, no model load, no attempt row. What the client gets if nothing else answers is the
-            # same honest 404 below, now naming the servers the probe had ruled out.
-            matrix_skipped.append(ch.server.name)
-            log.info(
-                "route_matrix_gap_skip",
-                server_id=ch.server.id,
-                server=ch.server.name,
-                path=engine_path,
-                model=resolved,
-                verdict_probed_at=matrix_probed_at(matrix_document),
-            )
-            continue
         # #312: this machine already failed to load this model, and the failure is remembered for
-        # `warm_cooldown_s`. Skipped before the slot like a #233 gap and a #311 verdict: a load that
+        # `warm_cooldown_s`. Skipped before the slot like a #233 gap: a load that
         # cannot happen must not be attempted by every request queued behind the first one, so this
         # costs no queue time, no warm-up probe and no attempt row. The router's own current fact
         # about residency outranks the memory — a model proven resident on this row loaded somehow,
@@ -1847,12 +1842,6 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
         # engine's own gap answer produces — not the `Upstream request failed: None` below, which would
         # blame a transport failure that never happened.
         missing_endpoint = True
-    if matrix_skipped and not missing_endpoint:
-        # #311: the same reasoning one line above, from the durable verdict instead of the memory — the
-        # machines that could have taken this request were ruled out before anything was paid for them,
-        # so "no authorized server implements it" is still the honest answer, and the message below is
-        # the one that says which servers the probe had excluded.
-        missing_endpoint = True
     if last_failure is not None:
         status, hdrs, content, ct = last_failure
         return Response(content=content, status_code=status, headers=hdrs, media_type=ct)
@@ -1863,10 +1852,12 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
         # engine has just spent real time failing one. The `Retry-After` is the window that is left,
         # which is the number a caller can act on — the ticket's complaint was that a refusal gave no
         # idea whether coming back was worth the wait.
-        # Placed above the `missing_endpoint` 404 on purpose: when one machine was ruled out by #311
-        # and another by this memory, "no authorized server implements this route" would be wrong
-        # about the second one — it does mount the route, it cannot load. A caller who waits the hint
-        # out is asking a real engine; a caller told 404 never comes back.
+        # Placed above the `missing_endpoint` 404 on purpose: when one machine was ruled out by #233's
+        # live memory and another by this one, "no authorized server implements this route" would be
+        # wrong about the second — it does mount the route, it cannot load. A caller who waits the hint
+        # out is asking a real engine; a caller told 404 never comes back. (A host the *stored* verdict
+        # had ruled out is not in this list at all: #327 excludes it at eligibility, so a fleet of only
+        # such hosts answers the named 404 there, before any load state is consulted.)
         # Which machines is the operator's fact, not the caller's: #206 withholds a foreign shared
         # server's *load state*, and "this one failed to load it" is exactly that, so the names ride
         # the log line below the way `queue_full_all_candidates` does (#314). Recorded as its own
@@ -1947,17 +1938,13 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             return JSONResponse({"input_tokens": _estimate_input_tokens(payload),
                                  "estimated": True}, status_code=200)
         named = path if requested is None else f"{path} for model '{requested}'"
-        # #311: when the probe is what ruled the candidates out, the message says so and names them —
-        # an operator has to be able to tell "this fleet has no such route" from "the verdict on those
-        # two servers is stale, refresh it". With nothing matrix-ruled the message is byte-for-byte the
-        # one #233 answers with, so an unmeasured route changes nothing a client can see.
-        message = (
-            absent_route_refusal(named, matrix_skipped)
-            if matrix_skipped
-            else f"No authorized server implements {named}"
-        )
+        # Only #233's live memory reaches this line any more: a candidate ruled out by the *stored*
+        # verdict was already excluded at eligibility (#327) and answered there with the message that
+        # names those servers and points at Refresh models. Here the engines themselves said "no such
+        # route", so the wording is byte-for-byte the one #233 answers with.
         raise OpenAIAPIError(
-            404, message, "invalid_request_error", code="endpoint_not_supported",
+            404, f"No authorized server implements {named}",
+            "invalid_request_error", code="endpoint_not_supported",
         )
     if unreadable_servers and last_error is None:
         # Nothing reached an engine and the only fault was #247's: say which server's stored key

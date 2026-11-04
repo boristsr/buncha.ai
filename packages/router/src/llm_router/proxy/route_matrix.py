@@ -106,12 +106,16 @@ the module's shape and the API's payload**: :func:`store_matrix` expands a verdi
 :func:`load_matrix` and :func:`load_matrices` reassemble it, and :func:`stored_matrix`, :func:`matrix_view`,
 :func:`matrix_evidence`, :func:`matrix_probed_at`, :func:`matrix_authenticated` and
 :func:`route_proven_absent` keep their signatures against that assembled document.
-:func:`route_proven_absent` is dispatch's only reader (#311), and it reads it in exactly one place — to
-avoid paying a load or a warm-up for a route the origin has already proven it does not mount, once per
-request for the whole candidate set rather than once per candidate. Everything else about dispatch is
-still #233's in-process :mod:`llm_router.proxy.route_gaps` memory, which stays the authority for refusals
-an engine gave on a real request; ranking candidates on a verdict, and moving dispatch onto the matrix
-wholesale, are separate tickets. The card is the matrix's read-only view.
+:func:`route_proven_absent` is what routing reads (#327, maintainer's answer reversing #305's boundary),
+and it is read in one place only — :func:`llm_router.proxy.eligibility.route_absent_servers` drops every
+host that has proven the path the client is asking for absent, so the request goes to a server that mounts
+the route instead of being dispatched onto one that cannot answer it. That replaces #311's narrower rule of
+passing such a host over inside the candidate walk, which kept it in the set and skipped it only where an
+answer would cost a load or a warm-up probe. The chat floor, `/v1/messages` and realtime have no rows, so
+nothing is proven about them. Everything else about dispatch is still #233's in-process
+:mod:`llm_router.proxy.route_gaps` memory, which stays the authority for refusals an engine gave on a real
+request and outranks a stored verdict; ranking candidates on a verdict is a separate ticket. The card is
+the matrix's read-only view.
 """
 from __future__ import annotations
 
@@ -155,8 +159,8 @@ SOURCE_ORIGIN_ANSWER = "origin-answer"
 SOURCE_KNOWN_BY_VERSION = "known-by-version"
 # A row or a document that records no source is read as this. #332 prefilled every backfilled row with
 # `origin-answer` and a document written before the column existed can only have come from a probe, so
-# defaulting the other way would make dispatch stop trusting every verdict stored before #329 — the
-# silent removal of #311's authority, which is the direction this codebase never guesses in.
+# defaulting the other way would make eligibility stop trusting every verdict stored before #329 — the
+# silent removal of #327's exclusion, which is the direction this codebase never guesses in.
 DEFAULT_SOURCE = SOURCE_ORIGIN_ANSWER
 
 
@@ -593,9 +597,9 @@ async def load_matrices(db: AsyncSession, server_ids: Sequence[int]) -> dict[int
     """Assembled documents for a set of servers, in one query (#332 scope 4).
 
     Every requested id gets an entry, `"{}"` for a server with no rows, so a caller never needs a missing
-    key branch and a never-probed engine reads as unknown instead of as an absent fact. Dispatch calls this
-    once per request for the whole candidate set (#311's read), beside the `ServerModel` query
-    `eligibility.candidates_for_model` already runs there — which is the reason rows were affordable.
+    key branch and a never-probed engine reads as unknown instead of as an absent fact. Eligibility calls this
+    once per request for the whole candidate set (#327's read), beside the `ServerModel` query
+    `candidates_for_model` already runs on those same ids — which is the reason rows were affordable.
     """
     if not server_ids:
         return {}
@@ -901,48 +905,48 @@ def matrix_view(raw: str | None) -> dict[str, Any]:
     }
 
 
-# --------------------------------------------------------------------------- dispatch's read
+# --------------------------------------------------------------------------- eligibility's read
 def route_proven_absent(raw: str | None, path: str) -> bool:
-    """Dispatch's one question about a stored matrix: has this origin proven this path absent (#311)?
+    """A stored matrix's one question about a path: has this origin proven it absent (#327)?
 
-    This is a reader and nothing else, because of #305's recorded decision: a route verdict is **one of
-    three inputs** — route support from the origin, capability of the model, load state of the model —
-    and it must not remove a machine on its own. What it is allowed to do is stop the router paying
-    engine time for work the origin cannot return, so this answers only that, and the caller decides
-    whether this candidate was about to pay anything (:func:`llm_router.proxy.router`'s walk skips a slot,
-    a warm-up probe and a load on a True, and otherwise dispatches exactly as it did before).
+    This is a reader and nothing else. What acts on it is #327 (maintainer's answer, reversing #305's
+    boundary): :func:`llm_router.proxy.eligibility.route_absent_servers` uses it to drop the host from the
+    candidate set for that surface, so the request goes to a server that mounts the route rather than being
+    dispatched onto one that cannot answer it. #311's narrower rule — keep the host in the walk and pass it
+    over only where an answer would cost a model load or a warm-up probe — went away with that answer, which
+    is why this answers a question about the *route* and says nothing about residency, warmth or queue.
 
     Three answers are False, each for its own reason:
 
     * ``supported`` or ``unmeasured`` — an undecided route is not a refusal (#239's rule), so an engine
-      the battery could not read is dispatched exactly as today;
+      the battery could not read is dispatched exactly as it was before this filter existed;
     * a path outside :data:`ROUTE_BY_PATH` — the chat floor, `/v1/messages` and realtime have no row,
       because the battery only runs on a cycle whose ``GET /v1/models`` answered, so chat is proven by
       construction and a request on a route that was never measured is not evidence of anything;
     * a verdict whose source is not ``origin-answer`` (#329) — a shipped-table verdict is not this
-      origin's answer, and #305's recorded rule reserves this skip for a proven one. #329 lands the
+      origin's answer, and #329's own boundary reserves this read for a proven one. #329 lands the
       table, the source labels and the badge that says who said what; whether a shipped verdict may
-      stop a spend, and remove a candidate under #327, is **#330**'s decision and is sequenced after
-      this ticket. Landing it here would put #330's authority into routing through the storage change
-      that only made it visible.
+      take a host out of candidacy is **#330**'s decision and is sequenced after #327. Landing it here
+      would put #330's authority into routing through the storage change that only made it visible.
 
     What this deliberately does **not** require is a keyed battery (**#319**, maintainer's answer of
-    2026-11-04): ``route_matrix_authenticated`` is provenance for the card, not a trust gate at dispatch.
+    2026-11-04): ``route_matrix_authenticated`` is provenance for the card, not a trust gate on candidacy.
     An engine the router reaches without a credential *is* the engine the router routes to, so its
     agreeing ``404`` pair is a true statement about the surface this router can use — "it would mount the
     route if a key were present" is irrelevant, because it is not present. The two facts that make a
     verdict trustworthy are still the ones the battery enforces: the word is ``unsupported`` rather than
     ``unmeasured``, and the route's ``404`` agrees with the control path's (#310's rule that an origin
     answering a known path some other way is never called absent). A keyed engine that refuses the probe
-    is untouched by this: it answers 401, which is undecidable, so it stores no verdict for dispatch to
+    is untouched by this: it answers 401, which is undecidable, so it stores no verdict for routing to
     act on.
 
     An empty or corrupt document reads the same as unmeasured: no rows, never probed.
 
     Note what this deliberately does **not** consult: #233's in-process memory of refusals seen on real
-    requests. That table stays the authority for what an engine actually answered (#311's scope note),
-    and the walk defers to it — a route that has answered on a live request outranks a stored verdict, so
-    a verdict that went stale cannot keep a working host out of routing for longer than one refresh.
+    requests. That table stays the authority for what an engine actually answered, and the caller defers to
+    it — :func:`llm_router.proxy.eligibility.route_absent_servers` forgives a path that has since answered
+    on a live request, so a verdict that went stale cannot keep a working host out of routing for longer
+    than one refresh.
     """
     route = ROUTE_BY_PATH.get(path)
     if route is None:
@@ -953,7 +957,7 @@ def route_proven_absent(raw: str | None, path: str) -> bool:
 
 
 def absent_route_refusal(named: str, server_names: list[str]) -> str:
-    """The message behind an `endpoint_not_supported` whose candidates were ruled out by the probe (#311).
+    """The message behind an `endpoint_not_supported` whose candidates were ruled out by the probe (#327).
 
     The names are in the sentence because a machine that disappears from routing with no explanation
     sends an operator hunting for a bug that does not exist: the verdict is stored on that server's row,

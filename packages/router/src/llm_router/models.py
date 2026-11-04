@@ -233,8 +233,9 @@ class Server(SQLModel, table=True):
     # (server, route) rather than one JSON document here (#332, answering #308). The same ownership rule
     # as the column above (#239) and the same vocabulary: discovery's fingerprint cycle is the only
     # writer through `proxy.route_matrix.store_matrix`, there is no pin, and *no rows* means *never
-    # probed* rather than "nothing supported". Routing reads it in exactly one place (#311), batched for
-    # the whole candidate set once per request. See that class for why rows replaced the blob.
+    # probed* rather than "nothing supported". Routing reads it in exactly one place (#327): eligibility
+    # drops a host that has proven the requested surface absent, batched for the whole candidate set once
+    # per request. See that class for why rows replaced the blob.
     # Manual on/off switch (#33): independent of health. A disabled server is never a routing
     # candidate even while its tunnel is connected or a probe reports it online.
     enabled: bool = True
@@ -396,8 +397,9 @@ class RouteVerdict(SQLModel, table=True):
     # be aware UTC: SQLModel's `UTCDateTime` refuses a naive datetime rather than guessing which zone it
     # meant, so a shipped-table stamp has to carry `UTC` the same way `utcnow()` does.
     probed_at: datetime | None = None
-    # Whether this verdict was probed with the server's stored engine key (#311's gate: an unkeyed battery
-    # may have been refused rather than answered, so its `unsupported` proves nothing to dispatch).
+    # Whether this verdict was probed with the server's stored engine key. Since #319 it is provenance for
+    # whoever reads the map — an unkeyed battery says which battery asked, and an engine reached with no
+    # credential is the engine the router routes to — not a gate on eligibility's read (#327).
     authenticated: bool = True
     # Who said this (#329): `origin-answer` for a probe reply, which is the only source today.
     source: str = Field(

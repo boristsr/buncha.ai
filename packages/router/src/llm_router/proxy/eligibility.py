@@ -33,6 +33,8 @@ from .backoff import retry_after_seconds
 from .errors import OpenAIAPIError
 from .protocols import OPENAI, parse_protocols
 from .requirements import Requirements
+from .route_gaps import GAP_ROUTE_ANSWERED, route_gaps
+from .route_matrix import ROUTE_BY_PATH, absent_route_refusal, load_matrices, route_proven_absent
 
 
 def _is_live(server: Server, *, owner_active: bool) -> bool:
@@ -241,9 +243,36 @@ async def authorized_servers(
     return out
 
 
+async def route_absent_servers(db: AsyncSession, server_ids: list[int], engine_path: str) -> set[int]:
+    """Hosts whose stored route matrix proves ``engine_path`` absent (#327's route axis).
+
+    One batched read of the verdict rows (#332), then :func:`route_proven_absent` per host: the word has
+    to be ``unsupported``, the origin's ``404`` has to agree with its control path (#310), and the
+    verdict has to be the origin's own answer rather than this router's shipped support table (#329).
+    Whether the battery carried the server's engine key is not a condition (#319). Paths outside the
+    battery's registry — the chat floor, ``/v1/messages``, realtime — have no rows and so prove nothing.
+
+    #233's memory outranks the stored verdict: a host that has answered this route on a live request in
+    this process said something about the *engine*, not about a probe, and #305's surviving rule is that
+    a durable answer must never contradict the engine's live behaviour. So a route that has since
+    answered is a candidate again even while the column still says absent — that is what stops a
+    mis-probe costing a host its traffic until somebody presses Refresh models.
+    """
+    if ROUTE_BY_PATH.get(engine_path) is None:
+        return set()
+    matrices = await load_matrices(db, server_ids)
+    return {
+        server_id
+        for server_id, raw in matrices.items()
+        if route_proven_absent(raw, engine_path)
+        and route_gaps.forgotten_paths(server_id).get(engine_path) != GAP_ROUTE_ANSWERED
+    }
+
+
 async def candidates_for_model(
     db: AsyncSession, servers: list[Server], model: str, protocol: str = OPENAI,
-    requirements: Requirements | None = None,
+    requirements: Requirements | None = None, *, engine_path: str | None = None,
+    named_server: bool = False,
 ) -> list[tuple[Server, ServerModel]]:
     """Candidate (server, model-row) pairs for a bare model id among ``servers``.
 
@@ -258,6 +287,16 @@ async def candidates_for_model(
     whose key is absent stays eligible and only ranks last. So a capability refusal is not a "no
     route" 404 — it means every server that hosts this model said no, which is the caller's
     `_fail` to classify (and the router answers it with its own 400 envelope).
+
+    #327 adds the third dimension, the route surface, and it excludes like #64 does: on a host the
+    battery has proven unable to answer the path the client is asking for (:func:`route_absent_servers`),
+    the request is placed on a server that mounts the route instead of being dispatched onto a host that
+    cannot answer it and failed. That replaces #311's dispatch-time pass-over, which let such a host stay
+    in the candidate set and only skipped it when the answer would cost a model load — so a resident model
+    on a host with no such route was still dispatched and still returned the engine's own ``404``.
+    ``named_server`` is the caller's exception (#327, maintainer's answer): the branch that pins to a
+    server named in the request sends the request there whatever the verdict says, because that caller
+    asked for this machine rather than for a machine that supports the surface.
     """
     servers = [s for s in servers if protocol in parse_protocols(s.protocols_json)]
     if not servers:
@@ -284,6 +323,13 @@ async def candidates_for_model(
     # #64: a server that answers `false` is not a candidate for this request at all. Unknown
     # rows are kept — dropping them would 400 every model on an engine that reports nothing.
     cands = [(s, sm) for s, sm in cands if not capability_gap(sm, protocol, requirements)]
+    # #327: a host the origin has proven unable to answer this surface is not a candidate either.
+    # Unknown is kept on the same principle as #64's silent rows — `unmeasured` is not a refusal
+    # (#239), so an engine the battery could not read stays eligible.
+    if engine_path is not None and not named_server:
+        absent = await route_absent_servers(db, [s.id for s, _sm in cands], engine_path)
+        if absent:
+            cands = [(s, sm) for s, sm in cands if s.id not in absent]
     # Capable, then warm, then server id (§6.9, #64): an engine that reported the capability beats
     # one that stayed silent, and inside that tier a resident model beats a cold one.
     cands.sort(key=lambda t: (capability_penalty(t[1], protocol, requirements),
@@ -342,12 +388,19 @@ async def accessible_profiles(db: AsyncSession, user_id: int | None) -> list[Vir
 
 async def _match_model(
     db: AsyncSession, servers: list[Server], requested: str, protocol: str = OPENAI,
-    requirements: Requirements | None = None,
+    requirements: Requirements | None = None, *, engine_path: str | None = None,
+    caller_named: bool = True,
 ) -> list[tuple[Server, ServerModel]]:
     """Resolve a possibly-prefixed concrete model id to candidates among ``servers``.
 
     A ``<server-name>/`` prefix pins to servers with that name; otherwise the whole string is
     matched as a bare engine id (which may itself contain slashes, e.g. ``org/model``).
+
+    #327: the pinned branch is the caller naming a machine, so it is exempt from the route axis.
+    ``caller_named=False`` is how a virtual profile pool says otherwise — its entries may carry a
+    ``server/`` prefix, but that is the profile *owner* pinning a member, and the client in front of
+    this request asked for an alias, not for that machine, so a host with no such route is still
+    dropped.
     """
     if not servers:
         return []
@@ -356,8 +409,12 @@ async def _match_model(
         prefix, rest = parts
         named = [s for s in servers if s.name == prefix]
         if named:
-            return await candidates_for_model(db, named, rest, protocol, requirements)
-    return await candidates_for_model(db, servers, requested, protocol, requirements)
+            return await candidates_for_model(
+                db, named, rest, protocol, requirements,
+                engine_path=engine_path, named_server=caller_named
+            )
+    return await candidates_for_model(db, servers, requested, protocol, requirements,
+                                      engine_path=engine_path)
 
 
 async def profile_candidates(
@@ -374,7 +431,7 @@ async def profile_candidates(
 
 async def _profile_candidates(
     db: AsyncSession, servers: list[Server], profile: VirtualProfile, protocol: str = OPENAI,
-    requirements: Requirements | None = None,
+    requirements: Requirements | None = None, *, engine_path: str | None = None,
 ) -> list[tuple[Server, ServerModel]]:
     """Gather candidates across a profile's pool, one model per server.
 
@@ -383,6 +440,10 @@ async def _profile_candidates(
     offers *on that server*, contribute it instead — it is known to be resident there, whereas another
     pool model may have since unloaded. Falls back to pool order when the signal is absent, aged out,
     or not part of this server's offering.
+
+    #327: `engine_path` narrows the pool by route surface, with `caller_named=False` — a pool member
+    pinned to a server is the owner's choice, not this client's, so a host the origin proved unable to
+    answer this surface is dropped from the pool rather than dispatched onto.
     """
     try:
         entries = json.loads(profile.entries_json)
@@ -396,7 +457,10 @@ async def _profile_candidates(
         model = entry.get("model") if isinstance(entry, dict) else entry
         if not model:
             continue
-        for s, sm in await _match_model(db, servers, str(model), protocol, requirements):
+        for s, sm in await _match_model(
+            db, servers, str(model), protocol, requirements,
+            engine_path=engine_path, caller_named=False
+        ):
             bucket = matches.setdefault(s.id, [])
             if all(existing.model_id != sm.model_id for existing in bucket):
                 bucket.append(sm)
@@ -508,9 +572,39 @@ async def _every_host_denied(
     return bool(rows) and all(capability_gap(sm, protocol, requirements) for sm in rows)
 
 
+async def _every_route_absent(
+    db: AsyncSession, principal: KeyPrincipal, model_strings: list[str], engine_path: str | None,
+    protocol: str,
+) -> list[str] | None:
+    """Server names, when this model is hosted here and every host's origin proved this surface absent (#327).
+
+    Mirrors :func:`_every_host_denied` and for the same reason: read with ``require_live=False``, and
+    ``_match_model`` called *without* ``engine_path`` so the hosts this filter would drop are exactly the
+    ones being looked at. Two answers stay ``None`` rather than becoming a route refusal — a model no
+    authorized server hosts at all ("unknown" and "no host mounts this route" are different facts, as they
+    are on the column), and any host whose verdict is ``unmeasured`` or whose route has since answered on
+    a live request, because nothing was proven about it and the plain 404 is the honest reply.
+    """
+    if engine_path is None:
+        return None
+    all_auth = await authorized_servers(db, principal, require_live=False)
+    if not all_auth:
+        return None
+    hosts: list[Server] = []
+    for ms in model_strings:
+        hosts.extend(s for s, _sm in await _match_model(db, all_auth, ms, protocol))
+    if not hosts:
+        return None
+    absent = await route_absent_servers(db, [s.id for s in hosts], engine_path)
+    if absent != {s.id for s in hosts}:
+        return None
+    return sorted({s.name for s in hosts})
+
+
 async def resolve_candidates_full(
     db: AsyncSession, principal: KeyPrincipal, requested: str, protocol: str = OPENAI,
-    requirements: Requirements | None = None,
+    requirements: Requirements | None = None, *, engine_path: str | None = None,
+    client_path: str | None = None,
 ) -> tuple[list[tuple[Server, ServerModel]], VirtualProfile | None]:
     """Concrete candidates (with their `ServerModel`) + the virtual profile, if any.
 
@@ -528,27 +622,53 @@ async def resolve_candidates_full(
     answers is deliberate — a server that could serve this request but is offline answers 503
     (retrying is honest), a server that refuses answers 400 (retrying is not), and a model nobody
     hosts answers 404.
+
+    ``engine_path`` (#327) adds the route axis to candidacy: a host the origin has proven unable to
+    answer that surface is excluded, and a request whose every host is excluded answers the same honest
+    404 an engine's own gap answer produces, naming those hosts and *Refresh models*. A request pinned to
+    a named server is exempt — that caller asked for a machine, not for a machine that supports the
+    surface. ``client_path`` is only what the refusal quotes: today every wire pair is a pass-through so
+    the two are the same string, and the caller-visible wording has to keep naming the path the client
+    asked for if a translating wire ever lands.
     """
     servers = await authorized_servers(db, principal)
+    named_in_refusal = client_path or engine_path
 
     async def _fail(model_strings: list[str]) -> OpenAIAPIError:
         """404 for a genuinely unknown model; 503 + Retry-After when it lives only on an
-        unavailable server (#32); 400 `capability_not_supported` when every host refuses (#64)."""
+        unavailable server (#32); 400 `capability_not_supported` when every host refuses (#64);
+        404 `endpoint_not_supported` when every host's origin proved this surface absent (#327)."""
         err = await _unavailable_error(db, principal, model_strings, protocol, requirements)
         if err is not None:
             return err
         if requirements is not None and not requirements.is_empty() and await _every_host_denied(
                 db, principal, model_strings, protocol, requirements):
             return capability_denied(requested, requirements)
+        if named_in_refusal is not None:
+            hosts = await _every_route_absent(db, principal, model_strings, engine_path, protocol)
+            if hosts is not None:
+                # Quoted in the shape #311 established: `No authorized server implements /v1/embeddings
+                # for model 'x'` plus which servers the probe ruled out and what re-asks the engine.
+                named = (
+                    named_in_refusal if requested is None
+                    else f"{named_in_refusal} for model '{requested}'"
+                )
+                return OpenAIAPIError(
+                    404, absent_route_refusal(named, hosts),
+                    "invalid_request_error", code="endpoint_not_supported",
+                )
         return _not_found(requested)
 
     parts = split_prefixed(requested)
     if parts:
         prefix, rest = parts
-        # 1) A prefix naming an authorized server pins to that server's copy of the model.
+        # 1) A prefix naming an authorized server pins to that server's copy of the model. This is
+        #    the caller naming a machine, so #327's route axis does not veto it.
         named = [s for s in servers if s.name == prefix]
         if named:
-            cands = await candidates_for_model(db, named, rest, protocol, requirements)
+            cands = await candidates_for_model(
+                db, named, rest, protocol, requirements, engine_path=engine_path, named_server=True
+            )
             if cands:
                 return cands, None
             raise await _fail([requested])
@@ -560,19 +680,23 @@ async def resolve_candidates_full(
                 owner_profile = p
                 break
         if owner_profile is not None:
-            out = await _profile_candidates(db, servers, owner_profile, protocol, requirements)
+            out = await _profile_candidates(
+                db, servers, owner_profile, protocol, requirements, engine_path=engine_path
+            )
             if not out:
                 raise await _fail(_profile_models(owner_profile))
             return out, owner_profile
         # 3) Prefix is neither a server name nor a profile owner: the whole string is a bare
         #    engine id that legitimately contains a slash (e.g. an HF-style `org/model`).
-        cands = await candidates_for_model(db, servers, requested, protocol, requirements)
+        cands = await candidates_for_model(db, servers, requested, protocol, requirements,
+                                           engine_path=engine_path)
         if cands:
             return cands, None
         raise await _fail([requested])
 
     # Bare id: concrete models first, then a virtual profile requested by its bare name.
-    cands = await candidates_for_model(db, servers, requested, protocol, requirements)
+    cands = await candidates_for_model(db, servers, requested, protocol, requirements,
+                                       engine_path=engine_path)
     if cands:
         return cands, None
 
@@ -585,7 +709,7 @@ async def resolve_candidates_full(
     chosen = own[0] if own else (matches[0] if len(matches) == 1 else None)
     if chosen is None:
         raise await _fail([requested])
-    out = await _profile_candidates(db, servers, chosen, protocol, requirements)
+    out = await _profile_candidates(db, servers, chosen, protocol, requirements, engine_path=engine_path)
     if not out:
         raise await _fail(_profile_models(chosen))
     return out, chosen

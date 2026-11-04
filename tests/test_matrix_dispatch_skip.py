@@ -1,16 +1,22 @@
-"""#311: dispatch must not pay for a load or a warm-up on a route the origin has proven absent.
+"""#327: a route the origin has proven absent takes that host out of candidacy.
 
-#197's probe stores a durable verdict per server, and #305 decided what routing may do with it: a route
-verdict is one of three inputs (route support from the origin, capability of the model, load state of the
-model) and it must not remove a machine on its own. What it *is* allowed to do is stop the router spending
-engine time on work the origin cannot return. That is the case measured on the fleet: a chat-only host
-that `404`s a route with its control path agreeing used to be admitted anyway, and on a single-model
-server #103's warm-handoff guard then **loaded a model** before the `404` arrived — a load bought for a
-route that does not exist.
+#197's probe stores a durable verdict per server. #305 first decided that a route verdict is one of three
+inputs (route support from the origin, capability of the model, load state of the model) and must not
+remove a machine on its own, and #311 was built to that boundary: it left such a host in the candidate set
+and only passed it over when dispatching would first pay for a model load or a warm-up probe. The
+maintainer then reversed that (#327, comment 9028): unless the client named a specific machine, the request
+goes to a server that supports the surface instead. So the verdict is now an **eligibility** filter —
+`eligibility.candidates_for_model` drops the host before the walk, exactly as #64 drops a server that
+answers `false` about a capability — and #311's cold-model condition is gone, which is why a resident model
+on a host with no such route is excluded here too.
 
-Everything here is asserted on the mock engine's own POST counters, because the ticket's acceptance is
-about what the engine was *asked*, not about the status the client got: a 404 is easy to produce and says
-nothing about whether a probe or a load was paid for it. The counters are reset after discovery, so what a
+The fleet case that motivated both tickets: a chat-only host that `404`s a route with its control path
+agreeing used to be admitted anyway, and on a single-model server #103's warm-handoff guard then **loaded
+a model** before the `404` arrived — a load bought for a route that does not exist.
+
+Everything here is asserted on the mock engine's own POST counters, because the acceptance is about what
+the engine was *asked*, not about the status the client got: a 404 is easy to produce and says nothing
+about whether a probe or a load was paid for it. The counters are reset after discovery, so what a
 test reads is only the request it sent — discovery's battery (nine routes plus a control path) is the
 traffic that *earned* the verdict and must not be counted as the hazard.
 
@@ -23,20 +29,23 @@ moderations — is where dispatch still gets to the spend, which is why these te
 
 Five behaviours, and the negatives are the point:
 
-* a proven-absent route on a **cold** model is skipped before the slot is taken — zero engine requests,
-  and the refusal names the ruled-out servers plus *Refresh models*;
+* a proven-absent route takes that host out of the candidate set — zero engine requests, and the refusal
+  names the excluded servers plus *Refresh models*;
 * the walk still reaches a server that does mount the route;
-* a matrix recorded **without** an engine key skips exactly like a keyed one (#319, answered
+* a matrix recorded **without** an engine key excludes exactly like a keyed one (#319, answered
   2026-11-04: the flag says which battery asked, and an engine reached with no credential is the engine
   the router routes to, so its agreeing `404` pair is about the surface in use);
-* `unmeasured`, and a model this router has already proven **resident**, both reproduce today's behaviour
-  exactly, refusal message included;
+* `unmeasured` reproduces today's behaviour exactly, refusal message included, and so does a request that
+  **names the machine** — the one exemption #327 grants, with a profile pool's own pin deliberately
+  outside it;
+* a resident model is no longer an exemption (that was #311's condition, and #327 deletes it);
 * a route that has answered on a real request outranks the stored verdict (#233 stays the authority,
-  #305's rule), and the chat floor is untouched because the battery has no row for it.
+  #305's surviving rule), and the chat floor is untouched because the battery has no row for it.
 """
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import socket
 import uuid
@@ -44,7 +53,7 @@ import uuid
 import httpx
 import uvicorn
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from sqlmodel import select
 
 from llm_router.auth.tokens import generate_client_key, hash_token
@@ -61,6 +70,7 @@ from llm_router.models import (
     ServerModel,
     ShareScope,
     User,
+    VirtualProfile,
 )
 from llm_router.proxy.discovery import discover_server
 from llm_router.proxy.protocols import PROBE_CONTROL_PATH
@@ -79,6 +89,7 @@ ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
 # cannot answer before the walk (#64 has no door for `completions`).
 ABSENT = "/v1/completions"
 CHAT = "/v1/chat/completions"
+COUNT = "/v1/messages/count_tokens"
 ENGINE_KEY = "sk-engine-key-for-the-probe"
 NOT_FOUND = {"error": {"message": "Not Found", "type": "invalid_request_error"}}
 
@@ -98,18 +109,23 @@ def _advertise(model: str, *, resident: bool) -> dict:
 
 
 def _origin(tag: str, model: str, *, mounts: bool, control_agrees: bool,
-            resident: bool = False) -> FastAPI:
+            resident: bool = False, count_absent: bool = False) -> FastAPI:
     """A chat host that answers `/v1/completions` in one of the shapes #197 has to tell apart.
 
-    * `mounts` — serves it, so its verdict is `supported` and nothing here skips it;
+    * `mounts` — serves it, so its verdict is `supported` and nothing here excludes it;
     * `control_agrees` — `404`s the route **and** `404`s the origin's own control path: #197's proven
       negative pair (`route_absent_agreed_by_control`). Without that agreement the same `404` is only a
       maybe (`404_not_agreed_by_control`) and stays `unmeasured`;
     * every other path answers a 200 that quotes nothing, which proves nothing (#310's catch-all rule),
       and keeps chat working so the floor can be asserted.
 
-    `resident` is the load state the engine states about its own model: a loaded one is what makes #311
-    leave the candidate alone, because dispatching it would cost nothing.
+    `resident` was #311's exemption — the load state the engine states about its own model — and #327
+    removed it: the row is still advertised so a test can prove warmth no longer decides anything.
+
+    `count_absent` additionally `404`s `/v1/messages/count_tokens` under the same agreeing control path,
+    and the two handlers above it make the mock speak Anthropic (an `OPTIONS` 405 plus a validation
+    refusal on an empty body), because the count door is an Anthropic-protocol route: without a claimed
+    dialect it would never be a candidate at all, and the exclusion would not be what the test measured.
     """
     app = FastAPI()
     hits = HITS.setdefault(tag, {})
@@ -128,6 +144,27 @@ def _origin(tag: str, model: str, *, mounts: bool, control_agrees: bool,
             return {"id": "cmpl-1", "object": "text_completion", "model": model,
                     "choices": [{"index": 0, "text": "ok", "finish_reason": "stop"}]}
         return JSONResponse(NOT_FOUND, status_code=404)
+
+    # The two signals #192's protocol probe corroborates an Anthropic claim on. Registered before the
+    # catch-all, which Starlette would otherwise match first.
+    @app.options("/v1/messages")
+    async def _messages_options():
+        return Response(status_code=405)
+
+    @app.post("/v1/messages")
+    async def _messages(request: Request):
+        count("/v1/messages")
+        if not await request.json():
+            return JSONResponse({"detail": "messages: field required"}, status_code=400)
+        return {"type": "message", "id": "msg-1", "role": "assistant", "model": model,
+                "content": [{"type": "text", "text": "hi"}], "stop_reason": "end_turn",
+                "usage": {"input_tokens": 1, "output_tokens": 1}}
+
+    if count_absent:
+        @app.post(COUNT)
+        async def _count_tokens():
+            count(COUNT)
+            return JSONResponse(NOT_FOUND, status_code=404)
 
     @app.post(PROBE_CONTROL_PATH)
     async def _control():
@@ -286,10 +323,10 @@ async def _post(router_port: int, key: str, path: str, model: str) -> httpx.Resp
         return await c.post(path, json=body)
 
 
-# --------------------------------------------------------------------------- the skip
+# --------------------------------------------------------------------------- the exclusion
 async def test_a_proven_absent_route_costs_the_engine_nothing():
-    """The ticket's acceptance, measured on the engine: the answer arrives with no warm-up probe and no
-    model load, and the refusal says which servers the probe had already ruled out."""
+    """The acceptance, measured on the engine: the answer arrives with no warm-up probe and no model load,
+    and the refusal says which servers the verdict had already ruled out."""
     tag, port, router_port = "absent-alone", _free_port(), _free_port()
     model = f"matrix-cold-{uuid.uuid4().hex[:6]}"
     engine = await _start(_origin(tag, model, mounts=False, control_agrees=True), port)
@@ -310,8 +347,8 @@ async def test_a_proven_absent_route_costs_the_engine_nothing():
         assert "#197" in body["message"]
 
         assert _paid_for(tag, ABSENT) == 0, \
-            "#103's gate would have posted here on a cold model — the skip exists so it never does"
-        # #233's discipline: a skipped candidate logs no row, and a route refusal is not an engine
+            "#103's gate would have posted here on a cold model — the exclusion exists so it never does"
+        # A candidate that was never a candidate logs no row, and a route refusal is not an engine
         # attempt (#133), so this request left nothing behind anywhere.
         assert await _rows(model) == []
 
@@ -421,9 +458,12 @@ async def test_an_unmeasured_verdict_reproduces_todays_behaviour_exactly():
         await _shutdown(engine, router)
 
 
-async def test_a_model_that_is_already_resident_is_still_dispatched():
-    """Skipping machines that are warm and resident is out of #311's scope: their `404` is one cheap
-    round trip, and it is what feeds #233's memory. A proven-absent route must not take them out either."""
+async def test_a_resident_model_on_a_host_with_no_such_route_is_excluded_too():
+    """#327 removes #311's cold-model condition: the verdict decides *candidacy* now, so a model this
+    router has proven resident is no longer dispatched onto a machine that cannot answer the surface.
+    #311 kept it on the reasoning that its own `404` is one cheap round trip and feeds #233's memory;
+    under the maintainer's rule the request belongs on a host that mounts the route, and when none does
+    the answer is the named 404 rather than a machine's own refusal."""
     tag, port, router_port = "resident", _free_port(), _free_port()
     model = f"matrix-warm-{uuid.uuid4().hex[:6]}"
     engine = await _start(_origin(tag, model, mounts=False, control_agrees=True, resident=True), port)
@@ -437,8 +477,105 @@ async def test_a_model_that_is_already_resident_is_still_dispatched():
 
         resp = await _post(router_port, key, ABSENT, model)
         assert resp.status_code == 404, resp.text
-        assert "route probe" not in resp.json()["error"]["message"]
-        assert _paid_for(tag, ABSENT) >= 1
+        body = resp.json()["error"]
+        assert body["code"] == "endpoint_not_supported"
+        assert "route probe" in body["message"] and f"{tag}-{router_port}" in body["message"], \
+            "warmth is not an exemption: the exclusion is the verdict's, and it says so"
+        assert _paid_for(tag, ABSENT) == 0, \
+            "resident or not, nothing is paid for a route this origin cannot answer (#327)"
+    finally:
+        route_gaps.clear()
+        await _shutdown(engine, router)
+
+
+async def test_a_request_that_names_the_machine_is_still_sent_to_it():
+    """#327's exception, on the engine: `server/model` is the caller asking for *this* machine, not for a
+    machine that supports the surface, so the verdict does not veto it. The engine gets the request and
+    answers the client itself — the same exchange as before the route axis existed, refusal message
+    included, because #327 must not change what a caller who named a host sees."""
+    tag, port, router_port = "named-host", _free_port(), _free_port()
+    model = f"matrix-named-{uuid.uuid4().hex[:6]}"
+    engine = await _start(_origin(tag, model, mounts=False, control_agrees=True), port)
+    router = await _start(router_app, router_port)
+    route_gaps.clear()
+    try:
+        admin_id = await _admin_id()
+        key = await _create_key(admin_id)
+        server_id = await _create_server(admin_id, port, tag, router_port, engine_key=ENGINE_KEY)
+        await _premise(server_id, authenticated=True)
+
+        resp = await _post(router_port, key, ABSENT, f"{tag}-{router_port}/{model}")
+        assert resp.status_code == 404, resp.text
+        assert "route probe" not in resp.json()["error"]["message"], \
+            "the named machine answered, so this is its refusal and not the router's exclusion"
+        assert _paid_for(tag, ABSENT) >= 1, "the named machine is dispatched, verdict notwithstanding"
+    finally:
+        route_gaps.clear()
+        await _shutdown(engine, router)
+
+
+async def test_a_profile_pool_pinned_to_a_route_absent_host_is_still_excluded():
+    """A pool member written as `server/model` is the profile's *owner* pinning a machine; the client in
+    front of this request asked for the alias and named nothing, so #327's exception does not apply and
+    the pool's only host is excluded like any other."""
+    tag, port, router_port = "pool-pin", _free_port(), _free_port()
+    model = f"matrix-pool-{uuid.uuid4().hex[:6]}"
+    alias = f"pool-{uuid.uuid4().hex[:6]}"
+    engine = await _start(_origin(tag, model, mounts=False, control_agrees=True), port)
+    router = await _start(router_app, router_port)
+    route_gaps.clear()
+    try:
+        admin_id = await _admin_id()
+        key = await _create_key(admin_id)
+        server_id = await _create_server(admin_id, port, tag, router_port, engine_key=ENGINE_KEY)
+        await _premise(server_id, authenticated=True)
+        async with get_session_factory()() as session:
+            session.add(VirtualProfile(
+                owner_id=admin_id, name=alias, entries_json=json.dumps(
+                    [{"model": f"{tag}-{router_port}/{model}"}]
+                ),
+            ))
+            await session.commit()
+
+        resp = await _post(router_port, key, ABSENT, alias)
+        assert resp.status_code == 404, resp.text
+        body = resp.json()["error"]
+        assert body["code"] == "endpoint_not_supported"
+        assert f"{tag}-{router_port}" in body["message"], \
+            "the owner's pin is not the caller's choice, so the pool answers the named exclusion"
+        assert _paid_for(tag, ABSENT) == 0
+    finally:
+        route_gaps.clear()
+        await _shutdown(engine, router)
+
+
+async def test_the_count_tokens_estimate_survives_the_exclusion():
+    """§9 outlives #327: when every host that could count has proven the count route absent, the
+    context-budget UI still gets the router's own number marked as estimated, not the exclusion's 404.
+    #311 kept that by accident — it passed such candidates over inside the walk, where the estimate is
+    written — so this is the case that proves the exclusion did not quietly replace an answer."""
+    tag, port, router_port = "count-absent", _free_port(), _free_port()
+    model = f"matrix-count-{uuid.uuid4().hex[:6]}"
+    engine = await _start(_origin(tag, model, mounts=False, control_agrees=True, count_absent=True), port)
+    router = await _start(router_app, router_port)
+    route_gaps.clear()
+    try:
+        admin_id = await _admin_id()
+        key = await _create_key(admin_id)
+        server_id = await _create_server(admin_id, port, tag, router_port, engine_key=ENGINE_KEY)
+        document = await _matrix(server_id)
+        assert stored_matrix(document).get("count_tokens") == UNSUPPORTED, \
+            "the battery must prove the count door absent for the exclusion to have anything to read"
+
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}",
+                                     headers={"Authorization": f"Bearer {key}"}, timeout=30.0) as c:
+            resp = await c.post(COUNT, json={"model": model,
+                                             "messages": [{"role": "user", "content": "hello there"}]})
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["estimated"] is True, "the §9 answer, not a 404 about the excluded host"
+        assert resp.json()["input_tokens"] > 0
+        assert _paid_for(tag, COUNT) == 0, \
+            "the estimate is the router's own arithmetic: an excluded host is not dialled for it"
     finally:
         route_gaps.clear()
         await _shutdown(engine, router)

@@ -315,7 +315,7 @@ If every candidate reports a capability gap, the client gets:
            "type": "invalid_request_error", "param": null, "code": "endpoint_not_supported"}}
 ```
 
-When it is the **route probe** rather than a live request that ruled the candidates out (#311, the
+When it is the **route probe** rather than a live request that ruled the candidates out (#327, the
 matrix in §4 and `docs/admin-api.md` §4.4e), the same 404 names the servers it excluded and says how to
 re-ask the engine — the verdict is stored on those servers, and a machine that stops taking this route
 with no explanation reads as a bug rather than as a probe finding:
@@ -325,18 +325,29 @@ with no explanation reads as a bug rather than as a probe finding:
            "type": "invalid_request_error", "param": null, "code": "endpoint_not_supported"}}
 ```
 
-That skip runs before the candidate's slot is taken, and only where an answer would cost engine time —
-a model this router has not proven resident — so a model load or a warm-up probe is never paid for a route
-the origin has already proven absent (#103's guard is what would otherwise spend it). Two limits hold it
-to what a probe is allowed to decide (#305's rule): the verdict must be `unsupported` rather than
-`unmeasured`, and a route that has since answered on a real request stops being skipped. Whether the
-battery carried the server's engine key is **not** one of them (#319, maintainer's answer of 2026-11-04):
-the engine the router reaches without a key is the engine it routes to, so an agreeing `404` pair from an
-unkeyed battery says as much about that surface as a keyed one — "it would mount the route if a key were
-stored" is not a fact the router can use, because no key is stored. `route_matrix_authenticated` still
-reports which battery asked, since that is what makes a route hidden behind an auth layer diagnosable.
-A server whose model is already resident is dispatched as it always was, and `unmeasured` changes nothing
-at all.
+That exclusion happens while the candidates are being chosen, before any slot is taken, so a model load or
+a warm-up probe is never paid for a route the origin has already proven absent (#103's guard is what would
+otherwise spend it). It also costs nothing else: #311 left such a host in the candidate set and passed it
+over only when an answer would cost engine time, so a resident model on a host with no such route was still
+dispatched and still returned that engine's own `404`. #327 makes the verdict decide candidacy instead, on
+the maintainer's rule that a request should go to a server that supports the surface.
+
+Three limits hold it to what a probe is allowed to decide: the verdict must be `unsupported` rather than
+`unmeasured`, the origin's `404` must agree with its control path (#310), and a route that has since
+answered on a real request stops excluding anything (#233's memory outranks the stored verdict). Whether
+the battery carried the server's engine key is **not** one of them (#319, maintainer's answer of
+2026-11-04): the engine the router reaches without a key is the engine it routes to, so an agreeing
+`404` pair from an unkeyed battery says as much about that surface as a keyed one. `route_matrix_authenticated`
+still reports which battery asked, since that is what makes a route hidden behind an auth layer diagnosable.
+
+The one exemption is a caller that **names the machine**: `2080ti/qwen3.5-0.8b` asks for that host, not for
+a host that supports the surface, so the request is sent there and the engine answers the client itself —
+byte-for-byte the exchange #327 replaced. A bare id is not a named machine, and neither is the router's own
+sticky pin (`pin_ttl_s`) or a virtual profile's pool pin: those are this router's bookkeeping and its
+owner's choice, not the caller's request. A turn carrying `previous_response_id` is the one hard route that
+is not narrowed (§6.8): the conversation state it continues exists only on the machine that produced that
+id, so sending the turn elsewhere would strand the chain — and in practice that host answers the Responses
+route already, since it served the turn that created the id.
 
 A capability the *model* cannot do is answered differently from a route the *engine* does not
 implement, because the two facts come from different places and the second is discovered only by
@@ -402,19 +413,23 @@ a refusal. Part of that matrix can be answered **without asking** (#329): the ro
 family mounts at each version it has measured on a real machine, applies it the moment the engine is
 fingerprinted as that family and version, and dials only the rest. A shipped verdict reports its source as
 `known-by-version` rather than `origin-answer`, so nothing downstream has to trust a sentence on the card
-to tell the two apart. Dispatch consults the matrix in one place only (#311), and only where the origin
-itself answered: a candidate
-whose stored verdict for this path is `unsupported` **and whose verdict came from this engine** is passed
-over before its slot is taken, so a cold
-model is not loaded and no warm-up probe is spent on a route the origin has already proven absent — see
-the refusal wording above for what the client sees when that leaves nothing. A shipped verdict is not such
-a verdict yet (#329's boundary; **#330** decides whether it becomes one). Everything else still runs
-on the in-process memory below, which stays the authority for what an engine refused on a real request.
+to tell the two apart. **Eligibility** reads the matrix (#327), and only where the origin itself answered:
+a candidate whose stored verdict for the path the client is asking for is `unsupported` is not a candidate
+at all, so the request goes to a server that mounts the route rather than being dispatched onto one that
+cannot answer it. Dispatch itself no longer consults it — #311's pass-over inside the candidate walk is
+gone, because a host the verdict rules out never reaches the walk — and the only request that still reaches
+such a host is one that names that machine. A shipped verdict is not such a verdict yet (#329's boundary;
+**#330** decides whether it becomes one). Everything else still runs on the in-process memory below, which
+stays the authority for what an engine refused on a real request.
 
 Because a remembered gap is skipped before the candidate's slot is taken, that candidate logs
 **nothing** — so a gap row in the ledger is an attempt that learned something new, and the row says
 which kind (#234, `RequestLog.gap_reason`, shown beside the error class on the Requests page):
 `never_tried`, `route_answered`, `forgotten_version`, `forgotten_refresh`, `forgotten_reset`, `known`.
+#327 changed what feeds that memory rather than how it works: a host whose stored verdict already says
+`unsupported` is excluded before dispatch, so a gap row is now written by an engine the battery could not
+decide, or on a surface the battery has no row for — never by re-asking a chat-only host whose `404` pair
+the probe already agreed.
 The router also drops a gap the moment the engine answers that route with anything else — a served 2xx,
 a 4xx rejection, a cold-model `503` — and remembers *that* instead, because those answers say the route
 *is* mounted; a `5xx` or a transport failure says nothing about the route, so it leaves the memory
@@ -466,7 +481,7 @@ the same conditions in the Anthropic envelope — §10.)
 | `invalid_api_key` | 401 | The key is unknown, revoked, disabled, or retired by a password change that required all clients to log in again (#288 — mint a new key, a script cannot re-authenticate itself). Also a key whose **account is deactivated** (#292): the account still signs in to the admin panel and still manages what it owns, so this is the one place that fact reaches an inference client. A socket already upgraded when the key is revoked later is closed with this code, because the key is re-checked on the turn (`auth/keys.py:98`, `proxy/realtime.py:187,291`). |
 | `ip_not_allowed` | 403 | The source address is outside `ip_allowlist`. An empty list allows every address; a configured list fails closed, including an address it cannot resolve (`auth/keys.py:104-109`). |
 | `owner_disabled` | 403 | The requested model is hosted only on servers whose **owning account is deactivated** (#292). Deliberately **not** a 503 and deliberately **no** `Retry-After`: an account's state is not load, and retrying cannot change it — only an administrator can reactivate the account. The message does not name the owning account, because a grantee may not read somebody else's username from an inference error (#206); the Servers page says it to that owner and to an admin. A model with at least one genuinely retryable host still answers `model_unavailable` below. |
-| `endpoint_not_supported` | 404 | Path outside the API surface, or no authorized server implements it. When the route probe (#197) is what ruled the candidates out rather than a live request, the message names those servers and says *Refresh models* re-asks the engine (#311) — the verdict is stored, so an operator needs the fix rather than a guess. Nothing was paid for: no slot, no warm-up probe, no model load. |
+| `endpoint_not_supported` | 404 | Path outside the API surface, or no authorized server implements it. When the route probe (#197) is what ruled the candidates out rather than a live request, the message names those servers and says *Refresh models* re-asks the engine (#327) — the verdict is stored, so an operator needs the fix rather than a guess. Nothing was paid for: no slot, no warm-up probe, no model load, and no engine round trip at all. |
 | `model_not_found` | 404 | No authorized server hosts that model — or its host blocks it under the #99 availability control (§4), or a sticky chain's model was blocked after the chain was created. |
 | `model_unavailable` | 503 | Model is cached on a server the key may use, but that server is currently offline / degraded / disabled; `Retry-After` gives the next retry time (#32). |
 | `capability_not_supported` | 400 | Every authorized server answers `false` for a capability this request needs (#64, §4). `param` is `model`, the message names the capability and why the request needed it, and no engine was contacted — an engine's own opaque "unsupported task type" never tells the client which capability it lacked. |
@@ -785,7 +800,10 @@ without making such a request serveable here. Per-door capability shapes:
 engine implements the route, the router answers a heuristic
 `{"input_tokens": N, "estimated": true}` instead of failing. `max_tokens` is not required; only
 `model` and `messages` are. That fallback keys on an engine answering *no such route* — 404, 405, 406
-or 501, **and on this route only** a 200 whose JSON body is a top-level `error` object (#231). LM
+or 501, **and on this route only** a 200 whose JSON body is a top-level `error` object (#231), and it is
+also the answer when the route *verdict* rules every host out (#327): a battery that proved this door
+absent makes its host a non-candidate, and the estimate is taken instead of the named 404 the exclusion
+answers everywhere else, so the context-budget UI still gets a number and nothing is dialled for it. LM
 Studio's shim is that second case: it mounts the path and replies
 `200 {"error": "Unexpected endpoint or method. (POST /v1/messages/count_tokens)"}`, so treating it as
 a served count would leave the client with a body carrying no `input_tokens` and the ledger with a

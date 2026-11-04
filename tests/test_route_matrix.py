@@ -1658,6 +1658,14 @@ def test_the_guides_state_the_matrix_its_verdicts_and_the_no_pin_rule():
     assert "Refresh models" in api, "the client guide omits the action that fixes a stale verdict"
     assert "route probe found no such route" in " ".join(api.split()), \
         "the refusal wording #311 answers with is undocumented"
+    # #327 turned that read into an eligibility exclusion, and the half a reader most often gets wrong is
+    # the exemption: naming a machine still sends the request there. Both guides have to carry the change
+    # and the exemption, or the prose keeps describing #311's pass-over as the rule. Wrapped text, so
+    # compare flat.
+    api_flat = " ".join(api.split())
+    assert "#327" in guide and "#327" in api_flat, "neither guide says a proven-absent route excludes"
+    assert "names the machine" in api_flat, "the named-machine exemption is undocumented"
+    assert "pin_ttl_s" in guide, "the guide does not say the router's own pin is not an exemption"
 
     security = (REPO / "docs" / "security.md").read_text()
     assert "route matrix" in security.lower() or "route_matrix" in security
@@ -1667,7 +1675,7 @@ def test_the_guides_state_the_matrix_its_verdicts_and_the_no_pin_rule():
         "the security guide still claims the probe sends no model key"
 
 
-# --------------------------------------------------------------------------- dispatch's read (#311)
+# --------------------------------------------------------------------------- routing's read (#327)
 def test_dispatch_reads_only_a_proven_absent_verdict_for_the_route_it_is_asking_for():
     """#311: routing's one question about the column, and the answers that all mean "not proven absent"."""
     absent = matrix_json({"embeddings": UNSUPPORTED}, {"embeddings": ["post_404"]},

@@ -16,6 +16,15 @@ never walks at all — reusing one key here would prove the pin rather than the 
 #234 Part 2 adds the other half of what the ledger must say: a skipped candidate logs nothing, so every
 gap row is a discovery, and the row names which kind (`gap_reason`) — never tried, a gap the router knew
 and stopped believing, or a route that answered and has gone away again.
+
+**#327 is why these mocks answer the probe's control path.** A chat-only host that `404`s the speech route
+*and* `404`s `/v1/lm-router-probe-unrouted` is a proven negative, and since #327 its host leaves the
+candidate set before dispatch — the walk here would never run and no gap row would ever be written. So the
+gap mocks 404 the route and answer the control path with a plain 200, which is #310's undecided pair
+(`404_not_agreed_by_control`, verdict `unmeasured`) and the fleet shape LM Studio's shim actually has. That
+is the fleet #233's memory still governs: a route the battery could not decide is only ever learned about
+by asking, and this file is the guard on what happens when it is asked. `tests/test_matrix_dispatch_skip.py`
+is the guard on the agreeing pair, where the durable verdict excludes the host instead.
 """
 from __future__ import annotations
 
@@ -35,6 +44,7 @@ from llm_router.db import get_session_factory
 from llm_router.main import app as router_app
 from llm_router.models import ClientKey, ConnectMode, KeyPriority, RequestLog, Server, ShareScope, User
 from llm_router.proxy.discovery import discover_server
+from llm_router.proxy.protocols import PROBE_CONTROL_PATH
 from llm_router.proxy.route_gaps import (
     GAP_FORGOT_REFRESH,
     GAP_NEVER_TRIED,
@@ -89,6 +99,16 @@ async def _bare_models():
     return _advertise()
 
 
+@chat_only_app.post(PROBE_CONTROL_PATH)
+async def _bare_control():
+    """A plain 200 on a path nothing mounts, so the battery cannot corroborate this host's `404` (#327).
+
+    Without it the pair agrees and the stored verdict says `unsupported`, which since #327 means the host
+    is excluded at eligibility and never reaches the walk this file exists to measure.
+    """
+    return {"ok": True}
+
+
 # The broken one: implements the route and fails on it. Expensive by definition, so it is what the
 # fault budget is for.
 faulty_app = FastAPI()
@@ -123,6 +143,12 @@ def _flip_app(state: dict) -> FastAPI:
             return JSONResponse({"error": {"message": "no such route", "type": "invalid_request_error"}},
                                 status_code=404)
         return {"audio": "ok"}
+
+    @app.post(PROBE_CONTROL_PATH)
+    async def _flip_control():
+        """Same as above: an uncorroborated `404` keeps this host a candidate, which is what the flip
+        below needs to be observable at all (#327)."""
+        return {"ok": True}
 
     return app
 

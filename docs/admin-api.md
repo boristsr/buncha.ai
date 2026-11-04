@@ -704,9 +704,9 @@ path, plus one control `POST` per door). Four rules keep that from becoming a gu
   shipped knowledge. *Refresh models* ignores the table and asks the engine all nine, so the operator's
   recovery action is still the truth.
 
-**Routing does not act on a shipped verdict yet (#329's boundary).** #311's skip stays reserved for
-`source: origin-answer`, so a table-settled `unsupported` costs nothing at dispatch — whether a shipped
-verdict may stop a spend, and remove a candidate under #327, is **#330**'s decision.
+**Routing does not act on a shipped verdict yet (#329's boundary).** The eligibility read (#327) stays
+reserved for `source: origin-answer`, so a table-settled `unsupported` costs a candidate nothing — whether
+a shipped verdict may take a host out of candidacy is **#330**'s decision.
 
 Three qualifiers ride beside the verdicts, because a verdict is only as good as the conditions it was
 probed under:
@@ -716,7 +716,7 @@ probed under:
 | `route_matrix_evidence` | the signal names each verdict rests on (`options_405`, `post_404`, `validation_names_input`, `self_naming_200_rejection`, …) — the card-side equivalent of the log line |
 | `route_matrix_sources` | **who decided each verdict** (#329), one entry per route the map above reports: `origin-answer` is what this engine replied to the probe, `known-by-version` is what the support matrix shipped with this router says about the engine's family and version, without asking it. `native-read` is the third name in this vocabulary and nothing writes it yet (#317). Same keys as `route_matrix` — a route nobody settled is in neither map, because there is no verdict to attribute. Only `origin-answer` is something dispatch acts on today (#330 decides the rest) |
 | `route_matrix_probed_at` | when the battery last ran, ISO-8601; `null` when it never has. There is **no TTL**: an answer does not expire on a clock, it is replaced by the next re-probe (#233's rule). Reading the age is how a stale answer becomes noticeable enough to act on (#254) |
-| `route_matrix_authenticated` | whether the battery ran **with** the server's stored engine key. `false` means a keyed route may have answered the probe with an auth refusal, so its `unmeasured` verdicts need a different next action (store the engine key) than a decidable-but-unmounted one. `null` means nothing has run. It is provenance, not a trust gate: since **#319** (maintainer's answer, 2026-11-04) an `unsupported` verdict stops a request paying for a load or a warm-up whatever this says, because the engine as configured — with no key — is the engine the router routes to |
+| `route_matrix_authenticated` | whether the battery ran **with** the server's stored engine key. `false` means a keyed route may have answered the probe with an auth refusal, so its `unmeasured` verdicts need a different next action (store the engine key) than a decidable-but-unmounted one. `null` means nothing has run. It is provenance, not a trust gate: since **#319** (maintainer's answer, 2026-11-04) an `unsupported` verdict takes that host out of candidacy whatever this says, because the engine as configured — with no key — is the engine the router routes to |
 
 The battery is inference-free on the same two patterns as 4.4d — one `OPTIONS` and one `POST` carrying
 a model id and no generation field, per path, plus one control `POST` per door, all refused before
@@ -767,20 +767,28 @@ engine is deployed, the same class of fact as the per-model capability tags a gr
 omits (#206). The server's settings section repeats the counts, the stamp, the key caveat, and how many of
 the badges are shipped knowledge rather than answers (#329).
 
-**Routing reads it in exactly one place (#311), and nothing else about dispatch moved.** A candidate whose
-verdict for the path the request is asking for is `unsupported`, on a model this router has not proven
-resident, is passed over *before* its slot is taken: no queue wait, no warm-up probe, no model load spent
-on a route the origin cannot answer. Everything else behaves as it did — `supported` and `unmeasured` are
-dispatched normally, a verdict recorded **without** the engine key skips the same as a keyed one (**#319**:
-the flag records which battery asked, and an engine reached with no credential is the engine the router
-routes to), a route that has answered on a real request outranks the column
-(#233's memory stays the authority, per #305's rule that a verdict must not remove a machine on its own),
-and a machine that is already warm is still dispatched because its own `404` costs nothing. When every
-candidate was ruled out this way the client gets the `endpoint_not_supported` 404 **naming those servers**
-and saying *Refresh models* re-asks the engine — `docs/api.md` §4 has the wording. Ranking candidates on
-verdicts, and moving dispatch onto this column wholesale, are separate tickets (#248 covers making the
-same knowledge declarable by an operator; #312 is where route, capability and load state are decided
-together).
+**Routing reads it as an eligibility rule (#327, which reverses #305's boundary).** A host whose verdict
+for the path the request is asking for is `unsupported` is not a candidate for that request at all: the
+request goes to a server that mounts the route instead of being dispatched onto one that cannot answer it.
+#311 was built to the older rule and passed such a host over only when dispatching would first pay for a
+model load or a warm-up probe, so a model already resident there was still dispatched and still returned
+that engine's own `404`; #327's answer removes that condition, and the exclusion now rests on the same
+evidence whether or not the model is warm. What survives unchanged — `supported` and `unmeasured` are
+dispatched normally, a verdict recorded **without** the engine key excludes the same as a keyed one
+(**#319**: the flag records which battery asked, and an engine reached with no credential is the engine the
+router routes to), a route that has answered on a real request outranks the column (#233's memory stays the
+authority: a durable answer must never contradict the engine's live behaviour), and #310's control-path
+agreement is still what turns a `404` into a verdict. The exception is a caller that **names the machine**
+(`2080ti/qwen3.5-0.8b`): that request is sent there, and the engine answers it in its own words. A bare id
+is not that exception, and neither is the router's sticky pin (`pin_ttl_s`) or a virtual profile's pool pin
+— those are this router's bookkeeping and its owner's choice, not the caller's request. When every
+candidate is ruled out this way the client gets the `endpoint_not_supported` 404 **naming those servers**
+and saying *Refresh models* re-asks the engine — `docs/api.md` §4 has the wording. One answer deliberately
+survives the exclusion: `/v1/messages/count_tokens` still gets §9's heuristic
+`{"input_tokens": N, "estimated": true}` when every host's verdict rules the count door out, because a
+context-budget UI can use a number marked as estimated and cannot use a 404. Ranking candidates on
+verdicts is a separate change (#248 covers making the same knowledge declarable by an operator; #312 is
+where route, capability and load state are decided together).
 
 ### 4.4f What a shared server reveals to its grantees (#206)
 
