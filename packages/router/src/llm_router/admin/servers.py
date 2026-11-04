@@ -184,7 +184,10 @@ async def _owner_active_map(db: AsyncSession, servers: list[Server]) -> dict[int
     if not owner_ids:
         return {}
     rows = (await db.exec(select(User).where(User.id.in_(owner_ids)))).all()
-    return {u.id: account_may_route(u) for u in rows}
+    # A `User` read back from the database always has an id; the `int | None` arm belongs to an instance
+    # that was never flushed (#357). Skipping it keeps the declared `dict[int, bool]` honest rather than
+    # casting it away, and changes nothing observable: the only caller reads a missing key as False.
+    return {u.id: account_may_route(u) for u in rows if u.id is not None}
 
 
 async def _model_count(db: AsyncSession, server: Server) -> int:
