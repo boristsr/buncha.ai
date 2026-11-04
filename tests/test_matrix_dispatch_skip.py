@@ -65,7 +65,12 @@ from llm_router.models import (
 from llm_router.proxy.discovery import discover_server
 from llm_router.proxy.protocols import PROBE_CONTROL_PATH
 from llm_router.proxy.route_gaps import route_gaps
-from llm_router.proxy.route_matrix import UNSUPPORTED, matrix_authenticated, stored_matrix
+from llm_router.proxy.route_matrix import (
+    UNSUPPORTED,
+    load_matrix,
+    matrix_authenticated,
+    stored_matrix,
+)
 from llm_router.routing.log_writer import flush_logs
 
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
@@ -223,9 +228,15 @@ def _reset(tag: str) -> None:
     HITS.setdefault(tag, {}).clear()
 
 
-async def _server_row(server_id: int) -> Server:
+async def _matrix(server_id: int) -> str:
+    """One server's assembled matrix document (#332's read).
+
+    Replaces the `Server.route_matrix_json` attribute these tests used to read: the walk now reads rows
+    through `load_matrices`, and a premise check that read something else would be checking a shape that
+    no longer exists.
+    """
     async with get_session_factory()() as session:
-        return await session.get(Server, server_id)
+        return await load_matrix(session, server_id)
 
 
 async def _model_row(server_id: int) -> ServerModel:
@@ -242,10 +253,12 @@ async def _premise(server_id: int, *, authenticated: bool, resident: bool = Fals
     reads are the ones this mock means to present. A premise that drifts must fail here rather than
     quietly turn a "nothing was paid for" assertion into a trivially true one.
     """
-    row = await _server_row(server_id)
-    assert stored_matrix(row.route_matrix_json).get("completions") == UNSUPPORTED, \
+    # #332: the walk reads rows, so the premise check reads them the same way — assembled into the
+    # document every reader of the matrix takes.
+    document = await _matrix(server_id)
+    assert stored_matrix(document).get("completions") == UNSUPPORTED, \
         "the battery must prove this route absent for the walk to have anything to read"
-    assert matrix_authenticated(row.route_matrix_json) is authenticated
+    assert matrix_authenticated(document) is authenticated
     assert (await _model_row(server_id)).status is (
         ModelStatus.ready if resident else ModelStatus.unloaded
     )
@@ -387,9 +400,9 @@ async def test_an_unmeasured_verdict_reproduces_todays_behaviour_exactly():
         admin_id = await _admin_id()
         key = await _create_key(admin_id)
         server_id = await _create_server(admin_id, port, tag, router_port, engine_key=ENGINE_KEY)
-        row = await _server_row(server_id)
-        assert matrix_authenticated(row.route_matrix_json) is True
-        assert stored_matrix(row.route_matrix_json)["completions"] != UNSUPPORTED, \
+        document = await _matrix(server_id)
+        assert matrix_authenticated(document) is True
+        assert stored_matrix(document)["completions"] != UNSUPPORTED, \
             "the control path did not agree, so this must still read as a maybe"
 
         resp = await _post(router_port, key, ABSENT, model)

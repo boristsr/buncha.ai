@@ -84,24 +84,38 @@ two health cycles. There is no clock and no TTL on a stored verdict (#233, maint
 2026-10-30): the battery's answer replaces the whole blob when it runs again, and the server row going
 away is what otherwise clears it.
 
-This module is the **only writer** of ``Server.route_matrix_json``, exactly as ``protocols.py`` is the
-only writer of ``protocols_json`` (#239): a hand-set value could only ever be overwritten by the next
-re-probe, so there is no pin and no admin field. :func:`route_proven_absent` is dispatch's only reader
-(#311), and it reads the column in exactly one place — to avoid paying a load or a warm-up for a route
-the origin has already proven it does not mount. Everything else about dispatch is still
-#233's in-process :mod:`llm_router.proxy.route_gaps` memory, which stays the authority for refusals an
-engine gave on a real request; ranking candidates on a verdict, and moving dispatch onto the matrix
+This module is the **only writer** of the route matrix's rows
+(:class:`llm_router.models.RouteVerdict`), exactly as ``protocols.py`` is the only writer of
+``protocols_json`` (#239): a hand-set value could only ever be overwritten by the next re-probe, so there
+is no pin and no admin field. Storage moved from one JSON document on the server row to one row per
+(server, route) in **#332**, answering #308's storage question — the row shape is what lets **#329** record
+a per-route *source*, what lets **#327**/**#330** ask a fleet-wide question, and what removes the document's
+size ceiling, whose failure mode was logging a refusal and writing nothing at all. The **document is still
+the module's shape and the API's payload**: :func:`store_matrix` expands a verdict set into rows,
+:func:`load_matrix` and :func:`load_matrices` reassemble it, and :func:`stored_matrix`, :func:`matrix_view`,
+:func:`matrix_evidence`, :func:`matrix_probed_at`, :func:`matrix_authenticated` and
+:func:`route_proven_absent` keep their signatures against that assembled document.
+:func:`route_proven_absent` is dispatch's only reader (#311), and it reads it in exactly one place — to
+avoid paying a load or a warm-up for a route the origin has already proven it does not mount, once per
+request for the whole candidate set rather than once per candidate. Everything else about dispatch is
+still #233's in-process :mod:`llm_router.proxy.route_gaps` memory, which stays the authority for refusals
+an engine gave on a real request; ranking candidates on a verdict, and moving dispatch onto the matrix
 wholesale, are separate tickets. The card is the matrix's read-only view.
 """
 from __future__ import annotations
 
 import json
 import re
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
 import httpx
+from sqlalchemy import delete
+from sqlmodel import select
+from sqlmodel.ext.asyncio.session import AsyncSession
 
+from ..models import RouteVerdict
 from .engines import ProbeCache
 from .protocols import ANTHROPIC, OPENAI, PROBE_CONTROL_PATH
 
@@ -112,13 +126,18 @@ UNSUPPORTED = "unsupported"
 UNMEASURED = "unmeasured"
 MATRIX_VERDICTS: frozenset[str] = frozenset({SUPPORTED, UNSUPPORTED, UNMEASURED})
 
-# Bound on the stored blob, the same shape as #64's overlay bound: `eligibility` will one day parse
-# this per candidate per request, so an unbounded blob is engine time, not a cosmetic excess. The
-# registry below is closed, and each route keeps at most MAX_SIGNALS_PER_ROUTE evidence names, so the
-# widest blob is far below this; the bound is enforced anyway so widening the vocabulary cannot grow a
-# blob past it (#298 measured the same arithmetic for the overlay).
-MAX_MATRIX_JSON_CHARS = 4096
+# How many evidence names one route keeps (#197's tooltip bound). This bound survives #332's move to
+# rows because it bounds *per route*, which is what a row is; the document-wide `MAX_MATRIX_JSON_CHARS`
+# it used to sit beside is gone with the document it bounded (#308's answer), and #298's arithmetic no
+# longer applies to this shape — a row cannot grow past its own signal cap, so widening the vocabulary
+# can no longer cost a machine its whole matrix by making the artifact unserializable.
 MAX_SIGNALS_PER_ROUTE = 3
+
+# Who decided a verdict (#329's column). Only the origin's own answer exists today: the shipped support
+# matrix adds `known-by-version` and a native read adds `native-read`, and #330 decides routing
+# authority from this value rather than from the verdict word alone. Spelled as text, not an enum, so a
+# build that does not know a source yet reads it as unknown instead of failing to load (#66's rule).
+SOURCE_ORIGIN_ANSWER = "origin-answer"
 
 
 class Route:
@@ -230,7 +249,7 @@ def matrix_explanation(
     return f"{head}{evidence}.{stamp}{auth}"
 
 
-# --------------------------------------------------------------------------- the stored blob
+# --------------------------------------------------------------------------- the document
 def matrix_json(
     verdicts: dict[str, str],
     signals: dict[str, list[str]],
@@ -238,11 +257,18 @@ def matrix_json(
     authenticated: bool,
     probed_at: datetime | None,
 ) -> str:
-    """Serialize one server's matrix. Key-stable, so a re-probe that decides nothing new does not churn
-    the row (the same reason #64's overlay serializer sorts its keys).
+    """Serialize one server's matrix into the document every reader reads.
+
+    Key-stable, so a re-probe that decides nothing new produces the same text (the same reason #64's
+    overlay serializer sorts its keys). Nothing stores this any more: **#332** moved the durable form to
+    one row per (server, route), and this is what :func:`load_matrix` reassembles from those rows, what
+    the REST payload and the card are built from, and what :func:`route_proven_absent` reads. The size
+    bound this function used to enforce went with the stored blob (#308's answer): a row cannot outgrow
+    its own :data:`MAX_SIGNALS_PER_ROUTE` cap, so widening the vocabulary can no longer cost a machine its
+    whole matrix by making the artifact unserializable.
 
     ``authenticated`` says whether the battery ran with the server's stored engine key. Comment 4925's
-    live evidence is the reason it is stored: oMLX answers `401 API key required` to an unkeyed probe of
+    live evidence is the reason it is kept: oMLX answers `401 API key required` to an unkeyed probe of
     a route it really mounts, so a battery that ran without the key under-reports, and the card has to
     be able to say which of the two happened rather than leaving an operator to guess.
     """
@@ -256,17 +282,153 @@ def matrix_json(
         "authenticated": authenticated,
         "probed_at": probed_at.isoformat() if probed_at is not None else None,
     }
-    text = json.dumps(blob, sort_keys=True, separators=(",", ":"))
-    if len(text) > MAX_MATRIX_JSON_CHARS:
-        raise ValueError(
-            f"route matrix is {len(text)} chars, over the {MAX_MATRIX_JSON_CHARS} char bound; "
-            "the registry or the signal names grew — shrink them before widening the vocabulary"
+    return json.dumps(blob, sort_keys=True, separators=(",", ":"))
+
+
+# --------------------------------------------------------------------------- the rows (#332)
+def _signal_list(raw: str | None) -> list[str]:
+    """The evidence names stored on one row; ``[]`` when the column is empty, not a list, or corrupt.
+
+    Sorted on the way out as well as on the way in: a row written by hand, or by a database edit, must
+    read the same as one the battery wrote, because the card's tooltip and the REST payload compare these
+    lists.
+    """
+    try:
+        found = json.loads(raw or "[]")
+    except json.JSONDecodeError:
+        return []
+    return sorted(str(name) for name in found) if isinstance(found, list) else []
+
+
+def document_from_rows(rows: Sequence[RouteVerdict]) -> str:
+    """Reassemble one server's document from its rows (#332).
+
+    Emits only what the rows say, rather than padding out the registry: a battery that decided three
+    routes leaves the other six absent, which is exactly what :func:`stored_matrix` reads as *not
+    measured* and :func:`matrix_pending_note` lists as undecided (#66's rule for absent facts). No rows
+    gives ``"{}"``, the never-probed document every reader already treats as unknown rather than as a row
+    of refusals (#239's rule for protocols).
+
+    The two qualifiers that used to sit on the document are re-derived here. ``authenticated`` is False if
+    **any** row says so: dispatch requires True (#311), so a set where one route was probed unkeyed has to
+    read as unauthenticated rather than win on a majority. ``probed_at`` is the latest stamp, which is the
+    honest answer to "when was this machine last asked?" once **#329** lets one route's verdict come from
+    the shipped table and another from the origin, at different moments.
+
+    A row naming a route this build does not know is dropped rather than reported, the same way an unknown
+    key in a hand-written document is dropped: a verdict nobody can name is not a fact about the engine.
+    """
+    if not rows:
+        return "{}"
+    verdicts: dict[str, str] = {}
+    signals: dict[str, list[str]] = {}
+    authenticated = True
+    probed_at: datetime | None = None
+    for row in rows:
+        if row.route not in ROUTE_NAMES:
+            continue
+        verdicts[row.route] = row.verdict
+        found = _signal_list(row.signals_json)
+        if found:
+            signals[row.route] = found
+        authenticated = authenticated and bool(row.authenticated)
+        stamp = row.probed_at
+        if stamp is not None and (probed_at is None or stamp > probed_at):
+            probed_at = stamp
+    blob: dict[str, Any] = {
+        "verdicts": verdicts,
+        "signals": signals,
+        "authenticated": authenticated,
+        "probed_at": probed_at.isoformat() if probed_at is not None else None,
+    }
+    return json.dumps(blob, sort_keys=True, separators=(",", ":"))
+
+
+async def store_matrix(
+    db: AsyncSession,
+    server_id: int,
+    verdicts: dict[str, str],
+    signals: dict[str, list[str]],
+    *,
+    authenticated: bool,
+    probed_at: datetime | None,
+    source: str = SOURCE_ORIGIN_ANSWER,
+) -> str:
+    """Replace one server's verdict rows with this cycle's answer — the matrix's **only writer** (#239).
+
+    Deleting before inserting is #197's "the battery's answer replaces the whole document" rule carried
+    onto rows: a surface the origin has since dropped must not keep a stale ``supported`` from an earlier
+    cycle, and there is no pin to preserve. The battery answers every route it ran, so a stored set always
+    covers the registry.
+
+    Writes inside the caller's transaction — discovery commits this in the same transaction as the
+    fingerprint it came from (`proxy/discovery.py`), so a cycle that fails afterwards leaves the previous
+    answer in place rather than half a matrix.
+
+    Returns the assembled document, so a caller that also wants to log or report the matrix does not read
+    the rows back.
+    """
+    normalized = {
+        name: (
+            verdict if (verdict := verdicts.get(name, UNMEASURED)) in MATRIX_VERDICTS
+            else UNMEASURED  # an unknown word is not a fact about the engine (#66)
         )
-    return text
+        for name in ROUTE_NAMES
+    }
+    await db.exec(delete(RouteVerdict).where(RouteVerdict.server_id == server_id))
+    for name in ROUTE_NAMES:
+        db.add(RouteVerdict(
+            server_id=server_id,
+            route=name,
+            verdict=normalized[name],
+            signals_json=json.dumps(
+                sorted(signals.get(name, []))[:MAX_SIGNALS_PER_ROUTE]
+            ),
+            probed_at=probed_at,
+            authenticated=authenticated,
+            source=source,
+        ))
+    return matrix_json(
+        normalized, signals, authenticated=authenticated, probed_at=probed_at
+    )
+
+
+async def load_matrices(db: AsyncSession, server_ids: Sequence[int]) -> dict[int, str]:
+    """Assembled documents for a set of servers, in one query (#332 scope 4).
+
+    Every requested id gets an entry, `"{}"` for a server with no rows, so a caller never needs a missing
+    key branch and a never-probed engine reads as unknown instead of as an absent fact. Dispatch calls this
+    once per request for the whole candidate set (#311's read), beside the `ServerModel` query
+    `eligibility.candidates_for_model` already runs there — which is the reason rows were affordable.
+    """
+    if not server_ids:
+        return {}
+    rows = (
+        await db.exec(select(RouteVerdict).where(RouteVerdict.server_id.in_(list(server_ids))))
+    ).all()
+    by_server: dict[int, list[RouteVerdict]] = {}
+    for row in rows:
+        by_server.setdefault(row.server_id, []).append(row)
+    return {
+        server_id: document_from_rows(by_server.get(server_id, []))
+        for server_id in server_ids
+    }
+
+
+async def load_matrix(db: AsyncSession, server_id: int) -> str:
+    """One server's assembled document; `"{}"` when its battery has never run.
+
+    The single-row form of the batched read, for the responses that describe one server. A page or a
+    payload that reports several servers should batch through :func:`load_matrices` instead.
+    """
+    rows = (
+        await db.exec(select(RouteVerdict).where(RouteVerdict.server_id == server_id))
+    ).all()
+    return document_from_rows(rows)
 
 
 def _blob(raw: str | None) -> dict[str, Any]:
-    """The stored document, or an empty one when it is missing, empty or corrupt — never-probed."""
+    """The assembled document, or an empty one when it is missing, empty or corrupt — never-probed."""
     try:
         data = json.loads(raw or "{}")
     except json.JSONDecodeError:
@@ -278,8 +440,9 @@ def stored_matrix(raw: str | None) -> dict[str, str]:
     """What is *known* about one server's routed surfaces, with no fallback: `{}` means never probed.
 
     :func:`llm_router.proxy.protocols.stored_protocols` is the precedent this copies — a read surface
-    must not invent a verdict for a server nobody asked. A row written before #197 has an empty column,
-    and every route on it is simply unknown.
+    must not invent a verdict for a server nobody asked. A server with no verdict rows — one written
+    before #197, or one whose battery has not run since #332 moved the storage to rows — leaves every
+    route simply unknown.
     """
     verdicts = _blob(raw).get("verdicts")
     if not isinstance(verdicts, dict):
@@ -443,7 +606,7 @@ def matrix_settings_note(raw: str | None) -> str:
 
 
 def matrix_view(raw: str | None) -> dict[str, Any]:
-    """Everything one card needs from one stored blob, read once.
+    """Everything one card needs from one assembled document, read once.
 
     The template gets a ready-made view rather than four maps to line up: a card asks whether this
     engine was probed at all, which routes it decided, what is still open, and the longer sentence for
@@ -490,12 +653,13 @@ def route_proven_absent(raw: str | None, path: str) -> bool:
       (comment 4925's keyed-engine lesson: a refusal to let the probe ask says nothing about the route).
       Whether an unkeyed probe's agreeing 404 pair is trustworthy enough to skip on is **#319**'s
       question, so tonight this says *not proven absent* for every server with no stored engine key;
-    * an empty or corrupt blob — never probed, which is the same as unmeasured for everything.
+    * an empty or corrupt document — no rows, never probed, which is the same as unmeasured for
+      everything.
 
     Note what this deliberately does **not** consult: #233's in-process memory of refusals seen on real
     requests. That table stays the authority for what an engine actually answered (#311's scope note),
-    and the walk defers to it — a route that has answered on a live request outranks this column, so a
-    verdict that went stale cannot keep a working host out of routing for longer than one refresh.
+    and the walk defers to it — a route that has answered on a live request outranks a stored verdict, so
+    a verdict that went stale cannot keep a working host out of routing for longer than one refresh.
     """
     route = ROUTE_BY_PATH.get(path)
     if route is None:

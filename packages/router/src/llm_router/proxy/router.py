@@ -92,7 +92,13 @@ from .errors import OpenAIAPIError, fmt_cap
 from .protocols import ANTHROPIC, OPENAI, parse_protocols
 from .requirements import Requirements, requirements_for
 from .route_gaps import GAP_ENDPOINT, GAP_ERROR_BODY, GAP_ROUTE_ANSWERED, route_gaps
-from .route_matrix import absent_route_refusal, matrix_probed_at, route_proven_absent
+from .route_matrix import (
+    ROUTE_BY_PATH,
+    absent_route_refusal,
+    load_matrices,
+    matrix_probed_at,
+    route_proven_absent,
+)
 from .transport import build_client
 from .wire import (
     RESPONSES_FAMILY,
@@ -1385,6 +1391,17 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
         if backoff > 0 and attempts < _MAX_ATTEMPTS and attempts < len(choices):
             await asyncio.sleep(backoff)
 
+    # #332: the matrix read for this walk, once for the whole candidate set rather than once per
+    # candidate. Only asked on a path the battery measures — the chat floor, `/v1/messages` and realtime
+    # have no verdict rows (#197's registry), so on those paths this costs no query at all. Beside the
+    # `ServerModel` query `eligibility.candidates_for_model` already ran for these same ids, which is the
+    # shape #308's answer was measured against.
+    matrix_documents = (
+        await load_matrices(db, [ch.server.id for ch in choices])
+        if engine_path in ROUTE_BY_PATH
+        else {}
+    )
+
     for ch in choices:
         if attempts >= _MAX_ATTEMPTS:
             break
@@ -1398,11 +1415,16 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             gap_skipped = True
             continue
         resolved = ch.model if requested is not None else None
+        # `"{}"` is the never-probed document. The walk only reaches here on a path the battery measures,
+        # and `load_matrices` answers every candidate id it was given, so the default is a
+        # type-completeness fallback rather than a state a server can be in (#332: one read per request,
+        # and this is the only place dispatch looks at the matrix).
+        matrix_document = matrix_documents.get(ch.server.id, "{}")
         if (
             _pays_for_a_cold_model(ch, resolved)
-            and route_proven_absent(ch.server.route_matrix_json, engine_path)
-            # #233's memory outranks this column: an engine that answered this route on a real request
-            # said something about the *engine*, not about a probe, and #305's rule is that a route
+            and route_proven_absent(matrix_document, engine_path)
+            # #233's memory outranks a stored verdict: an engine that answered this route on a real
+            # request said something about the *engine*, not about a probe, and #305's rule is that a route
             # verdict must not remove a machine on its own. So a route that has since answered is
             # dispatched again even while the stored verdict still says absent — that is what keeps a
             # mis-probe from costing a host its traffic until somebody refreshes.
@@ -1418,7 +1440,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 server=ch.server.name,
                 path=engine_path,
                 model=resolved,
-                verdict_probed_at=matrix_probed_at(ch.server.route_matrix_json),
+                verdict_probed_at=matrix_probed_at(matrix_document),
             )
             continue
         # #312: this machine already failed to load this model, and the failure is remembered for

@@ -49,7 +49,15 @@ from llm_router.capabilities import (
 )
 from llm_router.db import get_engine, get_session_factory
 from llm_router.main import app
-from llm_router.models import ConnectMode, Server, ServerEdit, ServerModel, ShareScope, User
+from llm_router.models import (
+    ConnectMode,
+    RouteVerdict,
+    Server,
+    ServerEdit,
+    ServerModel,
+    ShareScope,
+    User,
+)
 from llm_router.names import public_id
 from llm_router.proxy.discovery import discover_server
 from llm_router.proxy.engines import normalize_capabilities
@@ -161,6 +169,14 @@ def _cleanup(server_ids: list[int]) -> None:
                     select(ServerEdit).where(ServerEdit.server_id == sid)
                 )).all():
                     await s.delete(edit)
+                # #332: the route battery writes a verdict row per route on a fingerprint cycle, and the
+                # FK has no cascade (§9's convention, so a hard delete is refused rather than orphaning
+                # rows). Production never hard-deletes a server — `admin/cascade.py` clears these on the
+                # tombstone — but a test that removes the row has to clear them the same way.
+                for verdict in (await s.exec(
+                    select(RouteVerdict).where(RouteVerdict.server_id == sid)
+                )).all():
+                    await s.delete(verdict)
                 srv = await s.get(Server, sid)
                 if srv:
                     await s.delete(srv)

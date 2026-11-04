@@ -31,6 +31,7 @@ from ..models import (
     ConnectionPin,
     ProfileUser,
     ResponseState,
+    RouteVerdict,
     Server,
     ServerModel,
     ServerStatus,
@@ -69,7 +70,7 @@ async def tombstone_server(db: AsyncSession, server_id: int) -> None:
     server.engine_url = ""
     db.add(server)
 
-    for model in (ServerModel, ServerUser, ConnectionPin, ResponseState):
+    for model in (ServerModel, ServerUser, ConnectionPin, ResponseState, RouteVerdict):
         await db.exec(delete(model).where(model.server_id == server_id))
 
     # #233: a server that no longer exists keeps no routing memory, whatever the gap table holds.

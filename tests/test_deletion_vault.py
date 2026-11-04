@@ -707,7 +707,13 @@ def test_the_table_is_declared_with_the_columns_the_purge_needs():
     assert table.columns["hold_reason"].nullable is True
 
 
-def test_the_revision_chain_stays_linear_and_ends_at_the_vault():
+def test_the_revision_chain_stays_linear_and_ends_at_the_matrix_rows():
+    """One head, and it has moved past #293's vault: **#332**'s `route_verdict` extends it.
+
+    The tip is asserted rather than the vault's own position, because a revision that forks the chain or a
+    head left at the vault is what this catches. Every revision's place in the order, vault included, is
+    guarded in `tests/test_warm_gate_ledger.py`.
+    """
     from llm_router.schema_gate import head_revision
 
-    assert head_revision() == "b7c1e4a9d2f5"
+    assert head_revision() == "c7e2b9d5a8f3"  # #332

@@ -43,6 +43,8 @@ from ..proxy.discovery import discover_server, nested_router_verdict
 from ..proxy.eligibility import model_is_available
 from ..proxy.protocols import stored_protocols
 from ..proxy.route_matrix import (
+    load_matrices,
+    load_matrix,
     matrix_authenticated,
     matrix_evidence,
     matrix_probed_at,
@@ -91,7 +93,16 @@ def _selection_list(server: Server) -> list[str]:
     return [str(x) for x in raw] if isinstance(raw, list) else []
 
 
-def _to_out(server: Server, model_count: int, *, owner_active: bool) -> ServerOut:
+def _to_out(
+    server: Server, model_count: int, *, owner_active: bool, route_matrix: str
+) -> ServerOut:
+    """The REST shape of one server row.
+
+    ``route_matrix`` is the **required** assembled document (#332), not a default: a caller that never
+    loaded the verdict rows would otherwise report a probed engine as "never probed", and that is the one
+    answer the payload must not invent. Load it through `route_matrix.load_matrix`, or
+    `load_matrices` for a list.
+    """
     online = registry.is_online(server.id)
     # Live mirrors eligibility (_is_live): a tunnel server is live only with an online agent
     # connection; a direct server is live unless it is degraded. `routable` is the confirm
@@ -156,10 +167,10 @@ def _to_out(server: Server, model_count: int, *, owner_active: bool) -> ServerOu
         # qualifiers ride along because a verdict is only as good as the conditions it was probed
         # under — comment 4925's keyed engine reads its mounted routes as auth refusals to an unkeyed
         # battery, so `route_matrix_authenticated: false` changes what a caller should do with the map.
-        route_matrix=stored_matrix(server.route_matrix_json),
-        route_matrix_evidence=matrix_evidence(server.route_matrix_json),
-        route_matrix_probed_at=matrix_probed_at(server.route_matrix_json),
-        route_matrix_authenticated=matrix_authenticated(server.route_matrix_json),
+        route_matrix=stored_matrix(route_matrix),
+        route_matrix_evidence=matrix_evidence(route_matrix),
+        route_matrix_probed_at=matrix_probed_at(route_matrix),
+        route_matrix_authenticated=matrix_authenticated(route_matrix),
         owner_active=owner_active,
         # #277: the cause of a disable, so a scripted caller can tell "the switch is off and its own
         # URL is the reason" from "its owner turned it off" — the first returns when the switch
@@ -379,7 +390,12 @@ async def create_server(
 
     model_count = await _model_count(db, server)
     return ServerCreated(
-        **_to_out(server, model_count, owner_active=await _owner_active(db, server)).model_dump(),
+        **_to_out(
+            server,
+            model_count,
+            owner_active=await _owner_active(db, server),
+            route_matrix=await load_matrix(db, server.id),
+        ).model_dump(),
         tunnel_token=token,
         docker_command=command,
     )
@@ -420,8 +436,15 @@ async def list_servers(
     rows = (await db.exec(stmt)).all()
     counts = await _model_counts(db, rows)
     owners = await _owner_active_map(db, rows)
+    # #332: the matrix for the whole page in one query, so a fleet listing does not pay a read per row.
+    matrices = await load_matrices(db, [s.id for s in rows])
     return [
-        _to_out(s, counts.get(s.id, 0), owner_active=bool(owners.get(s.owner_id, False)))
+        _to_out(
+            s,
+            counts.get(s.id, 0),
+            owner_active=bool(owners.get(s.owner_id, False)),
+            route_matrix=matrices.get(s.id, "{}"),
+        )
         for s in rows
     ]
 
@@ -445,7 +468,10 @@ async def get_server(
     """
     server = await _get_owned(server_id, user, db, include_deleted=True)
     return _to_out(
-        server, await _model_count(db, server), owner_active=await _owner_active(db, server)
+        server,
+        await _model_count(db, server),
+        owner_active=await _owner_active(db, server),
+        route_matrix=await load_matrix(db, server.id),
     )
 
 
@@ -757,7 +783,10 @@ async def update_server(
     # snapshot was taken before the write, so the summary states old → new rather than guessing.
     await record_edit(db, server, user, describe(before, changes), source=EDIT_SOURCE_REST)
     return _to_out(
-        server, await _model_count(db, server), owner_active=await _owner_active(db, server)
+        server,
+        await _model_count(db, server),
+        owner_active=await _owner_active(db, server),
+        route_matrix=await load_matrix(db, server.id),
     )
 
 
@@ -798,7 +827,12 @@ async def regenerate_token(
     command = generate_docker_command(settings, token, server.engine_url, request)
     model_count = await _model_count(db, server)
     return ServerCreated(
-        **_to_out(server, model_count, owner_active=await _owner_active(db, server)).model_dump(),
+        **_to_out(
+            server,
+            model_count,
+            owner_active=await _owner_active(db, server),
+            route_matrix=await load_matrix(db, server.id),
+        ).model_dump(),
         tunnel_token=token,
         docker_command=command,
     )
@@ -832,7 +866,10 @@ async def revoke_server(
     # over — so it is recorded, and the owner learns their machine was switched off.
     await record_edit(db, server, user, [], source=EDIT_SOURCE_REST, action="revoked its tunnel token: its agent can no longer connect")
     return _to_out(
-        server, await _model_count(db, server), owner_active=await _owner_active(db, server)
+        server,
+        await _model_count(db, server),
+        owner_active=await _owner_active(db, server),
+        route_matrix=await load_matrix(db, server.id),
     )
 
 
@@ -898,7 +935,10 @@ async def _set_enabled(server_id: int, user: User, db: AsyncSession, enabled: bo
             db, server, user, [], source=EDIT_SOURCE_REST, action="took it out of rotation (#194): only its owner can put it back"
         )
     return _to_out(
-        server, await _model_count(db, server), owner_active=await _owner_active(db, server)
+        server,
+        await _model_count(db, server),
+        owner_active=await _owner_active(db, server),
+        route_matrix=await load_matrix(db, server.id),
     )
 
 
@@ -1000,7 +1040,10 @@ async def refresh_server(
         db, server, user, [], source=EDIT_SOURCE_REST, action="forced a model re-probe (#81): the engine's answers rewrote its model rows"
     )
     return _to_out(
-        server, await _model_count(db, server), owner_active=await _owner_active(db, server)
+        server,
+        await _model_count(db, server),
+        owner_active=await _owner_active(db, server),
+        route_matrix=await load_matrix(db, server.id),
     )
 
 

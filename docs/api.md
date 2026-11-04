@@ -389,8 +389,10 @@ names a model the engine has already loaded and asks for no generation, an empty
 resident (#310) — and stores the answer per server as its **route matrix**:
 `supported`, `unsupported` or `unmeasured` for `/v1/completions`, `/v1/responses`, `/v1/embeddings`,
 `/v1/images/generations`, the three `/v1/audio` routes, `/v1/moderations` and `/v1/messages/count_tokens`,
-each with the signals that reached it. `unmeasured` is what an engine that was not asked, or a probe that
-could not decide, reports — never a refusal. Dispatch consults it in one place only (#311): a candidate
+each with the signals that reached it. It is stored as one row per server and route (#332), which is what
+lets a verdict carry its own source (#329) and lets one request read the whole candidate set in a single
+query. `unmeasured` is what an engine that was not asked, or a probe that could not decide, reports — never
+a refusal. Dispatch consults it in one place only (#311): a candidate
 whose stored verdict for this path is `unsupported` is passed over before its slot is taken, so a cold
 model is not loaded and no warm-up probe is spent on a route the origin has already proven absent — see
 the refusal wording above for what the client sees when that leaves nothing. Everything else still runs

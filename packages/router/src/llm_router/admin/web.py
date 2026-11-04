@@ -94,7 +94,7 @@ from ..proxy.eligibility import (
 from ..proxy.engines import CAP_KEYS
 from ..proxy.errors import OpenAIAPIError
 from ..proxy.protocols import ANTHROPIC, OPENAI, parse_protocols, stored_protocols
-from ..proxy.route_matrix import matrix_view
+from ..proxy.route_matrix import load_matrices, matrix_view
 from ..proxy.ssrf import EngineUrlVerdict, note_insecure_transport, validate_engine_url
 from ..security import (
     MIN_PASSWORD_LEN,
@@ -1306,11 +1306,12 @@ async def _render_servers(
     # #197: the route matrix, read-only. An empty view is the state "the battery has never run here",
     # which the card renders as *not measured* rather than as a row of refusals (#239's rule for
     # protocols, carried onto the new dimension). Everything the card shows is built here from the stored
-    # blob — verdicts, the evidence behind each one, the probe stamp and the key caveat — because a badge
-    # has to say how it was reached (#197 comment 8060's item 4) and reading a storage shape is not the
-    # template's job. Nothing on this page can write the column: discovery's fingerprint cycle is its only
-    # writer.
-    route_matrix_map = {s.id: matrix_view(s.route_matrix_json) for s in servers}
+    # verdicts — each one's evidence, the probe stamp and the key caveat — because a badge has to say how
+    # it was reached (#197 comment 8060's item 4) and reading a storage shape is not the template's job.
+    # #332: one query for the page's whole fleet, assembled into the document `matrix_view` reads.
+    # Nothing on this page can write those rows: discovery's fingerprint cycle is their only writer.
+    matrices = await load_matrices(db, [s.id for s in servers])
+    route_matrix_map = {s.id: matrix_view(matrices.get(s.id, "{}")) for s in servers}
     availabilities = {
         s.id: {m.model_id: model_is_available(s, m.model_id) for m in models.get(s.id, [])}
         for s in servers

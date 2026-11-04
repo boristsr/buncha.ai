@@ -229,19 +229,12 @@ class Server(SQLModel, table=True):
     # it as OpenAI-only — the pre-#192 behaviour, so existing rows need no data migration. An
     # explicit `["openai"]` is a different fact: a probe ran and found no second dialect.
     protocols_json: str = Field(default="[]", sa_column=Column(Text, nullable=False, server_default="[]"))
-    # The capability matrix's route dimension (#197): which of the router's *other* routed surfaces
-    # this origin mounts — `completions`, `responses`, `embeddings`, `images`, the three audio routes,
-    # `moderations`, `count_tokens` — each with one of three verdicts, `supported` / `unsupported` /
-    # `unmeasured`, plus the signal names that reached them, whether the battery ran with the engine
-    # key, and when it ran. Same shape and same ownership rule as the column above (#239): discovery's
-    # fingerprint cycle is the only writer, there is no pin, and an empty column means *never probed*
-    # rather than "nothing supported". Routing reads it in exactly one place (#311): a proven
-    # `unsupported` verdict stops a candidate from taking a slot, a warm-up probe or a model load for a
-    # route the origin cannot answer — it ranks nothing, and #233's in-process route-gap memory stays
-    # the authority for what an engine refused on a real request.
-    route_matrix_json: str = Field(
-        default="{}", sa_column=Column(Text, nullable=False, server_default="{}")
-    )
+    # The capability matrix's route dimension (#197) lives in :class:`RouteVerdict`, one row per
+    # (server, route) rather than one JSON document here (#332, answering #308). The same ownership rule
+    # as the column above (#239) and the same vocabulary: discovery's fingerprint cycle is the only
+    # writer through `proxy.route_matrix.store_matrix`, there is no pin, and *no rows* means *never
+    # probed* rather than "nothing supported". Routing reads it in exactly one place (#311), batched for
+    # the whole candidate set once per request. See that class for why rows replaced the blob.
     # Manual on/off switch (#33): independent of health. A disabled server is never a routing
     # candidate even while its tunnel is connected or a probe reports it online.
     enabled: bool = True
@@ -347,6 +340,69 @@ class ServerModel(SQLModel, table=True):
     # Set when it disappears; cleared when the engine advertises it again ("may be available later").
     deleted_at: datetime | None = None
     updated_at: datetime = Field(default_factory=utcnow)
+
+
+class RouteVerdict(SQLModel, table=True):
+    """The capability matrix's route dimension (#197): one row per (server, routed surface).
+
+    One row instead of one JSON document on the server row (#332, answering #308's storage question).
+    Three reasons the table is the right shape, none of them speed — the parse and the indexed read
+    measured within 8 µs of each other on this fleet:
+
+    * **A per-route fact needs a per-route row.** #329 gives each verdict its own `source` (`origin-answer`
+      today; `known-by-version` and `native-read` next), and #330 decides authority from that source. A
+      document holds one source for nine routes, so the shape could not carry the fact the next ticket
+      needs.
+    * **A document has a ceiling and the ceiling fails quietly.** Over the old bound the serializer raised,
+      discovery logged `discovery_route_matrix_rejected` and wrote nothing, so widening the vocabulary cost
+      a machine its whole matrix — and after #330 that is a machine losing its load skips and its candidate
+      exclusions. Rows have no ceiling; `MAX_SIGNALS_PER_ROUTE` still bounds evidence per route.
+    * **A fleet-wide question needs a joinable table.** "Which of my machines lack `/v1/responses`?" (#327,
+      #330) is unanswerable against a blob.
+
+    The document is still the module's shape and the API's payload: `proxy.route_matrix` expands a
+    verdict set into rows and reassembles it for readers, so `stored_matrix`, `matrix_view`,
+    `matrix_evidence`, `matrix_probed_at`, `matrix_authenticated` and `route_proven_absent` keep their
+    signatures and `route_matrix.py` stays the only writer (#239's rule, unchanged). Two facts that used
+    to be per-document are per-row now and are reassembled on read: `authenticated` as "any row says
+    False → False" (dispatch requires True, so a mixed set must read as unauthenticated) and `probed_at`
+    as the latest stamp.
+
+    `route` is one of `proxy.route_matrix.ROUTE_NAMES` — the registry is closed, and
+    `tests/test_docs_currency.py` guards it — and `verdict` one of `MATRIX_VERDICTS`. Both are plain text
+    rather than enums because the vocabulary is #329's and #330's to widen, and a stored value that no
+    build knows yet must read as *unknown* rather than fail to load (#66's rule for absent facts).
+
+    The foreign key carries no `ON DELETE` clause, §9's convention for every child of a server: production
+    tombstones rather than deletes, and `admin/cascade.py` clears these rows on the tombstone. A hard
+    delete of a server row is therefore refused until its verdicts go, which is the point of the rule —
+    nothing disappears quietly.
+    """
+    __tablename__ = "route_verdict"
+    # Dispatch's read is "the verdict for this route across these candidate servers" (#332 scope 4), which
+    # is this order: route first, so the equality predicate narrows before the `IN`.
+    __table_args__ = (Index("ix_route_verdict_route_server", "route", "server_id"),)
+    server_id: int = Field(foreign_key="server.id", primary_key=True)
+    route: str = Field(primary_key=True)
+    verdict: str = Field(sa_column=Column(Text, nullable=False))
+    # The signal names that reached this verdict, as a sorted JSON list capped at MAX_SIGNALS_PER_ROUTE:
+    # the card's tooltip has to answer "how do you know?" per route (#197 comment 8060's item 4).
+    signals_json: str = Field(
+        default="[]", sa_column=Column(Text, nullable=False, server_default="[]")
+    )
+    # When the battery last answered *this route*. Written per row because a row is what a probe answers,
+    # and #329 lets one route's verdict come from a shipped table while another comes from the origin —
+    # they are decided at different moments. Read as the latest stamp across the server's rows. Values must
+    # be aware UTC: SQLModel's `UTCDateTime` refuses a naive datetime rather than guessing which zone it
+    # meant, so a shipped-table stamp has to carry `UTC` the same way `utcnow()` does.
+    probed_at: datetime | None = None
+    # Whether this verdict was probed with the server's stored engine key (#311's gate: an unkeyed battery
+    # may have been refused rather than answered, so its `unsupported` proves nothing to dispatch).
+    authenticated: bool = True
+    # Who said this (#329): `origin-answer` for a probe reply, which is the only source today.
+    source: str = Field(
+        default="origin-answer", sa_column=Column(Text, nullable=False, server_default="origin-answer")
+    )
 
 
 class ServerEdit(SQLModel, table=True):

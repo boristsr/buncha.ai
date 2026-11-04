@@ -14,6 +14,7 @@ verdicts cached — and leave any admin protocol override or declared capability
 from __future__ import annotations
 
 import json
+from datetime import datetime
 
 import httpx
 from sqlmodel import select
@@ -45,7 +46,7 @@ from .engine_state import load_state_from
 from .engines import LOADED, ProbeCache, adapter_for, enriches, normalize_capabilities
 from .protocols import ANTHROPIC, OPENAI, detect_protocols, probe_door_capabilities
 from .route_gaps import GAP_FORGOT_REFRESH, GAP_FORGOT_VERSION, route_gaps
-from .route_matrix import detect_routes, matrix_json
+from .route_matrix import detect_routes, store_matrix
 from .single_model import single_model_verdict
 from .transport import build_client
 
@@ -361,10 +362,15 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
     # #64: per-door capability observations, set only on a fingerprint cycle. None means "no probe
     # ran this cycle", which is what keeps ordinary health cycles from rewriting a row's overlay.
     door_caps: dict[str, dict[str, bool]] | None = None
-    # #197: the serialized route matrix from this cycle's battery. None means the battery did not run
-    # (an ordinary health cycle, or a nested router), which is what keeps an ordinary cycle from
-    # rewriting — or inventing — a verdict it never asked for.
-    route_matrix: str | None = None
+    # #197: this cycle's battery answer — `(verdicts, signals)`, set only when the battery ran. None means
+    # the battery did not run (an ordinary health cycle, or a nested router), which is what keeps an
+    # ordinary cycle from rewriting — or inventing — a verdict it never asked for. It stays in memory until
+    # the write transaction below, so a cycle that fails before that point leaves the stored rows alone.
+    route_findings: tuple[dict[str, str], dict[str, list[str]]] | None = None
+    # Whether this cycle's battery carried the server's engine key, and when it ran. Read here rather than
+    # at the write, because both are facts about the probe, not about the commit.
+    route_authenticated = False
+    route_probed_at: datetime | None = None
     entries: list = []
     enrichment: dict[str, dict] = {}
     # #227: the engine's native load verdicts for this cycle — None when the family publishes none
@@ -471,18 +477,14 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
                     "discovery_capability_probe", server_id=server_id,
                     doors=dict(sorted(door_caps.items())), signals=cap_signals,
                 )
-                # Serialized here, outside the database write, so a blob over the bound is a logged
-                # discovery finding rather than an exception that fails the whole cycle and degrades a
-                # healthy engine (#298's shape: refuse the artifact, keep the server).
-                try:
-                    route_matrix = matrix_json(
-                        route_verdicts, route_signals,
-                        authenticated=bool(server.engine_api_key_enc),
-                        probed_at=utcnow(),
-                    )
-                except ValueError as exc:
-                    route_matrix = None
-                    log.warning("discovery_route_matrix_rejected", server_id=server_id, error=str(exc))
+                # Held in memory until the write transaction below, which is what keeps the battery's
+                # answer tied to the fingerprint that produced it: a cycle that fails between the probes
+                # and the commit leaves the previous answer stored rather than half-replaced (#332 moved
+                # the durable form to rows, and rows have no size bound to refuse — see #308's answer for
+                # why that failure mode was the reason to move).
+                route_findings = (route_verdicts, route_signals)
+                route_authenticated = bool(server.engine_api_key_enc)
+                route_probed_at = utcnow()
                 log.info(
                     "discovery_route_matrix", server_id=server_id,
                     verdicts=dict(sorted(route_verdicts.items())),
@@ -676,13 +678,19 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
                 # full probed set explicitly (sorted so the stored JSON is stable). Ordinary
                 # cycles leave the column — and with it any admin pin — untouched.
                 server.protocols_json = json.dumps(sorted(protocols))
-            if route_matrix is not None:
-                # #197: the same rule one dimension over. The battery's answer replaces the whole
-                # document — every route it ran has a verdict now, so a surface the origin has since
-                # dropped cannot keep a stale `supported` from an earlier cycle — and an ordinary
-                # health cycle leaves the column exactly as it was, which is what stops a badge from
-                # flickering between two cycles. There is no pin to preserve and no clock to reset.
-                server.route_matrix_json = route_matrix
+            if route_findings is not None:
+                # #197: the same rule one dimension over. The battery's answer replaces every row this
+                # server has — each route it ran has a verdict now, so a surface the origin has since
+                # dropped cannot keep a stale `supported` from an earlier cycle — and an ordinary health
+                # cycle leaves the rows exactly as they were, which is what stops a badge from flickering
+                # between two cycles. There is no pin to preserve and no clock to reset. Written through
+                # `route_matrix.store_matrix`, the matrix's only writer (#239's rule) and inside this
+                # transaction, so the answer commits with the fingerprint that produced it (#332's rows).
+                matrix_verdicts, matrix_signals = route_findings
+                await store_matrix(
+                    session, server_id, matrix_verdicts, matrix_signals,
+                    authenticated=route_authenticated, probed_at=route_probed_at,
+                )
             if engine_type is not None and server.single_model_human_set_at is None:
                 # #255: the single verdict from the evidence this cycle holds — the family just
                 # detected, the size of the advertised set, and the load-state read taken above.

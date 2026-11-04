@@ -52,6 +52,7 @@ from llm_router.models import (
 from llm_router.notify.manager import NotificationManager
 from llm_router.proxy.discovery import discover_server
 from llm_router.proxy.engines import LOADED, LOADING, NOT_LOADED
+from llm_router.proxy.route_matrix import load_matrix
 from llm_router.proxy.single_model import single_model_verdict
 from llm_router_mcp.server import build_server
 
@@ -676,7 +677,9 @@ def test_get_server_reports_the_provenance_and_flips_when_a_human_takes_over():
 
                 srv = await session.get(Server, sid)
                 assert srv is not None
-                out = _to_out(srv, 2, owner_active=True)
+                # #332: `_to_out` requires the server's matrix document, so this reads the rows this
+                # fingerprint cycle actually wrote rather than inventing an empty one.
+                out = _to_out(srv, 2, owner_active=True, route_matrix=await load_matrix(session, sid))
                 assert out.single_model_mode is True
                 assert out.single_model_inferred is True
                 assert "one model resident" in (out.single_model_evidence or "")
@@ -685,7 +688,7 @@ def test_get_server_reports_the_provenance_and_flips_when_a_human_takes_over():
                 srv.single_model_human_set_at = utcnow()
                 session.add(srv)
                 await session.commit()
-                out = _to_out(srv, 2, owner_active=True)
+                out = _to_out(srv, 2, owner_active=True, route_matrix=await load_matrix(session, sid))
 
             assert out.single_model_inferred is False, "a human value still read as inferred"
             assert out.single_model_evidence is not None, "the evidence vanished with the marker"

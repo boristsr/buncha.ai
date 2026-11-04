@@ -685,8 +685,21 @@ a model id and no generation field, per path, plus one control `POST` per door, 
 anything can generate — and it runs on the engine-fingerprint cadence only (first probe, engine re-derivation, *Refresh models*), so a steady server
 is probed once and a verdict cannot move between two health cycles. Each door is asked with the credential
 shape that door expects, through the same transport a real request uses. `discovery_route_matrix` logs the
-verdicts, the signals and whether the key was present; a matrix that grew past its 4 KiB bound is logged
-as `discovery_route_matrix_rejected` and **not** written, so the cycle still succeeds.
+verdicts, the signals and whether the key was present.
+
+**The durable form is one row per (server, route)** (#332, answering #308's storage question), in
+`route_verdict`: the verdict, that route's evidence names, whether the battery carried the engine key, when
+*that route* was last answered, and a `source` column that **#329** fills — `origin-answer` on every row
+today. The payload above is unchanged: `proxy/route_matrix.py` expands a cycle's answers into rows and
+reassembles the same document for every reader, so the four fields and their shapes are exactly what they
+were before the move. Rows replaced the single JSON document for three reasons, none of them speed — a
+per-route fact (a source) needs a per-route row; the document's 4 KiB bound failed *quietly*, because over
+it the serializer raised and discovery logged `discovery_route_matrix_rejected` and wrote **nothing**, so
+widening the vocabulary silently cost a machine its whole matrix; and *"which of my machines lack
+`/v1/responses`?"* (#327, #330) is a question only rows can answer. The evidence cap is unchanged
+(`MAX_SIGNALS_PER_ROUTE`, three names per route) because it bounds one row, and there is no document-wide
+bound left to exceed. A server with no rows has never been asked: the payload reads `{}`, not nine
+`unmeasured` claims (#239's rule that an absence is not a verdict).
 
 It is read-only for the reason #239 removed the protocol pin: a hand-set verdict could only ever be
 overwritten by the next probe, so the recovery action for a mis-probe is a re-probe. Naming `route_matrix`

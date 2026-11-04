@@ -67,13 +67,18 @@ ACCOUNT_KIND_REVISION = "d1f4a9c7b2e8"
 # #277: `server.disabled_by_guard`, nullable, so lifting the private-engine URL switch can put back
 # exactly the rows it stopped and leave a server its owner had already turned off.
 GUARD_REVISION = "e3b7d1c9a4f2"
-# #197: `server.route_matrix_json`, the durable route matrix (#192's shape one dimension wider).
+# #197: the durable route matrix (#192's shape one dimension wider), first stored as
+# `server.route_matrix_json`.
 ROUTE_MATRIX_REVISION = "ab6d3f7c2e91"
 # #293: `deletionvault`, the encrypted identity an erasure destroys. A new table rather than a column,
 # which is why its revision creates a table through the skew-tolerant helpers (#257) instead of an
 # `add_column` — and why an upgrade onto it starts empty: nothing is kept until the next erasure.
 DELETION_VAULT_REVISION = "b7c1e4a9d2f5"
-HEAD_REVISION = DELETION_VAULT_REVISION
+# #332: `route_verdict`, one row per (server, route), replacing #197's JSON document (#308's answer). This
+# revision both creates the table and drops the column it backfilled from, so `downgrade` has to rebuild
+# the documents — the reason it is the one revision in this chain that carries a two-way data migration.
+ROUTE_VERDICT_REVISION = "c7e2b9d5a8f3"
+HEAD_REVISION = ROUTE_VERDICT_REVISION
 
 
 def _login(client: TestClient) -> None:
@@ -200,6 +205,8 @@ def test_the_migration_is_the_single_head_of_the_chain():
         "#197 did not extend #277's revision"
     assert revisions[DELETION_VAULT_REVISION] == ROUTE_MATRIX_REVISION, \
         "#293 did not extend #197's revision"
+    assert revisions[ROUTE_VERDICT_REVISION] == DELETION_VAULT_REVISION, \
+        "#332 did not extend #293's revision"
 
 
 def test_a_database_written_before_the_column_upgrades_to_rows_that_read_null(tmp_path):

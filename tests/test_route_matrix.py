@@ -24,9 +24,10 @@ Five things these tests pin:
   proven negative. The cold case is asserted at discovery level, because naming a cold id loads it.
 * **the cadence** — the battery rides the fingerprint gate, so an ordinary health cycle leaves the stored
   matrix alone and only a re-probe replaces it. No TTL, no clock.
-* **the storage** — one size-bounded JSON document, key-stable, `{}` meaning never probed, with the
-  evidence names, the probe stamp and the key caveat readable beside the verdicts. Discovery is the only
-  writer: a blob over the bound is logged and dropped, never written, and never fails the cycle.
+* **the storage** — one row per (server, route) (#332, answering #308), key-stable when reassembled, no
+  rows meaning never probed, with the evidence names, the probe stamp and the key caveat readable beside the
+  verdicts. Discovery is the only writer, through `store_matrix`; there is no size bound to refuse a
+  verdict, because a row cannot outgrow its own signal cap.
 * **the read surfaces** — `route_matrix` and its three qualifiers on every server response, refused as an
   input on create and PATCH (#239's no-pin rule), ignored with a warning on a config document, and
   absent from an export.
@@ -39,21 +40,26 @@ memory is still the authority for what an engine refused on a real request.
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import json
 import os
 import socket
 import threading
 import time
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
-import pytest
+import sqlalchemy as sa
 import uvicorn
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
 from fastapi.testclient import TestClient
+from sqlalchemy import Column, Integer, MetaData, String, Table, Text
+from sqlalchemy.schema import CreateTable
 from sqlmodel import SQLModel, select
 from structlog.testing import capture_logs
 
@@ -61,7 +67,7 @@ import test_nested_router as nr  # #139's router-shaped upstream mock is the con
 from llm_router.db import get_engine, get_session_factory
 from llm_router.engine_keys import encrypt_engine_key
 from llm_router.main import app as router_app
-from llm_router.models import ConnectMode, EngineType, Server, ShareScope, User
+from llm_router.models import ConnectMode, EngineType, RouteVerdict, Server, ShareScope, User
 from llm_router.proxy.protocols import ANTHROPIC, OPENAI, PROBE_CONTROL_PATH
 from llm_router.proxy.route_matrix import (
     GENERATION_FIELDS,
@@ -71,11 +77,15 @@ from llm_router.proxy.route_matrix import (
     ROUTE_LABELS,
     ROUTE_NAMES,
     ROUTES,
+    SOURCE_ORIGIN_ANSWER,
     SUPPORTED,
     UNMEASURED,
     UNSUPPORTED,
     absent_route_refusal,
     detect_routes,
+    document_from_rows,
+    load_matrices,
+    load_matrix,
     matrix_authenticated,
     matrix_badges,
     matrix_evidence,
@@ -86,6 +96,7 @@ from llm_router.proxy.route_matrix import (
     matrix_summary,
     matrix_view,
     route_proven_absent,
+    store_matrix,
     stored_matrix,
 )
 from llm_router.proxy.transport import build_client
@@ -94,8 +105,15 @@ from llm_router.security import hash_password
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
 REPO = Path(__file__).resolve().parents[1]
-PROBED = datetime(2026, 11, 2, 0, 0, 0)
+# Aware UTC: #332 stores the stamp as a column, and SQLModel's UTCDateTime refuses a naive datetime rather
+# than guessing which zone it meant. The stamp the card prints therefore carries the offset, and the
+# assertions below match on the date-time part, which is what an operator reads.
+PROBED = datetime(2026, 11, 2, 0, 0, 0, tzinfo=UTC)
 STAMP = PROBED.isoformat()
+# The revision that moved the matrix to rows, driven by its own `upgrade()`/`downgrade()` below. The id is
+# guarded for chain position in `tests/test_warm_gate_ledger.py`; here it is the file's name, because the
+# test imports the revision itself rather than trusting the app's model of it.
+VERDICT_REVISION_FILE = "c7e2b9d5a8f3_route_verdict_rows.py"
 
 CONTROL_BODY = "no such route"
 
@@ -656,19 +674,23 @@ def test_the_document_is_key_stable_and_covers_every_route():
     assert data["authenticated"] is False and data["probed_at"] is None
 
 
-def test_the_bound_is_enforced_rather_than_trusted():
-    """The registry is closed and small, so the bound is unreachable today — it exists so widening the
-    vocabulary cannot silently grow a blob that `eligibility` will one day parse per candidate."""
-    import llm_router.proxy.route_matrix as module
+def test_a_widened_vocabulary_is_no_longer_refused_by_a_size_bound():
+    """#332 removed `MAX_MATRIX_JSON_CHARS` with the stored blob it bounded (#308's answer).
 
-    real = module.MAX_MATRIX_JSON_CHARS
-    module.MAX_MATRIX_JSON_CHARS = 40
-    try:
-        with pytest.raises(ValueError, match="over the 40 char bound"):
-            matrix_json(dict.fromkeys(ROUTE_NAMES, SUPPORTED), {},
-                        authenticated=True, probed_at=None)
-    finally:
-        module.MAX_MATRIX_JSON_CHARS = real
+    The bound's failure mode was the reason: over it the serializer raised, discovery logged
+    `discovery_route_matrix_rejected` and wrote **nothing**, so widening the vocabulary silently cost a
+    machine its whole matrix — and after #330 that is a machine losing its load skips and its candidate
+    exclusions. Rows cannot grow past `MAX_SIGNALS_PER_ROUTE`, so nothing refuses a document any more.
+    """
+    wide = matrix_json(
+        dict.fromkeys(ROUTE_NAMES, SUPPORTED),
+        {name: [f"signal_{name}_{i}" * 40 for i in range(9)] for name in ROUTE_NAMES},
+        authenticated=True, probed_at=PROBED,
+    )
+    assert len(wide) > 4096, "the old bound is gone, not merely unenforced"
+    assert stored_matrix(wide) == dict.fromkeys(ROUTE_NAMES, SUPPORTED)
+    # Evidence is still capped per route — that bound is #197's and survives, because it bounds one row.
+    assert len(matrix_evidence(wide)["embeddings"]) == 3
 
 
 def test_an_unprobed_server_reads_as_unknown_and_not_as_a_row_of_refusals():
@@ -823,6 +845,294 @@ async def _row(server_id: int) -> Server:
         return await session.get(Server, server_id)
 
 
+# --------------------------------------------------------------------------- the rows (#332)
+async def _bare_server() -> int:
+    """A server row with no engine behind it: enough to hold verdict rows for the storage tests."""
+    engine = get_engine()
+    async with engine.begin() as conn:
+        await conn.run_sync(SQLModel.metadata.create_all)
+    factory = get_session_factory()
+    async with factory() as session:
+        srv = Server(
+            owner_id=await _owner_id(), name=f"rows-{uuid.uuid4().hex[:8]}",
+            connect_mode=ConnectMode.direct, engine_url="http://127.0.0.1:59996",
+            share_scope=ShareScope.owner,
+        )
+        session.add(srv)
+        await session.commit()
+        await session.refresh(srv)
+        return srv.id
+
+
+async def _store(server_id: int, verdicts: dict[str, str], signals: dict[str, list[str]],
+                 *, authenticated: bool, probed_at: datetime = PROBED) -> str:
+    """Write through the matrix's only writer and return what it assembled — the same value discovery
+    hands to the cycle's log line without reading the rows back."""
+    factory = get_session_factory()
+    async with factory() as session:
+        document = await store_matrix(
+            session, server_id, verdicts, signals,
+            authenticated=authenticated, probed_at=probed_at,
+        )
+        await session.commit()
+    return document
+
+
+async def _load(server_id: int) -> str:
+    factory = get_session_factory()
+    async with factory() as session:
+        return await load_matrix(session, server_id)
+
+
+def test_rows_read_back_as_the_document_the_column_used_to_hold():
+    """#332's behaviour guarantee, stated as byte-identity.
+
+    Every reader downstream — the card's view, the REST payload, dispatch's skip — parses text, so the
+    document reassembled from rows must be the document the column held for the same inputs. If this drifts,
+    the storage refactor has changed what an operator and a client see, which would make it a different
+    ticket.
+    """
+    verdicts = {"embeddings": SUPPORTED, "images": UNSUPPORTED, "responses": UNMEASURED}
+    signals = {
+        "embeddings": ["post_400", "options_405", "validation_names_input"],
+        "images": ["post_404", "route_absent_agreed_by_control"],
+    }
+    expected = matrix_json(verdicts, signals, authenticated=True, probed_at=PROBED)
+
+    async def _run():
+        sid = await _bare_server()
+        written = await _store(sid, verdicts, signals, authenticated=True)
+        assert written == expected, "store returns the document it wrote, without a read-back"
+        assert await _load(sid) == expected
+
+    asyncio.run(_run())
+
+
+def test_a_server_with_no_rows_reads_as_never_probed_and_the_batch_answers_every_id():
+    """No rows is an *absence*: nine `unmeasured` rows would be nine claims nobody measured (#239's rule,
+    which is why an empty document and an empty row set have to read the same way)."""
+    async def _run():
+        probed = await _bare_server()
+        blank = await _bare_server()
+        await _store(probed, {"embeddings": SUPPORTED}, {"embeddings": ["post_400"]},
+                     authenticated=True)
+        factory = get_session_factory()
+        async with factory() as session:
+            assert await load_matrix(session, blank) == "{}"
+            assert matrix_authenticated(await load_matrix(session, blank)) is None
+            docs = await load_matrices(session, [probed, blank])
+            assert set(docs) == {probed, blank}, "dispatch looks up a candidate without a KeyError branch"
+            assert stored_matrix(docs[blank]) == {}
+            assert stored_matrix(docs[probed])["embeddings"] == SUPPORTED
+            assert await load_matrices(session, []) == {}
+
+    asyncio.run(_run())
+
+
+def test_storing_replaces_every_row_so_a_dropped_route_cannot_keep_a_stale_supported():
+    """#197's "the battery's answer replaces the whole document" rule, carried onto rows: the second write
+    deletes rather than merges, so a surface the origin has since stopped mounting cannot keep a verdict
+    from an earlier cycle and there is no pin to preserve (#239)."""
+    async def _run():
+        sid = await _bare_server()
+        await _store(sid, {"embeddings": SUPPORTED, "images": SUPPORTED}, {}, authenticated=True)
+        await _store(sid, {"embeddings": SUPPORTED}, {}, authenticated=True)
+        factory = get_session_factory()
+        async with factory() as session:
+            rows = (
+                await session.exec(select(RouteVerdict).where(RouteVerdict.server_id == sid))
+            ).all()
+            assert len(rows) == len(ROUTE_NAMES), "one row per route, always — no half-written matrix"
+            assert {r.route for r in rows} == set(ROUTE_NAMES)
+            assert stored_matrix(await load_matrix(session, sid))["images"] == UNMEASURED
+            assert {r.source for r in rows} == {SOURCE_ORIGIN_ANSWER}, "#329's column, filled today"
+
+    asyncio.run(_run())
+
+
+def test_the_assembly_rules_the_readers_depend_on():
+    """The two facts that were per-document are per-row now, and the reassembly is what dispatch and the
+    card actually read (#332): any unkeyed row makes the whole matrix unauthenticated, because dispatch
+    requires True (#311) and a majority vote would let one keyed route authorise a skip on an unkeyed one;
+    the stamp is the **latest**, which is the honest answer to "when was this machine last asked" once
+    #329 lets one route's verdict come from the shipped table and another from the origin; and a row naming
+    a route this build does not know is dropped rather than reported (#66)."""
+    keyed = RouteVerdict(
+        server_id=1, route="embeddings", verdict=SUPPORTED, signals_json='["post_400"]',
+        probed_at=PROBED, authenticated=True,
+    )
+    unkeyed = RouteVerdict(
+        server_id=1, route="images", verdict=UNSUPPORTED, signals_json="[]",
+        probed_at=PROBED.replace(hour=9), authenticated=False,
+    )
+    assert matrix_authenticated(document_from_rows([keyed])) is True
+    assert matrix_authenticated(document_from_rows([keyed, unkeyed])) is False
+    assert matrix_probed_at(document_from_rows([keyed, unkeyed])) == PROBED.replace(hour=9).isoformat()
+    assert route_proven_absent(document_from_rows([unkeyed]), "/v1/images/generations") is False, \
+        "an unkeyed battery's refusal proves nothing to dispatch (#311)"
+
+    stranger = RouteVerdict(server_id=1, route="not_a_route", verdict=SUPPORTED, signals_json="[]")
+    assert stored_matrix(document_from_rows([keyed, unkeyed, stranger])) == {
+        "embeddings": SUPPORTED, "images": UNSUPPORTED
+    }, "an unknown route name is not a fact about the engine, and nothing pads the registry"
+    assert document_from_rows([]) == "{}"
+
+
+# --------------------------------------------------------------------------- the revision (#332)
+def _verdict_revision():
+    """The #332 revision as a module, so its own `upgrade()`/`downgrade()` can run over a real file."""
+    spec = importlib.util.spec_from_file_location(
+        "route_verdict_migration",
+        str(REPO / "packages" / "router" / "alembic" / "versions" / VERDICT_REVISION_FILE),
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _columns(engine, table: str) -> set[str]:
+    with engine.connect() as conn:
+        return {c["name"] for c in sa.inspect(conn).get_columns(table)}
+
+
+def _indexes(engine, table: str) -> set[str]:
+    with engine.connect() as conn:
+        return {i["name"] for i in sa.inspect(conn).get_indexes(table)}
+
+
+def _tables(engine) -> set[str]:
+    with engine.connect() as conn:
+        return {n.lower() for n in sa.inspect(conn).get_table_names()}
+
+
+def _stamp_of(value: str) -> datetime:
+    """A stored DATETIME read back as UTC: SQLite holds no offset, and `models.utcnow` documents that
+    a naive column value means UTC."""
+    parsed = datetime.fromisoformat(value)
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+
+
+def _rows(engine) -> list[tuple]:
+    with engine.connect() as conn:
+        return list(conn.execute(sa.text(
+            "SELECT server_id, route, verdict, signals_json, probed_at, authenticated, source "
+            "FROM route_verdict ORDER BY server_id, route"
+        )))
+
+
+def _documents(engine) -> dict[int, str]:
+    with engine.connect() as conn:
+        return {
+            int(row[0]): str(row[1])
+            for row in conn.execute(sa.text("SELECT id, route_matrix_json FROM server ORDER BY id"))
+        }
+
+
+def test_the_revision_backfills_rows_from_the_document_and_a_downgrade_rebuilds_it(tmp_path):
+    """The data half of #332, driven through Alembic's own operations over a real SQLite file.
+
+    Three servers, because each is a different claim the upgrade has to get right:
+
+    * a probed matrix becomes one row per route and comes back **byte-identical** on the way down — the
+      document is what the card, the REST payload and dispatch parse, so a round trip that rewrites it
+      would change what an operator sees without any code changing;
+    * an empty document is *never probed*: it produces no rows and, on the way down, `{}` again, so an
+      unprobed engine is not upgraded into nine `unmeasured` claims (#239's rule for protocols);
+    * a corrupt document produces nothing rather than a guessed set (#66's rule for a fact that cannot
+      be read), and the server keeps its other columns — the batched ALTER copies the table.
+
+    The upgrade then runs a second time over the downgraded file, because #257's helpers exist to make
+    that repeat safe rather than fatal.
+    """
+    probed = matrix_json(
+        {"embeddings": SUPPORTED, "images": UNSUPPORTED},
+        {"embeddings": ["post_400", "options_405", "extra_name", "another"]},
+        authenticated=False,
+        probed_at=PROBED,
+    )
+    legacy = Table(
+        "server", MetaData(),
+        Column("id", Integer, primary_key=True),
+        Column("name", String, nullable=False),
+        Column("route_matrix_json", Text, nullable=False),
+    )
+    engine = sa.create_engine(f"sqlite:///{tmp_path / 'verdicts.db'}")
+    with engine.begin() as conn:
+        conn.execute(CreateTable(legacy))
+        conn.execute(legacy.insert().values([
+            {"id": 1, "name": "probed", "route_matrix_json": probed},
+            {"id": 2, "name": "never-probed", "route_matrix_json": "{}"},
+            {"id": 3, "name": "corrupt", "route_matrix_json": "not json"},
+        ]))
+
+    module = _verdict_revision()
+    with engine.connect() as conn:
+        with Operations.context(MigrationContext.configure(conn)):
+            module.upgrade()
+        conn.commit()
+
+    assert "route_matrix_json" not in _columns(engine, "server"), "the column the rows came from survived"
+    assert _columns(engine, "server") >= {"id", "name"}, "the batched copy lost another column"
+    assert "ix_route_verdict_route_server" in _indexes(engine, "route_verdict"), \
+        "dispatch's read (#332 scope 4) needs route first, then server"
+
+    rows = _rows(engine)
+    assert {r[0] for r in rows} == {1}, "an empty or unreadable document must create no rows"
+    assert len(rows) == len(ROUTE_NAMES), "one row per route the document held"
+    by_route = {str(r[1]): r for r in rows}
+    assert by_route["embeddings"][2] == SUPPORTED and by_route["images"][2] == UNSUPPORTED
+    assert json.loads(by_route["embeddings"][3]) == ["another", "extra_name", "options_405"], \
+        "evidence names are stored sorted, as the module writes them — and the document was already " \
+        "capped at MAX_SIGNALS_PER_ROUTE, which the backfill carries rather than re-widening"
+    assert all(int(r[5]) == 0 for r in rows), "the document said unkeyed, so every row says so"
+    assert json.loads(by_route["images"][3]) == [], "a route the document gave no evidence for keeps none"
+    assert all(str(r[6]) == SOURCE_ORIGIN_ANSWER for r in rows), "#329's column, prefilled today"
+    assert _stamp_of(str(by_route["embeddings"][4])) == PROBED, "the probe stamp reached the rows"
+
+    # The reverse: a real reversal, not data loss.
+    with engine.connect() as conn:
+        with Operations.context(MigrationContext.configure(conn)):
+            module.downgrade()
+        conn.commit()
+
+    documents = _documents(engine)
+    assert documents[1] == probed, "the document rebuilt from rows is not the one the column held"
+    assert documents[2] == "{}" and documents[3] == "{}", "never-probed came back as never-probed"
+    assert "route_verdict" not in _tables(engine), "the downgrade left the table behind"
+
+    with engine.connect() as conn:
+        with Operations.context(MigrationContext.configure(conn)):
+            module.upgrade()
+        conn.commit()
+    assert len(_rows(engine)) == len(ROUTE_NAMES), "the same climb a second time does not carry the rows"
+    engine.dispose()
+
+
+def test_the_revision_is_safe_on_a_database_that_never_held_the_column(tmp_path):
+    """A file that never went through #197 — a hand-made schema, or one `create_all` forward-filled —
+    upgrades to an empty table rather than failing on a SELECT of a column that is not there (#257)."""
+    engine = sa.create_engine(f"sqlite:///{tmp_path / 'no-column.db'}")
+    minimal = Table(
+        "server", MetaData(),
+        Column("id", Integer, primary_key=True),
+        Column("name", String, nullable=False),
+    )
+    with engine.begin() as conn:
+        conn.execute(CreateTable(minimal))
+        conn.execute(minimal.insert().values(id=7, name="never-had-it"))
+
+    module = _verdict_revision()
+    with engine.connect() as conn:
+        with Operations.context(MigrationContext.configure(conn)):
+            module.upgrade()
+        conn.commit()
+
+    assert _rows(engine) == []
+    assert "ix_route_verdict_route_server" in _indexes(engine, "route_verdict")
+    engine.dispose()
+
+
 def test_discovery_proves_the_matrix_without_touching_a_model():
     """The whole battery on a real fingerprint cycle: every route answered, one request per probe path,
     and `/v1/chat/completions` never posted to (#192's inference-free rule, one dimension wider)."""
@@ -834,7 +1144,7 @@ def test_discovery_proves_the_matrix_without_touching_a_model():
         try:
             with capture_logs() as events:
                 assert await discover_server(sid)
-            raw = (await _row(sid)).route_matrix_json
+            raw = await _load(sid)
             assert stored_matrix(raw) == dict.fromkeys(ROUTE_NAMES, SUPPORTED), stored_matrix(raw)
             assert matrix_authenticated(raw) is False and matrix_probed_at(raw) is not None
             assert calls.get("POST /v1/chat/completions", 0) == 0, calls
@@ -882,49 +1192,24 @@ def test_an_ordinary_health_cycle_leaves_the_matrix_alone():
             probed = calls.get(f"POST {speech}", 0)
             assert probed == 1
 
-            factory = get_session_factory()
-            async with factory() as session:
-                s = await session.get(Server, sid)
-                s.route_matrix_json = json.dumps({"verdicts": {"embeddings": UNSUPPORTED},
-                                                  "authenticated": True, "probed_at": "earlier"})
-                session.add(s)
-                await session.commit()
+            # A sentinel written through the matrix's own writer, standing in for a stored answer: an
+            # ordinary health cycle must leave the rows exactly as they are, including their stamp.
+            await _store(sid, {"embeddings": UNSUPPORTED}, {}, authenticated=True, probed_at=PROBED)
 
             assert await discover_server(sid)
             assert calls.get(f"POST {speech}", 0) == probed, "the battery did not run again"
-            assert stored_matrix((await _row(sid)).route_matrix_json) == {"embeddings": UNSUPPORTED}, \
+            sentinel = await _load(sid)
+            assert stored_matrix(sentinel)["embeddings"] == UNSUPPORTED, \
                 "the sentinel stands in for a stored answer and an ordinary cycle must not rewrite it"
+            assert matrix_probed_at(sentinel) == PROBED.isoformat(), "and it must not re-stamp it either"
 
-            # A forced re-probe is the only thing that re-derives it — and it replaces the whole
-            # document, so a route the origin has since dropped cannot keep a stale `supported`.
+            # A forced re-probe is the only thing that re-derives it — and it replaces every row, so a
+            # route the origin has since dropped cannot keep a stale `supported`.
             assert await discover_server(sid, force_reprobe=True)
             assert calls.get(f"POST {speech}", 0) == probed + 1
-            assert stored_matrix((await _row(sid)).route_matrix_json) == dict.fromkeys(ROUTE_NAMES, SUPPORTED)
-            assert matrix_authenticated((await _row(sid)).route_matrix_json) is False
+            assert stored_matrix(await _load(sid)) == dict.fromkeys(ROUTE_NAMES, SUPPORTED)
+            assert matrix_authenticated(await _load(sid)) is False
         finally:
-            await _shutdown((server, task))
-
-    asyncio.run(_run())
-
-
-def test_a_matrix_over_the_bound_is_dropped_and_not_written():
-    """#298's shape: refuse the artifact, keep the server. A blob the serializer will not accept must
-    not become an exception that fails the cycle and degrades a healthy engine."""
-    import llm_router.proxy.route_matrix as module
-    from llm_router.proxy.discovery import discover_server
-
-    async def _run():
-        real = module.MAX_MATRIX_JSON_CHARS
-        module.MAX_MATRIX_JSON_CHARS = 40
-        server, task, sid, _ = await _serve(_validating_origin())
-        try:
-            with capture_logs() as events:
-                assert await discover_server(sid, force_reprobe=True)
-            assert (await _row(sid)).route_matrix_json == "{}"
-            rejected = [e for e in events if e.get("event") == "discovery_route_matrix_rejected"]
-            assert len(rejected) == 1 and "bound" in rejected[0]["error"]
-        finally:
-            module.MAX_MATRIX_JSON_CHARS = real
             await _shutdown((server, task))
 
     asyncio.run(_run())
@@ -946,7 +1231,7 @@ def test_a_nested_router_is_never_probed_for_routes():
                 assert not await discover_server(sid), "a refused nesting reports a failed discovery"
             assert (await _row(sid)).engine_type == EngineType.llm_router.value
             assert [e for e in events if e.get("event") == "discovery_nested_router"]
-            assert (await _row(sid)).route_matrix_json == "{}", "the battery must not have run"
+            assert await _load(sid) == "{}", "the battery must not have run"
             assert calls.get("POST /v1/embeddings", 0) == 0, calls
             assert not [e for e in events if e.get("event") == "discovery_route_matrix"]
         finally:
@@ -1165,14 +1450,30 @@ def test_the_refusal_names_the_servers_the_probe_ruled_out_and_the_refresh_that_
 
 
 def test_the_matrix_keeps_one_writer_now_that_routing_reads_it():
-    """#311 adds a reader and must add no writer: discovery's probe cycle is still the only place the
-    column is assigned, so a dispatch that skips a candidate cannot quietly rewrite a verdict (#239)."""
+    """#311 adds a reader and must add no writer: `route_matrix.py` is the only place that constructs a
+    verdict row, so a dispatch that skips a candidate cannot quietly rewrite a verdict (#239's rule, which
+    #332's move to rows has to keep guarding).
+
+    The guard used to grep for the column assignment. Now it greps for the row type, with two things it
+    deliberately does not count: the class definition in `models.py`, and `admin/cascade.py`'s delete on a
+    tombstone — a server that stops existing keeps no routing memory, which is a disappearance rather than
+    a write. The second half of this test pins that the delete is still there, so the exclusion cannot be
+    a blind spot for a writer that deletes and then writes.
+    """
+    def constructs(path: Path) -> bool:
+        return any(
+            "RouteVerdict(" in line and not line.lstrip().startswith("class ")
+            for line in path.read_text().splitlines()
+        )
+
     writers = sorted(
         str(path.relative_to(REPO))
         for path in (REPO / "packages" / "router" / "src" / "llm_router").rglob("*.py")
-        if ".route_matrix_json =" in path.read_text() or "route_matrix_json=" in path.read_text()
+        if constructs(path)
     )
-    assert writers == ["packages/router/src/llm_router/proxy/discovery.py"], writers
+    assert writers == ["packages/router/src/llm_router/proxy/route_matrix.py"], writers
+    cascade = (REPO / "packages" / "router" / "src" / "llm_router" / "admin" / "cascade.py").read_text()
+    assert "RouteVerdict" in cascade, "a deleted server must keep no verdict rows (#299, #292)"
 
 
 # --------------------------------------------------------------------------- the card's badge row
@@ -1210,13 +1511,15 @@ def test_the_card_badges_the_routes_the_probe_decided_and_says_what_it_could_not
     stamp = PROBED.isoformat()
     probed_name = f"matrixweb-probed-{uuid.uuid4().hex[:8]}"
     blank_name = f"matrixweb-blank-{uuid.uuid4().hex[:8]}"
-    blob = matrix_json(
-        {"embeddings": SUPPORTED, "images": UNSUPPORTED},
-        {"embeddings": ["post_400", "options_405", "validation_names_input"],
-         "images": ["post_404", "route_absent_agreed_by_control"]},
-        authenticated=False,
-        probed_at=PROBED,
-    )
+    verdicts = {"embeddings": SUPPORTED, "images": UNSUPPORTED}
+    evidence = {
+        "embeddings": ["post_400", "options_405", "validation_names_input"],
+        "images": ["post_404", "route_absent_agreed_by_control"],
+    }
+    # What the card must render, stated as the document #332 reassembles from the rows the seed writes
+    # below. Asserting against this rather than against the rows keeps the test about what an operator
+    # sees, which is the point of scope 7: the same inputs, the same badge row, before and after the move.
+    blob = matrix_json(verdicts, evidence, authenticated=False, probed_at=PROBED)
 
     async def _seed() -> int:
         engine = get_engine()
@@ -1234,7 +1537,7 @@ def test_the_card_badges_the_routes_the_probe_decided_and_says_what_it_could_not
             # that a grantee sees the route nothing, not how someone else's engine is deployed.
             live = Server(
                 owner_id=owner.id, name=probed_name, connect_mode=ConnectMode.direct,
-                engine_url=engine_url, share_scope=ShareScope.all, route_matrix_json=blob,
+                engine_url=engine_url, share_scope=ShareScope.all,
             )
             blank = Server(
                 owner_id=owner.id, name=blank_name, connect_mode=ConnectMode.direct,
@@ -1244,6 +1547,11 @@ def test_the_card_badges_the_routes_the_probe_decided_and_says_what_it_could_not
             session.add(blank)
             await session.commit()
             await session.refresh(live)
+            # Seeded through the matrix's own writer, because that is the only way verdict rows exist.
+            await store_matrix(
+                session, live.id, verdicts, evidence, authenticated=False, probed_at=PROBED
+            )
+            await session.commit()
             return live.id
 
     server_id = asyncio.run(_seed())
@@ -1251,7 +1559,7 @@ def test_the_card_badges_the_routes_the_probe_decided_and_says_what_it_could_not
     async def _stored() -> str:
         factory = get_session_factory()
         async with factory() as session:
-            return (await session.get(Server, server_id)).route_matrix_json
+            return await load_matrix(session, server_id)
 
     with TestClient(router_app) as client:
         _login_as(client, owner_name, owner_pass)
@@ -1275,7 +1583,7 @@ def test_the_card_badges_the_routes_the_probe_decided_and_says_what_it_could_not
         assert "The route probe has never run" in blank
         assert 'class="tag tag-supported"' not in blank, "an absence must not badge as a verdict"
 
-        # Nothing on the page writes the column: no field, and a crafted POST binds to nothing (#239's
+        # Nothing on the page writes the rows: no field, and a crafted POST binds to nothing (#239's
         # shape, generalised).
         assert 'name="route_matrix"' not in page
         csrf = client.cookies.get("lr_csrf")

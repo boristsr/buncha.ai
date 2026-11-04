@@ -19,6 +19,11 @@ ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
 # Unused port: direct discovery probes it and fails fast, so a fresh direct server has 0 models.
 DEAD_ENGINE = "http://127.0.0.1:59999"
+# #332: `_to_out` takes the matrix document as a required argument, because a caller that never loaded the
+# verdict rows would otherwise report a probed engine as never probed. These tests are about the routable
+# rule, so every row here is the never-probed document — `{}` is what a server with no verdict rows reads
+# as (#239's rule), and the matrix itself is asserted in `tests/test_route_matrix.py`.
+NEVER_PROBED = "{}"
 
 
 def _login(client: TestClient) -> None:
@@ -49,32 +54,32 @@ def test_routable_rule(monkeypatch):
 
     # Tunnel: live only with an online agent connection.
     assert srv._to_out(_mk(1, ConnectMode.tunnel, ServerStatus.online), 3,
-                       owner_active=True).routable is True
+                       owner_active=True, route_matrix=NEVER_PROBED).routable is True
     assert srv._to_out(_mk(2, ConnectMode.tunnel, ServerStatus.online), 3,
-                       owner_active=True).routable is False  # no connection
+                       owner_active=True, route_matrix=NEVER_PROBED).routable is False  # no connection
 
     # Direct: live unless degraded (no tunnel connection involved).
     assert srv._to_out(_mk(3, ConnectMode.direct, ServerStatus.online), 1,
-                       owner_active=True).routable is True
+                       owner_active=True, route_matrix=NEVER_PROBED).routable is True
     assert srv._to_out(_mk(3, ConnectMode.direct, ServerStatus.offline), 1,
-                       owner_active=True).routable is True  # direct is live unless degraded
+                       owner_active=True, route_matrix=NEVER_PROBED).routable is True  # direct is live unless degraded
     assert srv._to_out(_mk(3, ConnectMode.direct, ServerStatus.degraded), 1,
-                       owner_active=True).routable is False
+                       owner_active=True, route_matrix=NEVER_PROBED).routable is False
 
     # Disabled, model-less, or tombstoned servers are never routable.
     assert srv._to_out(_mk(1, ConnectMode.tunnel, ServerStatus.online, enabled=False), 3,
-                       owner_active=True).routable is False
+                       owner_active=True, route_matrix=NEVER_PROBED).routable is False
     assert srv._to_out(_mk(1, ConnectMode.tunnel, ServerStatus.online), 0,
-                       owner_active=True).routable is False
+                       owner_active=True, route_matrix=NEVER_PROBED).routable is False
     assert srv._to_out(_mk(1, ConnectMode.tunnel, ServerStatus.online, deleted=True), 3,
-                       owner_active=True).routable is False
+                       owner_active=True, route_matrix=NEVER_PROBED).routable is False
 
     # #292: a parked owner is the reason a row that reads enabled, online and modelled serves nothing.
     # `owner_active` is a required argument precisely so this cannot default to a yes.
     assert srv._to_out(_mk(1, ConnectMode.tunnel, ServerStatus.online), 3,
-                       owner_active=False).routable is False
+                       owner_active=False, route_matrix=NEVER_PROBED).routable is False
     assert srv._to_out(_mk(3, ConnectMode.direct, ServerStatus.online), 1,
-                       owner_active=False).routable is False
+                       owner_active=False, route_matrix=NEVER_PROBED).routable is False
 
 
 # --------------------------------------------------------------------------- REST surface

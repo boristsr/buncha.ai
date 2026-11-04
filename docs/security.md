@@ -967,9 +967,9 @@ copied deliberately:
   (which include a schema *field name* such as `validation_names_input`), whether a key was present, and
   the model id the battery named if any (#310) — an id the engine advertised itself and the Models page
   already shows, so it is a fact about the host and not a credential. It never logs the engine key, a
-  response body, or the URL. A matrix that exceeded its 4 KiB bound is logged as
-  `discovery_route_matrix_rejected` and not written; the blob itself holds verdicts and signal names, so
-  there is nothing in it worth redacting.
+  response body, or the URL. What is stored is one row per (server, route) since **#332** — a verdict and
+  its evidence names, nothing from the engine's reply — and a row cannot outgrow its own three-name
+  evidence cap, so there is no artifact-level bound left to exceed and nothing in it worth redacting.
 * **Nobody can write a verdict about someone else's engine.** The matrix is read-only, discovery is its
   only writer, a create or `PATCH` naming `route_matrix` is 422, and a config entry naming it is ignored
   with `config_server_route_matrix_ignored`. That closes the gap an operator pin would have opened: an
