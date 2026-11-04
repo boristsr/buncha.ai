@@ -83,6 +83,13 @@ replacement and revoke the old row.
 - Mint with `POST /admin/api/v1/tokens` (`admin/api.py:50-83`). `expires_in_days` is optional —
   omit it and the token never expires. `user_id` mints a token that acts as **another** user and is
   admin-only (#60, the dedicated-operator least-privilege pattern); `created_by` records the minter.
+- Minting is a create, so a **deactivated account cannot mint** (#292, and #356 for this route):
+  `POST /tokens` takes `require_active_account` and answers `403` with the standard suspension
+  sentence, whether the caller is minting for itself or an admin is minting for a parked target.
+  Revoking is the other half of the posture and stays open — `DELETE /tokens/{id}` takes
+  `require_user`, so an account that is suspended can still cut a credential it no longer wants.
+  Tokens minted *before* the suspension keep resolving (#292's rule: a suspension retires nothing);
+  it is the accumulation of new ones that stops.
 - Expiry is enforced at auth: an expired token is rejected, and like any bad Bearer header it does
   not fall back to the cookie (`auth/deps.py:36-58`). `last_used_at` is updated on use.
 - `GET /tokens` lists **your own** tokens; `DELETE /tokens/{id}` is owner-or-admin and deletes the

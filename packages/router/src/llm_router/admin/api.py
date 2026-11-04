@@ -15,7 +15,7 @@ from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..auth.account_state import account_may_route
-from ..auth.deps import require_admin, require_user
+from ..auth.deps import require_active_account, require_admin, require_user
 from ..auth.session_epoch import bump_session_epoch, current_epoch
 from ..auth.tokens import generate_admin_token, hash_token
 from ..db import session_scope
@@ -77,7 +77,7 @@ async def me(user: User = Depends(require_user)) -> MeOut:
 @router.post("/tokens", response_model=TokenCreated, status_code=201)
 async def create_token(
     payload: TokenCreate,
-    user: User = Depends(require_user),
+    user: User = Depends(require_active_account),
     db: AsyncSession = Depends(session_scope),
 ) -> TokenCreated:
     """Mint an admin API token — the bearer credential an agent or script calls this API with.
@@ -87,6 +87,12 @@ async def create_token(
     metadata only. `expires_in_days` (#60, 1–3650) sets a hard expiry; an expired token is rejected
     at auth rather than quietly kept, so a time-boxed operator token is the safest way to hand the
     router to an agent. Omit it and the token lasts until revoked.
+
+    A **deactivated caller is refused with 403** (#292, and #356 for this route specifically):
+    minting is creating, and the gate here is the same `require_active_account` every other mint
+    route takes, so the sentence the caller reads is the one that already describes their account
+    rather than a surface that disagrees with it. Revoking is the other half of the posture and
+    stays open — see :func:`revoke_token`.
 
     `user_id` mints the token **for another account** (#60's least-privilege operator pattern): the
     token then acts as that user, while `created_by` records who minted it. Only an admin may do
@@ -187,6 +193,11 @@ async def revoke_token(
     request — there is no credential cache on this path — so the cut is immediate, not bounded by a
     TTL. Revoking the token you are calling with works and locks that token out; a browser session
     cookie is a separate credential and survives it (#247's session epoch is the lever for that).
+
+    This route takes `require_user`, not `require_active_account` (#356, deliberately): a suspended
+    account keeps the levers that *reduce* its exposure, and revoking a credential is the one it
+    needs most while parked. `auth/deps.py` says the same about its session, and the keys page
+    already keeps revoke for the same reason. Minting refuses, revoking does not.
     """
     record = await db.get(AdminApiToken, token_id)
     if record is None or (record.user_id != user.id and not user.is_admin):

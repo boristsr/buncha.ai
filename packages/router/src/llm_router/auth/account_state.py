@@ -12,9 +12,9 @@ gates that *produce* work:
   still held by somebody's agent, and cannot delete its own data (#294 needs this to be reachable at
   all).
 - **Writes answer state.** Anything that creates a new thing — a server, a client key, a virtual
-  profile, a fresh tunnel credential — or puts a machine back into rotation refuses, with one
-  sentence naming the account's state and what it may still do. A disabled account cannot
-  re-enable itself either: only an administrator clears the flag.
+  profile, an admin API token, a fresh tunnel credential — or puts a machine back into rotation
+  refuses, with one sentence naming the account's state and what it may still do. A disabled account
+  cannot re-enable itself either: only an administrator clears the flag.
 - **Routing answers state, as a gate rather than a write.** See ``proxy.eligibility``: a server is
   routable while its owner is live *and* it is enabled. Nothing is flipped on the server rows, so
   reactivating the account restores exactly what its owner had enabled and leaves the servers they
@@ -36,9 +36,9 @@ from ..models import User
 # locked out" and "you can still look after your own machines".
 DISABLED_ACCOUNT_REFUSAL = (
     "Your account is deactivated (#292). You can still edit, hide, disable, revoke and delete what "
-    "you own, but you cannot create servers, client keys or virtual profiles, issue a new tunnel "
-    "credential, or put a server back into rotation — and you cannot reactivate the account: an "
-    "administrator has to do that."
+    "you own, but you cannot create servers, client keys, virtual profiles or admin API tokens, "
+    "issue a new tunnel credential, or put a server back into rotation — and you cannot reactivate "
+    "the account: an administrator has to do that."
 )
 
 # The other half of the same suspension: administrative authority is the router's, not the

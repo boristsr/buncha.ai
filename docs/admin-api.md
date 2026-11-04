@@ -150,7 +150,8 @@ curl -s -H "Authorization: Bearer $ADMIN_TOKEN" "$BASE/admin/api/v1/me"
 
 It answers for a **deactivated** account too (#292) — identity is what a suspension keeps, and this
 route reports only who the caller is. What such a caller loses is stated at each write: `403` on
-creating a server, key, profile or tunnel credential, `403` on administrative routes, and its client
+creating a server, key, profile, admin API token or tunnel credential, `403` on administrative
+routes, and its client
 keys answer `401` on `/v1`. A **deleted** account answers `401` here, because deletion is what makes a
 credential inert.
 
@@ -1319,7 +1320,8 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   suspended account signs in, sees its Servers/Keys/Virtual/Params/Costs/Profile pages with a banner
   naming what the suspension stops, and keeps editing, hiding, disabling, revoking and deleting what
   it owns, including revoking a tunnel token an agent still holds. Creating anything is refused
-  `403`: a server, a client key, a virtual profile, a regenerated tunnel credential, enabling a
+  `403`: a server, a client key, a virtual profile, an admin API token (#356), a regenerated tunnel
+  credential, enabling a
   server (REST `/enable`, the PATCH `enabled` field, the SSR Enable form — the enable guard stays, so
   whoever suspended the account cannot keep its fleet running through the switch). A suspended admin
   keeps its own pages and loses Users and Settings (`403`), which is safe because the last-active-admin

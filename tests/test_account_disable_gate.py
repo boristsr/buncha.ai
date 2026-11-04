@@ -13,9 +13,10 @@ off from one the suspension had switched off (#194 says an enable belongs to the
   their own when the account is reactivated, with the servers the owner switched off still off.
 * **Authentication answers identity, not state** (`auth/account_state.py`): a suspended account signs
   in and keeps its admin token resolving, while `deleted_at` becomes the credential-inert rule.
-* **Writes answer state** — a server, a client key, a virtual profile, a fresh tunnel credential, an
-  enable, and administrative authority all refuse, in one sentence on both surfaces. Editing, hiding,
-  disabling, revoking and deleting stay open: that recourse is why the door stays unlocked.
+* **Writes answer state** — a server, a client key, a virtual profile, an admin API token (#356), a
+  fresh tunnel credential, an enable, and administrative authority all refuse, in one sentence on both
+  surfaces. Editing, hiding, disabling, revoking and deleting stay open: that recourse is why the door
+  stays unlocked.
 * **The router stops dialling** a parked owner's engines, without advancing their offline backoff
   (#32), and both refresh surfaces answer 403 rather than claiming an unreachable engine.
 * **The act is recorded and announced** (#243 D, `accountedit.kind`), one event per account rather
@@ -647,6 +648,38 @@ def test_a_parked_account_cannot_be_handed_a_new_admin_token():
         ).status_code == 404
 
 
+def test_a_parked_account_cannot_mint_an_admin_token_for_itself():
+    """#356: `POST /tokens` took `require_user` while every other mint route took
+    `require_active_account`, so the one account that is refused everywhere else could still add an
+    unlimited number of fresh, non-expiring bearer credentials to its own parked row — and the sentence
+    it was reading claimed the opposite. Minting is a create, so the gate is now the same dependency,
+    stating the same sentence on both surfaces. Revoking stays open, which is the half below."""
+    name = f"gate-self-mint-{uuid.uuid4().hex[:8]}"
+    uid = _create_user(name)
+    token = _token_for(uid)
+    _set_state(uid, active=False)
+
+    with TestClient(app) as c:
+        c.headers["Authorization"] = f"Bearer {token}"
+        assert c.get("/admin/api/v1/me").status_code == 200, \
+            "identity is not what this gate takes — the parked account still knows who it is"
+        r = c.post("/admin/api/v1/tokens", json={"name": "again"})
+        assert r.status_code == 403, r.text
+        assert r.json()["detail"] == DISABLED_ACCOUNT_REFUSAL, \
+            "one sentence for a parked account, not a surface that disagrees with the rest"
+
+    with TestClient(app) as c:
+        _login(c, name, USER_PASS)
+        assert c.post("/admin/api/v1/tokens", json={"name": "again"}).status_code == 403
+        # The asymmetry is the posture: revoke is the lever a parked account keeps (#292's rule, and
+        # `auth/deps.py` says so about its session). If this ever 403s, a suspended account is left
+        # holding credentials it cannot cut.
+        mine = c.get("/admin/api/v1/tokens").json()
+        assert mine, "the token minted while live is still listed"
+        assert c.delete(f"/admin/api/v1/tokens/{mine[0]['id']}").status_code == 204
+        assert _me_status(token) == 401, "cutting it is immediate, parked or not"
+
+
 # --------------------------------------------------------------------------- the router stops dialling
 def test_the_health_cycle_skips_a_parked_owner_without_advancing_its_backoff():
     """#32's backoff belongs to an engine's unavailability. A suspension says nothing about the
@@ -991,6 +1024,8 @@ def test_the_refusal_sentences_name_the_ticket_and_the_recourse():
     for sentence in (DISABLED_ACCOUNT_REFUSAL, DISABLED_ADMIN_REFUSAL):
         assert "#292" in sentence
     assert "edit, hide, disable, revoke and delete" in DISABLED_ACCOUNT_REFUSAL
+    assert "admin API tokens" in DISABLED_ACCOUNT_REFUSAL, \
+        "#356: the sentence has to name this mint too, or an account reading it still believes one door is open"
     assert "administrator" in DISABLED_ACCOUNT_REFUSAL
     assert "administrative authority is suspended" in DISABLED_ADMIN_REFUSAL
 
@@ -1016,3 +1051,9 @@ def test_the_documented_rules_match_the_code():
     assert "account_disabled" in admin_api and "account_enabled" in admin_api
     # A parked target is refused a mint rather than given a credential it cannot use.
     assert "403` (#292)" in admin_api
+    # #356's asymmetry, stated where an operator reads it: minting refuses, revoking does not.
+    auth_doc = (root / "docs" / "authentication.md").read_text(encoding="utf-8")
+    assert "deactivated account cannot mint" in " ".join(auth_doc.split())
+    assert "`DELETE /tokens/{id}` takes\n  `require_user`" in auth_doc or "require_user" in auth_doc
+    assert "Creating a server, minting a client key, creating a virtual profile, minting an admin API token" \
+        in security, "the security table's refusal list must name this mint (#356)"
