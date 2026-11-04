@@ -412,18 +412,30 @@ gate that refuses a tag nobody has yet produced would be written against a versi
    *last release's* head succeeds — and that failure appears in someone's deployment, after the tag
    exists, where the schema gate refuses to boot and names the revision in the database, the revision
    this build needs, and the command to run.
-3. **Run the gate on the release commit.** `make check` — lint, mypy, ty, then the full suite. The
+3. **Refresh the shipped support matrix (#329).** The router ships what each engine family mounts at each
+   version this project has measured, and a release is the only moment that table can move. Re-run the
+   route battery against the machines you own at the versions they now run
+   (`scripts/loadtest/probe` and `POST /admin/api/v1/servers/{id}/refresh` both re-ask), and add a
+   `KnownBand` for each answer under the family's adapter in `proxy/engines/` — the version it was measured
+   at, the host and date in its `evidence`, one entry per registry route, and `None` for every surface the
+   battery could not decide. Do **not** widen an existing band to cover a build nobody asked: a band scoped
+   past its measurement is the claim #330 refuses to let cost a machine its traffic, and the fail-open
+   answer for an unknown version is a full battery, not a guess. A family whose version the router cannot
+   read (LM Studio today, #358) keeps its `RouteKnowledge(reason=…)` and pays the battery until it has a
+   version to scope a band to. `tests/test_route_knowledge.py` holds these rules, including that every
+   family states a position and that no band ever skips a dispatch it has not earned.
+4. **Run the gate on the release commit.** `make check` — lint, mypy, ty, then the full suite. The
    suite carries a live-pass exception: several tickets stay open with `needs-more-testing` because
    their check needs real hardware (a loaded model on a single-model machine, `secprobe` against a
    deployment). Name in the release notes which of those the release ships unverified rather than
    implying the suite covered them.
-4. **Run the documentation currency pass** — the subsection above, over the release's diff: the guards,
+5. **Run the documentation currency pass** — the subsection above, over the release's diff: the guards,
    then `scripts/docwriter` on the interface prose the release touched, then reading the prose it
    changed. This is #109's recurring review, and a release is the moment an operator reads the docs.
-5. **Tag, then build the images.** `git tag -a vX.Y.Z` on the commit that passed steps 3 and 4, push it,
+6. **Tag, then build the images.** `git tag -a vX.Y.Z` on the commit that passed steps 4 and 5, push it,
    then build and publish `Dockerfile.router` and `Dockerfile.agent` (`docs/deployment.md` §1 and §5).
    Images built from a different commit than the tag make the version in the footer a claim about code
    nobody shipped.
-6. **Say what changed.** Release notes written from the milestone's tickets, and the tickets themselves
+7. **Say what changed.** Release notes written from the milestone's tickets, and the tickets themselves
    carry the commit hash and `done`. A release whose notes are a file diff is a release nobody can
    upgrade against.

@@ -220,7 +220,13 @@
                because a wrong refusal takes a working host out of routing). Each badge's tooltip carries
                its own evidence and probe stamp, so an operator can see how a verdict was reached without
                shell access; the engine-key caveat is in there too, because an unkeyed probe reads a keyed
-               engine's mounted routes as auth refusals and under-reports them. #}
+               engine's mounted routes as auth refusals and under-reports them.
+               #329: a badge the router settled from its shipped support matrix, rather than from this
+               engine's answer, is labelled `(known)` and its tooltip says so in the first sentence. One tag
+               per route survives that distinction by suffix rather than by a second row of tags, because
+               the row's job is still to answer "can this host do speech?" at a glance (#219), and the
+               settings paragraph below names every shipped verdict by name. `known` and not `assumed`:
+               the claim was measured, on a build of this family — what it is not is *this* engine's word. #}
             {% if matrix and matrix.probed %}
               {% for badge in matrix.badges %}
                 <span class="tag {{ 'tag-supported' if badge.verdict == 'supported' else 'tag-refused' }}" title="{{ badge.title }}">{{ badge.label }}</span>

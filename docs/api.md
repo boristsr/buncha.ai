@@ -392,10 +392,17 @@ resident (#310) — and stores the answer per server as its **route matrix**:
 each with the signals that reached it. It is stored as one row per server and route (#332), which is what
 lets a verdict carry its own source (#329) and lets one request read the whole candidate set in a single
 query. `unmeasured` is what an engine that was not asked, or a probe that could not decide, reports — never
-a refusal. Dispatch consults it in one place only (#311): a candidate
-whose stored verdict for this path is `unsupported` is passed over before its slot is taken, so a cold
+a refusal. Part of that matrix can be answered **without asking** (#329): the router ships what each engine
+family mounts at each version it has measured on a real machine, applies it the moment the engine is
+fingerprinted as that family and version, and dials only the rest. A shipped verdict reports its source as
+`known-by-version` rather than `origin-answer`, so nothing downstream has to trust a sentence on the card
+to tell the two apart. Dispatch consults the matrix in one place only (#311), and only where the origin
+itself answered: a candidate
+whose stored verdict for this path is `unsupported` **and whose verdict came from this engine** is passed
+over before its slot is taken, so a cold
 model is not loaded and no warm-up probe is spent on a route the origin has already proven absent — see
-the refusal wording above for what the client sees when that leaves nothing. Everything else still runs
+the refusal wording above for what the client sees when that leaves nothing. A shipped verdict is not such
+a verdict yet (#329's boundary; **#330** decides whether it becomes one). Everything else still runs
 on the in-process memory below, which stays the authority for what an engine refused on a real request.
 
 Because a remembered gap is skipped before the candidate's slot is taken, that candidate logs

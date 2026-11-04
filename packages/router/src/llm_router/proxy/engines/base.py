@@ -19,10 +19,17 @@ Adapters are stateless and one instance per class is created at registration. Th
 per-cycle ``ProbeCache`` dedupes native GETs across adapters: it reproduces today's
 combined ``/health`` probe (Strata / oMLX read the same response) with no extra HTTP calls,
 and the previous probe chain is reproduced exactly through ``priority`` ordering.
+
+``route_knowledge`` is the third kind of family knowledge (#329): what the router *ships*
+about which routed surfaces the family mounts, per measured version band, so discovery can
+settle those surfaces without dialing them. It is stated per family, never defaulted — a
+family that ships nothing says so with a reason, which is what stops a new adapter module
+from inheriting silence (#329's scope 7).
 """
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+import re
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import ClassVar
 
@@ -50,6 +57,117 @@ class Match:
     """An adapter's claim on the endpoint, carrying the engine version when the probe had one."""
 
     version: str | None = None
+
+
+# --------------------------------------------------------------------------- shipped route knowledge (#329)
+# What the router knows about an engine family *before* asking it anything. This is curated data, not
+# a learning mechanism: the maintainer's instruction on 2026-11-04 was that identifying a build already
+# answers most of #197's battery, so the battery should dial only what is left. The three rules the data
+# obeys, each of which is a test in `tests/test_route_knowledge.py`:
+#
+# * a band is scoped to the versions it was **measured at**, never to "everything up to" one — an engine
+#   newer than every band matches nothing and keeps its full battery (#329's scope 4, and the fail-open
+#   direction #330's routing authority depends on, because a wrong `unsupported` removes a working host);
+# * a claim states the machine, version and date it came from, so a shipped verdict is auditable rather
+#   than folklore;
+# * every routed surface appears in every band, with ``None`` where nothing was measured, so adding a
+#   route to the registry cannot slip past the table (#329's scope 7).
+#
+# Verdicts are spelled as *mounted / not mounted* rather than as ``supported`` / ``unsupported``: this
+# package cannot import ``proxy.route_matrix`` (the matrix imports these adapters, so the dependency runs
+# the other way), and a second vocabulary spelled slightly differently here would drift from the one the
+# card, the payload and routing read.
+def version_parts(value: str | None) -> tuple[int, ...] | None:
+    """A version string as dotted integer parts for band comparison; None when it is not one.
+
+    Deliberately strict: `0.7.2` reads as ``(0, 7, 2)`` and `0.7.2.post1`, `0.7.2rc1` and `0.7.2+cu124`
+    read as None. A suffixed build is a build nobody measured, and the direction that is safe to get
+    wrong is the one that spends a few extra probes rather than the one that assumes a route away.
+    None is also what an engine that publishes no version gives — LM Studio, #358 — and it matches no
+    band, because an assumption has to be scoped to something.
+    """
+    if not value:
+        return None
+    text = value.strip()
+    if not re.fullmatch(r"\d+(?:\.\d+)*", text):
+        return None
+    return tuple(int(part) for part in text.split("."))
+
+
+def _aligned(left: tuple[int, ...], right: tuple[int, ...]) -> tuple[tuple[int, ...], tuple[int, ...]]:
+    """Two version tuples padded to equal length, so `(0, 7)` and `(0, 7, 0)` compare as equal.
+
+    Engines disagree about whether to write a trailing `.0`; a band must not miss a build over a digit
+    nobody meant. Padding on the right only, because an omitted part means "the first of that series".
+    """
+    width = max(len(left), len(right))
+    return left + (0,) * (width - len(left)), right + (0,) * (width - len(right))
+
+
+@dataclass(frozen=True)
+class RouteClaim:
+    """One routed surface at one version: whether the family mounts it, and the sentence saying so.
+
+    ``proof`` is stored as the route's evidence, so the card's tooltip answers "how do you know?" for a
+    shipped verdict exactly as it does for a probed one (#140's discipline) — and it is what an operator
+    re-checks when a verdict turns out to be wrong about their machine.
+    """
+
+    mounted: bool
+    proof: str
+
+
+@dataclass(frozen=True)
+class KnownBand:
+    """What a family mounts across one inclusive range of its versions.
+
+    The bands this router ships are exact — ``since == until`` — because that is the only claim the
+    fleet can support: each one came from a battery run against one build. A range would be a claim
+    about every build between two measured ones, which is the shape #330 refuses to let cost a machine
+    its traffic. The range form exists so a band measured across several builds can be written later
+    without changing the matching code.
+
+    ``routes`` must carry every name in the matrix's registry; ``None`` means "not measured here", which
+    leaves that surface to the battery rather than making it a silent refusal.
+    """
+
+    since: str
+    until: str
+    routes: Mapping[str, RouteClaim | None]
+    evidence: tuple[str, ...] = ()
+
+    def covers(self, version: str | None) -> bool:
+        """True when this band was measured at the engine's version; False for anything it has not seen.
+
+        A version the parser refuses, a band whose bounds the parser refuses, and a version outside the
+        range all answer False: the table contributes nothing rather than guessing (#329's scope 4).
+        """
+        parts = version_parts(version)
+        low, high = version_parts(self.since), version_parts(self.until)
+        if parts is None or low is None or high is None:
+            return False
+        measured, floor = _aligned(parts, low)
+        at_ceiling, ceiling = _aligned(parts, high)
+        return floor <= measured and at_ceiling <= ceiling
+
+    def settled(self) -> dict[str, RouteClaim]:
+        """The surfaces this band actually answers, with ``None`` entries left out."""
+        return {name: claim for name, claim in self.routes.items() if claim is not None}
+
+
+@dataclass(frozen=True)
+class RouteKnowledge:
+    """A family's shipped position: the bands it has measured, or why it has shipped none.
+
+    ``reason`` is required when there are no bands, and the completeness test asserts it. It is not
+    decoration: "LM Studio publishes no version, so a band cannot be scoped to one" (#358) and "its
+    embeddings route is a launch flag, which is a fact about a deployment and never about a family"
+    (#329's scope 5) are different reasons, and the next person has to be able to tell them apart
+    without re-deriving either.
+    """
+
+    bands: tuple[KnownBand, ...] = ()
+    reason: str | None = None
 
 
 class ProbeCache:
@@ -169,6 +287,11 @@ class EngineAdapter:
     # True when enrichment fans out one request per model, so discovery bounds the fan-out
     # to the models it has not cached yet instead of the full advertised set (Ollama /api/show).
     enrich_fanout: ClassVar[bool] = False
+    # What this router ships about this family's routed surfaces (#329). ``None`` means the family has
+    # not stated a position at all — which is not the same as stating that nothing is known, and
+    # `tests/test_route_knowledge.py` fails an adapter that leaves it unset. A family that knows nothing
+    # says so with `RouteKnowledge(reason=...)`.
+    route_knowledge: ClassVar[RouteKnowledge | None] = None
 
     async def detect(self, probe: ProbeCache, model_entries: list) -> Match | None:
         """Claim the endpoint with this family's native probes; None defers to the next adapter."""
@@ -266,6 +389,52 @@ def enrichable_engines() -> set[str]:
 def state_engines() -> set[str]:
     """Engine values whose adapter defines ``load_state``."""
     return {a.engine.value for a in _REGISTRY if publishes_state(a)}
+
+
+def states_knowledge(adapter: EngineAdapter) -> bool:
+    """True when the family has stated a route-knowledge position (#329's completeness guard).
+
+    Identity comparison, like the two above: an empty ``RouteKnowledge`` is a statement that nothing
+    ships, while ``None`` is the absence of any statement, and the guard is only worth having if it can
+    tell those apart.
+    """
+    return adapter.route_knowledge is not None
+
+
+def knowledgeable_engines() -> set[str]:
+    """Engine values whose adapter has stated a position — derived, never a hand-maintained list.
+
+    A family with two claims (Strata's metrics-only fallback) appears once, because the statement lives
+    on the primary adapter that :func:`adapter_for` resolves to.
+    """
+    return {a.engine.value for a in _REGISTRY if states_knowledge(a)}
+
+
+def family_knowledge(engine_value: str | None) -> RouteKnowledge | None:
+    """What the router ships about a family, read through the adapter that owns it (#329).
+
+    ``None`` means the family has not stated a position, which the completeness test treats as a
+    failure rather than as "nothing known".
+    """
+    adapter = adapter_for(engine_value)
+    return None if adapter is None else adapter.route_knowledge
+
+
+def routes_known_at(engine_value: str | None, version: str | None) -> KnownBand | None:
+    """The shipped band covering this family at this version; None when nothing applies.
+
+    Unknown family, no stated position, no readable version, and a version past every band all answer
+    None, and the caller then asks the engine everything (#329's scope 4). That is the only direction it
+    is safe to get wrong: an extra probe costs a request, a stale refusal costs a working host its
+    traffic (#64's rule that a wrong ``unsupported`` is never worth guessing at).
+    """
+    knowledge = family_knowledge(engine_value)
+    if knowledge is None:
+        return None
+    for band in knowledge.bands:
+        if band.covers(version):
+            return band
+    return None
 
 
 async def openapi_version(probe: ProbeCache) -> str | None:

@@ -1,12 +1,31 @@
 """LM Studio (#87 detection: rich objects on ``/api/v0/models``; #84/#85 enrichment: same
 body carries ``max_context`` and a per-model ``capabilities`` map; #103 Tier 1 load state:
-the per-model ``state`` field its OpenAI ``/v1/models`` list omits)."""
+the per-model ``state`` field its OpenAI ``/v1/models`` list omits).
+
+LM Studio states a route-knowledge position of *nothing shipped* (#329), and the reason is a finding
+rather than an omission: it publishes no version on any HTTP surface the router reads, so a band has
+nothing to be scoped to. Measured on 2026-11-05 against `box-anon` — ``/api/v0/models`` answers
+``{data, object}`` with no ``version`` key, ``/api/v1/models`` answers ``{models}`` with no version at
+the top level or on the model objects, and ``/api/v0/servers``, ``/api/v0/tags`` and ``/`` all answer
+its own ``Unexpected endpoint or method`` sentence. ``Server.engine_version`` is therefore NULL for
+every LM Studio on this machine, and #330's authority rule means an unscoped family claim must not
+cost a machine its traffic. LM Studio keeps paying #197's battery until #358 finds a version source."""
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 
 from ...models import EngineType
-from .base import LOADED, LOADING, NOT_LOADED, EngineAdapter, Match, ProbeCache, normalize_capabilities, register
+from .base import (
+    LOADED,
+    LOADING,
+    NOT_LOADED,
+    EngineAdapter,
+    Match,
+    ProbeCache,
+    RouteKnowledge,
+    normalize_capabilities,
+    register,
+)
 
 # The keys that mark /api/v0/models objects as LM-Studio-rich (and not some other server
 # answering the same path shape).
@@ -17,6 +36,10 @@ _LM_RICH_KEYS = ("max_context", "max_context_length", "capabilities", "state", "
 class LMStudioAdapter(EngineAdapter):
     engine = EngineType.lmstudio
     priority = 20
+    route_knowledge = RouteKnowledge(reason=(
+        "publishes no version on any surface the router reads (#358), so no band can be scoped to a "
+        "version — and #330's authority rule refuses an unscoped family claim"
+    ))
 
     async def detect(self, probe: ProbeCache, model_entries: list) -> Match | None:
         # LM Studio: /api/v0/models returns rich objects (max_context_length / capabilities / state).

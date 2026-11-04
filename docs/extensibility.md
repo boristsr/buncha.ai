@@ -269,6 +269,16 @@ Strata/oMLX discrimination and the `metrics`-only Strata claim). `engine_fingerp
 `_ENGINES_WITH_STATE` are derived from adapter capabilities — fan-out enrichment is an `enrich_fanout`
 class var that only Ollama declares. Covered by `tests/test_engine_adapters.py`.
 
+**A third knowledge hook (#329).** An adapter also carries `route_knowledge`: what this router *ships*
+about which routed surfaces the family mounts, per version band it has actually measured
+(`KnownBand`/`RouteClaim` in `base.py`), so discovery settles those surfaces the moment it fingerprints
+the family and version and the route battery dials only the rest. Like the other two hooks the position is
+stated per family and never defaulted — a family that ships nothing says so with
+`RouteKnowledge(reason=…)`, and `knowledgeable_engines()` is the derived set a test uses to fail an adapter
+that left it unset. A family that ships no band (LM Studio, whose version no surface publishes — #358;
+llama.cpp, whose `/v1/embeddings` route is a launch flag rather than a family fact) is a deliberate
+statement, not an omission, and contributes no verdict.
+
 **What an `enrich()` costs per health cycle (#218).** Discovery re-reads a model when its stored
 `context_length` is `NULL`, not only when the model is new: an engine that publishes the window on its
 native endpoint and nothing on `/v1/models` (LM Studio) otherwise leaves that row empty forever. A

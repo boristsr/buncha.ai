@@ -1,10 +1,15 @@
 """llama.cpp server (#87 detection: ``/props`` general/model config; #84/#85 enrichment:
 ``n_ctx`` plus server-level ``embedding`` and a per-model ``mmproj`` (vision); #139 hint:
-``owned_by="llama.cpp"``/``"llamacpp"``)."""
+``owned_by="llama.cpp"``/``"llamacpp"``).
+
+llama.cpp ships no route-knowledge band (#329), and this is the clearest case for scope 5: its
+``/v1/embeddings`` route exists only when the server was **started** with ``--embedding``, so the one
+route-level fact its native read carries is a fact about a deployment and never about the family. A
+band keyed on a llama.cpp version would answer embeddings for a server that cannot serve it."""
 from __future__ import annotations
 
 from ...models import EngineType
-from .base import EngineAdapter, Match, ProbeCache, register
+from .base import EngineAdapter, Match, ProbeCache, RouteKnowledge, register
 
 
 @register
@@ -13,6 +18,10 @@ class LlamaCppAdapter(EngineAdapter):
     priority = 50  # /props runs after the combined /health claims so Strata's /props cannot be claimed here
     owned_by = ("llama.cpp", "llamacpp")
     fallback_priority = 30
+    route_knowledge = RouteKnowledge(reason=(
+        "its /v1/embeddings route is a launch flag read from /props, which is a fact about how one "
+        "server was started and never about the family (#329's scope 5)"
+    ))
 
     async def detect(self, probe: ProbeCache, model_entries: list) -> Match | None:
         # llama.cpp server: /props exposes general/model config (n_ctx, mmproj).

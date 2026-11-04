@@ -317,14 +317,21 @@ class ServerOut(BaseModel):
     # this origin mounts, one verdict per route — `supported`, `unsupported`, `unmeasured`. An empty
     # map means the battery has never run here, which is unknown rather than "supports nothing"
     # (#239's rule carried onto the new dimension). `route_matrix_evidence` names the signals behind
-    # each verdict so a caller can read how it was reached without shell access, `route_matrix_probed_at`
-    # says when the battery last ran, and `route_matrix_authenticated` says whether it ran with the
-    # engine key — the two qualifiers comment 4925's live evidence demands, since an unkeyed battery
-    # reads a keyed engine's mounted routes as auth refusals and under-reports them. Read-only like
+    # each verdict so a caller can read how it was reached without shell access, `route_matrix_sources`
+    # says who reached it — the engine's own answer or this router's shipped support matrix (#329) —
+    # `route_matrix_probed_at` says when the battery last ran, and `route_matrix_authenticated` says
+    # whether it ran with the engine key — the two qualifiers comment 4925's live evidence demands, since
+    # an unkeyed battery reads a keyed engine's mounted routes as auth refusals and under-reports them.
+    # Read-only like
     # `protocols`: discovery's fingerprint cycle is the only writer, and naming `route_matrix` on a
     # create or edit body is a 422 rather than a silent 200.
     route_matrix: dict[str, str] = Field(default_factory=dict)
     route_matrix_evidence: dict[str, list[str]] = Field(default_factory=dict)
+    # #329: who decided each of the verdicts above, one entry per reported route — `origin-answer` for
+    # what the engine itself replied to, `known-by-version` for what the support matrix shipped with this
+    # router says about the engine's family and version. Same key set as `route_matrix`, so a caller
+    # reading the two never has to guess about a route missing from one.
+    route_matrix_sources: dict[str, str] = Field(default_factory=dict)
     route_matrix_probed_at: str | None = None
     route_matrix_authenticated: bool | None = None
 

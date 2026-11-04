@@ -274,6 +274,7 @@ The response is a `ServerCreated` — the server plus two **shown-once** secrets
   "insecure_transport": false,
   "protocols": [],
   "route_matrix": {}, "route_matrix_evidence": {},
+  "route_matrix_sources": {},
   "route_matrix_probed_at": null, "route_matrix_authenticated": null,
   "created_at": "2026-10-16T18:40:00Z", "last_seen_at": null,
   "tunnel_token": "tun-…",
@@ -671,12 +672,47 @@ until that route exists) and **realtime** (a WebSocket upgrade needs its own pro
 probed because the battery only ever runs on a cycle whose `/v1/models` answered: the OpenAI floor is
 already proven by that request.
 
+**A surface the router already knows is never dialled (#329).** Each engine family's adapter states what
+the family mounts at every version band this project has measured
+(`proxy/engines/base.py`'s `KnownBand`), and discovery applies that band *before* the battery runs: the
+battery posts only the routes the table cannot settle, and a door whose every surface is settled gets no
+control `POST` either. Registering an oMLX 0.7.2 server therefore answers all nine surfaces with
+**zero route requests** instead of the twenty the full battery spends (one `OPTIONS` and one `POST` per
+path, plus one control `POST` per door). Four rules keep that from becoming a guess:
+
+* **a band is scoped to the version it was measured at** — `0.7.2` and nothing else, never "up to 0.7.2".
+  A newer build, a suffixed build (`0.7.2rc1`), and an engine that publishes no version at all match
+  nothing and keep their full battery. That is the only direction safe to get wrong: an extra probe costs
+  a request, a stale refusal costs a working host its traffic;
+* **what ships is only what a battery has actually answered on a real machine**, with the host, version,
+  date and key state quoted in the verdict's evidence — today that is oMLX 0.7.2 (all nine, keyed,
+  `box-anon`, 2026-11-03) and Strata 0.1.45 (`responses` and `count_tokens` only, because its battery
+  ran without an engine key and #311 refuses to trust an unkeyed refusal). LM Studio ships no band at all:
+  it publishes no version on any surface the router reads (#358), so a band could not be scoped to
+  anything. llama.cpp ships none either, because its `/v1/embeddings` route is a **launch flag**
+  (`--embedding`) rather than a fact about the family — a version-keyed claim would answer a question the
+  family does not own;
+* **the engine's own recorded word outranks the table.** A route this origin has answered keeps its stored
+  verdict, evidence and stamp through a cycle that settles it from the band; the table fills only the
+  routes nobody has ever answered here. A route neither settled gets no row, so the table never invents
+  nine `unmeasured` claims;
+* **it is visibly not an observation of this machine.** A shipped verdict reports
+  `route_matrix_sources: known-by-version`, its badge reads `no images (known)`, its tooltip says nothing was
+  asked of this engine and what to do about it, and the settings sentence names how many of the badges are
+  shipped knowledge. *Refresh models* ignores the table and asks the engine all nine, so the operator's
+  recovery action is still the truth.
+
+**Routing does not act on a shipped verdict yet (#329's boundary).** #311's skip stays reserved for
+`source: origin-answer`, so a table-settled `unsupported` costs nothing at dispatch — whether a shipped
+verdict may stop a spend, and remove a candidate under #327, is **#330**'s decision.
+
 Three qualifiers ride beside the verdicts, because a verdict is only as good as the conditions it was
 probed under:
 
 | Field | Meaning |
 |---|---|
 | `route_matrix_evidence` | the signal names each verdict rests on (`options_405`, `post_404`, `validation_names_input`, `self_naming_200_rejection`, …) — the card-side equivalent of the log line |
+| `route_matrix_sources` | **who decided each verdict** (#329), one entry per route the map above reports: `origin-answer` is what this engine replied to the probe, `known-by-version` is what the support matrix shipped with this router says about the engine's family and version, without asking it. `native-read` is the third name in this vocabulary and nothing writes it yet (#317). Same keys as `route_matrix` — a route nobody settled is in neither map, because there is no verdict to attribute. Only `origin-answer` is something dispatch acts on today (#330 decides the rest) |
 | `route_matrix_probed_at` | when the battery last ran, ISO-8601; `null` when it never has. There is **no TTL**: an answer does not expire on a clock, it is replaced by the next re-probe (#233's rule). Reading the age is how a stale answer becomes noticeable enough to act on (#254) |
 | `route_matrix_authenticated` | whether the battery ran **with** the server's stored engine key. `false` means a keyed route may have answered the probe with an auth refusal, so its `unmeasured` verdicts need a different next action (store the engine key) than a decidable-but-unmounted one. `null` means nothing has run. It also gates #311's dispatch skip: an `unsupported` verdict only stops a request paying for a load or a warm-up when this is `true` (#319 asks whether an unkeyed probe should count too) |
 
@@ -689,10 +725,16 @@ verdicts, the signals and whether the key was present.
 
 **The durable form is one row per (server, route)** (#332, answering #308's storage question), in
 `route_verdict`: the verdict, that route's evidence names, whether the battery carried the engine key, when
-*that route* was last answered, and a `source` column that **#329** fills — `origin-answer` on every row
-today. The payload above is unchanged: `proxy/route_matrix.py` expands a cycle's answers into rows and
-reassembles the same document for every reader, so the four fields and their shapes are exactly what they
-were before the move. Rows replaced the single JSON document for three reasons, none of them speed — a
+*that route* was last answered, and a `source` column **#329** puts to work — `origin-answer` on every row
+a battery wrote, `known-by-version` on the rows the shipped support matrix settled without dialling
+anything. A cycle writes a row for every route it settled from either of those sources and **no row** for a
+route it neither asked nor settled: an absent route is an absence rather than a verdict (#239). A battery
+that ran still writes one row per route it asked, `unmeasured` answers included, which is #197's
+"its answer replaces what it asked about" rule kept whole. The payload above is unchanged: `proxy/route_matrix.py` expands a cycle's answers into rows and
+reassembles the same document for every reader, so the fields and their shapes are exactly what they were
+before the move, and a row set where every source is `origin-answer` reassembles **byte-for-byte** the
+document that build wrote — which is what lets the column exist without rewriting history. Rows replaced
+the single JSON document for three reasons, none of them speed — a
 per-route fact (a source) needs a per-route row; the document's 4 KiB bound failed *quietly*, because over
 it the serializer raised and discovery logged `discovery_route_matrix_rejected` and wrote **nothing**, so
 widening the vocabulary silently cost a machine its whole matrix; and *"which of my machines lack
@@ -712,9 +754,16 @@ proved mounted, a grey `no <route>` badge for each it proved absent, and one gre
 naming the routes it could not decide and why — no badge for an undecided route, because that is not a
 fact about the engine. Each badge's own tooltip carries its evidence (`validation_names_input`,
 `route_absent_agreed_by_control`, …), the probe stamp, and whether the battery ran with the stored engine
-key. Owner and administrator only: which routes a host mounts describes how somebody's engine is
-deployed, the same class of fact as the per-model capability tags a grantee's model table already omits
-(#206). The server's settings section repeats the counts, the stamp and the key caveat in one sentence.
+key. A badge settled from the shipped support matrix is labelled `images (known)` — `no images (known)`
+when the table's claim is a refusal — rather than given a second tag (#329): one tag per route keeps the
+row scannable, and the suffix plus the tooltip's first
+sentence — "Known from the support matrix shipped with this router … nothing was asked of this engine for
+it" — are what stop a shipped claim reading as an observation of the machine in front of the operator.
+`known` rather than `assumed`, because the claim was measured on a build of this family; what it is not is
+*this* engine's answer. Owner and administrator only: which routes a host mounts describes how somebody's
+engine is deployed, the same class of fact as the per-model capability tags a grantee's model table already
+omits (#206). The server's settings section repeats the counts, the stamp, the key caveat, and how many of
+the badges are shipped knowledge rather than answers (#329).
 
 **Routing reads it in exactly one place (#311), and nothing else about dispatch moved.** A candidate whose
 verdict for the path the request is asking for is `unsupported`, on a model this router has not proven
@@ -831,8 +880,10 @@ What it rewrites, in full — the button used to promise less than it did (#239)
   overwrite a setting nobody can set any more — a forced refresh is also the only recovery from a
   mis-probe;
 - the server's **route matrix** (#197, see 4.4e): the same battery, aimed at the router's other routed
-  surfaces, replaces the whole stored document — so a route the origin has since dropped cannot keep a
-  stale `supported`, and a route it has gained is claimed on this cycle;
+  surfaces, replaces every route it asked — so a route the origin has since dropped cannot keep a
+  stale `supported`, and a route it has gained is claimed on this cycle. A refresh asks all nine: it
+  **ignores the shipped support matrix** (#329), which is what makes the button the operator's recovery
+  from a wrong shipped claim, and its rows stop being `known-by-version` as it writes them;
 - each model row's per-door `embedding` observation, re-derived from the origin's answers. A door
   this cycle cannot decide is **withdrawn** rather than kept, so a stale `false` stops excluding a
   door the engine regained.

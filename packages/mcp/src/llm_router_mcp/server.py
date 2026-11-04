@@ -66,6 +66,10 @@ def build_server(client: RouterClient) -> MCPServer:
         `supported` / `unsupported` / `unmeasured` per surface, with `route_matrix_evidence`,
         `route_matrix_probed_at` and `route_matrix_authenticated` beside it. An empty map means the
         probe has never run here, which is unknown rather than "mounts nothing" (#197).
+        `route_matrix_sources` says who decided each of those verdicts (#329): `origin-answer` is the
+        engine's own reply, `known-by-version` is what this router ships about the engine's family and
+        version without asking it — same keys as `route_matrix`, and only the first is something a
+        routing decision may rest on today.
         """
         return await client.get_server(server_id)
 

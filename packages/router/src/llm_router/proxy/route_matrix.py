@@ -84,6 +84,17 @@ two health cycles. There is no clock and no TTL on a stored verdict (#233, maint
 2026-10-30): the battery's answer replaces the whole blob when it runs again, and the server row going
 away is what otherwise clears it.
 
+**A surface the shipped support matrix settles is never dialed** (#329). Each engine family states what
+it mounts at each version band the router has measured (:data:`llm_router.proxy.engines.base.KnownBand`),
+and discovery applies that band before the battery runs, so the battery posts only the routes the table
+cannot settle — and no control ``POST`` either, on a door whose every surface is settled. A verdict so
+settled carries ``source: known-by-version`` instead of ``origin-answer``, and precedence is the same
+bottom-tier, fill-only rule #318 chose for a known-model list: this origin's own recorded answer always
+outranks the shipped claim and survives the cycle, and *Refresh models* asks the engine all nine routes
+so the operator's recovery action is still the truth. What a shipped verdict may **do** is #330's
+question — dispatch keeps reading only an origin's own answer tonight (:func:`route_proven_absent`), and
+:func:`matrix_source_map` is what says who decided each one.
+
 This module is the **only writer** of the route matrix's rows
 (:class:`llm_router.models.RouteVerdict`), exactly as ``protocols.py`` is the only writer of
 ``protocols_json`` (#239): a hand-set value could only ever be overwritten by the next re-probe, so there
@@ -106,7 +117,8 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Sequence
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
@@ -116,7 +128,7 @@ from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..models import RouteVerdict
-from .engines import ProbeCache
+from .engines import KnownBand, ProbeCache
 from .protocols import ANTHROPIC, OPENAI, PROBE_CONTROL_PATH
 
 # The three states, in the words the card, the REST payload and (later) routing all use. Comment 8074
@@ -133,11 +145,19 @@ MATRIX_VERDICTS: frozenset[str] = frozenset({SUPPORTED, UNSUPPORTED, UNMEASURED}
 # can no longer cost a machine its whole matrix by making the artifact unserializable.
 MAX_SIGNALS_PER_ROUTE = 3
 
-# Who decided a verdict (#329's column). Only the origin's own answer exists today: the shipped support
-# matrix adds `known-by-version` and a native read adds `native-read`, and #330 decides routing
-# authority from this value rather than from the verdict word alone. Spelled as text, not an enum, so a
-# build that does not know a source yet reads it as unknown instead of failing to load (#66's rule).
+# Who decided a verdict (#329's column). Two sources exist today: the origin's own probe answer, and the
+# support matrix shipped with this router (`known-by-version`), settled from the engine's family and
+# version without dialing anything. A native read (`native-read`, #317's tier-1 inference) is the third
+# name in this vocabulary and nothing produces it yet. #330 decides routing authority from this value
+# rather than from the verdict word alone. Spelled as text, not an enum, so a build that does not know a
+# source yet reads it as unknown instead of failing to load (#66's rule).
 SOURCE_ORIGIN_ANSWER = "origin-answer"
+SOURCE_KNOWN_BY_VERSION = "known-by-version"
+# A row or a document that records no source is read as this. #332 prefilled every backfilled row with
+# `origin-answer` and a document written before the column existed can only have come from a probe, so
+# defaulting the other way would make dispatch stop trusting every verdict stored before #329 — the
+# silent removal of #311's authority, which is the direction this codebase never guesses in.
+DEFAULT_SOURCE = SOURCE_ORIGIN_ANSWER
 
 
 class Route:
@@ -222,7 +242,13 @@ ROUTE_LABELS: dict[str, str] = {
 
 
 def matrix_explanation(
-    name: str, verdict: str, signals: list[str], *, authenticated: bool, probed_at: str | None
+    name: str,
+    verdict: str,
+    signals: list[str],
+    *,
+    authenticated: bool,
+    probed_at: str | None,
+    source: str = DEFAULT_SOURCE,
 ) -> str:
     """One sentence naming what a badge measured, how it was reached, and when.
 
@@ -231,8 +257,30 @@ def matrix_explanation(
     the engine key is comment 4925's lesson stated where it is actionable — an unkeyed battery reads a
     keyed engine's mounted routes as auth refusals, so *its* unmeasured verdicts need a different next
     action (store the engine key) than a decidable-but-unmounted one.
+
+    A ``known-by-version`` verdict gets its own sentence rather than the probe's with a caveat appended
+    (#329): the first words have to say that nothing was asked of this machine, because the same two
+    words — `supported`, `unsupported` — otherwise read as an observation of the engine in front of the
+    operator. It also states the consequence that matters on the card: routing does not act on a shipped
+    verdict yet, and *Refresh models* replaces it with an answer from this engine.
     """
     label = ROUTE_LABELS.get(name, name)
+    if source == SOURCE_KNOWN_BY_VERSION:
+        mounted = (
+            f"Known from the support matrix shipped with this router: this engine family mounts {label} "
+            "at the version it was fingerprinted as"
+        )
+        absent = (
+            f"Known from the support matrix shipped with this router: this engine family does not mount "
+            f"{label} at the version it was fingerprinted as"
+        )
+        head = mounted if verdict == SUPPORTED else absent
+        evidence = f" ({', '.join(signals)})" if signals else ""
+        return (
+            f"{head}{evidence}. Nothing was asked of this engine for it (#329 saves those requests), and "
+            "routing does not act on a shipped verdict yet (#330 decides that). Refresh models asks this "
+            "engine the whole set, and its answer replaces the assumption."
+        )
     if verdict == SUPPORTED:
         head = f"Supported: the probe found this engine answers {label}"
     elif verdict == UNSUPPORTED:
@@ -256,6 +304,7 @@ def matrix_json(
     *,
     authenticated: bool,
     probed_at: datetime | None,
+    sources: Mapping[str, str] | None = None,
 ) -> str:
     """Serialize one server's matrix into the document every reader reads.
 
@@ -271,7 +320,17 @@ def matrix_json(
     live evidence is the reason it is kept: oMLX answers `401 API key required` to an unkeyed probe of
     a route it really mounts, so a battery that ran without the key under-reports, and the card has to
     be able to say which of the two happened rather than leaving an operator to guess.
+
+    ``sources`` (#329) records who decided each route, and the key is **omitted entirely** unless some
+    route was decided by something other than the origin's own probe. That is not a saving: it is what
+    keeps a document about an engine that answered everything byte-for-byte what it was before the
+    source column existed, which is the contract #332's rows round-trip test holds.
     """
+    decided = {
+        name: source
+        for name, source in (sources or {}).items()
+        if name in ROUTE_NAMES and source != DEFAULT_SOURCE
+    }
     blob: dict[str, Any] = {
         "verdicts": {name: verdicts.get(name, UNMEASURED) for name in ROUTE_NAMES},
         "signals": {
@@ -282,10 +341,185 @@ def matrix_json(
         "authenticated": authenticated,
         "probed_at": probed_at.isoformat() if probed_at is not None else None,
     }
+    if decided:
+        blob["sources"] = decided
     return json.dumps(blob, sort_keys=True, separators=(",", ":"))
 
 
 # --------------------------------------------------------------------------- the rows (#332)
+@dataclass(frozen=True)
+class VerdictRow:
+    """One route's answer for one cycle, as the row writer stores it.
+
+    Five facts, all per-route, because #332 made a route the thing a verdict belongs to and **#329** put
+    a second *source* of verdicts beside the battery. A route settled from the shipped matrix was answered
+    at no moment — its ``probed_at`` is None, because the battery never answered *this* engine — and
+    carries the band's provenance instead of signal names, while a route the battery asked carries a stamp
+    and the signals that reached it. Carrying the five as one object is what stops the writer from taking
+    five parallel dicts that can disagree about which routes they cover.
+    """
+
+    verdict: str
+    signals: tuple[str, ...]
+    source: str
+    probed_at: datetime | None
+    authenticated: bool
+
+
+def _capped(signals: Sequence[str]) -> tuple[str, ...]:
+    """Sorted and trimmed to the per-row evidence bound, so a writer cannot store a longer claim than a
+    row can hold (#197's tooltip bound, unchanged by #332 because it bounds one route)."""
+    return tuple(sorted(str(name) for name in signals)[:MAX_SIGNALS_PER_ROUTE])
+
+
+def probed_rows(
+    verdicts: Mapping[str, str],
+    signals: Mapping[str, list[str]],
+    *,
+    authenticated: bool,
+    probed_at: datetime | None,
+) -> dict[str, VerdictRow]:
+    """The battery's answers as rows, each sourced ``origin-answer`` and stamped.
+
+    A row exists for every route the battery **asked**, including the `unmeasured` ones it could not
+    decide: that is #197's rule that a battery's answer replaces the routes it ran, so a surface the
+    origin has since dropped cannot keep a stale ``supported`` from an earlier cycle. A battery that ran
+    its whole registry therefore still replaces all nine rows.
+
+    A route that is *absent* from ``verdicts`` gets no row (#329). Absent means the battery never asked
+    it, which is the case the shipped matrix exists for: padding a nine-route answer with `unmeasured`
+    rows for the settled routes would erase the shipped verdict at the merge, and invent a nine-question
+    probe that cost two requests (#239's rule for an absent fact). A word outside the three is stored as
+    ``unmeasured`` rather than as a claim (#66).
+    """
+    return {
+        name: VerdictRow(
+            verdict=(
+                verdict if (verdict := verdicts[name]) in MATRIX_VERDICTS else UNMEASURED
+            ),
+            signals=_capped(signals.get(name, [])),
+            source=SOURCE_ORIGIN_ANSWER,
+            probed_at=probed_at,
+            authenticated=authenticated,
+        )
+        for name in ROUTE_NAMES
+        if name in verdicts
+    }
+
+
+def settled_rows(
+    stored: Sequence[RouteVerdict],
+    probed: Mapping[str, VerdictRow],
+    band: KnownBand | None,
+    *,
+    authenticated: bool,
+) -> dict[str, VerdictRow]:
+    """Assemble the rows one fingerprint cycle writes, from what the battery asked and what the shipped
+    matrix settled (#329's precedence: the origin's word outranks the table, and the table outranks
+    nothing but silence).
+
+    Three outcomes per route, in this order:
+
+    * **asked this cycle** — the battery's answer, whatever it says, replacing a stored row. This is the
+      "origin outranks the table" half of scope 6, and it is also #197's replace-the-whole-answer rule: a
+      surface the engine has since dropped loses its stale ``supported``.
+    * **settled by the band, and this origin answered it before** — the stored row is kept verbatim,
+      verdict, evidence, stamp and source intact. Overwriting an engine's own answer with a shipped
+      assumption would be the failure #318's fill-only precedence exists to prevent, and it would make
+      *Refresh models* the only way back to the truth.
+    * **settled by the band, never answered here** — the table's verdict, sourced ``known-by-version``,
+      with the band's provenance as its evidence and no stamp, because the battery has never answered
+      this route on this machine.
+
+    Anything else gets **no row**. #332 could assume a cycle that ran answered all nine; with the table
+    that is no longer true, and nine ``unmeasured`` rows for questions nobody asked would be nine claims
+    (#239's rule for an absent fact). :func:`matrix_pending_note` still lists the missing routes, so an
+    unsettled surface reads on the card as *not measured* rather than as a blank.
+
+    ``authenticated`` is this cycle's engine-key presence, written on the table's rows too: the column
+    records whether the *server* has a stored key — which is what the card's caveat says — and says
+    nothing about a verdict no probe produced. Whether such a verdict may stop a spend is #330's
+    decision, decided from ``source``, not from this flag.
+    """
+    kept = {row.route: row for row in stored if row.route in ROUTE_NAMES}
+    rows: dict[str, VerdictRow] = {}
+    for name in ROUTE_NAMES:
+        answer = probed.get(name)
+        if answer is not None:
+            rows[name] = answer
+            continue
+        claim = band.routes.get(name) if band is not None else None
+        if claim is None:
+            continue
+        previous = kept.get(name)
+        if previous is not None and previous.source == SOURCE_ORIGIN_ANSWER:
+            rows[name] = VerdictRow(
+                verdict=previous.verdict,
+                signals=_capped(_signal_list(previous.signals_json)),
+                source=SOURCE_ORIGIN_ANSWER,
+                probed_at=previous.probed_at,
+                authenticated=bool(previous.authenticated),
+            )
+            continue
+        rows[name] = VerdictRow(
+            verdict=SUPPORTED if claim.mounted else UNSUPPORTED,
+            signals=_capped([*band.evidence, claim.proof]),
+            source=SOURCE_KNOWN_BY_VERSION,
+            probed_at=None,
+            authenticated=authenticated,
+        )
+    return rows
+
+
+async def load_rows(db: AsyncSession, server_id: int) -> list[RouteVerdict]:
+    """One server's stored verdict rows, for the precedence a cycle has to apply (#329).
+
+    Call it inside the write transaction, beside :func:`store_matrix`: reading the stored answers before
+    replacing them is only meaningful if both are the same transaction, or a concurrent cycle could
+    answer a route between the read and the delete.
+    """
+    return list((await db.exec(select(RouteVerdict).where(RouteVerdict.server_id == server_id))).all())
+
+
+async def store_matrix(db: AsyncSession, server_id: int, rows: Mapping[str, VerdictRow]) -> str:
+    """Replace one server's verdict rows with this cycle's answer — the matrix's **only writer** (#239).
+
+    Deleting before inserting is #197's "the battery's answer replaces the whole document" rule carried
+    onto rows: a surface the origin has since dropped must not keep a stale ``supported`` from an earlier
+    cycle, and there is no pin to preserve. Routes the cycle did not settle get no row (#329) rather than
+    an ``unmeasured`` placeholder: an absence is what a route nobody asked about actually is.
+
+    Writes inside the caller's transaction — discovery commits this in the same transaction as the
+    fingerprint it came from (`proxy/discovery.py`), so a cycle that fails afterwards leaves the previous
+    answer in place rather than half a matrix.
+
+    Returns the assembled document, so a caller that also wants to log or report the matrix does not read
+    the rows back.
+    """
+    await db.exec(delete(RouteVerdict).where(RouteVerdict.server_id == server_id))
+    written: list[RouteVerdict] = []
+    for name in ROUTE_NAMES:
+        row = rows.get(name)
+        if row is None:
+            continue
+        record = RouteVerdict(
+            server_id=server_id,
+            route=name,
+            verdict=row.verdict if row.verdict in MATRIX_VERDICTS else UNMEASURED,
+            signals_json=json.dumps(list(row.signals)),
+            probed_at=row.probed_at,
+            authenticated=row.authenticated,
+            source=row.source or DEFAULT_SOURCE,
+        )
+        db.add(record)
+        written.append(record)
+    # Assembled from the rows rather than from the input mapping, so the value returned here is the same
+    # text `load_matrix` answers a moment later: an unsettled route is absent from both, and a caller that
+    # logs or reports this does not report a nine-route document the column cannot reproduce (#329 made
+    # a partial answer possible, where before a battery always covered the registry).
+    return document_from_rows(written)
+
+
 def _signal_list(raw: str | None) -> list[str]:
     """The evidence names stored on one row; ``[]`` when the column is empty, not a list, or corrupt.
 
@@ -317,11 +551,17 @@ def document_from_rows(rows: Sequence[RouteVerdict]) -> str:
 
     A row naming a route this build does not know is dropped rather than reported, the same way an unknown
     key in a hand-written document is dropped: a verdict nobody can name is not a fact about the engine.
+
+    ``sources`` is emitted only when some row was decided by something other than the origin's probe
+    (#329), for the same reason :func:`matrix_json` omits it otherwise: an all-``origin-answer`` row set —
+    every row #332 backfilled, and every row a full battery writes — has to reassemble to the document the
+    column held, which is what that ticket's byte-identity test asserts.
     """
     if not rows:
         return "{}"
     verdicts: dict[str, str] = {}
     signals: dict[str, list[str]] = {}
+    sources: dict[str, str] = {}
     authenticated = True
     probed_at: datetime | None = None
     for row in rows:
@@ -331,6 +571,8 @@ def document_from_rows(rows: Sequence[RouteVerdict]) -> str:
         found = _signal_list(row.signals_json)
         if found:
             signals[row.route] = found
+        if row.source and row.source != DEFAULT_SOURCE:
+            sources[row.route] = str(row.source)
         authenticated = authenticated and bool(row.authenticated)
         stamp = row.probed_at
         if stamp is not None and (probed_at is None or stamp > probed_at):
@@ -341,56 +583,9 @@ def document_from_rows(rows: Sequence[RouteVerdict]) -> str:
         "authenticated": authenticated,
         "probed_at": probed_at.isoformat() if probed_at is not None else None,
     }
+    if sources:
+        blob["sources"] = sources
     return json.dumps(blob, sort_keys=True, separators=(",", ":"))
-
-
-async def store_matrix(
-    db: AsyncSession,
-    server_id: int,
-    verdicts: dict[str, str],
-    signals: dict[str, list[str]],
-    *,
-    authenticated: bool,
-    probed_at: datetime | None,
-    source: str = SOURCE_ORIGIN_ANSWER,
-) -> str:
-    """Replace one server's verdict rows with this cycle's answer — the matrix's **only writer** (#239).
-
-    Deleting before inserting is #197's "the battery's answer replaces the whole document" rule carried
-    onto rows: a surface the origin has since dropped must not keep a stale ``supported`` from an earlier
-    cycle, and there is no pin to preserve. The battery answers every route it ran, so a stored set always
-    covers the registry.
-
-    Writes inside the caller's transaction — discovery commits this in the same transaction as the
-    fingerprint it came from (`proxy/discovery.py`), so a cycle that fails afterwards leaves the previous
-    answer in place rather than half a matrix.
-
-    Returns the assembled document, so a caller that also wants to log or report the matrix does not read
-    the rows back.
-    """
-    normalized = {
-        name: (
-            verdict if (verdict := verdicts.get(name, UNMEASURED)) in MATRIX_VERDICTS
-            else UNMEASURED  # an unknown word is not a fact about the engine (#66)
-        )
-        for name in ROUTE_NAMES
-    }
-    await db.exec(delete(RouteVerdict).where(RouteVerdict.server_id == server_id))
-    for name in ROUTE_NAMES:
-        db.add(RouteVerdict(
-            server_id=server_id,
-            route=name,
-            verdict=normalized[name],
-            signals_json=json.dumps(
-                sorted(signals.get(name, []))[:MAX_SIGNALS_PER_ROUTE]
-            ),
-            probed_at=probed_at,
-            authenticated=authenticated,
-            source=source,
-        ))
-    return matrix_json(
-        normalized, signals, authenticated=authenticated, probed_at=probed_at
-    )
 
 
 async def load_matrices(db: AsyncSession, server_ids: Sequence[int]) -> dict[int, str]:
@@ -471,6 +666,36 @@ def matrix_evidence(raw: str | None) -> dict[str, list[str]]:
     }
 
 
+def matrix_sources(raw: str | None) -> dict[str, str]:
+    """Who decided each verdict, for the routes that record a non-default source (#329).
+
+    Routes decided by the origin's own probe are deliberately absent — that is the default, and a
+    document that records nothing was written before the source column existed (#332's backfill). A
+    caller therefore reads :meth:`dict.get` with :data:`DEFAULT_SOURCE`, or uses
+    :func:`matrix_source_map` to get an entry for every reported route.
+    """
+    recorded = _blob(raw).get("sources")
+    if not isinstance(recorded, dict):
+        return {}
+    return {
+        str(name): str(source)
+        for name, source in recorded.items()
+        if name in ROUTE_NAMES and source
+    }
+
+
+def matrix_source_map(raw: str | None) -> dict[str, str]:
+    """Who decided each route the matrix *reports*, one entry per reported route (#329).
+
+    `GET /servers/{id}` answers `route_matrix` and `route_matrix_sources` together, and an agent
+    deciding what to trust with them needs the same key set: filling the default here is what stops the
+    two maps disagreeing about which routes are known. A route nobody settled has no entry in either,
+    because there is no verdict to attribute.
+    """
+    recorded = matrix_sources(raw)
+    return {name: recorded.get(name, DEFAULT_SOURCE) for name in stored_matrix(raw)}
+
+
 def matrix_probed_at(raw: str | None) -> str | None:
     """When the battery last ran, as an ISO string; None when it never has.
 
@@ -510,6 +735,7 @@ def matrix_badges(
     *,
     authenticated: bool,
     probed_at: str | None,
+    sources: Mapping[str, str] | None = None,
 ) -> list[dict[str, str]]:
     """The card's badge row: one badge per route the battery *decided*, in registry order.
 
@@ -523,27 +749,41 @@ def matrix_badges(
     4 requires an operator to read *how* a badge was reached without shell access, and the evidence
     differs per route (`validation_names_input` here, `corroborated_options_and_validation` there), so it
     cannot live in one shared tooltip.
+
+    A badge the shipped matrix settled is labelled `images (known)` rather than given a second tag
+    (#329's scope 6, "an assumption is visibly an assumption"): one tag per route keeps the row
+    scannable, and the suffix plus the tooltip's first sentence are enough to say this was not observed
+    on this machine. It is spelled `known` and not `assumed` because the claim is measured — it came from
+    a battery run on a build of this family, quoted in the tooltip — and what it is not is *this*
+    engine's answer.
     """
+    recorded = sources or {}
     badges: list[dict[str, str]] = []
     for route in ROUTES:
         verdict = verdicts.get(route.name)
         if verdict not in (SUPPORTED, UNSUPPORTED):
             continue
+        source = recorded.get(route.name, DEFAULT_SOURCE)
+        suffix = " (known)" if source == SOURCE_KNOWN_BY_VERSION else ""
         badges.append({
             "verdict": verdict,
             # A refusal is spelled as one rather than only coloured: `no images` survives a reader who
             # cannot see the colour, and it matches the words a request there actually answers.
-            "label": route.name if verdict == SUPPORTED else f"no {route.name}",
+            "label": (route.name if verdict == SUPPORTED else f"no {route.name}") + suffix,
             "title": matrix_explanation(
                 route.name, verdict, evidence.get(route.name, []),
-                authenticated=authenticated, probed_at=probed_at,
+                authenticated=authenticated, probed_at=probed_at, source=source,
             ),
         })
     return badges
 
 
 def matrix_pending_note(
-    verdicts: dict[str, str], *, authenticated: bool, probed_at: str | None
+    verdicts: dict[str, str],
+    *,
+    authenticated: bool,
+    probed_at: str | None,
+    sources: Mapping[str, str] | None = None,
 ) -> str | None:
     """Tooltip for the card's `not measured` tag: which routes the battery could not decide, and why.
 
@@ -551,6 +791,11 @@ def matrix_pending_note(
     measured`. The names are listed because a count alone invites the wrong action: six undecided routes
     beside a stored `authenticated: false` has one fix (store the engine key), while six undecided routes
     on a gateway that answers 200 everywhere has none.
+
+    With #329 a route can also be undecided because neither the shipped matrix nor the probe settled it,
+    which is a third reading an operator would otherwise misdiagnose as a failed probe — so when some
+    routes *were* settled from the table, the note says the open ones are what the table could not answer
+    and the engine was therefore asked about.
     """
     pending = [
         name for name in ROUTE_NAMES
@@ -564,8 +809,17 @@ def matrix_pending_note(
         else " This server has no stored engine key, so a keyed route can answer the probe with an "
              "auth refusal — store the key and refresh before reading too much into these."
     )
+    settled = sorted(
+        name for name, source in (sources or {}).items()
+        if source == SOURCE_KNOWN_BY_VERSION
+    )
+    shipped = (
+        f" The support matrix shipped with this router settled {', '.join(settled)} without asking; "
+        "these are the surfaces it could not settle (#329)."
+        if settled else ""
+    )
     return (
-        f"Not measured: the probe could not decide {', '.join(pending)}.{stamp}{auth} "
+        f"Not measured: the probe could not decide {', '.join(pending)}.{stamp}{auth}{shipped} "
         "An unmeasured route is not a refusal — the Refresh models button asks the engine again (#197)."
     )
 
@@ -585,6 +839,10 @@ def matrix_settings_note(raw: str | None) -> str:
     The paragraph beside the wire-protocols one (#192, #239) is the card's longer-form answer, and it
     says the three things an operator needs before deciding to refresh: what is known, when it was
     asked, and whether the ask carried the engine key.
+
+    #329 adds a fourth: how much of what is known was never asked of this machine at all. Naming the
+    count and the routes is what makes a card that reads as fully decided legible as partly shipped
+    knowledge, and it says plainly that routing does not act on those verdicts yet (#330's decision).
     """
     verdicts = stored_matrix(raw)
     if not verdicts:
@@ -598,10 +856,20 @@ def matrix_settings_note(raw: str | None) -> str:
         else "It ran without an engine key, so a keyed route may have answered the probe with an auth "
              "refusal and reads as not measured."
     )
+    known = sorted(
+        name for name, source in matrix_sources(raw).items()
+        if source == SOURCE_KNOWN_BY_VERSION and name in verdicts
+    )
+    shipped = (
+        f" {len(known)} of these ({', '.join(known)}) are what the support matrix shipped with this "
+        "router says about the engine's family and version rather than what this engine answered (#329), "
+        "and routing does not act on them yet (#330)."
+        if known else ""
+    )
     return (
         f"{matrix_summary(verdicts)}. {stamp} {key} Nothing pins any of it: discovery's probe is the only "
-        "writer, the Refresh models button replaces the whole answer, and an unmeasured route is not a refusal "
-        "(#197, #239's rule)."
+        "writer, the Refresh models button replaces the whole answer, and an unmeasured route is not a "
+        f"refusal (#197, #239's rule).{shipped}"
     )
 
 
@@ -609,22 +877,24 @@ def matrix_view(raw: str | None) -> dict[str, Any]:
     """Everything one card needs from one assembled document, read once.
 
     The template gets a ready-made view rather than four maps to line up: a card asks whether this
-    engine was probed at all, which routes it decided, what is still open, and the longer sentence for
-    the settings section. Building it here keeps the parsing and the three-word vocabulary in one place
-    and keeps the template free of storage shapes.
+    engine was probed at all, which routes it decided, what is still open, who decided each one (#329),
+    and the longer sentence for the settings section. Building it here keeps the parsing and the
+    three-word vocabulary in one place and keeps the template free of storage shapes.
     """
     verdicts = stored_matrix(raw)
     evidence = matrix_evidence(raw)
     probed_at = matrix_probed_at(raw)
     authenticated = bool(matrix_authenticated(raw))
+    sources = matrix_sources(raw)
     return {
         "probed": bool(verdicts),
         "summary": matrix_summary(verdicts),
+        "sources": matrix_source_map(raw),
         "badges": matrix_badges(
-            verdicts, evidence, authenticated=authenticated, probed_at=probed_at
+            verdicts, evidence, authenticated=authenticated, probed_at=probed_at, sources=sources
         ),
         "pending": matrix_pending_note(
-            verdicts, authenticated=authenticated, probed_at=probed_at
+            verdicts, authenticated=authenticated, probed_at=probed_at, sources=sources
         ),
         "note": matrix_settings_note(raw),
     }
@@ -653,8 +923,14 @@ def route_proven_absent(raw: str | None, path: str) -> bool:
       (comment 4925's keyed-engine lesson: a refusal to let the probe ask says nothing about the route).
       Whether an unkeyed probe's agreeing 404 pair is trustworthy enough to skip on is **#319**'s
       question, so tonight this says *not proven absent* for every server with no stored engine key;
-    * an empty or corrupt document — no rows, never probed, which is the same as unmeasured for
-      everything.
+    * a verdict whose source is not ``origin-answer`` (#329) — a shipped-table verdict is not this
+      origin's answer, and #305's recorded rule reserves this skip for a proven one. #329 lands the
+      table, the source labels and the badge that says who said what; whether a shipped verdict may
+      stop a spend, and remove a candidate under #327, is **#330**'s decision and is sequenced after
+      this ticket. Landing it here would put #330's authority into routing through the storage change
+      that only made it visible.
+
+    An empty or corrupt document reads the same as unmeasured: no rows, never probed.
 
     Note what this deliberately does **not** consult: #233's in-process memory of refusals seen on real
     requests. That table stays the authority for what an engine actually answered (#311's scope note),
@@ -665,6 +941,8 @@ def route_proven_absent(raw: str | None, path: str) -> bool:
     if route is None:
         return False
     if matrix_authenticated(raw) is not True:
+        return False
+    if matrix_sources(raw).get(route.name, DEFAULT_SOURCE) != SOURCE_ORIGIN_ANSWER:
         return False
     return stored_matrix(raw).get(route.name) == UNSUPPORTED
 
@@ -691,6 +969,7 @@ async def detect_routes(
     *,
     authenticated: bool,
     probe_model: str | None = None,
+    skip_routes: Collection[str] = (),
 ) -> tuple[dict[str, str], dict[str, list[str]]]:
     """Probe one origin for every routed surface it mounts; return ``(verdicts, signals)``.
 
@@ -705,16 +984,30 @@ async def detect_routes(
     keyed-engine lesson is why this cannot be one client with one header set — a keyed origin answers 401
     to the wrong credential shape, and a 401 is deliberately not a verdict.
 
-    Every route answers, always with one of the three words: a battery that ran leaves no gap, so a
-    later cycle cannot keep a stale verdict for a surface it just failed to decide. Requests are
-    inference-free — one ``OPTIONS`` and one generation-free ``POST`` per path, plus one control
-    ``POST`` per door — which is what lets this ride a health-triggered cycle without touching a model.
+    ``skip_routes`` (#329) is the list of surfaces the shipped support matrix has already settled, and
+    asking them again is the request this ticket exists to save. A skipped route gets **no entry** in
+    either map, rather than ``unmeasured``: the caller knows what settled it, and writing an
+    ``unmeasured`` here would erase the shipped verdict when the two are merged into rows. The saving
+    goes one step past the route POSTs — a door whose every surface is settled gets no control POST
+    either, because the control exists only to corroborate a route's answer, so a family the table
+    answers completely costs this battery nothing at all.
+
+    Every route the battery *asked* answers, always with one of the three words: a battery that ran
+    leaves no gap for that route, so a later cycle cannot keep a stale verdict for a surface it just
+    failed to decide. Requests are inference-free — one ``OPTIONS`` and one generation-free ``POST`` per
+    path, plus one control ``POST`` per asked door — which is what lets this ride a health-triggered
+    cycle without touching a model.
     """
-    caches = {door: ProbeCache(client) for door, client in clients.items()}
+    settled = set(skip_routes)
+    asked = [route for route in ROUTES if route.name not in settled]
+    # One cache per door that still has something to ask, so an unasked door never sees the control POST
+    # either. `ProbeCache` dedupes its own OPTIONS and GETs across routes on the same door.
+    caches = {door: ProbeCache(clients[door]) for door in dict.fromkeys(r.door for r in asked)
+              if door in clients}
     controls = {door: await _control(caches[door], probe_model) for door in caches}
     verdicts: dict[str, str] = {}
     signals: dict[str, list[str]] = {}
-    for route in ROUTES:
+    for route in asked:
         cache = caches.get(route.door)
         if cache is None:
             verdicts[route.name] = UNMEASURED

@@ -68,6 +68,7 @@ from llm_router.db import get_engine, get_session_factory
 from llm_router.engine_keys import encrypt_engine_key
 from llm_router.main import app as router_app
 from llm_router.models import ConnectMode, EngineType, RouteVerdict, Server, ShareScope, User
+from llm_router.proxy.engines import KnownBand, RouteClaim
 from llm_router.proxy.protocols import ANTHROPIC, OPENAI, PROBE_CONTROL_PATH
 from llm_router.proxy.route_matrix import (
     GENERATION_FIELDS,
@@ -77,10 +78,12 @@ from llm_router.proxy.route_matrix import (
     ROUTE_LABELS,
     ROUTE_NAMES,
     ROUTES,
+    SOURCE_KNOWN_BY_VERSION,
     SOURCE_ORIGIN_ANSWER,
     SUPPORTED,
     UNMEASURED,
     UNSUPPORTED,
+    VerdictRow,
     absent_route_refusal,
     detect_routes,
     document_from_rows,
@@ -93,9 +96,13 @@ from llm_router.proxy.route_matrix import (
     matrix_json,
     matrix_pending_note,
     matrix_probed_at,
+    matrix_source_map,
+    matrix_sources,
     matrix_summary,
     matrix_view,
+    probed_rows,
     route_proven_absent,
+    settled_rows,
     store_matrix,
     stored_matrix,
 )
@@ -814,8 +821,13 @@ async def _owner_id() -> int:
         return user.id
 
 
-async def _serve(app: FastAPI):
-    """Count every request by method + path, and seed a direct server pointed at the mock origin."""
+async def _serve(app: FastAPI, *, engine_key: str | None = None):
+    """Count every request by method + path, and seed a direct server pointed at the mock origin.
+
+    `engine_key` stores a credential on the row, which is what makes discovery's battery run keyed —
+    the condition #311 requires before a stored `unsupported` may stop a spend, and the only difference
+    between "a shipped verdict is ignored by routing" and "an unkeyed one is" (#329 vs #319).
+    """
     calls: dict[str, int] = {}
 
     async def _counting(request: Request, call_next):
@@ -832,6 +844,7 @@ async def _serve(app: FastAPI):
         srv = Server(
             owner_id=owner_id, name=f"matrix-{uuid.uuid4().hex[:8]}", connect_mode=ConnectMode.direct,
             engine_url=f"http://127.0.0.1:{port}", share_scope=ShareScope.owner,
+            engine_api_key_enc=None if engine_key is None else encrypt_engine_key(engine_key),
         )
         session.add(srv)
         await session.commit()
@@ -867,12 +880,19 @@ async def _bare_server() -> int:
 async def _store(server_id: int, verdicts: dict[str, str], signals: dict[str, list[str]],
                  *, authenticated: bool, probed_at: datetime = PROBED) -> str:
     """Write through the matrix's only writer and return what it assembled — the same value discovery
-    hands to the cycle's log line without reading the rows back."""
+    hands to the cycle's log line without reading the rows back.
+
+    #329 moved the writer's input to a row set, and a battery *that ran* asked every route in the registry,
+    so a verdict not named here is an `unmeasured` answer to a question that was asked rather than a route
+    nobody dialled: padding is what keeps these helpers a full battery, which is what #332's byte-identity
+    test needs to be comparing.
+    """
+    asked = {**dict.fromkeys(ROUTE_NAMES, UNMEASURED), **verdicts}
     factory = get_session_factory()
     async with factory() as session:
         document = await store_matrix(
-            session, server_id, verdicts, signals,
-            authenticated=authenticated, probed_at=probed_at,
+            session, server_id,
+            probed_rows(asked, signals, authenticated=authenticated, probed_at=probed_at),
         )
         await session.commit()
     return document
@@ -976,6 +996,247 @@ def test_the_assembly_rules_the_readers_depend_on():
         "embeddings": SUPPORTED, "images": UNSUPPORTED
     }, "an unknown route name is not a fact about the engine, and nothing pads the registry"
     assert document_from_rows([]) == "{}"
+
+
+# --------------------------------------------------------------------------- who decided each verdict (#329)
+def _probed(verdicts: dict[str, str], signals: dict[str, list[str]] | None = None) -> dict[str, VerdictRow]:
+    """The battery's side of a cycle, as the writer wants it: every route asked, stamped, origin-sourced."""
+    return probed_rows(verdicts, signals or {}, authenticated=True, probed_at=PROBED)
+
+
+def _mock_band() -> KnownBand:
+    """A band shaped like the ones the router ships: one exact version, an answer for every surface, and
+    provenance in place of signal names. It refuses `images` and `moderations` and mounts the rest, so a
+    test can tell a shipped refusal from a shipped proof in either direction. `9.9.9` so no real engine can
+    ever match it."""
+    return KnownBand(
+        since="9.9.9", until="9.9.9", evidence=("battery on mock-host, 9.9.9, 2026-11-03",),
+        routes={
+            route: RouteClaim(
+                route not in ("images", "moderations"),
+                "options 405, post 422 naming the route's field"
+                if route not in ("images", "moderations") else "post 404, control path 404 too",
+            )
+            for route in ROUTE_NAMES
+        },
+    )
+
+
+def test_the_document_names_a_source_only_when_something_other_than_the_origin_decided():
+    """#332's byte-identity contract survives #329: a matrix the origin answered is the same text it was
+    before the source column existed, so reassembling an old row set is still the document that build
+    wrote. A second source is what makes the key appear, and then only for the routes it decided."""
+    answered = matrix_json({"embeddings": SUPPORTED}, {"embeddings": ["post_400"]},
+                           authenticated=True, probed_at=PROBED)
+    assert "sources" not in json.loads(answered)
+    assert matrix_sources(answered) == {}
+    assert matrix_source_map(answered) == dict.fromkeys(ROUTE_NAMES, SOURCE_ORIGIN_ANSWER), \
+        "the two maps the payload reports have to cover the same routes"
+
+    settled = matrix_json({"embeddings": SUPPORTED, "images": UNSUPPORTED}, {},
+                          authenticated=True, probed_at=PROBED,
+                          sources={"embeddings": SOURCE_ORIGIN_ANSWER,
+                                   "images": SOURCE_KNOWN_BY_VERSION})
+    assert json.loads(settled)["sources"] == {"images": SOURCE_KNOWN_BY_VERSION}
+    assert matrix_sources(settled) == {"images": SOURCE_KNOWN_BY_VERSION}
+    assert matrix_source_map(settled)["embeddings"] == SOURCE_ORIGIN_ANSWER
+    assert matrix_source_map(settled)["images"] == SOURCE_KNOWN_BY_VERSION
+
+
+def test_the_origin_s_own_recorded_answer_outranks_the_shipped_table():
+    """#329's precedence, stated as the three outcomes one fingerprint cycle can produce. The engine's word
+    first (#318's fill-only rule, and the reason a wrong shipped claim can never bury a real answer), the
+    table second, silence last — and a route the battery asked this cycle is the battery's, whatever the
+    table says."""
+    band = _mock_band()
+    answered = [
+        # A route this origin answered on an earlier cycle: the table says the family refuses it, and that
+        # assumption has to lose.
+        RouteVerdict(
+            server_id=1, route="embeddings", verdict=SUPPORTED, signals_json='["post_400"]',
+            probed_at=PROBED, authenticated=True, source=SOURCE_ORIGIN_ANSWER,
+        ),
+        # A route an earlier cycle settled from the table: nothing about it outranks a fresh claim, so the
+        # table's newer provenance replaces it.
+        RouteVerdict(
+            server_id=1, route="images", verdict=SUPPORTED, signals_json="[]",
+            probed_at=None, authenticated=True, source=SOURCE_KNOWN_BY_VERSION,
+        ),
+    ]
+
+    rows = settled_rows(answered, _probed({"responses": UNSUPPORTED}), band, authenticated=True)
+
+    assert rows["responses"].source == SOURCE_ORIGIN_ANSWER, "asked this cycle: the battery's answer"
+    assert rows["responses"].verdict == UNSUPPORTED and rows["responses"].probed_at == PROBED
+    assert rows["embeddings"].source == SOURCE_ORIGIN_ANSWER, "the origin answered this one before"
+    assert rows["embeddings"].verdict == SUPPORTED and rows["embeddings"].probed_at == PROBED
+    assert rows["embeddings"].signals == ("post_400",), "its evidence survives too"
+    assert rows["images"].verdict == UNSUPPORTED and rows["images"].source == SOURCE_KNOWN_BY_VERSION
+    assert rows["images"].probed_at is None, "the battery never answered this route on this engine"
+    assert rows["images"].signals == ("battery on mock-host, 9.9.9, 2026-11-03",
+                                     "post 404, control path 404 too"), \
+        "a shipped verdict carries where it came from, not signal names it never saw"
+
+
+def test_a_route_neither_asked_nor_settled_gets_no_row_rather_than_a_claim():
+    """Nine `unmeasured` rows for nine questions nobody asked would be nine facts the router invented
+    (#239's rule), so the merge leaves them absent — and the card still says which routes are open."""
+    band = _mock_band()
+    everything = dict.fromkeys(ROUTE_NAMES, SUPPORTED)
+    assert set(settled_rows([], _probed(everything), None, authenticated=False)) \
+        == set(ROUTE_NAMES), "a battery that asked everything leaves no gap"
+    assert set(settled_rows([], _probed({"embeddings": SUPPORTED}), band, authenticated=True)) \
+        == set(ROUTE_NAMES), "the battery plus the table cover the registry between them"
+    assert set(settled_rows([], {}, band, authenticated=True)) == set(band.settled()), \
+        "a cycle that settled everything from the table still writes no filler"
+    assert settled_rows([], {}, None, authenticated=False) == {}, \
+        "nothing asked and nothing settled is an absence, not a verdict"
+    assert matrix_pending_note({"embeddings": SUPPORTED}, authenticated=True, probed_at=None) is not None, \
+        "the routes nobody settled are named on the card rather than left blank"
+
+
+def test_the_writer_stores_exactly_the_rows_it_is_given():
+    """#329 moved the writer's input from three parallel dicts to a row set, because a cycle now has two
+    kinds of verdict: a stamped `origin-answer` one and an unstamped `known-by-version` one. The writer
+    stamps nothing of its own."""
+    async def _run():
+        sid = await _bare_server()
+        rows = _probed({"embeddings": SUPPORTED})
+        rows["images"] = VerdictRow(
+            verdict=UNSUPPORTED, signals=("battery on mock-host, 9.9.9, 2026-11-03",),
+            source=SOURCE_KNOWN_BY_VERSION, probed_at=None, authenticated=False,
+        )
+        factory = get_session_factory()
+        async with factory() as session:
+            written = await store_matrix(session, sid, rows)
+            await session.commit()
+            stored = (await session.exec(select(RouteVerdict).where(RouteVerdict.server_id == sid))).all()
+            by_route = {r.route: r for r in stored}
+            assert len(stored) == len(rows), "one row per route the cycle settled, and no more"
+            assert by_route["images"].source == SOURCE_KNOWN_BY_VERSION
+            assert by_route["images"].probed_at is None
+            assert by_route["images"].authenticated is False
+            assert by_route["embeddings"].source == SOURCE_ORIGIN_ANSWER
+            assert by_route["embeddings"].probed_at == PROBED
+            assert json.loads(written)["sources"] == {"images": SOURCE_KNOWN_BY_VERSION}
+            assert await load_matrix(session, sid) == written
+
+    asyncio.run(_run())
+
+
+def test_a_shipped_verdict_never_stops_a_dispatch():
+    """#329's boundary, and the reason the source column exists before #330 decides anything: a verdict the
+    engine never gave is not #305's proven refusal, so the skip stays reserved for `origin-answer` even
+    with the engine key present and the word `unsupported`."""
+    shipped = matrix_json({"embeddings": UNSUPPORTED}, {}, authenticated=True, probed_at=None,
+                          sources={"embeddings": SOURCE_KNOWN_BY_VERSION})
+    assert route_proven_absent(shipped, "/v1/embeddings") is False, \
+        "a shipped assumption must not take a machine out of routing before #330 says so"
+    answered = matrix_json({"embeddings": UNSUPPORTED}, {"embeddings": ["post_404"]},
+                           authenticated=True, probed_at=None,
+                           sources={"embeddings": SOURCE_ORIGIN_ANSWER})
+    assert route_proven_absent(answered, "/v1/embeddings") is True, "the origin's own word still skips"
+    assert route_proven_absent(answered, "/v1/embeddings") is True
+
+
+def test_a_shipped_verdict_is_labelled_as_one_where_an_operator_reads_it():
+    """Scope 6: an assumption is visibly an assumption. The suffix, the tooltip's first sentence, and the
+    settings sentence naming the routes have to say *this was not measured here* — the two verdict words
+    are the same, so the only difference an operator can see is the wording."""
+    document = matrix_json(
+        {"images": UNSUPPORTED, "embeddings": SUPPORTED},
+        {"embeddings": ["post_400"]},
+        authenticated=True, probed_at=PROBED,
+        sources={"images": SOURCE_KNOWN_BY_VERSION, "embeddings": SOURCE_ORIGIN_ANSWER},
+    )
+    view = matrix_view(document)
+    labels = {b["label"]: b["title"] for b in view["badges"]}
+    assert "no images (known)" in labels and "embeddings" in labels, labels.keys()
+    assert "Nothing was asked of this engine" in labels["no images (known)"]
+    assert "#330" in labels["no images (known)"], \
+        "the tooltip has to say routing does not act on it yet"
+    assert "battery on mock-host" not in labels["embeddings"], "an origin's verdict keeps its own evidence"
+    assert view["sources"]["images"] == SOURCE_KNOWN_BY_VERSION
+    assert view["sources"]["embeddings"] == SOURCE_ORIGIN_ANSWER
+    assert "support matrix shipped with this router" in view["note"] and "images" in view["note"]
+    assert "not act on them yet" in " ".join(view["note"].split())
+
+
+def test_the_payload_says_who_decided_each_verdict_of_a_shared_server():
+    """A caller reading `route_matrix` cannot tell an engine's refusal from a shipped assumption, so the
+    payload reports both maps over the same keys (#329) — including on a shared server's detail read.
+
+    The cycle here is the shape #329 actually produces: the battery asked eight surfaces and the shipped
+    table settled the ninth, so eight rows say `origin-answer` and one says `known-by-version`.
+    """
+    async def _run():
+        sid = await _bare_server()
+        rows = _probed({name: SUPPORTED for name in ROUTE_NAMES if name != "images"})
+        rows["images"] = VerdictRow(
+            verdict=UNSUPPORTED, signals=("battery on mock-host, 9.9.9, 2026-11-03",),
+            source=SOURCE_KNOWN_BY_VERSION, probed_at=None, authenticated=True,
+        )
+        factory = get_session_factory()
+        async with factory() as session:
+            await store_matrix(session, sid, rows)
+            await session.commit()
+        return sid
+
+    sid = asyncio.run(_run())
+    with TestClient(router_app) as client:
+        _login(client)
+        body = client.get(f"/admin/api/v1/servers/{sid}").json()
+        assert body["route_matrix"]["images"] == UNSUPPORTED
+        assert body["route_matrix_sources"] == dict(
+            dict.fromkeys(ROUTE_NAMES, SOURCE_ORIGIN_ANSWER), images=SOURCE_KNOWN_BY_VERSION
+        )
+        assert set(body["route_matrix_sources"]) == set(body["route_matrix"]), \
+            "the two maps a caller reads together have to name the same routes"
+
+
+def test_the_battery_dials_only_the_routes_the_table_has_settled():
+    """#329's saving, measured against the origin rather than asserted about it: a settled route gets no
+    `OPTIONS`, no `POST`, and no control `POST` on a door whose every surface is settled, so a family the
+    table answers completely costs this battery nothing at all."""
+    async def _run():
+        port = _free_port()
+        calls: dict[str, int] = {}
+        app = _validating_origin()
+
+        async def _counting(request: Request, call_next):
+            key = f"{request.method} {request.url.path}"
+            calls[key] = calls.get(key, 0) + 1
+            return await call_next(request)
+
+        app.middleware("http")(_counting)
+        server, task = await _start(app, port)
+        try:
+            clients = {door: httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}")
+                       for door in (OPENAI, ANTHROPIC)}
+            try:
+                settled = await detect_routes(
+                    clients, authenticated=False, skip_routes=ROUTE_NAMES)
+                assert settled == ({} or {}, {}), "a settled route gets no entry, not `unmeasured`"
+                assert settled[0] == {} and settled[1] == {}
+                assert calls == {}, f"the whole battery spent {calls}"
+
+                calls.clear()
+                verdicts, signals = await detect_routes(
+                    clients, authenticated=False, skip_routes=("images", "moderations"))
+                assert set(verdicts) == set(ROUTE_NAMES) - {"images", "moderations"}
+                assert set(signals) == set(verdicts)
+                assert calls.get("OPTIONS /v1/images/generations", 0) == 0
+                assert calls.get("POST /v1/images/generations", 0) == 0
+                assert calls.get("POST /v1/completions", 0) == 1 and \
+                    calls.get("OPTIONS /v1/completions", 0) == 1
+                assert calls.get(f"POST {PROBE_CONTROL_PATH}", 0) == 2, "both doors still corroborated"
+            finally:
+                for client in clients.values():
+                    await client.aclose()
+        finally:
+            await _shutdown((server, task))
+
+    asyncio.run(_run())
 
 
 # --------------------------------------------------------------------------- the revision (#332)
@@ -1547,9 +1808,12 @@ def test_the_card_badges_the_routes_the_probe_decided_and_says_what_it_could_not
             session.add(blank)
             await session.commit()
             await session.refresh(live)
-            # Seeded through the matrix's own writer, because that is the only way verdict rows exist.
+            # Seeded through the matrix's own writer, because that is the only way verdict rows exist —
+            # padded to the registry, because a battery that ran asked every route (#329).
             await store_matrix(
-                session, live.id, verdicts, evidence, authenticated=False, probed_at=PROBED
+                session, live.id,
+                probed_rows({**dict.fromkeys(ROUTE_NAMES, UNMEASURED), **verdicts}, evidence,
+                            authenticated=False, probed_at=PROBED),
             )
             await session.commit()
             return live.id

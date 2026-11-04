@@ -43,10 +43,18 @@ from ..tunnel.registry import registry
 from .engine_enrich import enrich_models
 from .engine_fingerprint import fingerprint_engine
 from .engine_state import load_state_from
-from .engines import LOADED, ProbeCache, adapter_for, enriches, normalize_capabilities
+from .engines import (
+    LOADED,
+    KnownBand,
+    ProbeCache,
+    adapter_for,
+    enriches,
+    normalize_capabilities,
+    routes_known_at,
+)
 from .protocols import ANTHROPIC, OPENAI, detect_protocols, probe_door_capabilities
 from .route_gaps import GAP_FORGOT_REFRESH, GAP_FORGOT_VERSION, route_gaps
-from .route_matrix import detect_routes, store_matrix
+from .route_matrix import detect_routes, load_rows, probed_rows, settled_rows, store_matrix
 from .single_model import single_model_verdict
 from .transport import build_client
 
@@ -371,6 +379,10 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
     # at the write, because both are facts about the probe, not about the commit.
     route_authenticated = False
     route_probed_at: datetime | None = None
+    # #329: the shipped support-matrix band this cycle's fingerprint matched, held beside the battery's
+    # answer so the write can merge the two. None when the family ships nothing, when the version matches
+    # no band, or when the operator forced a re-probe — in every case the battery asked everything.
+    band: KnownBand | None = None
     entries: list = []
     enrichment: dict[str, dict] = {}
     # #227: the engine's native load verdicts for this cycle — None when the family publishes none
@@ -461,10 +473,20 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
                         (m for m in advertised_ids if probe_states and probe_states.get(m) == LOADED),
                         None,
                     )
+                    # #329: what this router ships about the family it just fingerprinted, applied *before*
+                    # the battery runs. The engine's own answer always outranks the shipped claim — see
+                    # `route_matrix.settled_rows` — and a forced re-probe skips the table entirely, because
+                    # *Refresh models* is the operator's way of saying "ask this engine again". Nothing
+                    # else in the router decides this: the band is keyed on the family and version this
+                    # very cycle derived, so a fingerprint that moved to an unmeasured version costs the
+                    # full battery instead of inheriting a stale claim (#329's scope 4).
+                    band = None if force_reprobe else routes_known_at(engine_type, engine_version)
+                    known_routes = sorted(band.settled()) if band is not None else []
                     route_verdicts, route_signals = await detect_routes(
                         {OPENAI: client, ANTHROPIC: battery},
                         authenticated=bool(server.engine_api_key_enc),
                         probe_model=probe_model,
+                        skip_routes=known_routes,
                     )
                 finally:
                     if battery is not client:
@@ -495,6 +517,12 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
                     # "unreadable because nothing here is resident", and "unreadable for some other
                     # reason" are three different operator actions, and only this line tells them apart.
                     probe_model=probe_model,
+                    # #329: the routes this cycle did *not* ask. Naming them on the same line as the
+                    # verdicts the battery produced is what lets an operator reconcile a card that says
+                    # `images (known)` with the requests this machine actually spent: these are the
+                    # surfaces the shipped support matrix answered, so they are the ones that cost
+                    # nothing. Empty means the table settled nothing and the battery asked all nine.
+                    settled_without_probe=known_routes,
                 )
         effective_engine = engine_type if engine_type is not None else cached_engine
         # #139: fresh detection or stored fingerprint — this server's engine endpoint is
@@ -679,17 +707,30 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
                 # cycles leave the column — and with it any admin pin — untouched.
                 server.protocols_json = json.dumps(sorted(protocols))
             if route_findings is not None:
-                # #197: the same rule one dimension over. The battery's answer replaces every row this
-                # server has — each route it ran has a verdict now, so a surface the origin has since
-                # dropped cannot keep a stale `supported` from an earlier cycle — and an ordinary health
-                # cycle leaves the rows exactly as they were, which is what stops a badge from flickering
-                # between two cycles. There is no pin to preserve and no clock to reset. Written through
-                # `route_matrix.store_matrix`, the matrix's only writer (#239's rule) and inside this
-                # transaction, so the answer commits with the fingerprint that produced it (#332's rows).
+                # #197: the same rule one dimension over. The battery's answer replaces every row it
+                # *asked* about — a surface the origin has since dropped cannot keep a stale `supported`
+                # from an earlier cycle — and an ordinary health cycle leaves the rows exactly as they
+                # were, which is what stops a badge from flickering between two cycles. There is no pin
+                # to preserve and no clock to reset. Written through `route_matrix.store_matrix`, the
+                # matrix's only writer (#239's rule) and inside this transaction, so the answer commits
+                # with the fingerprint that produced it (#332's rows).
+                #
+                # #329 adds the two inputs this merge needs: this cycle's stored rows, read in the same
+                # transaction so a concurrent cycle cannot answer a route between the read and the delete,
+                # and the shipped band the fingerprint matched. `settled_rows` applies the precedence —
+                # this origin's recorded word first, the table second, silence last — so nothing here
+                # overwrites an engine's own answer with an assumption.
                 matrix_verdicts, matrix_signals = route_findings
                 await store_matrix(
-                    session, server_id, matrix_verdicts, matrix_signals,
-                    authenticated=route_authenticated, probed_at=route_probed_at,
+                    session, server_id,
+                    settled_rows(
+                        await load_rows(session, server_id),
+                        probed_rows(
+                            matrix_verdicts, matrix_signals,
+                            authenticated=route_authenticated, probed_at=route_probed_at,
+                        ),
+                        band, authenticated=route_authenticated,
+                    ),
                 )
             if engine_type is not None and server.single_model_human_set_at is None:
                 # #255: the single verdict from the evidence this cycle holds — the family just

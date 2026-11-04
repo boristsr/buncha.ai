@@ -970,6 +970,13 @@ copied deliberately:
   response body, or the URL. What is stored is one row per (server, route) since **#332** — a verdict and
   its evidence names, nothing from the engine's reply — and a row cannot outgrow its own three-name
   evidence cap, so there is no artifact-level bound left to exceed and nothing in it worth redacting.
+* **A surface the shipped matrix settles sends nothing at all (#329).** Where this router ships what an
+  engine family mounts at the version it was fingerprinted as, the battery does not dial that path — no
+  `OPTIONS`, no `POST`, and no control `POST` on a door whose every surface is settled. So the probe
+  surface against someone's engine gets *smaller*, and the verdict it stores quotes only text compiled
+  into this router: the build, host and date the measurement came from, which is this project's own
+  provenance rather than anything read from the operator's machine. Nothing about the operator's engine is
+  written into a shipped verdict, and the whole answer stays owner-or-admin readable (#206).
 * **Nobody can write a verdict about someone else's engine.** The matrix is read-only, discovery is its
   only writer, a create or `PATCH` naming `route_matrix` is 422, and a config entry naming it is ignored
   with `config_server_route_matrix_ignored`. That closes the gap an operator pin would have opened: an

@@ -1,12 +1,26 @@
 """Ollama (#87 detection: ``/api/version``; #84/#85 enrichment: ``/api/tags`` + ``/api/show``
-per model; #103 Tier 1 load state: ``/api/ps``; #139 hint: ``owned_by="ollama"``)."""
+per model; #103 Tier 1 load state: ``/api/ps``; #139 hint: ``owned_by="ollama"``).
+
+Ollama ships no route-knowledge band (#329): its OpenAI shim is the one family whose answers this
+router has read but cannot attribute to a version — #64 found it 404-ing ``model not found`` on routes
+it does serve, so an Ollama refusal is the least trustworthy negative in the fleet, and no Ollama on
+this machine has been battery-probed at a pinned version to write a band from. It keeps its battery."""
 from __future__ import annotations
 
 import re
 from collections.abc import Awaitable, Callable
 
 from ...models import EngineType
-from .base import LOADED, NOT_LOADED, EngineAdapter, Match, ProbeCache, normalize_capabilities, register
+from .base import (
+    LOADED,
+    NOT_LOADED,
+    EngineAdapter,
+    Match,
+    ProbeCache,
+    RouteKnowledge,
+    normalize_capabilities,
+    register,
+)
 
 # Ollama needs one /api/show per model; bound the fan-out so a huge model list cannot stall a
 # discovery cycle.
@@ -20,6 +34,10 @@ class OllamaAdapter(EngineAdapter):
     owned_by = ("ollama",)
     fallback_priority = 20
     enrich_fanout = True
+    route_knowledge = RouteKnowledge(reason=(
+        "its OpenAI shim 404s about a model on routes it does serve (#64), so an Ollama refusal is not "
+        "a fact about a route, and no Ollama here has been battery-probed at a pinned version"
+    ))
 
     async def detect(self, probe: ProbeCache, model_entries: list) -> Match | None:
         # Ollama: /api/version is distinctive and carries the version string.

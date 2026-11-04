@@ -48,6 +48,7 @@ from ..proxy.route_matrix import (
     matrix_authenticated,
     matrix_evidence,
     matrix_probed_at,
+    matrix_source_map,
     stored_matrix,
 )
 from ..proxy.ssrf import EngineUrlVerdict, note_insecure_transport, validate_engine_url
@@ -169,6 +170,11 @@ def _to_out(
         # battery, so `route_matrix_authenticated: false` changes what a caller should do with the map.
         route_matrix=stored_matrix(route_matrix),
         route_matrix_evidence=matrix_evidence(route_matrix),
+        # #329: who decided each verdict, for every route the map above reports. A caller deciding what
+        # to *do* with a verdict has to read this: `route_matrix` alone cannot tell an engine's own
+        # refusal from an assumption this router ships about its family, and only the first of those is
+        # something dispatch may act on (#330's question).
+        route_matrix_sources=matrix_source_map(route_matrix),
         route_matrix_probed_at=matrix_probed_at(route_matrix),
         route_matrix_authenticated=matrix_authenticated(route_matrix),
         owner_active=owner_active,
