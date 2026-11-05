@@ -95,6 +95,16 @@ Pick the mode by the question being asked, not by how hard you want to push:
   random (`random`, `stress`, `soak`, `batchsoak`), so a report can be re-run and compared. Quote the
   number the header prints; `seed: none` means that report is not comparable with another. The default
   is unseeded so a soak samples the machine instead of replaying one draw.
+- **A hand-rolled repro loop must honour the refusal it just got.** `scripts/loadtest` has
+  `--retry-after-max`, `--failfast-after` and `--failfast-timeout` for this reason; a `curl`/`httpx` loop
+  written against one server has none of them, and that is how 2026-11-04 produced **140,742 ledger rows in
+  one hour** from one throwaway key (#338): a loop asking two models alternately every ~5 ms, against a
+  machine that could not serve either. Every one of those refusals carried a `Retry-After` — #312's
+  remaining load-failure window, then #32's backoff (#338's diagnosis) — and the loop ignored all 140,275 of
+  them. So: sleep the hint, stop after N identical refusals for the same model, and revoke the key when the
+  repro ends. Refusal rows are not free: the Analytics window fetches every row inside its window on a page
+  load (274 ms for this instance's storm day against 0.1 ms for a quiet one), and that one hour is still
+  24 % of this machine's ledger (#338 measured both).
 - **Put load only on fleets you own.** `secprobe` (#195) is the exception: it needs no credential and sends
   GET and HEAD only, so it produces no queue pressure and no engine work — that is what lets the security
   pass run against a deployment you administer but have no reason to load. Its `--engine-addresses` pass
