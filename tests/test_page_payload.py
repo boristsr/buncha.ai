@@ -113,9 +113,10 @@ REVIEW_BUDGETS: dict[str, int] = {
     # grew, and the dice's own markup is unchanged.
     "/model-params": 139 * KB,
     "/model-costs": 56 * KB,
-    "/settings": 171 * KB,  # #343: the Notifications card's copy rewrite — the switch's help now says
-    # what it gates instead of calling itself a master switch, and the card intro says Gotify is
-    # configured on this card. Both are longer sentences about the same two controls; nothing else grew.
+    "/settings": 174 * KB,  # #352: a new Advanced card, "Pin displacement shadow", with two fields —
+    # the switch and the flip window — each carrying the explanation of what the shadow records and why
+    # a flip is capped at all. The whole growth is that copy (171 KB measured 175,104 bytes on the
+    # fixture fleet, #352 measures 177,204); no new control markup, no tooltip lost.
     "/tokens": 12 * KB,  # #347: a new page. Two tables and one mint card, and most of its weight is
     # the six column explanations #219 requires plus the shown-once advice — the budget is here to catch
     # tooltips growing, not rows: three tokens cost 9.1 KB on the fixture fleet, and a row adds about

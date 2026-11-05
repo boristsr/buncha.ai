@@ -345,6 +345,23 @@ class Settings(BaseSettings):
     conv_residency_deficit_turns: int = 3  # turns the protected chain is short of its prefix
     conv_residency_hold_cap_s: int = 300  # starvation floor: no request waits out a longer hold
     conv_prefill_ms_per_kchar: float = 250.0  # prefill cost used to price a lost prefix
+    # Pin displacement shadow (#352): at each dispatch the router asks whether holding this request
+    # on its pinned server is worth its cache — is a strictly better-ranked waiter ahead of it there
+    # (§6.1) while another server this key may use could start it this instant (#314) — and records
+    # the verdict on the log row. Nothing is moved, delayed or reordered, so routing is unchanged
+    # either way; the verdicts are what decides the flip's cost against the wait it removes, and how
+    # often the limit below would have refused to move a client twice. On by default because the
+    # ticket's remaining half needs evidence from a live fleet rather than a guess, and it costs a
+    # synchronous read of counters the admission gate already trusts. Off leaves the three columns
+    # empty, which reads "not evaluated" (#66), and costs nothing.
+    pin_flip_shadow_enabled: bool = True
+    # The "reasonable limit" half of #352's rule: one client's cache must not be rebuilt every few
+    # seconds. Per (key, model) — the pair a pin belongs to — this window says how long a client may
+    # not be displaced again. Provisional by design: 90 s sits between #333's measured 60 s swap
+    # window and `pin_ttl_s`, and the shadow verdicts above are what re-choose it once a fleet has
+    # shown how often displacement actually repeats. 0 turns the limit off, which makes every
+    # displacement verdict eligible and the flip-rate column on Analytics the only bound.
+    pin_flip_cooldown_s: float = 90.0
     keepalive_interval_s: float = 15.0
     # Optional per-client-key request-rate cap (§11). Token-bucket capacity per minute;
     # 0 disables. Enforced in the /v1 auth dependency; excess → 429 + Retry-After.

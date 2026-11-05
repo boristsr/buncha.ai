@@ -13,6 +13,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
 from sqlalchemy import ColumnElement, and_, case, func, or_
+from sqlalchemy.orm import aliased
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -30,9 +31,19 @@ from ..models import (
 )
 from ..proxy.realtime_sessions import live_sessions_per_key
 from ..proxy.route_gaps import GAP_ERROR_CLASSES
+from ..routing.displacement import (
+    VERDICT_COOLDOWN,
+    VERDICT_DISPLACED,
+    VERDICTS,
+)
 from ..routing.metrics import metrics_registry
 from ..routing.scheduler import scheduler_registry
 from ..routing.warmth import swap_counters as _swap_counters
+
+# A second `Server` binding for the #352 shadow reads. A displacement row names two machines — the
+# one that served the request and the one the pin pointed at, which is the machine left under-used
+# — and one join can carry only one of their names.
+PinnedServer = aliased(Server)
 
 
 def _owned_server_ids(user_id: int):
@@ -1161,7 +1172,196 @@ async def routing_by_model(
     return out[:limit]
 
 
+# --------------------------------------------------------------------------- pin displacement (#352)
+# The displacement shadow's verdicts are grouped and priced here, so the question #352 asks —
+# "is a client's pin costing it its turn, and what would moving it cost?" — is answerable from the
+# ledger rather than from a guess. Only rows the shadow evaluated are read: an unevaluated row is
+# absent, not a verdict (#66), so a deployment with the switch off reports "nothing measured"
+# instead of the reassuring lie of zero displacements.
+OTHER_SERVER = "another server"
+"""#206 label for a pinned machine the viewer has no claim on.
+
+The machine a pin named is not the machine that served the request, so unlike `server_name` it can
+point at a host the viewer never sees: another account's pin, on a row that landed here. That
+topology belongs to that account, so it becomes this label while the figures stay — the same split
+`OTHER_KEY` makes, applied to a machine."""
+
+
+def _verdict_flag(verdict: str) -> ColumnElement[Any]:
+    """One #352 verdict as a 1/0 `case`, so a grouped report sums a column per verdict."""
+    return case((RequestLog.flip_verdict == verdict, 1), else_=0)
+
+
+def _wait_expr() -> ColumnElement[Any]:
+    """The queue wait a flip would have removed, or NULL when this row paid no wait.
+
+    NULL is kept rather than coalesced to 0: `func.avg` skips it, so the mean is over the requests
+    that actually waited, and a row that never queued does not drag the number down. Averaging a
+    coalesced 0 would claim a flip saves nothing on every request that was served immediately —
+    precisely the rows the shadow never flagged.
+    """
+    return case((RequestLog.queue_wait_ms.is_not(None), RequestLog.queue_wait_ms))
+
+
+async def flip_report(
+    db: AsyncSession, *, since: datetime, until: datetime | None = None, user_id: int | None = None,
+    limit: int = 20,
+) -> dict:
+    """What the #352 pin-displacement shadow saw in one window, and what moving those clients cost.
+
+    The trade has two sides and this reports both, so a flip can be judged rather than assumed:
+
+    * **The verdicts.** How often a pinned client was outranked on its machine with a peer able to
+      start it (`displaced`), how often the flip window refused to move it a second time
+      (`cooldown`), how often the cache was spent for capacity rather than priority (`load`), how
+      often there was nowhere to move to (`no_alt`), and how often a `previous_response_id` chain
+      forbade the question (`chain`, #355).
+    * **The price.** `cost_ms` is the priced rebuild of the prompts those clients would have
+      abandoned — what a flip *spends* — read against the queue waits on the same rows, which is
+      what a flip *saves*. `avg_displaced_wait_ms` is the saving side.
+
+    `suppressed_rate` is the number that chooses `pin_flip_cooldown_s`: the share of
+    displacement-shaped verdicts the window held back. Near 0 means the limit is never used and the
+    window could be shorter; near 1 means this fleet's clients get displaced repeatedly and the
+    window is doing its job.
+
+    Scope and masking are the same as every other analytics read: admins see everything, a
+    non-admin sees their own traffic plus traffic on servers they own (#133's scope, #206's
+    identities). On another account's row the *figures* stay — they are load and cost on the
+    viewer's machine — while both the key and the machine the pin named become masked labels, so a
+    server owner cannot reconstruct a stranger's routing map. Buckets are keyed by
+    (key, model, pinned machine): the triple a flip would actually move, which is the granularity
+    the per-(key, model) window is armed at.
+    """
+    conds = _window([], since, user_id, until)
+    conds.append(RequestLog.flip_verdict.is_not(None))
+    waited = _wait_expr()
+    # Summed, not bare: a grouped report needs each verdict as an aggregate column, and an
+    # un-aggregated `case` in an aggregate query would read one arbitrary row instead of the window.
+    flags = [func.sum(_verdict_flag(v)) for v in VERDICTS]
+    totals = (
+        await db.exec(
+            select(
+                func.count(),
+                *flags,
+                func.coalesce(func.sum(RequestLog.flip_cost_ms), 0),
+                func.count(RequestLog.flip_cost_ms),
+                func.avg(waited),
+                func.count(RequestLog.queue_wait_ms),
+                func.avg(case((RequestLog.flip_verdict == VERDICT_DISPLACED,
+                               RequestLog.queue_wait_ms))),
+            ).where(*conds)
+        )
+    ).one()
+    # One select, read positionally: the count, one column per verdict, then the cost pair, the
+    # wait pair, and the displaced-only mean. `1 + len(VERDICTS)` is where the non-count columns
+    # start, so the report cannot drift when a verdict is added to the vocabulary.
+    evaluated = int(totals[0] or 0)
+    verdicts = {v: int(totals[1 + i] or 0) for i, v in enumerate(VERDICTS)}
+    base = 1 + len(VERDICTS)
+    cost_total = int(totals[base] or 0)
+    cost_count = int(totals[base + 1] or 0)
+    avg_wait = totals[base + 2]
+    wait_rows = int(totals[base + 3] or 0)
+    avg_displaced_wait = totals[base + 4]
+    # Both sides of the trade are reported as means over the rows that carry them, because the two
+    # populations differ: a verdict can be recorded on a request that never waited, and a queue
+    # wait exists on rows the shadow may not have evaluated at all.
+    moved = verdicts[VERDICT_DISPLACED] + verdicts[VERDICT_COOLDOWN]
+    out: dict[str, Any] = {
+        "evaluated": evaluated,
+        "verdicts": verdicts,
+        # The two verdicts the flip window is the bound on. Their sum is the churn the maintainer's
+        # rule limits, so the ratio below is the limit's own utilisation.
+        "displaced": verdicts[VERDICT_DISPLACED],
+        "cooldown": verdicts[VERDICT_COOLDOWN],
+        "suppressed_rate": round(verdicts[VERDICT_COOLDOWN] / moved, 3) if moved else None,
+        "cost_ms": cost_total,
+        "avg_cost_ms": round(cost_total / cost_count) if cost_count else None,
+        # What a flip would remove, over the evaluated rows that actually waited.
+        "wait_ms": int(avg_wait * wait_rows) if avg_wait is not None else 0,
+        "wait_rows": wait_rows,
+        "avg_wait_ms": round(avg_wait, 1) if avg_wait is not None else None,
+        "avg_displaced_wait_ms": (round(avg_displaced_wait, 1)
+                                  if avg_displaced_wait is not None else None),
+    }
+    if evaluated == 0:
+        out["buckets"] = []
+        return out
+
+    kid_expr: ColumnElement[Any]
+    name_expr: ColumnElement[Any]
+    pinned_expr: ColumnElement[Any]
+    pinned_name_expr: ColumnElement[Any]
+    if user_id is None:
+        kid_expr, name_expr = (cast("ColumnElement[Any]", RequestLog.key_id),
+                               cast("ColumnElement[Any]", ClientKey.name))
+        pinned_expr = cast("ColumnElement[Any]", RequestLog.flip_pinned_server_id)
+        pinned_name_expr = cast("ColumnElement[Any]", PinnedServer.name)
+    else:
+        kid_expr = case(
+            (RequestLog.auth_source == AUTH_SOURCE_ANONYMOUS, _ANON_BUCKET),
+            (RequestLog.user_id == user_id, RequestLog.key_id),
+            else_=_OTHER_BUCKET,
+        )
+        name_expr = case(
+            (RequestLog.auth_source == AUTH_SOURCE_ANONYMOUS, ANONYMOUS_LABEL),
+            (RequestLog.user_id == user_id, ClientKey.name),
+            else_=OTHER_KEY,
+        )
+        # A keyless caller has no account whose map could be leaked, so its pinned machine is named
+        # like the viewer's own — the same exception `usage_by_key` makes rather than the masking.
+        mine = or_(RequestLog.auth_source == AUTH_SOURCE_ANONYMOUS,
+                   RequestLog.user_id == user_id)
+        pinned_expr = case((mine, RequestLog.flip_pinned_server_id), else_=_OTHER_BUCKET)
+        pinned_name_expr = case((mine, PinnedServer.name), else_=OTHER_SERVER)
+    rows = (
+        await db.exec(
+            select(
+                kid_expr, name_expr, RequestLog.model_requested, pinned_expr, pinned_name_expr,
+                func.count(),
+                *flags,
+                func.coalesce(func.sum(RequestLog.flip_cost_ms), 0),
+                func.avg(waited),
+                func.count(func.distinct(RequestLog.key_id)),
+            )
+            .outerjoin(ClientKey, RequestLog.key_id == ClientKey.id)
+            .outerjoin(PinnedServer, RequestLog.flip_pinned_server_id == PinnedServer.id)
+            .where(*conds)
+            .group_by(kid_expr, name_expr, RequestLog.model_requested,
+                      pinned_expr, pinned_name_expr)
+            .order_by(func.count().desc())
+            .limit(limit)
+        )
+    ).all()
+    buckets: list[dict[str, Any]] = []
+    for row in rows:
+        kid, name, model, pinned, pname, cnt = row[0], row[1], row[2], row[3], row[4], row[5]
+        base = 6
+        buckets.append({
+            "key_id": None if kid in (_OTHER_BUCKET, _ANON_BUCKET) else kid,
+            "key_name": name,
+            "masked": kid == _OTHER_BUCKET,
+            "anonymous": kid == _ANON_BUCKET or kid is None,
+            # How many distinct keys this masked bucket stands for — #206's promise that a masked
+            # row keeps the scale of what it hides without naming it.
+            "key_count": int(row[base + len(VERDICTS) + 2] or 0),
+            "model": model,
+            "server_id": None if pinned == _OTHER_BUCKET else pinned,
+            "server_name": pname,
+            "server_masked": pinned == _OTHER_BUCKET,
+            "evaluated": int(cnt),
+            **{v: int(row[base + i] or 0) for i, v in enumerate(VERDICTS)},
+            "cost_ms": int(row[base + len(VERDICTS)] or 0),
+            "avg_wait_ms": (round(row[base + len(VERDICTS) + 1], 1)
+                            if row[base + len(VERDICTS) + 1] is not None else None),
+        })
+    out["buckets"] = buckets
+    return out
+
+
 # --------------------------------------------------------------------------- speed analytics (#86)
+
 # Columns a speed report aggregates over, in a fixed tuple order.
 _SPEED_COLS = (
     RequestLog.status, RequestLog.latency_ms, RequestLog.ttft_ms,
@@ -1425,23 +1625,29 @@ async def recent_requests(
     #208: a keyless request is `masked` False and `anonymous` True, and carries its `auth_source`
     marker. It has no identity to withhold and nobody's account to name — masking it would tell a
     server owner "another user" ran on their engine when the true answer is that no credential was
-    presented."""
+    presented.
+
+    #352 adds the pin-displacement shadow's three columns (`flip_verdict`, `flip_pinned_server_id`,
+    `flip_cost_ms`, plus the pinned machine's `flip_pinned_server_name`). The verdict and its price
+    are the router's own decision and stay on a masked row; the machine the pin pointed at is the
+    caller's routing map, so a foreign row reads "another server" for it."""
     conds = _window([], since, user_id, until)
     if errors_only:
         conds = _failed(conds)
     if server_ids is not None:
         conds.append(RequestLog.server_id.in_(server_ids))
     stmt = (
-        select(RequestLog, ClientKey.name, User.username, Server.name)
+        select(RequestLog, ClientKey.name, User.username, Server.name, PinnedServer.name)
         .outerjoin(ClientKey, RequestLog.key_id == ClientKey.id)
         .outerjoin(User, RequestLog.user_id == User.id)
         .outerjoin(Server, RequestLog.server_id == Server.id)
+        .outerjoin(PinnedServer, RequestLog.flip_pinned_server_id == PinnedServer.id)
         .where(*conds)
         .order_by(RequestLog.id.desc())
         .limit(limit)
     )
     out: list[dict] = []
-    for log, key_name, username, server_name in (await db.exec(stmt)).all():
+    for log, key_name, username, server_name, pinned_name in (await db.exec(stmt)).all():
         derived = _derived(
             latency_ms=log.latency_ms, ttft_ms=log.ttft_ms, queue_wait_ms=log.queue_wait_ms,
             prompt_tokens=log.prompt_tokens, completion_tokens=log.completion_tokens,
@@ -1456,6 +1662,11 @@ async def recent_requests(
         # owner's load picture — while the account and key behind it stay that account's own.
         foreign = is_foreign_row(log.user_id, user_id)
         anonymous = is_anonymous_row(log)
+        # #352: the machine a pin pointed at is part of the routing map of whoever made this
+        # request, so on another account's row it is withheld like their key is (#206). A keyless
+        # row keeps it: there is no account whose map could be leaked, the same exception
+        # `usage_by_key` makes rather than reporting a stranger who does not exist.
+        pinned_masked = foreign and not anonymous
         out.append({
             "id": log.id, "ts": log.ts,
             "client_ip": log.client_ip, "key_id": None if foreign else log.key_id,
@@ -1476,6 +1687,15 @@ async def recent_requests(
             # only ever on a null-server row — a refusal never appears in a server-scoped listing, so
             # a foreign owner cannot read another fleet's exclusion list. Null on a served row.
             "admission_note": log.admission_note,
+            # #352: the displacement shadow's verdict for this attempt, the machine its pin pointed
+            # at, and what rebuilding its prompt there would cost. The verdict and its price are
+            # facts about the router's own decision, like `error_class`, so they survive masking;
+            # the pinned machine is the caller's routing map and does not (#206). Read the cost
+            # against `queue_wait_ms` on the same row: that wait is what leaving the pin removed.
+            # Null on every row written before #352 and on every row the shadow did not evaluate.
+            "flip_verdict": log.flip_verdict, "flip_cost_ms": log.flip_cost_ms,
+            "flip_pinned_server_id": None if pinned_masked else log.flip_pinned_server_id,
+            "flip_pinned_server_name": OTHER_SERVER if pinned_masked else pinned_name,
             "queue_wait_ms": log.queue_wait_ms, "ttft_ms": log.ttft_ms,
             # #211: the warm-handoff load window on this attempt. Read beside the queue wait and the
             # latency: the three are consecutive, so a JIT host's load seconds stop being unattributed.

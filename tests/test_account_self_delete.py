@@ -674,8 +674,9 @@ def test_the_ticket_adds_no_setting_and_no_notification_switch():
     joins the account-act events that cannot be muted from the page that performs the act (#288, #292)."""
     fields, runtime = len(Settings.model_fields), len(RUNTIME_SETTINGS)
     # (112, 89) since #293 added the vault's window and its secret, #322 added the dispatched
-    # cancel switch, and #325 made Gotify's URL and token runtime rows; #294 still adds nothing here.
-    assert (fields, runtime) == (112, 89)
+    # cancel switch, and #325 made Gotify's URL and token runtime rows; #352's two shadow knobs took
+    # it to (114, 91). #294 still adds nothing here.
+    assert (fields, runtime) == (114, 91)
     assert "account_deleted" not in _EVENT_FLAGS
 
 

@@ -220,6 +220,30 @@ class ServerScheduler:
             heapq.heappush(heap, entry)
         return found
 
+    def outranking_waiters(self, rank: int, user_id: int | None) -> int:
+        """#352: how many live waiters hold a slot ahead of this request **on rank alone**.
+
+        The queue's order is (rank, enqueue_time, seq) and the owner heap drains before the shared
+        heap (§6.2), so a request's real place in line depends on the heap it would join: an owner's
+        request waits behind owner waiters only, everyone else behind both. That is the order
+        `_pop_next` uses, mirrored here rather than approximated from `queued` — a queue of ten
+        waiters can contain none that outrank this request, and the distinction is the whole
+        question #352 asks ("is this client being outranked here, or merely late?").
+
+        Equal ranks are deliberately excluded: same-rank waiters are ordered by arrival, so they are
+        fair competition for the next slot rather than the priority displacement the ticket names.
+        #154's family affinity and #98's single-model gate can defer a waiter past its rank, so this
+        is plain-order ahead of rank-aware drain; it answers "is somebody better-ranked waiting",
+        not "exactly who goes next".
+
+        Read-only and bounded: the heaps are capped by `queue_per_server_factor * max_concurrent`
+        (§5), so this is a scan over a queue the server is already holding.
+        """
+        heaps = (self.owner_heap,) if user_id == self.owner_id else (self.owner_heap,
+                                                                    self.shared_heap)
+        return sum(1 for heap in heaps
+                   for entry in heap if not entry.cancelled and entry.rank < rank)
+
     def _peek_head(self) -> QueueEntry | None:
         """Best-ranked live waiter across both heaps, without popping (affinity peek)."""
         best: QueueEntry | None = None

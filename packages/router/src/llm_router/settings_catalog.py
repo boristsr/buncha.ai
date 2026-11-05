@@ -57,6 +57,10 @@ SETTING_LABELS: dict[str, str] = {
     "conv_block_chars": "Fingerprint block size",
     "conv_ttl_s": "Conversation idle window",
     "conv_shadow_enabled": "Residency shadow mode",
+    # #352: the pin-displacement shadow, named apart from the residency card above because it weighs
+    # a client's slot rather than a conversation's engine time.
+    "pin_flip_shadow_enabled": "Pin displacement shadow",
+    "pin_flip_cooldown_s": "Pin-flip window",
     "conv_residency_floor_chars": "Residency floor",
     "conv_residency_window_s": "Residency window",
     "conv_residency_deficit_turns": "Residency deficit turns",
@@ -209,6 +213,12 @@ ROUTING_HELP: dict[str, str] = {
     "conv_residency_deficit_turns": "Residency scheduling (#165): how many turns of the protected conversation's missing prefix are added to its hold horizon, in turn costs. Larger values give a resumed conversation longer to make its cache pay for itself; smaller values release the engine sooner.",
     "conv_residency_hold_cap_s": "Residency scheduling (#165): the ceiling on any single protection hold, which is also the starvation floor — no waiting request can be held behind a residency window longer than this, however big the protected conversation is.",
     "conv_prefill_ms_per_kchar": "Residency scheduling (#165): how many milliseconds a cold prefill takes per 1,000 fingerprint characters, used to price a lost prefix against the wait a protection window adds. Calibrate it from the thrash report's measured cold-prefill rate for your engines.",
+    # #352: written to be read beside the residency rows above — it borrows their prefill price and
+    # shares their shadow discipline. The wording has to carry both promises at once: that the
+    # verdict is recorded, and that nothing acts on it, because a reader who believes the second part
+    # is wrong will move traffic on a number that never moved anything.
+    "pin_flip_shadow_enabled": "Whether the router weighs, at each dispatch, whether keeping a client on the server it is pinned to is worth that server's cache (#352). On, the request log records the verdict for each such attempt: whether higher-priority requests are queued ahead of this one on that server while another server this key may use could start it immediately, which server the pin pointed at, and what rebuilding this client's prompt there would cost. Nothing is moved, delayed or reordered, so routing is identical either way — the point is to see how often a client waits behind traffic that outranks it, and what moving it would have cost, before spending anyone's cache deliberately. Off means no weighing happens and those three request-log columns stay empty rather than showing a verdict.",
+    "pin_flip_cooldown_s": "How long one client's requests for one model are left where they are, once the router has just weighed moving them (#352). Rebuilding a prompt costs the client real time, so this is the limit on flip-flopping: the same client is not displaced again inside this window. It counts per key and per model, which is the pair a pin belongs to, and it is armed only by a verdict that would move the client — a verdict that decides to stay leaves the window to run out on its own, so a client stuck behind higher-priority traffic is never held there forever. The default sits between the model-swap cooldown (#333) and the pin TTL and is meant to be re-chosen from the verdicts this shadow collects. 0 leaves every verdict eligible, so Analytics shows the churn rate with nothing holding it back.",
     "keepalive_interval_s": "How often the router pings each tunnel WebSocket to detect dead connections quickly.",
     "rate_limit_per_key_per_min": "Optional cap on each client key's request rate, counted as a token bucket that refills to this many requests per minute. 0 turns the limit off. A key past the cap is answered 429 + Retry-After. The check runs where the key is authenticated, so it covers every inference endpoint, and it counts per router process.",
     "rate_limit_per_ip_unauth_per_min": "Per-source-address cap on requests that carry no API key, or a key that does not resolve (#212). The address is charged before the database lookup a bad credential triggers, and gets the request back when a key turns out to be valid — so a working key is never throttled for the address it arrives from, while guessing and keyless flooding cost something. 0 turns it off; the default is deliberately generous so only a flood is capped. A capped address is answered 429 + Retry-After. Counted per router process, and the address follows the existing trust rule: X-Forwarded-For is believed only when `trust_forwarded_for` is on.",
@@ -467,6 +477,11 @@ ROUTING_GROUPS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
         ),
     ),
     (
+        "pinflip", "Pin displacement shadow",
+        "What #352 measures and never acts on: whether a client is waiting behind higher-priority traffic on the server it is pinned to while another server it may use could start it now, what rebuilding its prompt there would cost, and how often the flip window would refuse to move it twice.",
+        ("pin_flip_shadow_enabled", "pin_flip_cooldown_s"),
+    ),
+    (
         "warm", "Warm-handoff guard",
         "Single-model engines: keep client traffic out of the model-swap window (#103, #180, #181), "
         "and keep the router from making the engine swap so often that the swap costs more than the "
@@ -549,6 +564,10 @@ ADVANCED_KEYS: frozenset[str] = frozenset({
     # wholesale, blurb included, because that blurb is what explains the numbers.
     "conv_shadow_enabled", "conv_residency_floor_chars", "conv_residency_window_s",
     "conv_residency_deficit_turns", "conv_residency_hold_cap_s", "conv_prefill_ms_per_kchar",
+    # The #352 displacement shadow is the same kind of instrument: it records a counterfactual at the
+    # dispatch boundary and acts on none of it, so its switch and its window are internals rather
+    # than first-week knobs. Its card moves wholesale, blurb included, for the same reason as above.
+    "pin_flip_shadow_enabled", "pin_flip_cooldown_s",
     # Conversation identity internals: the canonical-block size and the idle expiry of an
     # instrumented chain. `pin_ttl_s` and `conv_telemetry_enabled` stay visible.
     "conv_block_chars", "conv_ttl_s",

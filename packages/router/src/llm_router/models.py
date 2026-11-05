@@ -669,6 +669,22 @@ class RequestLog(SQLModel, table=True):
     shadow_hold_ms: int | None = None
     shadow_saved_ms: int | None = None
     shadow_interrupt_id: str | None = None
+    # Pin displacement shadow (#352), recorded at the dispatch boundary and never acted on: whether
+    # holding this request on its pinned server is worth its cache, in the vocabulary
+    # `routing/displacement` defines (`displaced` / `cooldown` / `load` / `no_alt` / `chain`).
+    # `flip_pinned_server_id` is the machine the pin named — on a row that moved elsewhere that is
+    # not `server_id`, and it is the starved side of the trade, the machine an operator needs to
+    # count. It is a bare id and deliberately no foreign key: a grouping reference for the
+    # counterfactual, never joined to render a name (a viewer who does not own that machine gets it
+    # masked, #206), so it must not become a link a server removal has to maintain. `flip_cost_ms`
+    # prices the prefix a flip would rebuild — #165's own prefill rate over the instrumented chain —
+    # so the wait a flip removes (`queue_wait_ms` on the same row) can be read against it. All three
+    # are NULL unless the shadow is on, so an untouched deployment reads "not evaluated" rather than
+    # "no displacement needed" (#66). Nothing here reorders or delays a request; it is the evidence
+    # #352 needs before any client's cache is spent deliberately.
+    flip_verdict: str | None = None
+    flip_pinned_server_id: int | None = None
+    flip_cost_ms: int | None = None
 
 
 class ServerMetrics(SQLModel, table=True):

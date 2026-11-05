@@ -72,6 +72,13 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     "conv_residency_deficit_turns": (int, 0, 100),  # #165 turns added to the horizon
     "conv_residency_hold_cap_s": (int, 1, 3600),  # #165 starvation floor for any shadow hold
     "conv_prefill_ms_per_kchar": (float, 1.0, 100_000.0),  # #165 price of a lost prefix
+    # Pin displacement shadow (#352): also read per dispatch, and also records-only. The switch off
+    # means the planner asks nothing and the three flip columns stay NULL; the window is the
+    # flip-rate limit the verdicts are measured against, and 0 turns the limit off without turning
+    # the shadow off, so an operator can keep watching displacement while letting every verdict
+    # stay eligible.
+    "pin_flip_shadow_enabled": (bool, None, None),  # #352 shadow kill switch, read per dispatch
+    "pin_flip_cooldown_s": (float, 0.0, 3600.0),  # #352 flip-rate limit, per (key, model)
     "keepalive_interval_s": (float, 0.5, 300.0),
     "rate_limit_per_key_per_min": (int, 0, 1_000_000),
     # #212: two address buckets — keyless/bad-credential traffic (on by default) and

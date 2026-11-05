@@ -86,7 +86,12 @@ GUARD_REASON_REVISION = "d4a8f2c6b9e1"
 # ruled out on a refusal. A plain nullable column with no backfill, so it rides the same batch-ALTER
 # path as the timing columns above.
 ADMISSION_NOTE_REVISION = "c9e5a1b7d3f2"
-HEAD_REVISION = ADMISSION_NOTE_REVISION
+# #352: the three `requestlog` columns the pin-displacement shadow writes — `flip_verdict`,
+# `flip_pinned_server_id`, `flip_cost_ms`. The pinned-server id is deliberately a bare integer with
+# no foreign key: a shadow row must survive the machine it names being deleted, because the row is
+# evidence about a server that no longer exists rather than a claim about one that does.
+PIN_FLIP_REVISION = "d8f3b2e7a1c6"
+HEAD_REVISION = PIN_FLIP_REVISION
 
 
 def _login(client: TestClient) -> None:
@@ -219,6 +224,8 @@ def test_the_migration_is_the_single_head_of_the_chain():
         "#289 did not extend #332's revision"
     assert revisions[ADMISSION_NOTE_REVISION] == GUARD_REASON_REVISION, \
         "#341 did not extend #289's revision"
+    assert revisions[PIN_FLIP_REVISION] == ADMISSION_NOTE_REVISION, \
+        "#352 did not extend #341's revision"
 
 
 def test_a_database_written_before_the_column_upgrades_to_rows_that_read_null(tmp_path):

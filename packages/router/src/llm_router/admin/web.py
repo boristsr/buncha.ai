@@ -1233,6 +1233,9 @@ async def analytics_page(
     by_key = await analytics.usage_by_key(db, since=since, until=until, user_id=scope)
     routing = await analytics.routing_report(db, since=since, until=until, user_id=scope)
     routing_models = await analytics.routing_by_model(db, since=since, until=until, user_id=scope)
+    # #352: the pin-displacement shadow over the same period as every other table here, so the
+    # cost of a flip can be read against the queue waits this page already quotes.
+    flips = await analytics.flip_report(db, since=since, until=until, user_id=scope)
     # #204: the same per-server stat set the dashboard and the Servers page render — the page's
     # own selectable window is what it measures, and the component puts that window in every label.
     # `usage_by_server` and `routing_by_server` stay on the REST surface for agents, but the page
@@ -1261,6 +1264,7 @@ async def analytics_page(
         request, "analytics.html", user=user, window=window,
         stats=stats, series=series, by_model=by_model, by_user=by_user, by_key=by_key,
         routing=routing, routing_models=routing_models,
+        flips=flips,
         server_rows=server_rows, speed_min_samples=_SPEED_MIN_SAMPLES,
         speed_min_text_tokens=analytics.SPEED_MIN_TEXT_TOKENS,
         error_classes=error_classes, refusals=refusals,

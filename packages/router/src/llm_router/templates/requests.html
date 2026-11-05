@@ -66,6 +66,7 @@
           <th title="This request's own prefill rate: prompt tokens over its time to first token. Measured on the prompt, so how long the reply was does not affect it.">Prefill tok/s</th>
           <th title="This request's own generation rate: completion tokens over the window between the first token and the last. A reply with no measurable generation window leaves this an em dash; the windowed averages the other pages quote also exclude replies shorter than 8 tokens, because those measure scheduling rather than generation (#216).">Decode tok/s</th>
           <th title="How this dispatch related to the (key, model) connection pin (§6.4): `hit` served by the server the pin already named, `created` established it, `renewed` had a pin but served elsewhere, `sticky` was routed by `previous_response_id` instead of the pin table. An em dash means this path records no pin.">Pin</th>
+          <th title="The pin-displacement shadow's verdict for this attempt (#352), beside the machine the pin pointed at and what rebuilding this client's prompt there would cost. Recorded only: nothing here moved, delayed or reordered the request. `displaced` &#8212; higher-priority traffic is queued on the pinned server while another server this key may use could have started it now, so moving it trades a prompt rebuild for that wait. `cooldown` &#8212; the same, inside this key and model's flip window, so it stays put. `load` &#8212; moved off the pin for capacity with nobody outranking it. `no_alt` &#8212; outranked, with no peer able to start. `chain` &#8212; a previous-response turn, where a flip is not an option (#355). Read the cost against this row's Wait column: that is what leaving the pin removed. An em dash means nothing was judged &#8212; the shadow is off, this attempt had no pin, or the pinned server could start it at once. Rows written before #352 are blank for the same reason.">Pin flip</th>
           <th title="Warmth as the router read it at the dispatch boundary, not the engine's state when the row was written (#211). An engine that publishes no native load state answers the warm gate's probe and stays 'ready' while it is still swapping; read this beside 'Load wait (ms)' — a row saying 'ready' with a seconds-long load window is the swap, not a warm engine.">Model state</th>
         </tr>
       </thead>
@@ -104,6 +105,16 @@
             <td>{{ r.prefill_tps | nsep }}</td>
             <td>{{ r.decode_tps | nsep }}</td>
             <td>{{ r.pin_state or '—' }}</td>
+            {# #352: the shadow's verdict, the machine the pin named, and the price of leaving it.
+               The name is masked to "another server" on another account's row (#206); the verdict
+               and its price stay, because they describe the router's own decision, not an identity. #}
+            <td>
+              {% if r.flip_verdict %}
+                {{ r.flip_verdict }}{% if r.flip_pinned_server_name %} <span class="muted">{{ r.flip_pinned_server_name }}</span>{% endif %}{% if r.flip_cost_ms is not none %} <span class="muted">~{{ r.flip_cost_ms | nsep }} ms</span>{% endif %}
+              {% else %}
+                —
+              {% endif %}
+            </td>
             <td>{{ r.model_status or '—' }}</td>
           </tr>
         {% endfor %}

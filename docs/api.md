@@ -583,6 +583,28 @@ first sends the request to the idle second entry, and `fastest`/`best` lose thei
 idle peer for the duration of the busy one's queue. The order still decides between machines that are
 comparable on this axis, and a request that must wait still waits on the machine the strategy chose.
 
+**What a pin is costing its client is measured, not acted on (#352).** A connection pin keeps a key's
+requests for one model going back to the server that served them, so that engine's prompt cache stays
+warm; §6.4 has always treated it as a preference, and #122 and #314 above already drop or demote it
+when that server cannot usefully take the request. What nothing measured was *why* the client lost its
+turn: whether the requests queued on that machine actually outrank this one (§6.1's ranks), or whether
+the client is merely late while the machine is full. The router now asks that at each dispatch and
+records the answer on the row — `flip_verdict` with `displaced` (outranked there, another server this
+key may use could start it now, and its flip window is clear), `cooldown` (the same situation inside
+the per-(key, model) flip window `pin_flip_cooldown_s`), `load` (moved off the pin for capacity with
+nobody outranking it), `no_alt` (outranked with no peer able to start), and `chain` (a
+`previous_response_id` turn, where the reply's state lives on that engine and a flip is not an option
+— #355 asks whether that constraint should stay absolute) — beside `flip_pinned_server_id`, the
+machine the pin pointed at, and `flip_cost_ms`, what rebuilding this client's prompt there would cost
+at #165's prefill rate. `pin_flip_shadow_enabled` is on by default and costs a read of counters the
+admission gate already trusts: **no verdict moves, delays or reorders a request**, so a fleet with the
+shadow on routes exactly as the same fleet with it off, and the columns stay `null` when it is off
+rather than claiming nothing was displaced (#66). The wait a flip would remove is that row's own
+`queue_wait_ms`, so the two halves of the trade sit on one row; `GET /admin/api/v1/analytics/flips`
+prices them together per (key, model, pinned server) and reports how often the window refused to move
+the same client twice, which is the evidence for choosing the window — and for ever spending a
+client's cache deliberately.
+
 Each refusal row records the request's own transport (#215): `streamed = 1` when the refusal was
 answered on a streaming request, SSE or a realtime turn, so a refusal family that only fires on
 the streaming path stays visible to a `streamed = 1` ledger query instead of collapsing into the

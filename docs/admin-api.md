@@ -1117,6 +1117,7 @@ answers `restore_skipped` — see §6a)
 `GET /admin/api/v1/analytics/users`, `GET /admin/api/v1/analytics/keys`,
 `GET /admin/api/v1/analytics/requests`, `GET /admin/api/v1/analytics/refusals`,
 `GET /admin/api/v1/analytics/speed`, `GET /admin/api/v1/analytics/thrash`,
+`GET /admin/api/v1/analytics/flips`,
 `GET /admin/api/v1/analytics/routing`, `GET /admin/api/v1/analytics/routing/servers`,
 `GET /admin/api/v1/analytics/routing/models`
 
@@ -1565,12 +1566,13 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   "rate_limit_per_ip_unauth_per_min": 30}` in one write however the keys are ordered. The Settings
   page posts the same document to `POST /settings` and behaves the same way: one refused field flashes
   and saves no field. The whitelist is `RUNTIME_SETTINGS` (`settings_runtime.py`):
-  **89 of the 112 settings fields**, and
+  **91 of the 114 settings fields**, and
   `GET /settings` returns exactly that set, so it is also how you tell a runtime-editable key from a
   boot-only one. The families are: the notification bus below, the queue and admission guards
   (`queue_global_depth`, `queue_wait_timeout_s`, `queue_per_server_factor`,
   `cancel_queued_on_disconnect`, `client_disconnect_poll_s`), affinity and stickiness
   (`family_affinity_max_wait_s`, `pin_ttl_s`), conversation residency (`conv_*`, #165), the
+  pin-displacement shadow (`pin_flip_*`, #352), the
   warm-handoff gate (`warm_*`, #103/#180/#181, and the model-swap cooldown `model_swap_cooldown_*`,
   #333), failover
   and scoring (`failover_backoff_s`, `score_w_*`, `node_fast_tps_threshold`), access and sharing
@@ -1707,6 +1709,7 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   `GET /admin/api/v1/analytics/users`, `GET /admin/api/v1/analytics/keys`,
   `GET /admin/api/v1/analytics/live`, `GET /admin/api/v1/analytics/routing`,
   `GET /admin/api/v1/analytics/routing/servers`, `GET /admin/api/v1/analytics/routing/models`,
+  `GET /admin/api/v1/analytics/flips`,
   `GET /admin/api/v1/analytics/requests`. Non-admins see only their own
   scope; admins see everything. `summary` reports `refusals` separately from `errors` (#133), and
   `refusals_streamed` splits that half by transport (#215): how many refusals arrived on a streaming
@@ -1936,6 +1939,28 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   — `conv_shadow_enabled`, `conv_residency_floor_chars`, `conv_residency_window_s`,
   `conv_residency_deficit_turns`, `conv_residency_hold_cap_s`, `conv_prefill_ms_per_kchar` — are
   runtime-editable on the Settings page and through `PUT /admin/api/v1/settings`.
+- `GET /analytics/flips?window=24h&limit=20` — the pin-displacement shadow (#352): what holding a
+  client on the server its pin names is costing it, recorded at each dispatch and **never acted on**.
+  `verdicts` counts the five answers over the rows the shadow judged only — a window with
+  `pin_flip_shadow_enabled` off reports `evaluated: 0`, which means *not measured*, not *nobody was
+  displaced* (#66). `displaced` is the case the maintainer's rule endorses: strictly higher-priority
+  requests are queued on the pinned server (§6.1) while another server that key may use could start
+  this request this instant (#314's question). `cooldown` is the same situation inside that
+  (key, model)'s flip window, so the client stays put; `suppressed_rate` — cooldown over
+  displaced-plus-cooldown — is that window's own utilisation and the number to re-choose
+  `pin_flip_cooldown_s` from. `load` says the cache was spent for **capacity** rather than priority
+  (nobody outranks this request), which the rule does not endorse; `no_alt` says there was nowhere to
+  move to; `chain` says a `previous_response_id` turn forbade the question (#355). The trade is
+  priced on both sides — `cost_ms` / `avg_cost_ms` are what rebuilding those prompts would spend,
+  against `avg_wait_ms` and `avg_displaced_wait_ms`, the queue waits a flip would remove over the
+  rows that actually waited — and `buckets` gives the same figures per **(key, model, pinned
+  server)**, the triple a flip would move and the granularity the window is armed at. On another
+  account's rows the figures stay and both identities become labels (#206): `key_name` reads
+  `another user's key`, the pinned machine reads `another server` with `server_id: null` and
+  `server_masked: true`, so a server owner keeps the cost of a stranger's displacement without
+  redrawing that stranger's routing map. The three columns ride every judged row in the ledger
+  (`flip_verdict`, `flip_pinned_server_id`, `flip_cost_ms`), so `GET /analytics/requests` lists them
+  per attempt and the Requests page shows them beside the pin.
 
 ---
 

@@ -455,6 +455,43 @@ async def get_thrash(
     return await thrash.thrash_report(db, since=_since(window), user_id=_scope(user))
 
 
+@router.get("/flips")
+async def get_flips(
+    window: str = Query(default="24h"),
+    frm: str | None = Query(default=None, alias="from", description=_FROM_DOC),
+    to: str | None = Query(default=None, description=_TO_DOC),
+    limit: int = Query(default=20, ge=1, le=200),
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(session_scope),
+) -> dict:
+    """Pin-displacement shadow (#352): what holding a client on its pinned server cost in a window.
+
+    `verdicts` counts the five answers the shadow recorded, over the rows it evaluated only — a
+    window with the switch off reports `evaluated: 0`, which means "not measured", not "nobody was
+    displaced" (#66). `displaced` is the case the maintainer's rule endorses: better-ranked traffic
+    queued on the pinned machine while another server the key may use could have started the request
+    this instant. `cooldown` is that same situation inside the flip window, so `suppressed_rate` —
+    cooldown over displaced-plus-cooldown — is the window's own utilisation and the number to
+    re-choose `pin_flip_cooldown_s` from. `load` says the cache was spent for capacity rather than
+    priority, `no_alt` that there was nowhere to move to, and `chain` that a `previous_response_id`
+    turn forbade the question (#355).
+
+    The trade is priced on two sides: `cost_ms` and `avg_cost_ms` are what rebuilding those prompts
+    would have spent, and `avg_wait_ms` and `avg_displaced_wait_ms` are the queue waits a flip would
+    have removed, over the rows that actually waited. `buckets` breaks the same figures down per
+    (key, model, pinned server) — the triple a flip would actually move, and the granularity the
+    window is armed at — ranked by how often the shadow flagged it.
+
+    Scoped like the other views: a non-admin sees their own requests plus traffic on servers they
+    own, and on another account's rows the figures stay while the key becomes "another user's key"
+    and the pinned machine becomes "another server" (#206) — a server owner keeps the cost of a
+    stranger's displacement without being able to redraw that stranger's routing map.
+    """
+    since, until = _range(window, frm, to)
+    return await analytics.flip_report(db, since=since, until=until,
+                                       user_id=_scope(user), limit=limit)
+
+
 @router.get("/requests")
 async def get_requests(
     window: str = Query(default="24h"),

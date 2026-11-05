@@ -72,7 +72,7 @@ from ..models import (
     utcnow,
 )
 from ..names import public_id, split_prefixed
-from ..routing import sticky, warmth
+from ..routing import displacement, sticky, warmth
 from ..routing.conversation import ConvIdentity, conversation_registry
 from ..routing.last_used import last_used_registry
 from ..routing.log_writer import enqueue_log
@@ -416,6 +416,15 @@ class _Ctx:
     shadow_hold_ms: int | None = None
     shadow_saved_ms: int | None = None
     shadow_interrupt_id: str | None = None
+    # #352 shadow displacement verdict for this attempt, evaluated at the same dispatch boundary as
+    # the residency shadow above and for the same reason: the answer rides the log row and changes
+    # nothing. All three stay None when no question was asked (shadow off, no pin, or the pinned
+    # machine able to start this request now), which is "not evaluated" rather than a verdict (#66).
+    # `flip_pinned_server_id` is the machine the pin named, so a row that moved elsewhere still says
+    # which machine went under-used.
+    flip_verdict: str | None = None
+    flip_pinned_server_id: int | None = None
+    flip_cost_ms: int | None = None
     # #341: why nothing could serve this request, collected while eligibility was choosing its
     # candidates. None until the walk has resolved candidates (a refusal raised before that has
     # nothing to report); rendered only onto a refusal row, because a request that reached an engine
@@ -545,6 +554,13 @@ def _log_row(ctx: _Ctx, ch: Choice, resolved: str | None, *, status: int, error_
         # untouched deployment reads "not evaluated" rather than "no protection needed" (#66).
         "shadow_conv_eligible": ctx.shadow_conv_eligible, "shadow_hold_ms": ctx.shadow_hold_ms,
         "shadow_saved_ms": ctx.shadow_saved_ms, "shadow_interrupt_id": ctx.shadow_interrupt_id,
+        # #352: the displacement counterfactual for this dispatch — why holding the pin was or was
+        # not worth its cache, which machine the pin named, and what a rebuild there would cost. The
+        # wait a flip would have removed is this row's own `queue_wait_ms`, so the two halves of the
+        # trade sit on one row and can be read against each other. NULL unless the shadow asked
+        # (#66), and no verdict here moved, delayed, or reordered anything.
+        "flip_verdict": ctx.flip_verdict, "flip_pinned_server_id": ctx.flip_pinned_server_id,
+        "flip_cost_ms": ctx.flip_cost_ms,
     })
     # The turn just ended on this (server, model) pair: tell the shadow planner, so its horizon
     # runs from a real completion and its turn-cost EMA comes from real served turns. Off is a
@@ -581,6 +597,8 @@ def _record_refusal(
     *, status: int, error_class: str, model_resolved: str | None = None,
     request_priority: KeyPriority | None = None, queue_wait_ms: int | None = None,
     conv: ConvIdentity | None = None, streamed: bool, admission_note: str | None = None,
+    flip_verdict: str | None = None, flip_pinned_server_id: int | None = None,
+    flip_cost_ms: int | None = None,
 ) -> None:
     """One RequestLog row for an out-of-queue refusal (#133).
 
@@ -605,6 +623,17 @@ def _record_refusal(
     refusal, not to a server — `server_id` stays NULL, and the note is what makes that silence
     readable. Callers pass `None` when nothing was excluded; an empty string would claim that
     something was ruled out and say nothing about it (#66).
+
+    The three `flip_*` fields (#352) ride a refusal that **ended a wait**: the displacement shadow's
+    verdict about the machine this request held its pin on, and what leaving it would have cost. Only
+    the terminal queue refusals pass them — `queue_timeout`, `server_offline`, #169's
+    `client_cancelled` — because they are the refusals that paid queue time, and that wait is exactly
+    what flipping this client to a startable peer would have removed. A refusal that never waited
+    (nothing advertised the model, every queue full, the model warming) passes None: there was no
+    dispatch boundary at which anything was weighed, so a verdict would be an invented one (#66).
+    `server_id` stays NULL for the same reason it always does — the wait is the queue's decision, not
+    that server's fault — and `flip_pinned_server_id` is what keeps the starved machine countable
+    anyway.
     """
     enqueue_log({
         "ts": utcnow(),
@@ -628,6 +657,9 @@ def _record_refusal(
         "conv_turn_no": conv.turn_no if conv else None,
         "conv_prefix_blocks": conv.prefix_blocks if conv else None,
         "conv_chain_chars": conv.chain_chars if conv else None,
+        # #352: the displacement verdict for the wait this refusal ended, if one was weighed.
+        "flip_verdict": flip_verdict, "flip_pinned_server_id": flip_pinned_server_id,
+        "flip_cost_ms": flip_cost_ms,
     })
 
 
@@ -1066,6 +1098,102 @@ def _can_start_now(server: Server, sm: ServerModel | None, model: str) -> bool:
     return sm is None or sm.status == ModelStatus.ready
 
 
+def _startable_flags(choices: list[Choice], engine_path: str | None) -> list[bool]:
+    """#314's startability read over the whole candidate list, in candidate order.
+
+    Split out of `_prefer_startable` so #352's shadow asks the pinned machine the *same* question the
+    walk's order is built from, rather than a near-copy that can drift away from it: "could this
+    candidate begin this request this instant" is one rule, and a displacement verdict that disagreed
+    with the order would be a verdict about a fleet the router was not using.
+
+    Re-read per dispatch rather than cached, because the counters behind it are live: a candidate that
+    was startable when the walk was ordered may have filled in the meantime, and the shadow's job is
+    to report what it saw at the dispatch boundary (#227 rule 4 — counters only, nothing awaited).
+    """
+    return [
+        not route_gaps.has(c.server.id, engine_path) and _can_start_now(c.server, c.sm, c.model)
+        for c in choices
+    ]
+
+
+def _shadow_displacement(ctx: _Ctx, choices: list[Choice], engine_path: str | None,
+                         rank: int) -> None:
+    """#352: ask, once per request, whether the pinned machine is worth this client's cache.
+
+    Called after #314 has built the walk order and before the first candidate is tried, because the
+    question is about the choice the walk is about to make: the pinned machine is weighed against
+    the same candidate list, with the same startability rule (`_startable_flags`), at the same
+    dispatch boundary the residency shadow uses below the slot grab. Once per request rather than
+    once per candidate is deliberate — a failover to a second machine must not arm the flip window
+    and then read `cooldown` on that same request's next attempt.
+
+    Records only: `ctx.flip_*` is written and nothing here reorders, delays, or moves a request.
+    Returns without recording when the switch is off, when no pin was present at dispatch, or when
+    the pin names a server this walk has no candidate for — an absent verdict means "not evaluated",
+    never "no flip needed" (#66).
+    """
+    if not get_settings().pin_flip_shadow_enabled:
+        return
+    if ctx.sticky:
+        # §6.8's hard constraint: the response state is on the engine that produced it, so a flip
+        # is not a candidate here. It is still worth recording when the turn is actually being held
+        # up — a chain machine that cannot take its own turn is exactly the case #355 needs to
+        # count — and the sticky path never builds a model candidate list, so whether another
+        # machine could have taken it is genuinely unknown, which is why that question is #355's
+        # rather than something this shadow guesses at.
+        chain = choices[0] if choices else None
+        if chain is None or _can_start_now(chain.server, chain.sm, chain.model):
+            return
+        ctx.flip_verdict = displacement.VERDICT_CHAIN
+        ctx.flip_pinned_server_id = chain.server.id
+        ctx.flip_cost_ms = _prefix_cost_ms(ctx.conv_chain_chars)
+        return
+    if ctx.pinned_id is None:
+        return  # no pin at dispatch (first request for the pair, or #208's keyless caller)
+    pinned = next((c for c in choices if c.server.id == ctx.pinned_id), None)
+    if pinned is None:
+        return  # the pin names a server this walk has no candidate for (offline, unauthorized,
+                # or it never offers the model): there is nothing to weigh it against
+    flags = _startable_flags(choices, engine_path)
+    alt_count = 0
+    pinned_startable = False
+    for c, ok in zip(choices, flags, strict=True):
+        if c.server.id == ctx.pinned_id:
+            pinned_startable = ok
+        elif ok:
+            alt_count += 1
+    sched = scheduler_registry.peek(ctx.pinned_id)
+    # The pinned machine's live waiters that beat this request on rank alone (§6.1): the difference
+    # between "this client is behind traffic that outranks it" and "this client is merely late",
+    # which is the distinction the maintainer's rule turns on.
+    outranking = sched.outranking_waiters(rank, ctx.principal.user_id) if sched else 0
+    decision = displacement.decide(
+        key_id=ctx.principal.key_id, model=ctx.requested, pinned_id=ctx.pinned_id,
+        pinned_startable=pinned_startable, outranking=outranking,
+        alt_count=alt_count, chain_chars=ctx.conv_chain_chars)
+    if decision is None:
+        return
+    ctx.flip_verdict = decision.verdict
+    ctx.flip_pinned_server_id = ctx.pinned_id
+    ctx.flip_cost_ms = decision.cost_ms
+    # The clock is armed by the verdict alone, after the decision: `displaced` re-arms the window,
+    # every other verdict leaves it to run out (#352 item 3). Nothing reads the return value — the
+    # shadow has no `Retry-After` to give — so the hold is visible on the log line below instead.
+    hold = displacement.note(decision.verdict, ctx.principal.key_id, ctx.requested)
+    log.info("pin_flip_shadow", key_id=ctx.principal.key_id, model=ctx.requested,
+             server_id=ctx.pinned_id, verdict=decision.verdict,
+             alt_startable=alt_count, outranking=outranking, flip_window_s=hold)
+
+
+def _prefix_cost_ms(chain_chars: int | None) -> int | None:
+    """Price rebuilding this client's prompt with #165's prefill rate, or None when there is no
+    instrumented chain to price (#66). The same rate as the residency shadow, so the two shadows
+    quote one fleet number rather than each inventing their own."""
+    if chain_chars is None:
+        return None
+    return int(chain_chars / 1000.0 * get_settings().conv_prefill_ms_per_kchar)
+
+
 def _prefer_startable(choices: list[Choice], engine_path: str) -> list[Choice]:
     """#314: put the candidates that can start now ahead of the ones that can only queue.
 
@@ -1080,10 +1208,7 @@ def _prefer_startable(choices: list[Choice], engine_path: str) -> list[Choice]:
     route is untouched, because a `previous_response_id` turn resolves to exactly one
     candidate (§6.8) and there is nothing to reorder.
     """
-    startable = [
-        not route_gaps.has(c.server.id, engine_path) and _can_start_now(c.server, c.sm, c.model)
-        for c in choices
-    ]
+    startable = _startable_flags(choices, engine_path)
     if not any(startable):
         return choices
     ready = [c for c, ok in zip(choices, startable, strict=True) if ok]
@@ -1602,6 +1727,13 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
     # string and the servers about to be dispatched to, rather than threaded out of eligibility.
     caller_named = _caller_named_server(requested, profile, choices)
 
+    # #352: the pin-displacement shadow, once per request here rather than per candidate inside the
+    # walk — a failover that tries a second machine must not arm the flip window and then read its
+    # own `cooldown` on the next attempt of the same request. Reads the order #314 just built, asks
+    # the pinned machine the same startability question that order was built from, and writes only
+    # the verdict onto the context the recorders already read.
+    _shadow_displacement(ctx, choices, engine_path, rank)
+
     attempts = 0  # expensive attempts only — a route-absent answer never spends this (#233)
     last_error: httpx.HTTPError | None = None
     last_failure: tuple[int, dict[str, str], bytes, str] | None = None
@@ -1841,6 +1973,14 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 queue_wait_ms=int((time.monotonic() - enqueue_at) * 1000),
                 conv=conv, streamed=stream,
                 admission_note=_admission_note_of(ctx.trace),
+                # #352: this wait is the thing a flip would have removed, so the verdict about the
+                # pinned machine belongs on the row that paid for staying. The two machines can be
+                # different — the walk may have waited on a peer while the pin named another — and
+                # that is honest rather than confused: `server_id` stays NULL and names nothing,
+                # `admission_note` explains the machine this wait ended on, `flip_pinned_server_id`
+                # names the machine the client's cache was held on.
+                flip_verdict=ctx.flip_verdict, flip_pinned_server_id=ctx.flip_pinned_server_id,
+                flip_cost_ms=ctx.flip_cost_ms,
             )
             raise
 

@@ -344,4 +344,75 @@
   {% else %}
     <p class="muted">No data.</p>
   {% endif %}
+
+  {# #352: the pin-displacement shadow. A pin is a preference (§6.4), so the router now weighs, at
+     each dispatch, whether holding a client on its pinned server is worth that server's cache — and
+     records the answer without acting on it. This section is the evidence for spending anyone's
+     cache deliberately: how often a client waits behind traffic that outranks it, what moving it
+     would cost, and how often the flip window says "not again yet". #}
+  <h2>Pin displacement <span class="muted">{{ period_scope }}</span></h2>
+  <p class="muted">
+    A connection pin keeps a client on the server that served it so that server's cache stays warm.
+    It is a preference, not a guarantee: this weighs, on each attempt the shadow could judge,
+    whether that preference is making the client wait behind requests that outrank it while another
+    server it may use could start the request immediately. <strong>Nothing here moved, delayed or
+    reordered a request</strong> — the shadow records what it would have decided, so the trade can
+    be read before anyone's cache is spent for real.
+  </p>
+  {% if flips.evaluated %}
+    <section class="stats">
+      <div class="stat"><span class="stat-value" title="Attempts the shadow judged in this window. Attempts it could not judge — no pin, the pinned server able to start the request at once, or the switch off — are absent here rather than counted as a verdict.">{{ flips.evaluated | nsep }}</span><span class="stat-label">Judged</span></div>
+      <div class="stat"><span class="stat-value" title="Would move the client: higher-priority requests are queued on the pinned server while another server this key may use could start the request now. Moving it rebuilds its prompt — the cost below — to remove a wait like the one beside it.">{{ flips.displaced | nsep }}</span><span class="stat-label">Would flip</span></div>
+      <div class="stat"><span class="stat-value" title="The same situation, but this client was moved or weighed recently enough that the flip window holds it where it is. Rebuilding a prompt every few seconds is the churn the limit exists to stop.">{{ flips.cooldown | nsep }}</span><span class="stat-label">Held by window</span></div>
+      <div class="stat"><span class="stat-value" title="Of the attempts that wanted to move, how many the flip window held back. Near 0 means the window is never used and could be shorter; near 100% means these clients get displaced repeatedly and the window is doing its job (#352).">{{ '%.0f%%' % (flips.suppressed_rate * 100) if flips.suppressed_rate is not none else '—' }}</span><span class="stat-label">Flip window used</span></div>
+      <div class="stat"><span class="stat-value" title="What rebuilding the prompt would cost on the pinned server, averaged over the judged attempts: the router's prefill rate applied to the prompt it measured. This is what a flip spends.">{{ flips.avg_cost_ms | nsep }}</span><span class="stat-label">Rebuild cost (ms avg)</span></div>
+      <div class="stat"><span class="stat-value" title="Mean queue wait on the judged attempts that actually waited — what a flip would remove. Read it against the rebuild cost above: a flip pays when the wait beats the rebuild.">{{ flips.avg_displaced_wait_ms | nsep }}</span><span class="stat-label">Wait on would-flip (ms)</span></div>
+    </section>
+    <table class="data">
+      <thead><tr>
+        <th title="The API key whose requests this row is about. Another account's key reads 'another user's key' — you keep the cost of it, not their identity (#206).">Key</th>
+        <th title="The model name the client asked for. The flip window counts per key and per model, which is the pair a pin belongs to.">Model</th>
+        <th title="The server the pin pointed at, and the one left under-used when the client goes elsewhere. Another account's pinned server reads 'another server' (#206).">Pinned server</th>
+        <th class="num" title="Judged attempts for this key, model and pinned server.">Judged</th>
+        <th class="num" title="Of those, how many the shadow would have moved.">Would flip</th>
+        <th class="num" title="Of those, how many the flip window held in place instead.">Held</th>
+        <th class="num" title="Judged attempts where the client is being moved off its pin with nobody outranking it: the cache is spent for capacity, not for priority, which the rule does not endorse.">Capacity</th>
+        <th class="num" title="Judged attempts with nowhere to move: no other server this key may use could start the request this instant.">No peer</th>
+        <th class="num" title="Judged attempts held by the previous-response chain, where the reply's state lives on that engine and a flip is not an option (#355).">Chain</th>
+        <th class="num" title="Total prompt-rebuild cost for these attempts — what moving them would spend.">Rebuild (ms)</th>
+        <th class="num" title="Mean queue wait on these attempts that waited — what moving them would remove.">Wait (ms avg)</th>
+      </tr></thead>
+      <tbody>
+        {% for row in flips.buckets %}
+          <tr>
+            <td>{{ row.key_name or '—' }}</td>
+            <td>{{ row.model }}</td>
+            <td>{{ row.server_name or '—' }}</td>
+            <td class="num">{{ row.evaluated | nsep }}</td>
+            <td class="num">{{ row.displaced | nsep }}</td>
+            <td class="num">{{ row.cooldown | nsep }}</td>
+            <td class="num">{{ row.load | nsep }}</td>
+            <td class="num">{{ row.no_alt | nsep }}</td>
+            <td class="num">{{ row.chain | nsep }}</td>
+            <td class="num">{{ row.cost_ms | nsep }}</td>
+            <td class="num">{{ row.avg_wait_ms | nsep }}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% if not user.is_admin %}
+      <p class="muted">
+        Another account's row keeps its counts and its timings — that is load and cost on the
+        machines you can see — and reads "another user's key" and "another server" for the pin it
+        held (#206). Which machines a stranger's requests go back to is theirs, not yours.
+      </p>
+    {% endif %}
+  {% else %}
+    <p class="muted">
+      Nothing to report: the shadow judged no attempt in this period. That is "not measured", not
+      "nobody was displaced". Either Pin displacement shadow is off on the Settings page, or no
+      request here had a pin to judge — a pin only exists once a server has served this key for
+      this model, so a quiet fleet or a fresh start records nothing until a repeat request arrives.
+    </p>
+  {% endif %}
 {% endblock %}
