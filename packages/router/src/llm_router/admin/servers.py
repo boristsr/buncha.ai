@@ -69,6 +69,7 @@ from .server_authority import (
     ServerChanges,
     describe,
     edit_history,
+    engine_answers_may_have_moved,
     foreign_edit_refusal,
     record_edit,
     snapshot,
@@ -671,9 +672,7 @@ async def update_server(
             target_error = await validate_share_targets(db, payload.share_user_ids)
             if target_error is not None:
                 raise HTTPException(status_code=422, detail=target_error)
-    url_changed = False
     url_verdict: EngineUrlVerdict | None = None  # #284: badged after the write actually lands
-    override_changed = False  # #139: a flip of the nested-router override drives the re-probe too
     if payload.name is not None:
         new_name = payload.name.strip()
         # Grandfathered names (e.g. ones with spaces) may stay; a new/changed name must be
@@ -701,7 +700,6 @@ async def update_server(
             server.insecure_transport = verdict.insecure_transport
             url_verdict = verdict
         server.engine_url = payload.engine_url
-        url_changed = True
     if payload.max_concurrent is not None:
         server.max_concurrent = payload.max_concurrent
     if payload.node_type is not None:
@@ -726,11 +724,10 @@ async def update_server(
     # schema before this handler runs, because a hand-set dialect could only ever be overwritten by
     # the next re-probe — and a forced refresh that quietly replaces it was the bug #239 removed.
     # Discovery's fingerprint cycle is the only writer of the column.
-    # #139: flipping the nested-router override is a discovery decision, not just a row flag:
-    # remember the flip so the trigger below re-runs the probe in either direction.
+    # #139: flipping the nested-router override is a discovery decision, not just a row flag, so it
+    # joins the field set (#328) whose change re-runs the probe in either direction.
     if payload.allow_nested_router is not None and payload.allow_nested_router != server.allow_nested_router:
         server.allow_nested_router = payload.allow_nested_router
-        override_changed = True
     if payload.enabled is not None:
         # Manual on/off toggle (#33), guarded on the flip rather than on the field, so an admin doing
         # a read-modify-write round trip of an already-enabled server (which echoes `enabled: true`
@@ -782,13 +779,15 @@ async def update_server(
                 db.add(ServerUser(server_id=server_id, user_id=uid))
         await db.commit()
 
-    # A direct-mode engine URL change re-triggers discovery (§6.6) and re-fingerprints from
-    # scratch (#139): a cached verdict — e.g. a nested-router refusal — must not follow the
-    # server onto its corrected URL. Flipping the #139 override drives the same forced re-probe
-    # in either direction: True routes an explicitly-nested server immediately, False reinstates
-    # the refusal (models tombstoned, failed-probe backoff resumes). Tunnel servers have no
-    # eager probe; their next discovery cycle (§4.5) honors the changed flag.
-    if (url_changed or override_changed) and server.connect_mode == ConnectMode.direct:
+    # An accepted edit that could have moved the engine's answers re-triggers discovery the same way
+    # *Refresh models* does (#328) — the full forced re-probe, not a cheaper partial check: it
+    # re-fingerprints the endpoint, re-reads every model's context and capabilities, and re-runs
+    # #197's route battery. A cached verdict — e.g. a nested-router refusal — must not follow the
+    # server onto its corrected URL, and the #139 override drives the same probe in either
+    # direction: True routes an explicitly-nested server immediately, False reinstates the refusal
+    # (models tombstoned, failed-probe backoff resumes). Tunnel servers have no eager probe; their
+    # next discovery cycle (§4.5) honors whatever changed.
+    if engine_answers_may_have_moved(before, server) and server.connect_mode == ConnectMode.direct:
         await discover_server(server_id, force_reprobe=True)
         await db.refresh(server)
     # #243 D: an accepted change to someone else's server leaves a record and a notification. The
@@ -939,6 +938,15 @@ async def _set_enabled(server_id: int, user: User, db: AsyncSession, enabled: bo
     db.add(server)
     await db.commit()
     await db.refresh(server)
+    # #328: an enable is a save, so it re-asks the engine the questions *Refresh models* asks. A row
+    # that sat disabled got no fresh answer while it was off — its models, context lengths and route
+    # verdicts are as old as the switch — and putting it back into rotation is when the operator wants
+    # them current. The off direction asks nothing: no request routes to a disabled server, so a probe
+    # would spend engine time (and on a single-model-mode card, a model swap) for nothing. Tunnel
+    # servers keep no eager probe, as everywhere else: their agent's next cycle honours the change.
+    if enabled and not was_enabled and server.connect_mode == ConnectMode.direct:
+        await discover_server(server_id, force_reprobe=True)
+        await db.refresh(server)
     # #243 D: an admin switching a foreign server off is the one enable/disable direction they own
     # (#194), so it is recorded — an owner who sees `disabled` on their card can read who did it.
     # A repeated disable of an already-disabled server changed nothing, so it announces nothing.
@@ -968,7 +976,9 @@ async def enable_server(
     consent. Also refused 409 while the owner's account is inactive (#142: deactivation cascades to their
     servers, and reactivating the account does not re-enable them — each server comes back deliberately).
     Enabling makes the server a routing candidate again without touching its agent, its models or its
-    in-flight work. Already-enabled is accepted and changes nothing.
+    in-flight work. Already-enabled is accepted and changes nothing. A real 0→1 on a **direct** server
+    also re-probes it (#328), because a row that sat disabled got no fresh answer while it was off:
+    the response therefore carries the answers this call just re-asked rather than the stale ones.
     """
     return await _set_enabled(server_id, user, db, True)
 

@@ -103,7 +103,7 @@ KB = 1024
 # does and does not promise. That is the whole growth, and it is the knob itself rather than markup
 # around it, so the budget moves to 155 KB and nothing was shortened to fit.
 REVIEW_BUDGETS: dict[str, int] = {
-    "/servers": 150 * KB,
+    "/servers": 152 * KB,  # #328: the cadence line now says a save re-probes, which is worth its bytes
     "/model-params": 139 * KB,
     "/model-costs": 56 * KB,
     "/settings": 166 * KB,  # #325: +2 Gotify fields and the secret control's own markup

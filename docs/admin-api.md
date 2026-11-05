@@ -328,9 +328,9 @@ picked the filter, or a deleted row reads as a server that went missing.
 
 | Action | Endpoint | Body / effect |
 |---|---|---|
-| Edit fields | `PATCH /servers/{id}` | `ServerUpdate`: `name`, `display_name` (#207, see 4.1a; `null` leaves it, `""` clears it), `engine_url`, `max_concurrent`, `node_type`, `share_scope`, `enabled`, `share_user_ids`, `model_access_mode`, `model_selection`, `single_model_mode`, `allow_nested_router` (#139, see 4.4c), `upstream_api_key` (partial; `null` leaves unchanged). `protocols` is not editable (#239, see 4.4d) — sending it is a 422, not a silent no-op. Neither is `route_matrix` (#197, see 4.4e), for the same reason |
+| Edit fields | `PATCH /servers/{id}` | `ServerUpdate`: `name`, `display_name` (#207, see 4.1a; `null` leaves it, `""` clears it), `engine_url`, `max_concurrent`, `node_type`, `share_scope`, `enabled`, `share_user_ids`, `model_access_mode`, `model_selection`, `single_model_mode`, `allow_nested_router` (#139, see 4.4c), `upstream_api_key` (partial; `null` leaves unchanged). `protocols` is not editable (#239, see 4.4d) — sending it is a 422, not a silent no-op. Neither is `route_matrix` (#197, see 4.4e), for the same reason. **An accepted edit that could have moved the engine's answers re-runs the full re-probe inside the request** (#328, see 4.5): `engine_url`, `upstream_api_key` set, replaced or cleared, `max_concurrent`, `single_model_mode`, the #99 mode and its model set, `allow_nested_router`, and switching the server back on. A label, a share grant, and a save whose values already match the row ask the engine nothing — the comparison is against the saved row, not against which fields were sent |
 | List models with availability | `GET /servers/{id}/models` | each discovered model as `{model_id, public_id, status, available}` (#99) |
-| Gate routing off/on | `POST /servers/{id}/disable` · `/enable` | operator switch (#33), independent of health. Disable gates admission, it does not cut (#124): in-flight requests finish and already-queued requests keep their place and drain as slots free. It is also not a connection cut (#245, by design): a tunnel server's agent stays connected, keeps reporting health, and keeps refreshing its model rows, so the card reads online while disabled and re-enabling needs no agent restart and no forced re-probe. Only `regenerate-token` / `revoke` / `DELETE` (and a tunnel dropping) fail queued waiters, with 503. `/enable` is the **owner's** action: on a server the caller does not own it answers 403 (#194 — see the authority rule below), while `/disable` stays allowed to an admin |
+| Gate routing off/on | `POST /servers/{id}/disable` · `/enable` | operator switch (#33), independent of health. Disable gates admission, it does not cut (#124): in-flight requests finish and already-queued requests keep their place and drain as slots free. It is also not a connection cut (#245, by design): a tunnel server's agent stays connected, keeps reporting health, and keeps refreshing its model rows, so the card reads online while disabled and re-enabling needs no agent restart and no forced re-probe of the **agent**. Only `regenerate-token` / `revoke` / `DELETE` (and a tunnel dropping) fail queued waiters, with 503. `/enable` is the **owner's** action: on a server the caller does not own it answers 403 (#194 — see the authority rule below), while `/disable` stays allowed to an admin. A real off→on enable of a **direct** server does force one re-probe (#328): a row that sat disabled got no answer while it was off, so its models and route verdicts are as stale as the switch |
 | Read the connect command again | `GET /servers/{id}/connect-instructions` | the same `docker_command` create returned, with the token replaced by `<PASTE_TUNNEL_TOKEN_FROM_CREATE>` (added with the MCP runbook, #62, `admin/servers.py:295-344`). **Non-destructive**: a lost or copy-pasted-out command is recoverable without rotating the live token, because the `tunnel_token` itself is shown only by create and rotate |
 | Rotate tunnel token | `POST /servers/{id}/regenerate-token` | returns a new `ServerCreated` with a fresh `tunnel_token` + `docker_command`. **Owner-only** (#243 A): on a server the caller does not own it answers `403` — minting a token re-credentials someone else's machine and drops their live agent. `revoke` below stays the admin's lever for stopping a server without taking it over |
 | Take offline now | `POST /servers/{id}/revoke` | drops the live tunnel connection |
@@ -612,8 +612,10 @@ origin itself with inference-free replies: `OPTIONS /v1/messages` (405 = the pat
 and `POST /v1/messages` with an empty body (400/422 = a routed route that fails validation
 **before resolving any model** — nothing is generated; an Anthropic-shaped
 `{"type":"error","error":{…}}` body is conclusive on its own). It runs on the engine-fingerprint
-cadence only: first probe, engine still unknown, or an explicit re-probe (engine URL change,
-nested-flag flip, *Refresh models*). Ordinary health cycles never touch it. The
+cadence: first probe, engine still unknown, an explicit re-probe (engine URL change,
+nested-flag flip, *Refresh models*) — and, since **#328**, any accepted server edit whose value the
+engine could answer differently, because a changed row means the old answers may no longer describe
+the machine. Ordinary health cycles still never touch it. The
 `discovery_protocols` log event names the signals seen, so a claim — or a miss — is auditable.
 
 There is no way to set the set. `protocols` is absent from create, from `PATCH`, from the
@@ -744,8 +746,10 @@ probed under:
 
 The battery is inference-free on the same two patterns as 4.4d — one `OPTIONS` and one `POST` carrying
 a model id and no generation field, per path, plus one control `POST` per door, all refused before
-anything can generate — and it runs on the engine-fingerprint cadence only (first probe, engine re-derivation, *Refresh models*), so a steady server
-is probed once and a verdict cannot move between two health cycles. Each door is asked with the credential
+anything can generate — and it runs on the engine-fingerprint cadence: first probe, engine re-derivation,
+*Refresh models*, and any accepted edit the engine could answer differently including putting an engine key
+on or taking it off (#328 — which is why this column can flip from `false` to `true` on a save rather than
+on a restart), so a steady server is probed once and a verdict cannot move between two health cycles. Each door is asked with the credential
 shape that door expects, through the same transport a real request uses. `discovery_route_matrix` logs the
 verdicts, the signals and whether the key was present.
 
@@ -900,6 +904,29 @@ What a cycle does, and what it deliberately does **not** redo:
   and a forced refresh — never on an ordinary health cycle, so there is no mid-life write that could
   flip a fleet-wide behaviour on somebody's server. It runs only while nobody has claimed the flag
   (see 4.4b), only ever turns it on, and records its evidence sentence either way.
+
+**A save re-tests the engine (#328).** An accepted edit to a server means the machine may have
+changed in some unexpected way, so the same forced re-probe *Refresh models* runs happens inside the
+save: on the REST `PATCH`, on the server's settings form, and on the enable switch when it puts a
+direct server back in rotation. The edits that trigger it are the ones the engine can answer
+differently — `engine_url`, the engine API key set, replaced or cleared (#319: a verdict gathered
+without a key is acted on as configured, so a key added afterwards invalidates it),
+`max_concurrent`, `single_model_mode`, the #99 availability mode and its model set, the #139 nested
+gate, and an enable. A relabelling (#207), a share grant (#141), and a save that changes nothing do
+not dial the engine: the comparison is against the saved row rather than against the fields a form
+posts, because the settings form resubmits every control and a read-modify-write `PATCH` names every
+field. The #99 model set is compared as a set, and a disable deliberately asks nothing — nothing
+routes to a disabled server, so probing it would spend engine time no request can use. **Tunnel
+servers are never probed synchronously**, as before #328: only their agent can reach that engine, and
+its next discovery cycle honours the change.
+
+The cost is stated rather than hidden: a save that triggers the probe costs the engine the
+fingerprint requests, the model list, the per-model enrichment, one native load-state GET on the
+families that publish it, and the nine route probes (#197). On a single-model-mode card those probes
+can move what is resident. Nothing new is being asked of the engine — this is the battery the button
+already runs — it now runs without the operator pressing it. What it still does not do is write a
+setting: `protocols` and `route_matrix` have no writer but discovery (#239, #197), and a re-probe
+never resets `declared` tags, model params, costs, the availability mode or sharing.
 
 When you change models on the engine (load/unload a model, swap a GGUF) and want the router to catch
 up **now** instead of on the next cycle, force a full re-probe:

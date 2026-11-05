@@ -462,7 +462,74 @@ async def snapshot(db: AsyncSession, server: Server) -> dict[str, Any]:
         "share_user_ids": sorted(grants),
         "enabled": server.enabled,
         "has_engine_key": server.engine_api_key_enc is not None,
+        # Compared by `engine_answers_may_have_moved` (#328), never described: an audit line says
+        # "replaced the engine key", and the ciphertext is not something to copy into an edit row.
+        # Not a secret leak in this dict — `snapshot()` is in-process, pre-write, and unexported.
+        "engine_key_ciphertext": server.engine_api_key_enc,
     }
+
+
+# What the engine can answer differently (#328): the fields whose value decides which routes exist,
+# what the engine mounts, whether a request is admitted, and whether the router may dial what it
+# found. Everything else on a server row is attributional — a label, who is granted access, whose
+# priority a key carries — and a save of one of those must not ask the engine anything.
+#
+# `node_type` is deliberately absent: it is the router's own guess about the hardware, and
+# #255's inference reads it out of the engine's answers rather than the other way round.
+# `model_selection` is in the comparison but not in this tuple, because it is compared as a set
+# (see `engine_answers_may_have_moved`), and `enabled` is compared as a direction.
+ENGINE_ANSWER_FIELDS: tuple[str, ...] = (
+    "engine_url",
+    "engine_key_ciphertext",
+    "max_concurrent",
+    "single_model_mode",
+    "allow_nested_router",
+    "model_access_mode",
+)
+
+
+def engine_answers_may_have_moved(before: dict[str, Any], server: Server) -> bool:
+    """Whether an accepted edit changed something only the engine can answer (#328).
+
+    Compared against the pre-write snapshot rather than against which fields were *sent*: both
+    surfaces echo unchanged values back (the page posts every control, a read-modify-write REST
+    payload names every field), so "the key was in the payload" is not "the key was changed". This
+    is the condition that drives the forced re-probe on both surfaces, and it is why an
+    ordinary Save of a row nobody touched still costs the engine nothing.
+
+    #319 is why the engine key is in here: a verdict gathered without a key is acted on as
+    configured, so putting a key on afterwards changes what is true about the server while the
+    stored route matrix still holds the keyless answers, and clearing it is the same event in the
+    other direction. The **ciphertext** is compared rather than a set/cleared flag, because
+    *swapping* one key for another is the same kind of change — and unlike every other field here,
+    a credential can never be echoed back by a round trip: no read returns it, so naming it is
+    always a deliberate act. Fernet's randomised output means re-typing the same key re-probes as
+    well, which is the safe direction: an operator who retypes a key is asking about that engine.
+
+    `enabled` is not a value comparison, because the two directions are not the same event: an
+    enable means the operator wants this machine serving again, and a row that sat disabled got no
+    fresh answer while it was off. A disable is not a question for the engine — nothing routes to
+    it — so asking would spend #328's stated cost (nine route probes, and on a single-model card a
+    model swap) to learn something no request will use.
+    """
+    after = {
+        "engine_url": server.engine_url,
+        "engine_key_ciphertext": server.engine_api_key_enc,
+        "max_concurrent": server.max_concurrent,
+        "single_model_mode": server.single_model_mode,
+        "allow_nested_router": server.allow_nested_router,
+        "model_access_mode": server.model_access_mode.value,
+        "model_selection": json.loads(server.model_selection_json or "[]"),
+    }
+    if any(before.get(field) != after[field] for field in ENGINE_ANSWER_FIELDS):
+        return True
+    # The selection is a set, not a sequence: the settings form resubmits it sorted, while a REST
+    # payload or an older row may hold it in discovery order. Comparing it as ordered would make an
+    # ordinary Save look like an edit and ask the engine nine questions for nothing — the same
+    # set-vs-sequence rule `describe()` already applies to the audit sentence.
+    if sorted(map(str, before["model_selection"])) != sorted(map(str, after["model_selection"])):
+        return True
+    return not before["enabled"] and server.enabled
 
 
 def describe(before: dict[str, Any], changes: ServerChanges) -> list[str]:

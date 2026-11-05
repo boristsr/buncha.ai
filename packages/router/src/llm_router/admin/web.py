@@ -145,6 +145,7 @@ from .server_authority import (
     describe,
     describe_param_changes,
     edit_history,
+    engine_answers_may_have_moved,
     foreign_edit_refusal,
     latest_edits,
     params_applied_summary,
@@ -1808,9 +1809,8 @@ async def servers_update(
     if single_form != server.single_model_mode:
         server.single_model_human_set_at = utcnow()
     server.single_model_mode = single_form
-    # #139: same replace semantics; remember the flip because a nested-router override is a
-    # discovery decision — it drives the same forced re-probe the URL change below triggers.
-    override_changed = nested_wanted != server.allow_nested_router
+    # #139: same replace semantics; flipping the nested-router override is a discovery decision, and
+    # #328's field set is what makes the save below re-run the forced re-probe in either direction.
     server.allow_nested_router = nested_wanted
     # #192/#239: nothing here writes `protocols_json` any more. The owner's form used to store what
     # was ticked on every save — which meant that pressing Save wiped a probed set back to
@@ -1844,11 +1844,11 @@ async def servers_update(
                 db.add(ServerUser(server_id=server.id, user_id=uid))
     await db.commit()
 
-    if (url_changed or override_changed) and server.connect_mode == ConnectMode.direct:
-        # #139: re-fingerprint the new endpoint — a cached verdict (a nested-router refusal
-        # included) must not shadow the server's corrected URL. Flipping the override re-runs
-        # the same forced probe: checked routes the detected nesting, unchecked reinstates
-        # the refusal.
+    if engine_answers_may_have_moved(before, server) and server.connect_mode == ConnectMode.direct:
+        # #328: any accepted edit that could have moved the engine's answers re-runs the full
+        # forced re-probe, exactly as *Refresh models* does — fingerprint, models, context and
+        # capabilities, and #197's route battery. #139's nested-router override is one of those
+        # answers: checked routes the detected nesting, unchecked reinstates the refusal.
         await discover_server(server.id, force_reprobe=True)
         await db.refresh(server)  # the verdict this probe just wrote, for the flash below
     # #243 D: an admin's accepted reduction of someone else's server is recorded and announced, with
@@ -2009,6 +2009,15 @@ async def servers_set_enabled(
         cleared_on_enable(server)  # #277: an owner's own enable ends the guard's claim on the row
     db.add(server)
     await db.commit()
+    # #328: an enable is a save like any other, so it re-asks the engine the same questions
+    # *Refresh models* does. A row that sat disabled got no fresh answer while it was off — its
+    # models, context lengths and route verdicts are all as old as the switch — and putting it back
+    # into rotation is the moment the operator wants them current. The other direction is not a
+    # question for the engine: nothing routes to a disabled server, so probing it would spend
+    # engine time no request can use. Tunnel servers have no eager probe, as everywhere else.
+    if want_enabled and not was_enabled and server.connect_mode == ConnectMode.direct:
+        await discover_server(server.id, force_reprobe=True)
+        await db.refresh(server)
     state = "enabled" if server.enabled else "disabled"
     # #243 D: disabling is the enable/disable direction an admin keeps (#194), so it is recorded —
     # an owner reading `disabled` on their card can see who switched it off. Only a real change

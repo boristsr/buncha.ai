@@ -80,8 +80,10 @@ protocol *translation* is still absent, deliberately (`proxy/wire.py:33-34`).
    (`"llama.cpp"`, `"strata"`, …). Adding a family is one `EngineType` member; there is **no Alembic
    migration** and no schema change. (`models.py`)
 2. **Detection has a single entry point.** `fingerprint_engine(client, model_entries) -> (value,
-   version, router_signals)` is self-contained, best-effort, and cached: `discovery` re-probes only while
-   the cached value is `None`/`unknown` or on a forced refresh. Since Seam A its body is the #139 router
+   version, router_signals)` is self-contained, best-effort, and cached: `discovery` re-probes while
+   the cached value is `None`/`unknown`, on a forced refresh, and on any accepted edit to the server row
+   the engine could answer differently (#328 — its URL, its key, its concurrency, its availability set,
+   its nested gate, or switching it back on). Since Seam A its body is the #139 router
    gate first — when the endpoint is another LLM Router the value is `llm_router` and `router_signals`
    names the signals that decided it, and discovery acts on that verdict (the server is refused unless
    `Server.allow_nested_router` explicitly allows the nesting) — then a priority-ordered loop over

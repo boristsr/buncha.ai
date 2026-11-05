@@ -415,7 +415,10 @@ re-probe re-derives the verdict and finds the same engine (`forgotten_refresh` �
 Servers page, `POST /admin/api/v1/servers/{id}/discover`, or a tunnel agent reconnecting to an engine
 that reports the same version), when the server row is deleted, or when that path answers with anything
 other than a gap. An ordinary health cycle never re-fingerprints a known engine, so a steady server keeps
-its answers and keeps not asking. It is never written to disk, so a restart forgets everything.
+its answers and keeps not asking — but an accepted **edit** to that server's row now does (#328): the save
+runs the same forced re-probe *Refresh models* runs whenever the engine could answer differently (its URL,
+its key, its concurrency, its availability set, its nested gate, or switching it back on), so the saved
+verdict and these gap entries move together rather than one of them going stale. It is never written to disk, so a restart forgets everything.
 Declaring a route gap yourself, and keeping the observation across restarts, is **#248**'s scope; the
 router cannot declare a route gap today, because the capability overlay (#64) describes request shapes
 rather than mounted routes, and **#254** records what to watch for now that nothing ages out on a clock —
