@@ -803,10 +803,10 @@ uv run python -m scripts.loadtest batchsoak --key-file /tmp/lr_key.txt \
 
 ### Churn or throughput? The flag that decides what a batchsoak measures (#363)
 
-The same flags measure two different things, and the difference is `--pool-phase`. This pair from
-2026-11-05 on `2080ti` (server id 9: **2 slots**, `single_model_mode`, 13 advertised models, all
-starting unloaded) is the worked example of why it matters — the run was built to reach the 10–60
-req/min band and could not:
+The same flags measure two different things, and the difference is `--pool-phase`. The pair below from
+2026-11-05 on `2080ti` (server id 9: **one slot** — `max_concurrent 1` — `single_model_mode`, 13
+advertised models, all starting unloaded) is the worked example of why it matters: the first run was
+built to reach the 10–60 req/min band and could not, the second reached it.
 
 ```bash
 # per-worker stickiness (today's default): 5 workers → 5 models offered at every instant
@@ -819,32 +819,55 @@ uv run python -m scripts.loadtest batchsoak --key-file /tmp/lr_key.txt --admin-t
 | What the client reported | What the ledger recorded |
 | --- | --- |
 | `model_switches=0` — no worker ever reached its 30-request budget (~23 completed in 1 200 s) | **99 of 111** consecutive served rows were on a **different** model |
-| 98 served of 117 (83.8 %), 18 `504 queue_timeout`, 1 `ReadTimeout` | ≈**5 req/min**, under the 10/min floor at every worker count tried |
-| — | `warm_gate_ms` p50 **7.7 s** against engine `latency_ms` p50 **3.7 s**: a swap costs ~2× the generation it serves |
-| — | `queue_wait_ms` p50 **40 s** while slot utilisation was ≈**50 %** of the machine's two slots |
+| 98 served of 117 (83.8 %), 18 `504 queue_timeout`, 1 `ReadTimeout` | ≈**5 req/min** (peak minute 8), under the 10/min floor at every worker count tried |
+| — | `warm_gate_ms` p50 **7.7 s** (on 100 of the 112 served rows) against engine `latency_ms` p50 **3.7 s**: a swap costs ~2× the generation it serves |
+| — | `queue_wait_ms` p50 **36.7 s** on a machine that runs **one** request at a time |
 
 Read together, those say the router was not slow — it was **shuffled**. Five workers sticky on five
-models keep the model gate (#98) closed for foreign grabs, so requests queued behind a resident model
-that had no work while the second slot sat idle. The ceiling was therefore one effective slot
-(60 s ÷ the 13.2 s mean hold ≈ 4.6 req/min) instead of the ~9 req/min two slots would give, and no
-worker count reached 10.
+models keep the model gate (#98) closed for foreign grabs, so every admission paid a load before it
+generated: the one slot spent 11.5 s per request (7.8 s gate + 3.7 s generation), which is a
+60 ÷ 11.5 ≈ **5.2 req/min** ceiling — the measured figure, and no worker count can exceed a machine
+whose slot is busy swapping.
 
-The shape that removes both halves of the cost is the shared phase:
+Check the fleet's real slots before quoting a ceiling like that: `GET /admin/api/v1/servers` per row,
+or the `[servers]` line's `workers/max_concurrent` under `--fair-server`. This section's first draft
+assumed 2080ti had two slots and read its 5 req/min as half-utilisation; the row says
+`max_concurrent 1` (#145 made 1 the default), so the machine was fully busy and the only thing to fix
+was what it was busy with.
+
+The shape that removes the swap from the per-request cost is the shared phase:
 
 ```bash
 # batch-shaped load: one resident model per phase, phases on the clock, collision bursts off
 uv run python -m scripts.loadtest batchsoak --key-file /tmp/lr_key.txt --admin-token "$ADMIN_TOKEN" \
-  --pool-phase --phase-seconds 120 --burst-every 0 --concurrency 2 --duration 1200 --seed 5150 \
-  --delay 1 --timeout 120 --max-tokens 96 --cool-off 0 --failfast-after 100000 \
+  --pool-phase --phase-seconds 90 --burst-every 0 --concurrency 2 --duration 600 --seed 5150 \
+  --filter 2080ti --delay 0 --timeout 120 --max-tokens 96 --cool-off 0 --failfast-after 100000 \
   --out /tmp/opencode/bs-poolphase.txt --json-out /tmp/opencode/bs-poolphase.jsonl
 ```
 
-One model resident for a whole phase keeps the gate open, makes the second slot usable, and should let
-the mean hold fall toward the engine's own ~4 s — arithmetic for roughly 30 req/min on that machine,
-**not yet a measurement**: this is the run #333's cooldown pass and #312's replication rule must be
-reported on, and until it is quoted the only measured numbers here are the default shape's. Keep
-`--burst-every 0` for the throughput question (a burst is by construction a foreign grab, so it ends
-the phase) and turn bursts back on for the queue-caps question, where the refusals are the point.
+Measured on 2026-11-05 (same machine, same 96-token prompt): 292 steady requests, **287 served
+(98.3 %)**, 4 `504 queue_timeout`, 1 `ReadTimeout`, `drain_abandoned=0`, and the ledger's side is 307
+rows = 303 served on server 9 + 4 null-server refusals. **287 served in 600 s is ≈29 req/min
+sustained** — the first measured run inside the band — with `model_switches=6` matching
+`engine_model_changes=6`, i.e. six swaps for the whole run instead of one per admission.
+
+The per-phase numbers are the useful part, because the band is per-model rather than per-machine:
+
+| Resident model for the phase | Served in ~90 s | req/min |
+| --- | --- | --- |
+| `qwen3.5-0.8b` | 118 | ≈78 (above the band: a 0.77 s hold on one slot cannot sit inside 60/min) |
+| `qwen3.5-2b` | 78 | ≈52 |
+| `google/gemma-4-e4b` | 74 | ≈49 |
+| `google/gemma-4-12b` | 18 | ≈12 |
+| `google/gemma-4-31b-qat` | 3 (2 timed out cold) | ≈2 |
+
+So the same machine answers 2–78 req/min depending on which model is resident, and `--filter` decides
+which part of that range a report measures. `warm_gate_ms` was non-zero on 22 rows only — the loads —
+and `queue_wait_ms` p50 fell from 36.7 s to **0.76 s**; the 4 refusals are one worker's request waiting
+behind the 31 B cold load past `queue_wait_timeout_s`, which is the honest answer for a model that
+cannot load inside the queue timeout. Keep `--burst-every 0` for the throughput question (a burst is by
+construction a foreign grab, so it ends the phase) and turn bursts back on for the queue-caps question,
+where the refusals are the point.
 
 `--fair-server` composes with both: with lanes, `--pool-phase` gives **each server** one resident model
 at a time, which is what a mixed fleet needs — 2080ti batch-shaped while another machine is loaded by
