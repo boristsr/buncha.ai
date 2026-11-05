@@ -31,8 +31,9 @@
       <time class="ts" datetime="{{ revoked.at | iso_utc }}">{{ revoked.at.strftime('%Y-%m-%d %H:%M') }}</time>:
       {{ revoked.changes | join('; ') }}.
       {% if revoked.kind == 'credential_revocation' %}
-        Mint a new client key on the Keys page, and a new admin API token through
-        <code>POST /admin/api/v1/tokens</code>, then hand the new values back out.
+        Mint a new client key on the Keys page and a new agent token on the Tokens page (#347), then
+        hand the new values back out. From a script, that mint is
+        <code>POST /admin/api/v1/tokens</code>.
       {% elif revoked.kind == 'account_disabled' %}
         You can still sign in and manage what you own; nothing you own routes, and only an
         administrator can reactivate the account. Nothing was written to your servers, so the ones you
@@ -75,6 +76,17 @@
       been reached by somebody else. Admin API tokens and client keys keep working unless you tick the
       box above.</p>
   </form>
+  <h2>Agent tokens</h2>
+  {# #347: Profile is where an account reads its own credential hygiene, and the credential an account
+     most often has to produce for a program is not a client key. One line, pointing at the page that
+     mints it, is what makes the distinction findable from here. #}
+  <p class="hint">
+    <a href="/tokens">Agent tokens</a> are what a program uses to drive this router —
+    <code>Authorization: Bearer &lt;token&gt;</code> against <code>/admin/api/v1</code>, to register
+    servers or mint client keys. Not the <code>sk-lr-…</code> values on the <a href="/keys">Keys</a>
+    page, which authenticate inference requests to <code>/v1</code>. A token is shown once and cannot be
+    read back (#247); it expires when #60's expiry passes, or when you revoke it.
+  </p>
   <h2>Delete my account</h2>
   {# #294: the privacy path, and the reason #292 keeps a deactivated account able to sign in. A
      suspension stops an account's work and leaves its rows; only erasure removes the identity the

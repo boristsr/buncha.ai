@@ -88,9 +88,14 @@ so the operator can manage servers/keys/profiles but nothing admin-only.
 
 ### Getting the first token
 
-There is no headless command to mint a token, and the web panel has **no dedicated token
-page** — tokens are created through the REST endpoint itself. The first token is minted by
-a signed-in admin using the session cookie from a double-submit CSRF login:
+The web panel is the primary path (#347): sign in at `/login` as the bootstrap admin and mint on
+**Tokens** (`/tokens`). The value appears once, in the flash, and nowhere else — the router keeps only
+its SHA-256 hash (#247) — so copy it out of the page, and re-mint if it is lost. Any account can mint
+its own token, and the page lists only the caller's own rows (#206); *Valid for (days)* is pre-filled
+with 30, because an agent credential that outlives the agent is the common accident (#60).
+
+There is still no headless command to mint a token, so a **headless bootstrap** mints the first one
+through the REST endpoint itself, using the session cookie from a double-submit CSRF login:
 
 ```bash
 BASE=http://localhost:8000
@@ -121,8 +126,8 @@ neither is set, a password is generated and printed once to the console.
 non-expiring token), and — admin only — `user_id` to mint the token **for another user**
 (the operator pattern). A target that is unknown or deleted is `404`; a **deactivated** target is
 `403` (#292) — minting a credential is creating something, and a token for an account whose creates
-and enables all refuse would only look like a delegation. `GET /tokens` lists your own tokens with `created_by`,
-`created_by_username`, `expires_at`, and a computed `expired` flag; an expired token is
+and enables all refuse would only look like a delegation. `GET /tokens` lists your own tokens with
+`created_by`, `created_by_username`, `expires_at`, and a computed `expired` flag; an expired token is
 rejected by the auth layer (401). Mint a least-privilege operator token like this:
 
 ```bash
@@ -137,6 +142,17 @@ curl -s -b jar -X POST "$BASE/admin/api/v1/tokens" \
   -d "{\"name\":\"gpu-agent\",\"user_id\":$OP,\"expires_in_days\":30}"
 # hand the returned `token` to the agent — it acts as gpu-operator, not as admin
 ```
+
+The same acts are pages, since #347: **Tokens** (`/tokens`) mints for the signed-in account and revokes
+with `POST /tokens/{id}/revoke`, lists the caller's own rows in two tables (live, and past-expiry — a
+revoked row is gone, since there is no `revoked_at` to keep), and marks a row **retired** when a
+`require_reauthentication` password change cut it (#288) so the page and a 401 cannot disagree. Every
+row on the **Users** page carries *Mint agent token*, which is `user_id` with `created_by` recorded.
+Both forms go through `validate_csrf` like every other one on the panel, and neither can show a secret
+twice. A browser session may also call these REST routes directly — Swagger at `/docs` works while you
+are signed in, and the cookie recipe above is the same credential from curl — and that changes nothing
+about the CSRF posture: `auth/csrf.py` guards the SSR forms, while `SameSite=Lax` is what protects the
+API path (`api.md` §3).
 
 After you have a token, every call is simply:
 
@@ -1450,8 +1466,9 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
 - **`require_reauthentication` — the opt-in bearer half (#288).** `PATCH /users/{id}` with
   `{"password": …, "require_reauthentication": true}` (default `false`, so no existing script changes
   meaning) also stamps `credentials_invalidated_at`: every admin API token and client key that account
-  created *before* the reset stops — tokens answer `401` with a detail naming `POST /admin/api/v1/tokens`,
-  keys answer `401 invalid_api_key`. Nothing is deleted, so per-key statistics and `RequestLog.key_id`
+  created *before* the reset stops — tokens answer `401` with a detail naming `POST /admin/api/v1/tokens`
+  and the **Tokens** page where its replacement is minted (#347), keys answer `401 invalid_api_key`.
+  Nothing is deleted, so per-key statistics and `RequestLog.key_id`
   attribution survive. The response reports `tokens_invalidated` and `keys_invalidated` (null on every
   other read of `UserOut`), which is the difference between "I ticked it" and "here is what stopped".
   Sent without `password` it is `422`: a caller that asked for reauthentication must not get a 200 that

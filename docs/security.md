@@ -185,8 +185,9 @@ Ticked, `user.credentials_invalidated_at` is stamped, and every admin API token 
 account created **before** that stamp is refused at its resolution point — `auth/deps.py` for tokens,
 `auth/keys.py` for keys. Nothing is deleted: the rows survive, so per-key statistics and
 `RequestLog.key_id` attribution keep working (#168's reason for keeping revoked keys). A token answers
-`401` with a detail naming `POST /admin/api/v1/tokens`; a key answers the usual `401 invalid_api_key`,
-because a door that announces "this key was revoked" to whoever presents it is a revocation oracle.
+`401` with a detail naming `POST /admin/api/v1/tokens` and the **Tokens** page where its replacement is
+minted (#347); a key answers the usual `401 invalid_api_key`, because a door that announces "this key
+was revoked" to whoever presents it is a revocation oracle.
 
 Client keys resolve through a 60-second cache, so the change path calls `clear_key_cache()` and the
 acting worker stops serving a retired key immediately — the same #168 pattern as the disable path. Other

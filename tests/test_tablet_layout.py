@@ -36,8 +36,9 @@ ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
 
 # The pages whose content is a wide table: the three sharing `_server_stats.html`, plus the model
-# browser, the request log, model costs and the key list. The dashboard is the home page for a
-# signed-in visitor (`GET /`), which is why `/` is here rather than in the narrow set.
+# browser, the request log, model costs, the key list and the agent-token list (#347). The dashboard
+# is the home page for a signed-in visitor (`GET /`), which is why `/` is here rather than in the
+# narrow set.
 WIDE_PAGES = {
     "/": "Dashboard",
     "/analytics": "Analytics",
@@ -46,6 +47,7 @@ WIDE_PAGES = {
     "/requests": "Request log",
     "/model-costs": "Model Costs",
     "/keys": "Client Keys",
+    "/tokens": "Agent Tokens",
 }
 # Prose and form pages keep the 720 px measure: an input or a paragraph should not stretch to
 # 1100 px just because a table on another page needed the room.

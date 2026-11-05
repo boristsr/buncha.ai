@@ -5,7 +5,7 @@ import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import urlencode
 
 import jinja2
@@ -29,7 +29,13 @@ from ..auth.flash import clear_flash, peek_flash, set_flash
 from ..auth.keys import KeyPrincipal, clear_key_cache
 from ..auth.session_epoch import bump_session_epoch, current_epoch
 from ..auth.sessions import clear_session_cookie, set_session_cookie
-from ..auth.tokens import generate_client_key, generate_tunnel_token, hash_token, key_prefix
+from ..auth.tokens import (
+    generate_admin_token,
+    generate_client_key,
+    generate_tunnel_token,
+    hash_token,
+    key_prefix,
+)
 from ..capabilities import parse_flags, parse_overlay
 from ..command import generate_docker_command
 from ..config import REPO_URL, get_settings
@@ -44,6 +50,7 @@ from ..genparams import (
 )
 from ..models import (
     EDIT_SOURCE_WEB,
+    AdminApiToken,
     ClientKey,
     ConnectMode,
     EngineType,
@@ -2264,6 +2271,211 @@ async def keys_config(
     )
 
 
+# --------------------------------------------------------------------------- admin API tokens (§10.2, #347)
+# #347: the REST surface has minted these credentials since #60 and the web panel has never offered
+# them, so an account that wanted to hand the router to its own agent had to know the endpoint exists
+# and drive it from curl or Swagger. The mint and revoke handlers below mirror `admin/api.py`'s
+# `POST /tokens` and `DELETE /tokens/{id}` rather than inventing a second contract, including the
+# #292 asymmetry: minting is gated on a live account, revoking is not.
+# The mint card arrives pre-filled with this rather than blank (#347). #60's own default is *no*
+# expiry, which is the right default for a headless `POST` and the wrong one for a form: an agent
+# credential that outlives the agent is the accident an operator does not notice, and #60's
+# least-privilege pattern is a time-boxed operator token. Deliberate recovery for the operator who
+# wants #60's default is clearing the box, which the field's hint says. The bounds themselves
+# (1-3650) stay in `TokenCreate`; this is only the pre-fill.
+DEFAULT_TOKEN_EXPIRY_DAYS = 30
+
+
+class _TokenRow(NamedTuple):
+    """One token as the page lists it — `TokenOut`'s fields, plus #288's retirement, and no secret (#123).
+
+    `expired` is #60's arithmetic on `expires_at`. `retired` is the other way a token stops: the
+    account changed its password with *Require all clients to log in again*, which stamps
+    `credentials_invalidated_at` and cuts every credential minted before it. The REST auth layer
+    (`auth/deps.py`) already refuses such a token with a 401 that says so; without this flag the row
+    would read **active** while the agent holding it gets 401, which is the confusing half of #288 —
+    the list and the call disagreeing about the same credential.
+    """
+
+    id: int
+    name: str
+    created_at: datetime
+    last_used_at: datetime | None
+    created_by: int | None
+    created_by_username: str | None
+    expires_at: datetime | None
+    expired: bool
+    retired: bool
+
+
+def _parse_token_expiry(raw: str | None) -> tuple[int | None, str | None]:
+    """`expires_in_days` out of a form field, as ``(days, refusal)`` — blank is #60's "no expiry".
+
+    The bounds sentences are pydantic's own, prefixed with the field name the way the server form
+    prefixes its slug rule: a browser post and a JSON body refuse the same value with the same words,
+    so an account cannot get two different stories about why nothing was minted. The range is #60's
+    (1–3650), and an expiry is enforced at auth (`auth/deps.py`), not merely reported here.
+    """
+    text = (raw or "").strip()
+    if not text:
+        return None, None
+    try:
+        days = int(text)
+    except ValueError:
+        return None, "expires_in_days: Input should be a valid integer"
+    if days < 1:
+        return None, "expires_in_days: Input should be greater than or equal to 1"
+    if days > 3650:
+        return None, "expires_in_days: Input should be less than or equal to 3650"
+    return days, None
+
+
+def _parse_token_name(raw: str | None) -> tuple[str, str | None]:
+    """The token's label, as ``(name, refusal)``. Same max length as `TokenCreate.name` (#60)."""
+    name = (raw or "").strip()
+    if not name:
+        return "", "name: Field required"
+    if len(name) > 80:
+        return "", "name: String should have at most 80 characters"
+    return name, None
+
+
+async def _mint_token(db: AsyncSession, *, minter: User, target_id: int,
+                      name: str, days: int | None) -> tuple[AdminApiToken, str]:
+    """Mint one admin API token and return ``(row, secret)`` — the secret exists only here.
+
+    Only the SHA-256 hash is stored (#247), so the caller must render the secret in the same response
+    that minted it: there is no route that can read it back, and re-minting is the recovery (#123).
+    `created_by` records who minted it, which is what makes an admin's hand-out to an operator account
+    auditable (#60) from the other account's list.
+    """
+    raw = generate_admin_token()
+    record = AdminApiToken(
+        user_id=target_id,
+        created_by=minter.id,
+        name=name,
+        token_hash=hash_token(raw),
+        expires_at=utcnow() + timedelta(days=days) if days is not None else None,
+    )
+    db.add(record)
+    await db.commit()
+    await db.refresh(record)
+    return record, raw
+
+
+async def _token_rows(db: AsyncSession, user: User) -> list[_TokenRow]:
+    """The calling account's own tokens, newest first — never another account's (#206).
+
+    An admin sees its own credentials rather than every token in the instance, exactly as
+    `GET /admin/api/v1/tokens` filters: a token minted for an operator belongs to that operator's list,
+    and that is what makes the least-privilege hand-out visible to the account that holds it.
+
+    `retired` is read off **the calling account's own** `credentials_invalidated_at` (#288). That is
+    the same comparison `auth/deps.py` makes when it refuses a bearer call, so the list cannot say a
+    token is live while a call with that same value answers 401.
+    """
+    rows = (
+        await db.exec(
+            select(AdminApiToken)
+            .where(AdminApiToken.user_id == user.id)
+            .order_by(AdminApiToken.id.desc())
+        )
+    ).all()
+    creator_ids = {r.created_by for r in rows if r.created_by}
+    names: dict[int, str] = {}
+    if creator_ids:
+        creators = (await db.exec(select(User).where(User.id.in_(creator_ids)))).all()
+        names = {u.id: u.username for u in creators}
+    now = utcnow()
+    stamp = user.credentials_invalidated_at
+    return [
+        _TokenRow(
+            id=r.id, name=r.name, created_at=r.created_at, last_used_at=r.last_used_at,
+            created_by=r.created_by, created_by_username=names.get(r.created_by),
+            expires_at=r.expires_at,
+            expired=r.expires_at is not None and r.expires_at <= now,
+            retired=stamp is not None and r.created_at <= stamp,
+        )
+        for r in rows
+    ]
+
+
+@router.get("/tokens")
+async def tokens_page(
+    request: Request,
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    """The account's agent tokens: metadata only, with the minted secret shown once by POST below."""
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    return render(request, "tokens.html", user=user, tokens=await _token_rows(db, user),
+                  minted=None, default_days=DEFAULT_TOKEN_EXPIRY_DAYS)
+
+
+@router.post("/tokens")
+async def tokens_create(
+    request: Request,
+    name: str = Form(...),
+    expires_in_days: str = Form(default=""),
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    """Mint a token for the calling account and show its value once (#347).
+
+    Mirrors `POST /admin/api/v1/tokens`: #60's 1–3650-day expiry, blank for none, and the same refusal
+    wording. Minting is gated on a live account (`_refuse_suspended_write`, the page half of
+    `require_active_account`) for #292/#356's reason: a credential for an account whose every write
+    refuses is a delegation that does nothing. Minting **for another account** is not here — that is an
+    administrator's action, on the Users page, because this page is what any account sees of itself.
+    """
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    validate_csrf(request, csrf_token)
+    if (resp := await _refuse_suspended_write(request, user, "/tokens")) is not None:
+        return resp
+    token_name, name_refusal = _parse_token_name(name)
+    if name_refusal is not None:
+        return await _redirect(request, "/tokens", category="error", message=name_refusal)
+    days, expiry_refusal = _parse_token_expiry(expires_in_days)
+    if expiry_refusal is not None:
+        return await _redirect(request, "/tokens", category="error", message=expiry_refusal)
+    record, raw = await _mint_token(db, minter=user, target_id=user.id,
+                                    name=token_name, days=days)
+    return render(request, "tokens.html", user=user, tokens=await _token_rows(db, user),
+                  minted={"name": record.name, "secret": raw, "expires_at": record.expires_at},
+                  default_days=DEFAULT_TOKEN_EXPIRY_DAYS)
+
+
+@router.post("/tokens/{token_id}/revoke")
+async def tokens_revoke(
+    request: Request,
+    token_id: int,
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    """Delete a token: the next call that presents it answers 401 (there is no credential cache).
+
+    Owner-or-admin, and a row that is not yours answers the same sentence as a row that does not exist,
+    mirroring REST's 404 rather than saying which of the two it was. **Deliberately ungated for a
+    suspended account** (#356, and the same asymmetry `keys_revoke` documents): revoking is the recourse
+    a parked account keeps, so refusing it would strand a credential its owner cannot retire. A token
+    past its expiry is already inert, and revoking is what clears the row.
+    """
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    validate_csrf(request, csrf_token)
+    record = await db.get(AdminApiToken, token_id)
+    if record is None or (record.user_id != user.id and not user.is_admin):
+        return await _redirect(request, "/tokens", category="error", message="Token not found.")
+    await db.delete(record)
+    await db.commit()
+    return await _redirect(request, "/tokens", category="success",
+                           message="Token revoked. Anything holding it answers 401 on its next call.")
+
+
 # --------------------------------------------------------------------------- users (§10.1, §10.4)
 async def _require_admin_page(request: Request, user: User | None):
     if user is None:
@@ -2280,16 +2492,14 @@ async def _require_admin_page(request: Request, user: User | None):
     return None
 
 
-@router.get("/users")
-async def users_page(
-    request: Request,
-    deleted: str = Query("all"),
-    user: User | None = Depends(get_current_user),
-    db: AsyncSession = Depends(session_scope),
-):
-    if (resp := await _require_admin_page(request, user)) is not None:
-        return resp
-    deleted = _norm_deleted(deleted)
+async def _render_users(request: Request, user: User, db: AsyncSession, *, deleted: str,
+                        minted: dict[str, Any] | None = None):
+    """The Users page's context, assembled in one place.
+
+    #347 split it out of the route because an administrator minting an agent token for another account
+    has to answer with the secret in the same response that created it — nothing can read it back
+    (#247) — and that response is this page with its `minted` block filled, not a redirect.
+    """
     stmt = _apply_deleted(select(User).order_by(User.id), User.deleted_at, deleted)
     users = (await db.exec(stmt)).all()
     pending = (await db.exec(select(PendingSignup).order_by(PendingSignup.requested_at))).all()
@@ -2308,6 +2518,10 @@ async def users_page(
             invite_users.setdefault(inv_code, []).append(uname)
     return render(request, "users.html", user=user, users=users, pending=pending,
                   invites=invites, invite_users=invite_users, deleted=deleted, now=utcnow(),
+                  # #347: a token minted for another account, shown once here and never again, and
+                  # the mint card on each row pre-filled with the same time-box as the Tokens page.
+                  minted=minted,
+                  default_days=DEFAULT_TOKEN_EXPIRY_DAYS,
                   # #288: an admin's credential revocation on another account is listed here, so the
                   # act that stopped somebody else's scripts is visible where the account is managed
                   # rather than only in the notification the owner received.
@@ -2317,6 +2531,18 @@ async def users_page(
                   guard_rows=sign_in_guard_rows(),
                   guard_failures=sign_in_failure_total(),
                   guard_window_s=get_settings().login_fail_window_s)
+
+
+@router.get("/users")
+async def users_page(
+    request: Request,
+    deleted: str = Query("all"),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    if (resp := await _require_admin_page(request, user)) is not None:
+        return resp
+    return await _render_users(request, user, db, deleted=_norm_deleted(deleted))
 
 
 @router.post("/users")
@@ -2432,6 +2658,55 @@ async def users_delete(
         return await _redirect(request, "/users", category="error", message="Cannot delete the last admin.")
     facts = await delete_account(db, target, user)
     return await _redirect(request, "/users", category="success", message=facts.message())
+
+
+@router.post("/users/{user_id}/mint-token")
+async def users_mint_token(
+    request: Request,
+    user_id: int,
+    name: str = Form(default="agent"),
+    expires_in_days: str = Form(default=""),
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    """Mint an agent token **for another account** — #60's least-privilege hand-out, #347's UI.
+
+    Same contract as `POST /admin/api/v1/tokens` with `user_id`: admin-only, `created_by` records the
+    minter, and the token then acts as the target account, so the row shows up afterwards on **that**
+    account's Tokens page rather than this administrator's (#206). An unknown or deleted target gets the
+    not-found sentence; a deactivated one gets #292's, because minting is a create and a credential for
+    an account whose every write refuses would only look like a delegation. REST has refused these
+    since #60 and #356 — what it never had was a browser path, so handing a router to an operator
+    account meant hand-writing a JSON body.
+    """
+    if (resp := await _require_admin_page(request, user)) is not None:
+        return resp
+    validate_csrf(request, csrf_token)
+    target = await db.get(User, user_id)
+    if target is None or target.deleted_at is not None:
+        return await _redirect(request, "/users", category="error", message="User not found.")
+    if not account_may_route(target):
+        return await _redirect(
+            request, "/users", category="error",
+            message=f"'{target.username}' is deactivated, so no token can be minted for it: its "
+                    "credential resolves but every create, mint and enable refuses (#292). "
+                    "Reactivate the account first.",
+        )
+    token_name, name_refusal = _parse_token_name(name)
+    if name_refusal is not None:
+        return await _redirect(request, "/users", category="error", message=name_refusal)
+    days, expiry_refusal = _parse_token_expiry(expires_in_days)
+    if expiry_refusal is not None:
+        return await _redirect(request, "/users", category="error", message=expiry_refusal)
+    record, raw = await _mint_token(db, minter=user, target_id=target.id,
+                                    name=token_name, days=days)
+    # The secret exists only in this response (#247), so it is rendered here rather than flashed on a
+    # redirect — a redirect would arrive with nothing to show.
+    return await _render_users(request, user, db, deleted="all",
+                               minted={"name": record.name, "secret": raw,
+                                       "username": target.username,
+                                       "expires_at": record.expires_at})
 
 
 async def _has_other_admin(db: AsyncSession, target: User) -> bool:

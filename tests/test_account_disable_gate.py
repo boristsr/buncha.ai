@@ -619,7 +619,10 @@ def test_a_suspended_admin_keeps_its_own_pages_and_loses_the_operators_ones():
 
     with TestClient(app) as c:
         _login(c, admin_name, USER_PASS)
-        for path in ("/servers", "/keys", "/virtual", "/profile"):
+        # #347: `/tokens` is a self-management page like Keys, not an administrative one — a parked
+        # account must still reach the list of credentials it holds, because revoking is its recourse
+        # (#356). Minting from it refuses; reading and revoking do not.
+        for path in ("/servers", "/keys", "/tokens", "/virtual", "/profile"):
             assert c.get(path).status_code == 200, f"{path} refused a suspended admin"
         for path in ("/users", "/settings"):
             r = c.get(path, follow_redirects=True)

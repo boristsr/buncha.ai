@@ -8,6 +8,11 @@
   <p class="muted">
     Keys authenticate the OpenAI-compatible requests your clients send to <code>/v1</code>. A key's full
     value is shown once, at creation, and never again — store it now; afterward only its prefix is kept.
+    {# #347: the two credentials get confused constantly, and this is the page where the confusion
+       happens — someone asks for "an API key for my agent" and means the admin API token. #}
+    A program that <em>configures</em> the router — registers servers, mints these keys, edits its own
+    profile — needs an agent token instead, on the <a href="/tokens">Tokens</a> page: those authenticate
+    <code>/admin/api/v1</code>, not <code>/v1</code>.
   </p>
 
   {% if new_key %}

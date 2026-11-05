@@ -36,14 +36,17 @@ import asyncio
 import json
 import os
 import re
+from datetime import timedelta
 
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
 from llm_router.admin.web import templates
+from llm_router.auth.tokens import generate_admin_token, hash_token
 from llm_router.db import get_session_factory
 from llm_router.main import app
 from llm_router.models import (
+    AdminApiToken,
     ConnectMode,
     ModelAccessMode,
     ModelStatus,
@@ -113,6 +116,10 @@ REVIEW_BUDGETS: dict[str, int] = {
     "/settings": 171 * KB,  # #343: the Notifications card's copy rewrite — the switch's help now says
     # what it gates instead of calling itself a master switch, and the card intro says Gotify is
     # configured on this card. Both are longer sentences about the same two controls; nothing else grew.
+    "/tokens": 12 * KB,  # #347: a new page. Two tables and one mint card, and most of its weight is
+    # the six column explanations #219 requires plus the shown-once advice — the budget is here to catch
+    # tooltips growing, not rows: three tokens cost 9.1 KB on the fixture fleet, and a row adds about
+    # 1 KB while a tooltip does not.
 }
 
 # Lines that hold nothing but spaces or tabs, as a share of the page. That is the specific residue of a
@@ -233,6 +240,19 @@ def _seed_fleet() -> None:
                     ts=utcnow(), model_requested=f"model-gpu-one-{i % 4}", status=200,
                     server_id=servers[0].id, prompt_tokens=320, completion_tokens=180,
                 ))
+            # #347: the Tokens page renders two tables — live credentials and expired ones — and both
+            # are weight a reviewer of the tablet layout has to see. Two rows of each shape, with one
+            # used and one not, so the "never" of an unused token and the "never" of a token with no
+            # expiry both appear as the page serves them.
+            s.add(AdminApiToken(user_id=owner, created_by=owner, name="agent-live",
+                                token_hash=hash_token(generate_admin_token()),
+                                last_used_at=utcnow(),
+                                expires_at=utcnow() + timedelta(days=30)))
+            s.add(AdminApiToken(user_id=owner, created_by=owner, name="agent-open",
+                                token_hash=hash_token(generate_admin_token())))
+            s.add(AdminApiToken(user_id=owner, created_by=owner, name="agent-stale",
+                                token_hash=hash_token(generate_admin_token()),
+                                expires_at=utcnow() - timedelta(days=2)))
             await s.commit()
 
     asyncio.run(_go())

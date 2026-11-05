@@ -1,0 +1,180 @@
+{% extends "base.html" %}
+{% block title %}Agent Tokens — LLM Router{% endblock %}
+{# #347: a wide table page like the Keys page (#219), because its columns are the same kind of
+   metadata and the reading measure would force one column per row on a phone. #}
+{% block main_class %}wide{% endblock %}
+{% block content %}
+  <h1>Agent Tokens</h1>
+  <p class="muted">
+    An agent token is the bearer credential a <em>program</em> uses to drive this router: it authenticates
+    the admin API at <code>/admin/api/v1</code>, where an agent registers servers, mints client keys and
+    edits its own profile. It is not the <code>sk-lr-…</code> value an inference client sends to
+    <code>/v1</code> — those are minted on the <a href="/keys">Keys</a> page. Send it as
+    <code>Authorization: Bearer &lt;token&gt;</code>.
+  </p>
+
+  {# #347: shown once, and never again. The router stores only a SHA-256 hash (#247), so there is
+     nothing to read back; re-minting is the only recovery, which is what the Keys page already says
+     about client keys (#123) and why this page copies that pattern. #}
+  {% if minted %}
+    <div class="flash flash-success">
+      New token <strong>{{ minted.name }}</strong>. Copy it now — it will not be shown again:
+    </div>
+    <pre class="cmd">{{ minted.secret }}</pre>
+    <p class="hint">
+      {% if minted.expires_at %}
+        It stops authenticating on {{ minted.expires_at.strftime('%Y-%m-%d %H:%M') }} UTC
+        (<code>expires_in_days</code>, #60) — an agent that keeps sending it then gets 401, and this
+        page shows the row as expired.
+      {% else %}
+        It has no expiry: it authenticates until you revoke it below. A time-boxed token is the safer
+        thing to hand to a program, and #60's expiry is enforced at auth rather than merely reported.
+      {% endif %}
+      An agent holding it acts as <strong>your</strong> account, with your rights over the servers and
+      keys you own. It cannot reach the admin-only surfaces — settings, users, config import
+      (#243/#336) — unless this account is an administrator.
+    </p>
+  {% endif %}
+
+  {# #347 mirrors the Keys page's collapsed create card (#161/#140): the list stays the focus of the
+     page, and the minted secret renders outside the <details> so it is always seen. #}
+  <details class="admin-create"{% if minted %} open{% endif %}>
+    <summary>Mint a token</summary>
+    <form method="post" action="/tokens" class="card">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label>Name
+        <input name="name" placeholder="my-agent" maxlength="80" required>
+        <small class="hint">For you to recognise the credential later. It is not part of the token and
+          never appears in a request.</small>
+      </label>
+      {# #347: pre-filled with `default_days` rather than left blank, because an agent credential that
+         outlives the agent is the common accident, and #60's least-privilege pattern is a time-boxed
+         operator token. Clearing the box is the deliberate way to ask for a token that lasts until
+         revoked, and the number comes from the handler (`DEFAULT_TOKEN_EXPIRY_DAYS`) so the pre-fill
+         and the sentence under it cannot disagree. #}
+      <label>Valid for (days)
+        <input type="number" name="expires_in_days" value="{{ default_days }}" min="1" max="3650"
+               step="1">
+        <small class="hint">1 to 3650, {{ default_days }} by default. Blank means no expiry — revoke it
+          yourself when the agent is finished. An expired token answers 401 at auth (#60), it is not
+          merely reported.</small>
+      </label>
+      <button type="submit">Mint token</button>
+    </form>
+  </details>
+
+  <h2>Your tokens</h2>
+  {# #206: this list is filtered to the calling account. A token an administrator minted for an
+     operator account appears in THAT account's list, not the administrator's — which is what makes
+     the least-privilege hand-out (#60) auditable from the page rather than only from the database. #}
+  {% set live_tokens = tokens | rejectattr('expired') | list %}
+  {% set dead_tokens = tokens | selectattr('expired') | list %}
+
+  {% if live_tokens %}
+    <table class="data">
+      <thead>
+        <tr>
+          <th title="The label you gave the token. The token itself is shown once, at mint, and cannot be read back (#247).">Name</th>
+          <th title="When the token was minted, in UTC; your browser shows local time once JavaScript runs (#40).">Created</th>
+          <th title="The last admin API call that authenticated with this token (#60 bookkeeping). `never` means nothing has used it since it was minted — it is still live and still able to call.">Last used</th>
+          <th title="When it stops authenticating (#60). `never` means no expiry was set, so revoking here is the only way to retire it. Enforced at auth: an expired token answers 401, and it is listed below as expired rather than silently kept.">Expires</th>
+          <th title="Which account minted this token (#60). `you` is the ordinary case; a username here means an administrator minted it for you, which is the dedicated-operator pattern the admin guide recommends, and the audit trail survives.">Minted by</th>
+          <th title="Whether the token still authenticates. `active` means its expiry has not passed. `retired` means the account changed its password with `Require all clients to log in again` (#288), which stops every credential minted before that change — the row is kept so you can see the credential that is failing rather than only reading a 401 in somebody's log. An expired token is listed below instead.">Status</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for t in live_tokens %}
+          <tr>
+            <td>{{ t.name }} <span class="muted">#{{ t.id }}</span></td>
+            <td><time class="ts" datetime="{{ t.created_at | iso_utc }}">{{ t.created_at.strftime('%Y-%m-%d %H:%M') }}</time></td>
+            <td>
+              {% if t.last_used_at %}<time class="ts" datetime="{{ t.last_used_at | iso_utc }}">{{ t.last_used_at.strftime('%Y-%m-%d %H:%M') }}</time>
+              {% else %}<span class="muted">never</span>{% endif %}
+            </td>
+            <td>
+              {% if t.expires_at %}<time class="ts" datetime="{{ t.expires_at | iso_utc }}">{{ t.expires_at.strftime('%Y-%m-%d %H:%M') }}</time>
+              {% else %}<span class="muted">never</span>{% endif %}
+            </td>
+            <td>{{ 'you' if t.created_by == user.id else (t.created_by_username or '—') }}</td>
+            <td>
+              {# #288: the same comparison `auth/deps.py` makes, so this column and a 401 from that
+                 token cannot tell the operator two stories. Retired rows stay in this table — the row
+                 is still the thing you revoke — but they do not read as live. #}
+              {% if t.retired %}<span class="status status-offline"
+                  title="Stopped by a password change that ticked `Require all clients to log in again` (#288). Mint a replacement above; revoke this row when nobody needs it.">retired</span>
+              {% else %}<span class="status status-online">active</span>{% endif %}
+            </td>
+            <td>
+              {# #281: the sentence is an attribute and /static/ui.js asks it — an inline confirm() is
+                 a script the Content-Security-Policy refuses. #}
+              <form method="post" action="/tokens/{{ t.id }}/revoke" class="inline"
+                    data-confirm="Revoke {{ t.name }}? Every agent holding it stops with 401 on its next call, and the value cannot be read back — mint a replacement to put it right.">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <button type="submit" class="link danger">Revoke</button>
+              </form>
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% else %}
+    <p class="muted">No tokens. This account has not handed the router to a program yet.</p>
+  {% endif %}
+
+  {% if dead_tokens %}
+    <h2>Expired tokens</h2>
+    <p class="muted">
+      Past their expiry (#60), so they authenticate nothing. Kept visible so a stale credential an agent
+      is still sending is something you can see instead of a 401 in somebody's log; revoking the row here
+      removes it.
+    </p>
+    <table class="data row-deleted">
+      <thead>
+        <tr>
+          <th title="The label the token had.">Name</th>
+          <th title="When it was minted, in UTC.">Created</th>
+          <th title="The last call that authenticated with it, in UTC. A `never` here means the token was never used at all.">Last used</th>
+          <th title="The moment it stopped authenticating (#60).">Expired</th>
+          <th title="Which account minted it (#60).">Minted by</th>
+          <th title="Expired: the token answers 401, and only revoking this row clears it from the list.">Status</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for t in dead_tokens %}
+          <tr>
+            <td>{{ t.name }} <span class="muted">#{{ t.id }}</span></td>
+            <td><time class="ts" datetime="{{ t.created_at | iso_utc }}">{{ t.created_at.strftime('%Y-%m-%d %H:%M') }}</time></td>
+            <td>
+              {% if t.last_used_at %}<time class="ts" datetime="{{ t.last_used_at | iso_utc }}">{{ t.last_used_at.strftime('%Y-%m-%d %H:%M') }}</time>
+              {% else %}<span class="muted">never</span>{% endif %}
+            </td>
+            <td><time class="ts" datetime="{{ t.expires_at | iso_utc }}">{{ t.expires_at.strftime('%Y-%m-%d %H:%M') }}</time></td>
+            <td>{{ 'you' if t.created_by == user.id else (t.created_by_username or '—') }}</td>
+            <td><span class="status status-offline">expired</span></td>
+            <td>
+              <form method="post" action="/tokens/{{ t.id }}/revoke" class="inline"
+                    data-confirm="Remove {{ t.name }}? It already authenticates nothing — this only clears the row.">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <button type="submit" class="link danger">Revoke</button>
+              </form>
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% endif %}
+
+  <h2>What this page cannot do</h2>
+  <p class="hint">
+    Revoking here retires an agent token; it cannot sign this browser out, because the browser holds a
+    session cookie and that is a different credential (#247). To evict signed-in browsers, change your
+    password on <a href="/profile">Profile</a> — that refuses every session issued before the change, and
+    ticks <em>Require all clients to log in again</em> (#288) to retire the tokens and keys issued before
+    it as well, which is when this page becomes the place you get the replacements.
+    {% if not user.is_admin %}
+      Minting a token for <em>another</em> account is an administrator's action, offered on the Users page.
+    {% endif %}
+  </p>
+{% endblock %}

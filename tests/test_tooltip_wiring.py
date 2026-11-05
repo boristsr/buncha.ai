@@ -31,10 +31,11 @@ from fastapi.testclient import TestClient
 from sqlmodel import select
 
 from llm_router import models
-from llm_router.auth.tokens import generate_client_key, hash_token
+from llm_router.auth.tokens import generate_admin_token, generate_client_key, hash_token
 from llm_router.db import get_engine, get_session_factory
 from llm_router.main import app
 from llm_router.models import (
+    AdminApiToken,
     ClientKey,
     ConnectMode,
     RequestLog,
@@ -51,20 +52,21 @@ ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
 # Every page that renders an admin UI, by the path a signed-in operator uses.
 PAGES = [
     "/", "/analytics", "/servers", "/models", "/requests", "/model-costs", "/virtual",
-    "/keys", "/settings", "/users", "/profile", "/model-params",
+    "/keys", "/tokens", "/settings", "/users", "/profile", "/model-params",
 ]
 # The pages whose content is a table — the columns #219 says nobody could read on touch.
 TABLE_PAGES = ["/", "/analytics", "/servers", "/models", "/requests", "/model-costs",
-               "/keys", "/settings", "/users"]
+               "/keys", "/tokens", "/settings", "/users"]
 
 
 def _seed_world(tag: str) -> None:
-    """A server hosting one priced model, one client key, and one attempt attributed to both.
+    """A server hosting one priced model, one client key, one agent token, and one attempt
+    attributed to both.
 
     Most of these pages render *no table* when they have nothing to list — the Servers page with no
-    server, Model Costs with no priced model, the request log with no row — and a header check over a
-    page with no headers passes by saying nothing. One row each turns "nothing missing" into
-    "everything explained".
+    server, Model Costs with no priced model, the request log with no row, the Tokens page with no
+    credential (#347) — and a header check over a page with no headers passes by saying nothing. One
+    row each turns "nothing missing" into "everything explained".
     """
     model = f"tip-model-{tag}"
 
@@ -89,6 +91,13 @@ def _seed_world(tag: str) -> None:
             await session.commit()
             await session.refresh(key)
             assert key.id is not None
+
+            # #347: the Tokens page lists the caller's own agent tokens, so its header needs a row.
+            # No expiry keeps it in the live table rather than the expired one.
+            session.add(AdminApiToken(user_id=admin.id, created_by=admin.id,
+                                      name=f"tip-token-{tag}",
+                                      token_hash=hash_token(generate_admin_token())))
+            await session.commit()
 
             srv = Server(owner_id=admin.id, name=f"tip-srv-{tag}",
                          connect_mode=ConnectMode.direct, engine_url="http://127.0.0.1:9/")

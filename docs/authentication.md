@@ -80,9 +80,12 @@ replacement and revoke the old row.
 
 ## 3. Admin API tokens (`lr-admin-…`)
 
-- Mint with `POST /admin/api/v1/tokens` (`admin/api.py:50-83`). `expires_in_days` is optional —
-  omit it and the token never expires. `user_id` mints a token that acts as **another** user and is
-  admin-only (#60, the dedicated-operator least-privilege pattern); `created_by` records the minter.
+- Mint on the **Tokens** page (`/tokens`, #347), or with `POST /admin/api/v1/tokens`
+  (`admin/api.py:50-83`). `expires_in_days` is optional — omit it and the token never expires; the page
+  pre-fills 30 days so an agent credential is time-boxed unless the operator deliberately clears it.
+  `user_id` mints a token that acts as **another** user and is admin-only (#60, the dedicated-operator
+  least-privilege pattern); `created_by` records the minter. On the panel that hand-out is *Mint agent
+  token* on the account's row on the Users page — a personal page cannot mint for somebody else (#206).
 - Minting is a create, so a **deactivated account cannot mint** (#292, and #356 for this route):
   `POST /tokens` takes `require_active_account` and answers `403` with the standard suspension
   sentence, whether the caller is minting for itself or an admin is minting for a parked target.
@@ -93,7 +96,9 @@ replacement and revoke the old row.
 - Expiry is enforced at auth: an expired token is rejected, and like any bad Bearer header it does
   not fall back to the cookie (`auth/deps.py:36-58`). `last_used_at` is updated on use.
 - `GET /tokens` lists **your own** tokens; `DELETE /tokens/{id}` is owner-or-admin and deletes the
-  row. Revoked tokens cannot be listed or recovered.
+  row. Revoked tokens cannot be listed or recovered. The **Tokens** page renders the same list as two
+  tables — live, and expired-with-their-expiry-shown (#347) — and marks a row **retired** when
+  #288's stamp cuts it, so the page cannot call a token live while a call with that value answers 401.
 - Scope: a token carries the full privilege set of the user it belongs to. There is no read-only
   token and no per-endpoint scope, so least privilege comes from the account, not the token —
   mint for a dedicated operator user and time-box it with `expires_in_days`.
@@ -203,7 +208,7 @@ replacement and revoke the old row.
 | Lost | What to do |
 | --- | --- |
 | Admin password | Another admin sets a new one: `PATCH /admin/api/v1/users/{id}` with `password`. There is **no self-service reset** and no emailed link — if the only admin password is gone, recovery is a direct database edit (write a fresh argon2id hash) or a new bootstrap against a fresh data directory. |
-| Admin API token | Not recoverable. Mint a new one from the web UI or with a browser session. Retire the old row with `DELETE /tokens/{id}` so it stops listing as live. |
+| Admin API token | Not recoverable. Mint a new one on the **Tokens** page (`/tokens`, #347) or with a browser session against `POST /admin/api/v1/tokens`. Retire the old row with `DELETE /tokens/{id}` — it **deletes** the row, since a token has no `revoked_at` column — so it stops listing as live. |
 | Client key | Mint a replacement and revoke the old key. |
 | Tunnel token | `POST /admin/api/v1/servers/{id}/regenerate-token` — **its owner's only** (#243 A) — then restart the agent with the newly shown `docker_command`. An administrator cannot recover a lost tunnel token for someone else's server; the owner rotates it, or an admin revokes it so the agent stops connecting. |
 | Engine API key | Never shown again after it is set. Re-enter it on the server's settings form — **its owner's only** (#243 A): an administrator sees `stored` or `none set`, and can neither read, replace nor clear it. |

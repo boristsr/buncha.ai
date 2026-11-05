@@ -54,7 +54,8 @@ async def get_current_user(
                 raise HTTPException(
                     status_code=401,
                     detail="Admin API token retired by a password change. "
-                           "Mint a new one with POST /admin/api/v1/tokens.",
+                           "Mint a new one with POST /admin/api/v1/tokens, or on the Tokens page "
+                           "of the web panel (#347).",
                 )
             # #292: a *deactivated* account is a suspension, not an evaporation, so its admin token
             # keeps authenticating — reads and its own object edits — while the create/mint/enable

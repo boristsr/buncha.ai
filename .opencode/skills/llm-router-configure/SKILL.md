@@ -26,10 +26,11 @@ the opinionated runbook, not a replacement for reading `GET /openapi.json` when 
 | Input | Example | Where it comes from |
 |---|---|---|
 | `BASE` | `https://router.example.com` | the running router's public URL |
-| `ADMIN_TOKEN` | `lr-admin-…` | minted once by a signed-in admin via `POST /admin/api/v1/tokens` (see note below) |
+| `ADMIN_TOKEN` | `lr-admin-…` | minted once by a signed-in admin on the **Tokens** page (`/tokens`, #347) or via `POST /admin/api/v1/tokens` (see note below) |
 
-> **This skill does not mint the first token.** Bootstrapping the very first admin token needs a
-> browser session-cookie login (`/login` + CSRF) — a human step documented in
+> **This skill does not mint the first token.** Bootstrapping the very first admin token is a human
+> step: sign in at `/login` as the bootstrap admin and mint on **Tokens** (`/tokens`), where the value
+> is shown once (#247) — or drive `POST /admin/api/v1/tokens` with the session cookie, the recipe in
 > `docs/admin-api.md §2`. Assume you were *given* a token. Prefer a **dedicated operator
 > account's** token (minted with `user_id` + `expires_in_days`), not a full admin token: an
 > operator token manages servers/keys/profiles but is blocked from users/settings/invite-codes

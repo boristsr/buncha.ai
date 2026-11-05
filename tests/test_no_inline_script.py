@@ -40,10 +40,11 @@ from fastapi.testclient import TestClient
 from sqlmodel import select
 
 from llm_router import models
-from llm_router.auth.tokens import generate_client_key, hash_token
+from llm_router.auth.tokens import generate_admin_token, generate_client_key, hash_token
 from llm_router.db import get_engine, get_session_factory
 from llm_router.main import app
 from llm_router.models import (
+    AdminApiToken,
     ClientKey,
     ConnectMode,
     ModelAccessMode,
@@ -71,8 +72,8 @@ STATIC_DIR = (pathlib.Path(__file__).resolve().parents[1]
 
 # The pages that need a session. `/` is the dashboard, taken signed in: it is the page with a nav
 # drawer, a table and a graph, which is what `base.js` drives.
-ADMIN_PAGES = ("/", "/servers", "/keys", "/models", "/model-params", "/model-costs", "/virtual",
-               "/analytics", "/requests", "/settings", "/users", "/profile")
+ADMIN_PAGES = ("/", "/servers", "/keys", "/tokens", "/models", "/model-params", "/model-costs",
+               "/virtual", "/analytics", "/requests", "/settings", "/users", "/profile")
 # A page whose confirmation or copy button this ticket moved, and which needs a row to exist.
 KEY_CONFIG_PAGE = "/keys/{id}/config"
 SERVER_EDITS_PAGE = "/servers/{id}/edits"
@@ -150,6 +151,12 @@ def _seed(tag: str) -> dict[str, int]:
             off = User(username=off_name, password_hash=hash_password(USER_PASS),
                        is_active=False)
             session.add(off)
+            # #347: the Tokens page's revoke form renders per row, so a page with no token renders no
+            # confirmation to check — and `/users` carries the mint-for-another form on every account
+            # row, which needs a live account beside it. One credential of each shape is enough.
+            session.add(AdminApiToken(user_id=admin.id, created_by=admin.id,
+                                      name=f"nomove-token-{tag}",
+                                      token_hash=hash_token(generate_admin_token())))
             await session.commit()
             # Re-read by name rather than refreshing the instances: after a commit the objects this
             # session added are expired, and reading the row back is what the page will do anyway.
@@ -397,8 +404,11 @@ def test_a_confirmation_is_markup_and_one_handler_answers_it():
     """
     expect = {
         "/keys": ("Revoke ",),
+        # #347: a token's value cannot be read back (#247), so both of its acts ask first — revoking
+        # says the agent dies on its next call, minting says the value prints once.
+        "/tokens": ("Revoke ",),
         "/servers": ("Delete server ", "Rename "),
-        "/users": ("Disable ", "Delete "),
+        "/users": ("Disable ", "Delete ", "Mint an agent token for "),
         "/settings": ("Reset all settings to their environment defaults?",
                       "Sign every browser session out?"),
     }

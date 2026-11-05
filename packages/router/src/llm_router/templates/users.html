@@ -3,6 +3,28 @@
 {% block content %}
   <h1>Users</h1>
 
+  {# #347: an agent token minted here acts as somebody else's account, so the secret is shown on this
+     page and nowhere else — its owner sees only the row, never the value (#247/#123). This is the same
+     shown-once treatment the Keys page gives a new client key. #}
+  {% if minted %}
+    <div class="flash flash-success">
+      New agent token <strong>{{ minted.name }}</strong> for <strong>{{ minted.username }}</strong>.
+      Copy it now — it will not be shown again:
+    </div>
+    <pre class="cmd">{{ minted.secret }}</pre>
+    <p class="hint">
+      It authenticates <code>/admin/api/v1</code> as <code>Authorization: Bearer &lt;token&gt;</code>, and
+      acts as that account — with its rights over the servers and keys it owns, not yours. The row appears
+      on <em>their</em> Tokens page (#206), while <code>created_by</code> keeps recording that you minted
+      it (#60). {% if minted.expires_at %}It stops authenticating on
+      {{ minted.expires_at.strftime('%Y-%m-%d %H:%M') }} UTC (<code>expires_in_days</code>, #60), and
+      their Tokens page then lists the row as expired.{% else %}It has no expiry: it authenticates
+      until they revoke it — a time-boxed token is the safer thing to hand to a program.{% endif %} Hand
+      the value to the operator over a channel of theirs, not through this page again: nobody can read
+      it back.
+    </p>
+  {% endif %}
+
   {# #160: the create-user form is collapsed by default — the same click-to-reveal details
      pattern as the server page (#140). Fields and validation are unchanged. #}
   <details class="admin-create">
@@ -48,7 +70,7 @@
           <th title="Optional, and only ever what they typed themselves: the router sends no mail, so an address here proves nothing about who controls the account. An em dash means none was given.">Email</th>
           <th title="Whether this account can see and change everything — every server, every account's settings, the Users page itself. An admin acting on somebody else's server may narrow what is shared but never widen it (#141). The last active admin cannot be demoted.">Admin</th>
           <th title="Whether the account may produce work. A disabled account still signs in and still manages its own servers, keys and profile — what it loses is routing: its servers are out of candidacy, its client keys are refused, it cannot create or enable anything new, and its administrative authority is suspended with it (#292). Nothing is written to its servers, so reactivating the account brings back exactly the servers its owner had enabled. Its keys stop authenticating within 60 seconds on workers other than the one that acted. The last active admin cannot be disabled.">Status</th>
-          <th title="Toggle admin, and toggle active. Neither deletes anything: an account's servers, keys and request history survive a disable, and deletion is a separate action on the same row. Only an active admin holds the re-enable lever, which is why disabling can never strand the router. An account can also erase itself, from its own Profile page, where it has to re-enter its password (#294) — that is the privacy path, and a disabled account can reach it.">Actions</th>
+          <th title="Toggle admin, and toggle active. Neither deletes anything: an account's servers, keys and request history survive a disable, and deletion is a separate action on the same row. Only an active admin holds the re-enable lever, which is why disabling can never strand the router. An account can also erase itself, from its own Profile page, where it has to re-enter its password (#294) — that is the privacy path, and a disabled account can reach it. Mint agent token hands out an admin API token that acts as this account (#347): its value prints once and nobody can read it back, and afterwards only that account sees the row (#206), while `created_by` records that you minted it (#60).">Actions</th>
         </tr>
       </thead>
       <tbody>
@@ -93,6 +115,25 @@
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                 <button type="submit" class="link">{{ 'disable' if u.is_active else 'enable' }}</button>
               </form>
+              {# #347: #60's least-privilege hand-out, clickable rather than curl-only. A `<details>` in
+                 the cell is the same row-level reveal the dashboard's stats table uses (`.stats-more`),
+                 because a mint needs two fields and a table row has no room for a form that is always
+                 open. The confirm names what the click prints, since that value exists once (#247). A
+                 disabled account is refused below — minting is a create, and #292 parks its creates. #}
+              <details class="stats-more">
+                <summary title="Mint an admin API token for this account (#347): the token acts as them, and only they can list the row afterwards (#206). An account marked disabled is refused (#292).">agent token</summary>
+                <form method="post" action="/users/{{ u.id }}/mint-token" class="inline"
+                      data-confirm="Mint an agent token for {{ u.username }}? Its value is shown once and cannot be read back. It acts as that account, with its rights over the servers and keys it owns.">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                  <label>Name <input name="name" value="agent" maxlength="80" required></label>
+                  <label>Days
+                    <input type="number" name="expires_in_days" value="{{ default_days }}" min="1"
+                           max="3650" step="1"
+                           title="1 to 3650 days (#60); blank means no expiry">
+                  </label>
+                  <button type="submit">Mint</button>
+                </form>
+              </details>
               {% if u.id != user.id %}
                 <form method="post" action="/users/{{ u.id }}/delete" class="inline"
                       data-confirm="Delete {{ u.username }}? Their keys are revoked, their servers and virtual profiles are tombstoned, and request history is kept. It cannot be restored (#294).">
