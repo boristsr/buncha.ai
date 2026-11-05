@@ -29,6 +29,17 @@ from ..models import (
 from ..names import split_prefixed
 from ..routing.last_used import last_used_registry
 from ..tunnel.registry import registry
+from .admission import (
+    AVAILABILITY,
+    CAPABILITY,
+    NOT_ADVERTISED,
+    NOT_SHARED,
+    OFFLINE,
+    OWNER_PARKED,
+    PROTOCOL,
+    ROUTE,
+    AdmissionTrace,
+)
 from .backoff import retry_after_seconds
 from .errors import OpenAIAPIError
 from .protocols import OPENAI, parse_protocols
@@ -197,7 +208,8 @@ def capability_denied(requested: str, requirements: Requirements) -> OpenAIAPIEr
 
 
 async def authorized_servers(
-    db: AsyncSession, principal: KeyPrincipal, *, require_live: bool = True
+    db: AsyncSession, principal: KeyPrincipal, *, require_live: bool = True,
+    trace: AdmissionTrace | None = None,
 ) -> list[Server]:
     """Servers a key may use: share scope × privacy mode (§6.5).
 
@@ -216,6 +228,12 @@ async def authorized_servers(
     whole state, which is why reactivating the account brings back exactly the servers its owner
     had enabled and leaves the ones they switched off alone. ``require_live=False`` keeps such a
     server in the list on purpose: the refusal path has to be able to say *why* nothing routed.
+
+    ``trace`` (#341) is the request's admission note: a server this key may not use, one whose owner
+    is parked, and one that is offline or switched off are recorded as excluded, which is the half of
+    the refusal #133 could not say. Only the live resolution passes one — the ``require_live=False``
+    re-reads on the refusal-decision path are deliberately untraced, because a server held there in
+    order to classify the refusal was not excluded from this request's candidates.
     """
     servers = (await db.exec(select(Server).where(Server.deleted_at.is_(None)))).all()
     inactive = await inactive_owner_ids(db)
@@ -223,16 +241,27 @@ async def authorized_servers(
     for server in servers:
         live = owner_is_active(server, inactive)
         if require_live and not _is_live(server, owner_active=live):
+            if trace is not None:
+                # Two different reasons look the same here: an owner who is gone parks the whole
+                # account (#292), while a green row that serves nothing is the server's own state
+                # (#32/#33). Naming them apart is what makes the note actionable.
+                trace.exclude(server.id, OWNER_PARKED if not live else OFFLINE)
             continue
         if principal.is_anonymous:
             if server.share_scope != ShareScope.all:
+                if trace is not None:
+                    trace.exclude(server.id, NOT_SHARED)
                 continue
             out.append(server)
             continue
         # A privacy-mode key never leaves its owner's servers.
         if principal.privacy_mode and server.owner_id != principal.user_id:
+            if trace is not None:
+                trace.exclude(server.id, NOT_SHARED)
             continue
         if server.share_scope == ShareScope.owner and server.owner_id != principal.user_id:
+            if trace is not None:
+                trace.exclude(server.id, NOT_SHARED)
             continue
         if server.share_scope == ShareScope.specific and server.owner_id != principal.user_id:
             link = (
@@ -244,6 +273,8 @@ async def authorized_servers(
                 )
             ).first()
             if link is None:
+                if trace is not None:
+                    trace.exclude(server.id, NOT_SHARED)
                 continue
         # share_scope == all → any active user's key qualifies.
         out.append(server)
@@ -289,7 +320,7 @@ async def route_absent_servers(
 async def candidates_for_model(
     db: AsyncSession, servers: list[Server], model: str, protocol: str = OPENAI,
     requirements: Requirements | None = None, *, engine_path: str | None = None,
-    named_server: bool = False,
+    named_server: bool = False, trace: AdmissionTrace | None = None,
 ) -> list[tuple[Server, ServerModel]]:
     """Candidate (server, model-row) pairs for a bare model id among ``servers``.
 
@@ -316,8 +347,21 @@ async def candidates_for_model(
     nothing (#317's tier rule, kept). ``named_server`` is the caller's exception (#327, maintainer's answer):
     the branch that pins to a server named in the request sends the request there whatever the verdict says,
     because that caller asked for this machine rather than for a machine that supports the surface.
+
+    ``trace`` (#341) records each exclusion as it happens — which host, under which of these four
+    rules — so the refusal a caller gets when nothing survived can say what was ruled out. Only the
+    live resolution passes one: the refusal-decision re-reads (:func:`_unavailable_error` and its two
+    siblings) run untraced, because on those paths a host is being *classified*, not excluded from
+    this request's candidates.
     """
-    servers = [s for s in servers if protocol in parse_protocols(s.protocols_json)]
+    speaking_ids = {
+        s.id for s in servers if protocol in parse_protocols(s.protocols_json)
+    }
+    if trace is not None:
+        for s in servers:
+            if s.id not in speaking_ids:
+                trace.exclude(s.id, PROTOCOL)  # #192: this door speaks a different dialect
+    servers = [s for s in servers if s.id in speaking_ids]
     if not servers:
         return []
     server_ids = [s.id for s in servers]
@@ -334,14 +378,33 @@ async def candidates_for_model(
     # #99: a model blocked by its server's availability mode is not a routing candidate —
     # and because _unavailable_error resolves through here too, a blocked id 404s like an
     # unknown one instead of looking "temporarily offline" (503).
-    cands = [
-        (s, by_server[s.id])
-        for s in servers
-        if s.id in by_server and model_is_available(s, by_server[s.id].model_id)
-    ]
+    cands: list[tuple[Server, ServerModel]] = []
+    for s in servers:
+        sm = by_server.get(s.id)
+        if sm is None:
+            if trace is not None:
+                # "Nothing advertises this id" is a different fact from "advertised and blocked"
+                # (#99), and the note keeps them apart for the same reason the two 404 wordings do.
+                trace.exclude(s.id, NOT_ADVERTISED)
+            continue
+        if not model_is_available(s, sm.model_id):
+            if trace is not None:
+                trace.exclude(s.id, AVAILABILITY)
+            continue
+        cands.append((s, sm))
     # #64: a server that answers `false` is not a candidate for this request at all. Unknown
     # rows are kept — dropping them would 400 every model on an engine that reports nothing.
-    cands = [(s, sm) for s, sm in cands if not capability_gap(sm, protocol, requirements)]
+    kept: list[tuple[Server, ServerModel]] = []
+    for s, sm in cands:
+        gaps = capability_gap(sm, protocol, requirements)
+        if gaps:
+            if trace is not None:
+                # Sorted, because `Requirements.required` is a set: a note that says the same two
+                # flags in two orders would split one refusal into two Analytics groups (#341).
+                trace.exclude(s.id, f"{CAPABILITY}({','.join(sorted(gaps))})")
+            continue
+        kept.append((s, sm))
+    cands = kept
     # #327: a host a trusted verdict rules out for this surface is not a candidate either — its engine's
     # own answer, or the shipped support matrix at its exact family and version (#330). Unknown is kept on
     # the same principle as #64's silent rows: `unmeasured` is not a refusal (#239), and neither is a
@@ -349,6 +412,12 @@ async def candidates_for_model(
     if engine_path is not None and not named_server:
         absent = await route_absent_servers(db, [s.id for s, _sm in cands], engine_path)
         if absent:
+            if trace is not None:
+                # The verdict's own source name, not a second spelling of "no such route": a host
+                # ruled out by its engine and one ruled out by the shipped table need the same fix
+                # and describe different facts (#330 scope 7).
+                for server_id, source in absent.items():
+                    trace.exclude(server_id, f"{ROUTE}({source})")
             cands = [(s, sm) for s, sm in cands if s.id not in absent]
     # Capable, then warm, then server id (§6.9, #64): an engine that reported the capability beats
     # one that stayed silent, and inside that tier a resident model beats a cold one.
@@ -409,7 +478,7 @@ async def accessible_profiles(db: AsyncSession, user_id: int | None) -> list[Vir
 async def _match_model(
     db: AsyncSession, servers: list[Server], requested: str, protocol: str = OPENAI,
     requirements: Requirements | None = None, *, engine_path: str | None = None,
-    caller_named: bool = True,
+    caller_named: bool = True, trace: AdmissionTrace | None = None,
 ) -> list[tuple[Server, ServerModel]]:
     """Resolve a possibly-prefixed concrete model id to candidates among ``servers``.
 
@@ -431,10 +500,10 @@ async def _match_model(
         if named:
             return await candidates_for_model(
                 db, named, rest, protocol, requirements,
-                engine_path=engine_path, named_server=caller_named
+                engine_path=engine_path, named_server=caller_named, trace=trace
             )
     return await candidates_for_model(db, servers, requested, protocol, requirements,
-                                      engine_path=engine_path)
+                                      engine_path=engine_path, trace=trace)
 
 
 async def profile_candidates(
@@ -452,6 +521,7 @@ async def profile_candidates(
 async def _profile_candidates(
     db: AsyncSession, servers: list[Server], profile: VirtualProfile, protocol: str = OPENAI,
     requirements: Requirements | None = None, *, engine_path: str | None = None,
+    trace: AdmissionTrace | None = None,
 ) -> list[tuple[Server, ServerModel]]:
     """Gather candidates across a profile's pool, one model per server.
 
@@ -480,11 +550,17 @@ async def _profile_candidates(
             continue
         for s, sm in await _match_model(
             db, servers, str(model), protocol, requirements,
-            engine_path=engine_path, caller_named=False
+            engine_path=engine_path, caller_named=False, trace=trace
         ):
             bucket = matches.setdefault(s.id, [])
             if all(existing.model_id != sm.model_id for existing in bucket):
                 bucket.append(sm)
+    if trace is not None:
+        # A pool asks its members one at a time, so a server can be ruled out for an earlier entry
+        # and survive on a later one. Leaving that earlier exclusion in the note would blame a host
+        # this request could have been served by — the verdict #341's fourth rule refuses.
+        for sid in matches:
+            trace.kept(sid)
 
     out: list[tuple[Server, ServerModel]] = []
     for sid, bucket in matches.items():
@@ -632,7 +708,7 @@ async def _every_route_absent(
 async def resolve_candidates_full(
     db: AsyncSession, principal: KeyPrincipal, requested: str, protocol: str = OPENAI,
     requirements: Requirements | None = None, *, engine_path: str | None = None,
-    client_path: str | None = None,
+    client_path: str | None = None, trace: AdmissionTrace | None = None,
 ) -> tuple[list[tuple[Server, ServerModel]], VirtualProfile | None]:
     """Concrete candidates (with their `ServerModel`) + the virtual profile, if any.
 
@@ -659,8 +735,15 @@ async def resolve_candidates_full(
     surface. ``client_path`` is only what the refusal quotes: today every wire pair is a pass-through so
     the two are the same string, and the caller-visible wording has to keep naming the path the client
     asked for if a translating wire ever lands.
+
+    ``trace`` (#341) collects the exclusions made on the way — every host ruled out, under which rule —
+    so the refusal this function raises can be written on the ledger row with a reason beside its class.
+    The refusal-decision helpers below (:func:`_unavailable_error`, :func:`_every_host_denied`,
+    :func:`_every_route_absent`) are deliberately not given it: they re-read hosts that were already
+    excluded in order to choose *which* refusal to answer, and recording that second look would blame
+    a host for a rule it was not excluded under.
     """
-    servers = await authorized_servers(db, principal)
+    servers = await authorized_servers(db, principal, trace=trace)
     named_in_refusal = client_path or engine_path
 
     async def _fail(model_strings: list[str]) -> OpenAIAPIError:
@@ -697,7 +780,8 @@ async def resolve_candidates_full(
         named = [s for s in servers if s.name == prefix]
         if named:
             cands = await candidates_for_model(
-                db, named, rest, protocol, requirements, engine_path=engine_path, named_server=True
+                db, named, rest, protocol, requirements, engine_path=engine_path, named_server=True,
+                trace=trace
             )
             if cands:
                 return cands, None
@@ -711,7 +795,8 @@ async def resolve_candidates_full(
                 break
         if owner_profile is not None:
             out = await _profile_candidates(
-                db, servers, owner_profile, protocol, requirements, engine_path=engine_path
+                db, servers, owner_profile, protocol, requirements, engine_path=engine_path,
+                trace=trace
             )
             if not out:
                 raise await _fail(_profile_models(owner_profile))
@@ -719,14 +804,14 @@ async def resolve_candidates_full(
         # 3) Prefix is neither a server name nor a profile owner: the whole string is a bare
         #    engine id that legitimately contains a slash (e.g. an HF-style `org/model`).
         cands = await candidates_for_model(db, servers, requested, protocol, requirements,
-                                           engine_path=engine_path)
+                                           engine_path=engine_path, trace=trace)
         if cands:
             return cands, None
         raise await _fail([requested])
 
     # Bare id: concrete models first, then a virtual profile requested by its bare name.
     cands = await candidates_for_model(db, servers, requested, protocol, requirements,
-                                       engine_path=engine_path)
+                                       engine_path=engine_path, trace=trace)
     if cands:
         return cands, None
 
@@ -739,7 +824,8 @@ async def resolve_candidates_full(
     chosen = own[0] if own else (matches[0] if len(matches) == 1 else None)
     if chosen is None:
         raise await _fail([requested])
-    out = await _profile_candidates(db, servers, chosen, protocol, requirements, engine_path=engine_path)
+    out = await _profile_candidates(db, servers, chosen, protocol, requirements,
+                                    engine_path=engine_path, trace=trace)
     if not out:
         raise await _fail(_profile_models(chosen))
     return out, chosen

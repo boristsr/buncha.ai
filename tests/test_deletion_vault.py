@@ -707,8 +707,8 @@ def test_the_table_is_declared_with_the_columns_the_purge_needs():
     assert table.columns["hold_reason"].nullable is True
 
 
-def test_the_revision_chain_stays_linear_and_ends_at_the_guard_reason():
-    """One head, and it has moved past #332's matrix rows: **#289**'s `server.guard_reason` extends it.
+def test_the_revision_chain_stays_linear_and_ends_at_the_admission_note():
+    """One head, and it has moved past #289's guard reason: **#341**'s `requestlog.admission_note` extends it.
 
     The tip is asserted rather than any one revision's own position, because a revision that forks the
     chain or a head left behind is what this catches. Every revision's place in the order is guarded in
@@ -716,4 +716,4 @@ def test_the_revision_chain_stays_linear_and_ends_at_the_guard_reason():
     """
     from llm_router.schema_gate import head_revision
 
-    assert head_revision() == "d4a8f2c6b9e1"  # #289
+    assert head_revision() == "c9e5a1b7d3f2"  # #341

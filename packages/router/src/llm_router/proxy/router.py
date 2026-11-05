@@ -90,6 +90,23 @@ from ..routing.scheduler import (
 from ..routing.scoring import rank_candidates
 from ..routing.virtual import order_pool
 from . import multipart
+from .admission import (
+    AVAILABILITY,
+    CANCELLED,
+    CAPABILITY,
+    GAP_MEMORY,
+    LOAD_FAILED,
+    OFFLINE,
+    OWNER_PARKED,
+    PROTOCOL,
+    QUEUE_FULL,
+    QUEUE_TIMEOUT,
+    ROUTE,
+    SERVER_OFFLINE,
+    SWAP_COOLDOWN,
+    WARMING,
+    AdmissionTrace,
+)
 from .advertised import advertised_entries, advertised_view, servers_at_door
 from .body_limit import ANSWER_TOO_LARGE, read_answer
 from .eligibility import (
@@ -399,6 +416,11 @@ class _Ctx:
     shadow_hold_ms: int | None = None
     shadow_saved_ms: int | None = None
     shadow_interrupt_id: str | None = None
+    # #341: why nothing could serve this request, collected while eligibility was choosing its
+    # candidates. None until the walk has resolved candidates (a refusal raised before that has
+    # nothing to report); rendered only onto a refusal row, because a request that reached an engine
+    # was served by a server that was not excluded.
+    trace: AdmissionTrace | None = None
 
 
 # --------------------------------------------------------------------------- headers
@@ -535,11 +557,30 @@ def _log_row(ctx: _Ctx, ch: Choice, resolved: str | None, *, status: int, error_
         pass
 
 
+# #341: a refusal the queue produced names the machine it waited on and the reason it stopped. Codes
+# the queue does not answer with ride through as themselves — an unknown reason sorts last in the note
+# rather than costing a refusal its explanation.
+_TERMINAL_REFUSAL_REASONS = {
+    "queue_timeout": QUEUE_TIMEOUT,      # 504: the wait ran out (#309's backlog wait)
+    "server_offline": SERVER_OFFLINE,    # the machine died while this request waited on it
+    "client_cancelled": CANCELLED,       # #169/#322: nobody is left to answer, and nobody caused it
+}
+
+
+def _admission_note_of(trace: AdmissionTrace | None) -> str | None:
+    """Render a request's admission trace for its refusal row (#341).
+
+    ``None`` when there is no trace or nothing was excluded — the column's "nothing was ruled out",
+    which is a different fact from an empty string (#66's absent-is-not-a-value rule).
+    """
+    return trace.render() if trace is not None else None
+
+
 def _record_refusal(
     principal: KeyPrincipal, requested: str, virtual_profile: str | None,
     *, status: int, error_class: str, model_resolved: str | None = None,
     request_priority: KeyPriority | None = None, queue_wait_ms: int | None = None,
-    conv: ConvIdentity | None = None, streamed: bool,
+    conv: ConvIdentity | None = None, streamed: bool, admission_note: str | None = None,
 ) -> None:
     """One RequestLog row for an out-of-queue refusal (#133).
 
@@ -558,6 +599,12 @@ def _record_refusal(
     the fact instead of only through live queue snapshots. `streamed` (#215) is the request's
     own transport, not a constant: a 503 on the SSE path and a JSON refusal are different
     faults (#126 scores transports separately), and a realtime turn is a streamed turn.
+
+    `admission_note` (#341) is the refusal's other half: which hosts were ruled out on the way here
+    and under which rule, as the `server_id:reason` pairs `proxy/admission` renders. It belongs to the
+    refusal, not to a server — `server_id` stays NULL, and the note is what makes that silence
+    readable. Callers pass `None` when nothing was excluded; an empty string would claim that
+    something was ruled out and say nothing about it (#66).
     """
     enqueue_log({
         "ts": utcnow(),
@@ -566,6 +613,10 @@ def _record_refusal(
         "model_requested": requested, "model_resolved": model_resolved,
         "virtual_profile": virtual_profile,
         "status": status, "error_class": error_class,
+        # #341: which hosts admission ruled out, and under which rule. NULL when nothing was, which is
+        # the difference between "no candidate was lost" and a storm whose every refusal lost the same
+        # host — the aggregate #338 could not build from `error_class` alone.
+        "admission_note": admission_note,
         "key_priority": principal.priority,
         "request_priority": _logged_request_priority(principal, request_priority),
         "streamed": streamed, "client_ip": principal.client_ip,
@@ -1080,7 +1131,8 @@ async def _order_choices(
 
 
 async def _capability_candidates(
-    db: AsyncSession, principal: KeyPrincipal, engine_path: str | None = None
+    db: AsyncSession, principal: KeyPrincipal, engine_path: str | None = None,
+    trace: AdmissionTrace | None = None,
 ) -> list[tuple[Server, ServerModel]]:
     """Candidates for an endpoint that names no model (moderations): every authorized live
     server, scored the same way a model request is. The synthesized `ServerModel` is a
@@ -1092,12 +1144,18 @@ async def _capability_candidates(
     engine's own answer or the shipped matrix's (#330). When that leaves nothing, the answer is the same
     named 404 the model path gives, saying which of the two ruled each server out: these servers are
     hosted-and-excluded rather than unknown, and an operator needs to know which rows to refresh.
+
+    ``trace`` (#341) is the request's admission note, as on the model path: a server that does not
+    speak this door and a host a verdict rules this surface out are both recorded, since this is the
+    only place those exclusions happen for a request that names no model.
     """
-    servers = [
-        s for s in await authorized_servers(db, principal)
-        if OPENAI in parse_protocols(s.protocols_json)  # #192: an OpenAI-only route never
-        # reaches an anthropic-only server — same eligibility rule as model candidates.
-    ]
+    servers = []
+    for s in await authorized_servers(db, principal, trace=trace):
+        if OPENAI in parse_protocols(s.protocols_json):  # #192: an OpenAI-only route never
+            # reaches an anthropic-only server — same eligibility rule as model candidates.
+            servers.append(s)
+        elif trace is not None:
+            trace.exclude(s.id, PROTOCOL)
     if not servers:
         raise OpenAIAPIError(
             404, "No server is available to this key", "invalid_request_error",
@@ -1106,6 +1164,9 @@ async def _capability_candidates(
     if engine_path is not None:
         absent = await route_absent_servers(db, [s.id for s in servers], engine_path)
         if absent:
+            if trace is not None:
+                for server_id, source in absent.items():
+                    trace.exclude(server_id, f"{ROUTE}({source})")
             if len(absent) == len(servers):
                 raise OpenAIAPIError(
                     404, absent_route_refusal(
@@ -1147,7 +1208,8 @@ async def _chain_matches(db: AsyncSession, principal: KeyPrincipal, requested: s
 
 async def _sticky_choices(db: AsyncSession, state: ResponseState, principal: KeyPrincipal,
                           requirements: Requirements | None = None,
-                          protocol: str = OPENAI) -> list[Choice]:
+                          protocol: str = OPENAI,
+                          trace: AdmissionTrace | None = None) -> list[Choice]:
     """Hard-route a chain turn to the server holding its conversation state (§6.8). The model is
     already known to match the request (checked by ``_chain_matches``); the chain's model is
     served and the request's ``previous_response_id`` is forwarded so the engine continues it.
@@ -1166,12 +1228,18 @@ async def _sticky_choices(db: AsyncSession, state: ResponseState, principal: Key
             code="previous_response_id_not_found", param="previous_response_id",
         )
     server = await db.get(Server, state.server_id)
+    inactive = await inactive_owner_ids(db)
     if server is None or not is_live(
-        server, owner_active=server.owner_id not in await inactive_owner_ids(db)
+        server, owner_active=server.owner_id not in inactive
     ):
         # #292: the machine behind this chain belongs to an account that may not route — the same
         # exclusion a fresh request gets, whether this turn continues the chain or only reads a
         # response from it. 503 stays honest: reactivating the owner brings the server back.
+        if trace is not None and server is not None:
+            # Two causes of the same 503, named apart because the fix is different: the machine is
+            # down (#32/#33) or its owner's account is parked (#292). A chain whose server row is gone
+            # has no id to name, so nothing is recorded.
+            trace.exclude(server.id, OWNER_PARKED if server.owner_id in inactive else OFFLINE)
         raise OpenAIAPIError(
             503, "The server that produced this response is currently unavailable",
             "server_error", code="sticky_target_unavailable",
@@ -1179,6 +1247,8 @@ async def _sticky_choices(db: AsyncSession, state: ResponseState, principal: Key
     if not model_is_available(server, state.model):
         # #99: the chain's model was blocked on this server after the chain was created —
         # sticky routing must not serve around the availability control.
+        if trace is not None:
+            trace.exclude(server.id, AVAILABILITY)
         raise OpenAIAPIError(
             404, "The model of this response chain is no longer available on its server",
             "invalid_request_error", code="model_not_found", param="model",
@@ -1194,13 +1264,16 @@ async def _sticky_choices(db: AsyncSession, state: ResponseState, principal: Key
     )).first()
     if sm is None:
         sm = ServerModel(server_id=server.id, model_id=state.model, status=ModelStatus.ready)
-    if requirements is not None and not requirements.is_empty() and requirements.missing(
-            capability_view(sm, protocol)):
-        # §6.8 pins a chain to the server holding its state, so there is no other candidate to try:
-        # a server that refuses this request's capability must be refused rather than sent an engine
-        # request it will reject (#64). The client hears which capability, and the chain stays intact
-        # for a turn that does not need it.
-        raise capability_denied(state.model, requirements)
+    if requirements is not None and not requirements.is_empty():
+        gaps = requirements.missing(capability_view(sm, protocol))
+        if gaps:
+            # §6.8 pins a chain to the server holding its state, so there is no other candidate to try:
+            # a server that refuses this request's capability must be refused rather than sent an engine
+            # request it will reject (#64). The client hears which capability, and the chain stays intact
+            # for a turn that does not need it.
+            if trace is not None:
+                trace.exclude(server.id, f"{CAPABILITY}({','.join(sorted(gaps))})")
+            raise capability_denied(state.model, requirements)
     return [Choice(server, state.model, sm)]
 
 
@@ -1398,6 +1471,11 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
     # A previous_response_id whose chain was built on a different model (or a different named
     # server) than the client now requests: honor the model choice and drop the chain.
     ignore_prev = False
+    # #341: the hosts admission rules out on the way to this request, with the rule behind each one.
+    # Created here — before eligibility has looked at anything — so a refusal raised on the sticky
+    # branch, on resolution, or later in the walk can all render the same note. Nothing writes it on
+    # a request that reaches an engine: that request was served by a host that was not excluded.
+    trace = AdmissionTrace()
 
     if path in RESPONSES_FAMILY and prev_id:
         state = await sticky.lookup(db, str(prev_id))
@@ -1409,7 +1487,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
         if await _chain_matches(db, principal, requested, state):
             try:
                 choices = await _sticky_choices(db, state, principal, requirements,
-                                                endpoint.protocol)
+                                                endpoint.protocol, trace=trace)
             except OpenAIAPIError as exc:
                 if exc.status >= 500 or exc.code == "capability_not_supported":
                     # Either the chain's own server went offline (`sticky_target_unavailable`,
@@ -1420,6 +1498,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                         principal, logged_model, None, status=exc.status,
                         error_class=exc.code or "server_error", model_resolved=state.model,
                         request_priority=request_priority, conv=conv, streamed=stream,
+                        admission_note=_admission_note_of(trace),
                     )
                 raise
             sticky_route = True
@@ -1435,7 +1514,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             try:
                 cands, profile = await resolve_candidates_full(
                     db, principal, requested, protocol=endpoint.protocol, requirements=requirements,
-                    engine_path=engine_path, client_path=path)
+                    engine_path=engine_path, client_path=path, trace=trace)
             except OpenAIAPIError as exc:
                 if path == _COUNT_TOKENS and payload is not None and exc.code == "endpoint_not_supported":
                     # §9: when every candidate that could serve this model has no count route, the
@@ -1461,13 +1540,14 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                             principal, logged_model, None, status=exc.status,
                             error_class=exc.code or "server_error",
                             request_priority=request_priority, conv=conv, streamed=stream,
+                            admission_note=_admission_note_of(trace),
                         )
                     raise
         if cands is None and not count_estimate:
             # No model to route on (moderations, or a moderation model this router does not
             # list): route on the endpoint instead, and leave `model` untouched in the body.
             try:
-                cands = await _capability_candidates(db, principal, engine_path)
+                cands = await _capability_candidates(db, principal, engine_path, trace)
             except OpenAIAPIError as exc:
                 # The same §9 rule as above, for a count request that names no model: the answer is
                 # the router's estimate whichever way the fleet was ruled out.
@@ -1488,7 +1568,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                conversation_id=conv.conversation_id if conv else None,
                conv_turn_no=conv.turn_no if conv else None,
                conv_prefix_blocks=conv.prefix_blocks if conv else None,
-               conv_chain_chars=conv.chain_chars if conv else None)
+               conv_chain_chars=conv.chain_chars if conv else None, trace=trace)
     if count_estimate:
         # §9's answer for a fleet with no count route, taken before the walk because #327 excludes those
         # hosts at eligibility: the number is the router's own estimate and is marked as such, and the row
@@ -1600,6 +1680,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             # re-derived is what drops it — with a different family or version, or because an operator
             # pressed Refresh models — so a steady server keeps the answer and keeps not asking.
             gap_skipped = True
+            trace.exclude(ch.server.id, GAP_MEMORY)  # #341: ruled out by remembered memory (#233)
             continue
         resolved = ch.model if requested is not None else None
         # #312: this machine already failed to load this model, and the failure is remembered for
@@ -1613,6 +1694,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 warmth.forget_load_failure(ch.server.id, resolved)
             else:
                 load_failed_servers.append(ch.server.name)
+                trace.exclude(ch.server.id, LOAD_FAILED)  # #341: which machine, and why not asked
                 load_failed_retry = max(
                     load_failed_retry, warmth.load_failure_retry_after(ch.server.id, resolved)
                 )
@@ -1631,6 +1713,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             if swap_reason:
                 warmth.note_swap_refusal(ch.server.id)
                 swap_cooldown_servers.append(ch.server.name)
+                trace.exclude(ch.server.id, SWAP_COOLDOWN)  # #341: a hold, not a fault (#333)
                 swap_cooldown_reasons.add(swap_reason)
                 swap_cooldown_retry = max(swap_cooldown_retry, swap_hold)
                 log.info("model_swap_cooldown_skip", server_id=ch.server.id, server=ch.server.name,
@@ -1731,6 +1814,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 # `server_offline` and #169's `client_cancelled` are terminal for the same reason
                 # they always were — the request has nowhere to go, or nobody is left to answer.
                 queue_full_skipped.append(ch.server.name)
+                trace.exclude(ch.server.id, QUEUE_FULL)  # #341: every full machine, not one blamed
                 full_sched = scheduler_registry.peek(ch.server.id)
                 if full_sched is not None:
                     queue_full_hints.append(queue_full_retry_after(full_sched))
@@ -1742,6 +1826,13 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             # would have shown. `server_offline` means a server died while this request
             # waited on it; the refusal class says so, the null `server_id` keeps it out of
             # that server's failure statistics, which count engine attempts, not admissions.
+            # #341: the wait that ended names the machine it waited on and the reason it stopped —
+            # backlog timeout, the server dying mid-wait, or the caller hanging up (#169). The row's
+            # `server_id` stays NULL (#133): this is the queue's decision, not that server's fault.
+            trace.exclude(
+                ch.server.id,
+                _TERMINAL_REFUSAL_REASONS.get(exc.code or "", exc.code or "server_error"),
+            )
             _record_refusal(
                 ctx.principal, ctx.requested, ctx.virtual_profile, status=exc.status,
                 error_class=exc.code or "server_error",
@@ -1749,6 +1840,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 request_priority=ctx.request_priority,
                 queue_wait_ms=int((time.monotonic() - enqueue_at) * 1000),
                 conv=conv, streamed=stream,
+                admission_note=_admission_note_of(ctx.trace),
             )
             raise
 
@@ -1797,6 +1889,9 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                     unreadable_servers.append(ch.server.name)
                     continue
                 warm_skipped = True
+                # #341: held out by the warm gate (#103) — loading, or its probe just failed. The
+                # refusal below is `model_warming`, and this is the machine the caller should wait on.
+                trace.exclude(ch.server.id, WARMING)
                 warm_retry_after = max(
                     warm_retry_after, warmth.retry_after(ch.server.id, resolved, warm_reason)
                 )
@@ -2085,6 +2180,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             error_class="model_load_failed",
             model_resolved=resolved if requested is not None else None,
             request_priority=ctx.request_priority, streamed=stream,
+            admission_note=_admission_note_of(ctx.trace),
         )
         log.warning(
             "model_load_failed_all_candidates",
@@ -2115,6 +2211,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             error_class="model_swap_cooldown",
             model_resolved=resolved if requested is not None else None,
             request_priority=ctx.request_priority, streamed=stream,
+            admission_note=_admission_note_of(ctx.trace),
         )
         log.warning(
             "model_swap_cooldown_all_candidates",
@@ -2144,6 +2241,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             error_class="model_warming",
             model_resolved=resolved if requested is not None else None,
             request_priority=ctx.request_priority, streamed=stream,
+            admission_note=_admission_note_of(ctx.trace),
         )
         raise OpenAIAPIError(
             503, "The model is warming up on its only server; retry shortly",
@@ -2164,6 +2262,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             error_class="queue_full",
             model_resolved=resolved if requested is not None else None,
             request_priority=ctx.request_priority, streamed=stream,
+            admission_note=_admission_note_of(ctx.trace),
         )
         # Which machines were full is for the operator's log, not the caller: #206 withholds a
         # shared server's load, and this list is exactly that.

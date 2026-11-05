@@ -532,6 +532,15 @@ the same conditions in the Anthropic envelope — §10.)
 | `rate_limit_exceeded_unauth_ip` | 429 | A source address exceeded the cap on **unauthenticated** traffic — requests with no key, or a key that still needs a database lookup (`rate_limit_per_ip_unauth_per_min`, on by default). Charged before the lookup and refunded when a key turns out valid; a credential already in the key cache is never charged, so a key-holder is not capped for their address (#212). |
 | `rate_limit_exceeded_ip` | 429 | A source address exceeded the cap on **authenticated** traffic (`rate_limit_per_ip_per_min`, default `0` = off). Checked after the per-key cap, so a legitimate client normally sees `rate_limit_exceeded` instead. |
 
+**A refusal records why nothing could serve it (#341).** Nothing above changes: the envelope, the
+code and the headers are what the client gets, and a refusal never names a machine it withheld. What
+is new is what the router keeps on that row — bounded `server_id:reason` pairs listing the hosts
+admission ruled out and the rule that took each one out, so `model_unavailable` no longer leaves the
+operator guessing whether a machine was switched off, blocked the model, or never advertised it. The
+column, its vocabulary and where to read it are documented in the admin guide's Analytics section
+(`/analytics/requests`, `/analytics/refusals`); it is an operator's record, not part of this door's
+answer.
+
 In a streaming response, a mid-stream upstream failure is delivered as a terminal SSE `error`
 event rather than a status code, because the status line has already been sent. A realtime turn
 reports the same condition as `stream_error` above, for the same reason.

@@ -604,6 +604,14 @@ class RequestLog(SQLModel, table=True):
     # is the remainder: the pair was recorded while this attempt was already in flight, so the dispatch
     # the row describes started before the router knew.
     gap_reason: str | None = None
+    # Why there were **no candidates** at all (#341): the exclusions admission made while this request
+    # was being routed, as bounded `server_id:reason` pairs — see `proxy/admission`. Written only on an
+    # out-of-queue refusal row, and only when something was actually excluded, so NULL means "nothing
+    # was ruled out" or "a router that did not record this" (#66: never an empty string, never a `0`).
+    # It answers a different question than `gap_reason` above, which says why a host *with* candidates
+    # was asked for a route it does not mount (#234); a refusal has no server to attribute either the
+    # attempt or the gap to, which is exactly why #133 left these rows mute.
+    admission_note: str | None = None
     latency_ms: int | None = None
     ttft_ms: int | None = None
     prompt_tokens: int | None = None

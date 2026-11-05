@@ -87,7 +87,14 @@ async def get_refusals(
     arrived on a streaming request (#215), and when that name was last refused. These rows carry
     no server — the router refused before selecting one — so this is the queryable record of
     capacity loss, and a refused virtual profile is keyed by the profile name, which is what
-    "which profile is capacity-starved?" needs. Rows are ranked by count and cut at 12 names.
+    "which profile is capacity-starved?" needs. Rows are ranked by count and cut at 12 groups.
+
+    Each group also carries ``admission_note`` (#341), the ``server_id:reason`` pairs saying which
+    hosts admission ruled out and under which rule, so a refusal stops being one anonymous count.
+    The note is part of the group key: a name refused because one host was at its cap and the same
+    name refused because nothing advertises it are two rows, and a storm whose admissions were all
+    identical collapses into one row instead of thousands of near-identical ones. Null on a group
+    whose rows recorded nothing — history before #341, or an admission that excluded no host.
 
     The #206 scope applies, but a refusal has no server to be owned, so the owned-server half of
     the scope can never match these rows: a non-admin sees only their own refusals.
@@ -379,5 +386,18 @@ async def get_requests(
     not a route gap, or the row was written before #234 recorded this. A candidate whose gap was already
     remembered is skipped before dispatch and produces no row at all (#233), so a gap row is nearly
     always a discovery and says which kind.
+
+    A refusal row also carries ``admission_note`` (#341): which hosts admission ruled out on the way
+    to that refusal, as bounded ``server_id:reason`` pairs, ordered by reason and then by server id so
+    an identical admission writes an identical string. The reasons are the admission rules that took a
+    host out of the candidate list — ``capability`` (with the flags it needed, #64), ``route`` (with
+    #327's verdict source, #330), ``gap_memory`` (#233), ``load_failed`` (#312), ``swap_cooldown``
+    (#333), ``availability`` (#99), ``protocol`` (#192), ``not_advertised``, ``offline`` (#32/#33),
+    ``owner_parked`` (#292), ``not_shared``, ``queue_full`` (#314), ``warming`` (#103),
+    ``queue_timeout``, ``server_offline`` and ``client_cancelled`` (#169). A list over the cap is cut
+    with a visible ``(+N more)``. Null means nothing was excluded, the request was served, or the row
+    predates #341 — it is never an empty string (#66). The note names servers by id and never by name,
+    and it only ever rides a null-server row, so it cannot appear in a server-scoped listing another
+    account owns.
     """
     return await analytics.recent_requests(db, since=_since(window), user_id=_scope(user), limit=limit)

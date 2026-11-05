@@ -211,6 +211,10 @@
         <th title="The model or virtual-profile name the client asked for. The router refused before choosing a server, so this is the demand that never reached an engine (#133), named as the client wrote it.">Model / profile</th>
         <th title="Why the router refused, in its own admission terms: `model_unavailable` (no eligible server offers that model), `model_warming` (the engine is still loading it, #103), `model_load_failed` (an engine spent real time failing to load it, and the router is not asking that machine again yet, #312), `model_swap_cooldown` (a single-model machine is being kept on the model it holds rather than swapping for this one, #333), `server_offline` (nothing reachable, #114), `queue_full` (the queue is at its cap) or `queue_timeout` (a slot never came, §6). Not an engine's error, and no server owns it.">Refusal class</th>
         <th title="Requests refused in this class inside the window. They are already counted in the error totals above, and are separated here only because they are the router's decision rather than an engine fault.">Refused requests</th>
+        {# #341: the note is part of this table's group key, so one name refused two ways is two rows —
+           that difference is the whole reason the column exists. Identical admissions render as an
+           identical string, which is what keeps a storm of refusals at one row. #}
+        <th title="Which hosts admission ruled out on the way to this refusal (#341), as `server_id:reason` pairs, ordered so an identical admission reads the same and groups together: `capability(flags)` (#64), `route(source)` (#327/#330 &#8212; `origin-answer` is the engine&#8217;s own answer, `known-by-version` the shipped support matrix), `gap_memory` (#233), `load_failed` (#312), `swap_cooldown` (#333), `availability` (#99), `protocol` (#192), `not_advertised`, `offline` (#32/#33), `owner_parked` (#292), `not_shared`, `queue_full` (#314), `warming` (#103), `queue_timeout`, `server_offline`, `client_cancelled` (#169). A long list is cut with `(+N more)`. An em dash means the rows recorded nothing &#8212; history before #341, or an admission that excluded no host.">Why nothing could serve it</th>
         <th title="The most recent refusal in this class, in UTC; your browser shows local time once JavaScript runs (#40).">Last seen</th>
       </tr></thead>
       <tbody>
@@ -219,6 +223,7 @@
             <td>{{ row.model }}</td>
             <td><code>{{ row.error_class }}</code></td>
             <td>{{ row.count | nsep }}</td>
+            <td>{% if row.admission_note %}<code>{{ row.admission_note }}</code>{% else %}—{% endif %}</td>
             <td><time class="ts" datetime="{{ row.last_ts | iso_utc }}">{{ row.last_ts.strftime('%m-%d %H:%M:%S') }}</time></td>
           </tr>
         {% endfor %}

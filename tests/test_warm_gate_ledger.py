@@ -82,7 +82,11 @@ ROUTE_VERDICT_REVISION = "c7e2b9d5a8f3"
 # card and the API can name the address without a lookup at render time. The marker says who did it;
 # this says what it saw.
 GUARD_REASON_REVISION = "d4a8f2c6b9e1"
-HEAD_REVISION = GUARD_REASON_REVISION
+# #341: `requestlog.admission_note`, the bounded `server_id:reason` pairs saying which hosts admission
+# ruled out on a refusal. A plain nullable column with no backfill, so it rides the same batch-ALTER
+# path as the timing columns above.
+ADMISSION_NOTE_REVISION = "c9e5a1b7d3f2"
+HEAD_REVISION = ADMISSION_NOTE_REVISION
 
 
 def _login(client: TestClient) -> None:
@@ -213,6 +217,8 @@ def test_the_migration_is_the_single_head_of_the_chain():
         "#332 did not extend #293's revision"
     assert revisions[GUARD_REASON_REVISION] == ROUTE_VERDICT_REVISION, \
         "#289 did not extend #332's revision"
+    assert revisions[ADMISSION_NOTE_REVISION] == GUARD_REASON_REVISION, \
+        "#341 did not extend #289's revision"
 
 
 def test_a_database_written_before_the_column_upgrades_to_rows_that_read_null(tmp_path):

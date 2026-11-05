@@ -644,6 +644,13 @@ async def refusals_by_model(
     error timeline motivates but cannot attribute by itself. A refused virtual-profile pick
     is keyed by the profile name (the refusal happened before the profile's members were
     consulted), which is exactly what "which profile is capacity-starved?" needs.
+
+    #341 adds the admission note to the group key, so a group is one *answer* rather than one name:
+    the same model refused because one host was at its cap is not the same problem as the same model
+    refused because no server advertises it. `proxy/admission` renders an identical admission as an
+    identical string, which is what collapses a storm of thousands of rows into one aggregate row
+    instead of thousands of near-identical ones. Rows are ranked by count and cut at `limit` groups —
+    a name refused three different ways now takes three rows, which is the point of the column.
     """
     conds = _failed(_window([], since, user_id))
     conds.append(RequestLog.server_id.is_(None))  # #133 rows carry no server (see `_failed`)
@@ -652,18 +659,21 @@ async def refusals_by_model(
     streamed = case((RequestLog.streamed.is_(True), 1), else_=0)
     stmt = (
         select(
-            RequestLog.model_requested, RequestLog.error_class, func.count(),
-            func.max(RequestLog.ts), func.sum(streamed),
+            RequestLog.model_requested, RequestLog.error_class, RequestLog.admission_note,
+            func.count(), func.max(RequestLog.ts), func.sum(streamed),
         )
         .where(*conds)
-        .group_by(RequestLog.model_requested, RequestLog.error_class)
+        .group_by(RequestLog.model_requested, RequestLog.error_class, RequestLog.admission_note)
         .order_by(func.count().desc())
         .limit(limit)
     )
     out: list[dict] = []
-    for model, cls, n, last, n_streamed in (await db.exec(stmt)).all():
+    for model, cls, note, n, last, n_streamed in (await db.exec(stmt)).all():
         out.append({
             "model": model or "—", "error_class": cls or "other", "count": int(n),
+            # #341: null means the router recorded nothing — a row from before the column, or an
+            # admission that excluded no host. Shown as such, never as an empty string (#66).
+            "admission_note": note,
             "streamed": int(n_streamed or 0),
             "last_ts": last,
         })
@@ -1386,6 +1396,11 @@ async def recent_requests(
             # `error_class` — it is a fact about the router's routing choice on the viewer's own
             # server, not an identity. Null on every other row and on rows written before #234.
             "gap_reason": log.gap_reason,
+            # #341: on a refusal row, which hosts admission ruled out and under which rule. Like
+            # `error_class` it is a fact about the router's own decision, not an identity, and it is
+            # only ever on a null-server row — a refusal never appears in a server-scoped listing, so
+            # a foreign owner cannot read another fleet's exclusion list. Null on a served row.
+            "admission_note": log.admission_note,
             "queue_wait_ms": log.queue_wait_ms, "ttft_ms": log.ttft_ms,
             # #211: the warm-handoff load window on this attempt. Read beside the queue wait and the
             # latency: the three are consecutive, so a JIT host's load seconds stop being unattributed.

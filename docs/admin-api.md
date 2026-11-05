@@ -1738,6 +1738,21 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   identity, so it stays visible on a masked row. Null means the attempt is not a route gap, or the row
   predates #234. A candidate whose gap was already remembered is skipped before dispatch and logs no
   row at all (#233).
+  A **refusal** row in `requests` also carries `admission_note` (#341): the hosts admission ruled out
+  on the way to that refusal, as bounded `server_id:reason` pairs ordered by reason and then by server
+  id — `capability(flags)` (#64), `route(source)` (#327/#330, where `source` is `origin-answer` for the
+  engine's own verdict or `known-by-version` for the shipped support matrix), `gap_memory` (#233),
+  `load_failed` (#312), `swap_cooldown` (#333), `availability` (#99), `protocol` (#192),
+  `not_advertised`, `offline` (#32/#33), `owner_parked` (#292), `not_shared`, `queue_full` (#314),
+  `warming` (#103), `queue_timeout`, `server_offline` and `client_cancelled` (#169/#322). Pairs are
+  ordered and deduplicated so an identical admission writes an identical string — that is what lets a
+  storm of thousands of refusals group into one Analytics row instead of thousands of near-identical
+  ones — and a list past 240 characters is cut with a visible `(+N more)`. Servers are named by **id**,
+  never by name: a note is the operator's own record, and #206 keeps a foreign shared server's *load
+  state* out of a caller's answer. Null means nothing was excluded, the request was served, or the row
+  predates #341 — never an empty string (#66). Because a refusal carries no `server_id`, it never
+  appears in a server-scoped listing, so this note cannot reach a viewer who does not administer the
+  fleet. The Requests page shows it beside the refusal class.
   Keyless traffic (#208) is a third kind, not a masked one: `anonymous: true`, `masked: false`,
   `user_id`/`key_id` null and `account_count`/`key_count` `0`. An owner must see it — it ran on
   their engine — and a masked row would claim an account exists when no credential was presented.
@@ -1765,7 +1780,11 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
 - `GET /analytics/refusals?window=24h` — out-of-queue refusals per model/profile (#133): count
   per refusal class and last occurrence, plus `streamed` (#215) — how many of that group arrived on
   a streaming request, so a refusal family that only fires on the SSE path cannot hide inside a
-  blended count. These RequestLog rows carry `server_id = NULL` — the
+  blended count — plus `admission_note` (#341), the `server_id:reason` pairs saying which hosts
+  admission excluded and under which rule. **The note is part of the group key**, so one name refused
+  because a machine was at its cap and the same name refused because nothing advertises it are two
+  rows, and a storm whose admissions were identical collapses into one. These RequestLog rows carry
+  `server_id = NULL` — the
   router refused before selecting a server — so per-server views never show them; this query
   and the analytics page's *Refusals by model* table own them.
 - `GET /analytics/speed?window=24h&min_samples=3&min_text_tokens=8` — tokens-per-second at three

@@ -71,6 +71,7 @@ from ..models import KeyPriority
 from ..net import client_ip, ip_in_allowlist
 from ..routing.priority import parse_request_priority, priority_rank
 from ..routing.scheduler import acquire_slot
+from .admission import GAP_MEMORY, AdmissionTrace
 from .body_limit import ANSWER_TOO_LARGE, read_answer
 from .eligibility import resolve_candidates_full
 from .errors import OpenAIAPIError, fmt_cap
@@ -84,7 +85,9 @@ from .realtime_sessions import check_session_capacity, session_closed, session_o
 from .route_gaps import GAP_ENDPOINT, route_gaps
 from .router import (
     _MAX_ATTEMPTS,
+    _TERMINAL_REFUSAL_REASONS,
     _UNSUPPORTED,
+    _admission_note_of,
     _Ctx,
     _extract_cached_tokens,
     _make_completion,
@@ -272,8 +275,10 @@ async def realtime_ws(websocket: WebSocket) -> None:
         try:
             # The handshake validates routability through the same eligibility choke point a
             # turn uses: unknown model → 404, blocked model (#99) → 404, cached-only-on-an-
-            # unavailable-server → 503 + Retry-After (§8, #32).
-            await resolve_candidates_full(db, principal, requested)
+            # unavailable-server → 503 + Retry-After (§8, #32). The trace (#341) is what lets the
+            # refusal row below say which hosts were ruled out, as on the HTTP surface.
+            trace = AdmissionTrace()
+            await resolve_candidates_full(db, principal, requested, trace=trace)
         except OpenAIAPIError as exc:
             if exc.status >= 500:
                 # A denied handshake never upgrades: the 503 `model_unavailable` is an
@@ -288,6 +293,7 @@ async def realtime_ws(websocket: WebSocket) -> None:
                     # A realtime turn is a streamed turn (#215), so refusals on this path sit
                     # beside the served rows in the per-transport split rather than reading as HTTP.
                     streamed=True,
+                    admission_note=_admission_note_of(trace),
                 )
             await deny(exc)
             return
@@ -529,8 +535,9 @@ async def _run_turn(session: _Session, msg: dict[str, Any]) -> bool:
     principal = replace(principal, client_ip=session.peer_ip)
     factory = get_session_factory()
     async with factory() as db:
+        trace = AdmissionTrace()  # #341: the same admission note the HTTP walk writes
         try:
-            cands, profile = await resolve_candidates_full(db, principal, named)
+            cands, profile = await resolve_candidates_full(db, principal, named, trace=trace)
         except OpenAIAPIError as exc:
             # Unknown model 404, offline-only 503 + retry_after, blocked model 404 (#99):
             # the turn fails, the session lives — the client can switch models and retry.
@@ -539,6 +546,7 @@ async def _run_turn(session: _Session, msg: dict[str, Any]) -> bool:
                     principal, named, None, status=exc.status,
                     error_class=exc.code or "server_error",
                     request_priority=session.request_priority, streamed=True,
+                    admission_note=_admission_note_of(trace),
                 )
             await _send_error(session, exc)
             return True
@@ -546,7 +554,7 @@ async def _run_turn(session: _Session, msg: dict[str, Any]) -> bool:
 
     ctx = _Ctx(principal=principal, requested=named, request_priority=session.request_priority,
                virtual_profile=named if profile is not None else None, path="/v1/realtime",
-               engine_path=_CHAT_PATH, pinned_id=pinned_id)
+               engine_path=_CHAT_PATH, pinned_id=pinned_id, trace=trace)
     rank = priority_rank(principal.priority, session.request_priority)
 
     # Sampling overrides ride the turn (and the session defaults), like a chat body would.
@@ -569,6 +577,7 @@ async def _run_turn(session: _Session, msg: dict[str, Any]) -> bool:
         if route_gaps.has(ch.server.id, _CHAT_PATH):
             # Same contract as the HTTP walk: no slot, no round trip, no attempt row (#233).
             gap_skipped = True
+            trace.exclude(ch.server.id, GAP_MEMORY)  # #341: named on a refusal, never on a row
             continue
         attempts += 1
         resolved = ch.model
@@ -581,12 +590,19 @@ async def _run_turn(session: _Session, msg: dict[str, Any]) -> bool:
             # queue_full (503) / queue_timeout (504) / server_offline: terminal for the turn
             # (§11), and the turn's answer gets its own null-server refusal row with the
             # queue wait it ended, like the HTTP path (#133).
+            # #341: the machine the turn was waiting on, under the reason the queue gave it. The
+            # row's `server_id` stays NULL (#133) — this is the queue's decision, not that server's.
+            trace.exclude(
+                ch.server.id,
+                _TERMINAL_REFUSAL_REASONS.get(exc.code or "", exc.code or "server_error"),
+            )
             _record_refusal(
                 principal, ctx.requested, ctx.virtual_profile, status=exc.status,
                 error_class=exc.code or "server_error", model_resolved=resolved,
                 request_priority=ctx.request_priority,
                 queue_wait_ms=int((time.monotonic() - enqueue_at) * 1000),
                 streamed=True,
+                admission_note=_admission_note_of(ctx.trace),
             )
             await _send_error(session, exc)
             return True

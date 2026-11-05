@@ -1,0 +1,155 @@
+"""Why nothing could serve a request, written on the refusal row (#341).
+
+An out-of-queue refusal (#133) used to carry one fact — `error_class` — and nothing else, because
+every reason the router had was computed upstream and thrown away: eligibility drops a server whose
+wire does not speak the request's protocol (#192), a server with no row for that model id, a server
+whose availability mode blocks it (#99), a server that answers `false` to a capability (#64) and a
+host a trusted verdict rules out for the route (#327/#330), and none of that survives into the row.
+So the storm #338 measured wrote 146,787 null-server rows that could say *"someone hammered this
+model"* and not *"and here is why nothing could answer it"*: the Requests page had nothing to show
+and Analytics' `server_id IS NULL` views could only count.
+
+This is that missing fact, as a bounded string assembled where the refusal is raised. Three rules
+shape it:
+
+* **it is a note, not a verdict.** It records exclusions that actually happened while admitting this
+  request — never a guess about what would have happened, which is the same line `_log_row` draws at
+  `model_status` (#227) and `prompt_tokens` draws at #66. Nothing is written when nothing was
+  excluded: the column stays NULL rather than becoming an empty string or a `0`.
+* **it names servers by id, never by what a caller may not see.** The pairs are `server_id:reason`.
+  Names stay in the operator's log line, as `queue_full_all_candidates` and `model_load_failed_all_candidates`
+  already do (#206 withholds a foreign shared server's *load state* from the caller); the ledger row
+  is the operator's own record, and #133 keeps null-server rows out of the per-server views a foreign
+  owner reads, so an id here says nothing another account is owed.
+* **its vocabulary is shared, not invented.** `gap_reason` (#234) keeps answering "why was a host with
+  no such route asked?", which is a different question from "why were there no candidates"; a route
+  refusal reuses #327's own source names rather than a second spelling of "no such route", which is
+  what `proxy/route_gaps.py`'s module doc says must not happen.
+
+The string is ordered by reason and then by server id, so a fleet that refuses the same request the
+same way writes the *same* note. That is what makes Analytics' group-by-note useful: a storm of
+identical admissions collapses into one row of the aggregate instead of thousands of near-identical
+strings.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+# The reason codes, one per admission rule that can take a host out of the candidate list. Each is
+# spelled once, here, so the note and the analytics group-by cannot drift apart.
+CAPABILITY = "capability"  # #64: the host answered `false` to a flag this request needs
+ROUTE = "route"  # #327/#330: a trusted verdict rules this surface out on that host
+GAP_MEMORY = "gap_memory"  # #233: this process already knows that host has no such route
+LOAD_FAILED = "load_failed"  # #312: its last load attempt failed and the window is still running
+SWAP_COOLDOWN = "swap_cooldown"  # #333: serving this would mean a swap the cooldown forbids
+AVAILABILITY = "availability"  # #99: the server's availability mode blocks that model
+PROTOCOL = "protocol"  # #192: that server's wires do not speak this request's dialect
+NOT_ADVERTISED = "not_advertised"  # no row for that model id: nothing advertises it
+OFFLINE = "offline"  # #32/#33: degraded, disconnected, or switched off by hand
+OWNER_PARKED = "owner_parked"  # #292: its owner's account is deactivated or tombstoned
+NOT_SHARED = "not_shared"  # §6.5/#141/#208: this key is not granted that server
+QUEUE_FULL = "queue_full"  # #314: the host was at its cap and its queue
+WARMING = "warming"  # #103: held out by the warm gate — loading, or its probe just failed
+QUEUE_TIMEOUT = "queue_timeout"  # 504: the wait on that host ran out
+SERVER_OFFLINE = "server_offline"  # that host died while this request waited on it
+# `models.CLIENT_CANCELLED` is the same string for the row's `error_class` (#322); this one is the
+# reason beside it, named apart so a reader cannot confuse the class of a row with the rule that
+# produced a note.
+CANCELLED = "client_cancelled"
+
+# Render order: the reasons that mean "there was no candidate" first, because they are the answer to
+# the question this column exists for, then the ones that mean "a candidate existed and admission
+# declined it". Within a reason, server ids ascending.
+_ORDER: tuple[str, ...] = (
+    CAPABILITY, ROUTE, GAP_MEMORY, LOAD_FAILED, SWAP_COOLDOWN, AVAILABILITY, PROTOCOL,
+    NOT_ADVERTISED, OFFLINE, OWNER_PARKED, NOT_SHARED, QUEUE_FULL, WARMING,
+    QUEUE_TIMEOUT, SERVER_OFFLINE, CANCELLED,
+)
+_RANK = {reason: i for i, reason in enumerate(_ORDER)}
+
+
+def _rank(reason: str) -> int:
+    """Order a reason by its code, ignoring the detail a caller appends to it.
+
+    Two reasons carry their evidence in parentheses — `capability(tools,vision)` and
+    `route(origin-answer)` — and those suffixes must not change where the reason sorts, nor split one
+    rule into two positions in the note.
+    """
+    return _RANK.get(reason.split("(", 1)[0], len(_ORDER))
+
+
+# The column's bound. A note is a sentence for a person to read on the Requests page, not a dump: the
+# exclusions it describes are at most one line per server, and the fleet is small. Truncation is
+# stated in the string rather than silently cut, so a reader knows the list went on.
+MAX_NOTE_CHARS = 240
+
+
+@dataclass
+class AdmissionTrace:
+    """Per-request collection of the hosts admission ruled out, and why (#341).
+
+    Owned by the request and passed *down* into eligibility, which appends as it filters; the refusal
+    site asks it for the string. Diagnostic re-reads (`_unavailable_error`, `_every_host_denied`,
+    `_every_route_absent`) are deliberately given no trace: they re-derive the same hosts with
+    `require_live=False` in order to decide which refusal to answer, and recording that second look
+    would write the same exclusion twice and mix "unavailable" into a note about a live fleet.
+    """
+
+    entries: list[tuple[int, str]] = field(default_factory=list)
+
+    def exclude(self, server_id: int | None, reason: str) -> None:
+        """Remember that this host was ruled out for this request, once.
+
+        Duplicate pairs are dropped: eligibility can consult the same server on two branches of one
+        resolution (a pinned model and a profile member), and a reason stated twice is not a stronger
+        reason — it would only make the note vary between two requests that were refused identically.
+        """
+        if server_id is None:
+            return  # a synthesized candidate has no row to name (#227's placeholder)
+        pair = (server_id, reason)
+        if pair not in self.entries:
+            self.entries.append(pair)
+
+    def kept(self, server_id: int | None) -> None:
+        """Forget every exclusion of a host that turned out to be a candidate after all.
+
+        A virtual-profile pool asks its members one at a time, so one server can be ruled out for an
+        early entry and survive on a later one; leaving the early exclusion in the note would blame a
+        host this request could have been served by (#341's "no verdict the router did not earn").
+        """
+        if server_id is None:
+            return
+        self.entries = [pair for pair in self.entries if pair[0] != server_id]
+
+    def reason_codes(self) -> list[str]:
+        """The distinct reason **codes**, in render order — the shape a test or a reader wants to
+        check. A code that carried evidence in parentheses reports the code, because which rules
+        fired is the question; the note itself keeps the evidence."""
+        return sorted({reason.split("(", 1)[0] for _sid, reason in self.entries}, key=_rank)
+
+    def render(self) -> str | None:
+        """`server_id:reason` pairs, ordered, or ``None`` when nothing was excluded (#66).
+
+        Bounded at `MAX_NOTE_CHARS`; when pairs have to be dropped the remainder is stated as
+        `(+N more)` inside the bound, so truncation is visible rather than silent. An unknown reason
+        sorts last rather than raising: a note is never worth breaking a refusal over.
+        """
+        if not self.entries:
+            return None
+        ordered = sorted(self.entries, key=lambda p: (_rank(p[1]), p[0]))
+        parts: list[str] = []
+        for server_id, reason in ordered:
+            piece = f"{server_id}:{reason}"
+            rest = len(ordered) - len(parts) - 1
+            candidate = " ".join([*parts, piece]) + (f" (+{rest} more)" if rest else "")
+            # The first pair always goes in — a note that says nothing is worse than a long one — and
+            # the final slice bounds even that.
+            if parts and len(candidate) > MAX_NOTE_CHARS:
+                break
+            parts.append(piece)
+        dropped = len(ordered) - len(parts)
+        text = " ".join(parts)
+        if dropped:
+            suffix = f" (+{dropped} more)"
+            text = text[: max(0, MAX_NOTE_CHARS - len(suffix))] + suffix
+        return text[:MAX_NOTE_CHARS]
