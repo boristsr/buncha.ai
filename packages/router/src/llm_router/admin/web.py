@@ -161,7 +161,13 @@ from .server_authority import (
     token_mint_refusal,
 )
 from .sharing import sharing_widen_check
-from .snippets import client_base_url, pinned_params, render_snippets, validated_base_override
+from .snippets import (
+    client_base_url,
+    key_config_view,
+    pinned_params,
+    render_snippets,
+    validated_base_override,
+)
 
 TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates"
 # #228: the environment is built explicitly so the two trim flags can be set. Without them Jinja keeps
@@ -2221,26 +2227,6 @@ async def keys_revoke(
     return await _redirect(request, "/keys", category="success", message="Key revoked.")
 
 
-async def _default_catalog_model_id(db: AsyncSession, user: User) -> str | None:
-    """First live catalog model, scoped exactly like the model catalog (#62): admins see every
-    server's models, normal users only their own. None when the catalog is empty — the snippets
-    then show their placeholder and the embedded models-curl tells the user what to use."""
-    stmt = (
-        select(ServerModel, Server)
-        .join(Server, ServerModel.server_id == Server.id)
-        .where(Server.deleted_at.is_(None), ServerModel.deleted_at.is_(None))
-        .order_by(ServerModel.id)
-        .limit(1)
-    )
-    if not user.is_admin:
-        stmt = stmt.where(Server.owner_id == user.id)
-    row = (await db.exec(stmt)).first()
-    if row is None:
-        return None
-    model_row, server = row
-    return public_id(server.name, model_row.model_id)
-
-
 @router.get("/keys/{key_id}/config")
 async def keys_config(
     request: Request,
@@ -2248,13 +2234,18 @@ async def keys_config(
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
     base_url: str | None = Query(None),
+    model: str | None = Query(None),
     include_params: bool = Query(False),
+    include_models: bool = Query(False),
 ):
     """Per-key ready-to-paste client configs for common tools (#123): OpenCode, Codex, Claude
     Code, Open WebUI and a generic OpenAI-compatible block. Snippets reference the key only as
     ``$LLM_ROUTER_API_KEY`` — the secret was shown once at creation and is never re-read here.
     ``?base_url=`` overrides the public base the snippets print; invalid values are ignored.
-    ``?include_params=1`` embeds the baked model's pinned generation params (#150/#151)."""
+    ``?include_params=1`` embeds the baked model's pinned generation params (#150/#151).
+    ``?model=`` picks which model the snippets bake, from the ids this key can address (#350);
+    ``?include_models=1`` writes those ids into OpenCode's ``models`` block, which is the only way
+    its picker has anything to offer."""
     if user is None:
         return RedirectResponse("/login", status_code=303)
     record = await db.get(ClientKey, key_id)
@@ -2265,18 +2256,29 @@ async def keys_config(
     except ValueError:
         override = None
     base = override or client_base_url(get_settings(), request)
-    default_model = await _default_catalog_model_id(db, user)
-    params = await pinned_params(db, user, default_model) if include_params else None
+    # The catalog is the key's, not the viewer's: these snippets are for a credential, and the ids
+    # it can route are what eligibility resolves for it (#350).
+    principal, catalog = await key_config_view(db, record)
+    ids = [m.public_id for m in catalog]
+    wanted = (model or "").strip()
+    chosen = wanted or (ids[0] if ids else None)
+    # An id outside the catalog is still printed rather than dropped (#123's REST contract): the
+    # page says so, because a snippet that names an unroutable id is a 404 waiting for the operator.
+    known = chosen is not None and chosen in ids
+    params = await pinned_params(db, principal, chosen) if include_params else None
     return render(
         request,
         "keys_config.html",
         user=user,
         key=record,
         base_url=base,
-        model=default_model,
+        model=chosen,
+        model_known=known,
+        catalog=catalog,
         include_params=include_params,
+        include_models=include_models,
         params_injected=bool(params),
-        tools=render_snippets(base, default_model, params),
+        tools=render_snippets(base, chosen, params, catalog if include_models else None),
     )
 
 

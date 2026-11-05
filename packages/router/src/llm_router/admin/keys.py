@@ -19,7 +19,7 @@ from ..config import get_settings
 from ..db import session_scope
 from ..models import ClientKey, RequestLog, User, utcnow
 from ..schemas.admin import KeyCreate, KeyCreated, KeyOut, KeySnippetsOut
-from .snippets import client_base_url, pinned_params, render_snippets, validated_base_override
+from .snippets import client_base_url, key_config_view, pinned_params, render_snippets, validated_base_override
 
 router = APIRouter(prefix="/admin/api/v1/keys", tags=["admin-keys"])
 
@@ -67,8 +67,8 @@ async def create_key(
     request with *no* credential queues on (#208), so minting it onto a key would hand that key the
     keyless queue position its own credential exists to avoid. `privacy_mode` confines the key to servers its own owner runs, so a prompt on that key never
     crosses to somebody else's hardware. Both are chosen at creation — there is no update route for
-    either. `GET /{key_id}/snippets` turns this key into ready-to-paste client configs (#123) without ever
-    re-printing the secret.
+    either. `GET /{key_id}/snippets` turns this key into ready-to-paste client configs (#123) that
+    describe *this* key — the ids it can actually route (#350) — without ever re-printing the secret.
     """
     raw = generate_client_key()
     record = ClientKey(
@@ -130,6 +130,13 @@ async def key_snippets(
         description="Inject the model's pinned generation params (#150) into snippets that support "
                     "per-model options (OpenCode/Codex/generic example); off by default.",
     ),
+    include_models: bool = Query(
+        False,
+        description="Write the ids this key can address into OpenCode's `models` block (#350). "
+                    "OpenCode does not discover models for a custom OpenAI-compatible provider, so "
+                    "without this its picker has nothing to offer. Off by default, which keeps every "
+                    "snippet byte-identical to #123.",
+    ),
 ) -> KeySnippetsOut:
     """Ready-to-paste client configs for this key (#123): OpenCode, Codex CLI, Claude Code,
     Open WebUI and a generic OpenAI-compatible block. Snippets reference the key only through
@@ -142,9 +149,14 @@ async def key_snippets(
     ``include_params`` additionally embeds that model's pinned generation params (#150) in the three
     renderings that carry per-model options: OpenCode's ``models.<id>.options``, Codex's two keys it
     understands with the rest as a comment, and the generic curl body. That lookup needs the
-    qualified id, a server this caller owns (an admin sees all) and un-tombstoned rows — a bare model
-    id, or a model on a server merely shared to the caller, renders plain snippets with no note that
-    nothing was injected. A key that is not the caller's is 404.
+    qualified id, un-tombstoned rows, and a server **this key** may route to — the authorized set
+    eligibility resolves for the key, not the caller's own servers (#350), so a model shared to the
+    key's owner still receives its pins. A bare model id, or a virtual profile id, renders plain
+    snippets with no note that nothing was injected.
+    ``include_models`` writes every id this key addresses into OpenCode's ``models`` block (#350):
+    OpenCode discovers nothing for a custom OpenAI-compatible provider, so that block is the only
+    thing its picker can offer, and the flags in it are the router's own capability verdict (#64) —
+    an id here is an id this key answers for on ``GET /v1/models``. A key that is not the caller's is 404.
     """
     record = await db.get(ClientKey, key_id)
     if record is None or (record.user_id != user.id and not user.is_admin):
@@ -154,14 +166,17 @@ async def key_snippets(
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     base = override or client_base_url(get_settings(), request)
-    params = await pinned_params(db, user, model) if include_params else None
+    # Resolved from the key row, not the caller: a config describes the credential it is generated
+    # for, so an admin browsing someone else's key sees what *that key* can route to (#350).
+    principal, catalog = await key_config_view(db, record)
+    params = await pinned_params(db, principal, model) if include_params else None
     return KeySnippetsOut(
         key_id=record.id,
         key_name=record.name,
         key_prefix=record.key_prefix,
         revoked=record.revoked_at is not None,
         base_url=base,
-        tools=render_snippets(base, model, params),
+        tools=render_snippets(base, model, params, catalog if include_models else None),
     )
 
 

@@ -16,11 +16,30 @@ generation options: OpenCode gets them under the provider's ``models`` block, Co
 keys its config actually understands (the rest as a comment — unknown config.toml keys make
 Codex reject the file), and the generic OpenAI block merges them into the example request
 body. Without params passed, the new tokens render empty: snippets stay byte-identical.
+
+#350 adds the other half of OpenCode's config: **the model list itself**. OpenCode does not
+discover models for a custom OpenAI-compatible provider — the ids under ``models`` are what its
+picker offers, so a config with no ``models`` block gives the operator nothing to select. Three
+things follow from that and all three are held here rather than in a template:
+
+* the ids come from :func:`catalog_models`, which is the same walk ``GET /v1/models`` makes for
+  this key (`proxy/advertised` behind `authorized_servers`), so nothing in the config is an id the
+  key would 404 on. The baked default used to be "the lowest-id model the *viewer* owns", which
+  skipped models shared to the key's owner and offered models the key could not route to;
+* one ``models`` block carries both the definitions and the pinned options for the baked model.
+  With ``include_models`` off the block is exactly #151's shape, so every existing snippet stays
+  byte-identical;
+* a second card renders the provider in the shape OpenCode 2 reads (``providers`` + ``package`` +
+  ``settings``, the form its schema no longer marks deprecated) with that shape's capability
+  vocabulary. Neither card writes OpenCode's ``limit``: it needs both a context and an output
+  figure, no engine reports a maximum output, and a half-filled ``limit`` makes the model vanish
+  from the picker entirely — measured on OpenCode 2.1.4.
 """
 from __future__ import annotations
 
 import json
 import textwrap
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse
 
@@ -28,9 +47,13 @@ from fastapi import Request
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from ..auth.keys import KeyPrincipal
 from ..config import Settings
 from ..genparams import stored_params
-from ..models import Server, ServerModel, User
+from ..models import ClientKey, Server, ServerModel, User
+from ..proxy.advertised import advertised_entries, advertised_view, servers_at_door
+from ..proxy.eligibility import authorized_servers
+from ..proxy.protocols import OPENAI
 
 # Shown where a concrete model id belongs when the caller did not name one; the snippets
 # themselves tell the user how to list the ids the key can actually use.
@@ -43,8 +66,11 @@ _TOOLS: list[dict[str, str]] = [
         "id": "opencode",
         "label": "OpenCode",
         "note": (
-            "Save as opencode.json (project root or ~/.config/opencode/opencode.json). Models are "
-            "auto-discovered from /v1/models; pick them in OpenCode as llm-router/<model-id>. "
+            "Save as opencode.json (project root or ~/.config/opencode/opencode.json). OpenCode "
+            "does not discover models for a custom OpenAI-compatible provider: the ids under "
+            "`models` are what its picker offers, and each must match the `id` this key answers "
+            "for on `GET {base}/v1/models`. Its picker turns off tools or attachments for a model "
+            "flagged false here, so the flags are the router's own verdict (#64), not guesses. "
             "The config interpolates LLM_ROUTER_API_KEY — export it first."
         ),
         "snippet": """{
@@ -56,7 +82,30 @@ _TOOLS: list[dict[str, str]] = [
       "options": {
         "baseURL": "{base}/v1",
         "apiKey": "{env:LLM_ROUTER_API_KEY}"
-      }{params_block}
+      }{models_block}
+    }
+  }
+}""",
+    },
+    {
+        "id": "opencode-v2",
+        "label": "OpenCode v2 (`providers`)",
+        "note": (
+            "The same provider in the shape OpenCode 2 reads: `providers` + `package` + "
+            "`settings`, which the config schema now marks the older `provider` block deprecated. "
+            "Measured against OpenCode 2.1.4. A v2 model entry has no documented `options` slot, "
+            "so pinned generation params appear on the card above rather than here."
+        ),
+        "snippet": """{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "llm-router": {
+      "package": "@ai-sdk/openai-compatible",
+      "name": "LLM Router",
+      "settings": {
+        "baseURL": "{base}/v1",
+        "apiKey": "{env:LLM_ROUTER_API_KEY}"
+      }{models_v2_block}
     }
   }
 }""",
@@ -137,6 +186,145 @@ curl -s "$OPENAI_BASE_URL/chat/completions" \\
 ]
 
 
+@dataclass(frozen=True)
+class ClientModel:
+    """What one advertised id may promise inside a client config (#350).
+
+    Built from :func:`llm_router.proxy.advertised.advertised_view`, so the flags are the same ones
+    eligibility routes on: a flag the router has never been told is ``None`` and is left out of the
+    emitted config rather than written ``false`` — #64's "absent means unknown", and the difference
+    that matters here because OpenCode turns a model's tools and attachments off on a ``false``.
+
+    ``context`` is the floor across the id's hosts (#193's rule), and it is deliberately **not**
+    emitted as OpenCode's ``limit``: that object requires both ``context`` and ``output``, and the
+    router never learns an engine's maximum output — no adapter reports one, so there is nothing
+    honest to put there. Measured on OpenCode 2.1.4, an entry whose ``limit`` carries only
+    ``context`` does not merely lose the number: the model disappears from the picker entirely.
+    """
+
+    public_id: str
+    name: str | None
+    context: int | None
+    tool_call: bool | None
+    reasoning: bool | None
+    vision: bool | None
+    audio: bool | None
+
+    def opencode_entry(self) -> dict[str, Any]:
+        """The v1 `provider.<id>.models.<id>` entry: a display name and the known flags."""
+        entry: dict[str, Any] = {}
+        if self.name:
+            entry["name"] = self.name
+        if self.tool_call is not None:
+            entry["tool_call"] = self.tool_call
+        if self.reasoning is not None:
+            entry["reasoning"] = self.reasoning
+        if self.vision is not None:
+            entry["attachment"] = self.vision
+        return entry
+
+    def opencode_v2_entry(self) -> dict[str, Any]:
+        """The v2 `providers.<id>.models.<id>` entry: same facts in that shape's vocabulary.
+
+        v2 spells tools/attachments as a `capabilities` object and reasoning as an object rather
+        than a boolean (measured: `reasoning: true` is not what that schema accepts). Input
+        modalities are listed only when the router knows them, and `image` appears only on a known
+        `true` — leaving an unknown capability out is what keeps the picker from offering a model
+        something it may refuse.
+        """
+        entry: dict[str, Any] = {}
+        if self.name:
+            entry["name"] = self.name
+        capabilities: dict[str, Any] = {}
+        if self.tool_call is not None:
+            capabilities["tools"] = self.tool_call
+        if self.vision is not None or self.audio is not None:
+            modalities = ["text"]
+            if self.vision:
+                modalities.append("image")
+            if self.audio:
+                modalities.append("audio")
+            capabilities["input"] = modalities
+        if self.reasoning is not None:
+            capabilities["reasoning"] = {"supported": self.reasoning}
+        if capabilities:
+            entry["capabilities"] = capabilities
+        return entry
+
+
+def _engine_name(entry_rows: list[ServerModel]) -> str | None:
+    """The engine's own display name for an id, when its `/v1/models` entry carried one.
+
+    `meta_json` is the entry discovery stored verbatim, and some engines do publish `name` there.
+    Nothing is invented when they do not: the caller falls back to the model id.
+    """
+    for row in entry_rows:
+        try:
+            meta = json.loads(row.meta_json or "{}")
+        except ValueError:
+            continue
+        name = meta.get("name") if isinstance(meta, dict) else None
+        if isinstance(name, str) and name:
+            return name
+    return None
+
+
+def key_principal(record: ClientKey, owner: User | None) -> KeyPrincipal:
+    """The caller this key *is*, so the config describes the key rather than whoever is browsing.
+
+    Mirrors what `auth/keys` resolves on a real request: the owner's account decides the share and
+    profile rules, and `privacy_mode` confines the key to its owner's servers. An owner whose row is
+    gone (a tombstoned account) therefore resolves to no servers, which is what routing does too
+    (#292) — an honest empty config beats one advertising ids that cannot route.
+    """
+    return KeyPrincipal(
+        key_id=record.id,
+        user_id=record.user_id,
+        priority=record.priority,
+        privacy_mode=record.privacy_mode,
+        is_admin=bool(owner and owner.is_admin),
+    )
+
+
+async def catalog_models(db: AsyncSession, principal: KeyPrincipal) -> list[ClientModel]:
+    """Every id this caller may paste into a client right now, with what it may claim.
+
+    The same walk `GET /v1/models` makes (`authorized_servers` → `servers_at_door` →
+    `advertised_entries`, OpenAI door), so an id in a snippet is an id the key resolves: not the
+    viewer's own servers, not the fleet's inventory, and not a model its server's availability mode
+    hides (#99) or one a re-online server stopped advertising (#88). Order is the listing's order.
+    """
+    servers = servers_at_door(await authorized_servers(db, principal), OPENAI)
+    models: list[ClientModel] = []
+    for entry in await advertised_entries(db, servers, principal.user_id, OPENAI):
+        capabilities, context = advertised_view(entry.rows, OPENAI)
+        # A concrete row may carry the engine's own name; a pool's rows are its members, whose names
+        # describe a member model rather than the pool, so a profile keeps its own name (#350).
+        name = _engine_name(entry.rows) if entry.model_id else None
+        models.append(
+            ClientModel(
+                public_id=entry.public_id,
+                name=name or entry.model_id or entry.public_id.partition("/")[2],
+                context=context,
+                tool_call=capabilities.get("tools"),
+                reasoning=capabilities.get("reasoning"),
+                vision=capabilities.get("vision"),
+                audio=capabilities.get("audio"),
+            )
+        )
+    return models
+
+
+async def key_config_view(db: AsyncSession, record: ClientKey) -> tuple[KeyPrincipal, list[ClientModel]]:
+    """The pair both config surfaces need (#350): what this key *is*, and what it can address.
+
+    One owner lookup serves both, so the page and the REST route cannot drift into resolving the
+    catalog with one identity and the pinned params with another."""
+    owner = await db.get(User, record.user_id)
+    principal = key_principal(record, owner)
+    return principal, await catalog_models(db, principal)
+
+
 def client_base_url(settings: Settings, request: Request | None = None) -> str:
     """Public http(s)://… base clients should call /v1 on.
 
@@ -164,17 +352,25 @@ def validated_base_override(raw: str | None) -> str | None:
     return cleaned
 
 
-async def pinned_params(db: AsyncSession, user: User, public_model: str | None) -> dict[str, Any] | None:
+async def pinned_params(
+    db: AsyncSession, principal: KeyPrincipal, public_model: str | None
+) -> dict[str, Any] | None:
     """Look up a catalog model's pinned generation params (#150 store) for #151 injection.
 
-    ``public_model`` is the ``<server>/<model-id>`` id the snippets bake in; scoping matches the
-    model pages (admins see every server, normal users only their own). Returns None — and the
-    snippets stay minimal — when no model is named, the id does not resolve, the row is not
-    visible to this user, or nothing is pinned."""
+    Scoped to what **this key** may route — the same authorized set eligibility resolves — rather
+    than to servers the viewer owns (#350). The old rule meant a model shared to the key's owner,
+    which the key can route to and would receive the router's defaults for, rendered a snippet with
+    none of them. Returns None — and the snippets stay minimal — when no model is named, the id is
+    not a qualified ``<server>/<model>``, its server is outside the key's set, or nothing is pinned.
+    A virtual profile id has no row of its own (#150 pins are per engine model), so it also
+    renders plain."""
     if not public_model:
         return None
     server_name, sep, model_id = public_model.partition("/")
     if not sep:
+        return None
+    allowed = {s.name for s in await authorized_servers(db, principal)}
+    if server_name not in allowed:
         return None
     stmt = (
         select(ServerModel)
@@ -182,8 +378,6 @@ async def pinned_params(db: AsyncSession, user: User, public_model: str | None) 
         .where(Server.name == server_name, ServerModel.model_id == model_id,
                Server.deleted_at.is_(None), ServerModel.deleted_at.is_(None))
     )
-    if not user.is_admin:
-        stmt = stmt.where(Server.owner_id == user.id)
     row = (await db.exec(stmt)).first()
     if row is None:
         return None
@@ -195,11 +389,45 @@ async def pinned_params(db: AsyncSession, user: User, public_model: str | None) 
 _CODEX_KEYS = {"max_tokens": "model_max_output_tokens", "reasoning_effort": "model_reasoning_effort"}
 
 
-def _opencode_models_block(model: str, params: dict[str, Any]) -> str:
-    """,\\n      "models": {"<id>": {"options": {…}}}` — OpenCode's per-model options slot under
-    the provider; indented to the template's nesting so the emitted config stays valid JSON."""
-    fragment = '"models": ' + json.dumps({model: {"options": params}}, indent=2)
-    return ",\n" + textwrap.indent(fragment, " " * 6)
+def _models_json(entries: dict[str, Any]) -> str:
+    """,\n      "models": {…}` — indented to the template's nesting so the config stays valid JSON."""
+    return ",\n" + textwrap.indent('"models": ' + json.dumps(entries, indent=2), " " * 6)
+
+
+def _opencode_models_block(
+    models: list[ClientModel] | None, baked: str, params: dict[str, Any]
+) -> str:
+    """One `models` block holding the definitions and, for the baked model, its pinned options.
+
+    With no definitions this is exactly #151's block — ``{"<id>": {"options": {…}}}`` — which is
+    what keeps a snippet rendered without ``include_models`` byte-identical to the #123/#151 output.
+    The two never produce the key twice (#350's step 2): the options merge into the baked model's
+    own entry."""
+    if models is None:
+        if not params:
+            return ""
+        return _models_json({baked: {"options": params}})
+    entries: dict[str, Any] = {}
+    for model in models:
+        entry = model.opencode_entry()
+        if params and model.public_id == baked:
+            entry["options"] = params
+        entries[model.public_id] = entry
+    if not entries:
+        # Nothing this key can route (empty catalog, or an owner whose account is gone). The block
+        # is still written, because the operator asked for the list: an empty map tells them to list
+        # ids with curl rather than leaving them to guess whether the option worked.
+        return ",\n      \"models\": {}"
+    return _models_json(entries)
+
+
+def _opencode_v2_block(models: list[ClientModel] | None) -> str:
+    """The v2 `models` map: definitions only, because that shape has no documented options slot."""
+    if models is None:
+        return ""
+    if not models:
+        return ",\n      \"models\": {}"
+    return _models_json({m.public_id: m.opencode_v2_entry() for m in models})
 
 
 def _codex_params_lines(params: dict[str, Any]) -> str:
@@ -224,25 +452,32 @@ def _example_body(model: str, params: dict[str, Any]) -> str:
 
 
 def render_snippets(
-    base_url: str, model: str | None, params: dict[str, Any] | None = None
+    base_url: str,
+    model: str | None,
+    params: dict[str, Any] | None = None,
+    models: list[ClientModel] | None = None,
 ) -> list[dict[str, str]]:
-    """Render every tool snippet against a base URL, an (optional) concrete model id and
-    (#151) that model's pinned generation params. Snippets support per-model generation options
-    only for OpenCode/Codex/the generic curl example; with no params (or none pinned) the new
-    tokens render empty and output is byte-identical to #123."""
+    """Render every tool snippet against a base URL, an (optional) concrete model id,
+    (#151) that model's pinned generation params and (#350) the key's catalog definitions.
+
+    Snippets support per-model generation options only for OpenCode/Codex/the generic curl example;
+    with no params (or none pinned) the new tokens render empty and output is byte-identical to
+    #123. ``models=None`` means "no definitions asked for"; ``include_models`` on a key that can
+    route nothing renders the same snippets with an empty `models` map on the two OpenCode cards."""
     chosen_model = model or MODEL_PLACEHOLDER
     pinned = params or {}
     return [
         {
             "id": tool["id"],
             "label": tool["label"],
-            "note": tool["note"],
+            "note": tool["note"].replace("{base}", base_url),
             "snippet": (
                 tool["snippet"]
                 .replace("{base}", base_url)
                 .replace("{model}", chosen_model)
                 .replace("{key_export}", _KEY_EXPORT)
-                .replace("{params_block}", _opencode_models_block(chosen_model, pinned) if pinned else "")
+                .replace("{models_block}", _opencode_models_block(models, chosen_model, pinned))
+                .replace("{models_v2_block}", _opencode_v2_block(models))
                 .replace("{codex_params}", _codex_params_lines(pinned) if pinned else "")
                 .replace("{example_body}", _example_body(chosen_model, pinned))
             ),

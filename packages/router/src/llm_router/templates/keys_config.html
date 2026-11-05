@@ -17,6 +17,16 @@
     </div>
   {% endif %}
 
+  {% if model and not model_known %}
+    {# #350: an id the operator typed or bookmarked is printed as typed rather than silently
+       swapped, because a snippet is only wrong once it is pasted and used. The notice says which
+       key this page is generating for, so the mismatch is attributable. #}
+    <div class="flash flash-warn" role="status">
+      <code>{{ model }}</code> is not a model this key can address — it is printed as you asked for,
+      and a request naming it gets this key's own refusal. Choose one from the list below.
+    </div>
+  {% endif %}
+
   <h2>Snippets</h2>
   {% for tool in tools %}
     <h3>{{ tool.label }}</h3>
@@ -31,6 +41,41 @@
       <input name="base_url" placeholder="{{ base_url }}"
              value="{{ request.query_params.get('base_url') or '' }}">
     </label>
+    {% if catalog %}
+      <label>Model to bake into the snippets
+        <select name="model">
+          {% for m in catalog %}
+            <option value="{{ m.public_id }}"{% if m.public_id == model %} selected{% endif %}>
+              {{ m.public_id }}{% if m.name and m.name != m.public_id %} — {{ m.name }}{% endif %}{% if m.context %} · {{ m.context }} context{% endif %}
+            </option>
+          {% endfor %}
+        </select>
+        <small class="hint">
+          {{ catalog | length }} model{{ 's' if catalog | length != 1 else '' }} this key can route to —
+          the same list <code>GET {{ base_url }}/v1/models</code> answers for it, so an id here is an id
+          the key resolves rather than one it 404s on (#350). It is the key's set, not yours: viewing
+          someone else's key offers what <em>that</em> credential reaches.
+        </small>
+      </label>
+    {% else %}
+      <p class="hint">
+        This key routes to no models right now, so the snippets print the <code>MODEL_ID</code>
+        placeholder. A key reaches what its owner owns or has been shared (#10.3); nothing live qualifies
+        for it at the moment.
+      </p>
+    {% endif %}
+    <label><input type="checkbox" name="include_models" value="1"
+                  {% if include_models %}checked{% endif %}>
+      Write this key's model ids into OpenCode's <code>models</code> block</label>
+    <small class="hint">
+      OpenCode discovers nothing for a custom OpenAI-compatible provider, so that block is the only thing
+      its picker can offer — without it a pasted <code>opencode.json</code> connects but lists no models
+      (#350). Off by default: the snippets stay exactly as #123 wrote them until you ask for the list.
+      The flags come from the router's own capability verdict (#64), and a capability nobody reported is
+      left out rather than written <code>false</code>. The window size is deliberately omitted —
+      OpenCode's <code>limit</code> needs both a context and an output figure, and no engine reports its
+      maximum output, so a half-filled <code>limit</code> would drop the model from the picker entirely.
+    </small>
     <label><input type="checkbox" name="include_params" value="1"
                   {% if include_params %}checked{% endif %}>
       Include this model's pinned generation params in snippets that support them</label>

@@ -1074,7 +1074,7 @@ grantee, or anyone when shared), `PATCH /admin/api/v1/virtual/{profile_id}`,
 
 **Client keys** — `POST /admin/api/v1/keys`, `GET /admin/api/v1/keys`,
 `DELETE /admin/api/v1/keys/{key_id}` (revokes rather than deletes, 204),
-`GET /admin/api/v1/keys/{key_id}/snippets` (#123's ready-to-paste client configs)
+`GET /admin/api/v1/keys/{key_id}/snippets` (#123's ready-to-paste client configs, #350's model list)
 
 **Admin API tokens** — `GET /admin/api/v1/tokens`, `POST /admin/api/v1/tokens`,
 `DELETE /admin/api/v1/tokens/{token_id}`
@@ -1132,14 +1132,27 @@ answers `restore_skipped` — see §6a)
   the process-local key cache so the key stops authenticating on the acting worker at once
   (`admin/keys.py:141-154`). `RequestLog` rows keep their attribution, which is why per-key analytics
   survive — the same FK is why `scripts/loadtest/mint_key` revokes rather than deletes.
-- `GET /keys/{id}/snippets` → ready-to-paste client configs for OpenCode, Codex, Claude Code,
-  Open WebUI and a generic OpenAI-compatible block (`?base_url=`, `?model=` optional); the
+- `GET /keys/{id}/snippets` → ready-to-paste client configs for OpenCode (both its `provider` shape
+  and OpenCode 2's `providers`/`package`/`settings` shape), Codex, Claude Code, Open WebUI and a
+  generic OpenAI-compatible block (`?base_url=`, `?model=` optional); the
   snippets reference the key only as `$LLM_ROUTER_API_KEY`, never the secret. `?include_params=1`
   (#151) also embeds the baked model's pinned generation params (#150 store) where the tool
   carries per-model options — OpenCode `models.<id>.options`, Codex `model_max_output_tokens` /
   `model_reasoning_effort` (other params as a comment, since unknown config.toml keys break
   Codex), and the example request body; off by default, and models without pinned params render
-  identically. Page equivalent: the **Config** link on each active key row (#123).
+  identically. `?include_models=1` (#350) writes the ids this key can address into both OpenCode
+  cards' `models` map — OpenCode discovers nothing for a custom OpenAI-compatible provider, so that
+  map is all its picker has to offer — each entry carrying the router's own capability verdict (#64),
+  with an unreported flag omitted rather than written `false` because OpenCode turns a model's tools
+  and attachments off on a `false`. The context window is deliberately **not** emitted as `limit`:
+  OpenCode's `limit` wants both `context` and `output`, no engine reports its maximum output, and
+  measured on OpenCode 2.1.4 a half-filled `limit` drops the model from the picker entirely. That
+  catalog is the key's, not the caller's — `authorized_servers` → `advertised_entries` at the OpenAI
+  door, the same read `GET /v1/models` makes for the credential (#238) — and it decides
+  `include_params` scope too: a model on a server merely *shared* to the key's owner gets its pins,
+  and a private key stays inside its owner's servers (§6.5). With neither option the snippets are
+  byte-identical to #123's. Page equivalent: the **Config** link on each active key row (#123), whose
+  Options card offers a model dropdown over that catalog and names an id printed outside it.
 
 ### Virtual profiles (`/virtual`)
 - `POST /virtual` `{name, strategy(any|best|fastest|custom), entries:[model ids], share_scope, share_user_ids}`.
