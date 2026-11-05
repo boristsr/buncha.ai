@@ -12,6 +12,13 @@ sticky/burst phases drive them with a two-item batch `input`), and only an empty
 `retry_after_max` is waited out and re-issued ONCE; only the final outcome books cool-off/stats, so
 a deferral a compliant client honored never counts as a phase failure (hint above the cap, or
 `retry_after_max=0`, keeps the pre-#182 book-immediately behavior).
+
+#363 adds the phase-shape contract: `--pool-phase` makes the batch phase SHARED by a unit's workers
+(one resident model per pool or lane, one switch per phase boundary rather than per worker),
+`--phase-seconds` ends a phase on the clock so a slow engine still moves between models while the
+request-count budget never fires (the request form stays the default, so seeded runs stay comparable),
+and `engine_model_changes` counts `serving_model` changes read from the analytics snapshot so a report
+saying `model_switches=0` cannot be read as "the machine was steady".
 """
 from __future__ import annotations
 
@@ -104,6 +111,22 @@ class _BlipSampler(_StubSampler):
         raise RuntimeError("admin api unreachable")
 
 
+class _SwitchingSampler(_StubSampler):
+    """Analytics rows whose `serving_model` rotates (#363): the machine swapped between checkpoints
+    even though the client never switched — exactly the report/ledger mismatch that hid the
+    2026-11-05 churn (99 transitions behind a report claiming `model_switches=0`)."""
+
+    def __init__(self, rows: list[dict], models: list[str]) -> None:
+        super().__init__(rows)
+        self._models = models
+
+    async def snapshot(self) -> list[dict]:
+        rows = await super().snapshot()
+        if rows:
+            rows[0]["serving_model"] = self._models[(self.snapshots - 1) % len(self._models)]
+        return rows
+
+
 class _HintedClient(_StubClient):
     """Refusal-with-Retry-After stub (#182): models in `always` 503 with the hint on every call;
     on the other models only the FIRST call refuses — the re-issue answers 200."""
@@ -185,6 +208,13 @@ def test_batchsoak_parser_flags():
     assert args.warm_up is False and args.weighted is False and args.burst_every == 0.0
     assert args.retry_after_max == 0.0  # #182: 0 restores the pre-#182 book-every-refusal client
     assert args.json_out == "/tmp/opencode/bs.jsonl"
+
+    # #363: both default to today's shape, so an existing run script draws the same run it drew before.
+    assert args.pool_phase is False and args.phase_seconds == 0.0
+    args = _build_parser().parse_args(
+        ["batchsoak", "--api-key", "k", "--pool-phase", "--phase-seconds", "120"]
+    )
+    assert args.pool_phase is True and args.phase_seconds == 120.0
 
 
 # --------------------------------------------------------------------------- warm-up + sticky
@@ -444,3 +474,127 @@ async def test_batchsoak_retry_after_max_zero_disables_the_deferral_path():
     assert client.tries[A.id] == final["sent"]  # no re-issues
     assert final["ok"] == final["sent"] - 1  # the refusal booked as a phase failure
     assert final["cool_off_events"] >= 1
+
+
+# --------------------------------------------------------------------------- #363: shared batch phase
+async def test_batchsoak_pool_phase_holds_one_model_for_every_worker(capsys):
+    """`--pool-phase`: the unit's workers serve ONE model and move together (#363).
+
+    Per-worker stickiness offers `concurrency` many models at once, which is what makes a
+    single-model-mode server swap on nearly every admission. Here the request trace must group into
+    phases at least the shared budget long, and one phase boundary must book exactly one switch —
+    not one per worker.
+    """
+    client = _StubClient(CHAT, slow=0.005)
+    sink = io.StringIO()
+    rc = await cmd_batchsoak(client, json_file=sink, **_kwargs(
+        duration=0.8, quiet=0.1, concurrency=3, pool_phase=True,
+        sticky_min=3, sticky_max=4, delay=0.01,
+    ))
+    assert rc == 0
+    out = capsys.readouterr().out
+    runs = _runs(_calls_of(client, "steady"))
+    assert len(runs) >= 2, runs  # the shared phase moved while the run was live
+    assert all(len(run) >= 3 for run in runs[:-1]), runs  # no worker jumped ahead of the phase
+    assert _final(out, "model_switches") == len(runs) - 1  # one switch per phase boundary
+    # The shape is recorded in the report, because it decides what every other number means.
+    assert _jsonl_final(sink)["phase"] == {"shared": True, "seconds": 0.0, "request_budget": [3, 4]}
+    assert "--pool-phase" in out  # header + final summary both state which shape ran
+
+
+async def test_batchsoak_pool_phase_moves_off_a_cooling_model_together(capsys):
+    """Cool-off forces the shared phase off a dying model (#94 × #363), not just the one worker."""
+    client = _StubClient([*CHAT, DEAD], fail_ids=(DEAD.id,), slow=0.005)
+    rc = await cmd_batchsoak(client, **_kwargs(
+        duration=1.0, quiet=0.1, concurrency=3, pool_phase=True,
+        sticky_min=1, sticky_max=1, cool_off=0.3, cool_off_after=1, delay=0.01,
+    ))
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert f"[cool-off] {DEAD.id}" in out
+    steady = _calls_of(client, "steady")
+    dead = sum(1 for mid in steady if mid == DEAD.id)
+    assert dead <= 3, steady  # the whole unit leaves; it does not hammer on three budgets
+    assert len(steady) - dead >= 5  # the live models kept being served
+    assert _final(out, "model_switches") >= 1
+
+
+async def test_batchsoak_phase_seconds_ends_a_phase_the_request_budget_never_reaches(capsys):
+    """The clock form (#363) end phases a slow engine can never complete in request counts.
+
+    The 2026-11-05 run asked for 30..60 requests per phase, served ~23 per worker in 1 200 s, and so
+    reported `model_switches=0` over a ledger with 99 model transitions. `sticky=100` reproduces that
+    "budget never fires" shape in miniature; `--phase-seconds` is what makes the phases end anyway.
+    """
+    client = _StubClient(CHAT, slow=0.05)
+    rc = await cmd_batchsoak(client, **_kwargs(
+        duration=0.9, quiet=0.1, concurrency=1, delay=0.0,
+        sticky_min=100, sticky_max=100, phase_seconds=0.15,
+    ))
+    assert rc == 0
+    out = capsys.readouterr().out
+    steady = _calls_of(client, "steady")
+    assert steady
+    assert len(_runs(steady)) >= 2, steady
+    assert _final(out, "model_switches") >= 1  # phases ended without reaching the request budget
+
+
+async def test_batchsoak_request_budget_is_still_the_default_shape(capsys):
+    """The regression guard for #363's "existing runs stay comparable": no flags, no clock phases.
+
+    Same slow-engine shape as the test above with `--phase-seconds` absent: the 100-request budget is
+    the only phase end, so nothing switches — the run a pre-#363 `--seed` script would have produced.
+    """
+    client = _StubClient(CHAT, slow=0.05)
+    rc = await cmd_batchsoak(client, **_kwargs(
+        duration=0.9, quiet=0.1, concurrency=1, delay=0.0, sticky_min=100, sticky_max=100,
+    ))
+    assert rc == 0
+    steady = _calls_of(client, "steady")
+    assert steady and _runs(steady) == [steady]  # one phase for the whole run
+    assert _final(capsys.readouterr().out, "model_switches") == 0
+
+
+async def test_batchsoak_pool_phase_on_the_clock_moves_the_whole_pool_together(capsys):
+    """`--pool-phase --phase-seconds`: one resident model per phase, the pool moving on the clock."""
+    client = _StubClient(CHAT, slow=0.02)
+    rc = await cmd_batchsoak(client, **_kwargs(
+        duration=0.8, quiet=0.1, concurrency=3, delay=0.0, pool_phase=True,
+        sticky_min=100, sticky_max=100, phase_seconds=0.2,
+    ))
+    assert rc == 0
+    out = capsys.readouterr().out
+    runs = _runs(_calls_of(client, "steady"))
+    assert len(runs) >= 2, runs  # the clock moved the pool although no worker reached 100 requests
+    assert all(len(run) >= 3 for run in runs[:-1]), runs  # three workers, one model at a time
+    assert _final(out, "model_switches") == len(runs) - 1
+
+
+# --------------------------------------------------------------------------- #363: the machine's counter
+async def test_batchsoak_counts_engine_model_changes_from_the_analytics_snapshot(capsys):
+    """`engine_model_changes` (#363): the machine's transitions, so `switches=0` cannot read as "no churn"."""
+    sampler = _SwitchingSampler(
+        [{"name": "srvA", "active": 1, "queued": 0, "serving_model": A.id,
+          "single_model_mode": True, "deleted": False}],
+        [A.id, B.id, C.id],
+    )
+    sink = io.StringIO()
+    rc = await cmd_batchsoak(_StubClient(CHAT, slow=0.005), sampler=sampler, json_file=sink,
+                             **_kwargs(duration=0.9, quiet=0.1, report_interval=0.15,
+                                       sticky_min=100, sticky_max=100))
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert _final(out, "engine_model_changes") >= 2  # A→B→C… across the checkpoints
+    assert _final(out, "model_switches") == 0  # the client offered ONE model throughout: the 2026-11-05 reading
+    assert "engine_model_changes=" in out  # rides the checkpoint line, not only the tail
+    assert _jsonl_final(sink)["engine_model_changes"] >= 2
+
+
+async def test_batchsoak_without_admin_token_does_not_report_an_unmeasured_zero(capsys):
+    """No `--admin-token` → no server-side counter printed: absence of a measurement is not a zero."""
+    sink = io.StringIO()
+    rc = await cmd_batchsoak(_StubClient(CHAT, slow=0.005), json_file=sink,
+                             **_kwargs(duration=0.5, quiet=0.1, report_interval=0.15))
+    assert rc == 0
+    assert "engine_model_changes=" not in capsys.readouterr().out
+    assert _jsonl_final(sink)["engine_model_changes"] == 0  # present for schema stability, and 0 like `servers`

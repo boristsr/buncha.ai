@@ -254,8 +254,10 @@ Run the full suite before committing; it is the contract for behaviour, copy, an
 
 Where the pytest suite pins *behaviour*, `scripts/loadtest` puts *load* on a live router: probe /
 stress / soak / batchsoak / features / reasoning / realtime against `/v1`, with reports that name
-the feature each run exercised, per-transport splits (#126), and an opt-in read-only admin-analytics
-attribution sample. It is how queue-stress findings like #104 are reproduced and how routing changes
+the feature each run exercised, per-transport splits (#126), an opt-in read-only admin-analytics
+attribution sample, and a selectable offered-load *shape* — per-worker stickiness (gate churn) vs one
+resident model per shared phase, which is the only shape a single-model fleet can reach 10 req/min on
+(#363). It is how queue-stress findings like #104 are reproduced and how routing changes
 get verified against a real fleet. Load profiles, the full flag reference, metric interpretation,
 requestlog reconciliation, and a worked queue-stress example live in
 [`scripts/loadtest/README.md`](../scripts/loadtest/README.md); AGENTS.md links it too.

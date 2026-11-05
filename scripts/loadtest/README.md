@@ -18,6 +18,11 @@ name the feature each run exercised**. It is built for two jobs from the dev-app
   (unqualified) id as well as the advertised namespaced one and reports the two separately, and
   `--fair-server` gives each server an equal number of workers instead of letting the advertised id
   count decide who gets loaded.
+- **#363 — offered-load *shape*:** `batchsoak --pool-phase` keeps **one** model resident per pool/lane
+  for a whole phase (with `--phase-seconds`, a clock-driven one), which is the batch shape a
+  `single_model_mode` engine can reach 10 req/min on; the default per-worker stickiness measures gate
+  **churn** instead. Sampled runs also print `engine_model_changes` — the machine's own model
+  transitions — so a report cannot read `model_switches=0` as "the engine never swapped".
 - **#101 — realtime sessions:** a **realtime** mode that drives the router's WebSocket
   `/v1/realtime` turn protocol (#100) — open/close, concurrent sessions, sustained load with
   reconnects — and lines realtime sessions up against plain-HTTP and SSE request styles.
@@ -79,7 +84,7 @@ API instead: `POST /admin/api/v1/keys` (`{"name": …, "priority": "high"}`, key
 | `random` | N iterations, each picks a uniformly random advertised model | sequential |
 | `stress` | N requests capped to `--concurrency` in-flight over one shared connection pool | burst |
 | `soak`   | Continuous load for `--duration` seconds with periodic stability summaries | sustained |
-| `batchsoak` | Sticky-model soak for single-model-mode servers: warm-up, batch-affinity phases, periodic gate-collision bursts, quiet drain, opt-in attribution | sustained sticky + periodic bursts |
+| `batchsoak` | Sticky-model soak for single-model-mode servers: warm-up, batch-affinity phases (per worker, or shared across the pool/lane with `--pool-phase`, #363), periodic gate-collision bursts, quiet drain, opt-in attribution | sustained sticky + periodic bursts |
 | `features` | Single-feature matrix: short / long / image / tools / queue, on both transports | 1-per-model or N-at-one-model |
 | `reasoning` | Reasoning-effort comparison: same question × each effort, per model, both transports | 1 baseline + 1-per-effort-per-model |
 | `realtime` | Realtime websocket sessions on `/v1/realtime`: style comparison, concurrent sessions, sustained sessions + reconnects | 1-per-model-per-style, N-at-one-model, held sessions |
@@ -170,6 +175,10 @@ Batchsoak: `--duration SECONDS` (default 3600 = 1h)  `--concurrency N` (default 
           `--seed N` (#250): fix the random picks — see "Repeating a run" below
           `--delay SECONDS` (default 6, per-worker floor)  `--jitter SECONDS` (default 4 added at random)
           `--sticky-min/--sticky-max N` (default 15..28 requests per model phase)  `--max-tokens N` (default 24)
+          `--pool-phase` (#363): ONE model per pool/lane at a time, all its workers moving together —
+          the batch shape a single-model server can reach 10 req/min on; see "Batch-affinity soak" below
+          `--phase-seconds SECONDS` (#363): end a phase on the clock instead of on the request budget
+          (0 = default, the request-count form, so existing `--seed` runs stay comparable)
           `--no-warmup`  `--burst-every SECONDS` (default 300; 0 disables)  `--burst-k N` (default 4)
           `--quiet SECONDS` (default 30)  `--drain-grace SECONDS` (default 120)  `--no-weight`
           `--report-interval SECONDS` (default 30, same as Soak)
@@ -466,8 +475,10 @@ The two extremes have both been measured: switch every request (uniform soak —
 never switch (B5's single-model pin — clean queue/priority signal, but the engines never swap).
 For realistic engine load go between them **on `batchsoak`, which owns the sticky flags**:
 `--sticky-min 1 --sticky-max 100` — each worker stays on one model for a random 1–100 requests, then
-switches to a *different* model (the re-pick excludes the current one, `batchsoak.py:405-411`, so every
-phase end is a real swap). Start chat-only (`--filter <chat
+switches to a *different* model (the re-pick excludes the current one, so every phase end is a real
+swap). To measure **throughput** rather than churn on a `single_model_mode` machine, make the phase
+**shared**: `--pool-phase` (add `--phase-seconds` and `--burst-every 0`, #363) — see "Churn or
+throughput?" below. Start chat-only (`--filter <chat
 family>`) before adding embeddings to the churn pool, and calibrate prompt/`--max-tokens` so the
 engines actually generate — B5's hello prompt made oMLX answer in ~1.4 completion tokens, which
 measures dispatch, not the engine.
@@ -481,6 +492,8 @@ measures dispatch, not the engine.
 | Routing & failover behaviour | `stress`, or `batchsoak --stream-pct 50`, over a warm `--filter` set | pre-first-byte rescues, per-attempt requestlog rows (#104), per-transport split (#126) |
 | Bare-id resolution coverage | `stress --bare-pct 50` (or `batchsoak --bare-pct 50`) over a surface where one id exists on two servers | multi-candidate scoring, profile-by-bare-name, engine ids containing a slash — split per form (#200) |
 | Balanced fleet load | `batchsoak --fair-server` (or `--per-server-concurrency N`) | every server offered the same load regardless of its id count, plus each lane's requests/latency/faults and `workers/max_concurrent` (#200). Keep the default `--lane-pin qualified`: a bare id cannot pin a server |
+| Single-model **throughput** (the 10–60 req/min band) | `batchsoak --pool-phase --phase-seconds 120 --burst-every 0 --filter <server>` | one resident model per shared phase: the gate stays open and every slot has work (#363). This is the shape #333's cooldown and #312's replication rule have to be judged on — per-worker stickiness measures gate *churn* instead |
+| Single-model **churn** (gate + swap behaviour) | `batchsoak --sticky-min 1 --sticky-max 100` (no `--pool-phase`), bursts on | the collision-heavy shape: N workers offer N models, so swaps, deferrals and refusals are the measurement (#333, #98) |
 | Bare-id placement under equal offered load | `batchsoak --fair-server --bare-pct 50 --lane-pin bare` | where the router puts each lane's bare load — read `by_model` and the requestlog's `server_id` per lane; a two-candidate id landing almost entirely on one server is the multi-candidate scoring finding, not lane leakage (#200) |
 | Feature breadth | `features` / `reasoning` / `realtime` | capability matrices and comparison tables — deliberately *not* load |
 
@@ -551,9 +564,12 @@ The client report and `RequestLog` are two views of one ledger. The rules that m
   request it finished serving after the client left.
 - **Two swap counts, and they are not the same measurement.** The report's `model_switches`
   (`batchsoak`/`soak`) counts what *this client's own workers* switched to: stickiness is per worker
-  (`batchsoak.py:505`), so with several workers a single-model engine can be re-loading on nearly
-  every admission while the client still reports `model_switches: 0` — 2026-11-05 measured 99 model
-  transitions between served rows against a report claiming zero. #333's router-side
+  unless `--pool-phase` makes it per pool/lane (#363), so with several workers a single-model engine can
+  be re-loading on nearly every admission while the client still reports `model_switches: 0` —
+  2026-11-05 measured 99 model transitions between served rows against a report claiming zero. With
+  `--admin-token` the checkpoint counter `engine_model_changes` (#363) counts a server's `serving_model`
+  changing between snapshots: the machine's side, sampled once per `--report-interval` so it is a
+  **lower bound** rather than the ledger's total. #333's router-side
   `swaps_in_window`/`swap_refusals` (the `[servers]` checkpoint line, and `GET
   /admin/api/v1/analytics/live`) count swaps the router actually caused, which is the number the
   cooldown's caps are enforced against; the ledger's `model_swap_cooldown` rows are its refusals.
@@ -661,6 +677,19 @@ the gate path instead of randomizing it away:
   `--sticky-min..--sticky-max` requests (default 15..28 — enough requests to batch a served model),
   then switching. Every switch is a deliberate collision with the gate: watch the switch-side
   requests' queue wait and `queue_events` growth.
+- **Shared batch phase (`--pool-phase`, #363)** — the phase becomes **shared** rather than per-worker:
+  the whole pool, or with `--fair-server` each lane, serves **one model at a time** and moves to the
+  next model together when the phase ends. That is the shape a `single_model_mode` engine batches — the
+  model gate (#98) stays open, every slot has work, and the fleet can reach the 10–60 req/min band.
+  Without the flag this mode measures gate **churn** (#333's subject), not **throughput** (#312/#321's):
+  N workers offer N models at every instant, so the machine swaps on nearly every admission. The header
+  and the final summary print which shape ran, and `--json-out` records it as `phase`.
+- **Phase length on the clock (`--phase-seconds SECONDS`, #363)** — the phase budget is normally
+  `--sticky-min..--sticky-max` requests (per worker, or per shared phase). A request budget cannot end
+  when throughput is the thing being measured: the 2026-11-05 run asked for 30..60 requests per worker,
+  served ~23 in 1 200 s, so **no phase ever ended** and the report printed `model_switches=0` while the
+  ledger recorded 99 model transitions. A seconds phase ends on the clock at any throughput; 0 (the
+  default) keeps the request-count form, so existing `--seed` runs (#250) stay comparable.
 - **Warm-up sweep** (`--no-warmup` skips it) — one sequential one-token request per pool model
   *before* the timed phase. A freshly (re)booted engine **refuses connections while it cold-loads**
   (its HTTP listener stalls until the load completes); without warm-up that churn pollutes the
@@ -670,7 +699,9 @@ the gate path instead of randomizing it away:
   requests (default 4) land **concurrently on distinct models**: some hit the batch-affinity gate,
   some defer in the queue, some reach the queue cap. In this mode queue events during bursts are
   the **intended signal** (like `features`' queue mode) — what matters is that *steady* requests
-  avoid them and that bursts drain.
+  avoid them and that bursts drain. Under `--pool-phase` a burst is by construction a foreign grab, so
+  it ends the resident phase: keep bursts for the queue-caps measurement and use `--burst-every 0`
+  when the question is throughput (#363).
 - **Size-weighted picks** — the size hint in the model id weights picks (`<=3B` ×3, mid ×2,
   `>=20B` ×1; `--no-weight` for uniform): heavier models serve and drain slower, so a uniform pool
   would over-serve them. The pool is every model the key advertises (chat **and** embeddings, each
@@ -685,7 +716,11 @@ the gate path instead of randomizing it away:
   sample the **read-only** admin snapshot `GET /admin/api/v1/analytics/live` at every checkpoint
   and print a `[servers]` line with each server's `active / queued / serving / single_model` state.
   `queue_episodes` counts checkpoints where any server was queueing — direct server-side evidence
-  that the deferral path was active under this load. A failed admin fetch prints
+  that the deferral path was active under this load. The same samples drive `engine_model_changes`
+  (#363): how often a server's `serving_model` differed from the previous checkpoint, i.e. the
+  **machine's** transitions, sampled once per `--report-interval` and therefore a LOWER bound. It rides
+  beside `model_switches` because that client counter can read 0 while the ledger records a swap per
+  admission. A failed admin fetch prints
   `[attribution blip]` and never disturbs the load half. Without the token the run is purely
   client-side like every other mode.
 - **Machine-readable output** — `--json-out stats.jsonl` appends one JSON line per checkpoint (sent/ok,
@@ -693,7 +728,10 @@ the gate path instead of randomizing it away:
   counters, per-server live snapshot when sampled) for post-run analysis; `--out` stays the
   human-readable report tee. Checkpoint-line schema: `t`, `sent`, `ok`, `by_status`, `by_model`,
   `lat_ms_p50/p95/p99`, `model_switches`, `queue_episodes`, `cool_off_events`,
-  `stall_guard_trips`, `retry_after_waits`/`retry_after_recovered` (#182), `by_fault` (#134: the fault-bucket ledger at that checkpoint — `availability`/
+  `stall_guard_trips`, `engine_model_changes` (#363: the machine's `serving_model` transitions — 0
+  without `--admin-token`, like `servers`), `phase` (#363: `shared`/`seconds`/`request_budget`, i.e.
+  which shape ran — the field that says whether the run's numbers are churn or throughput),
+  `retry_after_waits`/`retry_after_recovered` (#182), `by_fault` (#134: the fault-bucket ledger at that checkpoint — `availability`/
   `engine`/`transport`/…), `transport` (#126: the `json`/`stream` buckets, each `sent`/`ok`/
   `by_status`/`by_error`/`by_fault`/`lat_ms_p50/p95`, plus `ttfb_ms_p50/p95` on `stream`), `forms`
   (#200: the same shape split by id form — `bare`/`qualified`), `lanes` (#200: the same shape per
@@ -763,10 +801,60 @@ uv run python -m scripts.loadtest batchsoak --key-file /tmp/lr_key.txt \
   --out /tmp/opencode/fair-bare.txt --json-out /tmp/opencode/fair-bare.jsonl
 ```
 
+### Churn or throughput? The flag that decides what a batchsoak measures (#363)
+
+The same flags measure two different things, and the difference is `--pool-phase`. This pair from
+2026-11-05 on `2080ti` (server id 9: **2 slots**, `single_model_mode`, 13 advertised models, all
+starting unloaded) is the worked example of why it matters — the run was built to reach the 10–60
+req/min band and could not:
+
+```bash
+# per-worker stickiness (today's default): 5 workers → 5 models offered at every instant
+uv run python -m scripts.loadtest batchsoak --key-file /tmp/lr_key.txt --admin-token "$ADMIN_TOKEN" \
+  --concurrency 5 --duration 1200 --seed 5150 --sticky-min 30 --sticky-max 60 --delay 2 --jitter 2 \
+  --timeout 120 --max-tokens 96 --burst-every 400 --burst-k 3 --cool-off 0 --failfast-after 100000 \
+  --out /tmp/opencode/bs-steady.txt --json-out /tmp/opencode/bs-steady.jsonl
+```
+
+| What the client reported | What the ledger recorded |
+| --- | --- |
+| `model_switches=0` — no worker ever reached its 30-request budget (~23 completed in 1 200 s) | **99 of 111** consecutive served rows were on a **different** model |
+| 98 served of 117 (83.8 %), 18 `504 queue_timeout`, 1 `ReadTimeout` | ≈**5 req/min**, under the 10/min floor at every worker count tried |
+| — | `warm_gate_ms` p50 **7.7 s** against engine `latency_ms` p50 **3.7 s**: a swap costs ~2× the generation it serves |
+| — | `queue_wait_ms` p50 **40 s** while slot utilisation was ≈**50 %** of the machine's two slots |
+
+Read together, those say the router was not slow — it was **shuffled**. Five workers sticky on five
+models keep the model gate (#98) closed for foreign grabs, so requests queued behind a resident model
+that had no work while the second slot sat idle. The ceiling was therefore one effective slot
+(60 s ÷ the 13.2 s mean hold ≈ 4.6 req/min) instead of the ~9 req/min two slots would give, and no
+worker count reached 10.
+
+The shape that removes both halves of the cost is the shared phase:
+
+```bash
+# batch-shaped load: one resident model per phase, phases on the clock, collision bursts off
+uv run python -m scripts.loadtest batchsoak --key-file /tmp/lr_key.txt --admin-token "$ADMIN_TOKEN" \
+  --pool-phase --phase-seconds 120 --burst-every 0 --concurrency 2 --duration 1200 --seed 5150 \
+  --delay 1 --timeout 120 --max-tokens 96 --cool-off 0 --failfast-after 100000 \
+  --out /tmp/opencode/bs-poolphase.txt --json-out /tmp/opencode/bs-poolphase.jsonl
+```
+
+One model resident for a whole phase keeps the gate open, makes the second slot usable, and should let
+the mean hold fall toward the engine's own ~4 s — arithmetic for roughly 30 req/min on that machine,
+**not yet a measurement**: this is the run #333's cooldown pass and #312's replication rule must be
+reported on, and until it is quoted the only measured numbers here are the default shape's. Keep
+`--burst-every 0` for the throughput question (a burst is by construction a foreign grab, so it ends
+the phase) and turn bursts back on for the queue-caps question, where the refusals are the point.
+
+`--fair-server` composes with both: with lanes, `--pool-phase` gives **each server** one resident model
+at a time, which is what a mixed fleet needs — 2080ti batch-shaped while another machine is loaded by
+its own lane's phase.
+
 Cool-off and fail-fast hardening behave exactly as in `soak` (#94, #134 — including the escalating
 cool-off windows and the 70 s fail-fast cap), with one batchsoak-specific twist: a sticky worker on a
-dying model is **forced off it immediately** once the model cools off, so a phase can never spend its
-whole request budget hammering a dead engine.
+dying model is **forced off it immediately** once the model cools off (with `--pool-phase` the whole
+shared phase moves off it instead, #363), so a phase can never spend its whole request budget
+hammering a dead engine.
 
 ```bash
 # one-hour batch-affinity soak over a live single-model-mode fleet, with server attribution

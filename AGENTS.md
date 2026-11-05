@@ -83,6 +83,7 @@ Pick the mode by the question being asked, not by how hard you want to push:
 | How does the router admit, queue and fail over? | `stress` with `--concurrency` **above** the summed `max_concurrent` of the fleet | the refusals are the measurement: `503 queue_full` vs `504 queue_timeout`, `queue_events` |
 | Is a warm fleet stable over time? | `soak --filter <family> --concurrency 4 --delay 0.5 --duration 3600` | steady-state drift: reconnects, late-run 5xx, `max_consecutive_failures` |
 | Does a single-model-mode server survive real engine churn? | `batchsoak` (`--sticky-min 1 --sticky-max 100` for medium churn, `--fair-server` for equal offered load) | sticky same-model phases are the shape these engines want; a uniform `soak` over all their models spends the run cold-loading (`--delay` is the rate limiter, not a cosmetic pause) |
+| Can a single-model fleet reach the 10–60 req/min band? | `batchsoak --pool-phase --phase-seconds 120 --burst-every 0` (#363) | per-worker stickiness offers N models at once, so a `single_model_mode` machine swaps on nearly every admission and caps near 5 req/min at any worker count; one resident model per shared phase keeps the model gate open and every slot busy. With `--admin-token`, `engine_model_changes` is the machine's side of the churn — the client's `model_switches` can read 0 over a ledger full of transitions |
 
 - **Match client patience to the router's queue.** `--timeout` must stay **above**
   `queue_wait_timeout_s` (default 60 s) so an oversubscribed fleet produces the router's own

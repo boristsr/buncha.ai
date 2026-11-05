@@ -193,8 +193,9 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_batch = sub.add_parser(
         "batchsoak", parents=[common],
-        help="batch-affinity soak for single-model-mode servers: sticky model phases, warm-up sweep, "
-             "periodic gate-collision bursts, quiet drain, opt-in per-server attribution",
+        help="batch-affinity soak for single-model-mode servers: sticky model phases (per worker, or "
+             "shared across the pool/lane with --pool-phase), warm-up sweep, periodic gate-collision "
+             "bursts, quiet drain, opt-in per-server attribution",
     )
     _add_seed(p_batch)
     p_batch.add_argument("--duration", type=float, default=3600.0, help="seconds to keep loading (default 1h)")
@@ -224,6 +225,21 @@ def _build_parser() -> argparse.ArgumentParser:
     p_batch.add_argument("--jitter", type=float, default=4.0, help="extra random 0..jitter seconds on the delay")
     p_batch.add_argument("--sticky-min", type=int, default=15, help="requests per model phase (minimum)")
     p_batch.add_argument("--sticky-max", type=int, default=28, help="requests per model phase (maximum)")
+    p_batch.add_argument(
+        "--pool-phase", action="store_true",
+        help="shared batch phase (#363): the whole pool — or, with --fair-server, each lane — serves ONE "
+             "model at a time and moves to the next model together when the phase ends. The shape a "
+             "single_model_mode engine batches, and the only way such a fleet reaches 10 req/min; the "
+             "default sticks each worker on its own model, which offers N models at once and measures "
+             "gate churn (#333's subject) rather than throughput (#312/#321's)",
+    )
+    p_batch.add_argument(
+        "--phase-seconds", type=float, default=0.0, metavar="S",
+        help="end a phase after S seconds instead of after --sticky-min..--sticky-max requests (#363). "
+             "A request budget cannot end when throughput is what is measured — a slow engine never "
+             "completes the budget, so the report says model_switches=0 over continuous swapping. "
+             "0 (default) keeps the request-count form, so existing --seed runs stay comparable",
+    )
     p_batch.add_argument("--max-tokens", type=int, default=24, help="output cap for steady/burst requests")
     p_batch.add_argument(
         "--no-warmup", dest="warm_up", action="store_false",
@@ -397,7 +413,7 @@ async def _dispatch(client: RouterClient, args: argparse.Namespace, json_file: A
             stream_pct=args.stream_pct, bare_pct=args.bare_pct,
             retry_after_max=args.retry_after_max,
             per_server_concurrency=args.per_server_concurrency, lane_pin=args.lane_pin,
-            seed=args.seed,
+            seed=args.seed, pool_phase=args.pool_phase, phase_seconds=args.phase_seconds,
         )
     return 2
 

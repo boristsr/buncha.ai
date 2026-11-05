@@ -8,6 +8,17 @@ such engines want to be driven, and measures the gate paths deliberately:
 - `--concurrency` steady workers, each sticky on ONE advertised model for
   `--sticky-min..--sticky-max` requests (batch affinity), then switching — every switch
   exercises the deferral + drain path instead of randomizing it away.
+- `--pool-phase` (#363) makes the phase **shared** rather than per-worker: the whole pool — or, with
+  `--fair-server`, each lane — serves ONE model at a time and moves together when the phase ends. That
+  is the shape a `single_model_mode` engine actually batches, and the only shape on which such a fleet
+  can reach the 10–60 req/min band: the default offers N workers' worth of N different models at every
+  instant, so the machine swaps on nearly every admission and measures gate CHURN (#333's subject)
+  rather than throughput (#312/#321's).
+- `--phase-seconds N` (#363) ends a phase on the clock instead of on a request count, in either shape.
+  A request budget cannot end when throughput is the thing being measured — the 2026-11-05 run asked
+  for 30..60 requests per worker, served ~23 in 1 200 s, so no phase ever ended and the report printed
+  `model_switches=0` while the ledger recorded 99 model transitions. 0 (the default) keeps the
+  request-count form, so existing `--seed` runs (#250) stay comparable.
 - a sequential warm-up sweep (`--no-warmup` skips it) loads every pool model once before the
   timed run starts: a freshly (re)booted LM Studio / oMLX refuses connections while it
   cold-loads, and that churn must not pollute the soak's steady-state stats.
@@ -28,7 +39,9 @@ such engines want to be driven, and measures the gate paths deliberately:
 - per-server attribution (#93): with `--admin-token` the tool samples the read-only admin
   analytics snapshot (`GET /admin/api/v1/analytics/live`) at every checkpoint and reports each
   server's active/queued/serving_model, counting `queue_episodes` — checkpoints where any
-  server was queueing. Without the token the run is client-side only.
+  server was queueing — and `engine_model_changes` (#363): changes of `serving_model` between
+  checkpoints, i.e. the machine's side of the churn the client's `model_switches` may deny.
+  Without the token the run is client-side only.
 - a quiet drain (`--quiet`) stops issuing before the deadline and waits for in-flight requests
   to land (`--drain-grace` bounds the wait): a cancelled client request still burns engine time
   behind the router, so a clean soak drains rather than severs. `drain_abandoned=0` is what a
@@ -138,6 +151,47 @@ class Lane:
     targets: list[ModelSpec]
 
 
+@dataclass
+class _BatchPhase:
+    """A model shared by every worker of one unit (#363): the pool, or one fairness lane.
+
+    Per-worker stickiness offers N models at once, so a `single_model_mode` server (#98, #255) swaps on
+    nearly every admission — 2026-11-05 measured 99 transitions between served rows while the report
+    said `model_switches=0`, at ~5 req/min on a two-slot machine. A shared phase is the batch shape
+    those engines want: one model resident, the gate open, every slot with work.
+
+    The budget is the unit's *steady* request count (`--sticky-min..--sticky-max`) unless
+    `--phase-seconds` asks for a clock-driven phase — a request budget cannot end when throughput is
+    what is being measured, and bursts deliberately do not consume it. `pending_book` carries #148's
+    rule into the shared shape: a phase change is counted as a switch only once a request has actually
+    landed on the new model, so a phase ending at the quiet edge books nothing phantom.
+    """
+
+    model: ModelSpec | None
+    budget: int
+    deadline: float | None
+    issued: int = 0
+    pending_book: bool = False
+
+
+def _phase_note(pool_phase: bool, lane_mode: bool, phase_seconds: float,
+                sticky_min: int, sticky_max: int) -> str:
+    """The header's phase-shape line (#363): who holds a model, for how long, and what that measures.
+
+    A report read against the ledger needs to say which of the two shapes ran — the same flags produce
+    a churn measurement or a throughput measurement depending on this flag alone.
+    """
+    unit = "each fairness lane" if lane_mode else "the whole pool"
+    shape = (f"{unit} serves ONE model at a time and moves together (--pool-phase, #363): batch-shaped "
+             "load, the shape a single-model fleet can reach 10 req/min on" if pool_phase else
+             "each worker sticks on its own model, so a single-model server is offered one model per "
+             "worker and swaps on nearly every admission — this run measures gate churn (#333's "
+             "subject), not throughput; pass --pool-phase for the batch shape (#363)")
+    budget = (f"{phase_seconds:.0f}s (clock-driven, --phase-seconds)" if phase_seconds > 0
+              else f"{sticky_min}..{sticky_max} requests")
+    return f"{shape}; the phase lasts {budget}"
+
+
 def build_lanes(models: list[ModelSpec]) -> list[Lane]:
     """One lane per server, so offered load stops tracking the advertised id count (#200).
 
@@ -227,7 +281,7 @@ async def cmd_batchsoak(
     sampler: object | None = None, json_file: Any | None = None,
     stream_pct: float | None = None, bare_pct: float | None = None,
     retry_after_max: float = 30.0, per_server_concurrency: int = 0, lane_pin: str = "qualified",
-    seed: int | None = None,
+    seed: int | None = None, pool_phase: bool = False, phase_seconds: float = 0.0,
 ) -> int:
     try:
         models = _select(await client.list_models(), model_filter)
@@ -268,6 +322,13 @@ async def cmd_batchsoak(
         f"({len(pool_models) - embed_n} chat, {embed_n} embedding), {workers_total} sticky worker(s)"
         f"{f' in {len(lanes)} fairness lane(s)' if lanes else ''}, {duration:.0f}s",
         ["batch affinity on single-model-mode servers (sticky model phases, #98)",
+         # #363: the same flags measure two different things depending on this flag alone, so the
+         # header says which one this run is — a report a reader will reconcile against the ledger.
+         ("shared batch phase (#363): one resident model per unit, so the model gate stays open and "
+          "every slot has work — the shape a single-model fleet can reach 10 req/min on" if pool_phase
+          else "per-worker stickiness (#93's shape): N workers offer N models at once, so a "
+               "single-model server swaps on nearly every admission and this run measures gate churn "
+               "(#333's subject), not throughput (#312/#321's) — pass --pool-phase for batch shape"),
          "model-gate deferral + drain (every phase switch is a collision)",
          "queue caps under periodic bursts (503 queue_full / 504 queue_timeout = intended signal)",
          "connection stability over a long run (keep-alive, latency/error drift)",
@@ -294,14 +355,24 @@ async def cmd_batchsoak(
           "this mode exists to remove; pass --fair-server for per-server fairness)"],
         [_seed_note(seed),  # #250: the number another run needs to draw the same picks
          "warm-up: one sequential request per model before the timed phase (skipped with --no-warmup)",
-         f"each worker stays on one model for {sticky_min}..{sticky_max} requests, then switches",
+         _phase_note(pool_phase, bool(lanes), phase_seconds, sticky_min, sticky_max),
          f"burst of {burst_k} concurrent requests on distinct models every {burst_every:.0f}s "
-         "(0 disables), colliding with whatever is served",
+         "(0 disables), colliding with whatever is served"
+         # #363: in a shared phase a burst is by construction a foreign grab, so it ends the resident
+         # model; a run measuring throughput must not fire them, a run measuring admission under
+         # collision should keep them and read the queue events rather than the throughput.
+         + ("" if burst_every <= 0 else
+            "; with --pool-phase every burst grabs a foreign model and ends the phase, so measure "
+            "throughput with --burst-every 0 and keep bursts for the queue-caps measurement (#363)"
+            if pool_phase else ""),
          f"quiet drain: issuing stops {quiet:.0f}s before the deadline; in-flight requests land "
          f"(grace {drain_grace:.0f}s) instead of being cancelled",
          "model picks are size-weighted by id hint" + (" (uniform with --no-weight)" if weighted else ""),
-         "admin analytics sampled at every checkpoint" if sampler is not None
-         else "admin analytics NOT sampled (pass --admin-token for per-server attribution)",
+         "admin analytics sampled at every checkpoint: queue_episodes + engine_model_changes (#363)"
+         if sampler is not None
+         else "admin analytics NOT sampled (pass --admin-token for per-server attribution — and for "
+              "engine_model_changes, the machine's own model transitions, which no client counter can "
+              "report)",
          mix.note(),  # #126: --stream-pct splits the run across transports per request
          forms.note(),  # #200: --bare-pct splits the run across id forms per request
          # #200: which id form holds a lane — the reading of every per-lane number depends on it.
@@ -360,6 +431,14 @@ async def cmd_batchsoak(
     stats = Stats()
     by_model: dict[str, int] = {}
     switches = 0
+    # #363: the machine's OWN model transitions, sampled from the analytics rows at each checkpoint.
+    # `switches` counts what this run's workers switched to; under per-worker stickiness N workers
+    # offer N models, so a report could read `switches=0` while the ledger held a swap per admission
+    # (2026-11-05: 99 transitions between served rows against a report claiming zero). Sampling every
+    # `--report_interval` makes this a lower bound, which is why it rides beside the client counter
+    # rather than replacing it.
+    engine_model_changes = 0
+    last_serving: dict[str, str | None] = {}
     queue_episodes = 0
     stall_guard_trips = 0
     cool_off_events = 0
@@ -417,6 +496,49 @@ async def cmd_batchsoak(
             if not live:
                 return None  # single-model surface: nothing to switch to
         return rng.choice(live)
+
+    def new_phase(pool_list: list[ModelSpec]) -> _BatchPhase:
+        """The first shared phase of one unit (#363); `model` is None on a single-model-less surface."""
+        return _BatchPhase(
+            model=pick(pool_list),
+            budget=rng.randint(sticky_min, sticky_max),
+            deadline=time.monotonic() + phase_seconds if phase_seconds > 0 else None,
+        )
+
+    def phase_over(phase: _BatchPhase) -> bool:
+        """A clock-driven phase ignores its request budget (#363).
+
+        A run measuring throughput is by definition a run whose requests take a long time, so a
+        request-count budget never fires: 2026-11-05 asked for 30..60 requests per phase and served ~23
+        per worker in 1 200 s, so no phase ended. The clock form keeps the phase length meaningful at
+        any throughput; the request form stays the default so existing seeded runs are unchanged.
+        """
+        if phase.deadline is not None:
+            return time.monotonic() >= phase.deadline
+        return phase.issued >= phase.budget
+
+    def advance_phase(pool_list: list[ModelSpec], phase: _BatchPhase) -> bool:
+        """Move the shared phase to a fresh model; False when the unit has nowhere else to go.
+
+        `pick` excludes the current model and anything cooling, and falls back to cooled models when
+        everything is cooling (the same rule the per-worker path uses), so False means a one-model
+        surface — a phase cannot move on a machine with only one model to serve.
+        """
+        nxt = pick(pool_list, avoid=phase.model.id if phase.model is not None else None)
+        if nxt is None:
+            return False
+        phase.model = nxt
+        phase.issued = 0
+        phase.budget = rng.randint(sticky_min, sticky_max)
+        phase.deadline = time.monotonic() + phase_seconds if phase_seconds > 0 else None
+        phase.pending_book = True  # #148: the switch books when a request lands on the new model
+        return True
+
+    def steady_phase_over(since: int, sticky: int, clock_end: float | None) -> bool:
+        """The per-worker phase end (#363): the clock form replaces the request budget, not both."""
+        if clock_end is not None:
+            return time.monotonic() >= clock_end
+        return since >= sticky
 
     def request_body(spec: ModelSpec) -> dict:
         if spec.embedding:
@@ -496,7 +618,7 @@ async def cmd_batchsoak(
             if inflight == 0:
                 idle_event.set()  # last in-flight request landed — the drain can stop waiting
 
-    async def worker(unit: tuple[Lane | None, list[ModelSpec]]) -> None:
+    async def worker(unit: tuple[Lane | None, list[ModelSpec]], phase: _BatchPhase | None) -> None:
         # A counted switch is one the worker actually issued on (#148): the re-selection used
         # to bump `model_switches` immediately, so a final phase switch arriving right at the
         # quiet/deadline edge was counted for a phantom phase no request ever hit. The report
@@ -504,10 +626,36 @@ async def cmd_batchsoak(
         # (#94/#134) and made `switches == runs - 1` timing-dependent.
         nonlocal switches
         lane, lane_pool = unit
+        if phase is not None:
+            # #363: the unit's model is SHARED — every worker of the pool (or of one fairness lane)
+            # issues on whatever the phase currently holds, and the phase moves ONCE rather than each
+            # worker on its own budget. That is what keeps a single-model server on one resident model
+            # instead of offering it a foreign grab per admission. Cool-off moves the phase off a
+            # dying model exactly as it forces a per-worker switch (#94).
+            while not quiet_event.is_set() and time.monotonic() < issue_deadline:
+                if phase.model is None:
+                    return  # nothing to serve in this unit
+                cooling = cool_until.get(phase.model.id, 0.0) > time.monotonic()
+                if (phase_over(phase) or cooling) and not advance_phase(lane_pool, phase):
+                    # Nowhere else to serve: a one-model surface IS the batch shape, so keep the
+                    # phase open rather than ending this unit's traffic — a per-worker worker on
+                    # the same surface keeps issuing, because its re-pick returns None.
+                    phase.issued = 0
+                    phase.deadline = None
+                if phase.pending_book:
+                    switches += 1  # the new phase's first request really lands on the new model
+                    phase.pending_book = False
+                await run_request(phase.model, "steady", lane)
+                phase.issued += 1
+                if delay > 0 or jitter > 0:
+                    await asyncio.sleep(rng.uniform(delay, delay + max(0.0, jitter)))
+            return
+
         spec = pick(lane_pool)
         if spec is None:
             return
         since, sticky = 0, rng.randint(sticky_min, sticky_max)
+        clock_end = time.monotonic() + phase_seconds if phase_seconds > 0 else None
         switched = False
         while not quiet_event.is_set() and time.monotonic() < issue_deadline:
             if switched:
@@ -516,10 +664,11 @@ async def cmd_batchsoak(
             await run_request(spec, "steady", lane)
             since += 1
             cooling = cool_until.get(spec.id, 0.0) > time.monotonic()
-            if since >= sticky or cooling:
+            if steady_phase_over(since, sticky, clock_end) or cooling:
                 nxt = pick(lane_pool, avoid=spec.id)
                 if nxt is not None:
                     spec, since, sticky = nxt, 0, rng.randint(sticky_min, sticky_max)
+                    clock_end = time.monotonic() + phase_seconds if phase_seconds > 0 else None
                     switched = True
             if delay > 0 or jitter > 0:
                 await asyncio.sleep(rng.uniform(delay, delay + max(0.0, jitter)))
@@ -560,6 +709,13 @@ async def cmd_batchsoak(
             "lat_ms_p95": percentile(list(stats.lat_window), 95),
             "lat_ms_p99": percentile(list(stats.lat_window), 99),
             "model_switches": switches, "queue_episodes": queue_episodes,
+            # #363: the machine's own transitions (0 without --admin-token, exactly like `servers`),
+            # and the phase shape this run ran in — that shape decides what every other number here
+            # means (batch-shaped throughput vs per-worker churn), and a JSONL report has to be able
+            # to say which one it is.
+            "engine_model_changes": engine_model_changes,
+            "phase": {"shared": pool_phase, "seconds": phase_seconds,
+                      "request_budget": [sticky_min, sticky_max]},
             "cool_off_events": cool_off_events, "stall_guard_trips": stall_guard_trips,
             # #182: deferrals taken per Retry-After hints, and how many re-issues succeeded.
             "retry_after_waits": retry_after_waits, "retry_after_recovered": retry_after_recovered,
@@ -581,7 +737,7 @@ async def cmd_batchsoak(
         json_file.flush()
 
     async def reporter() -> None:
-        nonlocal queue_episodes, snap_rows
+        nonlocal queue_episodes, snap_rows, engine_model_changes
         prev_total = 0
         while not quiet_event.is_set() and time.monotonic() < deadline:
             await asyncio.sleep(report_interval)
@@ -593,6 +749,17 @@ async def cmd_batchsoak(
                     snap_rows = [row for row in rows if not row.get("deleted")]
                     if any((row.get("queued") or 0) > 0 for row in snap_rows):
                         queue_episodes += 1
+                    # #363: a server whose served model differs from the last checkpoint swapped in
+                    # between them — the machine's side of the churn, which the client's `switches`
+                    # can deny while the ledger records a transition per admission. First sighting of
+                    # a server only seeds the baseline; sampling every --report_interval makes the
+                    # count a LOWER bound on the transitions the ledger holds.
+                    for row in snap_rows:
+                        name = str(row.get("name", "?"))
+                        serving = row.get("serving_model")
+                        if name in last_serving and serving != last_serving[name]:
+                            engine_model_changes += 1
+                        last_serving[name] = serving
                 except Exception as exc:  # an admin blip must not kill the soak's client-side half
                     print(f"  [attribution blip] {exc.__class__.__name__}: {str(exc)[:100]}")
             window = list(stats.lat_window)
@@ -600,10 +767,14 @@ async def cmd_batchsoak(
             prev_total = stats.total
             rate = 100.0 * stats.ok / stats.total if stats.total else 0.0
             cooling = sum(1 for until in cool_until.values() if until > time.monotonic())
+            # #363: printed only when the snapshot is sampled — an unsampled run would read the
+            # absence of server-side churn as a measured zero.
+            engine_note = f" engine_model_changes={engine_model_changes:>3}" if sampler is not None else ""
             print(
                 f"  [batchsoak t={elapsed():>6.0f}s reqs={stats.total:>6}] success_rate={rate:.1f}% "
                 f"recent_reqs={done:>4} p50={percentile(window, 50):.0f}ms p95={percentile(window, 95):.0f}ms "
-                f"switches={switches:>3} queue_episodes={queue_episodes:>3} cooling={cooling:>2} "
+                f"switches={switches:>3}{engine_note} queue_episodes={queue_episodes:>3} "
+                f"cooling={cooling:>2} "
                 f"stall_guard={stall_guard_trips:>3} "
                 f"fault_avail={stats.fault_hist.get('availability', 0):>4} "
                 f"fault_engine={stats.fault_hist.get('engine', 0):>3} "
@@ -624,7 +795,14 @@ async def cmd_batchsoak(
             sys.stdout.flush()
             json_line()
 
-    tasks = [asyncio.create_task(worker(unit)) for unit in units for _ in range(workers_per_lane)]
+    # #363: with --pool-phase each unit gets ONE phase object shared by its workers (a lane's phase is
+    # independent of another lane's, so fairness still holds per server). Without the flag the units get
+    # None and keep the pre-#363 per-worker shape — including its --seed draw sequence (#250).
+    phases: list[_BatchPhase | None] = (
+        [new_phase(lane_pool) for _, lane_pool in units] if pool_phase else [None] * len(units)
+    )
+    tasks = [asyncio.create_task(worker(unit, phases[i]))
+             for i, unit in enumerate(units) for _ in range(workers_per_lane)]
     tasks.append(asyncio.create_task(burst_loop()))
     tasks.append(asyncio.create_task(reporter()))
     try:
@@ -660,6 +838,9 @@ async def cmd_batchsoak(
             json_line()  # final cumulative state; the opener (run.py main) owns the handle
 
     print("\n--- batchsoak final summary ---")
+    # #363: the tail of a report is what gets quoted, and the same numbers mean opposite things under
+    # the two phase shapes, so the summary restates which shape ran.
+    print(_phase_note(pool_phase, bool(lanes), phase_seconds, sticky_min, sticky_max))
     for line in stats.summary_lines():
         print(line)
     for line in stats.transport_lines():  # #126: per-transport split (mixed runs only)
@@ -687,6 +868,12 @@ async def cmd_batchsoak(
         f"(deferrals honored per Retry-After hints <= {retry_after_max:.0f}s; recovered = retried-then-served)"
     )
     if sampler is not None:
+        print(
+            f"engine_model_changes={engine_model_changes}  (changes of serving_model between checkpoints, "
+            f"#363: the machine's own transitions, sampled every {report_interval:.0f}s so this is a "
+            "LOWER bound — unlike model_switches, which is only this client's intent. #333's "
+            "swaps_in_window / swap_refusals on the [servers] line are the router's counters)"
+        )
         print(
             f"queue_episodes={queue_episodes}  (checkpoints with a server queueing: the #98 deferral path "
             "was active under this load)"
