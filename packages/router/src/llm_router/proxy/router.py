@@ -27,6 +27,11 @@ Upstream responses are classified before they reach the client (§7):
 - on the token-count route only, a 200 whose JSON body is a top-level ``error`` object is
   that same gap answer (#231): it fails over as ``unsupported_error_body``, keeping the
   engine's real status on the row, instead of relaying a body with no ``input_tokens``.
+- on any other route, that same lied-200 rides to the client as any other engine body does
+  (§7) — but when the caller *named the machine* it is also logged as
+  ``unsupported_error_body`` and remembered (#340): prevention (#327/#330) cannot cover a
+  caller who chose the host, so the row says what happened instead of booking a lie as a
+  served request.
 - any other 4xx → the engine's own answer, forwarded verbatim: no pin, and no
   success/failure verdict, because a rejected request says nothing about the server.
 - 2xx/3xx → success: metrics, log, pin refresh.
@@ -188,14 +193,32 @@ _WARM_GATE_PATHS = frozenset({"/v1/chat/completions", "/v1/completions", "/v1/em
 # its own class (`GAP_ERROR_BODY`, so the ledger says which kind of gap this was; #234 groups the
 # gap-shaped classes) while the row's `status` stays the engine's real 200 — the truth is that the
 # engine lied, not that the router failed. The shape is matched, never a vendor's wording, and no
-# other route is touched: engine bodies ride byte-for-byte (§7), LM Studio's error bodies included.
+# other route is touched *for the client*: engine bodies ride byte-for-byte (§7), LM Studio's error
+# bodies included.
+#
+# #340 adds the ledger half, and only where prevention cannot reach. #327/#330 already stop sending
+# a request to a host whose route is proven absent, so a lied-200 on another route is only reachable
+# when the caller named the machine — a `<server>/` request is the caller choosing that host, and the
+# router forwards whatever the verdict says. There, booking the row as a served 200 makes the one
+# blind spot invisible (the maintainer's answer on #323, comment 8962, option 3): the row now carries
+# `GAP_ERROR_BODY` with the engine's real 200, and the gap is `note`d like an engine's own 404 is, so
+# that route stops being offered on that machine until something re-asks it (#233's drop events). The
+# body still rides out unchanged; only the row and the memory change. Where the caller did *not* name
+# a machine nothing is marked, because a transient error body in a 200 must not take a working route
+# away from every caller — that fleet is #327's job, and its own answer is what this ticket follows.
 
 
 def _answers_no_route_in_a_success_status(resp: httpx.Response) -> bool:
-    """True when an engine's 2xx answer to the count route is an error object (#231).
+    """True when an engine's 2xx answer is an error object rather than an answer (#231, #340).
 
     Deliberately narrow: the top level must be a JSON object holding an `error` key. A body that is
     a list, a non-JSON answer, or a success object with an unrelated `error` field is not a gap.
+
+    Consulted in two places, and nowhere else: the count route, where it means what 404 means on
+    other routes and the walk fails over (#231), and any other route on a caller-named machine,
+    where it marks and remembers the row without changing the response (#340). A streamed answer is
+    never read this way — the bytes are on their way to the client already, and buffering them to
+    look for a shape is what #266 exists to prevent.
     """
     try:
         data = resp.json()
@@ -1016,6 +1039,26 @@ def _prefer_startable(choices: list[Choice], engine_path: str) -> list[Choice]:
     return ready + [c for c, ok in zip(choices, startable, strict=True) if not ok]
 
 
+def _caller_named_server(requested: str | None, profile: object | None,
+                         choices: list[Choice]) -> bool:
+    """True when the client's own model string named the machine it is being routed to (#340).
+
+    `<server>/<model>` is a caller choosing a host (§6.4); a bare engine id is not, even when it
+    contains a slash (`meta-llama/Llama-3` splits to a prefix that matches no server name), and
+    neither is a virtual profile whose members carry `server/` prefixes — that is the profile owner's
+    pin, not this client's choice, which is the same distinction #327's `caller_named` makes. The
+    comparison is against the servers about to be dispatched to, so a prefix naming a server this
+    principal may not use can never turn this on.
+    """
+    if profile is not None or requested is None:
+        return False
+    parts = split_prefixed(requested)
+    if parts is None:
+        return False
+    prefix = parts[0]
+    return any(ch.server.name == prefix for ch in choices)
+
+
 async def _order_choices(
     cands: list[tuple[Server, ServerModel]], profile, request_priority: KeyPriority,
     principal: KeyPrincipal, requested: str,
@@ -1472,6 +1515,13 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
     # profile strategy and the score ranking all still decide *between* comparable machines.
     choices = _prefer_startable(choices, engine_path)
 
+    # #340: did this caller ask for the machine, or for whatever can answer? That distinction is the
+    # only route by which a lied-200 can reach the router on a non-count route — #327/#330 exclude a
+    # host whose route is proven absent for everyone except the caller who named it — and it is what
+    # decides whether such an answer is marked in the ledger. Computed once, from the client's own
+    # string and the servers about to be dispatched to, rather than threaded out of eligibility.
+    caller_named = _caller_named_server(requested, profile, choices)
+
     attempts = 0  # expensive attempts only — a route-absent answer never spends this (#233)
     last_error: httpx.HTTPError | None = None
     last_failure: tuple[int, dict[str, str], bytes, str] | None = None
@@ -1926,6 +1976,31 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 # another lied-200 round trip.
                 route_gaps.note(ch.server.id, engine_path)
                 continue
+            if (caller_named and endpoint.retry_on_missing and path != _COUNT_TOKENS
+                    and _answers_no_route_in_a_success_status(resp)):
+                # #340, the maintainer's option 3 on #323: this caller named the machine, so nothing
+                # prevented the request (#327's route axis exempts a caller-chosen host), and the
+                # engine answered a route it does not mount with a success status. The client still
+                # gets that body — §7's pass-through is the caller's own choice of host, and the
+                # router inventing a different answer here would be the router deciding what the
+                # caller's machine means. What changes is what the router *knows*: the row carries
+                # `GAP_ERROR_BODY` beside the engine's real 200, so the ledger and Analytics see this
+                # as that server's `unsupported` figure rather than a served request (#234's split),
+                # `count_error=False` keeps it out of the health verdict and `max_consecutive_failures`
+                # (§7), and the gap is remembered exactly as an engine's own 404 is (#233), so the
+                # next request for this route is not sent here again — including for callers who did
+                # not name a machine. It spends no fault attempt, for the same reason.
+                await client.aclose()
+                # Read before `note`: the row says why the router asked this host (#234 Part 2).
+                _record_failure(ctx, ch, resolved, resp.status_code, GAP_ERROR_BODY, start,
+                                count_error=False,
+                                gap_reason=route_gaps.why_unknown(ch.server.id, engine_path))
+                route_gaps.note(ch.server.id, engine_path)
+                slot.release()
+                # The engine's body with the one edit routing always makes: `model` re-rendered to
+                # what this door reports (§5). Everything else, including the error text, is the
+                # engine's own answer.
+                return _passthrough_json(resp, wire.echo_model(requested, resolved))
             await client.aclose()
             await _complete_success(ctx, ch, resolved, start, resp, usage_hook=wire.usage)
             slot.release()

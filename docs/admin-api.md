@@ -1683,7 +1683,9 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   half its traffic must not read healthier than one that serves it), a transport failure where the
   engine never answered (#125), a failed warm-up probe, and the router's own refusals (#133).
   `unsupported` is the attempts an engine answered *"no such route"* to — `unsupported_endpoint`
-  (404/405/406/501) and `unsupported_error_body` (#231) — which routing already keeps out of a
+  (404/405/406/501) and `unsupported_error_body` (#231, and since **#340** also a 200-with-error-body
+  on a route the caller named a machine for, where the engine's body still reaches the client) —
+  which routing already keeps out of a
   server's health verdict, so a chat-only host asked for speech moves `unsupported` alone and leaves
   `error_rate` untouched. The two are disjoint and together are #125's failed count; both are slices
   of `requests`, never additions to it. Neither one is `client_cancelled` (#322): a caller that hung
