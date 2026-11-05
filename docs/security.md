@@ -262,8 +262,13 @@ a copy of personal data with no end date is the thing this table must not become
 
 `enabled = False` — set per server (#33) — removes routing eligibility and drains in-flight and queued
 work (#124). It does **not** revoke anything: the server's tunnel agent keeps its connection, keeps
-reporting health, and keeps refreshing its model rows, so the card still reads online while disabled
-and re-enabling needs no agent restart or forced re-probe. That is the adopted answer, deliberately
+reporting health, and keeps refreshing its model rows, so its status still reads online while disabled
+and re-enabling needs no agent restart or forced re-probe. Because the status stays put, the admin UI
+says the stop separately: a second badge beside it reads `disabled`, `guard off` (#277) or
+`address off` (#289), on the Servers card and on the Dashboard, Servers and Analytics stats tables
+(#348), and the dashboard's live poll refreshes it rather than painting the row back to online
+(#120). A scripted caller reads the same fact from `enabled` on the server row and the analytics rows.
+That is the adopted answer, deliberately
 consistent with the drain semantics: a server turned off for an hour should come back with an accurate
 model list.
 
@@ -523,9 +528,12 @@ recovery path for a lost credential — is in [`authentication.md`](authenticati
   for its owner (#243 — see the subsection below).
 * **Sharing a server makes it routable, not readable** (#206). `analytics.sees_server_detail()`
   (owner-or-admin) is the read-side of that write rule: a grantee keeps the server's id, name and
-  health status, and gets `null` for how it is connected (`connect_mode`), its capacity, live
-  queue, served model, EWMAs, owner and every windowed aggregate — `null`, never `0`, so an
-  unknown load cannot read as an idle engine. Foreign rows on the Servers page lose their model
+  health status, and keeps the enable flag with the badge's two words (`enabled`,
+  `disabled_by_guard`, `guard_reason`, and the `disable_label` / `disable_note` the pages render,
+  #348) — a machine you are routing to is a machine you must be able to see is out of rotation, and
+  that badge was already on its card. They get `null` for how it is connected (`connect_mode`), its
+  capacity, live queue, served model, EWMAs, owner and every windowed aggregate — `null`, never `0`,
+  so an unknown load cannot read as an idle engine. Foreign rows on the Servers page lose their model
   load state, context length, capabilities, cost and speed, their error log, and the degraded
   retry time (`#194`: a grantee sees that an engine is unreachable, not when its owner's next
   probe runs).
@@ -908,7 +916,10 @@ a **revocation switch as well as a rule about what may be saved**. Turning it of
 stored `direct` row and takes each one whose `engine_url` resolves into the private/loopback tier
 out of routing — `enabled = false` plus `disabled_by_guard = private_engine_urls` — logging
 `engine_guard_stopped` per row, emitting a notification that names who moved the switch, and
-badging the card `guard off` so the reason is readable on the page. It runs on every path that can
+badging the card `guard off` so the reason is readable on the page, and since **#348** the same
+badge sits beside the status on the Dashboard, Servers and Analytics stats tables too — including
+through the dashboard's 5-second live poll (#120), so a machine the operator stops is not left
+reading as routable. It runs on every path that can
 move the switch (the Settings page, `PUT /settings`, a per-field Reset, a Reset of everything, a
 config import — counted as `servers_guard_stopped` in that response) and on startup, so restarting
 with `false` in the environment does not leave rows stored while it said `true` dialable.
@@ -938,8 +949,9 @@ cannot disagree about what an address is, and it asks **both tiers**: an answer 
 leaves routing whatever the switch says, and a private one only while the switch forbids it. The row is
 marked `disabled_by_guard = engine_address` and `guard_reason` records the sentence the verdict made
 (`resolves to a blocked address (169.254.169.254)`); `engine_address_guard_stopped` is logged with the
-tier and the address, `engine_address_blocked` is emitted so the owner hears it, and the card badges
-`address off` with that address in its tooltip — read from the row, never looked up at render time
+tier and the address, `engine_address_blocked` is emitted so the owner hears it, and the server
+badges `address off` — card and stats tables alike (#348) — with that address in its tooltip, read
+from the row, never looked up at render time
 (#284's rule that a page render pays no DNS).
 
 Nothing puts such a row back by itself. The guard does not re-enable (#194), and the switch going on

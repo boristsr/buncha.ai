@@ -108,6 +108,27 @@
           st.removeAttribute("title");
         }
       }
+      // #348: the second badge beside it — the thing that says this engine is out of rotation,
+      // because #245 settled that a disable leaves `status` untouched and a machine whose agent is
+      // still connected reads `online` forever otherwise. The label and the tooltip arrive in the
+      // payload as the same two sentences the Servers card renders (admin/engine_policy), so the
+      // refresh cannot invent a third wording for the same row (#204). The span is rendered by the
+      // SSR page and only hidden while the server is enabled, which is what lets a machine that
+      // leaves rotation during a visit be said out loud without a reload.
+      var badge = document.getElementById("live-enabled-" + s.id);
+      if (badge) {
+        if (s.enabled) {
+          // Emptied as well as hidden: a stale label parked on a hidden element is a word the page
+          // would still be holding about a machine that is back in rotation.
+          badge.textContent = "";
+          badge.removeAttribute("title");
+          badge.hidden = true;
+        } else {
+          badge.textContent = s.disable_label || "disabled";
+          if (s.disable_note) badge.setAttribute("title", s.disable_note);
+          badge.hidden = false;
+        }
+      }
     });
     drawGraph(data.series);
   }

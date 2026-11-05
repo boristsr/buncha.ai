@@ -64,6 +64,23 @@ are stated in the column labels. `analytics.PER_SERVER_STATS` is the matching fi
 {% macro ewma_speed_value(s, detail) %}{% if not detail %}{{ withheld() }}{% else %}{{ s.ewma_tps | nsep }}{% endif %}{% endmacro %}
 {% macro pin_warm_value(s, detail) %}{% if not detail %}{{ withheld() }}{% else %}{{ '%.0f%%' % (s.pin_hit_rate * 100) if s.pin_hit_rate is not none else '—' }} / {{ '%.0f%%' % (s.warm_ready_rate * 100) if s.warm_ready_rate is not none else '—' }}{% endif %}{% endmacro %}
 
+{# #348: the badge that says a server is out of rotation, rendered here and by the Servers cards, so
+   the Dashboard, Analytics and the config page cannot disagree about the same machine (#204). The
+   three stops are not the same thing and their fixes differ — a switch-stopped row returns by itself
+   when the switch goes back on and cannot be enabled by hand while it is off; an address-stopped row
+   returns only when its owner re-points the engine URL and enables it again, because nothing puts it
+   back by itself; a hand-stopped one only when its owner switches it back — so the label names which
+   of the three left the row off (#277, #289) instead of folding them into one `disabled`, and the
+   tooltip says what being out of rotation does (it drains, it does not cut: #114, #124) and who can
+   end it (#194). Both strings come from `admin/engine_policy`, the module that owns those markers,
+   for one reason: the live poll (#120) reads the same two values out of its payload, and a second
+   copy of a sentence is exactly how two pages start reading one server two ways. The guard's reason
+   is read from the row's own record rather than re-resolved, because #284's rule is that a render
+   pays no DNS. `keep` renders the span for an enabled server too, hidden — the poll needs something
+   to switch on when a machine leaves rotation while the page is open, and having `dashboard.js`
+   build an element would move the wording into the script. #}
+{% macro disable_badge(s, viewer_is_owner, badge_id=None, keep=False) %}{% if not s.enabled or keep %}<span class="status status-offline"{% if not s.enabled %} title="{{ disable_note(s.disabled_by_guard, s.guard_reason, viewer_is_owner) }}"{% endif %}{% if badge_id %} id="{{ badge_id }}"{% endif %}{% if keep and s.enabled %} hidden{% endif %}>{% if not s.enabled %}{{ disable_label(s.disabled_by_guard) }}{% endif %}</span>{% endif %}{% endmacro %}
+
 {% macro stats_table(server_rows, window_hours, min_samples, min_text_tokens, only=None) %}
   {# `only` restricts the table to a set of server ids (the Servers page renders the stats of the
      servers its filters actually left visible, so the table and the cards below it always agree). #}
@@ -72,7 +89,7 @@ are stated in the column labels. `analytics.PER_SERVER_STATS` is the matching fi
       <thead>
         <tr>
           <th title="The server's label, then the slug clients address it by — the server's name, a slash, then the model (#207). A `shared` chip marks a server someone else owns: its owner's capacity, load and windowed figures stay theirs (#206).">Server</th>
-          <th title="Health as the monitor last saw it, refreshed by the live poll without a reload (#115, #120). `degraded` means the engine could not be reached, so the router takes it out of routing and retries it automatically; `disabled` means its owner took it out of rotation while everything already running or queued drains (#114, #124).">Status</th>
+          <th title="Health as the monitor last saw it, plus a second badge when the engine is out of rotation, both refreshed by the live poll without a reload (#115, #120, #348). `unreachable` means the monitor could not reach the engine, so the router takes it out of routing and retries it automatically. The badge beside it names who stopped the server and why: `disabled` is its owner's switch, `guard off` the private-engine URL switch (#277), `address off` the engine-address guard (#289). A status alone is not a promise that this machine takes requests — #245 settled that disabling leaves the health status alone.">Status</th>
           <th title="Live scheduler state, not windowed: requests running now / waiting for a slot, against this server's concurrency cap.">Active / Queued</th>
           <th title="The model this server is batching right now, and whether its single-model gate (#98) is holding other models in the queue. A `swaps` chip beside it is the router's model-swap cooldown (#333) at work on that machine.">Serving</th>
           <th class="num" title="Every logged attempt attributed to this server in the window, failures included — the Errors and Unsupported columns beside it are slices of this same total, never an addition to it. Out-of-queue refusals (#133) are the router's own admission decision, so no server owns that row.">Requests ({{ window_hours }} h)</th>
@@ -121,8 +138,14 @@ are stated in the column labels. `analytics.PER_SERVER_STATS` is the matching fi
               </td>
               {# #115: "unreachable" is what a degraded engine reads as; the ids are what the live
                  dashboard poll (#120) refreshes without a reload. Health status is deliberately
-                 never withheld — a grantee must know whether a server they route to is reachable. #}
-              <td><span class="status status-{{ s.status }}"{% if s.status == 'degraded' %} title="degraded: the health monitor cannot reach this engine, so it is excluded from routing"{% endif %} id="live-status-{{ s.id }}">{{ s.status | status_label }}</span></td>
+                 never withheld — a grantee must know whether a server they route to is reachable.
+                 #348: the enable badge beside it, because #245 settled that a disable leaves the
+                 health status alone — a parked engine's agent stays connected and keeps listing its
+                 models — so `online` on this column is not a claim that the machine takes requests.
+                 The badge is the page's own answer to that, and the badge's id is a poll hook for
+                 the same reason the status span's is: an engine the operator stops while the page is
+                 open has to stop reading as routable without a reload. #}
+              <td><span class="status status-{{ s.status }}"{% if s.status == 'degraded' %} title="degraded: the health monitor cannot reach this engine, so it is excluded from routing"{% endif %} id="live-status-{{ s.id }}">{{ s.status | status_label }}</span>{{ disable_badge(s, user is defined and s.owner_id is not none and user.id == s.owner_id, badge_id="live-enabled-" ~ s.id, keep=True) }}</td>
               <td>
                 {% if detail %}
                   <span id="live-active-{{ s.id }}">{{ s.active }}</span> / <span id="live-queued-{{ s.id }}">{{ s.queued }}</span> <span class="muted">of {{ s.max_concurrent }}</span>
@@ -203,6 +226,12 @@ are stated in the column labels. `analytics.PER_SERVER_STATS` is the matching fi
      tests quote stay on one line each — a wrapped phrase is not a substring. #}
   <p class="muted">
     <strong>{{ window_hours }} h</strong> columns cover the last {{ window_hours }} hours.
+    A second badge on the Status column says an engine is out of rotation and who stopped it:
+    <strong>disabled</strong> is its owner's switch, <strong>guard off</strong> the private-engine URL
+    switch (#277), <strong>address off</strong> the engine-address guard (#289). Nothing new is routed
+    there while its running and queued work finishes on its own (#114, #124), and the health status
+    beside it still means only what it says — a disabled engine keeps reading <em>online</em>, because
+    disabling is not a connection cut (#245, #348).
     <strong>Tok/s avg</strong> is the mean of per-request rates (prefill / decode / output);
     <strong>Tok/s (EWMA)</strong> is the live estimate over the last few requests that
     <code>fastest</code> routes on — neither replaces the other. A rate or latency cell shows an em

@@ -419,3 +419,69 @@ def cleared_on_enable(server: Server) -> None:
     """
     server.disabled_by_guard = None
     server.guard_reason = None
+
+
+# #348: the badge that says a server is out of rotation used to be written twice — once on the
+# Servers card, and nowhere else, because the analytics rows carried no enable flag at all and the
+# Dashboard and Analytics could not say it. Putting the shared stats table on Dashboard, Servers and
+# Analytics (#204) made the omission a disagreement between pages about the same machine, which is
+# the class of bug #204 was filed to stop. The words live here so the card, the stats table and the
+# live poll (#120) cannot each keep their own copy of a sentence about #124's or #277's behaviour.
+# They are plain strings, not markup: each caller renders them inside its own `<span>`, and the
+# payload hands them to `dashboard.js`, which sets them as text and an attribute rather than
+# parsing HTML.
+DISABLE_LABELS: dict[str | None, str] = {
+    GUARD_PRIVATE_ENGINE_URLS: "guard off",
+    GUARD_ENGINE_ADDRESS: "address off",
+}
+
+
+def disable_label(disabled_by_guard: str | None) -> str:
+    """One word for which stop is in effect: an owner's switch, #277's switch, or #289's address.
+
+    The three are not interchangeable, and neither are their fixes — a switch-stopped row returns by
+    itself when the switch goes back on, an address-stopped row waits for its owner to re-point the
+    URL and re-enable it, and a hand-stopped row waits for the hand. Naming which one left the row
+    off is the whole of the difference, so it is the badge's label rather than a clause inside a
+    single `disabled` one.
+    """
+    return DISABLE_LABELS.get(disabled_by_guard, "disabled")
+
+
+def disable_note(disabled_by_guard: str | None, guard_reason: str | None,
+                 viewer_is_owner: bool) -> str:
+    """The tooltip that says what being out of rotation means here, and who can end it.
+
+    `viewer_is_owner` selects the #194 clause on the hand-disabled case: an administrator may take a
+    server off the cluster but never put one back, so a viewer who is not the owner is told whose
+    switch it is. The guard branches need no such clause — neither stop is undone by a hand, which is
+    why each names the thing that does put the row back. `guard_reason` is the guard's own record
+    (#277's address note, #289's resolved address), read from the row rather than re-resolved: #284's
+    rule is that a render pays no DNS.
+    """
+    if disabled_by_guard == GUARD_ENGINE_ADDRESS:
+        reason = f" — {guard_reason}" if guard_reason else ""
+        return (
+            "turned off by the engine-address guard (#289): the host in this server's engine URL now"
+            f" resolves somewhere the router's own policy forbids{reason}, so nothing new is routed"
+            " here. Nothing puts this server back by itself: re-point the engine URL at the engine's"
+            " real address, then enable it — while the address is still forbidden, the enable is"
+            " refused."
+        )
+    if disabled_by_guard:
+        reason = f" ({guard_reason})" if guard_reason else ""
+        return (
+            "turned off by the private-engine URL guard (#277): this server's engine URL aims at a"
+            f" private or loopback address{reason} and the switch that permits that is off, so"
+            " nothing new is routed here. Turning that switch back on puts this server back by"
+            " itself; while it is off, this server cannot be enabled by hand."
+        )
+    owner_note = "" if viewer_is_owner else (
+        " Only its owner can put it back in rotation: an admin may take a server off the cluster,"
+        " never enable it (#194)."
+    )
+    return (
+        "disabled by its owner: nothing new is routed here, while requests already running or"
+        " already waiting in this server's queue finish on their own — disabling drains it rather"
+        f" than cutting it off (#114, #124){owner_note}"
+    )

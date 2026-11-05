@@ -130,7 +130,7 @@ from .account_lifecycle import SELF_DELETE_REFUSAL, delete_account, set_account_
 from .body_guard import MAX_ADMIN_BODY_BYTES, announced_body_too_large, human_body_limit
 from .cascade import owner_account_active, tombstone_profile, tombstone_server
 from .credential_revocation import invalidate_credentials, latest_revolutions
-from .engine_policy import cleared_on_enable, enable_refusal
+from .engine_policy import cleared_on_enable, disable_label, disable_note, enable_refusal
 from .keys import last_used_by_key
 from .login_guard import (
     charge_login_address,
@@ -302,6 +302,15 @@ def _status_label(raw) -> str:
 
 
 templates.env.filters["status_label"] = _status_label
+
+# #348: the badge that says an engine is out of rotation. The two sentences are the same ones the
+# live poll receives in its payload (`monitor/analytics.server_status`), and they are functions
+# rather than template text because three surfaces render one fact: the Servers card, the shared
+# stats table (Dashboard, Servers, Analytics) and `dashboard.js` on its 5-second refresh. Written
+# here in Python and read from here by every caller, a disable cannot be described three ways —
+# which is #204's rule, and the maintainer's report this ticket is named for.
+templates.env.globals["disable_label"] = disable_label
+templates.env.globals["disable_note"] = disable_note
 
 
 def _nsep(v) -> str:

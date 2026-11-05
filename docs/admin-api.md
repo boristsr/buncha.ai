@@ -346,7 +346,7 @@ picked the filter, or a deleted row reads as a server that went missing.
 |---|---|---|
 | Edit fields | `PATCH /servers/{id}` | `ServerUpdate`: `name`, `display_name` (#207, see 4.1a; `null` leaves it, `""` clears it), `engine_url`, `max_concurrent`, `node_type`, `share_scope`, `enabled`, `share_user_ids`, `model_access_mode`, `model_selection`, `single_model_mode`, `allow_nested_router` (#139, see 4.4c), `upstream_api_key` (partial; `null` leaves unchanged). `protocols` is not editable (#239, see 4.4d) — sending it is a 422, not a silent no-op. Neither is `route_matrix` (#197, see 4.4e), for the same reason. **An accepted edit that could have moved the engine's answers re-runs the full re-probe inside the request** (#328, see 4.5): `engine_url`, `upstream_api_key` set, replaced or cleared, `max_concurrent`, `single_model_mode`, the #99 mode and its model set, `allow_nested_router`, and switching the server back on. A label, a share grant, and a save whose values already match the row ask the engine nothing — the comparison is against the saved row, not against which fields were sent |
 | List models with availability | `GET /servers/{id}/models` | each discovered model as `{model_id, public_id, status, available}` (#99) |
-| Gate routing off/on | `POST /servers/{id}/disable` · `/enable` | operator switch (#33), independent of health. Disable gates admission, it does not cut (#124): in-flight requests finish and already-queued requests keep their place and drain as slots free. It is also not a connection cut (#245, by design): a tunnel server's agent stays connected, keeps reporting health, and keeps refreshing its model rows, so the card reads online while disabled and re-enabling needs no agent restart and no forced re-probe of the **agent**. Only `regenerate-token` / `revoke` / `DELETE` (and a tunnel dropping) fail queued waiters, with 503. `/enable` is the **owner's** action: on a server the caller does not own it answers 403 (#194 — see the authority rule below), while `/disable` stays allowed to an admin. A real off→on enable of a **direct** server does force one re-probe (#328): a row that sat disabled got no answer while it was off, so its models and route verdicts are as stale as the switch |
+| Gate routing off/on | `POST /servers/{id}/disable` · `/enable` | operator switch (#33), independent of health. Disable gates admission, it does not cut (#124): in-flight requests finish and already-queued requests keep their place and drain as slots free. It is also not a connection cut (#245, by design): a tunnel server's agent stays connected, keeps reporting health, and keeps refreshing its model rows, so the status reads online while disabled and re-enabling needs no agent restart and no forced re-probe of the **agent**. What marks it off is a second badge beside that status — `disabled`, `guard off` (#277), `address off` (#289) — on the Servers card and, since #348, on the Dashboard, Servers and Analytics stats tables and the dashboard's live poll too. Only `regenerate-token` / `revoke` / `DELETE` (and a tunnel dropping) fail queued waiters, with 503. `/enable` is the **owner's** action: on a server the caller does not own it answers 403 (#194 — see the authority rule below), while `/disable` stays allowed to an admin. A real off→on enable of a **direct** server does force one re-probe (#328): a row that sat disabled got no answer while it was off, so its models and route verdicts are as stale as the switch |
 | Read the connect command again | `GET /servers/{id}/connect-instructions` | the same `docker_command` create returned, with the token replaced by `<PASTE_TUNNEL_TOKEN_FROM_CREATE>` (added with the MCP runbook, #62, `admin/servers.py:295-344`). **Non-destructive**: a lost or copy-pasted-out command is recoverable without rotating the live token, because the `tunnel_token` itself is shown only by create and rotate |
 | Rotate tunnel token | `POST /servers/{id}/regenerate-token` | returns a new `ServerCreated` with a fresh `tunnel_token` + `docker_command`. **Owner-only** (#243 A): on a server the caller does not own it answers `403` — minting a token re-credentials someone else's machine and drops their live agent. `revoke` below stays the admin's lever for stopping a server without taking it over |
 | Take offline now | `POST /servers/{id}/revoke` | drops the live tunnel connection |
@@ -845,8 +845,11 @@ Sharing a server (`share_scope = all`, or `specific` + `share_user_ids`) makes i
 the grantee. It does not make it theirs to inspect. One rule, `analytics.sees_server_detail()`
 (owner-or-admin), is the read-side of the #141 write rule, and it applies on every surface:
 
-- **Kept for a grantee:** the server exists, its id and name, and health `status`
-  (`#115`'s `unreachable` included). That is everything needed to send it a request.
+- **Kept for a grantee:** the server exists, its id and name, health `status`
+  (`#115`'s `unreachable` included), and the enable flag with the badge's wording
+  (`enabled`, `disabled_by_guard`, `guard_reason`, `disable_label`, `disable_note`, #348). That is
+  everything needed to send it a request — including knowing it is not taking one, which a grantee
+  already learns from the `shared` card's badge and must not lose on the Dashboard.
 - **Withheld (arrives as `null`, never `0`)**: `connect_mode`, `node_type`, `max_concurrent`,
   `single_model_mode`, `serving_model`, `owner_id`, `owner`, `active`, `queued`,
   `swaps_in_window`, `swap_refusals`, `swap_holds` (#333's swap counters — how often the router made
@@ -1716,7 +1719,10 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   listings still show the gap classes, because each such row really is a failed attempt.
   In `/live` and `/dashboard`, a server merely shared with the viewer (#206) reports `owned: false`
   and `null` for every withheld field, and the in-flight / queued tiles sum only the servers the
-  caller owns. See §4.4f for the rule (`analytics.sees_server_detail()`, owner-or-admin), the
+  caller owns. The enable flag and the badge's two words (`enabled`, `disabled_by_guard`,
+  `guard_reason`, `disable_label`, `disable_note`, #348) are **not** withheld: they arrive on every
+  row, `disable_label`/`disable_note` being `null` while the server is enabled. See §4.4f for the
+  rule (`analytics.sees_server_detail()`, owner-or-admin), the
   withheld field list, and what a grantee keeps.
 - `GET /admin/api/v1/analytics/queue` — **who is waiting right now, for which model (#314)**. A live
   snapshot of the admission queues rather than history: `{"total_waiting": n, "models": [{"model",
@@ -1817,8 +1823,16 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   that generated nothing measurable".
 - `GET /analytics/dashboard?minutes=60` — the composite payload the live dashboard page polls every
   5 s (#120): the window's per-minute series (throughput bars, red error slice, latency line) plus
-  the current in-flight / queued tiles. The SSR page renders it once without JS (first-paint
-  snapshot); `dashboard.js` re-polls this endpoint for the live view. `minutes` defaults to 60 and
+  the current in-flight / queued tiles and the per-server rows the stats table renders. The SSR page
+  renders that payload once without JS (its first-paint snapshot) and `dashboard.js` re-polls this
+  endpoint for the live view. Each server row
+  carries `enabled`, `disabled_by_guard`, `guard_reason` and the badge's own two words
+  `disable_label` / `disable_note` (#348) — the same sentences `admin/engine_policy.py` gives the
+  Servers card and the stats tables, so the refresh cannot invent a third wording for a machine that
+  left rotation. `dashboard.js` therefore keeps the second badge beside the status through the poll
+  (`live-enabled-<id>`, hidden while `enabled` is true) instead of repainting the cell to `online`
+  alone: a disabled engine's health status does not move (#245), and without these fields a machine
+  the operator stops keeps reading as routable until a reload. `minutes` defaults to 60 and
   is **validated**, not clamped: `ge=10, le=360` (`admin/analytics.py:142-147`), so `minutes=5` is a 422
   validation error rather than a silently rounded 10. There is no `window=` parameter on this route,
   unlike the `window=24h` the other analytics endpoints take.

@@ -16,6 +16,7 @@ from sqlalchemy import ColumnElement, and_, case, func, or_
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from ..admin.engine_policy import disable_label, disable_note
 from ..models import (
     AUTH_SOURCE_ANONYMOUS,
     CALLER_GONE_CLASSES,
@@ -767,6 +768,34 @@ async def server_status(db: AsyncSession, *, user_id: int | None, is_admin: bool
             # engine (direct vs tunnel agent) is part of how it is set up.
             "connect_mode": s.connect_mode.value,
             "status": s.status.value,
+            # #348: the enable flag travels beside the health status, and it is deliberately **not**
+            # in `OWNER_ONLY_SERVER_FIELDS`. #245 settled that disabling leaves `status` alone — a
+            # disabled engine's agent stays connected and keeps refreshing its model list — so a row
+            # that carries only `status` reads `online` for a machine the owner took out of rotation,
+            # and the Servers page had to be the only place that said otherwise. A grantee already
+            # sees this badge on the Servers page, so withholding it here would be the leak's mirror:
+            # the one fact a grantee needs to know about a server they route to.
+            "enabled": s.enabled,
+            # #277/#289: which stopped it. An owner's switch, the private-URL guard and the
+            # engine-address guard need different sentences and different fixes, so the cause is
+            # carried rather than folded into one badge, exactly as the Servers page renders it.
+            "disabled_by_guard": s.disabled_by_guard,
+            # The guard's own reason, when it recorded one (#277's private-address note, #289's
+            # resolved address). Already visible to a grantee on the Servers page, so the tooltip
+            # there and the tooltip here can say the same thing.
+            "guard_reason": s.guard_reason,
+            # The badge's own two words, worked out from the fields above by the same two functions
+            # the templates call. Carrying them rather than letting `dashboard.js` keep a third copy
+            # of a sentence about #124's or #277's behaviour is #204's rule applied to the poll: the
+            # Servers card, the stats table and the 5-second refresh cannot disagree about what a
+            # stopped engine says. Both stay None while the server is enabled — there is nothing to
+            # say, and a JS falsiness check is the whole of the poll's logic.
+            "disable_label": None if s.enabled else disable_label(s.disabled_by_guard),
+            # Not the owner-only null-out list (#206): who stopped a server, and that it drains
+            # rather than cuts, is the one fact a grantee needs before sending a request to it.
+            "disable_note": None if s.enabled else disable_note(
+                s.disabled_by_guard, s.guard_reason, s.owner_id == user_id
+            ),
             # #206: what the viewer may inspect. `owned` is False exactly for a server they only
             # have shared with them, and every field below it then reads None instead of a value.
             "owned": sees_server_detail(s.owner_id, user_id, is_admin),

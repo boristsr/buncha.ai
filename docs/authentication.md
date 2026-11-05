@@ -191,8 +191,14 @@ replacement and revoke the old row.
 - The handshake checks only that the server is not tombstoned — it does not check `enabled` or the
   owner's account state. **That is the decision, not a gap** (#245): disabling is a routing switch, not
   a connection cut. A disabled server's agent stays connected, keeps reporting the engine's health,
-  and keeps refreshing its model rows, so the card still reads `online` while disabled and re-enabling
-  needs no agent restart and no forced re-probe. Routing refuses it (`proxy/eligibility.py`), and that
+  and keeps refreshing its model rows, so its status still reads `online` while disabled and
+  re-enabling needs no agent restart and no forced re-probe. What says it is parked is a **second
+  badge** beside that status, on every page that lists the server: `disabled` for the owner's switch,
+  `guard off` for #277's revocation switch, `address off` for #289's address guard, with a tooltip
+  naming which stop is in effect and who can end it (#194). It was the Servers card alone until
+  #348, which carries the enable flag into the analytics rows so the Dashboard and Analytics stats
+  tables badge it too and the live poll (#120) keeps the badge through its 5-second refresh.
+  Routing refuses it (`proxy/eligibility.py`), and that
   is the whole effect. The controls that actually sever an inference host are `revoke`,
   `regenerate-token` and delete (a tombstone closes the live socket, #168 gap 1).
   #292 settled the question #142 left open — whether a *deactivated account* is the one case where the

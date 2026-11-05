@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {# #204: the Servers page had no runtime stats at all — the dashboard had live ones, Analytics had
    windowed ones, and neither page agreed. The shared per-server component goes on this page too. #}
-{% from "_server_stats.html" import stats_table, stats_legend, speed_cell with context %}
+{% from "_server_stats.html" import stats_table, stats_legend, disable_badge, speed_cell with context %}
 {% block title %}Servers — LLM Router{% endblock %}
 {# #219: this page's content is a wide table, so it opts into the wider content column — see the
    `main.wide` rules in `static/style.css` and the `main_class` block in `base.html`. #}
@@ -186,16 +186,17 @@
              owner and admin; a grantee still sees the state itself, which is what they need to
              know before sending a request here. #}
           <span class="status status-{{ s.status.value }}" title="{% if s.status.value == 'degraded' %}degraded: the health monitor cannot reach this engine, so it is excluded from routing and retried automatically{% if owned and s.backoff_until %} (next probe after {{ s.backoff_until | iso_utc }}){% endif %}{% endif %}">{{ s.status.value | status_label }}</span>
-          {# #277, #289: a row a guard took out of rotation used to read exactly like one its owner
-             switched off, and the three have different fixes — a switch-stopped row returns by itself
-             when the switch goes back on and cannot be enabled by hand while the switch is off; an
-             address-stopped row returns only when its owner re-enables it after re-pointing the URL,
-             because nothing puts it back by itself; a hand-stopped one only when its owner switches
-             it. Naming which guard left it off is the whole of the difference, so it is a badge of
-             its own rather than a clause inside the "disabled" one, and its label says which. The
-             address the guard saw is read from the row's own record, not from a lookup: this page
-             renders every card in one request, and #284's rule is that a render pays no DNS. #}
-          {% if not s.enabled %}<span class="status status-offline" title="{% if s.disabled_by_guard == 'engine_address' %}turned off by the engine-address guard (#289): the host in this server's engine URL now resolves somewhere the router's own policy forbids{% if s.guard_reason %} — {{ s.guard_reason }}{% endif %}, so nothing new is routed here. Nothing puts this server back by itself: re-point the engine URL at the engine's real address, then enable it — while the address is still forbidden, the enable is refused.{% elif s.disabled_by_guard %}turned off by the private-engine URL guard (#277): this server's engine URL aims at a private or loopback address{% if s.guard_reason %} ({{ s.guard_reason }}){% endif %} and the switch that permits that is off, so nothing new is routed here. Turning that switch back on puts this server back by itself; while it is off, this server cannot be enabled by hand.{% else %}disabled by its owner: nothing new is routed here, while requests already running or already waiting in this server's queue finish on their own — disabling drains it rather than cutting it off (#114, #124){% if not mine %} Only its owner can put it back in rotation: an admin may take a server off the cluster, never enable it (#194).{% endif %}{% endif %}">{% if s.disabled_by_guard == 'engine_address' %}address off{% elif s.disabled_by_guard %}guard off{% else %}disabled{% endif %}</span>{% endif %}
+          {# #277, #289, #348: the badge saying this row is out of rotation, and which stop left it off —
+             the three have different fixes, so the label names which one (#124's switch, #277's
+             private-URL switch, #289's address guard) and the tooltip says what being stopped
+             does (it drains, it does not cut) and who can end it (#194). It is the shared macro
+             the Dashboard and Analytics stats tables render too, so a card and a stats row about
+             one engine cannot state two different things (#204), and the wording lives in
+             `admin/engine_policy` beside the marker column that decides it — which is also where
+             the live poll gets its copy. No id on this one: the Servers page is not polled, and
+             a card repaints on the submit that moves the switch. The address the guard saw is in
+             the row's own record, not a lookup: #284's rule is that a render pays no DNS. #}
+          {{ disable_badge(s, mine) }}
           {# #292: a parked fleet. Nothing about this row changed when its owner's account was
              deactivated — the suspension excludes it from routing as a gate, not as a write, so the
              card keeps reading online and its agent keeps connecting. Without this badge nothing on
