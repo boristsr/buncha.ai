@@ -95,7 +95,7 @@ Key variables:
 | `LLM_ROUTER_ENGINE_KEY_MIGRATE_INTERVAL_S` | `30` | Boot-only cadence of the background pass that moves stored upstream keys onto the current engine key (#247). One pass also runs at startup, which is what decouples keys written before the split from the session secret. The Settings page's re-encrypt action does not wait for it. |
 | `LLM_ROUTER_SECRET_KEY` | — | **Retired name of `LLM_ROUTER_SESSION_SECRET`** (#247). Still read, so an upgrade that has not renamed its variable does not silently boot with a fresh random secret — `get_settings()` folds it into `session_secret` and startup logs `session_secret_name_retired`. Rename it at your next deploy. |
 | `LLM_ROUTER_DATA_DIR` | `./data` | SQLite + `config.yaml` live here. Compose maps it to `/data`. |
-| `LLM_ROUTER_HOST` / `LLM_ROUTER_PORT` | `0.0.0.0` / `8000` | The app always serves plain HTTP; TLS is terminated in front of it. |
+| `LLM_ROUTER_HOST` / `LLM_ROUTER_PORT` | `0.0.0.0` / `8000` | The app always serves plain HTTP; TLS is terminated in front of it. The address also decides which protocol families answer: `0.0.0.0` is the IPv4 wildcard and serves IPv4 only, `::` serves IPv6 only, and an empty value binds both — see "Which families the listener answers on" below (#349). |
 | `LLM_ROUTER_PUBLIC_URL` | (derived from request) | **Set this behind TLS** so generated agent commands advertise `wss://…/tunnel` instead of `ws://`. |
 | `LLM_ROUTER_COOKIE_SECURE` | `false` | Set `true` behind TLS so session/CSRF cookies carry the `Secure` flag. |
 | `LLM_ROUTER_AGENT_IMAGE` | `boristsr/llm-router-agent:latest` | Image reference used in the generated agent `docker run` command. Point it at your registry (see §5). |
@@ -118,6 +118,71 @@ Key variables:
 | `LLM_ROUTER_LAST_USED_MODEL_TTL_S` | `300` | Boot-only: how long a "last used model" preference for a key survives (#34). |
 | `LLM_ROUTER_LOGIN_FAIL_THRESHOLD` / `_WINDOW_S` / `_BACKOFF_MAX_S` / `_IP_LIMIT_PER_MIN` | `3` / `900` / `60` / `60` | Failed-sign-in guard on the admin panel (#244), all runtime-editable. Failures against one username inside the window make further attempts wait, one second **doubling** per extra failure up to the cap; the last figure caps attempts per minute from one source address. Never a lockout — the delay ages out, a correct sign-in clears it, and an admin clears a username on the Users page. `0` disables the delay or the address cap. Details in `docs/security.md` §4. |
 | `LLM_ROUTER_SIGNUP_IP_LIMIT_PER_MIN` | `6` | Sign-up submissions accepted per minute from one source address (#290), runtime-editable. Sign-up needs no credential and can create account rows or approval requests, so the bound is per address: no identity exists yet to count against. Charged before the form is validated, because that validation — a mail-server lookup, two uniqueness queries, a password hash — is the work being bounded; a submission that succeeds gets its token back, so several applicants behind one office exit are not punished. Over the cap the form answers `429` with `Retry-After`. `0` turns it off, which also stops the `signup_storm` event. Details in `docs/security.md` §4. |
+
+### Which families the listener answers on (#349)
+
+`LLM_ROUTER_HOST` is handed to `uvicorn.run` unchanged (`main.py:serve`), and uvicorn's standard path
+is `loop.create_server(host=…, port=…)`. That one call is the whole answer to "does this router speak
+IPv6": the value decides how many sockets the process ends up with, and therefore which families it
+accepts. Nothing else about the router changes, and it still serves plain HTTP (#284).
+
+Measured on this machine with three throwaway instances, each with its own data directory and a
+`scripts/loadtest.fake_engine` behind it so the request reached admission and wrote a request-log row
+(a refused request that never reaches admission records nothing):
+
+| `LLM_ROUTER_HOST` | What the process binds | Who gets an answer | `requestlog.client_ip` |
+| --- | --- | --- | --- |
+| `0.0.0.0` (default) | one IPv4 socket | IPv4 only — `http://[::1]:PORT/healthz` is refused | `127.0.0.1` |
+| `::` | one IPv6 socket | IPv6 only — `http://127.0.0.1:PORT/healthz` is refused | `::1` |
+| empty | two sockets, one per family | both — 200 from `127.0.0.1` and from `[::1]` | `127.0.0.1` from a v4 caller, `::1` from a v6 one |
+
+Two things in that table are the opposite of what you would expect:
+
+* **`::` is not the dual-stack value.** Linux would make a v6 socket dual-stack
+  (`/proc/sys/net/ipv6/bindv6only` is `0`), but asyncio turns that off on every IPv6 server socket it
+  creates (`asyncio/base_events.py`, `IPV6_V6ONLY` set `True`). Binding `::` therefore gives an
+  **IPv6-only** router and every IPv4 client gets a connection refused. The value that serves both
+  families is **empty**, and uvicorn then prints `Uvicorn running on http://:8000` — that is the
+  wildcard, not a typo.
+* **A peer address is never the IPv4-mapped form.** Because each family is its own socket, a v4 caller
+  on a dual-stack bind is logged as `127.0.0.1`, not `::ffff:127.0.0.1`. `net.py` still matches that
+  mapped shape, because `trust_forwarded_for` can bring it in from a front proxy: measured with
+  `trust_forwarded_for` on and the allow list on `["127.0.0.1/32"]`, a forwarded `::ffff:127.0.0.1`
+  was admitted and a forwarded `::ffff:8.8.8.8` refused.
+
+The default stays `0.0.0.0`. An empty bind widens what every existing deployment exposes, on hosts
+whose operator may not want an IPv6 address reachable at all, and #281 and #284's posture is written
+around the documented default. Whether to ship the dual-stack default is **#365**, a question for the
+maintainer; nothing here depends on the answer.
+
+Where IPv6 actually arrives depends on what sits in front of the process:
+
+* **A container needs no change.** Docker publishes a bare `-p 8017:8000` on both families and
+  forwards to the container's IPv4 address: measured on Docker 29 with a container left on the
+  `0.0.0.0` default, `http://[::1]:8017/healthz` answered `200` and `docker ps` listed both
+  `0.0.0.0:8017->8000/tcp` and `[::]:8017->8000/tcp`. So the compose default already serves v6
+  clients, and the `tls` profile's nginx template listens on both families (`listen 80;` and
+  `listen [::]:80;`, and the same pair on 443) while proxying to `http://router:8000`. Keep that
+  shape rather than binding the container to `::`, which would cut off the IPv4 side nginx dials.
+* **A proxy you configure yourself answers only the families you give it.** nginx needs its
+  `listen [::]:443 ssl;` and Traefik its v6 entrypoint; a front end listening on IPv4 alone refuses v6
+  clients however the router is bound. Everything else about the front end is unchanged
+  (`docs/security.md` §8, §10).
+* **`LLM_ROUTER_PUBLIC_URL` should name something clients can reach on the family they use.** It is
+  what generated agent commands and links advertise, so a hostname is the safe form: neither
+  `0.0.0.0` nor `::` is an address anybody can dial.
+* **The tunnel agent needs no change.** It dials `ROUTER_URL` by hostname (§5), so on an IPv6-only
+  router host its outbound connection resolves and connects over IPv6 by itself. There is no
+  agent-side family setting to look for.
+
+The guards already speak both families, with one asymmetry worth holding in your head: `ip_allowlist`
+takes v6 addresses and CIDRs, but **entries are per-family** — `["::1/128"]` admitted the caller on
+`::1` and refused the one on `127.0.0.1`, and `["127.0.0.1/32"]` did the reverse (both measured on the
+dual-stack instance). Serve both families, allow both, and list both. The SSRF tiers
+(`docs/security.md` §6) always block AWS's IMDS-over-IPv6 `fd00:ec2::254` and `100::/64` (#262) and
+carve `::1` out of the reserved band, so an engine on the IPv6 loopback is savable under
+`allow_private_engine_urls` (#302). The rate caps and the realtime guards bucket by whatever address
+resolves (#212, #270), so a v6 caller is limited exactly as a v4 one is.
 
 ### First boot refuses a bad seed (#246)
 
@@ -302,7 +367,9 @@ volumes:
 ## 3. Docker Compose (recommended)
 
 Default mode — the router serves HTTP on `:8000`; put your own reverse proxy in front, or
-expose it directly on a private network:
+expose it directly on a private network. A published container port is reachable over IPv6
+whatever the container binds, so this needs no `LLM_ROUTER_HOST` change (§2's
+"Which families the listener answers on", #349):
 
 ```bash
 docker compose up -d router
@@ -400,7 +467,9 @@ Coolify front it.
    ≥ 30s so long streaming responses can finish.
 
 Equivalent manual Traefik labels (Coolify injects these for you) are shown commented in
-`docker-compose.yml`.
+`docker-compose.yml`. Which families a client can reach this deployment over is Traefik's decision —
+it listens on the entrypoints it is given — and the container's bind is not involved (§2's "Which
+families the listener answers on", #349).
 
 ---
 
@@ -705,11 +774,13 @@ safe to take while the router runs, and it is the only way back from a restore y
 uv sync
 cp .env.example .env          # set LLM_ROUTER_SESSION_SECRET and LLM_ROUTER_ENGINE_SECRET
 uv run alembic -c packages/router/alembic.ini upgrade head
-uv run llm-router             # serves http://0.0.0.0:8000
+uv run llm-router             # serves http://0.0.0.0:8000 — IPv4 only, see §2's families note
 ```
 
 Run it behind your own nginx/caddy/Traefik for TLS, and set `LLM_ROUTER_PUBLIC_URL` /
-`LLM_ROUTER_COOKIE_SECURE` accordingly.
+`LLM_ROUTER_COOKIE_SECURE` accordingly. On a bare process the bind is the family boundary: an IPv6
+client is refused unless `LLM_ROUTER_HOST` is empty or `::` (§2, #349). A container is not — its
+published port answers both families either way.
 
 ### Manual (non-container) restarts
 

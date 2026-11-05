@@ -5,6 +5,11 @@ entry is a single address (IPv4 or IPv6) or a CIDR range — ``203.0.113.7``,
 ``203.0.113.7/32``, ``192.168.0.0/16``, ``2001:db8::/32``. An empty list (the default)
 accepts every address, so enabling the feature is purely additive.
 
+Entries belong to one family each. ``::1/128`` admits the caller on the IPv6 loopback and
+refuses the caller on ``127.0.0.1``; ``127.0.0.1/32`` is the reverse (#349, measured on both
+families of one dual-stack listener). A deployment that serves both families therefore lists
+both, the way it would list two networks.
+
 Matching fails closed: once a list is configured, a request whose address cannot be
 determined is rejected rather than waved through.
 """
@@ -52,8 +57,13 @@ def parse_allowlist(raw: Any) -> list[str]:
 def _matchable(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> tuple:
     """An address plus, for IPv4-mapped IPv6 (``::ffff:127.0.0.1``), its IPv4 form.
 
-    Uvicorn reports IPv4 peers as ``::ffff:a.b.c.d`` on dual-stack sockets, so a v4
-    allow list must still match them.
+    This is not the router's own listener talking. Each family is a separate socket there — an
+    empty ``host`` binds two and ``::`` binds one that asyncio keeps ``IPV6_V6ONLY`` — so a TCP
+    peer is plain ``127.0.0.1`` or plain ``::1`` and never the mapped form (#349, measured: a v4
+    caller on a dual-stack bind is logged as ``127.0.0.1``). What does hand this shape over is
+    ``trust_forwarded_for``: a front proxy's ``X-Forwarded-For`` can say
+    ``::ffff:a.b.c.d``, and a v4 allow list has to keep matching it (measured on a live instance
+    against ``127.0.0.1/32``: that address admitted, ``::ffff:8.8.8.8`` refused).
     """
     if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
         return (addr.ipv4_mapped, addr)

@@ -1214,6 +1214,14 @@ waved through.
   behind a reverse proxy. Leave it `false` when the router is reachable directly, because a
   client can forge that header.
 
+Entries belong to one family each. `["::1/128"]` admits a caller on the IPv6 loopback and refuses the
+one on `127.0.0.1`; `["127.0.0.1/32"]` admits that one and refuses the v6 caller (both measured on a
+listener bound to both families — `docs/deployment.md`'s "Which families the listener answers on",
+#349). A router serving both families therefore lists both. The IPv4-mapped form a proxy may write
+into `X-Forwarded-For` (`::ffff:127.0.0.1`) is matched against the IPv4 entries as well, so a v4 list
+still covers a caller that arrives that way; the router's own listener never produces that shape,
+because each family is its own socket.
+
 The **admin panel is deliberately not gated** by the allow list: gating it would let a bad
 list lock an operator out of the very page used to fix it. Restrict admin reachability at the
 network / proxy layer if you need it.
