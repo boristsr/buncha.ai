@@ -1,5 +1,8 @@
 <!doctype html>
-<html lang="en">
+{# #353: the document says which language it speaks. `locale` is what the render seam resolved for this
+   request (`admin/web.py:render` → `i18n.resolve_locale`), so `<html lang>` cannot claim English to a
+   screen reader or a browser translation service while the page is showing another language. #}
+<html lang="{{ locale }}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -16,14 +19,17 @@
 </head>
 <body>
   {# A hidden checkbox drives the drawer so the menu works without JavaScript. #}
-  <input type="checkbox" id="nav-toggle" class="nav-toggle" aria-label="Toggle navigation menu">
+  <input type="checkbox" id="nav-toggle" class="nav-toggle" aria-label="{{ _('Toggle navigation menu') }}">
   <header class="topbar">
-    <label for="nav-toggle" class="nav-burger" aria-label="Open menu">
+    <label for="nav-toggle" class="nav-burger" aria-label="{{ _('Open menu') }}">
       <span class="nav-burger-bar"></span>
       <span class="nav-burger-bar"></span>
       <span class="nav-burger-bar"></span>
     </label>
     <a class="brand" href="/">{% if server_name %}{{ server_name }}<span class="brand-sep"> · </span>LLM Router{% else %}LLM Router{% endif %}</a>
+    {# The theme control's label is written by `static/base.js` (#153), which cycles Auto → Light →
+       Dark. #353 translates catalogs that extraction can find, and a string only a script ever
+       prints is not in any template — so this stays English until the scripts get their own catalog. #}
     <button id="theme-toggle" class="theme-toggle" type="button">◐ Auto</button>
   </header>
 
@@ -31,39 +37,39 @@
   <aside class="sidenav">
     <nav>
       {% if user %}
-        <a href="/">Dashboard</a>
-        <a href="/servers">Servers</a>
-        <a href="/keys">Keys</a>
+        <a href="/">{% trans %}Dashboard{% endtrans %}</a>
+        <a href="/servers">{% trans %}Servers{% endtrans %}</a>
+        <a href="/keys">{% trans %}Keys{% endtrans %}</a>
         {# #347: the two credentials an account hands out are adjacent because they are the two things
            an account is asked for — a client key for inference clients, an agent token for a program
            that configures the router. Neither belongs behind an admin block: minting one's own token is
            self-service on the REST side already (`POST /admin/api/v1/tokens` takes no admin). #}
-        <a href="/tokens">Tokens</a>
-        <a href="/models">Models</a>
-        <a href="/model-params">Params</a>
+        <a href="/tokens">{% trans %}Tokens{% endtrans %}</a>
+        <a href="/models">{% trans %}Models{% endtrans %}</a>
+        <a href="/model-params">{% trans %}Params{% endtrans %}</a>
         {# #243: pricing is an owner's right, so Costs sits with Params in the signed-in nav rather
            than behind the admin block — a normal user prices the models on their own servers. #}
-        <a href="/model-costs">Costs</a>
-        <a href="/virtual">Virtual</a>
-        <a href="/analytics">Analytics</a>
-        <a href="/requests">Requests</a>
+        <a href="/model-costs">{% trans %}Costs{% endtrans %}</a>
+        <a href="/virtual">{% trans %}Virtual{% endtrans %}</a>
+        <a href="/analytics">{% trans %}Analytics{% endtrans %}</a>
+        <a href="/requests">{% trans %}Requests{% endtrans %}</a>
         {# #292: administrative authority goes with the account's live state, not with the flag —
            a suspended admin keeps the pages about their own objects and loses the two that act on
            everybody else's. The routes behind these links refuse the same way (`_require_admin_page`),
            so hiding them is honest rather than a shortcut. #}
         {% if user.is_admin and user.is_active %}
-          <a href="/users">Users</a>
-          <a href="/settings">Settings</a>
+          <a href="/users">{% trans %}Users{% endtrans %}</a>
+          <a href="/settings">{% trans %}Settings{% endtrans %}</a>
         {% endif %}
         <a href="/profile">{{ user.username }}</a>
         <form method="post" action="/logout" class="inline">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-          <button type="submit" class="link">Sign out</button>
+          <button type="submit" class="link">{% trans %}Sign out{% endtrans %}</button>
         </form>
       {% else %}
-        <a href="/">Home</a>
-        <a href="/login">Sign in</a>
-        <a href="/signup">Sign up</a>
+        <a href="/">{% trans %}Home{% endtrans %}</a>
+        <a href="/login">{% trans %}Sign in{% endtrans %}</a>
+        <a href="/signup">{% trans %}Sign up{% endtrans %}</a>
       {% endif %}
     </nav>
   </aside>
@@ -80,10 +86,10 @@
          create routes answer with (`auth/account_state.py`), so the page and the API do not tell two
          different stories about the same flag. #}
       <div class="flash flash-warn" role="status">
-        Your account is deactivated, so nothing you own routes: your servers are out of candidacy,
-        your client keys are refused, and you cannot create or enable anything new. You can still
-        edit, hide, disable, revoke and delete what you own. An administrator has to reactivate the
-        account.
+        {% trans trimmed %}Your account is deactivated, so nothing you own routes: your servers are out
+        of candidacy, your client keys are refused, and you cannot create or enable anything new. You
+        can still edit, hide, disable, revoke and delete what you own. An administrator has to
+        reactivate the account.{% endtrans %}
       </div>
     {% endif %}
     {% if flash %}

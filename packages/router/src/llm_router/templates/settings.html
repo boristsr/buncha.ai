@@ -171,7 +171,9 @@
       <p class="muted">
         How this instance presents itself. The name you set here appears before the project name in the page
         header and on the public landing page. The landing page's repository link is not a setting: it is a
-        fixed constant in the source, so a fork changes it there.
+        fixed constant in the source, so a fork changes it there. The language is the default for anyone who
+        has not chosen one of their own — an account's own choice on its Profile page outranks this, and
+        `?lang=` on a URL outranks both (#353).
       </p>
       <div class="deployment-grid">
         {% for f in branding %}

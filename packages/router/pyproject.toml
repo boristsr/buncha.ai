@@ -26,6 +26,9 @@ dependencies = [
     # Email validation for signup (§10.4): robust syntax + optional MX deliverability checks.
     # Pulls in dnspython, which we also use directly for the MX lookup.
     "email-validator>=2.2",
+    # UI localisation (#353): the render reads `locale/<lang>/messages.po` through `llm_router.i18n`,
+    # so Babel is a runtime dependency, not only the extraction tooling in `scripts/locale/`.
+    "babel>=2.16",
 ]
 
 [project.scripts]

@@ -57,7 +57,7 @@ def test_the_reference_names_every_settings_field_once():
     text = REFERENCE.read_text(encoding="utf-8")
     rows = [line for line in _generated_block(text).split("\n")
             if line.startswith("| `") and not line.startswith("| Setting")]
-    assert len(rows) == len(Settings.model_fields) == 114, len(rows)
+    assert len(rows) == len(Settings.model_fields) == 115, len(rows)
 
     for key in Settings.model_fields:
         assert f"| `{key}` |" in text, f"{key} has no row"
@@ -146,7 +146,7 @@ def test_the_environment_table_names_the_gap_it_used_to_have():
 def test_the_guide_states_which_surface_owns_which_key():
     """The ownership rule, in prose, where the field-count sentence is made.
 
-    deployment.md says "Of the 114 settings fields, 91 are runtime-editable", which reads like a
+    deployment.md says "Of the 115 settings fields, 92 are runtime-editable", which reads like a
     promise that its own environment table covers the other 23. It does not, and never should: the
     table is the operator-facing half. The paragraph now says so and points at the reference, so a
     reader who cannot find a key here knows where to look.

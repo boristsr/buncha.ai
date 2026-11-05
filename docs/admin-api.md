@@ -1566,9 +1566,13 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   "rate_limit_per_ip_unauth_per_min": 30}` in one write however the keys are ordered. The Settings
   page posts the same document to `POST /settings` and behaves the same way: one refused field flashes
   and saves no field. The whitelist is `RUNTIME_SETTINGS` (`settings_runtime.py`):
-  **91 of the 114 settings fields**, and
+  **92 of the 115 settings fields**, and
   `GET /settings` returns exactly that set, so it is also how you tell a runtime-editable key from a
-  boot-only one. The families are: the notification bus below, the queue and admission guards
+  boot-only one. One of them is `ui_locale` (#353), the interface language this API's **pages** default
+  to; it changes nothing about this JSON surface, which stays English, and neither do the docs —
+  `docs/settings.md` and the admin API are the operator-facing record, and AGENTS.md makes any
+  translation of them secondary to the English source. The families are: the notification bus below,
+  the queue and admission guards
   (`queue_global_depth`, `queue_wait_timeout_s`, `queue_per_server_factor`,
   `cancel_queued_on_disconnect`, `client_disconnect_poll_s`), affinity and stickiness
   (`family_affinity_max_wait_s`, `pin_ttl_s`), conversation residency (`conv_*`, #165), the

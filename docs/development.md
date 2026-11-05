@@ -138,8 +138,12 @@ pyproject.toml                 # uv workspace root (members: packages/router, pa
 packages/
   router/  src/llm_router/     # the router application (importable as llm_router)
     alembic/                   #   migrations (alembic.ini lives in packages/router/)
+    locale/                    #   message catalogs: messages.pot + <lang>/messages.po (#353)
+    templates/                 #   Jinja2 templates; the translatable corpus for extraction
   agent/   src/llm_agent/      # the tunnel agent (importable as llm_agent)
   mcp/     src/llm_router_mcp/ # MCP server wrapping the admin API as agent tools
+scripts/
+  locale/                      # the extract → merge → fill → coverage pipeline (#353)
 tests/                         # pytest suite (asyncio_mode = "auto")
 data/                          # SQLite (WAL) + config.yaml (gitignored)
 docs/                          # api.md, admin-api.md, anthropic.md, extensibility.md, mcp.md,
@@ -156,7 +160,8 @@ docs/                          # api.md, admin-api.md, anthropic.md, extensibili
 | Routing decisions | `routing/{scheduler,priority,scoring,pins,sticky,virtual,metrics,log_writer,conversation,residency,warmth,last_used}.py` | Queues, priority ranking, server scoring, model pins, virtual pools, conversation identity and residency (#165), the warm-handoff gate (#103) and its four cooldowns — probe/load failure (`warm_cooldown_s` #312), mid-swap re-check (`warm_busy_cooldown_s` #181), model-thrash hold and swap-rate cap (`model_swap_cooldown_*` #333), plus the health cool-off for a machine that is failing — last-used-model stickiness (#34), EWMA metrics, background log writer |
 | Tunnel | `tunnel/{endpoint,protocol,registry,transport}.py` | WebSocket protocol (`hello`, `ping`/`pong`, `req`/`res`), connection registry |
 | Admin REST API | `admin/{api,servers,keys,users,virtual,models_catalog,model_costs,model_params,model_capabilities,model_capacity,sharing,name_checks,snippets,engine_policy,analytics,cascade,config_io}.py` | `/admin/api/v1/...` JSON endpoints (bearer token): model params and capability declarations, per-model capacity, share grants and the admin-narrowing rule (#141), slug/name checks (#200), shared code snippets, the engine-URL guard's markers and the `disabled` / `guard off` / `address off` badge wording every page reads (#277, #289, #348) |
-| Admin UI (SSR) | `admin/web.py` + `templates/*.html` + `static/` | Server-rendered pages under `/`, Jinja2 templates, `style.css` + `share-picker.js` |
+| Admin UI (SSR) | `admin/web.py` + `templates/*.html` + `static/` | Server-rendered pages under `/`, Jinja2 templates, `style.css` + `share-picker.js`. One Jinja environment, with gettext installed into it at import; `render()` resolves the request's locale (`i18n.resolve_locale`) into a context var the template callables read |
+| UI localization | `i18n.py` + `locale/` + `babel.cfg` + `scripts/locale/` | The locale chain (`?lang=` → `User.locale` → `ui_locale` → `en`), catalog loading and coverage, the two shipped catalogs, and the extract/fill pipeline that keeps them current (#353). English is the source language: `gettext` for `en` is the identity, so a catalog cannot re-word the product |
 | Monitoring | `monitor/{analytics,health,retention,slow_log,thrash}.py` + `notify/{manager,providers,events,detector}.py` | Dashboard/analytics queries, health checks, log retention, slow-response guard (#221), model-churn thrash report (#190), notification bus with Gotify provider and spike detection (#110/#111) |
 | Auth | `auth/{deps,sessions,keys,csrf,tokens,serializers,flash}.py` | Session + bearer auth, client keys, CSRF, token hashing, flash messages |
 | Cross-cutting | `logging_config.py`, `names.py`, `net.py`, `security.py`, `settings_runtime.py`, `capabilities.py`, `genparams.py`, `command.py`, `email_validation.py` | structlog, slug/name rules, IP/CIDR helpers, password hashing + Fernet encryption of upstream keys, runtime settings overrides, capability precedence (declared > observed door > engine floor, #64), generation-parameter plumbing, the generated agent `docker run` command, signup email deliverability checks |
@@ -370,6 +375,52 @@ pass on today's docs proves nothing until it is shown to fail on a stale one.
 ticket's, which is what #109 does when it lands a pass. #108's census is the record of what the docs
 cover today; #291 is what keeps that census from quietly going stale. The release procedure below runs
 this pass as one of its steps.
+
+### Translating UI copy (#353): extract → merge → fill → coverage
+
+AGENTS.md's language rule says English is the source of truth and every other language is *translated
+off it*, never a parallel copy. #353 makes that mechanical: the message ids a page asks for are
+extracted from the templates, each language is a gettext catalog of those ids, and coverage is a
+measured number rather than a claim.
+
+| Piece | What it is |
+|---|---|
+| `packages/router/src/llm_router/i18n.py` | The runtime half: the locale chain, catalog loading, `gettext`/`ngettext`, coverage |
+| `packages/router/src/llm_router/locale/` | `messages.pot` plus one `messages.po` per language — committed, because a catalog is authored work |
+| `babel.cfg` (repo root) | What extraction reads: the wrapped templates only |
+| `scripts/locale/` | `extract.py` (the corpus walk), `sync.py` (merge, fill, coverage), and the Pirate catalog author `gen_pirate.py` |
+
+The one command is `uv run python -m scripts.locale.sync` — extract, merge into every supported
+locale, run that locale's filler, print coverage. `--check` reports coverage and catalog drift without
+writing, and `tests/test_ui_locale.py` holds both directions of agreement between the catalogs and the
+corpus, so a template string nobody was told about is a failing test rather than an untranslated hole.
+
+**Adding a language is three edits, and no render change:** one entry in `i18n.SUPPORTED_LOCALES`, a
+`locale/<lang>/messages.po` (the sync creates the directory untranslated, so it starts at 0 % and rises
+as its translator works), and — if you want it filled automatically rather than by a person — a filler
+in `scripts/locale/sync.py:_FILLERS`. A locale with no filler is left for a human, which is how Chinese
+arrives without this pipeline knowing anything about it.
+
+Three rules that are the design, not details:
+
+* **English is the identity, not a catalog read.** `i18n.gettext` returns the message id for `en`, so
+  `locale/en/messages.po` is the record of the corpus at 100 % and cannot change what an English page
+  says — a hand-edit of a generated file is not a way to re-word the product. Wrapping a template in
+  `{% trans %}` must leave English byte-for-byte as it was, which is why the copy change that does
+  *not* belong here is a ticket of its own.
+* **A missing entry falls back to the English id, never to a blank label**, so a partly translated
+  language ships as a working page plus a coverage number. `fuzzy` entries are not rendered: that flag
+  means a person has to confirm the guess.
+* **The chain is `?lang=` → `User.locale` → `ui_locale` → `en`, and it never refuses.** An unknown
+  language is an English page, not a 400, because a browser extension appending `?lang=fr` must not
+  break the admin UI. There is deliberately no cookie and no `Accept-Language` reading: a translated
+  page a visitor cannot get out of is worse than a default they can change in one click.
+
+Out of scope in #353, and each its own follow-up: the remaining templates, `settings_catalog`'s labels
+(the reference stays English, being operator-facing documentation), the public landing page, flash
+messages, tooltips, JS-written labels, `msgctxt`/`pgettext` for words like `active` and `revoked` that
+need a context to be translated well, and any language whose plural rule has more than two forms
+(`sync` refuses such a catalog rather than rendering wrong copy).
 
 ## Working with tickets
 

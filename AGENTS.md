@@ -127,6 +127,8 @@ Pick the mode by the question being asked, not by how hard you want to push:
   documentation** are written in English. Other-language documentation and localisation (e.g.
   zh-Hans) are always **translated off the English source** — English text is the source of truth;
   translations are secondary, additive, and never replace or diverge from the English original.
+  #353 makes that true of the UI mechanically: templates hold English message ids, each language is a
+  catalog of them, and an entry nobody has translated renders the English id rather than a blank.
 - **Log first, investigate after.** When the user asks to *log* an investigation ticket,
   create it in Gitea and **stop** — no reproduction, analysis, or code changes yet.
   Investigate and work the ticket only when the user explicitly asks to **work on** it (#158).

@@ -8,6 +8,28 @@
       {% for e in errors %}<li>{{ e }}</li>{% endfor %}
     </ul>
   {% endif %}
+  <h2>Language</h2>
+  {# #353: the account's own UI language, and why the "no choice" option names the deployment default:
+     clearing this follows the operator's `ui_locale` rather than freezing the account on whatever the
+     default was when they last visited. A cookie would have been cheaper and wrong — an account on two
+     machines would read two languages, and clearing it would silently undo their choice. #}
+  <form method="post" action="/profile/locale" class="card">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label for="locale">Language
+      <select id="locale" name="locale">
+        <option value="" {% if not user.locale %}selected{% endif %}>Deployment default ({{ default_locale }})</option>
+        {% for tag, label in locale_options %}
+          <option value="{{ tag }}" {% if user.locale == tag %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <small class="hint">Only the languages this router has a message catalog for are offered. A message
+      that language has not translated is shown in English, so a partly translated language is a working
+      page rather than a blank one (#353).</small>
+    <button type="submit">Save language</button>
+    <p class="hint">Numbers and times keep their current formatting: this changes the words, not the
+      number separators or the local-time rewriting (#112, #40).</p>
+  </form>
   <h2>Change password</h2>
   {% if revoked %}
     {# #288: an administrator can stop this account's bearer credentials without its owner doing

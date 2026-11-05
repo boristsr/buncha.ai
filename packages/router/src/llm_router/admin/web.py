@@ -16,7 +16,7 @@ from sqlalchemy import case, delete, func, or_
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from .. import email_validation, settings_catalog
+from .. import email_validation, i18n, settings_catalog
 from ..account_rules import validate_username_password
 from ..auth.account_state import (
     DISABLED_ADMIN_REFUSAL,
@@ -184,6 +184,11 @@ templates = Jinja2Templates(env=jinja2.Environment(
     trim_blocks=True,
     lstrip_blocks=True,
 ))
+# #353: `{% trans %}`, `gettext()` and `_()` on the one environment every page renders through. The
+# callables read a context var at render time (`i18n.current_locale`), so a single environment serves
+# every locale, nothing is cached per template, and English renders as its message ids — which is why
+# turning the pipeline on cannot change an English page's bytes.
+i18n.install_jinja(templates.env)
 # Exposed to every template so name/username inputs can show the same validation hint.
 templates.env.globals["SLUG_HINT"] = SLUG_HINT
 # #220: templates must know whether a server's name is a generated one before offering to roll it.
@@ -396,6 +401,13 @@ def render(request: Request, name: str, *, user: User | None = None,
     token = get_csrf_token(request)
     flash = peek_flash(request)
     settings = get_settings()
+    # #353: the locale is decided here, once, so no page can disagree with another about which
+    # language it is speaking. The context var is what the gettext callables installed on the
+    # environment read while this template renders — per-request because each ASGI request runs in its
+    # own context copy — and `locale` is what `base.html` writes into `<html lang>`, so the document
+    # says what it actually speaks instead of claiming English for a translated page.
+    locale = i18n.resolve_locale(request, user, settings.ui_locale)
+    i18n.current_locale.set(locale)
     # Branding (#45) is injected into every page so base.html can show the instance name
     # before the project name and the landing page can link the repo, without each handler
     # having to pass it.
@@ -403,6 +415,7 @@ def render(request: Request, name: str, *, user: User | None = None,
         "csrf_token": token,
         "user": user,
         "flash": flash,
+        "locale": locale,
         "server_name": settings.server_name,
         "repo_url": REPO_URL,  # fixed constant, not a per-instance setting (#73)
         **extra,
@@ -710,7 +723,58 @@ async def profile(request: Request, user: User | None = Depends(get_current_user
                   revoked=revoked.get(user.id),
                   can_erase=await _has_other_admin(db, user),
                   erase_consequence=SELF_DELETE_CONSEQUENCE,
-                  erase_refusal=LAST_ADMIN_SELF_REFUSAL)
+                  erase_refusal=LAST_ADMIN_SELF_REFUSAL,
+                  locale_options=i18n.locale_options(),
+                  default_locale=get_settings().ui_locale)
+
+
+@router.post("/profile/locale")
+async def profile_locale(
+    request: Request,
+    # The select's empty option is the account saying "no choice of mine": blank stores NULL, which
+    # follows this deployment's `ui_locale` rather than freezing the account on whatever was the
+    # default when they last visited (#353).
+    locale: str = Form(default=""),
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    """Store this account's UI language (#353), or clear it to follow the deployment's default.
+
+    Only the two write paths know the vocabulary — this page and `ui_locale` for the default — so the
+    refusal is a flash rather than a silent drop: an account that posts a language this build has no
+    catalog for has to be told it is not supported, because the page would otherwise look untranslated.
+    """
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    validate_csrf(request, csrf_token)
+
+    errors: list[str] = []
+    wanted = locale.strip()
+    if wanted:
+        try:
+            stored = i18n.validate_locale(wanted)
+        except ValueError as exc:
+            errors.append(str(exc))
+    else:
+        stored = None
+    if errors:
+        return render(request, "profile.html", user=user, errors=errors, status_code=422,
+                      revoked=(await latest_revolutions(db, [user.id] if user.id is not None else [])).get(user.id),
+                      can_erase=await _has_other_admin(db, user),
+                      erase_consequence=SELF_DELETE_CONSEQUENCE,
+                      erase_refusal=LAST_ADMIN_SELF_REFUSAL,
+                      locale_options=i18n.locale_options(),
+                      default_locale=get_settings().ui_locale)
+
+    user.locale = stored
+    db.add(user)
+    await db.commit()
+    if stored is None:
+        message = f"Language preference cleared: this account follows the deployment default ({get_settings().ui_locale})."
+    else:
+        message = f"Language set to {i18n.locale_label(stored)}."
+    return await _redirect(request, "/profile", category="success", message=message)
 
 
 @router.post("/profile/password")
@@ -743,7 +807,9 @@ async def profile_password(
                       revoked=(await latest_revolutions(db, [user.id] if user.id is not None else [])).get(user.id),
                       can_erase=await _has_other_admin(db, user),
                       erase_consequence=SELF_DELETE_CONSEQUENCE,
-                      erase_refusal=LAST_ADMIN_SELF_REFUSAL)
+                      erase_refusal=LAST_ADMIN_SELF_REFUSAL,
+                      locale_options=i18n.locale_options(),
+                      default_locale=get_settings().ui_locale)
 
     user.password_hash = hash_password(new_password)
     # #276: the change is also the revocation. Every browser that signed in before this moment is

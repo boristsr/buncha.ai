@@ -49,7 +49,7 @@ source with **unknown names ignored** (`config.py:20-29`). A misspelled variable
 boot: it silently does nothing, so check `GET /admin/api/v1/settings` after setting one. `.env.example`
 is the annotated list of the variables an operator normally touches.
 
-Of the 114 settings fields, 91 are runtime-editable — settable on the Settings page or through
+Of the 115 settings fields, 92 are runtime-editable — settable on the Settings page or through
 `PUT /admin/api/v1/settings` with no restart — and a key outside that set is refused with
 `422 Unknown setting: <key>` (`admin/api.py`, whitelist `settings_runtime.py`).
 `GET /admin/api/v1/settings` returns exactly the runtime-editable set, so it is also how you tell the
@@ -59,21 +59,26 @@ signpost.) One runtime key carries a **credential** rather than a preference:
 `notify_gotify_token` (#325), stored encrypted under `ENGINE_SECRET`, masked wherever the settings
 surface reads it out, and never exported.
 
-The Settings page shows all 91 in cards grouped by what they govern (#205), with the rarely-tuned
+The Settings page shows all 92 in cards grouped by what they govern (#205), with the rarely-tuned
 ones — warm-guard timings, score weights, the residency planner, the pin-displacement shadow (#352),
 upstream timeouts, retention cadence, `slow_response_log_ms`, the notification bus's cadence and
 spike thresholds and a few more (#251) — inside one collapsed **Advanced** card at the
-bottom. That tier is presentation only: all 91 stay runtime-editable, stay listed by
+bottom. That tier is presentation only: all 92 stay runtime-editable, stay listed by
 `GET /admin/api/v1/settings`, and keep their tooltip naming the key and the variable below, whether
 or not the card is open. Every group splits the same way — the off switch stays on the default page,
 the tuning constants go — so the Notifications card keeps its event switches and its provider fields
 (`notify_disabled_providers`, `notify_servers` and Gotify's URL, which say who gets told and where,
 plus the app token, which renders as its own masked control — #325) and loses its numbers.
 A field that is *not* runtime-editable is env-only and appears nowhere on
-that page.
+that page. One of the runtime keys decides what language the pages themselves speak: `ui_locale`
+(#353), on the Branding card, is the default for anyone who has not chosen a language of their own —
+an account's own choice on its Profile page wins, and `?lang=` on a URL wins over both. Only the
+languages this build ships a message catalog for are accepted, and a language nothing ships renders
+English rather than failing; `docs/development.md` § *Translating UI copy* is the pipeline that keeps
+those catalogs current.
 
 Which surface documents which key is a rule rather than an accident (#108's answer, written down by
-#303): the Settings page carries the wording for the 82 runtime keys, the table below carries the
+#303): the Settings page carries the wording for the runtime keys, the table below carries the
 boot-only settings an operator is expected to set, `.env.example` is a starter file and not an index,
 and [`settings.md`](settings.md) is the exhaustive record — one row for every settings field, with its
 variable, its default, where you change it and one line of meaning. That division is why this table is

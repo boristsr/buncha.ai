@@ -41,6 +41,7 @@ from sqlmodel import select
 from .config import ENV_PREFIX, PII_RETENTION_CEILING_DAYS, Settings, get_settings, normalize_security_contact
 from .db import get_session_factory
 from .engine_keys import accepted_keys, decrypt_credential, encrypt_credential, stored_key_id
+from .i18n import validate_locale
 from .logging_config import get_logger
 from .models import Setting
 from .net import parse_allowlist
@@ -195,6 +196,12 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     # server_name = just "LLM Router". Read at render time, so edits show up on the next page
     # load. (The project repo link is the fixed REPO_URL constant, not a runtime setting.)
     "server_name": (str, None, None),
+    # Default UI language (#353): the locale an account with no stored preference renders in, and the
+    # one an anonymous visitor gets, because the Profile preference needs an account to live on.
+    # `i18n.validate_locale` owns the vocabulary — only the locales this build ships a catalog for —
+    # enforced on the write as well as at the boot, so a language the router cannot render is one
+    # refused row on the page rather than a setting that silently does nothing.
+    "ui_locale": (str, None, None),
     # Vulnerability-disclosure contact (#281): the one value `/.well-known/security.txt` publishes.
     # Blank — the default — means the path answers 404, so a deployment states nothing it has not
     # decided to state. It is runtime-editable because the contact is the thing an operator changes
@@ -646,6 +653,11 @@ def _coerce(key: str, value: Any) -> Any:
             # Branding (#45): strip whitespace but allow blank — blank server_name falls back to
             # the project name.
             return str(value).strip()
+        if key == "ui_locale":
+            # #353: the vocabulary is the locales with a catalog, so this is a refusal rather than a
+            # normalization — storing `fr` would leave a setting that renders English and reads as a
+            # broken translation rather than as an unsupported language.
+            return validate_locale(str(value).strip())
         if key == "notify_gotify_url":
             # #325: validated at the write, so the Settings page and `PUT /settings` refuse the shape
             # that would put the app token in the log (#274) rather than dialling it later.

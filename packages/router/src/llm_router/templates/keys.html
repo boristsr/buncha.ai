@@ -1,23 +1,27 @@
 {% extends "base.html" %}
-{% block title %}Client Keys — LLM Router{% endblock %}
+{% block title %}{% trans %}Client Keys{% endtrans %} — LLM Router{% endblock %}
 {# #219: this page's content is a wide table, so it opts into the wider content column — see the
    `main.wide` rules in `static/style.css` and the `main_class` block in `base.html`. #}
 {% block main_class %}wide{% endblock %}
 {% block content %}
-  <h1>Client Keys</h1>
+  <h1>{% trans %}Client Keys{% endtrans %}</h1>
   <p class="muted">
-    Keys authenticate the OpenAI-compatible requests your clients send to <code>/v1</code>. A key's full
-    value is shown once, at creation, and never again — store it now; afterward only its prefix is kept.
     {# #347: the two credentials get confused constantly, and this is the page where the confusion
        happens — someone asks for "an API key for my agent" and means the admin API token. #}
-    A program that <em>configures</em> the router — registers servers, mints these keys, edits its own
-    profile — needs an agent token instead, on the <a href="/tokens">Tokens</a> page: those authenticate
-    <code>/admin/api/v1</code>, not <code>/v1</code>.
+    {# #353: both sentences are one message because a space between two `{% trans %}` blocks is eaten
+       by `trim_blocks` — two blocks would render "…kept.A program…". One id keeps the English bytes
+       exactly as they were, and the markup inside it stays the template's. #}
+    {% trans trimmed %}Keys authenticate the OpenAI-compatible requests your clients send to
+    <code>/v1</code>. A key's full value is shown once, at creation, and never again — store it now;
+    afterward only its prefix is kept. A program that <em>configures</em> the router — registers
+    servers, mints these keys, edits its own profile — needs an agent token instead, on the
+    <a href="/tokens">Tokens</a> page: those authenticate <code>/admin/api/v1</code>,
+    not <code>/v1</code>.{% endtrans %}
   </p>
 
   {% if new_key %}
     <div class="flash flash-success">
-      New key created. Copy it now — it will not be shown again:
+      {% trans %}New key created. Copy it now — it will not be shown again:{% endtrans %}
     </div>
     <pre class="cmd">{{ new_key }}</pre>
   {% endif %}
@@ -26,29 +30,35 @@
      flash renders OUTSIDE the details so it is always seen, and after a create the form
      stays open. #}
   <details class="admin-create"{% if new_key %} open{% endif %}>
-    <summary>Create a key</summary>
+    <summary>{% trans %}Create a key{% endtrans %}</summary>
     <form method="post" action="/keys" class="card">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <label>Name <input name="name" placeholder="my-app" required></label>
-      <label>Priority
+      <label>{% trans %}Name{% endtrans %} <input name="name" placeholder="my-app" required></label>
+      {# The three priorities are the wire values (`high` / `medium` / `low`), and the table cell
+         beside this form prints `k.priority.value` — the same words as data. Translating one and not
+         the other is how a page ends up saying two different things about the same setting, so both
+         stay in English until the enum vocabulary gets a catalog of its own (#353's follow-up). #}
+      <label>{% trans %}Priority{% endtrans %}
         <select name="priority">
           <option value="high">high</option>
           <option value="medium" selected>medium</option>
           <option value="low">low</option>
         </select>
       </label>
-      <label class="checkbox"><input type="checkbox" name="privacy_mode"> Private — own servers only</label>
-      <small class="hint">A private key routes only to servers its owner owns — never to a server shared with it, and never to another user's server. No key's requests ever record prompt or completion text, private or not.</small>
-      <button type="submit">Create key</button>
+      <label class="checkbox"><input type="checkbox" name="privacy_mode"> {% trans %}Private — own servers only{% endtrans %}</label>
+      <small class="hint">{% trans trimmed %}A private key routes only to servers its owner owns — never
+        to a server shared with it, and never to another user's server. No key's requests ever record
+        prompt or completion text, private or not.{% endtrans %}</small>
+      <button type="submit">{% trans %}Create key{% endtrans %}</button>
     </form>
   </details>
 
-  <h2>Your keys</h2>
+  <h2>{% trans %}Your keys{% endtrans %}</h2>
   <p class="filterbar">
-    Show:
-    <a class="chip {% if deleted == 'all' %}chip-active{% endif %}" href="/keys?deleted=all">All</a>
-    <a class="chip {% if deleted == 'active' %}chip-active{% endif %}" href="/keys?deleted=active">Active</a>
-    <a class="chip {% if deleted == 'deleted' %}chip-active{% endif %}" href="/keys?deleted=deleted">Revoked</a>
+    {% trans %}Show:{% endtrans %}
+    <a class="chip {% if deleted == 'all' %}chip-active{% endif %}" href="/keys?deleted=all">{% trans %}All{% endtrans %}</a>
+    <a class="chip {% if deleted == 'active' %}chip-active{% endif %}" href="/keys?deleted=active">{% trans %}Active{% endtrans %}</a>
+    <a class="chip {% if deleted == 'deleted' %}chip-active{% endif %}" href="/keys?deleted=deleted">{% trans %}Revoked{% endtrans %}</a>
   </p>
   {# #80: active and revoked keys are listed in separate sections, never mixed in one table. #}
   {% set active_keys = keys | rejectattr('revoked_at') | list %}
@@ -59,13 +69,13 @@
     <table class="data">
       <thead>
         <tr>
-          <th title="The label you gave the key. It is for you to recognise the token in a client config; the token itself is shown once, at mint, and cannot be read back.">Name</th>
-          <th title="The opening characters of the token, enough to tell two keys apart without revealing either.">Prefix</th>
-          <th title="The queue priority carried by requests that authenticate with this key (high / medium / low): it decides who is admitted first when a server's slots are contended, not which server they are routed to (§6).">Priority</th>
-          <th title="Whether this key can reach servers shared with it. `own only` routes it solely to servers its owner owns — never to a shared server, and never to another user's (§6). No key records prompt or completion text, private or not.">Private</th>
-          <th title="When the key was created, in UTC; your browser shows local time once JavaScript runs (#40).">Created</th>
-          <th title="The last request that authenticated with this key. `never` means the key has not been used since it was minted — a key nobody is using is still live and still able to route.">Last used</th>
-          <th title="Whether the key still authenticates. A revoked key stays listed so request history keeps its attribution (#80), and its sections are never mixed with active ones. A key whose account is deactivated also refuses, even while this row reads active (#292) — the account's state is on the Users page, and revoking here is still yours to do.">Status</th>
+          <th title="The label you gave the key. It is for you to recognise the token in a client config; the token itself is shown once, at mint, and cannot be read back.">{% trans %}Name{% endtrans %}</th>
+          <th title="The opening characters of the token, enough to tell two keys apart without revealing either.">{% trans %}Prefix{% endtrans %}</th>
+          <th title="The queue priority carried by requests that authenticate with this key (high / medium / low): it decides who is admitted first when a server's slots are contended, not which server they are routed to (§6).">{% trans %}Priority{% endtrans %}</th>
+          <th title="Whether this key can reach servers shared with it. `own only` routes it solely to servers its owner owns — never to a shared server, and never to another user's (§6). No key records prompt or completion text, private or not.">{% trans %}Private{% endtrans %}</th>
+          <th title="When the key was created, in UTC; your browser shows local time once JavaScript runs (#40).">{% trans %}Created{% endtrans %}</th>
+          <th title="The last request that authenticated with this key. `never` means the key has not been used since it was minted — a key nobody is using is still live and still able to route.">{% trans %}Last used{% endtrans %}</th>
+          <th title="Whether the key still authenticates. A revoked key stays listed so request history keeps its attribution (#80), and its sections are never mixed with active ones. A key whose account is deactivated also refuses, even while this row reads active (#292) — the account's state is on the Users page, and revoking here is still yours to do.">{% trans %}Status{% endtrans %}</th>
           <th></th>
         </tr>
       </thead>
@@ -79,15 +89,19 @@
             <td><time class="ts" datetime="{{ k.created_at | iso_utc }}">{{ k.created_at.strftime('%Y-%m-%d %H:%M') }}</time></td>
             <td>
               {% if lu.get(k.id) %}<time class="ts" datetime="{{ lu[k.id] | iso_utc }}">{{ lu[k.id].strftime('%Y-%m-%d %H:%M') }}</time>
-              {% else %}<span class="muted">never</span>{% endif %}
+              {% else %}<span class="muted">{% trans %}never{% endtrans %}</span>{% endif %}
             </td>
+            {# The two badges are deliberately not wrapped: `active` and `revoked` here mean a state,
+               while `Active` and `Revoked` above are filter labels asking for that state, and the two
+               are not the same word in every language. Separating them is a message context
+               (`msgctxt`), which needs the `pgettext` callable #353 has not installed yet. #}
             <td><span class="status status-online">active</span></td>
             <td>
-              <a href="/keys/{{ k.id }}/config">Config</a>
+              <a href="/keys/{{ k.id }}/config">{% trans %}Config{% endtrans %}</a>
               <form method="post" action="/keys/{{ k.id }}/revoke" class="inline"
-                    data-confirm="Revoke {{ k.name }}?">
+                    data-confirm="{% trans name=k.name %}Revoke {{ name }}?{% endtrans %}">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                <button type="submit" class="link danger">Revoke</button>
+                <button type="submit" class="link danger">{% trans %}Revoke{% endtrans %}</button>
               </form>
             </td>
           </tr>
@@ -95,22 +109,22 @@
       </tbody>
     </table>
   {% elif deleted != 'deleted' %}
-    <p class="muted">No active keys.</p>
+    <p class="muted">{% trans %}No active keys.{% endtrans %}</p>
   {% endif %}
 
   {% if revoked_keys %}
-    <h2>Revoked keys</h2>
-    <p class="muted">Revoked keys no longer authenticate requests; they are kept so request history stays attributed.</p>
+    <h2>{% trans %}Revoked keys{% endtrans %}</h2>
+    <p class="muted">{% trans %}Revoked keys no longer authenticate requests; they are kept so request history stays attributed.{% endtrans %}</p>
     <table class="data row-deleted">
       <thead>
         <tr>
-          <th title="The label the key had. Revoked keys are kept so old request rows stay attributed to something recognisable (#80).">Name</th>
-          <th title="The opening characters of the token it used to carry. The token itself is gone from the router's memory and cannot be recovered.">Prefix</th>
-          <th title="The queue priority this key carried while it was live (§6). Kept for attribution only — a revoked key authenticates nothing.">Priority</th>
-          <th title="Whether this key had been restricted to its owner's own servers (§6). Kept for attribution only.">Private</th>
-          <th title="When the key was created, in UTC; your browser shows local time once JavaScript runs (#40).">Created</th>
-          <th title="When it was revoked. Its request history survives, so a row in the log still names the key that made it (#80).">Revoked</th>
-          <th title="Revoked: the token no longer authenticates anything. Requests already logged are untouched.">Status</th>
+          <th title="The label the key had. Revoked keys are kept so old request rows stay attributed to something recognisable (#80).">{% trans %}Name{% endtrans %}</th>
+          <th title="The opening characters of the token it used to carry. The token itself is gone from the router's memory and cannot be recovered.">{% trans %}Prefix{% endtrans %}</th>
+          <th title="The queue priority this key carried while it was live (§6). Kept for attribution only — a revoked key authenticates nothing.">{% trans %}Priority{% endtrans %}</th>
+          <th title="Whether this key had been restricted to its owner's own servers (§6). Kept for attribution only.">{% trans %}Private{% endtrans %}</th>
+          <th title="When the key was created, in UTC; your browser shows local time once JavaScript runs (#40).">{% trans %}Created{% endtrans %}</th>
+          <th title="When it was revoked. Its request history survives, so a row in the log still names the key that made it (#80).">{% trans %}Revoked{% endtrans %}</th>
+          <th title="Revoked: the token no longer authenticates anything. Requests already logged are untouched.">{% trans %}Status{% endtrans %}</th>
         </tr>
       </thead>
       <tbody>

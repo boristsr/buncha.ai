@@ -367,7 +367,10 @@ def test_every_confirmation_that_was_inline_is_now_attribute_markup() -> None:
     the metrics are kept, #220's rename says clients must change their config).
     """
     expected = {
-        "keys.html": ["Revoke {{ k.name }}?"],
+        # #353 wrapped this one in `{% trans %}`, so the attribute carries the trans block rather than
+        # the bare sentence: the name still travels with the question, which is what this guard is for.
+        # The other eight sit in templates Phase 1 has not wrapped yet, so they stay literal.
+        "keys.html": ["{% trans name=k.name %}Revoke {{ name }}?{% endtrans %}"],
         "servers.html": ["Rename {{ s.name }} to a new generated name? Clients that address "
                          "{{ s.name }}/<model> must change it.",
                          "Delete server {{ s.name }}? Its metrics and history are kept."],

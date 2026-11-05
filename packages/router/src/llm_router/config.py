@@ -8,6 +8,8 @@ from typing import Any
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from .i18n import validate_locale
+
 # The project repository linked from the public landing page. This is a fixed, source-level
 # constant — deliberately NOT a Settings field, so a running instance cannot change it via env
 # (LLM_ROUTER_REPO_URL), the Settings UI, or the config API. It describes the codebase, not a
@@ -121,6 +123,13 @@ class Settings(BaseSettings):
     # repository link is the fixed ``REPO_URL`` constant above (not a setting), so an instance
     # cannot repoint it — a fork edits the constant in source.
     server_name: str = ""
+
+    # Default UI language (#353): the locale an account with no stored preference gets, and the one an
+    # anonymous visitor gets, since the Profile page's preference only exists once there is an account.
+    # `i18n.SUPPORTED_LOCALES` is the vocabulary — a value outside it has no message catalog, so both
+    # write paths refuse it (`i18n.validate_locale`) rather than store a locale that renders English
+    # anyway. English stays the default: it is the source language of every catalog in the repo.
+    ui_locale: str = "en"
 
     # Vulnerability-disclosure contact (#281): published verbatim at `/.well-known/security.txt`, the
     # path security scanners and RFC 8252 look for. Blank is the default and means the router publishes
@@ -557,6 +566,20 @@ class Settings(BaseSettings):
         page and the config API refuse it as one row in a response instead of failing startup.
         """
         return normalize_security_contact(value)
+
+    @field_validator("ui_locale")
+    @classmethod
+    def _check_ui_locale(cls, value: str) -> str:
+        """A bad `LLM_ROUTER_UI_LOCALE` refuses the boot rather than quietly rendering English (#353).
+
+        Same division of labour as `security_contact` above: the two write paths validate in
+        `settings_runtime._coerce` (one refused row, no restart), and startup validates here so an
+        operator who sets a language this build has no catalog for learns that from the startup error
+        instead of from a page that looks un-translated. Read-time resolution is deliberately
+        tolerant (`i18n.resolve_locale`): a `?lang=` value or an account preference naming a locale that
+        has since been dropped falls back to English rather than failing the request.
+        """
+        return validate_locale(value)
 
     @property
     def database_url(self) -> str:

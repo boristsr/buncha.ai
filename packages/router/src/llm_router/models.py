@@ -135,6 +135,12 @@ class User(SQLModel, table=True):
     password_hash: str = Field(repr=False)
     is_admin: bool = False
     is_active: bool = True
+    # #353: the account's own UI language, chosen on the Profile page. Nullable in the #66 sense:
+    # "no choice yet" is a different state from "chose English", and the former follows the operator's
+    # `ui_locale` default while the latter overrides it. Values are validated on the write against
+    # `i18n.SUPPORTED_LOCALES`; a row naming a locale a later release dropped falls back at render
+    # rather than breaking the page.
+    locale: str | None = None
     created_at: datetime = Field(default_factory=utcnow)
     # #276: set when this account's password changes, or when it is reactivated after a
     # deactivation. A session cookie stamped earlier than this is refused even though its

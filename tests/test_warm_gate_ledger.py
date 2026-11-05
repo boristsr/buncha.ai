@@ -91,7 +91,10 @@ ADMISSION_NOTE_REVISION = "c9e5a1b7d3f2"
 # no foreign key: a shadow row must survive the machine it names being deleted, because the row is
 # evidence about a server that no longer exists rather than a claim about one that does.
 PIN_FLIP_REVISION = "d8f3b2e7a1c6"
-HEAD_REVISION = PIN_FLIP_REVISION
+# #353: `user.locale`, the account's own UI language. Nullable, because "no choice yet" has to mean
+# follow the operator's `ui_locale` default rather than freeze every existing account on English.
+USER_LOCALE_REVISION = "e1c7a9f4b2d8"
+HEAD_REVISION = USER_LOCALE_REVISION
 
 
 def _login(client: TestClient) -> None:
@@ -226,6 +229,8 @@ def test_the_migration_is_the_single_head_of_the_chain():
         "#341 did not extend #289's revision"
     assert revisions[PIN_FLIP_REVISION] == ADMISSION_NOTE_REVISION, \
         "#352 did not extend #341's revision"
+    assert revisions[USER_LOCALE_REVISION] == PIN_FLIP_REVISION, \
+        "#353 did not extend #352's revision"
 
 
 def test_a_database_written_before_the_column_upgrades_to_rows_that_read_null(tmp_path):

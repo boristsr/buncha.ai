@@ -2,21 +2,25 @@
 {# #204: the per-server table is the shared component, imported with context so it can name the
    viewer's own vs shared servers like the page does. The three stat pages import the same partial. #}
 {% from "_server_stats.html" import stats_table, stats_legend, speed_cell with context %}
-{% block title %}Dashboard — LLM Router{% endblock %}
+{% block title %}{% trans %}Dashboard{% endtrans %} — LLM Router{% endblock %}
 {# #219: this page's content is a wide table, so it opts into the wider content column — see the
    `main.wide` rules in `static/style.css` and the `main_class` block in `base.html`. #}
 {% block main_class %}wide{% endblock %}
 {% block content %}
-  <h1>Dashboard</h1>
+  <h1>{% trans %}Dashboard{% endtrans %}</h1>
+  {# #353: the msgids here are clauses rather than whole sentences, because `<strong>` and the
+     dash around the username have to stay markup the template owns — a translator cannot be given a
+     message id containing an element they might break. Merging them into one message with the name
+     passed as a `trans` variable is the follow-up that costs a byte change. #}
   <p class="muted">
-    Welcome, <strong>{{ user.username }}</strong>{% if user.is_admin %} — admin (all activity){% else %} — your activity{% endif %}.
-    Metrics below cover the last 24 hours.
+    {% trans %}Welcome,{% endtrans %} <strong>{{ user.username }}</strong>{% if user.is_admin %} — {% trans %}admin (all activity){% endtrans %}{% else %} — {% trans %}your activity{% endtrans %}{% endif %}.
+    {% trans %}Metrics below cover the last 24 hours.{% endtrans %}
   </p>
 
   {# #120: with JavaScript the page refreshes itself; hidden stays until dashboard.js runs, #}
   {# so a no-JS visitor is not promised live updates. #}
   <p class="muted" id="live-note" hidden>
-    Live counts and the graph refresh every 5 s without a reload.
+    {% trans %}Live counts and the graph refresh every 5 s without a reload.{% endtrans %}
   </p>
 
   <section class="stats" id="live-state">
@@ -24,119 +28,120 @@
        tiles are the load on the servers they own — stated rather than implied. #}
     <div class="stat" title="Requests the engines are answering right now, against each server's concurrency cap. Not a windowed count: it is the scheduler's live state, refreshed by the poll rather than by a reload (#115, #120).">
       <span class="stat-value" id="live-active-total">{{ live_active }}</span>
-      <span class="stat-label">Requests in flight{% if not user.is_admin %} on your servers{% endif %}</span>
+      <span class="stat-label">{% trans %}Requests in flight{% endtrans %}{% if not user.is_admin %} {% trans %}on your servers{% endtrans %}{% endif %}</span>
     </div>
     <div class="stat" title="Requests the router is holding a slot for but has not dispatched yet: waiting behind a server's concurrency cap or a warm-model gate (#103). This is queue depth, not queue wait — the wait itself is the Avg latency tiles below and the Wait column on the Requests page.">
       <span class="stat-value" id="live-queued-total">{{ live_queued }}</span>
-      <span class="stat-label">Requests queued{% if not user.is_admin %} on your servers{% endif %}</span>
+      <span class="stat-label">{% trans %}Requests queued{% endtrans %}{% if not user.is_admin %} {% trans %}on your servers{% endtrans %}{% endif %}</span>
     </div>
     <div class="stat" title="Realtime sockets open right now (#270). Not scheduler state: an idle session holds no slot and queues nothing, so the two tiles beside it can read 0 while a key is holding several sockets open — and every turn one of them later asks for takes a slot for its whole duration. Refused at the handshake past `realtime_max_sessions_per_key` (and `realtime_max_sessions_per_ip` when set).">
       <span class="stat-value" id="live-realtime-total">{{ live_realtime }}</span>
-      <span class="stat-label">Realtime sessions{% if not user.is_admin %} from your keys{% endif %}</span>
+      <span class="stat-label">{% trans %}Realtime sessions{% endtrans %}{% if not user.is_admin %} {% trans %}from your keys{% endtrans %}{% endif %}</span>
     </div>
   </section>
 
   {% if live_realtime_keys %}
     <p class="muted" id="live-realtime-keys">
-      Realtime sessions by key:<span id="live-realtime-keys-text">
+      {% trans %}Realtime sessions by key:{% endtrans %}<span id="live-realtime-keys-text">
       {%- for r in live_realtime_keys %} {{ r.key_name }} ({{ r.sessions }}){% if not loop.last %},{% endif %}{% endfor -%}</span>
     </p>
   {% else %}
-    <p class="muted" id="live-realtime-keys" hidden>Realtime sessions by key:<span id="live-realtime-keys-text"></span></p>
+    <p class="muted" id="live-realtime-keys" hidden>{% trans %}Realtime sessions by key:{% endtrans %}<span id="live-realtime-keys-text"></span></p>
   {% endif %}
 
   <section class="stats">
     <div class="stat" title="Every attempt logged in the last 24 hours, failures included, and out-of-queue refusals included (#133). A request that failed over logs one row per engine attempt, so this counts attempts rather than client calls (#66).">
       <span class="stat-value">{{ stats.total | nsep }}</span>
-      <span class="stat-label">Requests (24h)</span>
+      <span class="stat-label">{% trans %}Requests (24h){% endtrans %}</span>
     </div>
     <div class="stat" title="Failed attempts inside the same 24 hours that are somebody's fault — a slice of the Requests tile beside it, never an addition to it. Includes a transport failure where the engine never answered (#125) and refusals the router made before choosing a server (#133). An engine's &quot;no such route&quot; answer is not here; it is the tile beside it (#234).">
       <span class="stat-value">{{ stats.errors | nsep }}</span>
-      <span class="stat-label">Errors (24h)</span>
+      <span class="stat-label">{% trans %}Errors (24h){% endtrans %}</span>
     </div>
     <div class="stat" title="Attempts an engine answered &quot;no such route&quot; to — 404, 405, 406 or 501 on a route it does not mount, or a 200 whose body is an error object (#231). The router failed over to a server that could answer and did not mark that host unhealthy for it (#234). Also a slice of the Requests tile, and excluded from the error rate beside it.">
       <span class="stat-value">{{ stats.unsupported | nsep }}</span>
-      <span class="stat-label">Unsupported routes (24h)</span>
+      <span class="stat-label">{% trans %}Unsupported routes (24h){% endtrans %}</span>
     </div>
     <div class="stat" title="Errors over the requests beside it, over the same 24 hours: failed attempts divided by every logged attempt, not by served ones. A window of refusals (#133) moves this too, even though no engine failed. Route gaps are out of the numerator (#234), so a fleet asked for a route it lacks does not read as a failing fleet.">
       <span class="stat-value">{{ '%.1f%%' % (stats.error_rate * 100) }}</span>
-      <span class="stat-label">Error rate</span>
+      <span class="stat-label">{% trans %}Error rate{% endtrans %}</span>
     </div>
     <div class="stat" title="Mean of the engine-side total time over every logged row in the window that recorded one, failures included — a failed attempt keeps the latency it did reach. The per-server table beside it averages served requests only, so the two numbers are not the same measurement (#204). Queue wait is not inside this (#211).">
       <span class="stat-value">{{ stats.avg_latency_ms | nsep }}</span>
-      <span class="stat-label">Avg latency (ms)</span>
+      <span class="stat-label">{% trans %}Avg latency (ms){% endtrans %}</span>
     </div>
     <div class="stat" title="Mean time to the first token over the rows that recorded one. Only a streamed reply has a separate first token; a non-streaming reply records its whole request as its TTFT, so this number sits closer to the latency tile the more traffic is non-streaming. A failed attempt records none, so failures do not enter it.">
       <span class="stat-value">{{ stats.avg_ttft_ms | nsep }}</span>
-      <span class="stat-label">Avg TTFT (ms)</span>
+      <span class="stat-label">{% trans %}Avg TTFT (ms){% endtrans %}</span>
     </div>
     {# #201: the token group. Cached/uncached input alone cannot price a window — output was
        already summed by analytics.summary() but never rendered here, so all four numbers plus
        their sum are shown, following the #112 separator convention. #}
     <div class="stat" title="Prompt tokens the engines reported for the window (#201). An engine that reported no usage contributes nothing, so a busy window of engines without usage reporting reads low rather than wrong.">
       <span class="stat-value">{{ stats.prompt_tokens | nsep }}</span>
-      <span class="stat-label">Input (24h)</span>
+      <span class="stat-label">{% trans %}Input (24h){% endtrans %}</span>
     </div>
     <div class="stat" title="Of those prompt tokens, the ones an engine said it served from its own prompt cache (#66). It is a slice of the Input tile beside it, never extra volume. A window of engines that publish no cache counter reads 0 here, which is unknown rather than nothing cached (#159).">
       <span class="stat-value">{{ stats.cached_tokens | nsep }}</span>
-      <span class="stat-label">Cached input (24h)</span>
+      <span class="stat-label">{% trans %}Cached input (24h){% endtrans %}</span>
     </div>
     <div class="stat" title="The Input tile minus the cached tile — the prompt the engine had to compute. It is only as good as the cache counter above it: where no engine reports one, the whole prompt lands here, so a 0 cached tile and an Input-sized Uncached tile mean no reporting, not a cache miss (#66).">
       <span class="stat-value">{{ stats.uncached_tokens | nsep }}</span>
-      <span class="stat-label">Uncached input (24h)</span>
+      <span class="stat-label">{% trans %}Uncached input (24h){% endtrans %}</span>
     </div>
     <div class="stat">
       <span class="stat-value">{{ stats.completion_tokens | nsep }}</span>
-      <span class="stat-label">Output (24h)</span>
+      <span class="stat-label">{% trans %}Output (24h){% endtrans %}</span>
     </div>
     <div class="stat">
       <span class="stat-value">{{ stats.total_tokens | nsep }}</span>
-      <span class="stat-label">Total tokens (24h)</span>
+      <span class="stat-label">{% trans %}Total tokens (24h){% endtrans %}</span>
     </div>
   </section>
 
-  <h2>Last hour</h2>
+  <h2>{% trans %}Last hour{% endtrans %}</h2>
   <figure class="graph" id="hour-graph">{{ graph_svg | safe }}</figure>
   <p class="muted graph-legend">
-    Bars: requests per minute (red = faults, amber = attempts an engine answered "no such route" to,
-    which the router failed over rather than treating as a failure of that server (#234)) · dashed
-    line: mean latency, own scale · minute buckets include the current (partial) minute.
+    {% trans trimmed %}Bars: requests per minute (red = faults, amber = attempts an engine answered "no
+    such route" to, which the router failed over rather than treating as a failure of that server
+    (#234)) · dashed line: mean latency, own scale · minute buckets include the current (partial)
+    minute.{% endtrans %}
   </p>
 
-  <h2>Servers</h2>
-  <p class="muted">Servers your keys can route to: ones you own, plus ones shared with you{% if not user.is_admin %} — a server you don't own is configured by its owner{% endif %}.</p>
+  <h2>{% trans %}Servers{% endtrans %}</h2>
+  <p class="muted">{% trans %}Servers your keys can route to: ones you own, plus ones shared with you{% endtrans %}{% if not user.is_admin %} — {% trans %}a server you don't own is configured by its owner{% endtrans %}{% endif %}.</p>
   {% if servers %}
     {# #204: the shared per-server component, so this table, the Servers page and Analytics
        report the same fields over the same window instead of three vocabularies. #}
     {{ stats_table(servers, speed_hours, speed_min_samples, speed_min_text_tokens) }}
     {{ stats_legend(speed_hours, speed_min_samples, speed_min_text_tokens) }}
   {% else %}
-    <p class="muted">No servers yet. <a href="/servers">Register one</a>.</p>
+    <p class="muted">{% trans %}No servers yet.{% endtrans %} <a href="/servers">{% trans %}Register one{% endtrans %}</a>.</p>
   {% endif %}
 
   {# #216: the same averages per advertised model, on the page you are already on. The server table
      above says how a machine is doing; this says what a model is doing, so answering it no longer
      needs the Models page. Rows come from the advertised catalog, so a model with no traffic is
      listed as cold rather than missing. #}
-  <h2>Model speeds</h2>
+  <h2>{% trans %}Model speeds{% endtrans %}</h2>
   <p class="muted">
-    <em>Tok/s avg</em> is this model's mean per-request rate on that server over the last
-    {{ speed_hours }} h, written prefill / decode / output — the same figures the Servers and
-    Models pages quote. <em>Served</em> counts the requests it answered in that window: with
-    fewer than {{ speed_min_samples }} of them the row reads <em>cold</em> instead of a speed, and
-    <em>no text</em> when fewer than that many of those replies generated at least
-    {{ speed_min_text_tokens }} tokens — a shorter reply measures scheduling, not generation
-    (#216). Neither is a zero: a measured rate prints as a number.
+    {% trans trimmed %}<em>Tok/s avg</em> is this model's mean per-request rate on that server over the
+    last {{ speed_hours }} h, written prefill / decode / output — the same figures the Servers and
+    Models pages quote. <em>Served</em> counts the requests it answered in that window: with fewer than
+    {{ speed_min_samples }} of them the row reads <em>cold</em> instead of a speed, and <em>no text</em>
+    when fewer than that many of those replies generated at least {{ speed_min_text_tokens }} tokens —
+    a shorter reply measures scheduling, not generation (#216). Neither is a zero: a measured rate
+    prints as a number.{% endtrans %}
   </p>
   {% if model_speeds %}
     <div class="table-scroll">
     <table class="data model-speeds">
       <thead>
         <tr>
-          <th title="The model id a client pastes — the server's name, a slash, then the model (#207). A model on two servers is two rows here, because the two machines are not comparable.">Model</th>
-          <th title="Which engine served it. Speed is measured per server, not per model, so the same model reads differently on each machine offering it.">Server</th>
-          <th class="num" title="Served requests for this model on this server in the window — the sample count the speed column beside it needs before it will print a number rather than `cold` (#216).">Served ({{ speed_hours }} h)</th>
-          <th class="num" title="The mean of each served request's own rate, written prefill / decode / output. `cold` means the sample gate is not met; `no text` means too few of its replies were long enough to measure generation at all. Neither is a zero — a measured rate prints as a number (#216).">Tok/s avg ({{ speed_hours }} h)</th>
+          <th title="The model id a client pastes — the server's name, a slash, then the model (#207). A model on two servers is two rows here, because the two machines are not comparable.">{% trans %}Model{% endtrans %}</th>
+          <th title="Which engine served it. Speed is measured per server, not per model, so the same model reads differently on each machine offering it.">{% trans %}Server{% endtrans %}</th>
+          <th class="num" title="Served requests for this model on this server in the window — the sample count the speed column beside it needs before it will print a number rather than `cold` (#216).">{% trans %}Served{% endtrans %} ({{ speed_hours }} h)</th>
+          <th class="num" title="The mean of each served request's own rate, written prefill / decode / output. `cold` means the sample gate is not met; `no text` means too few of its replies were long enough to measure generation at all. Neither is a zero — a measured rate prints as a number (#216).">{% trans %}Tok/s avg{% endtrans %} ({{ speed_hours }} h)</th>
         </tr>
       </thead>
       <tbody>
@@ -152,22 +157,22 @@
     </table>
     </div>
   {% else %}
-    <p class="muted">No models are advertised yet. Register a server and its models will appear here.</p>
+    <p class="muted">{% trans %}No models are advertised yet. Register a server and its models will appear here.{% endtrans %}</p>
   {% endif %}
 
-  <h2>Recent activity</h2>
+  <h2>{% trans %}Recent activity{% endtrans %}</h2>
   {% if recent %}
     <table class="data">
       <thead>
         <tr>
-          <th title="When the attempt was logged, in UTC; your browser rewrites it to local time once JavaScript runs (#40).">Time</th>
-          <th title="The model id as the client asked for it, before the router resolved it.">Model</th>
-          <th title="The engine this attempt ran on, named where you can see that server's name; the id is always shown. An em dash means no server was chosen for this attempt.">Server</th>
-          <th title="The HTTP status this attempt ended with. A 0 is a transport failure — the engine never answered — not a status a client saw (#125).">Status</th>
-          <th title="The router's classification of the failure (#125): `upstream_5xx`, `upstream_4xx`, `transport_error`, `warm_probe_failed`, or an out-of-queue refusal class (#133). An em dash means the attempt succeeded.">Error class</th>
-          <th title="The engine's own time for this attempt, from dispatch to the completed response. This summary page leaves out the queue wait and the warm-handoff load window — the Requests page shows all three, and they add up to what the client waited (#211).">Latency</th>
-          <th title="Prompt and completion tokens as the engine reported them; an em dash means it reported none, which is not a zero (#159).">In / Out tok</th>
-          <th title="Whether the reply came back as a stream. A streamed request's latency is measured to its last chunk, so a long reply is not necessarily a slow engine.">Streamed</th>
+          <th title="When the attempt was logged, in UTC; your browser rewrites it to local time once JavaScript runs (#40).">{% trans %}Time{% endtrans %}</th>
+          <th title="The model id as the client asked for it, before the router resolved it.">{% trans %}Model{% endtrans %}</th>
+          <th title="The engine this attempt ran on, named where you can see that server's name; the id is always shown. An em dash means no server was chosen for this attempt.">{% trans %}Server{% endtrans %}</th>
+          <th title="The HTTP status this attempt ended with. A 0 is a transport failure — the engine never answered — not a status a client saw (#125).">{% trans %}Status{% endtrans %}</th>
+          <th title="The router's classification of the failure (#125): `upstream_5xx`, `upstream_4xx`, `transport_error`, `warm_probe_failed`, or an out-of-queue refusal class (#133). An em dash means the attempt succeeded.">{% trans %}Error class{% endtrans %}</th>
+          <th title="The engine's own time for this attempt, from dispatch to the completed response. This summary page leaves out the queue wait and the warm-handoff load window — the Requests page shows all three, and they add up to what the client waited (#211).">{% trans %}Latency{% endtrans %}</th>
+          <th title="Prompt and completion tokens as the engine reported them; an em dash means it reported none, which is not a zero (#159).">{% trans %}In / Out tok{% endtrans %}</th>
+          <th title="Whether the reply came back as a stream. A streamed request's latency is measured to its last chunk, so a long reply is not necessarily a slow engine.">{% trans %}Streamed{% endtrans %}</th>
         </tr>
       </thead>
       <tbody>
@@ -189,7 +194,7 @@
       </tbody>
     </table>
   {% else %}
-    <p class="muted">No requests logged yet.</p>
+    <p class="muted">{% trans %}No requests logged yet.{% endtrans %}</p>
   {% endif %}
 
   {# #120 progressive enhancement: without this script the page is a first-paint snapshot. #}
