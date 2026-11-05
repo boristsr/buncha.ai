@@ -1,7 +1,7 @@
 """#144: a dedicated Notifications section on the Settings page.
 
 The notify_* knobs leave the routing/system run-on and get their own card: plain-words
-checkboxes (a master switch plus one per event type) for the basics, and the two provider
+checkboxes (the bus's own on/off plus one per event type) for the basics, and the two provider
 fields — who is turned off by name, and which servers receive server-scoped events — on the card
 itself. #251 moved the tuning knobs (cadence, storm guard, spike thresholds) out of a nested
 collapse inside this card and into the page-level Advanced card, so the notification group follows
@@ -9,6 +9,11 @@ the same rule as every other group: switches stay, constants go. The toggles pos
 *unchanged* settings_update loop via sentinel+checkbox pairs: a hidden "false" precedes the box and
 starlette's form[key] yields the later value, so a full-page Save stores an unchecked box as false,
 while partial SSR posts (as other feature tests make) keep touching only the keys they name.
+
+#343 renamed the first checkbox and rewrote its help: "All notifications" read as a select-all of the
+event rows below it, and "(master switch)" / "here or in the environment" were implementation talk and
+a stale instruction — the switch is the bus's on/off, and Gotify is configured on this card (#325).
+The `notify_enabled` key, its env fallback and the bus check in notify/manager.py are untouched.
 """
 from __future__ import annotations
 
@@ -100,9 +105,11 @@ def test_notifications_section_is_a_dedicated_card():
         html = c.get("/settings").text
     assert "<h2>Notifications</h2>" in html
     assert html.count('class="settings-section"') >= 6
-    for words in ("All notifications", "Server status changes", "Traffic spikes",
+    for words in ("Enable Notifications", "Server status changes", "Traffic spikes",
                   "New signups awaiting approval"):
         assert words in html
+    # #343: the switch is the bus's on/off, not a select-all of the event rows underneath it.
+    assert "All notifications" not in html
     for key in TOGGLES + SETUP + TUNING:
         assert f'name="{key}"' in html
     # Each toggle posts as a checkbox pair: hidden "false" sentinel, then the box itself.
@@ -236,3 +243,28 @@ def test_partial_post_leaves_notification_toggles_untouched():
             assert payload["effective"]["notify_signup_enabled"] is False
     finally:
         asyncio.run(reset_runtime_settings())
+
+
+# --------------------------------------------------------------------------- #343: the card's wording
+def test_the_switch_is_worded_as_the_bus_on_off_and_gotify_is_configured_here():
+    """Two sentences of Settings copy that misled an operator (#343).
+
+    "All notifications (master switch)" read as a select-all of the per-event rows underneath it, and
+    the card's intro sent operators to shell variables for Gotify's URL and token — which #325 made
+    fields on this very card. The `notify_enabled` key, its env fallback and the bus check in
+    notify/manager.py are untouched; only the words moved.
+    """
+    _ensure_admin()
+    with TestClient(app) as c:
+        _login(c)
+        html = c.get("/settings").text
+    start = html.index("<h2>Notifications</h2>")
+    intro = html[start:html.index("</section>", start)]
+    assert "Enable Notifications" in intro
+    assert "the bus's own on/off" in intro  # what the box actually gates, in page words
+    assert "filled in on this card" in intro  # Gotify is configured here (#325)
+    assert "here or in the environment" not in intro  # the old instruction is gone
+    assert "Reset falls back to the environment default" in intro  # the fallback stays true
+    help_text = settings_catalog.NOTIFICATION_HELP["notify_enabled"]
+    assert "master switch" not in help_text.lower()  # implementation talk belongs in code comments
+    assert "no provider is called at all" in help_text

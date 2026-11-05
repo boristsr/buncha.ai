@@ -381,14 +381,15 @@
       <h2>Notifications</h2>
       <p class="muted">
         The notification bus delivers events to whichever providers are configured: the built-in
-        <code>log</code> one, and Gotify once its URL and app token are set — here or in the
-        environment, and the next event uses whatever is saved here (#325). The token is stored
-        encrypted and this page only says that one is set: type a value to replace it, leave the box
-        empty to keep the stored one, and Reset falls back to the environment variable. The checkboxes
-        below choose which events you hear about, and the fields underneath say who gets told: providers
-        turned off by name, the servers that receive server-scoped events, and where Gotify is dialled.
-        How often the bus runs, the storm guard and the spike thresholds are tuning
-        constants and sit under <em>Advanced</em> at the bottom of this page (#251).
+        <code>log</code> one, and Gotify once its URL and app token are filled in on this card — the
+        next event uses whatever you save (#325). The token is write-only: this page only says that
+        one is set, so type a value to replace it, leave the box empty to keep the stored one, and
+        Reset falls back to the environment default. Enable Notifications is the bus's own on/off —
+        off means no provider is called at all, whatever the other boxes say. The rest choose which
+        events you hear about, and the fields underneath say who gets told: providers turned off by
+        name, the servers that receive server-scoped events, and where Gotify is dialled. How often
+        the bus runs, the storm guard and the spike thresholds are tuning constants and sit under
+        <em>Advanced</em> at the bottom of this page (#251).
       </p>
       <div class="settings-group">
         {% for f in notify_toggles %}

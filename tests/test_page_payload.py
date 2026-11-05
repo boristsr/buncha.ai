@@ -106,7 +106,9 @@ REVIEW_BUDGETS: dict[str, int] = {
     "/servers": 152 * KB,  # #328: the cadence line now says a save re-probes, which is worth its bytes
     "/model-params": 139 * KB,
     "/model-costs": 56 * KB,
-    "/settings": 166 * KB,  # #325: +2 Gotify fields and the secret control's own markup
+    "/settings": 171 * KB,  # #343: the Notifications card's copy rewrite — the switch's help now says
+    # what it gates instead of calling itself a master switch, and the card intro says Gotify is
+    # configured on this card. Both are longer sentences about the same two controls; nothing else grew.
 }
 
 # Lines that hold nothing but spaces or tabs, as a share of the page. That is the specific residue of a

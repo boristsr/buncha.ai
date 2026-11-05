@@ -93,7 +93,7 @@ SETTING_LABELS: dict[str, str] = {
     # — how long an erased account stays identifiable, not how long traffic history is kept.
     "deleted_account_pii_retention_days": "Deleted-account identity retention",
     "retention_interval_s": "Retention job interval",
-    "notify_enabled": "All notifications",
+    "notify_enabled": "Enable Notifications",
     "notify_disabled_providers": "Silenced providers",
     "notify_check_interval_s": "Notification check interval",
     "notify_rate_limit_per_min": "Notification rate limit",
@@ -269,7 +269,7 @@ ROUTING_HELP: dict[str, str] = {
 
 # Notification framework (#110): bus semantics and the traffic-spike heuristic.
 NOTIFICATION_HELP: dict[str, str] = {
-    "notify_enabled": "Master switch for the notification bus: server status flips, traffic spikes, and pending signups fan out to enabled providers. Off means no provider is called at all.",
+    "notify_enabled": "The notification bus's own on/off. With it off an event is dropped where it is raised: no provider is called at all, whatever the per-event checkboxes say and whatever providers are configured. With it on, an event still needs its own checkbox, a provider that is not silenced, and — for server-scoped events — a server the allowlist does not exclude. It switches delivery only: the router keeps logging and storing what happened either way.",
     "notify_disabled_providers": "Providers to silence, comma-separated by name (built-in: 'log'). Any provider not listed is enabled; disabling one never affects the others.",
     "notify_check_interval_s": "How often the traffic-spike check looks for a surge. It does not hold notifications up: the delivery bus wakes on its own short cadence, so an event raised between checks is sent without waiting for this interval. Lowering it finds surges sooner and reads the request log more often.",
     "notify_rate_limit_per_min": "Storm guard: the most notification events the router delivers per minute across all providers together. 0 removes the cap. Events the cap drops are counted, so throttling is visible rather than silent.",
@@ -289,12 +289,14 @@ NOTIFICATION_HELP: dict[str, str] = {
 }
 
 # Notifications card (#144): the notify_* knobs get their own section — plain-words checkboxes
-# (a master switch plus one per event type) for the basics, a collapsed Advanced block for the
+# (the bus's own on/off plus one per event type) for the basics, a collapsed Advanced block for the
 # tuning knobs. The four toggles post as checkbox inputs, sentinel-paired in settings.html: a
 # hidden "false" precedes the box and starlette's form[key] yields the later value, so partial
 # SSR posts keep skipping absent keys exactly as before and settings_update needs no change.
+# #343 renamed the first box: "All notifications" read as a select-all of the event rows below it,
+# when it is in fact the bus's on/off — and "(master switch)" was implementation talk, not page copy.
 NOTIFY_TOGGLES: dict[str, str] = {
-    "notify_enabled": "All notifications (master switch)",
+    "notify_enabled": "Enable Notifications",
     "notify_status_enabled": "Server status changes (offline / back online)",
     "notify_spike_enabled": "Traffic spikes",
     "notify_signup_enabled": "New signups awaiting approval",
