@@ -375,22 +375,32 @@ this pass as one of its steps.
 
 Work is tracked as Gitea issues on `boristsr/buncha.ai`. The lifecycle an agent follows:
 
-- A ticket is scheduled when it carries **`development-approved`**; unscheduled ideas carry
-  **`future-idea`**.
+- A ticket is scheduled when it carries **`development-approved`**. Unscheduled backlog carries
+  **`future-idea`**, which means *not scheduled* — and so it carries **no milestone**: putting an idea
+  on a milestone is the maintainer's act, and doing that is what adds `development-approved` to it.
+  (#337 removed `awaiting-action` from 18 `future-idea` tickets that were being read as stalled
+  approved work.)
 - Add **`in-progress`** when you start, **remove it** when you close (keep `development-approved` on
   closed tickets).
 - Area labels describe where the change lands: `area:ui`, `area:api`, `area:admin`, `area:routing`,
   `area:monitor`, `area:tunnel`, `area:security`, `area:infra`, `area:deploy`. `phase` groups the
-  milestone's build phases; `decision` marks a ticket waiting on a design call.
+  milestone's build phases.
+- **`decision` is the only label that means "waiting on the maintainer"** — AGENTS.md's triage rule
+  makes it the one place he reads to find what waits on him. A ticket needing a design call carries it,
+  and its comment states the question being answered. Nothing else on a ticket means that.
+- **Blocked is a comment, not a label.** A ticket that cannot proceed says in a comment what it waits
+  for, who has to act, and what clears it. When that someone is the maintainer, the ticket gets
+  `decision` as well. **`awaiting-action` is deprecated** (#337): the label object stays so closed
+  tickets keep their history, and nothing new receives it.
 - **One ticket per commit.** A commit implements or advances exactly one ticket and names it in the
   message; a large fix is a *series* of self-contained commits that all reference the same ticket.
   Never bundle two tickets into one commit, even when they touch the same file.
 - Commit messages are Conventional-Commits style (`feat(ui): …`, `feat(analytics): …`) and reference
   the issue number. Comment on the ticket with the commit hash.
 - **Finished work stays open for review.** When the change is committed, add **`done`** and
-  **`awaiting-review`** and leave the ticket open — the maintainer closes it. If the fix is
-  complete but you think it needs more coverage, add **`needs-more-testing`** as well and leave it
-  open. `awaiting-action` marks a ticket blocked on someone else's answer.
+  **`awaiting-review`** and leave the ticket open — the maintainer closes it. When the change shipped
+  but coverage is still owed, add **`needs-more-testing`** as well and leave it open, which is the same
+  rule AGENTS.md states for a live pass that has not been run yet.
 
 ## Releasing a version
 
