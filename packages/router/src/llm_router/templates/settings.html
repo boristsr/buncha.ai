@@ -18,10 +18,10 @@
       <thead>
         <tr>
           <th title="The setting's display name, with an `overridden` chip when a stored value has replaced the environment default. Its `?` badge carries the settings key, the environment variable it falls back to, and what changing it does (#205).">Setting</th>
-          <th title="What the router is using for this key right now: the stored override if one has been saved, otherwise the environment default in the column beside it. Saving writes an override; Reset removes it and falls back.">Value</th>
+          <th title="What the router is using for this key right now: the stored override if one has been saved, otherwise the environment default in the column beside it. Saving writes an override; Reset removes it and falls back. A credential is never shown as its value: the box stays empty, an empty submission keeps the stored one, and the line under it says whether one is set (#325).">Value</th>
           <th title="What the control accepts — `bool`, an integer, a float, a string, or a comma-separated list. The type is what the value is parsed as before anything else reads it (§10).">Type</th>
-          <th title="The bounds this key accepts. A submitted value outside them is refused outright: the save comes back naming the key as `Invalid value for` it and nothing is written, so a mistyped number cannot quietly widen a guard. An em dash means the key declares no bounds.">Range</th>
-          <th title="The value this key takes when nothing is stored: what the process read from its environment at startup, or the built-in default if the variable was never set. Reset returns the key to exactly this (§10).">Env default</th>
+          <th title="The bounds this key accepts. A submitted value outside them is refused outright: the save comes back naming the key as `Invalid value for` it and nothing is written, so a mistyped number cannot quietly widen a guard. A character cap is stated in words; an em dash means the key declares no bounds.">Range</th>
+          <th title="The value this key takes when nothing is stored: what the process read from its environment at startup, or the built-in default if the variable was never set. Reset returns the key to exactly this (§10). For a credential the column only says a value is set in the environment, never what it is (#325).">Env default</th>
           <th></th>
         </tr>
       </thead>
@@ -40,7 +40,28 @@
                   <option value="false" {% if not f.value %}selected{% endif %}>false</option>
                 </select>
               {% elif f.type == 'str' %}
-                <input name="{{ f.key }}" value="{{ f.value if f.value is not none else '' }}">
+                {% if f.secret %}
+                  {# #325: a credential is never shown as its value. The box is always empty, an
+                     empty submission means "keep what is stored", and Reset is the only way to
+                     clear it back to the environment. The state line says which of the three
+                     conditions the row is in, because "set" and "set but unreadable" need
+                     opposite fixes. #}
+                  <input type="password" name="{{ f.key }}" value="" autocomplete="new-password"
+                         placeholder="{{ 'stored — type a new value to replace' if f.configured else 'not set' }}">
+                  <div class="muted small">
+                    {% if not f.configured %}
+                      Not set: nothing is sent to Gotify.
+                    {% elif f.readable %}
+                      Set, and hidden.
+                    {% else %}
+                      Set, but this router cannot read it: it sits on an encryption key that is no
+                      longer in the environment (#247). Type the value again, or put that key back
+                      in <code>LLM_ROUTER_ENGINE_SECRET_PREVIOUS</code>.
+                    {% endif %}
+                  </div>
+                {% else %}
+                  <input name="{{ f.key }}" value="{{ f.value if f.value is not none else '' }}">
+                {% endif %}
               {% elif f.type == 'list' %}
                 <input name="{{ f.key }}" value="{{ f.value | join(', ') }}" placeholder="comma-separated names">
               {% else %}
@@ -48,8 +69,8 @@
               {% endif %}
             </td>
             <td>{{ f.type }}</td>
-            <td class="muted">{{ f.lo if f.lo is not none else '—' }} .. {{ f.hi if f.hi is not none else '—' }}</td>
-            <td class="muted"><code>{{ f.default if f.default is not none else '—' }}</code></td>
+            <td class="muted">{{ f.range_text if f.range_text else (f.lo if f.lo is not none else '—') ~ ' .. ' ~ (f.hi if f.hi is not none else '—') }}</td>
+            <td class="muted"><code>{{ 'set, hidden' if f.default_hidden else (f.default if f.default is not none else '—') }}</code></td>
             <td>
               {% if f.overridden %}
                 <button type="button" class="link" data-reset-setting="{{ f.key }}">Reset</button>
@@ -360,10 +381,13 @@
       <h2>Notifications</h2>
       <p class="muted">
         The notification bus delivers events to whichever providers are configured: the built-in
-        <code>log</code> one, and Gotify once its URL and token are set in the environment — those two
-        credentials are not editable here. The checkboxes below choose which events you hear about, and the
-        two fields underneath say who gets told: providers turned off by name, and the servers that receive
-        server-scoped events. How often the bus runs, the storm guard and the spike thresholds are tuning
+        <code>log</code> one, and Gotify once its URL and app token are set — here or in the
+        environment, and the next event uses whatever is saved here (#325). The token is stored
+        encrypted and this page only says that one is set: type a value to replace it, leave the box
+        empty to keep the stored one, and Reset falls back to the environment variable. The checkboxes
+        below choose which events you hear about, and the fields underneath say who gets told: providers
+        turned off by name, the servers that receive server-scoped events, and where Gotify is dialled.
+        How often the bus runs, the storm guard and the spike thresholds are tuning
         constants and sit under <em>Advanced</em> at the bottom of this page (#251).
       </p>
       <div class="settings-group">

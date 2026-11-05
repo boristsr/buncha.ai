@@ -8,6 +8,14 @@ pins, response state) are never exported — importing regenerates tunnel tokens
 accounts/keys to their own APIs. Import is idempotent and additive: it creates missing
 entries and updates mutable fields, never deletes.
 
+One runtime setting is a credential rather than a preference — ``notify_gotify_token`` (#325).
+It is dropped from the export rather than masked, because a masked placeholder would then be
+refused on the way back in and break the export/edit/import cycle; and a document that *names*
+that key is refused whole, before any section is applied, so a partial import cannot leave an
+operator thinking the file was applied. The first-boot seed is the exception: ``data/config.yaml``
+is written on the machine it seeds, so naming the token there encrypts and applies it like any
+other stored credential would.
+
 The same builder/section-appliers also seed the system on first boot from ``data/config.yaml``.
 """
 from __future__ import annotations
@@ -60,7 +68,11 @@ from ..proxy.discovery import (
 from ..proxy.ssrf import EngineUrlVerdict, note_insecure_transport, validate_engine_url
 from ..settings_runtime import (
     POSTURE_SETTINGS,
+    SECRET_RUNTIME_SETTINGS,
     SettingPolicyError,
+    credential_in_document,
+    credential_keys_in_document,
+    exportable_overrides,
     posture_loosening,
     posture_refusal,
     set_runtime_setting,
@@ -87,6 +99,16 @@ from .sharing import scope_narrowing_ok, sharing_widen_check
 # document is still read as fleet-wide, because it has no server to attribute its number to and
 # inventing one would be worse: the version field is what tells a reader which shape a file is.
 CONFIG_VERSION = 2
+
+
+class ConfigRefusal(ValueError):
+    """A whole config document is refused before anything is applied (#325).
+
+    The per-section counters are the normal way an import reports a partial result, and that is right
+    for rows this router cannot attach yet. A credential is different: half-importing a document that
+    carries one would leave an operator believing the file was applied, and the value it names is one
+    no file may hold. So the refusal is raised, the route answers 422, and nothing moved.
+    """
 
 
 def _load_yaml(settings) -> dict[str, Any] | None:
@@ -196,6 +218,10 @@ async def build_config(db: AsyncSession, *, owner_id: int | None = None) -> dict
     owner. The section is omitted rather than written empty on purpose: `{}` reads to anyone trusting
     a round trip as "clear the overrides", and instance settings are admin-only in every shape.
     `scoped: true` is what tells a reader which of the two documents it is holding.
+
+    One override never appears in either shape: a **stored credential** (#325) is dropped from
+    `settings` rather than masked, so neither the plaintext nor #247's ciphertext leaves the machine in
+    a file an operator may commit or copy to another host.
     """
     from ..settings_runtime import get_runtime_overrides
 
@@ -314,7 +340,9 @@ async def build_config(db: AsyncSession, *, owner_id: int | None = None) -> dict
         # reader who cannot tell the two apart is the one who re-imports a partial file as a full one.
         doc["scoped"] = True
     else:
-        doc["settings"] = await get_runtime_overrides()
+        # #325: a stored credential is dropped here, not masked — see `exportable_overrides`. The
+        # export stays a document that can be re-applied, and the secret stays on this machine.
+        doc["settings"] = exportable_overrides(await get_runtime_overrides())
     doc["servers"] = servers_out
     doc["virtual_profiles"] = profiles_out
     doc["model_costs"] = costs_out
@@ -448,8 +476,14 @@ async def _apply_settings(
             # skips keyless access because the address cap is 0 is otherwise indistinguishable from
             # a typo'd key.
             log.warning("config_setting_skipped", key=key, reason=str(exc))
-        except (KeyError, ValueError, TypeError):
-            log.warning("config_setting_skipped", key=key)
+        except (KeyError, ValueError, TypeError) as exc:
+            # A credential's refusal sentence names the rule and quotes no value (#325), so the seed
+            # file's log line can say why that row was left alone. Every other key keeps the old
+            # bare line, because its text can repeat what the document held.
+            if key in SECRET_RUNTIME_SETTINGS:
+                log.warning("config_setting_skipped", key=key, reason=str(exc))
+            else:
+                log.warning("config_setting_skipped", key=key)
         else:
             if move is not None:
                 before, _proposed = move
@@ -1151,6 +1185,13 @@ async def apply_config(
     server's edit history (#273). Nothing is deleted, and re-importing once the fleet is online
     applies the refused entries instead.
 
+    **A document naming a stored credential is turned back whole (#325).** `notify_gotify_token` is a
+    credential, not a preference, so it is dropped from exports (`exportable_overrides`) and refused on
+    the way in: `ConfigRefusal` is raised before any section is applied and the route answers 422, so a
+    file carrying it leaves this router exactly as it was rather than half-applied. That is also why the
+    export *drops* the key instead of masking it — a masked placeholder arriving back here would be
+    refused too, and an operator re-applying their own exported fleet would be told their file is bad.
+
     `acknowledge_posture` (#279) is the caller's own statement that it means a loosening: without
     it a settings row that would take `cookie_secure`, `allow_private_engine_urls` or
     `trust_forwarded_for` off its hardened value is refused, counted as `posture_skipped`, and
@@ -1183,6 +1224,14 @@ async def apply_config(
     how many price rows were written.
     """
     result = import_result()
+    # Refused before a single row moves (#325): a document naming a stored credential is turned back
+    # whole, so no server, profile or price from it lands either.
+    refusal = credential_in_document(cfg.get("settings"))
+    if refusal is not None:
+        get_logger("config").warning(
+            "config_credential_refused", keys=credential_keys_in_document(cfg.get("settings"))
+        )
+        raise ConfigRefusal(refusal)
     # The actor is read first, before the settings section: #277's guard runs inside that write and
     # both its log line and its notification name who moved the switch, which is the one fact the
     # owner of a machine that just left routing needs. The same account the server sections act as,
@@ -1439,6 +1488,12 @@ async def seed_config_from_yaml() -> dict[str, Any]:
     answer rather than an obstacle — and the environment is that box's own statement of intent. A
     row whose value already matches the environment is not a move at all, so a normal seed of a
     fresh box still sets everything it names.
+
+    A credential written in this file is applied rather than refused (#325): `apply_config`'s
+    whole-document refusal exists because a config document travels between machines, and this one
+    does not — it was written on the box it seeds, by whoever owns that box. The value is encrypted on
+    the way in and masked on the way out like any other stored credential, so the seed file is the one
+    place a token may be declared and the router keeps only its envelope afterwards.
     """
     cfg = _load_yaml(get_settings())
     if not cfg:

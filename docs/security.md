@@ -34,7 +34,7 @@ error responses**. Everything below maps to a concrete setting or code path.
 | Tunnel token (`tun-…`) | once, in the agent command | SHA-256 hash | per-server, regenerable |
 | Upstream engine API key | never again | Fernet-encrypted at rest | encrypted with `engine_secret`; the stored value names its key id. For a tunnel server it is decrypted per request and delivered to that row's **own** agent over the tunnel — deliberate, see below |
 | A deleted account's identity (#293) | only on an explicit, reason-stated admin read | Fernet-encrypted at rest | encrypted with its own `pii_secret`, purged at `deleted_account_pii_retention_days` (ceiling 90). The router's only decrypting route is `GET /admin/api/v1/users/{id}/pii-vault/identity`, and every read is logged — see the vault section below |
-| Gotify app token | never | environment variable only | env-only by design (#110), sent as the `X-Gotify-Key` header — see §5 (#274) |
+| Gotify app token (#110, #325) | never — the page shows a marker saying a value is set | Fernet-encrypted at rest | a runtime setting stored with #247's envelope under `engine_secret`, so it is re-encrypted by the engine-key rotation like any other stored credential. `GET /settings` reports it as `(set, hidden)` in all three of its maps, a config export drops the key, a whole-document import naming it is refused, and it is decrypted only inside the send that posts it as the `X-Gotify-Key` header — see §5 (#274) |
 | Session cookie (`lr_session`) | n/a | signed, not stored | itsdangerous `URLSafeTimedSerializer`, payload = user id + session epoch (#247) + issue stamp (#276) |
 | CSRF token (`lr_csrf`) | n/a | double-submit cookie + form field | guards SSR forms only |
 | Session epoch | n/a | one row in `sessionepoch` | rides in every cookie; bumping it refuses cookies that are still signed correctly |
@@ -838,7 +838,10 @@ raises a message naming the status code and `logging_config.redact_url()`'s answ
 port, path, no query string, no userinfo — instead of `raise_for_status()`'s full URL; and
 `configure_logging()` holds the `httpx` and `httpx._client` loggers at `WARNING`, so the router's own
 structured events are the request record and per-request chatter cannot print a credential.
-`redact_url()` is the helper for any code path that wants to name an outbound URL.
+`redact_url()` is the helper for any code path that wants to name an outbound URL. The same rule is
+enforced where the URL is now *typed by a person* (#325): a `notify_gotify_url` carrying a query
+string or `user:password@` userinfo is refused at the write, and the send strips a query from an
+env-supplied URL before it posts, so neither route can put a credential in the request line.
 
 **Uvicorn's access log is a second stream**, and it prints the request target it was handed rather
 than anything structlog redacts. `/v1/realtime` accepts a browser's credential as `?access_token=…`,
@@ -1230,10 +1233,13 @@ own error body, and it does not inject internal detail into client responses.
 
 Admin settings failures (`422`) name the parameter that was rejected — `Invalid value for
 queue_per_server_factor: …`, `Unknown setting: session_secret` — and never a value the router holds,
-so a validation error cannot carry a secret out (#195). Secrets are env-only and deliberately
-absent from the runtime-editable setting set, which is why they cannot even be named as a
-settable key (`session_secret`, `engine_secret`, `engine_secret_previous` and the retired
-`secret_key` are all refused).
+so a validation error cannot carry a secret out (#195). The signing secrets and the bootstrap
+credentials are env-only and deliberately absent from the runtime-editable setting set, which is why
+they cannot even be named as a settable key (`session_secret`, `engine_secret`,
+`engine_secret_previous` and the retired `secret_key` are all refused). The one runtime key that
+holds a credential — `notify_gotify_token` (#325) — is writable, but the same rule holds on the way
+out: its refusal text names the key and the rule and quotes neither the submitted value nor the
+stored one, and a read of it returns only the marker.
 
 ---
 

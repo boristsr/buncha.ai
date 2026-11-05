@@ -33,6 +33,13 @@ re-encrypted under a real `engine_secret`.
 With no `engine_secret` configured the engine key rides a derivation of the session secret, which
 keeps development and tests working; startup says in plain words that stored keys will not survive
 a restart of an instance whose session secret is itself ephemeral.
+
+A second kind of stored credential joins this machinery in #325: the Gotify app token, which is a
+runtime setting rather than a server row. It is encrypted with the same envelope under the same key
+set, so `engine_key_migration` counts it in the rotation census and the re-encrypt action moves it —
+an operator who retires an accepted secret because "no rows are left on it" would otherwise stop
+alerts with nothing saying so. `encrypt_credential` / `decrypt_credential` are its entry points, and
+they name the subject ("the stored Gotify app token") instead of pretending a provider is a server.
 """
 from __future__ import annotations
 
@@ -106,6 +113,88 @@ def misconfigured_error(server_names: Iterable[str]) -> OpenAIAPIError:
     )
 
 
+# A credential that is not a server's engine key (#325): the Gotify app token, which lives in the
+# settings table rather than in `Server.engine_api_key_enc`. It is the same kind of secret — one the
+# router dials an upstream service with — so it uses the same envelope and the same key set, and it
+# cannot share this module's *wording*: "server gpu1's upstream API key" is not something an operator
+# can read about a notification target, and #247's whole fix was that the message names the thing.
+CREDENTIAL_REMEDY = (
+    "Re-enter the value on the Settings page, or add the previous LLM_ROUTER_ENGINE_SECRET to "
+    "LLM_ROUTER_ENGINE_SECRET_PREVIOUS and restart the router."
+)
+
+_credential_failure_at: dict[tuple[str, str], float] = {}
+
+
+class CredentialUnreadable(Exception):
+    """A stored non-engine credential names a key this process does not accept (#325).
+
+    `subject` is what the value belongs to, in words an operator acts on — "the stored Gotify app
+    token" — because the remedy is always "re-enter that value" or "put the old secret back". The
+    key id is carried for the same reason as in `EngineKeyUnreadable`: it is the thing to grep for,
+    and it is public.
+    """
+
+    def __init__(self, key: str, subject: str) -> None:
+        self.key = key
+        self.subject = subject
+        super().__init__(
+            f"{subject} is encrypted under key {key}, which this router does not accept"
+        )
+
+
+def encrypt_credential(plaintext: str) -> str:
+    """Encrypt a non-engine credential under the active key and record that key's id (#325).
+
+    Deliberately the same envelope as `encrypt_engine_key`: #247's rotation census answers "how many
+    rows still sit on this key", and a credential written some other way would make that answer
+    false — the operator would retire a secret that a notification token was still reading.
+    """
+    return encrypt_secret(_active_secret(), plaintext)
+
+
+def decrypt_credential(stored: str, *, subject: str) -> str:
+    """Recover a non-engine credential, naming the failure the way an engine key names its server.
+
+    A key id outside the accepted set is a named condition rather than an `InvalidToken`: a provider
+    that cannot read its token must stop delivering and say why, not raise inside the notification
+    bus on every event.
+    """
+    key = stored_key_id(stored)
+    secret = accepted_keys().get(key)
+    if secret is None:
+        raise _unreadable_credential(key, subject)
+    try:
+        return decrypt_secret(secret, stored)
+    except InvalidToken as exc:  # the id matched but the ciphertext does not: corrupt or truncated
+        error = _unreadable_credential(key, subject)
+        raise error from exc
+
+
+def report_credential_decrypt_failure(exc: CredentialUnreadable) -> bool:
+    """Log one `credential_decrypt_failed` line per (subject, key) per cooldown window (#325).
+
+    Same dedup rule as `report_decrypt_failure`: a provider that cannot read its credential is asked
+    again on every notification, and a wedged secret must not write one line per event. The subject
+    and key id are the whole message — no ciphertext, and no plaintext either.
+    """
+    fingerprint = (exc.subject, exc.key)
+    now = time.monotonic()
+    last = _credential_failure_at.get(fingerprint)
+    if last is not None and now - last < DECRYPT_FAILURE_LOG_COOLDOWN_S:
+        return False
+    _credential_failure_at[fingerprint] = now
+    log.error("credential_decrypt_failed", subject=exc.subject, key_id=exc.key,
+              note=CREDENTIAL_REMEDY)
+    return True
+
+
+def _unreadable_credential(key: str, subject: str) -> CredentialUnreadable:
+    exc = CredentialUnreadable(key, subject)
+    report_credential_decrypt_failure(exc)
+    return exc
+
+
 def report_decrypt_failure(exc: EngineKeyUnreadable) -> bool:
     """Log one `decrypt_failed` line per (server, key) per cooldown window (#247).
 
@@ -130,8 +219,13 @@ def report_decrypt_failure(exc: EngineKeyUnreadable) -> bool:
 
 
 def reset_decrypt_failure_log() -> None:
-    """Forget the dedup state — for tests, and for a rotation that fixes the key mid-process."""
+    """Forget the dedup state — for tests, and for a rotation that fixes the key mid-process.
+
+    Covers both credential kinds: #325's notification token is the same rotation question, and a test
+    or a fixed secret should quiet both, not one.
+    """
     _decrypt_failure_at.clear()
+    _credential_failure_at.clear()
 
 
 def _active_secret() -> str:

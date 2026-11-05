@@ -525,7 +525,7 @@ def test_the_documented_rules_match_the_code():
     env_row = next(line for line in deployment.splitlines()
                    if line.startswith("| `LLM_ROUTER_SIGNUP_IP_LIMIT_PER_MIN`"))
     assert "`6`" in env_row and "#290" in env_row
-    assert "Of the 109 settings fields, 84 are runtime-editable" in deployment
+    assert "Of the 109 settings fields, 86 are runtime-editable" in deployment
 
     admin_api = (root / "docs" / "admin-api.md").read_text()
     assert "signup_ip_limit_per_min" in admin_api

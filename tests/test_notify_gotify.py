@@ -2,12 +2,14 @@
 
 The contract under test: the Gotify provider shapes catalog events into Gotify's
 documented ``POST {url}/message`` shape (headline title, payload body, configured
-priority, ``extras`` metadata for recipient-side filtering), re-reads its runtime
-priority per send, and registers on the bus only when its env-only credentials are
-present — never from Setting rows. The bus gates events: per-type enable flags and a
-server-name allowlist for server-scoped events, while events without a server binding
-(spikes, signups) and future catalog entries pass by default. Gotify failures stay
-contained in the provider, like every other #110 isolation rule.
+priority, ``extras`` metadata for recipient-side filtering), and re-reads its URL, token
+and priority per send — the URL and token became runtime settings with #325, so a value
+saved on the Settings page takes effect on the next event. The provider is always on the
+bus and skips an event with one named line while either half is empty, which is what
+#111's boot-time check used to achieve by not registering at all. The bus gates events:
+per-type enable flags and a server-name allowlist for server-scoped events, while events
+without a server binding (spikes, signups) and future catalog entries pass by default.
+Gotify failures stay contained in the provider, like every other #110 isolation rule.
 """
 from __future__ import annotations
 
@@ -35,9 +37,18 @@ from llm_router.notify import (
     TrafficSpike,
     UserRegistrationPending,
 )
-from llm_router.notify.providers import GotifyProvider, maybe_register_gotify
+from llm_router.notify.providers import (
+    GotifyProvider,
+    maybe_register_gotify,
+    reset_gotify_skip_log,
+)
 from llm_router.security import hash_password
-from llm_router.settings_runtime import RUNTIME_SETTINGS, reset_runtime_settings
+from llm_router.settings_runtime import (
+    MASK_SENTINEL,
+    RUNTIME_SETTINGS,
+    reset_runtime_settings,
+    stored_credential,
+)
 
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
@@ -113,9 +124,30 @@ def _mock_transport(status: int = 200) -> tuple[httpx.MockTransport, dict]:
 
 
 def _gotify(status: int = 200) -> tuple[GotifyProvider, dict]:
+    """A provider wired to a fake Gotify.
+
+    It takes no credentials of its own (#325): the URL and the token are read from the live
+    settings on every send, which is the whole point of making them runtime settings.
+    """
     transport, seen = _mock_transport(status)
-    provider = GotifyProvider(url="http://gotify.test/", token="app-token-123", transport=transport)
-    return provider, seen
+    return GotifyProvider(transport=transport), seen
+
+
+@contextlib.contextmanager
+def _gotify_configured(url: str = "http://gotify.test", token: str = "app-token-123"):
+    """Settings as a configured deployment leaves them: URL plaintext, token as its stored row.
+
+    The token goes through `stored_credential`, so a send exercises the real decrypt path rather
+    than a plaintext shortcut. The skip-log cooldown is cleared on both sides: a skip reason that
+    has already spoken once in this process would otherwise stay silent for every later test.
+    """
+    reset_gotify_skip_log()
+    with _settings(
+        notify_gotify_url=url,
+        notify_gotify_token=stored_credential("notify_gotify_token", token),
+    ):
+        yield
+    reset_gotify_skip_log()
 
 
 def _status_event(name: str) -> ServerStatusChanged:
@@ -154,7 +186,8 @@ def _login(client: TestClient) -> None:
 def test_gotify_send_posts_the_documented_message_shape():
     provider, seen = _gotify()
 
-    asyncio.run(provider.send(_status_event("alpha")))
+    with _gotify_configured(url="http://gotify.test/"):
+        asyncio.run(provider.send(_status_event("alpha")))
 
     assert seen["method"] == "POST"
     assert seen["url"].path == "/message"
@@ -173,47 +206,87 @@ def test_gotify_send_posts_the_documented_message_shape():
 def test_gotify_priority_is_re_read_per_send_so_runtime_edits_apply(monkeypatch):
     provider, seen = _gotify()
 
-    with _settings(notify_gotify_priority=9):
+    with _gotify_configured():
+        with _settings(notify_gotify_priority=9):
+            asyncio.run(provider.send(_spike_event()))
+            assert seen["json"]["priority"] == 9
         asyncio.run(provider.send(_spike_event()))
-        assert seen["json"]["priority"] == 9
-    asyncio.run(provider.send(_spike_event()))
-    assert seen["json"]["priority"] == get_settings().notify_gotify_priority  # edit reverted live
+        assert seen["json"]["priority"] == get_settings().notify_gotify_priority  # edit reverted live
+
+
+def test_gotify_url_and_token_are_re_read_per_send_so_a_page_edit_applies(monkeypatch):
+    """#325's whole point: neither half is captured at construction or at registration.
+
+    The fake Gotify answers whichever URL is live when the event is delivered, so a value typed on
+    the Settings page reaches the next event without a restart, and a cleared half stops delivery
+    instead of posting to the server it was pointed at before.
+    """
+    provider, seen = _gotify()
+
+    with _gotify_configured(url="http://first.test"):
+        asyncio.run(provider.send(_status_event("alpha")))
+        assert seen["url"].host == "first.test"
+
+        with _settings(notify_gotify_url="http://second.test"):
+            asyncio.run(provider.send(_status_event("alpha")))
+            assert seen["url"].host == "second.test", "a saved URL applies to the next event"
+
+        with _settings(notify_gotify_token=""):
+            with capture_logs() as events:
+                asyncio.run(provider.send(_status_event("alpha")))
+            assert seen["url"].host == "second.test", "the cleared half posted nothing"
+            skips = [e for e in events if e.get("event") == "gotify_not_configured"]
+            assert [e["reason"] for e in skips] == ["no app token is set"]
 
 
 # --------------------------------------------------------------------------- registration semantics
-def test_gotify_registers_only_with_both_env_creds_and_is_idempotent(monkeypatch):
+def test_gotify_is_always_on_the_bus_and_needs_no_credentials_to_join(monkeypatch):
+    """#325 replaces the boot-time credential check with an unconditional register.
+
+    Registering only when both env halves were present is what made the page useless: a provider
+    that is not on the bus cannot hear an event saved later. So registration answers "the provider
+    is on the bus" for every credential state, and a half-configured provider skips deliveries
+    rather than failing them.
+    """
     bus = _fresh_bus(monkeypatch)
 
     with _settings(notify_gotify_url="", notify_gotify_token=""):
-        assert maybe_register_gotify(bus) is False
-    with _settings(notify_gotify_url="http://gotify.test", notify_gotify_token=""):
-        assert maybe_register_gotify(bus) is False  # url alone is not enough
-    with _settings(notify_gotify_url="http://gotify.test", notify_gotify_token="tok"):
         assert maybe_register_gotify(bus) is True
         assert maybe_register_gotify(bus) is True  # idempotent: no duplicate provider
     names = [p.name for p in bus.providers()]
     assert names.count("gotify") == 1
     assert "log" in names  # built-ins keep working
 
+    reset_gotify_skip_log()
+    with _settings(notify_gotify_url="", notify_gotify_token=""):
+        bus.emit(_status_event("alpha"))
+        with capture_logs() as events:
+            processed = asyncio.run(bus.drain())
+        skipped = [e for e in events if e.get("event") == "gotify_not_configured"]
+        assert [e["reason"] for e in skipped] == ["no URL is set"]
+        assert processed == 1 and bus.provider_errors == 0, "a skip is not a failed delivery"
+    reset_gotify_skip_log()
+
 
 def test_gotify_activation_and_silencing_need_no_new_settings(monkeypatch):
-    """Creds activate it; the #110 name-based disable list silences it again — the
-    provider set is complete without any setting beyond notify_disabled_providers."""
+    """Configuring the two halves activates it (#325); the #110 name-based disable list silences
+    it again — the provider set is complete without any setting beyond notify_disabled_providers."""
     bus = _fresh_bus(monkeypatch)
     cap = Capture()
     bus.register(cap)
     provider, seen = _gotify()
     bus.register(provider)
 
-    with _settings(notify_disabled_providers=["gotify"]):
-        cap.events.clear()
-        bus.emit(_status_event("alpha"))
+    with _gotify_configured():
+        with _settings(notify_disabled_providers=["gotify"]):
+            cap.events.clear()
+            bus.emit(_status_event("alpha"))
+            asyncio.run(bus.drain())
+            assert seen == {}  # gotify silenced by name only
+            assert len(cap.events) == 1  # the other providers keep receiving
+        bus.emit(_status_event("beta"))
         asyncio.run(bus.drain())
-        assert seen == {}  # gotify silenced by name only
-        assert len(cap.events) == 1  # the other providers keep receiving
-    bus.emit(_status_event("beta"))
-    asyncio.run(bus.drain())
-    assert seen["json"]["extras"]["server_name"] == "beta"  # back on, nothing else changed
+        assert seen["json"]["extras"]["server_name"] == "beta"  # back on, nothing else changed
 
 
 # --------------------------------------------------------------------------- event-type gating
@@ -286,13 +359,14 @@ def test_gotify_failure_is_contained_and_counted(monkeypatch):
     provider, _ = _gotify(status=500)
     bus.register(provider)
 
-    bus.emit(_status_event("alpha"))
-    asyncio.run(bus.drain())
-    assert len(cap.events) == 1  # healthy providers still delivered
-    assert bus.provider_errors == 1  # Gotify's 500 is counted, not swallowed
-    bus.emit(_status_event("beta"))
-    asyncio.run(bus.drain())
-    assert len(cap.events) == 2  # a failing provider never wedges the bus
+    with _gotify_configured():
+        bus.emit(_status_event("alpha"))
+        asyncio.run(bus.drain())
+        assert len(cap.events) == 1  # healthy providers still delivered
+        assert bus.provider_errors == 1  # Gotify's 500 is counted, not swallowed
+        bus.emit(_status_event("beta"))
+        asyncio.run(bus.drain())
+        assert len(cap.events) == 2  # a failing provider never wedges the bus
 
 
 def test_bus_end_to_end_delivers_to_gotify(monkeypatch):
@@ -300,8 +374,9 @@ def test_bus_end_to_end_delivers_to_gotify(monkeypatch):
     provider, seen = _gotify()
     bus.register(provider)
 
-    bus.emit(UserRegistrationPending(username="newbie"))
-    delivered = asyncio.run(bus.drain())
+    with _gotify_configured():
+        bus.emit(UserRegistrationPending(username="newbie"))
+        delivered = asyncio.run(bus.drain())
 
     assert delivered == 1
     assert seen["json"]["title"] == "New signup awaiting approval: 'newbie'"
@@ -309,14 +384,20 @@ def test_bus_end_to_end_delivers_to_gotify(monkeypatch):
 
 
 # --------------------------------------------------------------------------- settings surface
-def test_new_knobs_are_runtime_editable_and_secrets_stay_env_only():
+def test_new_knobs_are_runtime_editable_and_the_token_never_reads_back():
+    """#111's knobs, and #325's amendment to the secret rule.
+
+    The priority, the gates and the allowlist stay runtime-editable as before. Gotify's URL and
+    token moved from env-only to runtime rows — that is what makes the page able to point alerts at
+    a server — and the token is the one runtime key that carries a credential, so it reads back as a
+    marker rather than as a value on both surfaces.
+    """
     assert "notify_gotify_priority" in RUNTIME_SETTINGS
     assert "notify_status_enabled" in RUNTIME_SETTINGS
     assert "notify_signup_enabled" in RUNTIME_SETTINGS
     assert "notify_servers" in RUNTIME_SETTINGS
-    # the #110 design rule: provider secrets never become Setting rows / admin API keys
-    assert "notify_gotify_url" not in RUNTIME_SETTINGS
-    assert "notify_gotify_token" not in RUNTIME_SETTINGS
+    assert "notify_gotify_url" in RUNTIME_SETTINGS
+    assert "notify_gotify_token" in RUNTIME_SETTINGS
 
     _ensure_admin()
     with TestClient(app) as c:
@@ -325,18 +406,30 @@ def test_new_knobs_are_runtime_editable_and_secrets_stay_env_only():
             "notify_status_enabled": False,
             "notify_servers": "alpha, beta",  # comma string coerces to a name list
             "notify_gotify_priority": 8,
+            "notify_gotify_url": "http://gotify.example:8080",
         })
         assert r.status_code == 200
         effective = r.json()["effective"]
         assert effective["notify_status_enabled"] is False
         assert effective["notify_servers"] == ["alpha", "beta"]
         assert effective["notify_gotify_priority"] == 8
-        assert "notify_gotify_token" not in effective and "notify_gotify_url" not in effective
+        assert effective["notify_gotify_url"] == "http://gotify.example:8080"
+        assert r.json()["masked_keys"] == ["notify_gotify_token"]
+        assert effective["notify_gotify_token"] == "", "unset reads as unset, not as a fake value"
+
+        r = c.put("/admin/api/v1/settings", json={"notify_gotify_token": "app-token-123"})
+        assert r.status_code == 200
+        body = r.json()
+        assert body["effective"]["notify_gotify_token"] == MASK_SENTINEL
+        assert body["overrides"]["notify_gotify_token"] == MASK_SENTINEL
+        assert MASK_SENTINEL not in str(body["defaults"]["notify_gotify_token"])
+        assert "app-token-123" not in r.text
 
         page = c.get("/settings").text
-        for key in ("notify_status_enabled", "notify_signup_enabled", "notify_servers", "notify_gotify_priority"):
-            assert key in page  # the generic table renders the new knobs
-        assert "notify_gotify_token" not in page  # and the secrets are nowhere on the page
+        for key in ("notify_status_enabled", "notify_signup_enabled", "notify_servers",
+                    "notify_gotify_priority", "notify_gotify_url", "notify_gotify_token"):
+            assert key in page  # the generic table renders the knobs and the secret control
+        assert "app-token-123" not in page  # and the value is nowhere on the page
     asyncio.run(reset_runtime_settings())  # overrides must not leak into later tests
 
 
@@ -381,23 +474,24 @@ def test_a_failed_send_logs_the_status_and_not_the_token(monkeypatch):
     provider, _seen = _gotify(status=401)
     bus.register(provider)
 
-    bus.emit(_status_event("alpha"))
-    with capture_logs() as events:
-        asyncio.run(bus.drain())
+    with _gotify_configured():
+        bus.emit(_status_event("alpha"))
+        with capture_logs() as events:
+            asyncio.run(bus.drain())
 
-    errs = [e for e in events if e.get("event") == "notify_provider_error"]
-    assert len(errs) == 1, [e.get("event") for e in events]
-    assert bus.provider_errors == 1, "the failure is still counted, only its text changed"
-    rendered = json.dumps(errs[0])
-    assert "app-token-123" not in rendered, rendered
-    assert "token=" not in rendered, rendered
-    assert "401" in errs[0]["error"], errs[0]["error"]
-    assert "gotify.test/message" in errs[0]["error"], "which host failed is still worth knowing"
+        errs = [e for e in events if e.get("event") == "notify_provider_error"]
+        assert len(errs) == 1, [e.get("event") for e in events]
+        assert bus.provider_errors == 1, "the failure is still counted, only its text changed"
+        rendered = json.dumps(errs[0])
+        assert "app-token-123" not in rendered, rendered
+        assert "token=" not in rendered, rendered
+        assert "401" in errs[0]["error"], errs[0]["error"]
+        assert "gotify.test/message" in errs[0]["error"], "which host failed is still worth knowing"
 
-    with pytest.raises(httpx.HTTPStatusError) as caught:  # same class as raise_for_status()
-        asyncio.run(provider.send(_status_event("alpha")))
-    assert "app-token-123" not in str(caught.value)
-    assert caught.value.response.status_code == 401
+        with pytest.raises(httpx.HTTPStatusError) as caught:  # same class as raise_for_status()
+            asyncio.run(provider.send(_status_event("alpha")))
+        assert "app-token-123" not in str(caught.value)
+        assert caught.value.response.status_code == 401
 
 
 def test_the_token_is_never_printed_on_a_successful_send(monkeypatch):
@@ -425,7 +519,8 @@ def test_the_token_is_never_printed_on_a_successful_send(monkeypatch):
         assert not [line for line in handler.lines if "app-token-123" in line], handler.lines
 
         handler.lines.clear()
-        asyncio.run(provider.send(_status_event("alpha")))  # the shipped header form
+        with _gotify_configured():
+            asyncio.run(provider.send(_status_event("alpha")))  # the shipped header form
         assert handler.lines == [], handler.lines
     finally:
         logger.removeHandler(handler)

@@ -49,23 +49,26 @@ source with **unknown names ignored** (`config.py:20-29`). A misspelled variable
 boot: it silently does nothing, so check `GET /admin/api/v1/settings` after setting one. `.env.example`
 is the annotated list of the variables an operator normally touches.
 
-Of the 109 settings fields, 84 are runtime-editable — settable on the Settings page or through
+Of the 109 settings fields, 86 are runtime-editable — settable on the Settings page or through
 `PUT /admin/api/v1/settings` with no restart — and a key outside that set is refused with
 `422 Unknown setting: <key>` (`admin/api.py`, whitelist `settings_runtime.py`).
 `GET /admin/api/v1/settings` returns exactly the runtime-editable set, so it is also how you tell the
 two apart. Everything else below is boot-only: change it in the environment and restart. (Both counts
 move as fields are added — the registry and `config.Settings` are the truth, these numbers are a
-signpost.)
+signpost.) One runtime key carries a **credential** rather than a preference:
+`notify_gotify_token` (#325), stored encrypted under `ENGINE_SECRET`, masked wherever the settings
+surface reads it out, and never exported.
 
-The Settings page shows all 84 in cards grouped by what they govern (#205), with the rarely-tuned
+The Settings page shows all 86 in cards grouped by what they govern (#205), with the rarely-tuned
 ones — warm-guard timings, score weights, the residency planner, upstream timeouts, retention
 cadence, `slow_response_log_ms`, the notification bus's cadence and spike thresholds and a few more
 (#251) — inside one collapsed **Advanced** card at the
-bottom. That tier is presentation only: all 84 stay runtime-editable, stay listed by
+bottom. That tier is presentation only: all 86 stay runtime-editable, stay listed by
 `GET /admin/api/v1/settings`, and keep their tooltip naming the key and the variable below, whether
 or not the card is open. Every group splits the same way — the off switch stays on the default page,
-the tuning constants go — so the Notifications card keeps its event switches and its two provider
-fields (`notify_disabled_providers`, `notify_servers`, which say who gets told) and loses its numbers.
+the tuning constants go — so the Notifications card keeps its event switches and its provider fields
+(`notify_disabled_providers`, `notify_servers` and Gotify's URL, which say who gets told and where,
+plus the app token, which renders as its own masked control — #325) and loses its numbers.
 A field that is *not* runtime-editable is env-only and appears nowhere on
 that page.
 
@@ -111,7 +114,7 @@ Key variables:
 | `LLM_ROUTER_MAX_RESPONSE_BODY_BYTES` | `67108864` (64 MiB) | Boot-only (#266). The answer-side counterpart of the cap above: it bounds an upstream answer the router must **hold** in memory — a non-streaming reply, an upstream error or cold-model body relayed on to the caller, realtime's one buffered read — and one over it is refused with `502 response_too_large` instead of being buffered or truncated. Over a tunnel it also bounds the answer frames the router holds *unread*, so an agent whose client has stopped reading cannot grow the process (#266, `docs/api.md` §3). Streamed generations are outside it by design, since they are relayed chunk by chunk and accumulate nothing. Not runtime-editable, unlike the request cap above: widening it means holding more of an engine's answer in RAM, and narrowing it can refuse an answer an in-flight request is already waiting for. `docs/api.md` §3, `docs/security.md` §11. |
 | `LLM_ROUTER_BACKOFF_BASE_S` / `LLM_ROUTER_BACKOFF_MAX_S` | `1.0` / `300.0` | Boot-only offline backoff (#32): a request for a model cached only on an unavailable server gets `503` + `Retry-After`, starting at the base and doubling per consecutive failed health probe up to the cap (~5 minutes), until the server is healthy again. Neither is runtime-editable — the wait a caller is told is written into the refusal at the moment routing decides, so changing the ceiling mid-flight would mean a client holding two different promises about the same server. |
 | `LLM_ROUTER_NOTIFY_QUEUE_MAX` | `1000` | Boot-only by design (#110): the notification bus queue is sized once at construction, so `PUT /settings` refuses it. Everything else about notifications is a runtime `notify_*` setting (§5 of `docs/admin-api.md`). |
-| `LLM_ROUTER_NOTIFY_GOTIFY_URL` / `LLM_ROUTER_NOTIFY_GOTIFY_TOKEN` | unset | Gotify provider (#111): app URL + app token, **env-only** — the provider registers at boot only when both are set, and the token never becomes a runtime setting or page/REST-visible value. The token is sent in the `X-Gotify-Key` header, not the URL, so it cannot reach stdout through the request-line logger (#274). |
+| `LLM_ROUTER_NOTIFY_GOTIFY_URL` / `LLM_ROUTER_NOTIFY_GOTIFY_TOKEN` | unset | Gotify provider (#111 as amended by #325): app URL + app token. Both are **runtime settings whose default is this variable**, so a deployment configured entirely from the environment behaves exactly as before, and pointing alerts at a new server from the Settings page takes effect on the next event rather than at the next restart. The provider is always on the bus and skips an event with one named line when either half is empty. The token is stored as #247's envelope under `ENGINE_SECRET`, shown on the page only as a marker, never returned by the settings API, never exported, and sent in the `X-Gotify-Key` header rather than the URL so it cannot reach stdout through the request-line logger (#274). A URL with a query string is refused at the write. |
 | `LLM_ROUTER_LAST_USED_MODEL_TTL_S` | `300` | Boot-only: how long a "last used model" preference for a key survives (#34). |
 | `LLM_ROUTER_LOGIN_FAIL_THRESHOLD` / `_WINDOW_S` / `_BACKOFF_MAX_S` / `_IP_LIMIT_PER_MIN` | `3` / `900` / `60` / `60` | Failed-sign-in guard on the admin panel (#244), all runtime-editable. Failures against one username inside the window make further attempts wait, one second **doubling** per extra failure up to the cap; the last figure caps attempts per minute from one source address. Never a lockout — the delay ages out, a correct sign-in clears it, and an admin clears a username on the Users page. `0` disables the delay or the address cap. Details in `docs/security.md` §4. |
 | `LLM_ROUTER_SIGNUP_IP_LIMIT_PER_MIN` | `6` | Sign-up submissions accepted per minute from one source address (#290), runtime-editable. Sign-up needs no credential and can create account rows or approval requests, so the bound is per address: no identity exists yet to count against. Charged before the form is validated, because that validation — a mail-server lookup, two uniqueness queries, a password hash — is the work being bounded; a submission that succeeds gets its token back, so several applicants behind one office exit are not punished. Over the cap the form answers `429` with `Retry-After`. `0` turns it off, which also stops the `signup_storm` event. Details in `docs/security.md` §4. |

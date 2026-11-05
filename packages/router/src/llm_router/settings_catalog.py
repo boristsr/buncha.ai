@@ -103,6 +103,8 @@ SETTING_LABELS: dict[str, str] = {
     "notify_login_storm_enabled": "Failed sign-in storms",
     "notify_server_edit_enabled": "Admin edits of others' servers",
     "notify_servers": "Notified servers",
+    "notify_gotify_url": "Gotify server URL",
+    "notify_gotify_token": "Gotify app token",
     "notify_gotify_priority": "Gotify priority",
     "upstream_connect_timeout": "Upstream connect timeout",
     "upstream_read_timeout": "Upstream read timeout",
@@ -272,7 +274,9 @@ NOTIFICATION_HELP: dict[str, str] = {
     "notify_login_storm_enabled": "Whether a run of failed sign-ins past the guard's threshold (#244) fans out to notification providers: one event per username per ten minutes, carrying the username and the count — never the password or the source address.",
     "notify_server_edit_enabled": "Whether an administrator changing a server owned by someone else (#243) notifies that owner: what was changed and who changed it. The durable record on the server's card is written either way, so switching this off hides the notice but never the history.",
     "notify_servers": "Server-name allowlist for server-scoped notifications, comma-separated; empty means every server. Events not tied to one server (traffic spikes, signups) always pass.",
-    "notify_gotify_priority": "Priority (0 quiet .. 10 loud) attached to messages the Gotify provider sends. Gotify itself activates only when its env-only credentials LLM_ROUTER_NOTIFY_GOTIFY_URL and _TOKEN are set; each message carries event metadata so Gotify clients can filter per recipient.",
+    "notify_gotify_url": "Where the Gotify provider posts to (`{url}/message`), set here or from the environment; it takes effect on the next event, so pointing alerts at a new server needs no restart (#325). A query string is refused, because Gotify accepts the app token as `?token=` and the request-line logger prints every query string (#274) — put the token in its own field. Plain `http` is allowed and warned about: a LAN or same-host Gotify is the common deployment, and over plain HTTP the app token crosses the network unencrypted (#284's shape of warning).",
+    "notify_gotify_token": "The Gotify app token, sent as the `X-Gotify-Key` header rather than in the URL so it cannot reach stdout through the request-line logger (#274). Stored encrypted under `ENGINE_SECRET` (#247's envelope), shown on this page only as a marker saying a token is set, never returned by the settings API or a config export, and decrypted only inside the send that posts it (#325). Blank means no token is configured, and an event then goes to the other providers with one named log line. Reset falls back to `LLM_ROUTER_NOTIFY_GOTIFY_TOKEN`.",
+    "notify_gotify_priority": "Priority (0 quiet .. 10 loud) attached to messages the Gotify provider sends, re-read per event. Delivery needs a URL and a token, which may come from this page or from `LLM_ROUTER_NOTIFY_GOTIFY_URL` and `_TOKEN`; each message carries event metadata so Gotify clients can filter per recipient.",
 }
 
 # Notifications card (#144): the notify_* knobs get their own section — plain-words checkboxes
@@ -293,7 +297,15 @@ NOTIFY_TOGGLES: dict[str, str] = {
 # fields stay on the card because they answer "who gets told", which is setup rather than tuning —
 # and because the numbers' departure empties the card's own nested collapse (#144), so the fields
 # render on the card itself instead.
-NOTIFY_SETUP: tuple[str, ...] = ("notify_disabled_providers", "notify_servers")
+#
+# #325 adds Gotify's two configuration fields to this card, which is where they belong: the URL is a
+# plain text field, and the token is `NOTIFY_SECRET` below — a credential needs its own control, not
+# the table's text input, because a value that is displayed masked cannot be posted back unchanged.
+NOTIFY_SETUP: tuple[str, ...] = ("notify_disabled_providers", "notify_servers", "notify_gotify_url")
+# Runtime keys that hold a credential rather than a preference (#325). Membership here is what puts
+# them on the Notifications card in the reference; the control itself is rendered by
+# `admin/web.py`'s secret field, not by the card's generic table.
+NOTIFY_SECRET: tuple[str, ...] = ("notify_gotify_token",)
 NOTIFY_TUNING: tuple[str, ...] = (
     "notify_check_interval_s",
     "notify_rate_limit_per_min",
@@ -310,14 +322,18 @@ NOTIFY_ADVANCED_GROUP: tuple[str, str, str, tuple[str, ...]] = (
     "notifications",
     "Notifications",
     "How often the notification bus runs, how many events it may send a minute, what the spike "
-    "detector calls a spike, and how loud Gotify makes each event. The switches and the two "
-    "provider fields stay on the Notifications card — this is the tuning only (#251).",
+    "detector calls a spike, and how loud Gotify makes each event. The switches and the provider "
+    "fields stay on the Notifications card — this is the tuning only (#251).",
     NOTIFY_TUNING,
 )
-NOTIFY_KEYS = frozenset(NOTIFY_TOGGLES) | frozenset(NOTIFY_SETUP) | frozenset(NOTIFY_TUNING)
+NOTIFY_KEYS = (
+    frozenset(NOTIFY_TOGGLES) | frozenset(NOTIFY_SETUP) | frozenset(NOTIFY_TUNING)
+    | frozenset(NOTIFY_SECRET)
+)
 
 # --------------------------------------------------------------------------- boot-only settings (#303)
-# 24 fields no control can change, because what they configure is built once at startup: the
+# 21 fields no control can change (23 entries counting the two startup-state flags at the end of
+# this dict), because what they configure is built once at startup: the
 # listener, the two secrets, the CORS middleware, the notification bus's queue, the offline backoff.
 # They have no tooltip because they are not on the Settings page — which is exactly why #108's answer
 # needs these lines. That answer is that every settings field must be documented *somewhere*, and
@@ -351,8 +367,6 @@ BOOT_ONLY_HELP: dict[str, str] = {
     "backoff_base_s": "First wait a caller is given when its model is cached only on a server the router cannot reach (#32): a 503 with a Retry-After starting here and doubling per consecutive failed health probe.",
     "backoff_max_s": "Ceiling on the offline backoff (#32): the Retry-After a caller is told when its model is cached only on an unreachable server doubles per consecutive failed health probe up to this figure, so the wait stays bounded instead of growing without limit. It belongs to `backoff_base_s` — the two are one decision, not two knobs.",
     "notify_queue_max": "How many pending notification events the bus holds (#110). Boot-only by design: the queue is sized once at construction, so changing it at runtime would mean rebuilding a bus that is already carrying events.",
-    "notify_gotify_url": "Gotify app URL for the notification provider (#111). Env-only: the provider registers at boot only when both this and `notify_gotify_token` are set, so a half-configured provider delivers nothing rather than failing every delivery.",
-    "notify_gotify_token": "Gotify app token (#111), sent in the `X-Gotify-Key` header rather than in the URL so it cannot reach stdout through the request-line logger (#274). Env-only, never a runtime setting, and never rendered on a page or in a response.",
 }
 
 # The two `Settings` fields that are startup *state* rather than configuration (#303). They are

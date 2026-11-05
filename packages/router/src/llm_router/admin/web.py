@@ -105,11 +105,14 @@ from ..security import (
     verify_password,
 )
 from ..settings_runtime import (
+    LENGTH_BOUNDS,
     POSTURE_SETTINGS,
     RUNTIME_SETTINGS,
+    SECRET_RUNTIME_SETTINGS,
     SettingPolicyError,
     apply_runtime_settings,
     clear_runtime_setting,
+    credential_readable,
     defaults,
     env_var_name,
     get_runtime_overrides,
@@ -3494,6 +3497,14 @@ async def models_page(
 # and owns no sentence about a setting, so the settings reference can read the same catalogue
 # without a second copy of any description to drift from the page.
 
+# Which keys' refusals state a rule the operator can act on (#325: the Gotify URL's query-string
+# shape, a credential submitted as its mask) — the page's flash carries that sentence instead of a
+# bare "Invalid value for X". Everything else keeps the old wording, because that text can echo what
+# was submitted and there is no reason to repeat it back (#195).
+_FLASH_CARRIES_THE_RULE: frozenset[str] = (
+    frozenset(settings_catalog.NOTIFY_SETUP) | frozenset(settings_catalog.NOTIFY_SECRET)
+)
+
 
 @router.get("/settings")
 async def settings_page(
@@ -3514,13 +3525,24 @@ async def settings_page(
         # seeds it — so an operator can match the control to .env or an API payload. `title` is the
         # same content on one line for the no-JS path, where the native tooltip is the only one.
         tip_id = f"{key} · {env_var_name(key)}"
+        # #325: a credential is never shown as its value — not in the control, not in the Default
+        # column, which would print the environment's token beside it. The page reports only whether
+        # one is configured and whether this router can still read it.
+        secret = key in SECRET_RUNTIME_SETTINGS
+        stored = getattr(settings, key)
         return {
             "key": key, "label": settings_catalog.SETTING_LABELS[key], "env": env_var_name(key),
             "type": typ.__name__,
-            "value": getattr(settings, key),
-            "default": defaults_map.get(key),
+            "value": "" if secret else getattr(settings, key),
+            "default": "" if secret else defaults_map.get(key),
+            "default_hidden": bool(secret and defaults_map.get(key)),
             "overridden": key in overrides,
             "lo": lo, "hi": hi,
+            "range_text": f"at most {LENGTH_BOUNDS[key]} characters"
+                          if key in LENGTH_BOUNDS else None,
+            "secret": secret,
+            "configured": bool(stored) if secret else None,
+            "readable": credential_readable(stored) if secret else None,
             "help": help_text,
             "tip_id": tip_id,
             "title": f"{tip_id} — {help_text}" if help_text else tip_id,
@@ -3567,7 +3589,12 @@ async def settings_page(
     ungrouped = [_field(key) for key in RUNTIME_SETTINGS if key not in claimed]
     notify_toggles = [{**_field(key), "label": label}
                     for key, label in settings_catalog.NOTIFY_TOGGLES.items()]
-    notify_setup = [_field(key) for key in settings_catalog.NOTIFY_SETUP]
+    # #325: Gotify's credential rides the same card as its URL and renders as its own masked
+    # control (`f.secret` in the table macro), so the two halves of "point alerts at this server"
+    # are answered in one place.
+    notify_setup = [_field(key) for key in settings_catalog.NOTIFY_SETUP] + [
+        _field(key) for key in settings_catalog.NOTIFY_SECRET
+    ]
     # #251: the notification tuning constants join the same collapsed card, under their own
     # sub-heading. First in the list, because the Notifications card sits above the routing groups
     # on the page, so the tier reads in the same top-down order as the default page.
@@ -3625,6 +3652,13 @@ async def settings_update(
     # value. `clear_when_default` is the page's own rule (#259's staging kept it): a value equal to the
     # env default drops the override so the field follows the environment again, as Reset does.
     values = {key: form[key] for key in RUNTIME_SETTINGS if key in form}
+    # #325: a credential control posts an empty box when the operator did not type one, and empty has
+    # to mean "leave it alone" rather than "clear it" — otherwise saving any other field on this page
+    # would wipe the Gotify token, since every visible card is posted on every Save. The Reset button
+    # beside the field is the way to clear a credential, and it falls back to the environment.
+    for key in SECRET_RUNTIME_SETTINGS:
+        if key in values and not str(values[key] or "").strip():
+            del values[key]
     # #277: turning the private-engine URL switch off is a revocation rather than a preference, so
     # the write reports which servers it moved. The report comes back through this list because the
     # guard runs inside the write and nothing else in this request knows it happened.
@@ -3641,12 +3675,25 @@ async def settings_update(
         # wrong card. Nothing else on the page moved either (#259): the document is refused as a whole.
         return await _redirect(request, "/settings", category="error", message=str(exc))
     except (ValueError, TypeError) as exc:
-        key = getattr(exc, "key", None)
+        # Distinct from the `key` the loop above leaves bound: that one is always a settings key,
+        # this one is `None` when the exception came from somewhere with no key to name.
+        bad_key = getattr(exc, "key", None)
+        # #325: these two keys refuse a *shape* rather than a bad number, and the sentence explains
+        # the rule (a query string would carry the app token into the log; the mask is not a
+        # credential). That wording is the router's own and quotes nothing the operator typed, so the
+        # flash can carry it. Elsewhere the page still names only the key, because the text there is
+        # free to repeat what was submitted (#195).
+        rule = str(exc) if bad_key in _FLASH_CARRIES_THE_RULE else ""
+        message = (
+            f"Invalid value for {bad_key}: {rule}" if bad_key and rule
+            else f"Invalid value for {bad_key}." if bad_key
+            else "Invalid value."
+        )
         return await _redirect(
             request,
             "/settings",
             category="error",
-            message=f"Invalid value for {key}." if key else "Invalid value.",
+            message=message,
         )
     updated = sum(1 for action in actions.values() if action == "set")
     cleared = sum(1 for action in actions.values() if action == "cleared")

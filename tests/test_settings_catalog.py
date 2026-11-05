@@ -120,9 +120,10 @@ def test_the_catalogue_covers_every_settings_field():
         "a settings field has no meaning line: add it to the catalogue, or the reference omits a "
         "field it claims to name"
     )
-    assert len(fields) == 109 and len(RUNTIME_SETTINGS) == 84, (
-        "the 109-field / 84-runtime-editable signposts in the guides need restating (#106; #293 "
-        "added the vault's window and its own boot secret, #322 the dispatched cancel switch)"
+    assert len(fields) == 109 and len(RUNTIME_SETTINGS) == 86, (
+        "the 109-field / 86-runtime-editable signposts in the guides need restating (#106; #293 "
+        "added the vault's window and its own boot secret, #322 the dispatched cancel switch, #325 "
+        "Gotify's URL and app token)"
     )
     for key in fields - set(RUNTIME_SETTINGS):
         assert settings_catalog.SETTING_MEANINGS[key], key

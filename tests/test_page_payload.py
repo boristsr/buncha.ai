@@ -106,7 +106,7 @@ REVIEW_BUDGETS: dict[str, int] = {
     "/servers": 150 * KB,
     "/model-params": 139 * KB,
     "/model-costs": 56 * KB,
-    "/settings": 155 * KB,
+    "/settings": 166 * KB,  # #325: +2 Gotify fields and the secret control's own markup
 }
 
 # Lines that hold nothing but spaces or tabs, as a share of the page. That is the specific residue of a

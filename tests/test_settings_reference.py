@@ -89,7 +89,7 @@ def test_the_reference_says_which_tier_each_field_is():
     boot = len(Settings.model_fields) - len(RUNTIME_SETTINGS)
     assert f"## Boot-only settings ({boot})" in text
     # #106's signposts, restated in the operator-facing guide.
-    assert "**84 are runtime-editable**" in text and "**25 are boot-only**" in text
+    assert "**86 are runtime-editable**" in text and "**23 are boot-only**" in text
     assert DEPLOYMENT.read_text(encoding="utf-8").count("Of the 109 settings fields") == 1
 
 
@@ -143,8 +143,8 @@ def test_the_environment_table_names_the_gap_it_used_to_have():
 def test_the_guide_states_which_surface_owns_which_key():
     """The ownership rule, in prose, where the field-count sentence is made.
 
-    deployment.md says "Of the 109 settings fields, 84 are runtime-editable", which reads like a
-    promise that its own environment table covers the other 25. It does not, and never should: the
+    deployment.md says "Of the 109 settings fields, 86 are runtime-editable", which reads like a
+    promise that its own environment table covers the other 23. It does not, and never should: the
     table is the operator-facing half. The paragraph now says so and points at the reference, so a
     reader who cannot find a key here knows where to look.
     """

@@ -15,10 +15,19 @@ the old secret yet?" a question with an answer: an accepted key may be removed f
 `LLM_ROUTER_ENGINE_SECRET_PREVIOUS` only when the rows on its id reach zero. Rows naming a key
 this process cannot read are counted separately and never rewritten — there is no plaintext left
 to re-encrypt, so the only fixes are re-entering the key or restoring the old secret.
+
+A second kind of stored credential joins the census in #325: `notify_gotify_token`, a runtime
+setting held as the same envelope under the same key set. Counting it is the whole point — an
+operator who retires an accepted secret because the page says no rows are left on it would
+otherwise stop alerts with nothing saying so — so `Setting` rows named in
+`settings_runtime.SECRET_RUNTIME_SETTINGS` are read, rewritten and reported here beside the server
+rows, and the live settings field is updated with the new envelope so the provider keeps reading a
+credential this process can decrypt.
 """
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Any
 
 from sqlmodel import select
@@ -27,16 +36,20 @@ from .config import get_settings
 from .db import get_session_factory
 from .engine_keys import (
     REMEDY,
+    CredentialUnreadable,
     EngineKeyUnreadable,
     accepted_keys,
     active_key_id,
+    decrypt_credential,
     decrypt_engine_key,
+    encrypt_credential,
     encrypt_engine_key,
     needs_reencrypt,
     stored_key_id,
 )
 from .logging_config import get_logger
-from .models import Server
+from .models import Server, Setting
+from .settings_runtime import SECRET_RUNTIME_SETTINGS, credential_subject, is_credential
 
 log = get_logger("engine_keys")
 
@@ -63,8 +76,32 @@ async def _live_keys() -> list[tuple[int, str, str]]:
     return [(row[0], row[1], row[2]) for row in rows if row[2]]
 
 
+async def _live_credentials() -> list[tuple[str, str, str]]:
+    """(setting key, subject, ciphertext) for every stored non-engine credential (#325).
+
+    Only rows that really are #247's envelope count. A credential that comes from the environment is
+    plaintext held in the process and has no row at all, and a value that is not an envelope cannot be
+    moved onto another key because there is no key id to read — counting it would put a row in the
+    census that no drain can ever clear, which is the failure this whole report exists to avoid.
+    """
+    factory = get_session_factory()
+    found: list[tuple[str, str, str]] = []
+    async with factory() as session:
+        for key in sorted(SECRET_RUNTIME_SETTINGS):
+            row = await session.get(Setting, key)
+            if row is None:
+                continue
+            try:
+                stored = json.loads(row.value_json)
+            except (ValueError, TypeError):
+                continue
+            if isinstance(stored, str) and is_credential(stored):
+                found.append((key, credential_subject(key), stored))
+    return found
+
+
 async def key_usage() -> list[dict[str, Any]]:
-    """Every key id with stored engine keys on it, newest-largest first.
+    """Every key id with stored credentials on it — engine keys and settings credentials (#325).
 
     `accepted` is the answer to "can this router still read them"; `active` is the answer to
     "should they move". Both belong on the Settings page for exactly one reason: an operator can
@@ -75,8 +112,14 @@ async def key_usage() -> list[dict[str, Any]]:
     active = active_key_id()
     counts: dict[str, int] = {}
     for _server_id, _name, ciphertext in stored:
-        key = stored_key_id(ciphertext)
-        counts[key] = counts.get(key, 0) + 1
+        key_id = stored_key_id(ciphertext)
+        counts[key_id] = counts.get(key_id, 0) + 1
+    # #325: a stored notification credential is the same kind of secret under the same key set, so it
+    # belongs in this count. Left out, "no rows left on that id" would be a lie and retiring the
+    # secret would stop alerts with nothing saying why.
+    for _setting_key, _subject, ciphertext in await _live_credentials():
+        key_id = stored_key_id(ciphertext)
+        counts[key_id] = counts.get(key_id, 0) + 1
     return [
         {
             "key_id": key,
@@ -89,7 +132,8 @@ async def key_usage() -> list[dict[str, Any]]:
 
 
 async def pending_count() -> int:
-    """Rows this router can read but that sit on another accepted key, so the drain can move them.
+    """Stored credentials this router can read but that sit on another accepted key, so the drain can
+    move them — server engine keys and settings credentials alike (#325).
 
     Rows naming a key outside the accepted set are deliberately **not** counted: they are not
     pending, they are lost, and counting them would make the drain — and the Settings page — look
@@ -99,18 +143,26 @@ async def pending_count() -> int:
     active = active_key_id()
     count = 0
     for _server_id, _name, ciphertext in await _live_keys():
-        key = stored_key_id(ciphertext)
-        if key != active and key in accepted:
+        key_id = stored_key_id(ciphertext)
+        if key_id != active and key_id in accepted:
+            count += 1
+    for _setting_key, _subject, ciphertext in await _live_credentials():
+        key_id = stored_key_id(ciphertext)
+        if key_id != active and key_id in accepted:
             count += 1
     return count
 
 
 async def reencrypt_stored_keys(limit: int = MIGRATION_BATCH) -> dict[str, Any]:
-    """Rewrite up to `limit` rows onto the active key and report what is left.
+    """Rewrite up to `limit` server rows onto the active key and report what is left.
 
     Rows whose ciphertext names a key this process does not accept are counted as unreadable and
     left exactly as they are: re-encrypting requires the plaintext, and the plaintext is what a
     dropped key destroyed. Each one also logs `decrypt_failed` naming its server (deduplicated).
+
+    Stored settings credentials (#325) are moved by the same action and reported in the same counts,
+    so `remaining` and `unreadable_rows` describe every stored credential this router holds rather
+    than only the engine ones.
     """
     active = active_key_id()
     rewritten = 0
@@ -145,6 +197,12 @@ async def reencrypt_stored_keys(limit: int = MIGRATION_BATCH) -> dict[str, Any]:
             if rewritten >= limit:
                 break
         await session.commit()
+    # The settings credentials (#325) move in their own pass after the servers, outside `limit`: there
+    # is one such row per credential key, so it cannot queue behind a fleet, and leaving it behind
+    # would leave the census reporting a row this action never clears.
+    credential_rewritten, credential_unreadable = await _reencrypt_credentials(unreadable_keys)
+    rewritten += credential_rewritten
+    unreadable_rows += credential_unreadable
     return {
         "active_key_id": active,
         "rewritten": rewritten,
@@ -152,6 +210,40 @@ async def reencrypt_stored_keys(limit: int = MIGRATION_BATCH) -> dict[str, Any]:
         "unreadable_rows": unreadable_rows,
         "unreadable_key_ids": sorted(unreadable_keys),
     }
+
+
+async def _reencrypt_credentials(unreadable_keys: set[str]) -> tuple[int, int]:
+    """Move stored settings credentials onto the active key (#325); returns (rewritten, unreadable).
+
+    The live settings field is rewritten with the new envelope too: the notification provider reads
+    that field, so moving the row alone would leave the router dialling Gotify with a credential
+    encrypted under the very key this pass is retiring.
+    """
+    rewritten = 0
+    unreadable = 0
+    factory = get_session_factory()
+    async with factory() as session:
+        for key, subject, stored in await _live_credentials():
+            if not needs_reencrypt(stored):
+                continue
+            try:
+                plaintext = decrypt_credential(stored, subject=subject)
+            except CredentialUnreadable as exc:
+                # `decrypt_credential` already wrote the named line with #247's remedy; the aggregate
+                # is what the caller's report needs.
+                unreadable += 1
+                unreadable_keys.add(exc.key)
+                continue
+            envelope = encrypt_credential(plaintext)
+            row = await session.get(Setting, key)
+            if row is None:  # reset between the census and this write: nothing left to move
+                continue
+            row.value_json = json.dumps(envelope)
+            session.add(row)
+            setattr(get_settings(), key, envelope)
+            rewritten += 1
+        await session.commit()
+    return rewritten, unreadable
 
 
 async def drain_stored_keys(limit: int = MIGRATION_BATCH,

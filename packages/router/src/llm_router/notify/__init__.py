@@ -9,7 +9,8 @@ The public surface emitters and startup code use:
   register themselves on the manager (Gotify via ``maybe_register_gotify``, #111).
 
 Design rules live in the submodules: enable/disable semantics and storm guards
-(manager.py), provider contract and the env-only-secrets rule (providers.py), the
+(manager.py), provider contract and the credential rule — env-only secrets, with the one
+exception #325 approved for the Gotify app token (providers.py), the
 detector heuristic (detector.py).
 """
 from __future__ import annotations

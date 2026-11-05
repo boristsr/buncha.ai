@@ -492,9 +492,14 @@ class Settings(BaseSettings):
     notify_login_storm_enabled: bool = True  # #244: failed sign-ins past the guard's threshold
     notify_server_edit_enabled: bool = True  # #243 D: an admin changed a server someone else owns
     notify_servers: list[str] = []
-    # Gotify provider (#111): creds are env-only — LLM_ROUTER_NOTIFY_GOTIFY_URL / _TOKEN are
-    # deliberately NOT runtime settings, so the app token never lands in a Setting row or the
-    # web UI. Priority is runtime-editable; every message carries event-name + payload metadata
+    # Gotify provider (#111 as amended by #325): both halves are runtime settings whose default is
+    # LLM_ROUTER_NOTIFY_GOTIFY_URL / _TOKEN, so pointing alerts at a server from the Settings page
+    # takes effect on the next event rather than at the next restart. The token is a *credential*: it
+    # is stored as #247's envelope under ENGINE_SECRET, held on the live settings object as that
+    # ciphertext, masked in every outward read, dropped from a config export, and decrypted only
+    # inside the send that posts it. Everything else in that class (the signing secrets, ENGINE_SECRET,
+    # PII_SECRET, the bootstrap password, client keys, admin tokens, tunnel tokens) stays env-only.
+    # Priority is runtime-editable; every message carries event-name + payload metadata
     # (Gotify `extras`), which is the per-recipient targeting hook (#111) — clients filter
     # recipient-side on it, and Gotify itself scopes apps per user.
     notify_gotify_url: str = ""

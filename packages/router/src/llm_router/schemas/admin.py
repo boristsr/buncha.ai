@@ -574,6 +574,10 @@ class SettingsOut(BaseModel):
     effective: dict[str, Any]  # current value of every runtime-editable key
     overrides: dict[str, Any]  # only the keys persisted in the Setting table
     defaults: dict[str, Any]  # env/default values (what a reset restores)
+    # (#325) Which keys arrive as the mask rather than as a value, so a caller can tell *masked*
+    # from *unset* without guessing: an empty `notify_gotify_token` means no Gotify app token,
+    # `"(set, hidden)"` means one is configured and this route will not say which.
+    masked_keys: list[str]
 
 
 # --------------------------------------------------------------------------- engine keys (#247)

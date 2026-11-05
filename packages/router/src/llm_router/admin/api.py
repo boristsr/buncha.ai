@@ -45,9 +45,11 @@ from ..settings_runtime import (
     apply_runtime_settings,
     defaults,
     get_runtime_overrides,
+    mask_secret_map,
+    masked_secret_keys,
 )
 from .body_guard import MAX_ADMIN_BODY_BYTES, announced_body_too_large, human_body_limit
-from .config_io import apply_config, apply_scoped_config, build_config
+from .config_io import ConfigRefusal, apply_config, apply_scoped_config, build_config
 
 router = APIRouter(prefix="/admin/api/v1", tags=["admin-api"])
 
@@ -319,11 +321,32 @@ async def expire_invite(
 
 
 # --------------------------------------------------------------------------- settings (§10.1, §6.2)
+async def _settings_out() -> SettingsOut:
+    """The three settings maps with every credential masked (#325), for both settings routes.
+
+    One function because `effective`, `overrides` and `defaults` are three different sources of the
+    same secret — the live settings field, the stored row, the environment — and masking two of them
+    would leave the third holding a readable value. `masked_keys` is what lets a caller tell a
+    masked key from an unset one instead of reading the marker as a literal.
+    """
+    from ..config import get_settings
+
+    settings = get_settings()
+    overrides = await get_runtime_overrides()
+    effective = {key: getattr(settings, key) for key in RUNTIME_SETTINGS}
+    return SettingsOut(
+        effective=mask_secret_map(effective),
+        overrides=mask_secret_map(overrides),
+        defaults=mask_secret_map(defaults()),
+        masked_keys=masked_secret_keys(),
+    )
+
+
 @router.get("/settings", response_model=SettingsOut)
 async def read_settings(admin: User = Depends(require_admin)) -> SettingsOut:
     """The runtime-editable settings, as three maps (admin only).
 
-    `effective` is the current value of every runtime-editable key — 84 of the router's 109 settings
+    `effective` is the current value of every runtime-editable key — 86 of the router's 109 settings
     fields; `overrides` holds only those changed at runtime, which are persisted in the database and
     therefore survive a restart; `defaults` is what a reset restores, i.e. the environment and
     startup values. Secrets and boot-only fields (the two signing secrets, the data dir, host and
@@ -331,13 +354,13 @@ async def read_settings(admin: User = Depends(require_admin)) -> SettingsOut:
     `max_response_body_bytes`, #266) appear in none of
     the three: they are environment-only by design, so this route can neither read nor write them
     (§6.2, #247). Write with ``PUT /settings``; the same surface is on the Settings page.
-    """
-    from ..config import get_settings
 
-    settings = get_settings()
-    overrides = await get_runtime_overrides()
-    effective = {key: getattr(settings, key) for key in RUNTIME_SETTINGS}
-    return SettingsOut(effective=effective, overrides=overrides, defaults=defaults())
+    The one runtime key that is a **credential** — ``notify_gotify_token`` (#325) — is reported as
+    the marker in ``masked_keys``, in all three maps and never as its value: the stored row holds
+    #247's ciphertext and the plaintext is recovered only inside the notification send that posts it.
+    An empty value means the credential is not configured; the marker means it is.
+    """
+    return await _settings_out()
 
 
 @router.put("/settings", response_model=SettingsOut)
@@ -353,7 +376,9 @@ async def update_settings(
     **another** key's value is 422 with the pair rule's own message (#208: keyless access cannot be
     turned on while ``rate_limit_per_ip_unauth_per_min`` is 0, nor that cap set to 0 while keyless
     access is on). Secrets and boot-only
-    fields are not writable here at all. The body is a partial merge: keys you leave out keep their
+    fields are not writable here at all — with one exception (#325): ``notify_gotify_token`` is a
+    runtime setting that carries a credential, so it is writable as a real value and masked on the
+    way out. The body is a partial merge: keys you leave out keep their
     value, and sending ``null`` for a key **clears** its runtime override so it reverts to its
     environment or startup value (#121, mirroring the Settings page's Reset). Overrides are
     persisted and applied to the live settings object, so a change takes effect on the next request
@@ -371,9 +396,13 @@ async def update_settings(
     — a server its owner had switched off themselves stays off, because re-enabling a machine is its
     owner's decision (#194). A row the guard stopped can also not be re-enabled while the switch is
     off: ``POST /servers/{id}/enable`` and ``enabled: true`` refuse it with 409.
-    """
-    from ..config import get_settings
 
+    **A credential is read back masked, never as its value (#325).** ``notify_gotify_token`` appears
+    in all three maps as the marker in ``masked_keys``, and submitting that marker is a 422 rather
+    than a write, so a caller that reads this route and PUTs the same document back changes nothing.
+    The stored ciphertext is not returned either: the plaintext exists only inside the notification
+    send that posts it.
+    """
     try:
         await apply_runtime_settings(payload, actor_name=admin.username)
     except UnknownSettingError as exc:
@@ -389,10 +418,7 @@ async def update_settings(
     except (ValueError, TypeError) as exc:
         raise HTTPException(status_code=422, detail=f"Invalid value: {exc}") from exc
 
-    settings = get_settings()
-    overrides = await get_runtime_overrides()
-    effective = {key: getattr(settings, key) for key in RUNTIME_SETTINGS}
-    return SettingsOut(effective=effective, overrides=overrides, defaults=defaults())
+    return await _settings_out()
 
 
 # --------------------------------------------------------------------------- engine keys (#247)
@@ -529,6 +555,15 @@ async def import_config(
     `posture_applied` and `posture_changed` (each key with its old and new value), logs
     `config_posture_changed`, and emits a `config_posture_changed` notification event.
 
+    **A stored credential is neither exported nor imported (#325).** `notify_gotify_token` is dropped
+    from `GET /config`'s `settings` section rather than masked, so neither the value nor #247's
+    ciphertext rides a file an operator may commit or copy onto another host — and masking it would
+    make the export un-reimportable, because a document naming that key is refused outright. That
+    refusal is whole, not row-by-row: `POST /config` answers 422 with the sentence saying where the
+    value belongs and applies nothing at all. There is no acknowledgement for it, unlike posture: a
+    credential is written on the Settings page or through ``PUT /settings``, where it is encrypted on
+    the way in and masked on the way out.
+
     **Restoring a backup across the owner boundary: `?restore=true` (#286).** An import that obeys
     #243's reduce-only rule cannot put a broken configuration back — a foreign server's raised
     `max_concurrent`, revealed hidden model, opened nested-router gate, preferred node and **price**
@@ -555,9 +590,14 @@ async def import_config(
     # than a door — but a YAML bomb is still an out-of-memory router, and §7's proxy cap says nothing
     # about this route. Refused before the read, on the caller's own ceiling for admin documents.
     cfg = await _read_config_document(request, format)
-    return await apply_config(
-        cfg, admin_id=admin.id, acknowledge_posture=acknowledge_posture, restore=restore
-    )
+    try:
+        return await apply_config(
+            cfg, admin_id=admin.id, acknowledge_posture=acknowledge_posture, restore=restore
+        )
+    except ConfigRefusal as exc:
+        # #325: the document named a stored credential. The refusal is the whole document — nothing
+        # applied — and the detail says where that value belongs instead.
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 async def _read_config_document(request: Request, format: str) -> dict[str, Any]:

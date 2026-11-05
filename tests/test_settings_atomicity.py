@@ -257,14 +257,20 @@ def test_a_document_that_moves_both_pair_keys_at_once_is_accepted_in_either_orde
 
 
 def test_the_success_response_is_unchanged():
-    """The fix must not alter what a good write answers: the same three maps, read back after it."""
+    """The fix must not alter what a good write answers: the same three maps, read back after it.
+
+    #325 adds one field to that envelope, and it is the exception the maps cannot express: a masked
+    credential key is absent from all three, so a client needs `masked_keys` to tell "not writable
+    here" from "no override".
+    """
     _ensure_admin()
     with TestClient(app) as c:
         _login(c)
         ok = c.put("/admin/api/v1/settings", json={PLAIN_KEY: 12})
         assert ok.status_code == 200
         body = ok.json()
-        assert set(body) == {"effective", "overrides", "defaults"}
+        assert set(body) == {"effective", "overrides", "defaults", "masked_keys"}
+        assert body["masked_keys"] == ["notify_gotify_token"]
         assert body["effective"][PLAIN_KEY] == 12
         assert body["overrides"][PLAIN_KEY] == 12
         assert body["defaults"][PLAIN_KEY] == Settings().queue_global_depth

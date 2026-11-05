@@ -14,6 +14,14 @@ key against a staging copy of the effective settings and only then writes, so a 
 write leaves nothing live. The single-key helpers below stay for the surfaces that act on
 one key at a time — the per-field Reset and the config importer's tolerant skip.
 
+One runtime key is a **credential** rather than a preference: ``notify_gotify_token`` (#325, the
+relaxation of #111's env-only rule the maintainer approved). It is stored as #247's envelope under
+``engine_secret``, held on the live settings object as that ciphertext, decrypted only at the send
+that needs it, masked in every outward map (``mask_secret_map``), and refused when a write submits
+the mask instead of a value. The signing secrets, ``engine_secret``, ``pii_secret`` and the bootstrap
+password stay outside this registry entirely — the env-only rule keeps its force everywhere a value
+can read somebody else's data.
+
 Three keys are **security posture** rather than tuning (`POSTURE_SETTINGS` below, #279): the
 runtime write paths keep accepting them in either direction, because an operator editing the
 Settings page or `PUT /settings` on this router is making that router's own decision, while the
@@ -26,14 +34,17 @@ import copy
 import json
 import re
 from typing import Any
+from urllib.parse import urlsplit
 
 from sqlmodel import select
 
 from .config import ENV_PREFIX, PII_RETENTION_CEILING_DAYS, Settings, get_settings, normalize_security_contact
 from .db import get_session_factory
+from .engine_keys import accepted_keys, decrypt_credential, encrypt_credential, stored_key_id
 from .logging_config import get_logger
 from .models import Setting
 from .net import parse_allowlist
+from .security import KEY_ID_CHARS, KEY_PREFIX, unwrap_key
 
 # key -> (type, min, max). None bounds are unbounded. Only these keys are runtime-editable.
 RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
@@ -119,13 +130,17 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     "notify_spike_factor": (float, 1.0, 100.0),
     "notify_spike_min_rpm": (int, 0, 1_000_000),
     "notify_spike_cooldown_s": (int, 0, 86_400),
-    # Event gating + Gotify knobs (#111). The Gotify URL/token are deliberately absent:
-    # provider secrets are env-only (config.py), so they are never Settings rows.
+    # Event gating + Gotify knobs (#111, #325). The URL and token used to be env-only; #325's answer
+    # makes them runtime settings so pointing Gotify at a server stops needing a restart. The token is
+    # a *credential*, so it is stored encrypted (#247's envelope), masked on every outward read, and
+    # never exported — see `SECRET_RUNTIME_SETTINGS` below.
     "notify_status_enabled": (bool, None, None),
     "notify_signup_enabled": (bool, None, None),
     "notify_login_storm_enabled": (bool, None, None),  # #244
     "notify_server_edit_enabled": (bool, None, None),  # #243 D: admin edits of foreign servers
     "notify_servers": (list, None, None),
+    "notify_gotify_url": (str, None, None),  # #325, validated below: a query string is refused (#274)
+    "notify_gotify_token": (str, None, None),  # #325, stored as ciphertext, never returned
     "notify_gotify_priority": (int, 0, 10),
     "upstream_connect_timeout": (float, 0.5, 120.0),
     "upstream_read_timeout": (float, 1.0, 3600.0),
@@ -176,6 +191,235 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     # the write as well as at the boot, so the Settings page refuses a bad value as a refusal row.
     "security_contact": (str, None, None),
 }
+
+
+# --------------------------------------------------------------------------- stored credentials (#325)
+# Which runtime keys hold a *credential* rather than a preference, and in whose words a failure to
+# read one is spoken. `RUNTIME_SETTINGS` types and bounds a value; it cannot say "this string is a
+# secret — store it encrypted, mask it on the way out, never export it, and refuse it as a write".
+# That rule therefore lives beside the registry, in one place, so the write path, the page, the REST
+# route, the exporter and the provider cannot each invent their own version of it.
+#
+# Only the Gotify app token is here. The two signing secrets, `engine_secret`, `pii_secret`, the
+# bootstrap password, client keys, admin tokens and tunnel tokens stay env-only (#111's rule, amended
+# for this pair only): they hold other people's data or the router's own authority, and the maintainer's
+# answer on #325 is that an alert token is not in that class.
+SECRET_RUNTIME_SETTINGS: dict[str, str] = {"notify_gotify_token": "the stored Gotify app token"}
+
+# Length bounds in plaintext characters, applied before encryption. `RUNTIME_SETTINGS`'s bounds are
+# arithmetic and only run for int/float, so a string key needs its own ceiling: without one, a paste
+# of some other secret into this field would be stored and encrypted as though it belonged there.
+SECRET_VALUE_MAX_CHARS = 512
+NOTIFY_URL_MAX_CHARS = 2048
+
+# The same two ceilings, for the surfaces that *display* a bound. `RUNTIME_SETTINGS`'s `lo`/`hi` are
+# arithmetic and only enforced for int/float, so a length-capped key would show an em dash in the
+# page's Range column — which the column's own header reads as "declares no bounds". Naming the cap
+# here keeps that column honest without pretending a character count is a number range.
+LENGTH_BOUNDS: dict[str, int] = {
+    "notify_gotify_url": NOTIFY_URL_MAX_CHARS,
+    "notify_gotify_token": SECRET_VALUE_MAX_CHARS,
+}
+
+# What an outward read says about a credential that is configured. It has to be a value no operator
+# would type and no document could carry, because the same text arriving back on a write is refused
+# (#325 item 6): a caller that reads the masked settings document and PUTs it back must break nothing.
+MASK_SENTINEL = "(set, hidden)"
+
+MASK_WRITE_REFUSAL = (
+    "{key} was sent the masked placeholder a read returns, not a credential. Send the real value, "
+    "leave the key out of the document to change nothing, or reset it to fall back to the environment."
+)
+
+# #243/#259's pattern: the refusal is one sentence kept here so the REST detail, the page's flash and
+# the log line cannot drift apart.
+URL_QUERY_RULE = (
+    "Gotify accepts the app token as a `?token=` parameter, and httpx logs every request line with "
+    "its query string (#274), so a token pasted into the URL reaches the log on every notification. "
+    "Put the token in its own field and the URL without a query string."
+)
+
+
+def is_credential(value: Any) -> bool:
+    """True for a #247 envelope (`lrk1:<key-id>:<ciphertext>`), i.e. what a Setting row holds.
+
+    Recognising the envelope is what lets one `_coerce` serve both directions: a write arrives as
+    plaintext and needs validating, a load arrives as what the row already holds and must pass
+    through untouched. It deliberately does **not** decrypt — the live `Settings` field holds
+    ciphertext by design (#325 item 7), so nothing that merely holds the settings object (a log line,
+    a debug dump, an export) can print a credential.
+    """
+    if not isinstance(value, str) or not value.startswith(KEY_PREFIX):
+        return False
+    key, _ = unwrap_key(value)
+    # The prefix alone is not enough: a Gotify token is 16 unmodified characters, but a paste that
+    # happens to start with the prefix must be treated as plaintext and refused, not mistaken for a
+    # stored value. A real envelope's key id is `key_id()`'s lowercase hex.
+    return key is not None and len(key) == KEY_ID_CHARS and all(c in "0123456789abcdef" for c in key)
+
+
+def mask_secret_value(value: Any) -> str:
+    """What an outward read reports for a credential: the sentinel when configured, empty when not."""
+    return MASK_SENTINEL if value else ""
+
+
+def is_mask_sentinel(value: Any) -> bool:
+    return isinstance(value, str) and value.strip() == MASK_SENTINEL
+
+
+def mask_secret_map(values: dict[str, Any]) -> dict[str, Any]:
+    """Replace every credential in an outward settings map with the marker (#325 item 5).
+
+    One function for every reader that sends values out, because `effective`, `overrides` and
+    `defaults` are three different sources of the same secret — the live field, the stored row, the
+    environment — and masking two of them would leave the third holding the plaintext.
+    """
+    out = dict(values)
+    for key in SECRET_RUNTIME_SETTINGS:
+        if key in out:
+            out[key] = mask_secret_value(out[key])
+    return out
+
+
+def masked_secret_keys() -> list[str]:
+    """Which keys are masked, so a caller can tell *masked* from *empty* rather than guessing."""
+    return sorted(SECRET_RUNTIME_SETTINGS)
+
+
+def exportable_overrides(values: dict[str, Any]) -> dict[str, Any]:
+    """The settings section a config export may carry (#325): credentials dropped, not masked.
+
+    Masking here would make the round trip fail rather than safe: an operator exports a fleet, edits
+    it, and re-imports it, and a document naming the mask is refused outright. Omitting the key keeps
+    that cycle working and keeps the export free of the secret in either form — the ciphertext in the
+    row is no better than the plaintext once the file leaves the machine, since #247's rotation exists
+    precisely so a stored credential can be retired.
+    """
+    return {key: value for key, value in values.items() if key not in SECRET_RUNTIME_SETTINGS}
+
+
+def credential_keys_in_document(section: Any) -> list[str]:
+    """Which credential keys a config document's `settings` section names (#325)."""
+    if not isinstance(section, dict):
+        return []
+    return sorted(key for key in section if str(key) in SECRET_RUNTIME_SETTINGS)
+
+
+def credential_in_document(section: Any) -> str | None:
+    """The sentence for a config document that names a credential, or None if it does not (#325).
+
+    Checked before anything is applied, so a document cannot half-import: a credential belongs to the
+    Settings page or `PUT /settings`, where it is encrypted on the way in and masked on the way out,
+    not to a file that travels between machines and gets committed somewhere.
+    """
+    named = credential_keys_in_document(section)
+    if not named:
+        return None
+    return (
+        f"A config document cannot carry a credential: {', '.join(named)} names one, and nothing in "
+        "this document was applied. Set that value on the Settings page or with "
+        "PUT /admin/api/v1/settings, where it is stored encrypted and never exported."
+    )
+
+
+def credential_subject(key: str) -> str:
+    """Whose words a read failure speaks in: the credential's own name, not a generic one."""
+    return SECRET_RUNTIME_SETTINGS.get(key, key)
+
+
+def stored_credential(key: str, value: Any) -> Any:
+    """What the Setting row and the live field hold for a coerced value (#325 item 7).
+
+    A credential becomes #247's envelope under the active engine key — the same machinery that
+    protects a server's upstream key, which is what makes the rotation census in
+    `engine_key_migration` able to see this row and the re-encrypt action able to move it. Anything
+    already stored is left as it is, so a boot that reloads its own rows does not encrypt twice.
+    """
+    if key in SECRET_RUNTIME_SETTINGS and isinstance(value, str) and value and not is_credential(value):
+        return encrypt_credential(value)
+    return value
+
+
+def read_credential(key: str, stored: Any) -> str:
+    """The plaintext behind a stored credential, for the one place that dials the provider.
+
+    Empty stays empty — a provider with no credential skips the send rather than asking to be
+    decrypted. A row encrypted under a key this process no longer accepts raises
+    `CredentialUnreadable` with #247's remedy, which the caller turns into a named skip: delivering
+    with no credential is not an acceptable fallback, and guessing is not either.
+    """
+    if not stored:
+        return ""
+    if not is_credential(stored):
+        # The environment's own value: plaintext in the process, never a row (#325 item 7's last
+        # bullet — an env-provided credential is not re-encrypted into the database).
+        return str(stored)
+    return decrypt_credential(stored, subject=credential_subject(key))
+
+
+def credential_readable(stored: Any) -> bool:
+    """Whether a stored credential can still be decrypted (#247's question, asked by the page).
+
+    Cheap and non-throwing: it checks the key id the envelope names against the accepted set rather
+    than decrypting, because the page renders this on every visit and the send is the authority that
+    a value actually reads. Unset and environment plaintext are both readable by definition. A row
+    whose id is no longer accepted is the state an operator has to act on — re-enter the value, or
+    put the old secret back in `LLM_ROUTER_ENGINE_SECRET_PREVIOUS`.
+    """
+    if not stored or not is_credential(stored):
+        return True
+    return stored_key_id(stored) in accepted_keys()
+
+
+def validate_notify_url(value: Any) -> str:
+    """A notification target's URL, validated for the leak shape #274 removed rather than for SSRF.
+
+    Blank is accepted and means "not configured" — the field must be writable back to empty over an
+    environment value, or the only way to turn Gotify off is a restart. Private addresses are allowed
+    on purpose: the common Gotify deployment is a LAN or same-host container, and this is not an
+    engine target, so `allow_private_engine_urls` (#277) does not govern it. A plain-`http` URL is
+    warned about the way #284 warns about a public engine, naming the host and not the URL.
+    """
+    url = str(value or "").strip()
+    if not url:
+        return ""
+    if len(url) > NOTIFY_URL_MAX_CHARS:
+        raise ValueError(f"must be at most {NOTIFY_URL_MAX_CHARS} characters")
+    parts = urlsplit(url)
+    if parts.scheme not in ("http", "https"):
+        raise ValueError(f"must be an http or https URL, not {parts.scheme or 'a bare host'}")
+    if not parts.hostname:
+        raise ValueError("must name a host")
+    if parts.query:
+        raise ValueError(f"a query string is refused. {URL_QUERY_RULE}")
+    if parts.username or parts.password or "@" in (parts.netloc or ""):
+        raise ValueError(
+            "must not carry userinfo (`user@host`): that is a credential inside the URL, and the "
+            f"router sends the token as a header instead. {URL_QUERY_RULE}"
+        )
+    if parts.scheme == "http":
+        get_logger("settings").warning(
+            "notify_url_insecure", host=parts.hostname,
+            note="Gotify is dialled over plain HTTP, so the app token crosses the network unencrypted "
+                 "(#284's warning, not a refusal: a LAN or same-host Gotify is the common deployment).",
+        )
+    return url
+
+
+def validate_secret_value(key: str, value: Any) -> str:
+    """A credential submitted for writing (#325): the mask is refused, the length is bounded.
+
+    The refusal names the key and never the value, and never the sentinel's contents beyond its name
+    (#195's wording rule) — the text that arrives is already a placeholder, and repeating it would
+    tell an operator nothing about which field to fix.
+    """
+    secret = str(value or "").strip()
+    if is_mask_sentinel(value):
+        raise ValueError(MASK_WRITE_REFUSAL.format(key=key))
+    if len(secret) > SECRET_VALUE_MAX_CHARS:
+        raise ValueError(f"must be at most {SECRET_VALUE_MAX_CHARS} characters")
+    return secret
+
 
 
 # --------------------------------------------------------------------------- security posture (#279)
@@ -390,6 +634,16 @@ def _coerce(key: str, value: Any) -> Any:
             # Branding (#45): strip whitespace but allow blank — blank server_name falls back to
             # the project name.
             return str(value).strip()
+        if key == "notify_gotify_url":
+            # #325: validated at the write, so the Settings page and `PUT /settings` refuse the shape
+            # that would put the app token in the log (#274) rather than dialling it later.
+            return validate_notify_url(value)
+        if key in SECRET_RUNTIME_SETTINGS:
+            # Held as plaintext only inside this call: it becomes #247's envelope at the persist step
+            # (`stored_credential`), and a value already stored passes through as its envelope.
+            if is_credential(value):
+                return value
+            return validate_secret_value(key, value)
         if key == "security_contact":
             # Refused here, at the write (#281), so the Settings page and `PUT /settings` report one
             # refusal row instead of publishing a `/.well-known/security.txt` nobody can act on. Blank
@@ -556,18 +810,19 @@ async def set_runtime_setting(
         raise UnknownSettingError(key)
     value = _coerce(key, value)
     _pair_rule(key, value)
+    stored = stored_credential(key, value)
     factory = get_session_factory()
     async with factory() as session:
         row = await session.get(Setting, key)
         if row is None:
-            row = Setting(key=key, value_json=json.dumps(value))
+            row = Setting(key=key, value_json=json.dumps(stored))
         else:
-            row.value_json = json.dumps(value)
+            row.value_json = json.dumps(stored)
         session.add(row)
         await session.commit()
-    setattr(get_settings(), key, value)
+    setattr(get_settings(), key, stored)
     await _reconcile_engine_guard([key], actor_name, guard_reports)
-    return value
+    return stored
 
 
 async def clear_runtime_setting(
@@ -623,6 +878,12 @@ async def apply_runtime_settings(
     report for the page's flash; see `_reconcile_engine_guard`.
     """
     staged = _stage(values, clear_when_default=clear_when_default)
+    # A credential is encrypted once per write, not once per target: the Setting row and the live
+    # field must hold the same envelope, and two `encrypt_credential` calls of the same plaintext
+    # produce different ciphertext (#247's Fernet token carries a fresh IV), which would leave the
+    # page reading one row and the provider dialling another.
+    persisted = {key: stored_credential(key, value) for key, value in staged.items()
+                 if value is not _NO_OVERRIDE}
     if staged:
         factory = get_session_factory()
         async with factory() as session:
@@ -633,16 +894,16 @@ async def apply_runtime_settings(
                         await session.delete(row)
                     continue
                 if row is None:
-                    row = Setting(key=key, value_json=json.dumps(value))
+                    row = Setting(key=key, value_json=json.dumps(persisted[key]))
                 else:
-                    row.value_json = json.dumps(value)
+                    row.value_json = json.dumps(persisted[key])
                 session.add(row)
             await session.commit()
 
         settings = get_settings()
         env = Settings()
         for key, value in staged.items():
-            setattr(settings, key, getattr(env, key) if value is _NO_OVERRIDE else value)
+            setattr(settings, key, getattr(env, key) if value is _NO_OVERRIDE else persisted[key])
 
     # After the live values, never before: the guard's whole answer is "what does the switch say
     # now", and reconciling against the pre-write value would stop or release the wrong rows while

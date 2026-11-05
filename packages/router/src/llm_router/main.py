@@ -142,9 +142,11 @@ async def lifespan(app: FastAPI):
     async with get_session_factory()() as session:
         await ensure_session_epoch(session, get_settings().session_epoch or None)
 
-    # Gotify provider (#111): registers itself on the notification bus when the env-only
-    # creds (LLM_ROUTER_NOTIFY_GOTIFY_URL/_TOKEN) are present; no-op otherwise. Creds are
-    # env-only on purpose — provider secrets never become Setting rows (#110 design rule).
+    # Gotify provider (#111, #325): always on the bus, deciding per send whether it has a URL and a
+    # token to use — so setting either on the Settings page takes effect on the next event instead of
+    # at the next restart. The token is the one provider credential that may become a Setting row: it
+    # posts an alert and reads nobody's data, and it is stored as #247's envelope, masked on every
+    # outward read, and decrypted only inside the send that posts it.
     maybe_register_gotify(get_manager())
 
     # Hot-path state: reload pins, start the log queue, and launch background loops.

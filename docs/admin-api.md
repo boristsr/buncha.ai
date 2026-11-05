@@ -1487,7 +1487,11 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   it did not find).
 
 ### Runtime settings (`/settings`) — admin only
-- `GET /settings` → `{effective, overrides, defaults}`.
+- `GET /settings` → `{effective, overrides, defaults}`, plus `masked_keys`: the runtime keys this
+  response deliberately hides (#325). Today that is exactly `notify_gotify_token`: it appears in no map
+  with its value — `overrides` reports the sentinel `(set, hidden)` when one is stored, `effective`
+  and `defaults` report it as `null` — so a client cannot mistake "no override" for "no secret" and
+  has to read the list instead.
 - `PUT /settings` with a flat object of runtime-editable keys, e.g. `{"signup_auto_approve": true}`.
   PUT **merges** key-by-key; only the keys in the body are touched. A key sent as `null` drops its
   override and reverts to the env/startup default — the REST counterpart of the settings page's
@@ -1499,7 +1503,7 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   "rate_limit_per_ip_unauth_per_min": 30}` in one write however the keys are ordered. The Settings
   page posts the same document to `POST /settings` and behaves the same way: one refused field flashes
   and saves no field. The whitelist is `RUNTIME_SETTINGS` (`settings_runtime.py`):
-  **84 of the 109 settings fields**, and
+  **86 of the 109 settings fields**, and
   `GET /settings` returns exactly that set, so it is also how you tell a runtime-editable key from a
   boot-only one. The families are: the notification bus below, the queue and admission guards
   (`queue_global_depth`, `queue_wait_timeout_s`, `queue_per_server_factor`,
@@ -1537,9 +1541,11 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   `session_secret`, `engine_secret`, `engine_secret_previous` and the retired `secret_key` alias, plus
   `session_epoch` and `engine_key_migrate_interval_s` (#247) — `data_dir`, `host`, `port`, `app_name`,
   `cors_allow_origins` (middleware built at startup, #118), `email_check_deliverability`, the
-  bootstrap admin trio, `last_used_model_ttl_s`, the #32 backoff pair, `notify_queue_max`, the
-  Gotify URL/token pair, and the answer-size cap `max_response_body_bytes` (#266, `docs/api.md` §3). A secret cannot become a Setting row, so it can never be exported,
-  reset, or read back through this API.
+  bootstrap admin trio, `last_used_model_ttl_s`, the #32 backoff pair, `notify_queue_max`, and the
+  answer-size cap `max_response_body_bytes` (#266, `docs/api.md` §3). A secret cannot become a Setting
+  row *as a readable value*, so it can never be exported, reset, or read back through this API —
+  Gotify's token is the one row that became a Setting rather than staying in the environment, and it
+  is a Setting that hands back a marker instead of a value (#325, see the notification keys below).
   Runtime-editable notification keys (#110/#111): the `notify_enabled` master
   switch, `notify_disabled_providers` (providers off by name), bus cadence + storm guards
   (`notify_check_interval_s`, `notify_rate_limit_per_min` — `notify_queue_max` is **not** among them:
@@ -1555,6 +1561,12 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   `notify_signup_enabled`, `notify_login_storm_enabled` (#244),
   `notify_server_edit_enabled` (#243 — notifies a server's owner when an administrator changes it),
   `notify_servers` allow-list — empty = every server) and `notify_gotify_priority` (0 quiet .. 10 loud).
+  Gotify's endpoint pair (#111) is runtime-editable here too, which is what #325 added: `notify_gotify_url`
+  and `notify_gotify_token`, each defaulting to `LLM_ROUTER_NOTIFY_GOTIFY_URL` / `_TOKEN`, so an
+  environment-configured deployment behaves as before while pointing alerts at another server no longer
+  needs a restart. The provider is always on the bus and skips an event with one named line while either
+  half is empty. The token is the credential described above — encrypted in, masked out, never exported,
+  decrypted only for the send.
   Several events have no switch of their own: `signup_storm` (#290) is not in `_EVENT_FLAGS`, so the master
   `notify_enabled` switch and the per-minute storm guard are what can suppress it, and
   `signup_ip_limit_per_min=0` stops it at the source — a throttle that cannot silence its own warning
@@ -1572,9 +1584,10 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   no release counterpart: the health cycle stopped the row because its host's DNS answer moved, nothing
   that could unmute it knows about that move, and nothing puts the row back by itself. `account_deleted` is stricter still about *content*: it carries no username, only the
   servers that were shared (§2 of `docs/security.md`), because the account it describes has just been
-  anonymized. Notification **secrets** are env-only
-  by design — Gotify's `LLM_ROUTER_NOTIFY_GOTIFY_URL` / `_TOKEN` never become Setting rows and are
-  never readable through the admin API or pages (deployment.md's variable table).
+  anonymized. Notification **secrets** stay unreadable on every surface (#325): Gotify's app token is a
+  Setting row now, but it is stored encrypted, reported as `(set, hidden)` by `GET /settings`, omitted
+  from a config export, refused by a document import that names it, and never rendered as a value on the
+  page (deployment.md's variable table says where it is set from the environment).
 - Also runtime-editable: the health loop (`health_check_interval_s`, `health_failure_threshold`) and the
   slow-response guard (#221) — `slow_response_log_ms`, default **300 ms**, `0` turns the guard off. The
   guard logs one `slow_response` line (method, path, status, time-to-first-byte) for any response over the
@@ -1821,8 +1834,16 @@ operator token gets 403 on it over MCP exactly as over REST, and the scoped pair
 `restore` at all (§6a).
 
 - `GET /config?format=json|yaml` — export the config surface (never secrets or ephemeral state).
+  One runtime setting *is* a secret (#325): `notify_gotify_token` is **dropped** from the export rather
+  than masked with the page's sentinel, because a masked value in a document reads as a value to the
+  importer. A backup therefore never contains the app token, and re-importing a backup cannot set it.
 - `POST /config?format=json|yaml` — apply a config document. Creates missing entries and updates
   mutable fields; **never deletes**. These behaviours an agent has to know before it trusts an import:
+  - **a document whose `settings` name `notify_gotify_token` is refused whole** (#325): `422` naming the
+    key, and nothing in the document is applied. Skipping the row instead would report a successful
+    import of a document that asked to place a credential, and the atomic rule (#259) says a refused
+    write changes nothing. The one exempt writer is the first-boot seed `data/config.yaml`, which may
+    name the variable and encrypts it on the way in.
   - **the document is capped at 2 MiB** (#258), refused with 413 `Config document exceeds the 2 MB
     import limit` before it is read, so an oversized or crafted document never reaches `yaml.safe_load`.
     A fleet export is a few hundred KB, so a real import is nowhere near the bound.
