@@ -609,7 +609,9 @@ kind* of outage it was:
 - **Retry-After deferral (`--retry-after-max`, default 30 s; 0 disables, #182 — batchsoak only):** several
   of the router's refusals carry a `Retry-After` telling the client when to come back — the warm gate's
   `503 model_warming` (`proxy/router.py:1699-1702`), `503 model_load_failed`, which hints the rest of the
-  window a failed load is remembered for (#312), `503 queue_full` which hints 1 s (`routing/scheduler.py:447-450`),
+  window a failed load is remembered for (#312), `503 queue_full`, which now hints the drain ahead of
+  the caller — waiters queued × that server's recent mean served time, clamped to
+  `queue_wait_timeout_s` (#362), where it used to answer 1 s,
   a rate-cap `429` (`proxy/ratelimit.py:163-171`), and a relayed engine 503 that keeps its own hint
   (`proxy/router.py:1491,1583`). A refusal hinting within the cap is treated as a *scheduled deferral*,
   not a verdict: batchsoak sleeps the hint (plus ≤1 s jitter), then re-issues the same request **once**. The
@@ -620,6 +622,13 @@ kind* of outage it was:
   each JSONL checkpoint report `retry_after_waits` (deferrals taken) and `retry_after_recovered`
   (deferrals that turned into successes), so a run's success rate reads as a floor a compliant client
   would actually experience instead of a worst case that ignores the header.
+  What this changed for queue stress (#362): a saturated fleet used to hand back `Retry-After: 1` on
+  every `queue_full`, so a compliant client re-issued into the back of a queue whose real drain was
+  tens of seconds — 2026-11-05 measured 6 152 deferrals and 4 recoveries on that hint. The hint is now
+  the drain, so most `queue_full` refusals on an oversubscribed machine sit **above** the 30 s cap and
+  book as refusals instead of being waited out; `retry_after_waits` counts the short hints (a shallow
+  queue, a machine that has served nothing yet). Compare `retry_after_waits` against the ledger's
+  deferral rows before concluding the client was ignored.
 - **SSE stall guard (`--stream-stall-timeout`, default 30 s; 0 disables):** a stream that falls
   silent *after* its first delta is a wedged engine, not a slow queue, so inter-chunk gaps are bounded
   far tighter than the request timeout; the cut lands as `stream_stall_timeout(…)` (transport bucket,

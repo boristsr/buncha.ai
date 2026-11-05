@@ -75,7 +75,13 @@ from ..routing.metrics import metrics_registry
 from ..routing.pins import pin_table
 from ..routing.priority import parse_request_priority, priority_rank
 from ..routing.residency import residency_planner
-from ..routing.scheduler import Slot, acquire_slot, scheduler_registry, watch_client_disconnect
+from ..routing.scheduler import (
+    Slot,
+    acquire_slot,
+    queue_full_retry_after,
+    scheduler_registry,
+    watch_client_disconnect,
+)
 from ..routing.scoring import rank_candidates
 from ..routing.virtual import order_pool
 from . import multipart
@@ -1511,6 +1517,10 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
     # that every candidate was full — it does not name them, because #206 withholds a shared
     # server's load from the caller.
     queue_full_skipped: list[str] = []
+    # #362: the drain estimate each full candidate offered, so the refusal below can repeat a number
+    # the router actually measured on those machines instead of the `1` it used to invent. Names stay
+    # private (#206); a hint is a duration, which says nothing about which server is loaded.
+    queue_full_hints: list[int] = []
     # #322: #169's disconnect watch continues **over the attempt**, not only through the queue, so a
     # caller that hangs up stops holding its slot and its engine's time instead of running on to
     # `upstream_read_timeout` — #321 measured 93 % of one machine's engine time going to clients who
@@ -1671,6 +1681,9 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 # `server_offline` and #169's `client_cancelled` are terminal for the same reason
                 # they always were — the request has nowhere to go, or nobody is left to answer.
                 queue_full_skipped.append(ch.server.name)
+                full_sched = scheduler_registry.peek(ch.server.id)
+                if full_sched is not None:
+                    queue_full_hints.append(queue_full_retry_after(full_sched))
                 continue
             # queue_timeout (504) / server_offline (503) / client_cancelled
             # (499, #169) is terminal for
@@ -2087,7 +2100,11 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
         )
         raise OpenAIAPIError(
             503, "Every server that could take this request has a full queue; try again shortly",
-            "rate_limit_error", code="queue_full", headers={"retry-after": "1"},
+            "rate_limit_error", code="queue_full",
+            # #362: the soonest any of the full candidates may open, from the drains the router
+            # measured on them — `min` because "a slot may be free" is the earliest of them, and a
+            # candidate with no served sample yet contributes the 1-second floor rather than a guess.
+            headers={"retry-after": str(min(queue_full_hints, default=1))},
         )
     if missing_endpoint:
         if path == _COUNT_TOKENS and payload is not None:

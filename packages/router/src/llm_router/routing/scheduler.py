@@ -32,6 +32,7 @@ from __future__ import annotations
 import asyncio
 import heapq
 import itertools
+import math
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -39,6 +40,7 @@ from dataclasses import dataclass, field
 from ..config import get_settings
 from ..models import CLIENT_CANCELLED, Server
 from ..proxy.errors import OpenAIAPIError
+from .metrics import metrics_registry
 
 _seq = itertools.count()
 
@@ -449,6 +451,35 @@ class SchedulerRegistry:
 scheduler_registry = SchedulerRegistry()
 
 
+def queue_full_retry_after(sched: ServerScheduler) -> int:
+    """#362: seconds until a slot may open on this server, from what the router can already read.
+
+    `queue_full` used to answer a hardcoded `Retry-After: 1`. That is honest for a busy slot with
+    nothing queued ahead of the caller — the case the constant was written for — and it is a lie in
+    the only situation that raises this refusal, a queue at its cap: a client that obeys the hint
+    (#182) re-issues into the *back* of that queue, so the wait it was told is not the wait ahead of
+    it. The 2026-11-05 queue soak deferred 6 152 requests on a 1-second hint and served 4 of them,
+    every deferral writing another null-server refusal row (#133) that carried no new information.
+
+    Two counters the router already holds make the number: the waiters ahead of this caller
+    (`sched.queued` — the refused request was never enqueued, so that is exactly the depth in front
+    of it), and the recent mean time a served request held a slot here. The mean is the server's EWMA
+    of served latency rather than the requested model's expected time, because what gates this caller
+    is the drain of the work already on the machine. Ceiling is `queue_wait_timeout_s`: a hint longer
+    than the router's own queue patience is an instruction to give up rather than a wait.
+
+    A server that has served nothing yet has nothing to say, so the answer stays 1 — the floor, and
+    never less than what this refusal answered before (#66: an unmeasured value is not guessed).
+    """
+    depth = sched.queued
+    runtime = metrics_registry.peek(sched.server_id)
+    mean_ms = runtime.ewma_latency_ms if runtime is not None else None
+    if depth <= 0 or mean_ms is None or mean_ms <= 0:
+        return 1
+    ceiling = max(1, int(get_settings().queue_wait_timeout_s))
+    return max(1, min(math.ceil(depth * mean_ms / 1000.0), ceiling))
+
+
 class Slot:
     """A held slot that must be released exactly once (idempotent). Carries the model
     it was granted for so the scheduler can update its per-model accounting (#98)."""
@@ -523,7 +554,10 @@ async def acquire_slot(
     if sched.queue_full() or scheduler_registry.global_queued() >= settings.queue_global_depth:
         raise OpenAIAPIError(
             503, "Server queue is full; try again shortly",
-            "rate_limit_error", code="queue_full", headers={"retry-after": "1"},
+            "rate_limit_error", code="queue_full",
+            # #362: the hint is the drain ahead of this caller, not a constant. A queue at its cap is
+            # precisely the situation where 1 second cannot be true.
+            headers={"retry-after": str(queue_full_retry_after(sched))},
         )
 
     loop = asyncio.get_running_loop()
