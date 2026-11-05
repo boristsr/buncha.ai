@@ -9,7 +9,9 @@ Two layers are locked:
 #297 adds the whole-config document, and it is checked on both layers too: the request the tools
 build (`GET`/`POST /admin/api/v1/config`, `format`, and `acknowledge_posture` only when the caller
 asked for it, #279) is asserted against a recording transport, and a refused posture row is asserted
-to reach the agent as the `posture_skipped` counter rather than as a silent 200.
+to reach the agent as the `posture_skipped` counter rather than as a silent 200. #320 adds
+`restore` to that surface — same shape (query parameter, only when asked), plus the end-to-end case
+where a restore re-applies a foreign server and the answer's `restore_rows` says so.
 """
 from __future__ import annotations
 
@@ -26,7 +28,21 @@ from sqlmodel import select
 from llm_router.auth.tokens import hash_token
 from llm_router.db import get_session_factory
 from llm_router.main import app
-from llm_router.models import AdminApiToken, ModelStatus, ServerModel, User
+from llm_router.models import (
+    EDIT_SOURCE_CONFIG_RESTORE,
+    AdminApiToken,
+    ConnectMode,
+    ModelAccessMode,
+    ModelStatus,
+    NodeType,
+    Server,
+    ServerEdit,
+    ServerModel,
+    ShareScope,
+    User,
+)
+from llm_router.notify.manager import NotificationManager
+from llm_router.security import hash_password
 from llm_router_mcp.client import RouterAPIError, RouterClient
 from llm_router_mcp.server import build_server
 
@@ -354,3 +370,235 @@ async def test_a_refused_posture_row_reaches_the_agent_as_a_counter():
             # `trust_forwarded_for` on would make every later request in this process read its
             # client address from a header nobody sent.
             await rc.import_config({"settings": {"trust_forwarded_for": False}})
+
+
+# --------------------------------------------------------------------------- restore (#320)
+async def test_the_import_config_tool_advertises_restore_and_tells_the_agent_to_report_it():
+    """#320's tool-surface half: the parameter exists, defaults to false, and the description says
+    what to do with `restore_rows`.
+
+    The refusal this replaces was a sentence in the tool description saying there is no `restore`, so
+    an agent reading the schema could not tell a restore from an ordinary import even after the route
+    had gained one (#286). What the maintainer approved is exposure rather than a new privilege: the
+    config routes are admin-only (`require_admin`), so an operator token gets 403 on either call and
+    exposing the flag to an admin token grants nothing the token does not already have. The
+    description carries the obligation that makes exposure safe — the answer names every foreign row
+    it crossed, and the agent relays those numbers instead of summarising the call.
+    """
+    mcp = build_server(RouterClient(httpx.AsyncClient()))
+    tool = next(t for t in await mcp.list_tools() if t.name == "import_config")
+
+    props = tool.input_schema["properties"]
+    assert set(props) == {"document", "format", "acknowledge_posture", "restore"}, props
+    assert props["restore"] == {"default": False, "title": "Restore", "type": "boolean"}, props
+    assert props["acknowledge_posture"]["default"] is False
+    assert "restore_rows" in tool.description
+    assert "acknowledge_posture" in tool.description, (
+        "the two permissions stay two flags: a restore is not a licence to loosen a posture (#286)")
+    assert "config_restore" in tool.description, "the tool says the owner's trail records the crossing"
+
+
+async def test_restore_rides_on_the_call_and_never_inside_the_document():
+    """#286's rule restated as a wire shape for the MCP client: a restore is a query parameter, so
+    the document a restore applies is byte-for-byte the document an ordinary import applies.
+
+    A document is the artifact people paste between machines, so the permission to override ownership
+    must not travel inside the thing it overrides — the same reason as `acknowledge_posture` (#279),
+    and asserted here on the parameter the tool newly gained. Both keys are always in the answer,
+    including for a call that never asked, so an agent can read "nothing crossed an owner boundary"
+    rather than inferring it from a missing field.
+    """
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        asked = request.url.params.get("restore") == "true"
+        return httpx.Response(200, json={
+            "servers_updated": 1 if asked else 0,
+            "servers_skipped": 0 if asked else 1,
+            "restore_applied": 1 if asked else 0,
+            "restore_rows": [{"server": "gpu1", "kind": "server",
+                              "change": "max concurrent 2 to 8"}] if asked else [],
+        })
+
+    doc = {"version": 2, "servers": [{"name": "gpu1", "max_concurrent": 8}]}
+    rc = _recording_client(handler)
+    try:
+        plain = await rc.import_config(doc)
+        restored = await rc.import_config(doc, restore=True)
+        both = await rc.import_config(doc, acknowledge_posture=True, restore=True)
+    finally:
+        await rc.aclose()
+
+    assert [(r.method, r.url.path) for r in calls] == [("POST", "/admin/api/v1/config")] * 3
+    assert "restore" not in calls[0].url.params, "the default call must not cross the boundary"
+    assert calls[1].url.params["restore"] == "true"
+    assert calls[2].url.params["restore"] == "true"
+    assert calls[2].url.params["acknowledge_posture"] == "true", (
+        "one call carries both permissions only when the caller asked for both (#286)")
+    # The artifact is identical in all three calls: nothing about the permission leaks into it.
+    assert [json.loads(r.content) for r in calls] == [doc, doc, doc]
+    assert (plain["restore_applied"], plain["restore_rows"]) == (0, [])
+    assert restored["restore_applied"] == 1 and restored["restore_rows"][0]["server"] == "gpu1"
+    assert both["restore_applied"] == 1
+
+
+async def _add_foreign_owner(username: str) -> int:
+    async with get_session_factory()() as s:
+        user = User(username=username, password_hash=hash_password("foreignpwd1"), is_admin=False)
+        s.add(user)
+        await s.commit()
+        assert user.id is not None
+        return user.id
+
+
+async def _add_foreign_server(owner_id: int) -> Server:
+    """Somebody else's server, capped low and priced, the way an ordinary import cannot move it.
+
+    Mirrors `test_config_restore.py`'s fixture rather than importing it: that file's helpers call
+    `asyncio.run`, so they cannot run inside an async test, and the point here is the whole flow
+    through the real route rather than a second copy of #286's refusal matrix.
+    """
+    async with get_session_factory()() as s:
+        srv = Server(
+            owner_id=owner_id, name=f"mcp-rst-{uuid.uuid4().hex[:10]}",
+            connect_mode=ConnectMode.direct, engine_url="http://127.0.0.1:9/",
+            max_concurrent=2, node_type=NodeType.slow,
+            model_access_mode=ModelAccessMode.blocklist, model_selection_json=json.dumps(["alpha"]),
+            allow_nested_router=False, share_scope=ShareScope.owner,
+        )
+        s.add(srv)
+        await s.commit()
+        await s.refresh(srv)
+        s.add(ServerModel(server_id=srv.id, model_id="alpha", status=ModelStatus.ready,
+                          cost_in_per_mtok=1.0, cost_out_per_mtok=2.0))
+        await s.commit()
+        assert srv.id is not None
+        return srv
+
+
+class _Capture:
+    """A notification provider that records what the bus delivered (#110's structural protocol)."""
+
+    name = "capture"
+    enabled = True
+
+    def __init__(self) -> None:
+        self.events: list = []
+
+    async def send(self, event) -> None:
+        self.events.append(event)
+
+
+async def _read_back(name: str) -> tuple[Server, dict]:
+    async with get_session_factory()() as s:
+        srv = (await s.exec(select(Server).where(Server.name == name))).first()
+        assert srv is not None and srv.id is not None
+        sm = (await s.exec(select(ServerModel).where(
+            ServerModel.server_id == srv.id, ServerModel.model_id == "alpha"))).first()
+        edits = list((await s.exec(
+            select(ServerEdit).where(ServerEdit.server_id == srv.id).order_by(ServerEdit.id)
+        )).all())
+        return srv, {"cost_in": sm.cost_in_per_mtok if sm else None,
+                     "cost_out": sm.cost_out_per_mtok if sm else None,
+                     "sources": [e.source for e in edits]}
+
+
+async def test_a_restore_through_the_tool_names_every_foreign_row_it_crossed(monkeypatch):
+    """End to end over the real route: `restore=true` puts a broken fleet back, and the answer an
+    agent reads says what crossed the owner boundary (#286 loudness reached by #320's exposure).
+
+    Asserted through `RouterClient`, not a transport double, because this is the flow the ticket is
+    about: an agent exporting a fleet, then re-applying it after a bad edit. Without the flag the same
+    document skips exactly what #243 says it may not change on a machine it does not own; with it the
+    cap and the price land, the owner's edit trail reads `config_restore` rather than an unexplained
+    raise, and the owner is notified without being asked — which is what makes exposing the parameter
+    to an agent tolerable at all.
+    """
+    bus = NotificationManager()
+    cap = _Capture()
+    bus.register(cap)
+    monkeypatch.setattr("llm_router.notify.manager._MANAGER", bus)
+
+    owner = f"mcp-rst-owner-{uuid.uuid4().hex[:8]}"
+    async with admin_client() as rc:
+        try:
+            srv = await _add_foreign_server(await _add_foreign_owner(owner))
+            doc = {
+                "version": 2,
+                "servers": [{"name": srv.name, "max_concurrent": 8}],
+                "model_costs": [{"server": srv.name, "model": "alpha",
+                                 "cost_in_per_mtok": 0.5, "cost_out_per_mtok": 1.5}],
+            }
+
+            refused = await rc.import_config(doc)
+            assert refused["restore_applied"] == 0 and refused["restore_rows"] == []
+            assert refused["costs_updated"] == 0 and refused["costs_skipped"] == 1
+            srv_row, state = await _read_back(srv.name)
+            assert srv_row.max_concurrent == 2, "an ordinary import may not raise a foreign cap"
+            assert state["cost_in"] == 1.0, "#243 reserves a foreign server's price for its owner"
+
+            restored = await rc.import_config(doc, restore=True)
+            assert restored["restore_applied"] == 2, restored
+            assert {r["server"] for r in restored["restore_rows"]} == {srv.name}, restored
+            assert restored["restore_rows"], "the answer has to name the crossing, not count it"
+
+            srv_row, state = await _read_back(srv.name)
+            assert srv_row.max_concurrent == 8
+            assert (state["cost_in"], state["cost_out"]) == (0.5, 1.5)
+            assert state["sources"] == [EDIT_SOURCE_CONFIG_RESTORE, EDIT_SOURCE_CONFIG_RESTORE], (
+                "the owner's trail says a restore, not an unexplained raise (#285)")
+
+            await bus.drain()
+            notices = [e for e in cap.events if e.event_name == "server_edited_by_admin"]
+            assert len(notices) == 2, cap.events
+            assert all("restored from a config document" in e.headline() for e in notices), (
+                [e.headline() for e in notices])
+        finally:
+            # Delete it rather than leaving a dead-engine server in the fleet: every other test in
+            # this file reads the fleet through the same in-process app, and a foreign tombstone is
+            # invisible to them (`deleted` defaults to `active` on both the list and export routes).
+            await rc.delete_server(srv.id)
+
+
+async def test_an_operator_token_is_refused_a_restore_exactly_as_it_is_over_rest():
+    """The condition that makes #320 safe, asserted on the MCP transport: the role is enforced on the
+    route, not on the surface that reached it.
+
+    A non-admin admin-API token cannot import anything at all — #208's operator scope plus
+    `require_admin` on both config routes — so exposing `restore` on the tool moves no privilege: the
+    403 is the same answer a `curl` with that token gets. Asserting it here rather than only in
+    `test_account_disable_gate.py` is the point, because this ticket is the one that added the
+    parameter an agent might try to use.
+    """
+    username = f"mcp-operator-{uuid.uuid4().hex[:8]}"
+    raw = f"lr-operator-test-{uuid.uuid4().hex}"
+
+    async with app.router.lifespan_context(app):
+        async with get_session_factory()() as s:
+            admin = (await s.exec(select(User).where(User.username == ADMIN_USER))).first()
+            assert admin is not None and admin.id is not None
+            operator = User(username=username, password_hash=hash_password("operatorpwd1"),
+                            is_admin=False)
+            s.add(operator)
+            await s.commit()
+            await s.refresh(operator)
+            s.add(AdminApiToken(user_id=operator.id, created_by=admin.id, name="mcp-operator",
+                                token_hash=hash_token(raw)))
+            await s.commit()
+
+        rc = RouterClient(httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://testserver",
+            headers={"Authorization": f"Bearer {raw}"},
+        ))
+        try:
+            for call in (rc.export_config(), rc.import_config({"servers": []}, restore=True)):
+                try:
+                    await call
+                except RouterAPIError as exc:
+                    assert exc.status_code == 403, exc
+                else:  # pragma: no cover
+                    raise AssertionError("an operator token must not reach the config routes")
+        finally:
+            await rc.aclose()

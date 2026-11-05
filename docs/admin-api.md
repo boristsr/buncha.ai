@@ -1800,11 +1800,16 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
 Bulk, idempotent, **additive** configuration — ideal for declarative agent workflows.
 
 Both routes are also **MCP tools** — `export_config(format)` and
-`import_config(document, format, acknowledge_posture)` (#297) — so an agent that drives only MCP
-tools can read a fleet's configuration, declare a capability overlay or a model price, and
-acknowledge a posture loosening in its own call. The MCP import exposes `acknowledge_posture` and
-deliberately **not** `restore`: lifting the owner-boundary rule for a backup (#286) is an operator's
-decision made on this surface, not something an agent crosses from a tool call.
+`import_config(document, format, acknowledge_posture, restore)` (#297) — so an agent that drives only
+MCP tools can read a fleet's configuration, declare a capability overlay or a model price, and
+acknowledge a posture loosening in its own call. Both permissions are exposed on the tool since #320,
+each sent only when the call asks for it: an agent can therefore restore a backup it is asked to
+re-apply (#286), but it cannot do so by accident — `restore` defaults to false, it lifts #243's two
+owner-boundary rules and nothing else, and the answer's `restore_rows` names every foreign row that
+moved so the agent has to
+report the crossing rather than a bare success. What makes exposing it safe is that **the router
+enforces the role on the route, not on the transport**: both config routes are admin-only, so an
+operator token gets 403 on either over MCP exactly as over REST.
 
 - `GET /config?format=json|yaml` — export the config surface (never secrets or ephemeral state).
 - `POST /config?format=json|yaml` — apply a config document. Creates missing entries and updates
@@ -2047,8 +2052,11 @@ curl -s -X POST "${AUTH[@]}" -H "Content-Type: application/json" \
 
 It is a **query parameter, never a document field** — the same reason as `acknowledge_posture` above: a
 document is the artifact people paste between machines, so the permission to override ownership must
-not travel inside the thing it overrides. It lifts exactly two rules, for servers the caller does not
-own: #243's reduce-only gate and `PRICE_RULE`. Everything else still refuses:
+not travel inside the thing it overrides. It is also a parameter of the `import_config` MCP tool
+(#320), for the same reason as `acknowledge_posture` — the config routes are admin-only on the route,
+so exposing the flag to an agent grants nothing an admin token does not already have, and a tool call
+that crosses an owner boundary says so in `restore_rows`. It lifts exactly two rules, for servers the
+caller does not own: #243's reduce-only gate and `PRICE_RULE`. Everything else still refuses:
 
 - **`acknowledge_posture` is not implied** (#279). Restoring a config is not a licence to take
   `cookie_secure`, `allow_private_engine_urls` or `trust_forwarded_for` off their protected value; an

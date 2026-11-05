@@ -160,7 +160,8 @@ class RouterClient:
                                 raw=fmt != "json")
 
     async def import_config(self, document: Any, fmt: str = "json",
-                            acknowledge_posture: bool = False) -> dict[str, Any]:
+                            acknowledge_posture: bool = False,
+                            restore: bool = False) -> dict[str, Any]:
         """Apply a config document: additive, idempotent, never destructive.
 
         `document` is the exported object for `fmt="json"`, or YAML text for `fmt="yaml"` — the body
@@ -171,10 +172,24 @@ class RouterClient:
         The returned per-section counters are where a refused posture row shows up
         (`posture_skipped`), alongside `settings`, `servers_created`/`servers_updated`,
         `profiles_*`, `costs_*` and `capabilities_*`.
+
+        `restore` is likewise sent only when true (#320). It lifts #243's two owner-boundary rules and
+        nothing else — the reduce-only gate, which otherwise stops this call raising
+        `max_concurrent`, revealing a hidden model, opening the nested-router gate or setting a
+        preferred node type on a server the importing account does not own, and the price reservation
+        that keeps a foreign model's **price** its owner's alone. Crossing that boundary is the
+        caller's decision, so the answer reports what it crossed — `restore_applied` and
+        `restore_rows`, one entry per foreign row that moved. Relay those numbers to the human
+        rather than summarising the call as "config applied": each such row also writes itself into
+        that server's edit history as `source=config_restore` (#285) and notifies its owner
+        (#243), and a restore is not a licence to loosen a protection, so `acknowledge_posture`
+        remains a separate flag (#286).
         """
         params: dict[str, Any] = {"format": fmt}
         if acknowledge_posture:
             params["acknowledge_posture"] = True
+        if restore:
+            params["restore"] = True
         if fmt == "yaml":
             if not isinstance(document, str):
                 raise ValueError(

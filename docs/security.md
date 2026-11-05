@@ -615,7 +615,10 @@ settings form and the bulk config import (`admin/server_authority.py`):
   token minted or cleared on an update, no widened share scope (#141), and no posture loosening — it
   does not imply `?acknowledge_posture=true` (#279), so an operator who means both says both. It is a
   query parameter rather than a document field, so the permission never travels inside the artifact it
-  overrides. And it is loud: every foreign row it writes records itself as `config_restore` (#285) so
+  overrides. It is reachable from the MCP tool as well (#320), and that is safe for the same reason
+  the REST route is: **both config routes are admin-only on the route**, so an operator token gets 403
+  over either transport and exposing the parameter to an agent grants nothing its token already lacks.
+  And it is loud: every foreign row it writes records itself as `config_restore` (#285) so
   the owner's trail reads "restored from a config document" rather than an unexplained raise, notifies
   that owner, and appears in the response's `restore_rows` beside one `config_import_restore_applied`
   log line naming the actor, the foreign servers and the price rows.

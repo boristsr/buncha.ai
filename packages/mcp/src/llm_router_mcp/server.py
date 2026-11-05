@@ -38,7 +38,10 @@ INSTRUCTIONS = (
     "declarative config — settings, servers, profiles, per-server model prices and capability "
     "overlays — and import_config answers per-section counters, including posture_skipped: a "
     "security-posture loosening in the document is refused unless the call itself carries "
-    "acknowledge_posture (#279)."
+    "acknowledge_posture (#279). import_config can also declare restore, which lifts the rule "
+    "against rewriting a server the caller does not own (#243's reduce-only gate, #286): the answer's "
+    "restore_applied and restore_rows name every foreign row that moved, and those are what an agent "
+    "reports back rather than a bare 'config applied'."
 )
 
 
@@ -287,7 +290,8 @@ def build_server(client: RouterClient) -> MCPServer:
 
     @mcp.tool()
     async def import_config(document: Any, format: str = "json",
-                            acknowledge_posture: bool = False) -> dict[str, Any]:
+                            acknowledge_posture: bool = False,
+                            restore: bool = False) -> dict[str, Any]:
         """Apply a config document: additive, idempotent, and it never deletes anything.
 
         Send the `export_config` object as `document`, or YAML text with `format="yaml"`. Entries that
@@ -312,11 +316,25 @@ def build_server(client: RouterClient) -> MCPServer:
         its old and new value. Tightening a key is never refused, and a key already matching is a
         no-op.
 
-        There is no `restore` parameter (#286): `POST /config?restore=true` lifts the rule that stops
-        an admin rewriting a server they do not own, and an agent must not cross that boundary from
-        a tool call — a restore is an operator's decision made on the REST surface.
+        `restore` is the other permission that rides on the call and never inside the document (#286,
+        exposed here by #320). It lifts #243's two owner-boundary rules and nothing else — the
+        reduce-only gate, which stops an ordinary import raising `max_concurrent`, revealing a hidden
+        model, opening the nested-router gate or setting a preferred node type on a server this
+        token's account does not own, and the price reservation that keeps a foreign model's **price**
+        its owner's alone. It is there because a backup is a whole fleet
+        export, and the fields that broke a configuration are the fields an ordinary import refuses.
+        Crossing the owner boundary is therefore something an agent asks for deliberately and is told
+        about: the answer carries **`restore_applied`** and **`restore_rows`**, one entry per foreign
+        row that moved, and those numbers are what you relay to the human rather than summarising the
+        call as "config applied". Each row also records itself in that server's edit history as
+        `source=config_restore` (#285) and notifies its owner (#243), so the person whose machine
+        changed sees it without being asked. A restore lifts nothing else — an engine URL, a widened
+        share scope (#141) and a minted or cleared tunnel token are still refused — and it is **not** a
+        licence to loosen a protection: `acknowledge_posture` stays a separate flag, so one call cannot
+        both widen somebody else's server and turn off `cookie_secure`. If `restore_rows` is not empty
+        and you did not mean to cross the boundary, stop and ask; do not re-import hoping it goes away.
         """
-        return await client.import_config(document, format, acknowledge_posture)
+        return await client.import_config(document, format, acknowledge_posture, restore)
 
     return mcp
 
