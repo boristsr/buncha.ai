@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 from datetime import timedelta
+from typing import Any
 
 import yaml
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -46,7 +47,7 @@ from ..settings_runtime import (
     get_runtime_overrides,
 )
 from .body_guard import MAX_ADMIN_BODY_BYTES, announced_body_too_large, human_body_limit
-from .config_io import apply_config, build_config
+from .config_io import apply_config, apply_scoped_config, build_config
 
 router = APIRouter(prefix="/admin/api/v1", tags=["admin-api"])
 
@@ -553,6 +554,19 @@ async def import_config(
     # which is where size actually costs CPU and memory. An admin sent it, so this is hygiene rather
     # than a door — but a YAML bomb is still an out-of-memory router, and §7's proxy cap says nothing
     # about this route. Refused before the read, on the caller's own ceiling for admin documents.
+    cfg = await _read_config_document(request, format)
+    return await apply_config(
+        cfg, admin_id=admin.id, acknowledge_posture=acknowledge_posture, restore=restore
+    )
+
+
+async def _read_config_document(request: Request, format: str) -> dict[str, Any]:
+    """Parse a posted config document, refusing an oversized one before it is read (#258).
+
+    Shared by the admin route and the scoped one (#336) so the two caps cannot drift: the same
+    announced-or-actual 413 and the same 422 for a body that is not an object apply to a document an
+    ordinary account posts, and a document is a document whichever route carries it.
+    """
     if announced_body_too_large(request):
         raise HTTPException(
             status_code=413,
@@ -570,6 +584,83 @@ async def import_config(
         raise HTTPException(status_code=422, detail=f"Invalid {format} config: {exc}") from exc
     if not isinstance(cfg, dict):
         raise HTTPException(status_code=422, detail="Config document must be an object")
-    return await apply_config(
-        cfg, admin_id=admin.id, acknowledge_posture=acknowledge_posture, restore=restore
+    return cfg
+
+
+# --------------------------------------------------------------------------- scoped config (§10.2, #336)
+@router.get("/config/account")
+async def export_account_config(
+    format: str = "json",
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    """Export **this account's** config rows — the scoped sibling of `GET /config` (#336).
+
+    The same document shape, minus three things: the `settings` section, every row the caller does not
+    own, and nothing weaker. `scoped: true` is how a reader tells the two apart, and `settings` is
+    **absent** rather than `{}` because an empty section reads to anyone trusting a round trip as
+    "clear the overrides" — instance settings (queue behaviour, the instance name, the posture keys,
+    every other runtime key) are admin-only in every shape, which is today's rule written down rather
+    than a new one. A server shared *with* the caller but owned by somebody else is not in the
+    document, and neither is a price on it: prices belong to the server's owner (#243).
+
+    The exclusions an admin export already makes carry over unchanged — no tunnel tokens, upstream
+    engine keys, client keys, admin tokens, passwords, request history or discovered-model rows, and
+    no tombstoned servers or profiles (#168 gap 2, #229), so a round trip cannot resurrect a deletion.
+    This is configuration, not a backup (#287).
+
+    `?format=yaml` answers the same document as text. A **deactivated** account may still read it:
+    `require_user`, not `require_active_account` (#356's rule for read routes — suspension costs an
+    account its work and its authority, not its own records).
+    """
+    cfg = await build_config(db, owner_id=user.id)
+    if format == "yaml":
+        return Response(content=yaml.safe_dump(cfg, sort_keys=False),
+                        media_type="application/x-yaml")
+    return cfg
+
+
+@router.post("/config/account")
+async def import_account_config(
+    request: Request,
+    format: str = "json",
+    acknowledge_posture: bool = False,
+    restore: bool = False,
+    user: User = Depends(require_active_account),
+) -> dict:
+    """Apply a config document on **the caller's own rows only** (#336).
+
+    Additive, idempotent and never destructive, with every entry-level behaviour of the admin route
+    unchanged: a field the document omits is left alone, a tunnel token is minted only when a server
+    row is **created**, a profile entry applies `strategy` and `entries` only when it names them
+    (#301), an import-created server defaults `max_concurrent` to 8 where `POST /servers` defaults it
+    to 1, and an applied row records itself in that row's edit history (#285) — the same appliers run,
+    with the caller as the actor. What an owner may do to their own machine here is what they can do
+    one object at a time: raise their own `max_concurrent`, reveal their own hidden models, reprice
+    their own models. #243's reduce-only rule is an admin acting on somebody else's server, so it is
+    not in play on this route at all. `require_active_account` is the gate (#292): a suspended account
+    keeps the read above and loses this write, and a token minted with `user_id` acts as that account
+    here — one account's rows, never the instance's.
+
+    Three refusals, each reported rather than silently applied:
+
+    * **the `settings` section, whole** — refused rather than filtered key by key, because instance
+      settings stay admin-only and a filtered section would apply the tuning rows.
+      `settings_skipped` and `settings_keys` say what arrived; posture keys among them are counted as
+      `posture_skipped` (#279's counter keeps meaning "a posture row this call refused").
+    * **rows another account owns**, entry by entry — `foreign_rows_skipped` and `foreign_rows`,
+      naming each refused entry as the document wrote it while the rest applies (#243's precedent,
+      chosen over a 403 so an exported document stays re-importable).
+    * **both permission flags.** `restore` (#286) exists to cross the owner boundary, and on a route
+      that has no boundary to cross it reports `restore_skipped` instead of doing nothing in silence;
+      `acknowledge_posture` has nothing left to acknowledge once settings are refused and reports
+      `posture_ack_skipped`.
+
+    Every scoped answer carries these counters, including one that refused nothing: `0` means "nothing
+    was refused this way", not "this router does not say". The 2 MiB document cap (#258) and the 422
+    for a body that is not an object are the admin route's, shared rather than restated.
+    """
+    cfg = await _read_config_document(request, format)
+    return await apply_scoped_config(
+        cfg, user_id=user.id, acknowledge_posture=acknowledge_posture, restore=restore
     )

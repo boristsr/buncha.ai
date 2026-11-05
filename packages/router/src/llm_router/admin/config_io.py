@@ -59,6 +59,7 @@ from ..proxy.discovery import (
 )
 from ..proxy.ssrf import EngineUrlVerdict, note_insecure_transport, validate_engine_url
 from ..settings_runtime import (
+    POSTURE_SETTINGS,
     SettingPolicyError,
     posture_loosening,
     posture_refusal,
@@ -184,12 +185,24 @@ def note_stale_protocols(entry: dict, name: str, log) -> None:
             log.warning(event, name=name, reason=reason)
 
 
-async def build_config(db: AsyncSession) -> dict[str, Any]:
+async def build_config(db: AsyncSession, *, owner_id: int | None = None) -> dict[str, Any]:
+    """The config document — the whole fleet's for an admin caller, one account's for a scoped one.
+
+    `owner_id=None` is the admin shape: every live row plus the runtime `settings` overrides.
+    Passing an owner (#336) gives the **scoped** shape, which is that document minus three things:
+    the `settings` section, every row the caller does not own, and nothing else — the secret and
+    tombstone exclusions below are the same rules, not a weaker set. A server shared *with* the
+    caller but owned by someone else is absent, as is a price on it, because prices belong to the
+    owner. The section is omitted rather than written empty on purpose: `{}` reads to anyone trusting
+    a round trip as "clear the overrides", and instance settings are admin-only in every shape.
+    `scoped: true` is what tells a reader which of the two documents it is holding.
+    """
     from ..settings_runtime import get_runtime_overrides
 
-    servers = (
-        await db.exec(select(Server).where(Server.deleted_at.is_(None)).order_by(Server.name))
-    ).all()
+    servers_stmt = select(Server).where(Server.deleted_at.is_(None))
+    if owner_id is not None:
+        servers_stmt = servers_stmt.where(Server.owner_id == owner_id)
+    servers = (await db.exec(servers_stmt.order_by(Server.name))).all()
     names = {s.id: s.name for s in servers}
     servers_out = [
         {
@@ -220,11 +233,10 @@ async def build_config(db: AsyncSession) -> dict[str, Any]:
 
     # #168 gap 2: tombstoned profiles are never exported — a config round-trip must not
     # resurrect a deleted pool.
-    profiles = (
-        await db.exec(
-            select(VirtualProfile).where(VirtualProfile.deleted_at.is_(None)).order_by(VirtualProfile.name)
-        )
-    ).all()
+    profiles_stmt = select(VirtualProfile).where(VirtualProfile.deleted_at.is_(None))
+    if owner_id is not None:
+        profiles_stmt = profiles_stmt.where(VirtualProfile.owner_id == owner_id)
+    profiles = (await db.exec(profiles_stmt.order_by(VirtualProfile.name))).all()
     owner_ids = {p.owner_id for p in profiles}
     owner_names = (
         {u.id: u.username for u in (await db.exec(select(User).where(User.id.in_(owner_ids)))).all()}
@@ -296,18 +308,22 @@ async def build_config(db: AsyncSession) -> dict[str, Any]:
         caps_out.append(cap_entry)
     caps_out.sort(key=lambda e: (str(e["server"]), str(e["model"])))
 
-    return {
-        "version": CONFIG_VERSION,
-        "settings": await get_runtime_overrides(),
-        "servers": servers_out,
-        "virtual_profiles": profiles_out,
-        "model_costs": costs_out,
-        "model_capabilities": caps_out,
-    }
+    doc: dict[str, Any] = {"version": CONFIG_VERSION}
+    if owner_id is not None:
+        # #336: the marker, not an empty `settings`. A scoped document is a different artifact, and a
+        # reader who cannot tell the two apart is the one who re-imports a partial file as a full one.
+        doc["scoped"] = True
+    else:
+        doc["settings"] = await get_runtime_overrides()
+    doc["servers"] = servers_out
+    doc["virtual_profiles"] = profiles_out
+    doc["model_costs"] = costs_out
+    doc["model_capabilities"] = caps_out
+    return doc
 
 
 # --------------------------------------------------------------------------- import sections
-def import_result(*, model_sections: bool = True) -> dict[str, Any]:
+def import_result(*, model_sections: bool = True, scoped: bool = False) -> dict[str, Any]:
     """The counter document an import reports, built in one place.
 
     Both callers use it — `apply_config`, and the first-boot `data/config.yaml` seed, which runs no
@@ -319,6 +335,11 @@ def import_result(*, model_sections: bool = True) -> dict[str, Any]:
     `restore_applied` and `restore_rows` are also always present (#286), for an import that never asked
     for a restore as much as for one that restored nothing: a missing key would read to a script as
     "this router does not report restores" rather than as the answer "no foreign row was written".
+
+    `scoped=True` adds the #336 counters, and they follow the same rule as those two: each one is
+    present on every scoped answer, so `0` means "nothing was refused this way" and never "this router
+    does not say". `foreign_rows` names each refused entry as the document wrote it, which is the
+    difference between "my twelve servers applied, two of them aren't mine" and a silent success.
     """
     result: dict[str, Any] = {
         "settings": 0,
@@ -363,6 +384,19 @@ def import_result(*, model_sections: bool = True) -> dict[str, Any]:
         result["costs_skipped"] = 0
         result["capabilities_updated"] = 0
         result["capabilities_skipped"] = 0
+    if scoped:
+        # #336: what this account was not allowed to write, named entry by entry.
+        result["foreign_rows_skipped"] = 0
+        result["foreign_rows"] = []
+        # The settings section is refused wholesale rather than filtered key by key: instance
+        # settings are admin-only (#336's maintainer rule), so a scoped document that carries one
+        # says so in `settings_keys` instead of applying the tuning keys and refusing only posture.
+        result["settings_skipped"] = 0
+        result["settings_keys"] = []
+        # Both permission flags are reported when a scoped caller sends them. Silently ignoring
+        # `restore` would leave a caller believing a backup had been lifted across the boundary.
+        result["restore_skipped"] = 0
+        result["posture_ack_skipped"] = 0
     return result
 
 
@@ -1188,6 +1222,195 @@ async def apply_config(
             # flag was allowed to lift from what it still refused, without opening the source.
             rule=RESTORE_RULE,
             rows=result["restore_rows"],
+        )
+    return result
+
+
+# --------------------------------------------------------------------------- scoped import (#336)
+# The two rules a scoped surface is built on, each kept as one sentence so the refusal, the route's
+# docstring and the guide cannot state them three different ways.
+SCOPED_SETTINGS_RULE = (
+    "instance settings are admin-only, so a scoped import applies no settings row at all"
+)
+SCOPED_OWNERSHIP_RULE = (
+    "a scoped import writes only rows this account owns or creates as its own; a row another account "
+    "owns is skipped and named, and the rest of the document still applies"
+)
+
+
+def _foreign_row(section: str, entry: dict[str, Any]) -> dict[str, Any]:
+    """One refused entry, named the way the document wrote it, so the caller can find it again."""
+    row: dict[str, Any] = {"section": section}
+    for key in ("name", "server", "model"):
+        if entry.get(key) is not None:
+            row[key] = str(entry[key])
+    return row
+
+
+def _keep_owned(entries: Any, *, section: str, key: str, user_id: int,
+                owners: dict[str, int], foreign: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Drop the entries this account may not write, reporting each one instead of failing the call.
+
+    Skipping rather than refusing (#336's answer 2) is #243's precedent, and for the same reason: a
+    document people replay has to stay re-importable, so an account that imports a file written when
+    it owned more, or borrowed from somewhere else, gets a partial apply with the refused entries
+    named rather than a 403 that hides which entry was the problem.
+
+    A name nobody owns is *not* foreign: `key="name"` is a server or a profile the importer creates as
+    its own, which is what rule 1 grants. A price or an overlay is different — neither has a
+    create-as-mine path, since both attach to a server row — but an entry naming a server this
+    instance does not have stays with the section's own skip counter (#253), because "not here yet" is
+    not the same refusal as "not yours".
+    """
+    kept: list[dict[str, Any]] = []
+    for entry in entries or []:
+        if not isinstance(entry, dict):
+            continue
+        owner = owners.get(str(entry.get(key) or "").strip())
+        if owner is not None and owner != user_id:
+            foreign.append(_foreign_row(section, entry))
+            continue
+        kept.append(entry)
+    return kept
+
+
+async def _server_owners(db: AsyncSession) -> dict[str, int]:
+    """Live server name → owner. Server names are global, so one map answers both halves."""
+    return {
+        s.name: s.owner_id
+        for s in (await db.exec(select(Server).where(Server.deleted_at.is_(None)))).all()
+    }
+
+
+async def _profile_owners(db: AsyncSession) -> dict[str, set[int]]:
+    """Live profile name → the accounts that own one under it (#686's per-owner namespace).
+
+    Profile names are namespaced per owner, so "does this name belong to somebody else?" is a
+    question about the pair, not the name: the caller may own a pool of that name while a third
+    account owns one with it too, and its own row is the one to apply. A name only someone else owns
+    is a foreign row and must not be answered by creating the caller's own pool of that name.
+    """
+    owners: dict[str, set[int]] = {}
+    for p in (await db.exec(
+        select(VirtualProfile).where(VirtualProfile.deleted_at.is_(None))
+    )).all():
+        owners.setdefault(p.name, set()).add(p.owner_id)
+    return owners
+
+
+def _foreign_profile_names(profile_owners: dict[str, set[int]], user_id: int) -> dict[str, int]:
+    """The pool names to refuse: owned by someone, and not by this account.
+
+    Named this way so `_keep_owned`'s ownership test works unchanged on a namespace that is per-owner
+    rather than global; the owner id it reports is the other account's, which is whose pool it was.
+    """
+    return {name: min(ids) for name, ids in profile_owners.items() if user_id not in ids}
+
+
+async def apply_scoped_config(
+    cfg: dict[str, Any], *, user_id: int,
+    acknowledge_posture: bool = False, restore: bool = False,
+) -> dict[str, Any]:
+    """Apply a config document as one account, on its own rows only (#336).
+
+    This is the bulk surface a non-admin account has never had: both config routes were
+    `require_admin`, so the route refused the *account* rather than the row and an ordinary account
+    could not round-trip any of its own servers, pools, prices or overlays. The admin routes stay
+    admin-only and this is a second pair beside them, not a relaxation of them.
+
+    What it grants is exactly what an owner already has on the single-object routes: their own
+    `max_concurrent` may go up, their own hidden models may come back, their own models may be
+    repriced. #243's reduce-only rule is an admin acting on somebody else's machine, so it is not in
+    play here at all — and because ownership is decided before the sections run, the same appliers run
+    unchanged with the caller as the actor, which is what keeps #285's edit history, #141's narrowing,
+    #301's presence-only profile fields and the create-only tunnel token intact rather than
+    re-implementing them.
+
+    What it refuses, in the shape the answer reports:
+
+    * **the `settings` section, whole** — queue behaviour, the instance name, the posture keys and
+      every other runtime key stay admin-only (the maintainer's rule, recorded the same day as the
+      ticket). Filtering it key by key would let tuning rows through and refuse only posture, which is
+      not the rule; `settings_keys` names what arrived and `posture_skipped` counts the posture keys
+      among them, so #279's counter keeps meaning "a posture row this call refused".
+    * **rows owned by another account**, entry by entry, listed in `foreign_rows`. A server, pool,
+      price or overlay the caller does not own is skipped while the rest applies.
+    * **both permission flags.** `restore` (#286) exists to cross the owner boundary, and on this
+      surface there is nothing to widen — so it reports `restore_skipped` rather than doing nothing in
+      silence. `acknowledge_posture` has nothing to acknowledge once settings are refused, and is
+      reported the same way.
+
+    A scoped answer always carries these counters, including when nothing was refused: `0` has to mean
+    "nothing was refused this way", never "this router does not say".
+    """
+    result = import_result(scoped=True)
+    factory = get_session_factory()
+    async with factory() as db:
+        actor = await db.get(User, user_id)
+    actor_name = actor.username if actor is not None else f"id {user_id}"
+    log = get_logger("config")
+
+    settings = cfg.get("settings")
+    if isinstance(settings, dict) and settings:
+        keys = sorted(str(key) for key in settings)
+        result["settings_skipped"] = 1
+        result["settings_keys"] = keys
+        result["posture_skipped"] = sum(1 for key in keys if key in POSTURE_SETTINGS)
+        log.warning(
+            "config_scoped_settings_skipped", actor_name=actor_name, actor_id=user_id,
+            keys=keys, posture_keys=result["posture_skipped"], rule=SCOPED_SETTINGS_RULE,
+        )
+    if restore:
+        result["restore_skipped"] = 1
+        log.warning("config_scoped_restore_skipped", actor_name=actor_name, actor_id=user_id,
+                    rule=SCOPED_OWNERSHIP_RULE)
+    if acknowledge_posture:
+        result["posture_ack_skipped"] = 1
+        log.warning("config_scoped_posture_ack_skipped", actor_name=actor_name, actor_id=user_id,
+                    rule=SCOPED_SETTINGS_RULE)
+
+    async with factory() as db:
+        server_owners = await _server_owners(db)
+        profile_owners = await _profile_owners(db)
+        foreign: list[dict[str, Any]] = []
+
+        servers_in = _keep_owned(cfg.get("servers"), section="servers", key="name",
+                                 user_id=user_id, owners=server_owners, foreign=foreign)
+        # Profiles are per-owner, so the test is the pair: apply the caller's own row, skip a name
+        # only somebody else owns, and let a name nobody owns be created as the caller's.
+        profile_in = _keep_owned(
+            cfg.get("virtual_profiles"), section="virtual_profiles", key="name",
+            user_id=user_id, owners=_foreign_profile_names(profile_owners, user_id),
+            foreign=foreign,
+        )
+        costs_in = _keep_owned(cfg.get("model_costs"), section="model_costs", key="server",
+                               user_id=user_id, owners=server_owners, foreign=foreign)
+        caps_in = _keep_owned(cfg.get("model_capabilities"), section="model_capabilities",
+                              key="server", user_id=user_id, owners=server_owners, foreign=foreign)
+
+        result["foreign_rows_skipped"] = len(foreign)
+        result["foreign_rows"] = foreign
+        for row in foreign:
+            log.warning("config_scoped_row_skipped", actor_name=actor_name, actor_id=user_id,
+                        rule=SCOPED_OWNERSHIP_RULE, **row)
+
+        # The same appliers, with the caller as the actor and neither permission flag: every row
+        # still in these sections is theirs or new, so no authority rule is being crossed here.
+        await _apply_servers(db, servers_in, user_id, result, restore=False)
+        await _apply_virtual(db, profile_in, user_id, result)
+        await _apply_costs(db, costs_in, result, actor_id=user_id, restore=False)
+        await _apply_capabilities(db, caps_in, result, actor_id=user_id, restore=False)
+
+    if foreign or result["settings_skipped"] or result["restore_skipped"]:
+        # One line for the call as well as one per refused row: what a scoped import refused is the
+        # fact an operator wants in the log, and the per-row lines say which entry.
+        log.warning(
+            "config_scoped_import_refusals", actor_name=actor_name, actor_id=user_id,
+            foreign_rows_skipped=result["foreign_rows_skipped"],
+            settings_skipped=result["settings_skipped"],
+            restore_skipped=result["restore_skipped"],
+            posture_ack_skipped=result["posture_ack_skipped"],
+            settings_rule=SCOPED_SETTINGS_RULE, ownership_rule=SCOPED_OWNERSHIP_RULE,
         )
     return result
 

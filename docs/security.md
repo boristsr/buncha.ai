@@ -616,8 +616,12 @@ settings form and the bulk config import (`admin/server_authority.py`):
   does not imply `?acknowledge_posture=true` (#279), so an operator who means both says both. It is a
   query parameter rather than a document field, so the permission never travels inside the artifact it
   overrides. It is reachable from the MCP tool as well (#320), and that is safe for the same reason
-  the REST route is: **both config routes are admin-only on the route**, so an operator token gets 403
+  the REST route is: **the whole-fleet config route is admin-only**, so an operator token gets 403
   over either transport and exposing the parameter to an agent grants nothing its token already lacks.
+  #336 added a bulk route for ordinary accounts, `POST /admin/api/v1/config/account`, and it keeps the
+  same property from the other side: it never accepts a restore at all — it can only reach the
+  caller's own rows, so there is no boundary there to cross, and asking for one reports
+  `restore_skipped` rather than moving anything.
   And it is loud: every foreign row it writes records itself as `config_restore` (#285) so
   the owner's trail reads "restored from a config document" rather than an unexplained raise, notifies
   that owner, and appears in the response's `restore_rows` beside one `config_import_restore_applied`

@@ -75,8 +75,10 @@ Both resolve to a `User`. Authorization is role- and ownership-based:
 
 - `require_user` — any signed-in user. Server/key/virtual CRUD uses this, and each
   handler enforces **owner-or-admin** on the specific object.
-- `require_admin` — admins only. Users, invite codes, runtime settings, and config
-  import/export require this.
+- `require_admin` — admins only. Users, invite codes, runtime settings, and the whole-fleet
+  config import/export pair require this. Bulk config for a **single account** is not one of
+  them: `GET`/`POST /admin/api/v1/config/account` answers any active account on its own rows
+  only (#336, §6a).
 
 **Least privilege for an agent.** A token acts as the user whose `user_id` it carries.
 The recommended pattern is a **dedicated operator account**: create a non-admin user, mint
@@ -1052,9 +1054,12 @@ account's erased identity, and the only one that decrypts),
 `POST /admin/api/v1/engine-keys/re-encrypt`, `GET /admin/api/v1/session-epoch`,
 `POST /admin/api/v1/session-epoch`
 
-**Whole-config import / export** (§6, admin only) — `GET /admin/api/v1/config`,
-`POST /admin/api/v1/config` (additive and idempotent; `?restore=true` is #286's declared restore, and
-neither route is a backup — §8's runbook is)
+**Whole-config import / export** (§6) — `GET /admin/api/v1/config`,
+`POST /admin/api/v1/config` (admin only; additive and idempotent; `?restore=true` is #286's declared
+restore, and neither route is a backup — §8's runbook is) — and the account-scoped pair any active
+account may use: `GET /admin/api/v1/config/account`,
+`POST /admin/api/v1/config/account` (#336: only the caller's own rows, `settings` refused, `restore`
+answers `restore_skipped` — see §6a)
 
 **Analytics** (the whole read surface, under *Analytics* below) —
 `GET /admin/api/v1/analytics/dashboard`, `GET /admin/api/v1/analytics/live`,
@@ -1795,9 +1800,12 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
 
 ---
 
-## 6. Whole-config import / export (admin only)
+## 6. Whole-config import / export
 
 Bulk, idempotent, **additive** configuration — ideal for declarative agent workflows.
+
+The pair in this section is **admin-only**; an account that is not an administrator gets the same two
+verbs narrowed to its own rows on `GET`/`POST /admin/api/v1/config/account` (#336 — §6a below).
 
 Both routes are also **MCP tools** — `export_config(format)` and
 `import_config(document, format, acknowledge_posture, restore)` (#297) — so an agent that drives only
@@ -1808,8 +1816,9 @@ re-apply (#286), but it cannot do so by accident — `restore` defaults to false
 owner-boundary rules and nothing else, and the answer's `restore_rows` names every foreign row that
 moved so the agent has to
 report the crossing rather than a bare success. What makes exposing it safe is that **the router
-enforces the role on the route, not on the transport**: both config routes are admin-only, so an
-operator token gets 403 on either over MCP exactly as over REST.
+enforces the role on the route, not on the transport**: the pair in this section is admin-only, so an
+operator token gets 403 on it over MCP exactly as over REST, and the scoped pair below accepts no
+`restore` at all (§6a).
 
 - `GET /config?format=json|yaml` — export the config surface (never secrets or ephemeral state).
 - `POST /config?format=json|yaml` — apply a config document. Creates missing entries and updates
@@ -2053,10 +2062,12 @@ curl -s -X POST "${AUTH[@]}" -H "Content-Type: application/json" \
 It is a **query parameter, never a document field** — the same reason as `acknowledge_posture` above: a
 document is the artifact people paste between machines, so the permission to override ownership must
 not travel inside the thing it overrides. It is also a parameter of the `import_config` MCP tool
-(#320), for the same reason as `acknowledge_posture` — the config routes are admin-only on the route,
-so exposing the flag to an agent grants nothing an admin token does not already have, and a tool call
-that crosses an owner boundary says so in `restore_rows`. It lifts exactly two rules, for servers the
-caller does not own: #243's reduce-only gate and `PRICE_RULE`. Everything else still refuses:
+(#320), for the same reason as `acknowledge_posture` — the whole-fleet config route is admin-only, so
+exposing the flag to an agent grants nothing an admin token does not already have, and a tool call
+that crosses an owner boundary says so in `restore_rows`. A non-admin credential is routed to
+`POST /config/account` instead (#336), where the flag reports `restore_skipped` and cannot move a
+foreign row (§6a). It lifts exactly two rules, for servers the caller does not own: #243's reduce-only
+gate and `PRICE_RULE`. Everything else still refuses:
 
 - **`acknowledge_posture` is not implied** (#279). Restoring a config is not a licence to take
   `cookie_secure`, `allow_private_engine_urls` or `trust_forwarded_for` off their protected value; an
@@ -2106,6 +2117,67 @@ The same builder seeds the system on first boot from `data/config.yaml` — exce
 `model_capabilities`, which need discovered rows to attach to and therefore only round-trip through
 `POST /config` once the fleet is online.
 
+### 6a. Bulk config for one account (`/config/account`) (#336)
+
+Both config routes used to be `require_admin`, so an agent holding an **operator token** — the account
+type §2 tells agents to use — could declare a server one call at a time but could not export or
+re-apply any of the fleet it owns: the route refused the *account*, not the row. `/config/account` is
+that pair narrowed to one account, added as a second pair **beside** the admin routes rather than as a
+relaxation of them.
+
+- `GET /admin/api/v1/config/account` — the caller's own servers, virtual profiles, and the prices and
+  capability overlays on servers it owns. Same document shape, with `scoped: true` and **no `settings`
+  key at all**: instance settings are admin-only in every shape (#159), and the key is absent rather
+  than `{}` because an empty section reads to anyone trusting a round trip as "clear the overrides".
+  A server shared *with* the caller is still not in the document, and neither is a price on it —
+  prices belong to the server's owner (#243). Every exclusion an admin export already makes carries
+  over: no secrets, no request history, no tombstoned rows, so this is configuration and not a backup
+  (#287). `?format=yaml` answers the same document as text.
+- `POST /admin/api/v1/config/account` — applies a document through **the same appliers** as the admin
+  route, with the calling account as the actor, so the entry-level behaviour is identical: create-only
+  tunnel token minting, #141's narrow-only profile sharing, #301's presence-only profile fields, the
+  `max_concurrent: 8` default on a created server, #285's edit trail. What an owner may do to their own
+  machine here is what they can already do one object at a time — raise their own `max_concurrent`,
+  reveal their own hidden models, reprice their own models. #243's reduce-only gate is an *admin*
+  acting on somebody else's server, so it is not in play on this route at all. It needs a signed-in
+  **active** account (#292): a suspended one keeps its read and loses the write. An admin-minted token
+  (`user_id=…`, §2) acts as *that* account here, so giving an agent bulk config means giving it one
+  account's rows rather than the instance's.
+
+Three things are refused, each **reported rather than silently applied**, and every scoped answer
+carries these counters even when it refused nothing — `0` means "nothing was refused this way", not
+"this router does not say":
+
+| Refused | Reported as |
+|---|---|
+| the whole `settings` section | `settings_skipped`, `settings_keys` naming the keys that arrived; a posture key among them also counts in `posture_skipped`, so #279's counter keeps meaning "a posture row this call refused" |
+| a row another account owns, entry by entry | `foreign_rows_skipped`, and `foreign_rows` naming each entry as the document wrote it (`{"section":"servers","name":"gpu1"}`, `{"section":"model_costs","server":"gpu1","model":"llama-3.1-8b"}`) while the rest applies |
+| both permission flags | `restore_skipped` (#286 exists to cross the owner boundary, and here there is none to cross) and `posture_ack_skipped` (nothing left to acknowledge once settings are refused) |
+
+Skipping rather than answering 403 is deliberate and follows #243's precedent: a document people
+replay has to stay re-importable, so replaying a fleet export as an ordinary account applies its
+own-account half and names the half that is not its own. A name nobody owns is **not** foreign — a
+server or profile entry with a fresh name is created as the caller's own, which is the point of the
+route — while a price or overlay naming a server the caller does not own cannot be created as theirs,
+and one naming a server this instance has never had keeps the section's own skip counter (#253).
+
+Refusals are logged per row (`config_scoped_row_skipped`, plus
+`config_scoped_settings_skipped`/`config_scoped_restore_skipped`/`config_scoped_posture_ack_skipped`)
+and once for the call as `config_scoped_import_refusals`, naming the account and the counts.
+
+```bash
+# export what one account owns, and re-apply it (idempotent):
+curl -s "${AUTH[@]}" "$BASE/admin/api/v1/config/account?format=yaml"
+curl -s "${AUTH[@]}" "$BASE/admin/api/v1/config/account" > mine.json
+curl -s -X POST "${AUTH[@]}" -H "Content-Type: application/json" \
+  "$BASE/admin/api/v1/config/account" -d @mine.json
+```
+
+An MCP client needs no second tool to use this: `export_config` and `import_config` pick the route
+from the credential they were configured with (`GET /me` once, then `/config` or `/config/account`),
+so an agent's single tool signature works for an admin token and an operator token alike — and
+`scoped` in the document is how it knows which scope it got.
+
 ---
 
 ## 7. Agent checklist
@@ -2120,7 +2192,10 @@ The same builder seeds the system on first boot from `data/config.yaml` — exce
    its counters, because a refused row is reported rather than silently dropped. That includes the
    three posture keys it will not loosen without `?acknowledge_posture=true` (#279), and the
    owner-boundary rule it will not cross unless you declare `?restore=true` for a backup (#286) — in
-   which case read `restore_rows` before you consider the import finished.
+   which case read `restore_rows` before you consider the import finished. With an operator token,
+   that route is a 403 and the bulk verb is `POST /admin/api/v1/config/account` instead (#336, §6a):
+   your own rows only, `settings` refused outright, and `foreign_rows_skipped` naming what was not
+   yours.
 7. Treat every `*_token` / `key` / `docker_command` secret as shown-once — store it at creation.
 8. If an engine cannot report a capability its endpoint does not carry — a vLLM launch flag, or an
    oMLX host that publishes nothing — declare it with `PATCH /model-capabilities/{row_id}`;

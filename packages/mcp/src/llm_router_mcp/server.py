@@ -41,7 +41,10 @@ INSTRUCTIONS = (
     "acknowledge_posture (#279). import_config can also declare restore, which lifts the rule "
     "against rewriting a server the caller does not own (#243's reduce-only gate, #286): the answer's "
     "restore_applied and restore_rows name every foreign row that moved, and those are what an agent "
-    "reports back rather than a bare 'config applied'."
+    "reports back rather than a bare 'config applied'. Both tools pick their route from the "
+    "credential (#336): an admin token is answered with the whole fleet and the runtime settings, "
+    "any other account with only its own rows — flagged scoped, with settings refused outright. "
+    "Check 'scoped' before treating a document as a whole-fleet export."
 )
 
 
@@ -285,6 +288,11 @@ def build_server(client: RouterClient) -> MCPServer:
         admin tokens, passwords, request history or discovered-model rows, and it cannot restore them
         — that is a database file restore with its own procedure (#287). Tombstoned servers and
         profiles are excluded, so exporting and re-importing cannot bring back something deleted.
+
+        **What the credential covers** (#336): an admin token is answered with the whole fleet and the
+        runtime settings; any other account is routed to `GET /config/account` and receives only its
+        own rows, flagged `scoped: true`, with no `settings` key at all. Read `scoped` before calling
+        the result a whole-fleet export, and say which scope you got.
         """
         return await client.export_config(format)
 
@@ -333,6 +341,14 @@ def build_server(client: RouterClient) -> MCPServer:
         licence to loosen a protection: `acknowledge_posture` stays a separate flag, so one call cannot
         both widen somebody else's server and turn off `cookie_secure`. If `restore_rows` is not empty
         and you did not mean to cross the boundary, stop and ask; do not re-import hoping it goes away.
+
+        **Which route applies depends on the credential** (#336). A non-admin token is posted to
+        `POST /config/account`: it applies only this account's rows and answers `scoped: true`, the
+        `settings` section is refused outright (`settings_skipped`, `settings_keys`), and another
+        account's servers, profiles, prices and overlays are counted in `foreign_rows_skipped` and
+        `foreign_rows` instead of written. `restore` then has nothing to lift and reports
+        `restore_skipped` — a non-admin cannot reach foreign rows by asking. An admin's export
+        imported with a normal token therefore applies its own-account half only: say which half.
         """
         return await client.import_config(document, format, acknowledge_posture, restore)
 

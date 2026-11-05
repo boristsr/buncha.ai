@@ -13,6 +13,10 @@ from typing import Any
 import httpx
 
 DEFAULT_BASE_URL = "http://localhost:8000"
+# The two bulk-config routes (#336): the fleet document, and the one-account document beside it.
+ADMIN_CONFIG_PATH = "/admin/api/v1/config"
+SCOPED_CONFIG_PATH = "/admin/api/v1/config/account"
+ME_PATH = "/admin/api/v1/me"
 
 
 class RouterAPIError(RuntimeError):
@@ -27,6 +31,9 @@ class RouterAPIError(RuntimeError):
 class RouterClient:
     def __init__(self, client: httpx.AsyncClient) -> None:
         self._client = client
+        # Which bulk-config route this credential should use, resolved once (#336). `None` means
+        # "not asked yet"; the config tools ask on their first call.
+        self._is_admin: bool | None = None
 
     @classmethod
     def from_env(cls) -> RouterClient:
@@ -77,6 +84,26 @@ class RouterClient:
         if raw:
             return resp.text
         return resp.json()
+
+    # ---- the caller's role (#336) ----------------------------------------------------------
+    async def config_scope(self) -> bool:
+        """Whether this credential is an administrator's — which config document it is answered with.
+
+        Bulk config lives on two routes: the admin pair, which answers the whole fleet, and the scoped
+        pair beside it that answers one account's rows and no settings at all. The MCP tools keep one
+        signature each (#336 item 5), so the client picks the route from the credential it was
+        configured with rather than from a parameter an agent could guess. The answer is read once from
+        `GET /admin/api/v1/me` and remembered: a role cannot change while the token stays the same, and
+        probing per call would be a request per import.
+        """
+        if self._is_admin is None:
+            me: dict[str, Any] = await self._call("GET", ME_PATH)
+            self._is_admin = bool(me.get("is_admin"))
+        return self._is_admin
+
+    async def _config_path(self) -> str:
+        """`/config` for an admin token, `/config/account` for any other account's."""
+        return ADMIN_CONFIG_PATH if await self.config_scope() else SCOPED_CONFIG_PATH
 
     # ---- server management ---------------------------------------------------------------
     async def list_servers(self, deleted: str = "active") -> list[dict[str, Any]]:
@@ -155,8 +182,14 @@ class RouterClient:
         `fmt="yaml"` returns the document as text, which is what `GET /config?format=yaml` answers.
         Deliberately no secrets in it — no tunnel tokens, engine keys, client keys, admin tokens —
         and no request history or discovered-model rows: it is configuration, not a backup (#287).
+
+        **The credential decides what is in it** (#336). An admin token is answered with the fleet and
+        the runtime `settings` this router runs with; any other account's token is routed to
+        `GET /config/account` instead and gets only that account's rows, with `scoped: true` and no
+        `settings` key at all — instance settings are admin-only. Read `scoped` before treating a
+        document as a whole-fleet export.
         """
-        return await self._call("GET", "/admin/api/v1/config", params={"format": fmt},
+        return await self._call("GET", await self._config_path(), params={"format": fmt},
                                 raw=fmt != "json")
 
     async def import_config(self, document: Any, fmt: str = "json",
@@ -184,6 +217,16 @@ class RouterClient:
         that server's edit history as `source=config_restore` (#285) and notifies its owner
         (#243), and a restore is not a licence to loosen a protection, so `acknowledge_posture`
         remains a separate flag (#286).
+
+        **The credential decides which route answers** (#336). An admin token is posted to
+        `/admin/api/v1/config`; any other account's token is posted to `/config/account`, which
+        applies only that account's rows. A scoped import never touches the instance: it reports
+        `scoped: true`, `settings_skipped` and `settings_keys` instead of applying `settings`, and
+        counts foreign rows in `foreign_rows_skipped`/`foreign_rows` rather than writing them.
+        `restore` has nothing to lift on that route, so it comes back as `restore_skipped` — a
+        non-admin cannot reach another account's rows by asking. A document exported by an admin
+        therefore applies only its own-account half when imported with a normal token; say so to
+        the human instead of reporting a partial apply as a full one.
         """
         params: dict[str, Any] = {"format": fmt}
         if acknowledge_posture:
@@ -208,6 +251,6 @@ class RouterClient:
             content = None
             headers = None
             body = document
-        data: dict[str, Any] = await self._call("POST", "/admin/api/v1/config", json=body,
+        data: dict[str, Any] = await self._call("POST", await self._config_path(), json=body,
                                                params=params, content=content, headers=headers)
         return data

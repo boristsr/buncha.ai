@@ -11,7 +11,9 @@ build (`GET`/`POST /admin/api/v1/config`, `format`, and `acknowledge_posture` on
 asked for it, #279) is asserted against a recording transport, and a refused posture row is asserted
 to reach the agent as the `posture_skipped` counter rather than as a silent 200. #320 adds
 `restore` to that surface — same shape (query parameter, only when asked), plus the end-to-end case
-where a restore re-applies a foreign server and the answer's `restore_rows` says so.
+where a restore re-applies a foreign server and the answer's `restore_rows` says so. #336 adds the
+credential-dependent half: the same two tool signatures, and the client posting them to the
+account-scoped pair when its token belongs to a normal account.
 """
 from __future__ import annotations
 
@@ -40,10 +42,11 @@ from llm_router.models import (
     ServerModel,
     ShareScope,
     User,
+    utcnow,
 )
 from llm_router.notify.manager import NotificationManager
 from llm_router.security import hash_password
-from llm_router_mcp.client import RouterAPIError, RouterClient
+from llm_router_mcp.client import ME_PATH, RouterAPIError, RouterClient
 from llm_router_mcp.server import build_server
 
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
@@ -231,14 +234,31 @@ async def test_error_from_rest_is_surfaced():
 
 
 # --------------------------------------------------------------------------- config document (#297)
-def _recording_client(handler: Callable[[httpx.Request], httpx.Response]) -> RouterClient:
+def _recording_client(
+    handler: Callable[[httpx.Request], httpx.Response],
+    *,
+    is_admin: bool = True,
+    role_calls: list[httpx.Request] | None = None,
+) -> RouterClient:
     """A RouterClient whose transport only records what the tools asked for.
 
     The shape of the call is the contract here — which route, which query parameters, which body —
     and a recording transport states it exactly, the way `curl` would be read on the command line.
+
+    #336 added a first call the tools make before either config verb: `GET /me`, to decide which of
+    the two config routes the credential is answered with. The transport answers that probe itself and
+    leaves it unrecorded, because the request under test is the config call. Pass `is_admin=False` to
+    exercise the scoped route, and a `role_calls` list to see the probe itself.
     """
+    def transport(request: httpx.Request) -> httpx.Response:
+        if request.url.path == ME_PATH:
+            if role_calls is not None:
+                role_calls.append(request)
+            return httpx.Response(200, json={"username": "tester", "is_admin": is_admin})
+        return handler(request)
+
     return RouterClient(httpx.AsyncClient(
-        transport=httpx.MockTransport(handler),
+        transport=httpx.MockTransport(transport),
         base_url="http://testserver",
         headers={"Authorization": "Bearer test-token"},
     ))
@@ -380,10 +400,12 @@ async def test_the_import_config_tool_advertises_restore_and_tells_the_agent_to_
     The refusal this replaces was a sentence in the tool description saying there is no `restore`, so
     an agent reading the schema could not tell a restore from an ordinary import even after the route
     had gained one (#286). What the maintainer approved is exposure rather than a new privilege: the
-    config routes are admin-only (`require_admin`), so an operator token gets 403 on either call and
-    exposing the flag to an admin token grants nothing the token does not already have. The
-    description carries the obligation that makes exposure safe — the answer names every foreign row
-    it crossed, and the agent relays those numbers instead of summarising the call.
+    whole-fleet route is admin-only (`require_admin`), so an operator token gets 403 there and
+    exposing the flag to an admin token grants nothing the token does not already have. #336 gave a
+    normal account a bulk route of its own, and it accepts no restore at all — the client sends that
+    credential to `/config/account`, where the flag is refused and counted. The description carries the
+    obligation that makes exposure safe — the answer names every foreign row it crossed, and the agent
+    relays those numbers instead of summarising the call.
     """
     mcp = build_server(RouterClient(httpx.AsyncClient()))
     tool = next(t for t in await mcp.list_tools() if t.name == "import_config")
@@ -561,15 +583,14 @@ async def test_a_restore_through_the_tool_names_every_foreign_row_it_crossed(mon
             await rc.delete_server(srv.id)
 
 
-async def test_an_operator_token_is_refused_a_restore_exactly_as_it_is_over_rest():
-    """The condition that makes #320 safe, asserted on the MCP transport: the role is enforced on the
-    route, not on the surface that reached it.
+async def test_an_operator_token_is_refused_the_fleet_route_and_its_restore_with_it():
+    """#320's safety condition, restated after #336: the route that carries `restore` is still
+    admin-only, and the role is enforced there rather than on the transport that reached it.
 
-    A non-admin admin-API token cannot import anything at all — #208's operator scope plus
-    `require_admin` on both config routes — so exposing `restore` on the tool moves no privilege: the
-    403 is the same answer a `curl` with that token gets. Asserting it here rather than only in
-    `test_account_disable_gate.py` is the point, because this ticket is the one that added the
-    parameter an agent might try to use.
+    Before #336 this read "a non-admin token cannot reach either config route". The scoped route now
+    answers an operator, so the claim that has to stay true is the narrower one: the whole-fleet pair
+    refuses that token over REST and over MCP alike, which is what makes exposing `restore` on a tool
+    grant nothing the token already lacks.
     """
     username = f"mcp-operator-{uuid.uuid4().hex[:8]}"
     raw = f"lr-operator-test-{uuid.uuid4().hex}"
@@ -587,18 +608,114 @@ async def test_an_operator_token_is_refused_a_restore_exactly_as_it_is_over_rest
                                 token_hash=hash_token(raw)))
             await s.commit()
 
+        headers = {"Authorization": f"Bearer {raw}"}
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver",
+        ) as plain:
+            for request in (
+                plain.get("/admin/api/v1/config", headers=headers),
+                plain.post("/admin/api/v1/config?format=json&restore=true",
+                           json={"servers": []}, headers=headers),
+            ):
+                r = await request
+                assert r.status_code == 403, (
+                    f"an operator token reached the fleet route it must not: {r.status_code}")
+
         rc = RouterClient(httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app),
             base_url="http://testserver",
-            headers={"Authorization": f"Bearer {raw}"},
+            headers=headers,
         ))
         try:
-            for call in (rc.export_config(), rc.import_config({"servers": []}, restore=True)):
-                try:
-                    await call
-                except RouterAPIError as exc:
-                    assert exc.status_code == 403, exc
-                else:  # pragma: no cover
-                    raise AssertionError("an operator token must not reach the config routes")
+            other = f"mcp-op-foreign-{uuid.uuid4().hex[:8]}"
+            srv = await _add_foreign_server(await _add_foreign_owner(other))
+            doc = {"version": 2, "servers": [{"name": srv.name, "max_concurrent": 8}]}
+
+            fleet = await rc.export_config()
+            assert fleet["scoped"] is True and "settings" not in fleet, (
+                "the client follows the credential: an operator is answered its own scope, not a 403")
+
+            result = await rc.import_config(doc, restore=True)
+            assert result["restore_skipped"] == 1 and result["restore_applied"] == 0
+            assert result["foreign_rows_skipped"] == 1, (
+                "the foreign server is refused as a row; the flag the tool exposes lifts nothing here")
+            srv_row, state = await _read_back(srv.name)
+            assert srv_row.max_concurrent == 2 and state["sources"] == []
         finally:
+            # The operator cannot delete another account's server (owner-or-admin, #243), so the
+            # fixture's tombstone is written directly: leaving a dead-engine foreign server in the
+            # fleet would be read by every other test in this file through the same app.
+            async with get_session_factory()() as s:
+                srv_row = (await s.exec(select(Server).where(Server.id == srv.id))).first()
+                assert srv_row is not None
+                srv_row.deleted_at = utcnow()
+                s.add(srv_row)
+                await s.commit()
             await rc.aclose()
+
+
+async def _config_route_for(is_admin: bool) -> tuple[list[tuple[str, str]], list[str], dict, dict]:
+    """What the two config tools actually post for a credential of each role, on a recording transport."""
+    calls: list[httpx.Request] = []
+    probes: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        if request.method == "GET":
+            body: dict = {"version": 2, "servers": []}
+            body.update({"scoped": True} if is_admin is False else {"settings": {}})
+            return httpx.Response(200, json=body)
+        return httpx.Response(200, json={
+            "servers_updated": 0, "foreign_rows_skipped": 0,
+            "restore_skipped": 0 if is_admin else 1, "settings_skipped": 0 if is_admin else 1,
+        })
+
+    rc = _recording_client(handler, is_admin=is_admin, role_calls=probes)
+    try:
+        export = await rc.export_config()
+        imported = await rc.import_config({"servers": [{"name": "gpu1"}]}, restore=True)
+    finally:
+        await rc.aclose()
+    return ([(r.method, r.url.path) for r in calls], [p.url.path for p in probes],
+            export, imported)
+
+
+async def test_the_config_tools_pick_their_route_from_the_credential():
+    """#336 item 5: one tool signature each, so the agent's call does not change with its token.
+
+    The MCP surface is what an agent reads, and it has no notion of "which config route exists for my
+    role". The client resolves `GET /me` once per credential and posts the same verb to whichever pair
+    that role is answered with; asserting the recorded request line is the whole contract, because
+    every other behaviour (#285's trail, the create-only token, the posture refusal) is the shared
+    appliers' and is already pinned against the real route.
+    """
+    fleet = await _config_route_for(True)
+    scoped = await _config_route_for(False)
+
+    assert fleet[0] == [("GET", "/admin/api/v1/config"), ("POST", "/admin/api/v1/config")], fleet[0]
+    assert scoped[0] == [("GET", "/admin/api/v1/config/account"),
+                         ("POST", "/admin/api/v1/config/account")], scoped[0]
+    assert fleet[1] == scoped[1] == [ME_PATH], (
+        "the role is read once per credential, not once per config call")
+    assert "settings" in fleet[2] and "scoped" not in fleet[2]
+    assert scoped[2].get("scoped") is True, "the scoped document is what the scoped caller sees back"
+    assert fleet[3]["restore_skipped"] == 0 and scoped[3]["restore_skipped"] == 1
+
+
+async def test_the_config_tool_descriptions_tell_the_agent_which_scope_it_got():
+    """#336's half of the tool surface: an agent reading the schema knows `scoped` is the marker.
+
+    A document that is one account's rows is a different artifact from a whole-fleet export, and an
+    agent that re-imports one believing it is the other would report a partial apply as a full one. The
+    description is the only place an MCP client can learn that before it calls.
+    """
+    mcp = build_server(RouterClient(httpx.AsyncClient()))
+    tools = {t.name: t for t in await mcp.list_tools()}
+
+    assert "scoped" in tools["export_config"].description
+    assert "scoped" in tools["import_config"].description, (
+        "the import answer's own marker has to be advertised too (#336)")
+    assert "config/account" in tools["import_config"].description
+    assert "settings_skipped" in tools["import_config"].description
+    assert "foreign_rows_skipped" in tools["import_config"].description
+    assert "scoped" in tools["export_config"].description
