@@ -31,7 +31,9 @@
 //    clients must move to `<new name>/<model>` before saving, and saving a changed name asks for a
 //    deliberate confirm. The server-rendered rename form (`form.roll-name-fallback`) is this action
 //    without JavaScript, so once the dice works that form is removed and each card keeps one
-//    control.
+//    control. #346: the dice is rendered for every name, hand-typed ones included, because it only
+//    fills the box; the fallback form is rendered for a generated name alone, since that click
+//    renames immediately and #207 leaves a chosen name the operator's to resolve.
 //
 // 4. Copy to clipboard (#281): `models.html` and `keys_config.html` each carried their own copy of
 //    this — fifteen lines apiece, one copying a `data-copy` string and one a `data-copy-target`

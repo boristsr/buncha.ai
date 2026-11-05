@@ -8,8 +8,10 @@ easy to collide with. This is the regenerate control, and the contract that make
   generator, so the word list and the namespace rules stay in one place — an answer must be free
   against BOTH halves of the shared `<prefix>/<rest>` namespace and must walk the `-2` counter
   (`name_checks.free_server_name`), exactly like registration does.
-* a name the operator typed is never replaced: only a name of the generated shape offers the
-  control, and the POST refuses anything else.
+* a name the operator typed is never **renamed by the router on its own**. The dice is offered for any
+  name and only fills the Name box — #346 widened it, because gating it on the generated shape left a
+  hand-typed server with no way to ask for a generated name. The no-JS form, which commits the rename
+  on click, stays generated-only and its POST refuses anything else.
 * the name is the `<server>/` half of every public model id, so renaming moves ids clients already
   have. The card says so before saving, and the rename's flash says it after.
 
@@ -242,7 +244,14 @@ def test_a_generated_name_offers_the_dice_and_states_the_consequence():
         assert "roll-name-fallback" in card
 
 
-def test_a_hand_chosen_name_offers_no_regenerate_at_all():
+def test_a_hand_chosen_name_offers_the_dice_but_not_the_immediate_rename():
+    """#346, and the asymmetry #220 must not lose. The dice is offered for every name: it only
+    *fills* the Name box, so offering it cannot replace a name the operator chose — typing a new slug
+    into that box was always allowed. #220 had gated it on `is_generated_name`, which left every
+    hand-typed server (`2080ti`, `5700xt`) with no way to ask for a generated name at all, and that is
+    the report this ticket is. The no-JS form stays generated-only, because clicking it *commits* the
+    rename — that is where #207's rule about a chosen name actually applies — and its handler keeps
+    refusing a typed name."""
     admin_id = _ensure_admin()
     name = f"my-vllm-{uuid.uuid4().hex[:6]}"
     sid = _insert_server(name, admin_id)
@@ -253,9 +262,29 @@ def test_a_hand_chosen_name_offers_no_regenerate_at_all():
         page = c.get("/servers").text
         for label, server_id in ((name, sid), (grandfathered, sid2)):
             card = _card_window(page, label)
-            assert "data-roll-name" not in card, label
-            assert f"/servers/{server_id}/roll-name" not in card, label
-            assert "roll-name-warning" not in card, label
+            dice = re.search(r"<button[^>]*data-roll-name[^>]*>", card).group(0)
+            assert f'data-target="server-name-{server_id}"' in dice, label
+            assert "hidden" in dice, "ui.js reveals it, as on a generated name's card"
+            assert 'data-endpoint="/servers/name-suggestion"' in dice, label
+            assert f'data-warning="server-name-warning-{server_id}"' in dice, label
+            # The public-id consequence is stated with THIS server's prefix, ready for the rolled name.
+            warning = re.search(
+                rf'<p class="hint span-all roll-name-warning" id="server-name-warning-{server_id}"'
+                r'[^>]*hidden>(.*?)</p>', card, re.S).group(1)
+            assert "public-id prefix" in warning and f"{label}/&lt;model&gt;" in warning, label
+            assert "data-new-name" in warning, label
+            # The card also says a name may be typed or rolled — no JS required to do the first.
+            assert "Type any slug you like" in card, label
+            # The immediate rename stays generated-only, in markup and in the handler.
+            assert "roll-name-fallback" not in card, label
+            assert f'action="/servers/{server_id}/roll-name"' not in card, label
+        for server_id in (sid, sid2):
+            refused = c.post(f"/servers/{server_id}/roll-name", data={"csrf_token": _csrf(c)},
+                             follow_redirects=False)
+            assert refused.status_code == 303
+        page = html.unescape(c.get("/servers").text)
+        assert "is a name you chose, not a generated one" in page
+        assert _server_name(sid) == name and _server_name(sid2) == grandfathered
         for server_id in (sid, sid2):
             assert c.delete(f"/admin/api/v1/servers/{server_id}").status_code == 204
 
@@ -274,6 +303,27 @@ def test_the_registration_form_can_re_roll_its_suggestion():
         # and #207's blank-means-generated fallback stays the no-JS answer.
         assert "data-warning" not in dice
         assert "Leave it blank to register with a generated name" in form
+
+
+def test_the_closed_register_card_says_a_name_can_be_rolled():
+    """#346 item 3: the form sits inside a `<details>` closed by default (#95) and the dice is a JS
+    control, so an operator who never opens that section concludes the generator does not exist — which
+    is the report this ticket is. The `<summary>` therefore carries the #140 `substate` shape saying a
+    name is pre-filled and 🎲 rolls another: that line renders while the section is still shut, the only
+    place an operator who does not open it can read it. Opening it leaves the intro to say how."""
+    _ensure_admin()
+    with TestClient(app) as c:
+        _login(c)
+        page = c.get("/servers").text
+    start = page.index("<summary>Register a server")
+    head = page[start:page.index("</summary>", start)]
+    assert "🎲" in head and "pre-filled" in head, head
+    assert 'class="muted substate"' in head, "the #140 collapsed-state shape, as on the card subsections"
+    intro = page[page.index("</summary>", start):
+                 page.index('<form method="post" action="/servers" class="card">', start)]
+    assert "Regenerate name" in intro, intro[:300]
+    assert "pre-filled" in intro, "the line has to say a name is already there"
+    assert "blank" in intro, "#207's blank-means-generated fallback stays stated"
 
 
 def test_the_dice_is_wired_in_the_served_script():

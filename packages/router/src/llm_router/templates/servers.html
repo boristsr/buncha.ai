@@ -35,13 +35,22 @@
     </div>
   {% endif %}
 
-  {# #95: the register form is collapsed by default so the server list stays the focus of the page. #}
+  {# #95: the register form is collapsed by default so the server list stays the focus of the page.
+     #346: that collapse, and the dice being a JavaScript control, are why the name generator read as
+     missing altogether — so the summary states, in the `substate` shape #140 uses on the card's
+     subsections, that a name is already suggested and re-rollable while the section is still shut. #}
   <details class="register-server">
-    <summary>Register a server</summary>
+    <summary>Register a server
+      <span class="muted substate">(Name pre-filled · 🎲 rolls another)</span>
+    </summary>
     <p class="muted">
       Tunnel mode needs no port forwarding: an agent container on the engine's machine connects outbound
       to <code>/tunnel</code>, and the router reaches the engine through it. Direct mode runs no agent —
       the router calls the engine URL itself, so that address must be reachable from here.
+      {# #346: the summary says a generated name is there and can be re-rolled; this says how, and it
+         is the first line read above the Name box. #}
+      The Name box arrives pre-filled with a generated name; 🎲 <em>Regenerate name</em> rolls another
+      before you submit, and leaving the box blank registers with a fresh one (#207).
     </p>
     <form method="post" action="/servers" class="card">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -53,8 +62,9 @@
         <small class="hint">{{ SLUG_HINT }} Leave it blank to register with a generated name. This name is the server's
         <strong>public-id prefix</strong>: every model it serves is advertised as
         <code>{{ suggested_name }}/&lt;model&gt;</code>, so it appears in client configs and in request-log
-        rows. You may rename it later, but that prefix is what clients address — renaming changes every
-        model id they already point at here.</small>
+        rows. You may rename it later — on this form, or with 🎲 <em>Regenerate name</em> on the server's card,
+        which rolls a fresh generated name at any time (#346) — but that prefix is what clients address, so
+        renaming changes every model id they already point at here.</small>
       </label>
       {# #220: the dice re-rolls the pre-filled suggestion before anything is committed. It starts
          `hidden` because it is a JavaScript control: without JS this box already has the #207
@@ -316,24 +326,32 @@
                   <input id="server-name-{{ s.id }}" name="name" value="{{ s.name }}"
                          title="{{ SLUG_HINT }}" data-current-name="{{ s.name }}">
                 </label>
-                {% if is_generated_name(s.name) %}
-                  {# #220: only a generated name is offered for re-rolling — a name the operator
-                     typed is theirs to choose, and replacing it silently is worse than refusing
-                     (#207's collision rule). `hidden` until ui.js can answer the click, and the
-                     action row below carries the same action as a plain POST for browsers without
-                     JavaScript (ui.js removes that form when the dice works). #}
-                  <button type="button" class="btn-secondary roll-name" hidden
-                          data-roll-name data-target="server-name-{{ s.id }}"
-                          data-warning="server-name-warning-{{ s.id }}"
-                          data-endpoint="/servers/name-suggestion"
-                          title="Roll a fresh generated name. This box is the server's public-id prefix, so saving a new one changes every model id clients address.">🎲 Regenerate name</button>
-                  <p class="hint span-all roll-name-warning" id="server-name-warning-{{ s.id }}" hidden>
-                    This box is the server's <strong>public-id prefix</strong>. Renaming it changes
-                    every model id clients already have: <code>{{ s.name }}/&lt;model&gt;</code>
-                    becomes <code><span data-new-name>the new name</span>/&lt;model&gt;</code>.
-                    Request-log history keeps the id each request was made with. Save to apply it.
-                  </p>
-                {% endif %}
+                {# #346: the dice is offered for **every** name. #220 gated it on `is_generated_name`,
+                   but that gate was #207's rule about the router renaming something by itself — and
+                   this button only *fills the box*: nothing is written until the operator submits, and
+                   typing a new slug into this same box has always been allowed. Gating it meant a
+                   hand-typed server (`2080ti`, `5700xt`) had no way to ask for a generated name at
+                   all, which is what the maintainer reported. The no-JavaScript fallback in the
+                   action row below stays generated-only: there the click *commits* the rename, and
+                   `POST /servers/{id}/roll-name` refuses a typed name — #207's rule where it actually
+                   applies. `hidden` until ui.js can answer the click; ui.js then removes the fallback
+                   form, leaving one control per card (#220). #}
+                <button type="button" class="btn-secondary roll-name" hidden
+                        data-roll-name data-target="server-name-{{ s.id }}"
+                        data-warning="server-name-warning-{{ s.id }}"
+                        data-endpoint="/servers/name-suggestion"
+                        title="Roll a fresh generated name into this box. Nothing changes until you save. This name is the server's public-id prefix, so saving a new one changes every model id clients address.">🎲 Regenerate name</button>
+                <p class="hint span-all roll-name-warning" id="server-name-warning-{{ s.id }}" hidden>
+                  This box is the server's <strong>public-id prefix</strong>. Renaming it changes
+                  every model id clients already have: <code>{{ s.name }}/&lt;model&gt;</code>
+                  becomes <code><span data-new-name>the new name</span>/&lt;model&gt;</code>.
+                  Request-log history keeps the id each request was made with. Save to apply it.
+                </p>
+                <small class="hint span-all">Type any slug you like, or roll a generated name with
+                  🎲 Regenerate name above and save it. Either way this box is the public-id prefix —
+                  <code>{{ s.name }}/&lt;model&gt;</code> is what clients address — so saving a new
+                  name changes every model id that points here, while the request log keeps the id
+                  each request was made with.</small>
                 {# #207: the label is decoration, so it is editable without the slug rule and
                    without a uniqueness check — and changing it never re-numbers a public id. #}
                 <label>Display name

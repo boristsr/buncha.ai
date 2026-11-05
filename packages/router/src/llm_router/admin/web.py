@@ -1921,9 +1921,11 @@ async def servers_roll_name(
     the action row posts here instead: rename immediately and state in the flash what just changed,
     the same way Delete server and Regenerate token report themselves.
 
-    A name the operator typed is never replaced (the #207 rule that a chosen name is theirs to
-    resolve): only a name of the generated shape is rollable, and anything else is an error that
-    points at the Name box.
+    A name the operator typed is never replaced **by this handler** (the #207 rule that a chosen name
+    is theirs to resolve): only a name of the generated shape is rollable, and anything else is an
+    error that points at the Name box. #346 widened the *dice* to every name, because that button only
+    fills the box and the operator still submits; this path renames on click, which is where #207's
+    rule belongs, so the asymmetry is deliberate rather than an oversight.
     """
     if user is None:
         return RedirectResponse("/login", status_code=303)
@@ -1934,8 +1936,10 @@ async def servers_roll_name(
     if not is_generated_name(server.name):
         return await _redirect(
             request, "/servers", category="error",
-            message=f"'{server.name}' is a name you chose, not a generated one. Type the new name "
-                    "in the Name box instead — Regenerate only rolls generated names.",
+            message=f"'{server.name}' is a name you chose, not a generated one. This button renames "
+                    "the server straight away, so it only rolls generated names. To keep the choice, "
+                    "use the 🎲 button in the Identity section: it fills the Name box, and nothing "
+                    "happens until you save.",
         )
     old = server.name
     server.name = await free_server_name(db)

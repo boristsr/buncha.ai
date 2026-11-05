@@ -103,7 +103,11 @@ KB = 1024
 # does and does not promise. That is the whole growth, and it is the knob itself rather than markup
 # around it, so the budget moves to 155 KB and nothing was shortened to fit.
 REVIEW_BUDGETS: dict[str, int] = {
-    "/servers": 152 * KB,  # #328: the cadence line now says a save re-probes, which is worth its bytes
+    "/servers": 163 * KB,  # #346: the roll-name dice moved onto every card, not only a generated
+    # name's, so each card now renders its public-id warning plus a new Name hint saying a slug may be
+    # typed or a name rolled, and the collapsed register section gained a line saying the Name box
+    # arrives pre-filled and 🎲 rolls another. Both are the copy this ticket asked for; nothing else
+    # grew, and the dice's own markup is unchanged.
     "/model-params": 139 * KB,
     "/model-costs": 56 * KB,
     "/settings": 171 * KB,  # #343: the Notifications card's copy rewrite — the switch's help now says
