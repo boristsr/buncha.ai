@@ -8,14 +8,31 @@
 {% block content %}
   <h1>Analytics</h1>
 
-  <p class="muted">
-    Window:
-    <a class="{{ 'active' if window == 1 else '' }}" href="/analytics?window=1">1h</a> ·
-    <a class="{{ 'active' if window == 24 else '' }}" href="/analytics?window=24">24h</a> ·
-    <a class="{{ 'active' if window == 168 else '' }}" href="/analytics?window=168">7d</a> ·
-    <a class="{{ 'active' if window == 720 else '' }}" href="/analytics?window=720">30d</a>
-    — last {{ window }} hour{{ 's' if window != 1 else '' }}{% if not user.is_admin %} for your requests and the servers you own{% endif %}.
-  </p>
+  {% if note %}
+    {# #351: a range the router could not honour is named rather than quietly replaced, so the
+       numbers on the page are never read as the answer to a question the page did not ask. #}
+    <div class="flash flash-warn" role="status">{{ note }}</div>
+  {% endif %}
+
+  {% if period %}
+    <p class="muted">
+      Period: <strong>{{ period }}</strong>{% if not user.is_admin %} — your requests and the
+      servers you own{% endif %}. Every figure below covers this fixed range, not a rolling window,
+      and where a column says &#8220;window&#8221; it means this period.
+      <a href="{{ range_url }}">Back to the last {{ window }} hours</a> ·
+      <a href="/requests?{{ view_query }}">These attempts, one row each</a>
+    </p>
+  {% else %}
+    <p class="muted">
+      Window:
+      <a class="{{ 'active' if window == 1 else '' }}" href="/analytics?window=1">1h</a> ·
+      <a class="{{ 'active' if window == 24 else '' }}" href="/analytics?window=24">24h</a> ·
+      <a class="{{ 'active' if window == 168 else '' }}" href="/analytics?window=168">7d</a> ·
+      <a class="{{ 'active' if window == 720 else '' }}" href="/analytics?window=720">30d</a>
+      — last {{ window }} hour{{ 's' if window != 1 else '' }}{% if not user.is_admin %} for your requests and the servers you own{% endif %}.
+      Click a bar below, or set a period under it, to read one fixed range instead.
+    </p>
+  {% endif %}
 
   <section class="stats">
     <div class="stat"><span class="stat-value">{{ stats.total | nsep }}</span><span class="stat-label">Requests</span></div>
@@ -36,32 +53,66 @@
   <h2>Requests over time</h2>
   {% if series %}
     {% set max_count = series | map(attribute='count') | max %}
+    {% set bucket_word = 'hour' if bucket_hours == 1 else (bucket_hours ~ ' hours') %}
     <div class="chart">
       {% for b in series %}
-        <div class="bar-col" data-utc="{{ b.bucket | iso_utc }}" data-suffix="{{ b.count | nsep }} req, {{ b.errors | nsep }} err, {{ b.unsupported | nsep }} no-route" title="{{ b.bucket.strftime('%Y-%m-%d %H:%M') }} — {{ b.count | nsep }} req, {{ b.errors | nsep }} err, {{ b.unsupported | nsep }} no-route">
+        {# #351: the bar is the question it answers — this page again, over only the bucket the bar
+           is drawn for. Its href carries its own bounds in the same UTC shape the tooltip prints,
+           so a click re-reads every table here over that bucket and the figures agree with it. #}
+        <a class="bar-col" href="{{ b.href }}" data-utc="{{ b.bucket | iso_utc }}" data-suffix="{{ b.count | nsep }} req, {{ b.errors | nsep }} err, {{ b.unsupported | nsep }} no-route" title="{{ b.bucket.strftime('%Y-%m-%d %H:%M') }} — {{ b.count | nsep }} req, {{ b.errors | nsep }} err, {{ b.unsupported | nsep }} no-route">
           <div class="bar-gap" style="height: {{ (b.unsupported / max_count * 100) if max_count else 0 }}%"></div>
           <div class="bar-err" style="height: {{ (b.errors / max_count * 100) if max_count else 0 }}%"></div>
           <div class="bar-ok" style="height: {{ ((b.count - b.errors - b.unsupported) / max_count * 100) if max_count else 0 }}%"></div>
-        </div>
+        </a>
       {% endfor %}
     </div>
     <p class="muted chart-legend">
-      Each bar is one hour (green = served, red = faults, amber = attempts an engine answered
-      &#8220;no such route&#8221; to — a capability gap the router failed over, not a failure of that
-      server (#234)). Peak: {{ max_count | nsep }} req/hour.
+      Each bar covers one {{ bucket_word }} (green = served, red = faults, amber = attempts an engine
+      answered &#8220;no such route&#8221; to — a capability gap the router failed over, not a failure
+      of that server (#234)). Peak: {{ max_count | nsep }} req per {{ bucket_word }}. Click a bar to
+      read this page for that {{ bucket_word }} alone.
     </p>
+    <form method="get" class="card period-form">
+      <label>From (UTC)
+        <input name="from" placeholder="{{ series[0].bucket.strftime('%Y-%m-%dT%H:%M') }}"
+               value="{{ request.query_params.get('from') or '' }}">
+      </label>
+      <label>To (UTC)
+        <input name="to" placeholder="now" value="{{ request.query_params.get('to') or '' }}">
+      </label>
+      <button type="submit">Apply period</button>
+      <small class="hint">
+        Both bounds are UTC instants like <code>2026-11-05T13:00</code> — the ledger's clock, not your
+        browser's. Leave <code>to</code> empty to run to now. Widening <code>from</code> to
+        <code>00:00</code> is how you read the whole day a bar belongs to; a range the router cannot
+        honour falls back to the window above and says so. A period longer than two days charts one
+        bar per day instead of per hour, so a week stays legible.
+      </small>
+    </form>
   {% else %}
-    <p class="muted">No requests in this window.</p>
+    <p class="muted">No requests {{ period_in }}.</p>
+    <form method="get" class="card period-form">
+      <label>From (UTC) <input name="from" placeholder="2026-11-05T00:00"></label>
+      <label>To (UTC) <input name="to" placeholder="now"></label>
+      <button type="submit">Apply period</button>
+      <small class="hint">
+        Nothing was logged there, which is an answer and not an error. UTC instants like
+        <code>2026-11-05T00:00</code>; <code>to</code> empty runs to now.
+      </small>
+    </form>
   {% endif %}
 
   {# #204: the shared per-server component. This used to be two tables — "By server"
      (requests / errors / avg latency) and "Routing by server" (requests / pin / warm / TTFT /
      decode tok/s) — which quoted a server's request count twice with different accompanying
      numbers and never showed its tokens. One table, one vocabulary, window in every label. #}
-  <h2>Per-server stats <span class="muted">· last {{ window }} hour{{ 's' if window != 1 else '' }}</span></h2>
+  <h2>Per-server stats <span class="muted">{{ period_scope }}</span></h2>
   {% if server_rows %}
-    {{ stats_table(server_rows, window, speed_min_samples, speed_min_text_tokens) }}
-    {{ stats_legend(window, speed_min_samples, speed_min_text_tokens) }}
+    {# The component is told the *absolute* range, never the window phrase: with no period it
+       renders its `(<N> h)` labels exactly as the Dashboard and Servers pages do, and only a real
+       range replaces them (#351). #}
+    {{ stats_table(server_rows, window, speed_min_samples, speed_min_text_tokens, period=period or '') }}
+    {{ stats_legend(window, speed_min_samples, speed_min_text_tokens, period=period or '') }}
   {% else %}
     <p class="muted">No servers you can access.</p>
   {% endif %}
@@ -195,7 +246,7 @@
       </tbody>
     </table>
   {% else %}
-    <p class="muted">No failed requests in this window.</p>
+    <p class="muted">No failed requests {{ period_in }}.</p>
   {% endif %}
 
   <h2>Refusals by model</h2>
@@ -230,7 +281,7 @@
       </tbody>
     </table>
   {% else %}
-    <p class="muted">No out-of-queue refusals in this window.</p>
+    <p class="muted">No out-of-queue refusals {{ period_in }}.</p>
   {% endif %}
 
   <h2>Routing effectiveness</h2>
@@ -265,7 +316,7 @@
      TTFT, decode ms, decode tok/s) now lives in the unified "Per-server stats" table above —
      same fields, same vocabulary, one set of numbers instead of two. #}
 
-  <h2>Routing by model <span class="muted">· last {{ window }} hour{{ 's' if window != 1 else '' }}</span></h2>
+  <h2>Routing by model <span class="muted">{{ period_scope }}</span></h2>
   {% if routing_models %}
     <table class="data">
       <thead><tr>

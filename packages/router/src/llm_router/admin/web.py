@@ -6,7 +6,7 @@ import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, NamedTuple
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 import jinja2
 from fastapi import APIRouter, Depends, Form, Query, Request
@@ -1078,6 +1078,135 @@ async def dashboard(
     )
 
 
+# --------------------------------------------------------------------------- analytics period (#351)
+# An absolute period uses the bounds this page's timestamps print (#40's `iso_utc`), so a chart
+# bar's own link is a copy of what its tooltip already said. The ceiling is the ledger's own
+# (`analytics.MAX_PERIOD_HOURS`), shared with the REST surface so the two cannot drift.
+# Buckets stay hourly while a period is something a bar can name; past two days 24 bars would be
+# one-per-hour over a week and the chart would say nothing, so the bucket becomes a day.
+_BUCKET_HOURS = 24
+
+
+def _as_utc(value: datetime) -> datetime:
+    """Put a stamp on the ledger's clock: a naive value is UTC here, as `iso_utc` assumes (#40).
+
+    Only needed on the way out — a chart bucket comes back from SQLite without an offset, and the
+    bounds a page prints must be the bounds it queried with. Inbound bounds are normalized by
+    `analytics.parse_period_bound`.
+    """
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
+def _utc_stamp(value: datetime) -> str:
+    """A period bound in the shape `?from=&to=` accepts: minute precision, no offset (#351).
+
+    Deliberately not `iso_utc`: that filter's explicit `+00:00` would arrive in a query string as a
+    `+`, which decodes to a space and then fails to parse — the bug #351's links must not have.
+    """
+    return _as_utc(value).strftime("%Y-%m-%dT%H:%M")
+
+
+def _period(request: Request) -> tuple[datetime | None, datetime | None, str | None]:
+    """Resolve `?from=&to=` into a fixed period, or None for the page's rolling window.
+
+    Bounds are parsed by `analytics.parse_period_bound`, so a stamp with no offset is UTC — the
+    clock the ledger is written on — an explicit offset is honoured, and a bare date means that day
+    from midnight. `to` defaults to now, so `?from=` alone means "since this instant".
+
+    A range the router cannot honour is not an error page and not a silent substitution: it falls
+    back to the window the links offer and returns a note naming the value that was rejected,
+    because #229's rule is that a filter says what it fell back to instead of quietly reading the
+    whole fleet and looking like it answered the question.
+    """
+    raw_from = (request.query_params.get("from") or "").strip()
+    raw_to = (request.query_params.get("to") or "").strip()
+    if not raw_from and not raw_to:
+        return None, None, None
+    fallback = "showing the rolling window instead"
+    try:
+        start = analytics.parse_period_bound(raw_from) if raw_from else None
+        end = analytics.parse_period_bound(raw_to) if raw_to else None
+    except ValueError:
+        named = raw_from or raw_to
+        return None, None, (
+            f"`{'from' if raw_from else 'to'}={named}` is not a UTC instant like "
+            f"`2026-11-05T13:00` — {fallback}."
+        )
+    if start is None:
+        return None, None, f"`to={raw_to}` names an end without a start — {fallback}."
+    if end is not None and end <= start:
+        return None, None, (
+            f"`to` is at or before `from`, so the range names no period — {fallback}."
+        )
+    if end is None:
+        end = utcnow()
+    if (end - start) > timedelta(hours=analytics.MAX_PERIOD_HOURS):
+        return None, None, (
+            f"that range spans {(end - start) / timedelta(hours=1):.0f} h, past the "
+            f"{analytics.MAX_PERIOD_HOURS // 24} days this page reads the ledger over — "
+            f"{fallback}."
+        )
+    return start, end, None
+
+
+def _period_label(since: datetime, until: datetime | None) -> str | None:
+    """The fixed period in words, or None when the page is reading a rolling window.
+
+    Printed in UTC whatever offset the caller supplied, because that is the clock the ledger
+    writes and the bars are bucketed on: a label in the viewer's local time would name bounds the
+    link on the page does not carry.
+    """
+    if until is None:
+        return None
+    start, end = _period_bounds(since, until)
+    return f"{start} to {end} UTC"
+
+
+def _period_bounds(since: datetime, until: datetime) -> tuple[str, str]:
+    """The period's ends as readable UTC stamps, with the `T` out of the way."""
+    return (_utc_stamp(since).replace("T", " "), _utc_stamp(until).replace("T", " "))
+
+
+def _period_scope(since: datetime, until: datetime | None, window: int) -> str:
+    """What a heading says its figures cover (#351): the period read, or the window standing in."""
+    label = _period_label(since, until)
+    if label is not None:
+        return f"· {label}"
+    return f"· last {window} hour{'s' if window != 1 else ''}"
+
+
+def _period_in(since: datetime, until: datetime | None, window: int) -> str:
+    """The same period phrased for a sentence: "in the last 24 hours" / "between A and B UTC"."""
+    if until is None:
+        return f"in the last {window} hour{'s' if window != 1 else ''}"
+    start, end = _period_bounds(since, until)
+    return f"between {start} and {end} UTC"
+
+
+def _bucket_hours(since: datetime, until: datetime | None) -> int:
+    """Bar size for the chart (#351): hourly while a bar can name its period, daily beyond two days.
+
+    A week read hourly would be 168 bars in a 170-pixel chart, so past two days one bar becomes a
+    day — and then clicking a bar asks for a day, which is the "see that day's stats" the operator
+    asked for in the first place.
+    """
+    if until is None or (until - since) <= timedelta(days=2):
+        return 1
+    return _BUCKET_HOURS
+
+
+def _bounds_query(since: datetime, until: datetime | None, window: int) -> str:
+    """A query string asking again for what was just read: the period, or the window behind it.
+
+    Every in-page link that keeps the reader on the same data goes through this, so a View toggle
+    or a second page cannot quietly drop the range and answer a different question (#351). The
+    colon stays readable — `quote_via=quote` keeps `:` and a stamp has no space or `+` in it.
+    """
+    if until is None:
+        return urlencode({"window": window})
+    return urlencode({"from": _utc_stamp(since), "to": _utc_stamp(until)}, quote_via=quote, safe=":")
+
+
 # --------------------------------------------------------------------------- analytics
 @router.get("/analytics")
 async def analytics_page(
@@ -1089,27 +1218,45 @@ async def analytics_page(
     if user is None:
         return RedirectResponse("/login", status_code=303)
     window = max(1, min(window, 24 * 30))  # clamp the window to 1 hour .. 30 days
-    since = utcnow() - timedelta(hours=window)
+    # #351: `?from=&to=` replaces that rolling window with one fixed period, and then every figure
+    # on this page — tiles, bars, per-server table, every breakdown — is read over it together. A
+    # bar links here, so clicking a bucket is asking the same question with that bucket's bounds.
+    start, until, note = _period(request)
+    since = start or utcnow() - timedelta(hours=window)
     scope = None if user.is_admin else user.id
-    stats = await analytics.summary(db, since=since, user_id=scope)
-    series = await analytics.usage_over_time(db, since=since, user_id=scope)
-    by_model = await analytics.usage_by_model(db, since=since, user_id=scope)
-    by_user = await analytics.usage_by_user(db, since=since, user_id=scope)
-    by_key = await analytics.usage_by_key(db, since=since, user_id=scope)
-    routing = await analytics.routing_report(db, since=since, user_id=scope)
-    routing_models = await analytics.routing_by_model(db, since=since, user_id=scope)
+    stats = await analytics.summary(db, since=since, until=until, user_id=scope)
+    series = await analytics.usage_over_time(
+        db, since=since, until=until, user_id=scope, bucket_hours=_bucket_hours(since, until)
+    )
+    by_model = await analytics.usage_by_model(db, since=since, until=until, user_id=scope)
+    by_user = await analytics.usage_by_user(db, since=since, until=until, user_id=scope)
+    by_key = await analytics.usage_by_key(db, since=since, until=until, user_id=scope)
+    routing = await analytics.routing_report(db, since=since, until=until, user_id=scope)
+    routing_models = await analytics.routing_by_model(db, since=since, until=until, user_id=scope)
     # #204: the same per-server stat set the dashboard and the Servers page render — the page's
     # own selectable window is what it measures, and the component puts that window in every label.
     # `usage_by_server` and `routing_by_server` stay on the REST surface for agents, but the page
     # no longer splits one server across two tables with different vocabularies.
     server_rows = await analytics.server_rollup(
-        db, since=since, user_id=user.id, is_admin=user.is_admin, min_samples=_SPEED_MIN_SAMPLES
+        db, since=since, until=until, user_id=user.id, is_admin=user.is_admin,
+        min_samples=_SPEED_MIN_SAMPLES,
     )
     # #125: failure breakdown by error class over the same window as every other table here.
-    error_classes = await analytics.errors_by_class(db, since=since, user_id=scope)
+    error_classes = await analytics.errors_by_class(db, since=since, until=until, user_id=scope)
     # #133: out-of-queue refusals per model/profile — the refusal rate the error timeline
     # motivates but cannot attribute by itself.
-    refusals = await analytics.refusals_by_model(db, since=since, user_id=scope)
+    refusals = await analytics.refusals_by_model(db, since=since, until=until, user_id=scope)
+    bucket_hours = _bucket_hours(since, until)
+    # #351: a bar becomes the question it answers. Each link carries its own bucket's bounds in the
+    # same UTC shape the period label prints, so clicking the 13:00 bar re-reads the whole page over
+    # 13:00 to 14:00 and every figure on it agrees with what the bar was showing.
+    for b in series:
+        bounds = {
+            "from": _utc_stamp(b["bucket"]),
+            "to": _utc_stamp(b["bucket"] + timedelta(hours=bucket_hours)),
+        }
+        b["href"] = f"/analytics?{urlencode(bounds, quote_via=quote, safe=':')}"
+    period = _period_label(since, until)
     return render(
         request, "analytics.html", user=user, window=window,
         stats=stats, series=series, by_model=by_model, by_user=by_user, by_key=by_key,
@@ -1117,6 +1264,11 @@ async def analytics_page(
         server_rows=server_rows, speed_min_samples=_SPEED_MIN_SAMPLES,
         speed_min_text_tokens=analytics.SPEED_MIN_TEXT_TOKENS,
         error_classes=error_classes, refusals=refusals,
+        bucket_hours=bucket_hours, period=period, note=note,
+        period_scope=_period_scope(since, until, window),
+        period_in=_period_in(since, until, window),
+        view_query=_bounds_query(since, until, window),
+        range_url=f"/analytics?{urlencode({'window': window})}" if period else None,
     )
 
 
@@ -1132,14 +1284,21 @@ async def requests_page(
     if user is None:
         return RedirectResponse("/login", status_code=303)
     window = max(1, min(window, 24 * 30))
-    since = utcnow() - timedelta(hours=window)
+    # #351: the same period the Analytics bars link to, so the attempts listed here are the ones
+    # the bar the operator clicked counted — the page used to be pinned to "last N hours" alone.
+    start, until, note = _period(request)
+    since = start or utcnow() - timedelta(hours=window)
     scope = None if user.is_admin else user.id
     requests = await analytics.recent_requests(
-        db, since=since, user_id=scope, limit=100, errors_only=errors_only
+        db, since=since, until=until, user_id=scope, limit=100, errors_only=errors_only
     )
+    period = _period_label(since, until)
     return render(
         request, "requests.html", user=user, window=window, requests=requests,
-        errors_only=errors_only,
+        errors_only=errors_only, period=period, note=note,
+        period_in=_period_in(since, until, window),
+        view_query=_bounds_query(since, until, window),
+        range_url=f"/requests?{urlencode({'window': window})}" if period else None,
     )
 
 

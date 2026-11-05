@@ -1737,6 +1737,31 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   row, `disable_label`/`disable_note` being `null` while the server is enabled. See §4.4f for the
   rule (`analytics.sees_server_detail()`, owner-or-admin), the
   withheld field list, and what a grantee keeps.
+- **A fixed period instead of a look-back** (#351): every windowed route above also takes `from` and
+  `to`, absolute bounds written as UTC instants — `2026-11-05T13:00`, `2026-11-05T13:00:00+00:00`, or a
+  bare `2026-11-05` for that day from midnight. A stamp carrying no offset is read as UTC, because that
+  is the clock the ledger is written on; an offset is honoured and converted. `to` may be omitted, so
+  `from` alone means "from that instant until now". The interval is **half-open**, `[from, to)`, which
+  is what lets two periods that meet at one instant chart the same rows without counting the row on
+  that boundary twice. A pair that cannot be parsed, that ends at or before its start, or that spans
+  more than the 30 days `window` is clamped to, answers **422** naming the offending value: these
+  routes are driven by programs that build a report on the answer, and quietly widening the period to
+  the default window is how such a report goes wrong without anybody noticing. `/live`, `/queue` and
+  `/dashboard` are snapshots of the present and take neither bound, and `/thrash` keeps its look-back
+  because its verdict is mined from conversation telemetry rather than counted over a period a caller
+  names. `timeseries` additionally takes `bucket_hours` (`0` is the default): one bar per hour while a
+  period is short enough for that, one bar per day past two days, so a week stays readable.
+- **The Analytics and Requests pages take the same bounds, and answer a bad pair differently** (#351):
+  a page cannot 422 at an operator, so a range it cannot honour falls back to the rolling window it
+  offers as links **and says so** — a visible note names the value that was rejected, which is #229's
+  rule that a filter states its fallback instead of reading the whole fleet and looking like it
+  answered the question asked. Each chart bar on the Analytics page is a link to the bucket it is
+  drawn for, so clicking the 13:00 bar re-reads every tile, table and breakdown over 13:00 to 14:00
+  UTC; past two days a bar is a whole day, and clicking it reads that day. While a fixed period
+  stands, every label that would have printed an hour count prints the bounds instead, because a
+  duration in a column header would quote a number the page did not measure (#204/#216's rule that a
+  label states the period its figures cover). The period survives the page's own links — the Errors-only
+  toggle and the Requests page both keep the bounds rather than slipping back to a window.
 - `GET /admin/api/v1/analytics/queue` — **who is waiting right now, for which model (#314)**. A live
   snapshot of the admission queues rather than history: `{"total_waiting": n, "models": [{"model",
   "waiting", "oldest_wait_s", "servers": [{"id", "name", "display_name", "waiting",

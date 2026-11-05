@@ -8,12 +8,20 @@ masked rather than hidden (#206) — the figures stay, the account and key behin
 
 A ``window`` query parameter selects the look-back: 1h/24h/7d/30d, or a raw number of hours
 clamped to 1 hour .. 30 days. An unrecognised value is not an error — it falls back to 24 hours.
+
+``from`` and ``to`` (#351) replace that look-back with one absolute period, in the same UTC bounds
+the analytics page links its chart bars with — a caller can ask for exactly the bucket a bar showed.
+A malformed or inverted pair is a **422**, not a fallback: these endpoints are driven by programs,
+and answering a different question than the one asked is how a report built on the answer goes
+wrong. With ``from`` alone the period runs to now. Reads that take neither are ``/live``, ``/queue``
+and ``/dashboard``, which are snapshots of the present rather than a period, and ``/thrash``, whose
+verdict is mined from conversation telemetry over its look-back.
 """
 from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..auth.deps import require_user
@@ -37,6 +45,58 @@ def _since(window: str) -> datetime:
     return utcnow() - timedelta(hours=hours)
 
 
+_FROM_DOC = (
+    "Absolute period start as a UTC instant (2026-11-05T13:00, or a bare date for that day at "
+    "midnight). Replaces `window`; `to` or now closes it."
+)
+_TO_DOC = "Absolute period end, same shape; omitted means now."
+
+
+def _range(window: str, frm: str | None, to: str | None) -> tuple[datetime, datetime | None]:
+    """The period a read covers: an absolute `from`/`to` pair (#351), else the rolling `window`.
+
+    Bounds go through `analytics.parse_period_bound`, so a stamp with no offset is UTC — the clock
+    the ledger is written on — and an explicit offset is honoured. A pair that cannot be parsed, or
+    that ends at or before its start, or spans more than the 30 days the window clamp allows, is a
+    422 naming the offending value: the SSR pages fall back to their window and say so, but an
+    agent driving this API has to be told its question was not answered.
+    """
+    if frm is None and to is None:
+        return _since(window), None
+    try:
+        start = analytics.parse_period_bound(frm) if frm else None
+        end = analytics.parse_period_bound(to) if to else None
+    except ValueError as exc:
+        named = frm if frm else to
+        raise HTTPException(
+            status_code=422, detail=f"invalid period bound '{named}': expected a UTC instant "
+            "like 2026-11-05T13:00"
+        ) from exc
+    if start is None:
+        raise HTTPException(status_code=422, detail="'to' needs a 'from' to bound the period")
+    if end is not None and end <= start:
+        raise HTTPException(
+            status_code=422, detail="'to' must be after 'from': the period names no range"
+        )
+    if end is None:
+        end = utcnow()
+    if (end - start) > timedelta(hours=analytics.MAX_PERIOD_HOURS):
+        raise HTTPException(
+            status_code=422,
+            detail=f"period spans more than {analytics.MAX_PERIOD_HOURS} hours",
+        )
+    return start, end
+
+
+def _bucket_hours(since: datetime, until: datetime | None, requested: int) -> int:
+    """Bar size for `/timeseries`: the caller's, else hourly unless the period runs past two days."""
+    if requested:
+        return requested
+    if until is None or (until - since) <= timedelta(days=2):
+        return 1
+    return 24
+
+
 def _scope(user: User) -> int | None:
     return None if user.is_admin else user.id
 
@@ -44,42 +104,64 @@ def _scope(user: User) -> int | None:
 @router.get("/summary")
 async def get_summary(
     window: str = Query(default="24h"),
+    frm: str | None = Query(default=None, alias="from", description=_FROM_DOC),
+    to: str | None = Query(default=None, description=_TO_DOC),
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> dict:
-    return await analytics.summary(db, since=_since(window), user_id=_scope(user))
+    since, until = _range(window, frm, to)
+    return await analytics.summary(db, since=since, until=until, user_id=_scope(user))
 
 
 @router.get("/timeseries")
 async def get_timeseries(
     window: str = Query(default="24h"),
+    frm: str | None = Query(default=None, alias="from", description=_FROM_DOC),
+    to: str | None = Query(default=None, description=_TO_DOC),
+    bucket_hours: int = Query(
+        default=0, ge=0, le=168,
+        description="Bar size in hours; 0 means hourly, except a period over two days, which bars "
+                    "in days so a week stays readable (#351).",
+    ),
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> list[dict]:
-    return await analytics.usage_over_time(db, since=_since(window), user_id=_scope(user))
+    since, until = _range(window, frm, to)
+    return await analytics.usage_over_time(
+        db, since=since, until=until, user_id=_scope(user),
+        bucket_hours=_bucket_hours(since, until, bucket_hours),
+    )
 
 
 @router.get("/servers")
 async def get_servers(
     window: str = Query(default="24h"),
+    frm: str | None = Query(default=None, alias="from", description=_FROM_DOC),
+    to: str | None = Query(default=None, description=_TO_DOC),
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> list[dict]:
-    return await analytics.usage_by_server(db, since=_since(window), user_id=_scope(user))
+    since, until = _range(window, frm, to)
+    return await analytics.usage_by_server(db, since=since, until=until, user_id=_scope(user))
 
 
 @router.get("/models")
 async def get_models(
     window: str = Query(default="24h"),
+    frm: str | None = Query(default=None, alias="from", description=_FROM_DOC),
+    to: str | None = Query(default=None, description=_TO_DOC),
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> list[dict]:
-    return await analytics.usage_by_model(db, since=_since(window), user_id=_scope(user))
+    since, until = _range(window, frm, to)
+    return await analytics.usage_by_model(db, since=since, until=until, user_id=_scope(user))
 
 
 @router.get("/refusals")
 async def get_refusals(
     window: str = Query(default="24h"),
+    frm: str | None = Query(default=None, alias="from", description=_FROM_DOC),
+    to: str | None = Query(default=None, description=_TO_DOC),
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> list[dict]:
@@ -99,12 +181,15 @@ async def get_refusals(
     The #206 scope applies, but a refusal has no server to be owned, so the owned-server half of
     the scope can never match these rows: a non-admin sees only their own refusals.
     """
-    return await analytics.refusals_by_model(db, since=_since(window), user_id=_scope(user))
+    since, until = _range(window, frm, to)
+    return await analytics.refusals_by_model(db, since=since, until=until, user_id=_scope(user))
 
 
 @router.get("/users")
 async def get_users(
     window: str = Query(default="24h"),
+    frm: str | None = Query(default=None, alias="from", description=_FROM_DOC),
+    to: str | None = Query(default=None, description=_TO_DOC),
     limit: int = Query(default=20, ge=1, le=200),
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
@@ -121,12 +206,17 @@ async def get_users(
     is null and ``account_count`` is 0, because a request admitted with no credential belongs to no
     account — an owner still has to see it, since it ran on their engine.
     """
-    return await analytics.usage_by_user(db, since=_since(window), user_id=_scope(user), limit=limit)
+    since, until = _range(window, frm, to)
+    return await analytics.usage_by_user(
+        db, since=since, until=until, user_id=_scope(user), limit=limit
+    )
 
 
 @router.get("/keys")
 async def get_keys(
     window: str = Query(default="24h"),
+    frm: str | None = Query(default=None, alias="from", description=_FROM_DOC),
+    to: str | None = Query(default=None, description=_TO_DOC),
     limit: int = Query(default=20, ge=1, le=200),
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
@@ -143,7 +233,10 @@ async def get_keys(
     ``key_count`` is 0, because no key was ever presented — the owner sees the load without being
     told a key exists that isn't theirs.
     """
-    return await analytics.usage_by_key(db, since=_since(window), user_id=_scope(user), limit=limit)
+    since, until = _range(window, frm, to)
+    return await analytics.usage_by_key(
+        db, since=since, until=until, user_id=_scope(user), limit=limit
+    )
 
 
 @router.get("/live")
@@ -230,6 +323,8 @@ async def get_dashboard(
 @router.get("/routing")
 async def get_routing(
     window: str = Query(default="24h"),
+    frm: str | None = Query(default=None, alias="from", description=_FROM_DOC),
+    to: str | None = Query(default=None, description=_TO_DOC),
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> dict:
@@ -250,30 +345,43 @@ async def get_routing(
     floor (#216): a reply under 8 completion tokens contributes nothing, so a fleet of probe-shaped
     replies reports no rate rather than a scheduling number dressed up as throughput.
     """
-    return await analytics.routing_report(db, since=_since(window), user_id=_scope(user))
+    since, until = _range(window, frm, to)
+    return await analytics.routing_report(db, since=since, until=until, user_id=_scope(user))
 
 
 @router.get("/routing/servers")
 async def get_routing_servers(
     window: str = Query(default="24h"),
+    frm: str | None = Query(default=None, alias="from", description=_FROM_DOC),
+    to: str | None = Query(default=None, description=_TO_DOC),
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> list[dict]:
-    return await analytics.routing_by_server(db, since=_since(window), user_id=_scope(user))
+    since, until = _range(window, frm, to)
+    return await analytics.routing_by_server(
+        db, since=since, until=until, user_id=_scope(user)
+    )
 
 
 @router.get("/routing/models")
 async def get_routing_models(
     window: str = Query(default="24h"),
+    frm: str | None = Query(default=None, alias="from", description=_FROM_DOC),
+    to: str | None = Query(default=None, description=_TO_DOC),
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> list[dict]:
-    return await analytics.routing_by_model(db, since=_since(window), user_id=_scope(user))
+    since, until = _range(window, frm, to)
+    return await analytics.routing_by_model(
+        db, since=since, until=until, user_id=_scope(user)
+    )
 
 
 @router.get("/speed")
 async def get_speed(
     window: str = Query(default="24h"),
+    frm: str | None = Query(default=None, alias="from", description=_FROM_DOC),
+    to: str | None = Query(default=None, description=_TO_DOC),
     min_samples: int = Query(default=3, ge=1, le=100),
     min_text_tokens: int = Query(default=analytics.SPEED_MIN_TEXT_TOKENS, ge=1, le=1000),
     user: User = Depends(require_user),
@@ -299,8 +407,9 @@ async def get_speed(
     `/routing/models` groups by the name the client asked for — a virtual profile appears there and
     not here.
     """
+    since, until = _range(window, frm, to)
     return await analytics.speed_report(
-        db, since=_since(window), user_id=_scope(user), min_samples=min_samples,
+        db, since=since, until=until, user_id=_scope(user), min_samples=min_samples,
         min_text_tokens=min_text_tokens,
     )
 
@@ -349,6 +458,8 @@ async def get_thrash(
 @router.get("/requests")
 async def get_requests(
     window: str = Query(default="24h"),
+    frm: str | None = Query(default=None, alias="from", description=_FROM_DOC),
+    to: str | None = Query(default=None, description=_TO_DOC),
     limit: int = Query(default=50, ge=1, le=500),
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
@@ -400,4 +511,7 @@ async def get_requests(
     and it only ever rides a null-server row, so it cannot appear in a server-scoped listing another
     account owns.
     """
-    return await analytics.recent_requests(db, since=_since(window), user_id=_scope(user), limit=limit)
+    since, until = _range(window, frm, to)
+    return await analytics.recent_requests(
+        db, since=since, until=until, user_id=_scope(user), limit=limit
+    )

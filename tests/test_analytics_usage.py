@@ -3,9 +3,12 @@ verified against seeded RequestLog rows and the SSR / REST surfaces."""
 from __future__ import annotations
 
 import asyncio
+import html as html_lib
 import os
+import re
 import uuid
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
+from urllib.parse import quote, urlencode
 
 from fastapi.testclient import TestClient
 from sqlmodel import select
@@ -533,3 +536,422 @@ def test_analytics_rest_users_and_keys():
         assert keys.status_code == 200
         kbody = keys.json()
         assert {info["a1"], info["a2"], info["b1"]} <= {r["key_name"] for r in kbody}
+
+
+# --------------------------------------------------------------------------- absolute period (#351)
+# These rows live four and five days back, deliberately: every other test in this file writes its
+# rows at `utcnow()`, so an admin-scoped read of a far period is only this fixture's traffic. A
+# period that reaches "now" is therefore read through the owner's scope, which other tests' users
+# and servers cannot enter.
+
+
+def _stamp(value: datetime) -> str:
+    """The shape a period bound arrives in: minute precision, no offset (`2026-11-05T13:00`)."""
+    return value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M")
+
+
+def _tile(html: str, label: str) -> str:
+    """The value printed beside a stat label, so a test can read a tile instead of grepping it."""
+    found = re.search(
+        rf'<span class="stat-value">([^<]*)</span><span class="stat-label">{re.escape(label)}</span>',
+        html,
+    )
+    assert found, f"{label} tile missing from the served markup"
+    return found.group(1)
+
+
+def _login_as(client: TestClient, username: str) -> None:
+    client.get("/login")
+    token = client.cookies.get("lr_csrf")
+    r = client.post(
+        "/login", data={"username": username, "password": "passw0rd123", "csrf_token": token},
+        follow_redirects=False,
+    )
+    assert r.status_code == 303
+
+
+_PERIOD_FIXTURE: dict | None = None
+
+
+def _seed_period() -> dict:
+    """Rows pinned to fixed UTC instants on two days, so a period can name exactly one of them.
+
+    Seeded once and shared: every test here reads the same six rows, so a count is the same number
+    on every page, and re-seeding per test would multiply each bucket by the number of tests that
+    asked for it. The rows are never mutated, so sharing them costs nothing.
+
+    The anchor is a whole hour four days back, and the first day is 26 h before that: a bucket
+    boundary then lands on a whole hour, both days sit far from `utcnow()` so no other test's rows
+    fall inside a period here, and both are well inside the ledger's 30 days.
+
+      DAY_A-26h  model mA  owner  on S      200
+      DAY_A      model mA  guest  on S      500 upstream_5xx  (the owner sees this, masked (#206))
+      DAY_A      model mA  guest  elsewhere 200              (the owner must never see this)
+      HOUR_B     model mB  owner  on S      200
+      HOUR_B     model mB  owner  on S      200
+      HOUR_B     model mB  guest  on S      404 unsupported_endpoint (a route gap, not a fault (#234))
+
+    HOUR_B's hour therefore holds 3 attempts (0 faults, 1 gap) and DAY_A's hour holds 3 attempts
+    (1 fault, 0 gaps).
+    """
+    global _PERIOD_FIXTURE
+    if _PERIOD_FIXTURE is not None:
+        # conftest's per-test cleanup tombstones every active server so fixed names never collide
+        # (#148), which would leave this fixture's engine out of the fleet for the next test. Put it
+        # back: the rows below still point at it, so the per-server table has a live server to show.
+        async def _revive() -> None:
+            factory = get_session_factory()
+            async with factory() as session:
+                srv = await session.get(Server, _PERIOD_FIXTURE["server_id"])
+                if srv is not None and srv.deleted_at is not None:
+                    srv.deleted_at = None
+                    session.add(srv)
+                    await session.commit()
+
+        asyncio.run(_revive())
+        return _PERIOD_FIXTURE
+
+    tag = uuid.uuid4().hex[:10]
+    owner, guest = f"powner-{tag}", f"pguest-{tag}"
+    model_a, model_b = f"period-a-{tag}", f"period-b-{tag}"
+    anchor = utcnow().replace(hour=3, minute=0, second=0, microsecond=0, tzinfo=UTC) \
+        - timedelta(days=4)
+    day_a = anchor - timedelta(hours=26)
+    hour_b = anchor - timedelta(hours=2)
+    info: dict = {}
+
+    async def _go() -> None:
+        engine = get_engine()
+        async with engine.begin() as conn:
+            await conn.run_sync(models.SQLModel.metadata.create_all)
+        factory = get_session_factory()
+        async with factory() as session:
+            u_o = User(username=owner, password_hash=hash_password("passw0rd123"), is_admin=False)
+            u_g = User(username=guest, password_hash=hash_password("passw0rd123"), is_admin=False)
+            session.add_all([u_o, u_g])
+            await session.commit()
+            await session.refresh(u_o)
+            await session.refresh(u_g)
+
+            srv = Server(owner_id=u_o.id, name=f"per-{tag}", connect_mode=ConnectMode.direct,
+                         engine_url="http://127.0.0.1:1")
+            session.add(srv)
+            await session.commit()
+            await session.refresh(srv)
+
+            k_o = ClientKey(user_id=u_o.id, name=f"per-owner-{tag}",
+                            key_hash=hash_token(generate_client_key()), key_prefix="sk-lr-per")
+            k_g = ClientKey(user_id=u_g.id, name=f"per-guest-{tag}",
+                            key_hash=hash_token(generate_client_key()), key_prefix="sk-lr-per")
+            session.add_all([k_o, k_g])
+            await session.commit()
+            await session.refresh(k_o)
+            await session.refresh(k_g)
+
+            def log(ts, user_id, key_id, server_id, model, status, cls=None) -> RequestLog:
+                return RequestLog(
+                    ts=ts, model_requested=model, model_resolved=model, user_id=user_id,
+                    key_id=key_id, server_id=server_id, status=status, error_class=cls,
+                    latency_ms=100, ttft_ms=50, prompt_tokens=10, completion_tokens=20,
+                )
+
+            session.add_all([
+                log(day_a, u_o.id, k_o.id, srv.id, model_a, 200),
+                log(day_a, u_g.id, k_g.id, srv.id, model_a, 500, "upstream_5xx"),
+                log(day_a, u_g.id, k_g.id, None, model_a, 200),
+                log(hour_b, u_o.id, k_o.id, srv.id, model_b, 200),
+                log(hour_b, u_o.id, k_o.id, srv.id, model_b, 200),
+                log(hour_b, u_g.id, k_g.id, srv.id, model_b, 404, "unsupported_endpoint"),
+            ])
+            await session.commit()
+            info.update(
+                owner=owner, guest=guest, model_a=model_a, model_b=model_b, owner_id=u_o.id,
+                server_id=srv.id, day_a=day_a, hour_b=hour_b,
+            )
+
+    asyncio.run(_go())
+    _PERIOD_FIXTURE = info
+    return info
+
+
+def _bounds(start: datetime, end: datetime) -> str:
+    """A `?from=&to=` pair, in the same encoding the page's own links use."""
+    return urlencode({"from": _stamp(start), "to": _stamp(end)}, quote_via=quote, safe=":")
+
+
+def test_analytics_reads_a_period_the_caller_names():
+    """A named period is the half-open `[from, to)`: every read agrees, and rows outside are gone.
+
+    #234's split is asserted alongside it on purpose — a period must keep the vocabulary a rolling
+    window uses (faults apart from route gaps), not quietly re-bucket it.
+    """
+    info = _seed_period()
+    day_a, hour_b = info["day_a"], info["hour_b"]
+    hour = timedelta(hours=1)
+    narrow = (hour_b - hour, hour_b + hour)
+    wide = (day_a - hour, day_a + hour)
+
+    stats_b = _run(lambda s: analytics.summary(s, since=narrow[0], until=narrow[1]))
+    assert (stats_b["total"], stats_b["errors"], stats_b["unsupported"]) == (3, 0, 1)
+    stats_a = _run(lambda s: analytics.summary(s, since=wide[0], until=wide[1]))
+    assert (stats_a["total"], stats_a["errors"], stats_a["unsupported"]) == (3, 1, 0)
+
+    # Every grouping reads the same range: the tables on one page cannot cover different periods.
+    models = _run(lambda s: analytics.usage_by_model(
+        s, since=narrow[0], until=narrow[1], limit=1000))
+    assert {r["model"]: r["count"] for r in models if r["model"] == info["model_b"]} == {
+        info["model_b"]: 3
+    }
+    keys = _run(lambda s: analytics.usage_by_key(
+        s, since=narrow[0], until=narrow[1], limit=1000))
+    assert sum(r["count"] for r in keys) == 3
+    users = _run(lambda s: analytics.usage_by_user(
+        s, since=wide[0], until=wide[1], limit=1000))
+    assert sum(r["count"] for r in users) == 3
+    fleet = _run(lambda s: analytics.routing_report(s, since=wide[0], until=wide[1]))
+    assert fleet["requests"] == 3 and fleet["errors"] == 1 and fleet["unsupported"] == 0
+    per_server = _run(lambda s: analytics.routing_by_server(
+        s, since=narrow[0], until=narrow[1], limit=1000))
+    row = next(x for x in per_server if x["server_id"] == info["server_id"])
+    assert (row["requests"], row["errors"], row["unsupported"]) == (3, 0, 1)
+    series = _run(lambda s: analytics.usage_over_time(
+        s, since=narrow[0], until=narrow[1]))
+    assert [b["bucket"] for b in series] == [hour_b] and series[0]["count"] == 3
+    # The exclusive end is what keeps two adjacent periods from counting a boundary row twice: the
+    # hour *before* the bucket is empty, and the bucket's own hour holds all three.
+    before = _run(lambda s: analytics.usage_over_time(s, since=hour_b - hour, until=hour_b))
+    assert before == []
+    own = _run(lambda s: analytics.usage_over_time(s, since=hour_b, until=hour_b + hour))
+    assert [b["bucket"] for b in own] == [hour_b] and own[0]["count"] == 3
+    failed = _run(lambda s: analytics.errors_by_class(s, since=wide[0], until=wide[1]))
+    assert {r["error_class"] for r in failed} == {"upstream_5xx"}
+    listed = _run(lambda s: analytics.recent_requests(
+        s, since=narrow[0], until=narrow[1], limit=100))
+    assert len(listed) == 3 and {r["model"] for r in listed} == {info["model_b"]}
+
+
+def test_analytics_bar_links_the_period_it_charts():
+    """Clicking a bar asks this page the question the bar already answers (#351).
+
+    A bar's href is the bucket it is drawn for, and re-reading the page over those bounds yields
+    that bucket's own counts on every tile — chart and tables are then one measurement, not two.
+    """
+    info = _seed_period()
+    hour = timedelta(hours=1)
+    day_a, hour_b = info["day_a"], info["hour_b"]
+    with TestClient(app) as c:
+        _login(c)
+        # 27 h of hourly bars: both seeded days, and nothing else in the ledger.
+        page = c.get(f"/analytics?{_bounds(day_a - hour, hour_b + hour)}")
+        assert page.status_code == 200
+        hrefs = [
+            html_lib.unescape(m)
+            for m in re.findall(r'href="(/analytics\?from=[^"&]+&amp;to=[^"&]+)"', page.text)
+        ]
+        assert len(hrefs) == 2, "one bar per bucket, each linked to its own bounds"
+        target = next(h for h in hrefs if f"from={_stamp(hour_b)}" in h)
+        clicked = c.get(target)
+        assert clicked.status_code == 200
+        body = clicked.text
+        assert (
+            f"Period: <strong>{_stamp(hour_b).replace('T', ' ')} to "
+            f"{_stamp(hour_b + hour).replace('T', ' ')} UTC</strong>" in body
+        )
+        assert _tile(body, "Requests") == "3"
+        assert _tile(body, "Errors") == "0"
+        assert _tile(body, "Unsupported routes") == "1"
+        # Only that bucket's model survives the range, and the tile counts are the bar's height.
+        assert info["model_b"] in body and info["model_a"] not in body
+        # A period is carried into the request log rather than dropped for a rolling window.
+        # Jinja escapes the query it is handed, so the served href carries `&amp;` between bounds.
+        assert f"/requests?{_bounds(hour_b, hour_b + hour).replace('&', '&amp;')}" in body
+
+
+def test_a_period_over_two_days_charts_one_bar_per_day():
+    """Past two days hourly bars say nothing, so a bar becomes a day — and clicking it reads a day.
+
+    #351's affordance is only honest while a bar can name its span, so the legend has to say which
+    of the two the page is drawing.
+    """
+    info = _seed_period()
+    with TestClient(app) as c:
+        _login(c)
+        hourly = c.get(f"/analytics?{_bounds(info['day_a'] - timedelta(hours=1), info['day_a'] + timedelta(hours=1))}").text
+        assert "Each bar covers one hour" in hourly
+        assert "req per hour" in hourly
+
+        daily = c.get(f"/analytics?{_bounds(info['day_a'] - timedelta(hours=25), info['hour_b'] + timedelta(hours=1))}").text
+        assert "Each bar covers one 24 hours" in daily
+        assert "req per 24 hours" in daily
+        assert "Each bar covers one hour" not in daily
+        assert len(re.findall(r'href="/analytics\?from=', daily)) == 2, "one bar per day"
+        # A day bar's link is a day long, which is how "see that day's stats" is asked.
+        day_links = re.findall(r'href="(/analytics\?from=[^"&]+&amp;to=[^"&]+)"', daily)
+        assert day_links and all("T00:00&" in html_lib.unescape(m) for m in day_links)
+
+
+def test_a_period_the_page_cannot_honour_falls_back_and_says_so():
+    """#229's rule for a filter: state the fallback, never answer a different question quietly.
+
+    Each rejected range leaves the rolling window's own figures standing — the page does not guess
+    at what the operator meant — and the note names the value it refused.
+    """
+    info = _seed_period()
+    now = utcnow()
+    bad = {
+        "from=nonsense": "is not a UTC instant",
+        _bounds(now - timedelta(hours=1), now - timedelta(hours=2)): "at or before",
+        urlencode({"to": _stamp(now - timedelta(hours=1))}): "names an end without a start",
+        _bounds(now - timedelta(days=40), now + timedelta(minutes=30)): "past the 30 days",
+    }
+    with TestClient(app) as c:
+        _login(c)
+        standing = c.get("/analytics?window=24").text
+        for query, phrase in bad.items():
+            page = c.get(f"/analytics?{query}")
+            assert page.status_code == 200, query
+            assert phrase in page.text, f"{query} did not say why it fell back"
+            assert "showing the rolling window instead" in page.text
+            # The window's figures still stand, and none of the fixture's far rows joined them.
+            for label in ("Requests", "Errors", "Unsupported routes", "Error rate"):
+                assert _tile(page.text, label) == _tile(standing, label), f"{query} changed the figures"
+            assert "Period: <strong>" not in page.text
+            assert info["model_a"] not in page.text and info["model_b"] not in page.text
+
+
+def test_a_named_period_renames_every_window_label():
+    """A period has no hour count, so a column that printed one would quote a number it missed.
+
+    #204/#216's honesty rule is that a label states the period it measured; #351 replaces the
+    duration with the bounds in the table header, its tooltips, and the legend that explains them.
+    """
+    info = _seed_period()
+    hour = timedelta(hours=1)
+    bounds = f"{_stamp(info['hour_b'] - hour).replace('T', ' ')} to " \
+             f"{_stamp(info['hour_b'] + hour).replace('T', ' ')} UTC"
+    with TestClient(app) as c:
+        # Read as the fixture's own server owner: the fleet table lists the servers that viewer
+        # can see, which is this fixture's server regardless of what other suites deleted.
+        _login_as(c, info["owner"])
+        plain = c.get("/analytics?window=168").text
+        assert "Requests (168 h)" in plain and "In / Out tok (168 h)" in plain
+        assert "<strong>168 h</strong> columns cover the last 168 hours" in plain
+
+        period = c.get(f"/analytics?{_bounds(info['hour_b'] - hour, info['hour_b'] + hour)}").text
+        assert "(168 h)" not in period
+        assert ">Requests</th>" in period
+        assert bounds in period
+        assert f"<strong>{bounds}</strong> is the period these columns cover" in period
+        # A tooltip that used to say "the last 24 h" now names the bounds it actually read.
+        assert f"in {bounds}" in period
+
+
+def test_a_period_survives_the_view_toggle_on_the_request_log():
+    """The request log takes the period a bar named, and every link on it keeps asking for it.
+
+    Its rows are the attempts that bar counted, so switching to Errors-only must not slip back to
+    a rolling 24 h and list attempts the operator was not looking at.
+    """
+    info = _seed_period()
+    hour = timedelta(hours=1)
+    query = _bounds(info["hour_b"] - hour, info["hour_b"] + hour)
+    with TestClient(app) as c:
+        _login(c)
+        page = c.get(f"/requests?{query}")
+        assert page.status_code == 200
+        assert "Period: <strong>" in page.text and "Latest 100 attempts in it" in page.text
+        assert info["model_b"] in page.text and info["model_a"] not in page.text
+        # Both View links keep the range; only the escape hatch back to the rolling window does not.
+        escaped = query.replace("&", "&amp;")
+        assert f"/requests?{escaped}" in page.text
+        assert f"/requests?{escaped}&errors_only=1" in page.text
+        toggles = re.findall(r'href="/requests\?([^"]*errors_only=1)"', page.text)
+        assert toggles and all("from=" in t and "to=" in t for t in toggles)
+        errors_only = c.get(f"/requests?{query}&errors_only=1").text
+        assert info["model_b"] in errors_only and info["model_a"] not in errors_only
+
+        # With no period the window links stand, and the toggle uses them.
+        plain = c.get("/requests?window=1").text
+        assert "from=" not in plain
+        assert "/requests?window=1&errors_only=1" in plain
+
+
+def test_a_period_does_not_widen_a_server_owner_scope():
+    """#206's boundary is about *who* may read a row, so an absolute period cannot move it.
+
+    The owner reads a range that reaches now and still sees only their own requests plus the ones
+    that ran on their server, with a stranger's account masked rather than named.
+    """
+    info = _seed_period()
+    query = _bounds(info["day_a"] - timedelta(hours=1), utcnow() + timedelta(minutes=30))
+    with TestClient(app) as c:
+        _login_as(c, info["owner"])
+        page = c.get(f"/analytics?{query}")
+        assert page.status_code == 200
+        # 5, not 6: the guest's request that ran on somebody else's engine is not the owner's to read.
+        assert _tile(page.text, "Requests") == "5"
+        assert _tile(page.text, "Errors") == "1"
+        assert _tile(page.text, "Unsupported routes") == "1"
+        assert info["guest"] not in page.text
+        assert analytics.OTHER_USER in page.text
+        assert "your requests and the" in page.text
+
+        listed = c.get(f"/requests?{query}").text
+        assert info["guest"] not in listed
+
+
+def test_analytics_rest_takes_a_period_and_refuses_a_bad_one():
+    """The REST surface answers 422 rather than falling back (#351).
+
+    These endpoints are driven by programs that build a report on the answer, so a rejected range
+    has to be a refusal the caller can see: quietly reading the whole fleet is how a report goes
+    wrong without anybody noticing.
+    """
+    info = _seed_period()
+    hour = timedelta(hours=1)
+    day_a, hour_b = info["day_a"], info["hour_b"]
+    narrow = _bounds(hour_b - hour, hour_b + hour)
+    wide = _bounds(day_a - hour, day_a + hour)
+    with TestClient(app) as c:
+        _login(c)
+        base = "/admin/api/v1/analytics"
+        summary = c.get(f"{base}/summary?{narrow}").json()
+        assert (summary["total"], summary["errors"], summary["unsupported"]) == (3, 0, 1)
+        wide_summary = c.get(f"{base}/summary?{wide}").json()
+        assert (wide_summary["total"], wide_summary["errors"]) == (3, 1)
+
+        # `from` alone runs to now, so it reaches both days — read per model, not as a total,
+        # because a range that ends now also contains every other fixture's traffic.
+        since_only = c.get(f"{base}/models?from={_stamp(day_a - hour)}").json()
+        counted = {m["model"]: m["count"] for m in since_only
+                   if m["model"] in (info["model_a"], info["model_b"])}
+        assert counted == {info["model_a"]: 3, info["model_b"]: 3}
+
+        series = c.get(f"{base}/timeseries?{narrow}").json()
+        assert [b["bucket"][:13] for b in series] == [f"{hour_b:%Y-%m-%dT%H}"]
+        daily = c.get(
+            f"{base}/timeseries?{_bounds(day_a - timedelta(hours=25), hour_b + hour)}"
+        ).json()
+        assert len(daily) == 2 and all(b["bucket"].endswith("T00:00:00Z") for b in daily)
+        forced = c.get(f"{base}/timeseries?{narrow}&bucket_hours=3").json()
+        assert len(forced) == 1
+
+        servers = c.get(f"{base}/servers?{narrow}").json()
+        assert sum(r["count"] for r in servers if r["server_id"] == info["server_id"]) == 3
+        speed = c.get(f"{base}/speed?{narrow}").json()
+        group = next(m for m in speed["models"] if m["model"] == info["model_b"])
+        # 2 served attempts: the gap row is not served, so the group is still under the 3-sample gate.
+        assert group["samples"] == 2 and group["decode_tps"] is None
+        listed = c.get(f"{base}/requests?{wide}").json()
+        assert len(listed) == 3 and {r["model"] for r in listed} == {info["model_a"]}
+
+        refused = {
+            "from=nonsense": "invalid period bound",
+            _bounds(hour_b, hour_b): "must be after",
+            urlencode({"to": _stamp(hour_b)}): "needs a 'from'",
+            _bounds(utcnow() - timedelta(days=40), utcnow()): "more than 720 hours",
+        }
+        for query, phrase in refused.items():
+            r = c.get(f"{base}/summary?{query}")
+            assert r.status_code == 422, query
+            assert phrase in r.json()["detail"], query

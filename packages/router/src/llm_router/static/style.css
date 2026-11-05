@@ -340,7 +340,14 @@ a.active { color: var(--accent); font-weight: 700; }
   display: flex; align-items: flex-end; gap: 3px; height: 170px;
   padding: 0.5rem; background: var(--card); border: 1px solid var(--border); border-radius: 10px;
 }
-.bar-col { flex: 1 1 0; min-width: 4px; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; }
+.bar-col {
+  flex: 1 1 0; min-width: 4px; height: 100%; display: flex; flex-direction: column;
+  justify-content: flex-end;
+}
+/* #351: the bars became links to their own bucket, so they have to read as one — an outline on
+   hover and on keyboard focus, with no underline (there is no text here to underline). */
+a.bar-col { text-decoration: none; }
+a.bar-col:hover, a.bar-col:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .bar-ok { width: 100%; background: var(--success); border-radius: 2px 2px 0 0; }
 .bar-err { width: 100%; background: var(--error); border-radius: 2px 2px 0 0; }
 /* #234: route gaps get their own band (amber, above the faults) rather than a share of the red one. */

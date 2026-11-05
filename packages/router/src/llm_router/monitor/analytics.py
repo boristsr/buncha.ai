@@ -9,7 +9,7 @@ SQLite datetime storage format.
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
 from sqlalchemy import ColumnElement, and_, case, func, or_
@@ -110,8 +110,44 @@ def is_foreign_row(row_user_id: int | None, viewer_id: int | None) -> bool:
     return viewer_id is not None and row_user_id != viewer_id
 
 
-def _window(conds: list, since: datetime, user_id: int | None) -> list:
+MAX_PERIOD_HOURS = 24 * 30
+"""How far back one period may run: the same 30 days the `window` parameter is clamped to (§11).
+
+The ledger is read over a window, so an absolute period gets the same ceiling. Past it the web
+surface falls back to its window and says so, and the REST surface answers 422 (#351)."""
+
+
+def parse_period_bound(value: str) -> datetime:
+    """One end of an absolute period (#351), as a UTC-aware instant.
+
+    Accepts what this project itself prints — `2026-11-05T13:00:00+00:00` from an ISO JSON field —
+    and the shorter forms a human types at a period box: `2026-11-05T13:00`, `2026-11-05 13:00`, or
+    a bare `2026-11-05` for the whole day. A value with no offset is read as UTC, because that is
+    the clock the ledger is written on; anything else is honoured as given and converted.
+
+    Raises `ValueError` on text that is not an instant — the caller decides whether that is a note
+    on a page (the web surface falls back to its window) or a 422 (the REST surface refuses).
+    """
+    stamp = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    return stamp.replace(tzinfo=UTC) if stamp.tzinfo is None else stamp.astimezone(UTC)
+
+
+def _window(
+    conds: list, since: datetime, user_id: int | None, until: datetime | None = None
+) -> list:
+    """The one time-and-scope filter every analytics read shares (#351).
+
+    `until` closes the range: without it a read runs to "now" and the figure means a rolling
+    window, with it the rows are a fixed period the caller named — which is what makes a chart
+    bar clickable and an answer repeatable.
+
+    The end is **exclusive**, so a period is the half-open interval `[since, until)`. Two periods
+    that meet at one instant therefore tile: the hour a bar covers is exactly the rows it charted,
+    and clicking the bar next to it does not count the row on that boundary twice.
+    """
     conds.append(RequestLog.ts >= since)
+    if until is not None:
+        conds.append(RequestLog.ts < until)
     if user_id is not None:
         # A viewer sees their own requests *plus* every request that landed on a server they
         # own, so a server owner gets the full picture of their servers. Admins (user_id=None)
@@ -213,7 +249,9 @@ _FAULT_FLAG = case(
 _GAP_FLAG = case((_GAP_ROWS, 1), else_=0)
 
 
-async def summary(db: AsyncSession, *, since: datetime, user_id: int | None = None) -> dict:
+async def summary(
+    db: AsyncSession, *, since: datetime, until: datetime | None = None, user_id: int | None = None,
+) -> dict:
     """Totals, fault rate, average latency/TTFT and token totals over the window.
 
     `errors` are faults (#125's failed rows minus #234's route gaps and #322's abandoned
@@ -221,7 +259,7 @@ async def summary(db: AsyncSession, *, since: datetime, user_id: int | None = No
     chat-only server asked for a route it does not have moves `unsupported`, never the rate, and so
     does a caller that hung up mid-answer.
     """
-    conds = _window([], since, user_id)
+    conds = _window([], since, user_id, until)
     total = await db.scalar(select(func.count()).select_from(RequestLog).where(*conds)) or 0
     # #125: the error count follows `_faults` so a status-0 transport failure (engine never
     # answered) counts like an upstream 5xx instead of hiding in the percentage. #234: it is
@@ -284,7 +322,8 @@ async def summary(db: AsyncSession, *, since: datetime, user_id: int | None = No
 
 
 async def usage_over_time(
-    db: AsyncSession, *, since: datetime, user_id: int | None = None, bucket_hours: int = 1
+    db: AsyncSession, *, since: datetime, until: datetime | None = None, user_id: int | None = None,
+    bucket_hours: int = 1,
 ) -> list[dict]:
     """Request, fault and route-gap counts bucketed by hour over the window (for a bar chart).
 
@@ -292,7 +331,7 @@ async def usage_over_time(
     which the fleet was asked for a route it lacks does not read as an outage; `unsupported` carries
     that separately.
     """
-    conds = _window([], since, user_id)
+    conds = _window([], since, user_id, until)
     rows = (await db.exec(select(RequestLog.ts, RequestLog.status, RequestLog.error_class).where(*conds))).all()
     buckets: dict[datetime, dict[str, int]] = defaultdict(
         lambda: {"count": 0, "errors": 0, "unsupported": 0}
@@ -363,9 +402,10 @@ async def minute_series(
 
 
 async def usage_by_server(
-    db: AsyncSession, *, since: datetime, user_id: int | None = None, limit: int = 20
+    db: AsyncSession, *, since: datetime, until: datetime | None = None, user_id: int | None = None,
+    limit: int = 20,
 ) -> list[dict]:
-    conds = _window([], since, user_id)
+    conds = _window([], since, user_id, until)
     # #133: null-server rows are out-of-queue refusals, not a server's load. They enter
     # the fleet views (summary, timeline, errors_by_class) and never a per-server table.
     conds.append(RequestLog.server_id.is_not(None))
@@ -404,9 +444,10 @@ async def usage_by_server(
 
 
 async def usage_by_model(
-    db: AsyncSession, *, since: datetime, user_id: int | None = None, limit: int = 20
+    db: AsyncSession, *, since: datetime, until: datetime | None = None, user_id: int | None = None,
+    limit: int = 20,
 ) -> list[dict]:
-    conds = _window([], since, user_id)
+    conds = _window([], since, user_id, until)
     rows = (
         await db.exec(
             select(RequestLog.model_requested, func.count())
@@ -420,7 +461,8 @@ async def usage_by_model(
 
 
 async def usage_by_user(
-    db: AsyncSession, *, since: datetime, user_id: int | None = None, limit: int = 20
+    db: AsyncSession, *, since: datetime, until: datetime | None = None, user_id: int | None = None,
+    limit: int = 20,
 ) -> list[dict]:
     """Requests + tokens grouped by the account that made them.
 
@@ -439,7 +481,7 @@ async def usage_by_user(
     Rows written before #208 existed carry no marker and keep their old grouping: an unattributed row
     is not assumed to have been keyless.
     """
-    conds = _window([], since, user_id)
+    conds = _window([], since, user_id, until)
     err = _FAULT_FLAG  # #234: faults only; route gaps are the `unsupported` sum below
     # Both branches are SQL *expressions*; SQLModel types a mapped attribute as its value type,
     # so the plain-column arm needs narrowing to the column-element type the `case` arm has.
@@ -511,7 +553,8 @@ async def usage_by_user(
 
 
 async def usage_by_key(
-    db: AsyncSession, *, since: datetime, user_id: int | None = None, limit: int = 20
+    db: AsyncSession, *, since: datetime, until: datetime | None = None, user_id: int | None = None,
+    limit: int = 20,
 ) -> list[dict]:
     """Requests + tokens grouped by the API key that made them.
 
@@ -526,7 +569,7 @@ async def usage_by_key(
     (`anonymous` = True) for every viewer instead of the masked one — the owner needs to see that
     strangers used their engine, and a masked row would promise a key that was never presented.
     """
-    conds = _window([], since, user_id)
+    conds = _window([], since, user_id, until)
     err = _FAULT_FLAG  # #234: faults only; route gaps are the `unsupported` sum below
     kid_expr: ColumnElement[Any]
     name_expr: ColumnElement[Any]
@@ -598,8 +641,8 @@ async def recent_activity(db: AsyncSession, *, user_id: int | None = None, limit
 
 
 async def errors_by_class(
-    db: AsyncSession, *, since: datetime, user_id: int | None = None, limit: int = 12,
-    server_ids: list[int] | None = None,
+    db: AsyncSession, *, since: datetime, until: datetime | None = None, user_id: int | None = None,
+    limit: int = 12, server_ids: list[int] | None = None,
 ) -> list[dict]:
     """Failed attempts grouped by `error_class` (#125): count, the status codes it produced,
     and when it last happened — the "what is actually failing, and how often" view the
@@ -613,7 +656,7 @@ async def errors_by_class(
     they drop out — a refusal is the fleet's admission decision, not one server's failure (see
     `_failed`).
     """
-    conds = _failed(_window([], since, user_id))
+    conds = _failed(_window([], since, user_id, until))
     if server_ids is not None:
         conds.append(RequestLog.server_id.in_(server_ids))
     stmt = (
@@ -638,7 +681,8 @@ async def errors_by_class(
 
 
 async def refusals_by_model(
-    db: AsyncSession, *, since: datetime, user_id: int | None = None, limit: int = 12,
+    db: AsyncSession, *, since: datetime, until: datetime | None = None, user_id: int | None = None,
+    limit: int = 12,
 ) -> list[dict]:
     """Out-of-queue refusals (#133) grouped by the model/profile name the client asked for:
     refusal count per class and the last occurrence — the per-model refusal rate the hourly
@@ -653,7 +697,7 @@ async def refusals_by_model(
     instead of thousands of near-identical ones. Rows are ranked by count and cut at `limit` groups —
     a name refused three different ways now takes three rows, which is the point of the column.
     """
-    conds = _failed(_window([], since, user_id))
+    conds = _failed(_window([], since, user_id, until))
     conds.append(RequestLog.server_id.is_(None))  # #133 rows carry no server (see `_failed`)
     # #215: the transport half of each group, so a stream-only refusal family cannot hide inside a
     # blended count — `streamed` is how many of the group arrived on a streaming request.
@@ -682,7 +726,7 @@ async def refusals_by_model(
 
 
 async def recent_errors(
-    db: AsyncSession, *, since: datetime, user_id: int | None = None,
+    db: AsyncSession, *, since: datetime, until: datetime | None = None, user_id: int | None = None,
     limit_per_server: int = 3, scan_limit: int = 400, server_ids: list[int] | None = None,
 ) -> dict[int, list[dict]]:
     """Most recent failed attempts per server (#125): `server_id` -> at most
@@ -691,7 +735,7 @@ async def recent_errors(
     One bounded scan of the window's failures grouped in Python — sized for the server-card
     mini-tables, which answer "this server is degraded: what did it fail on, and when?".
     """
-    conds = _failed(_window([], since, user_id))
+    conds = _failed(_window([], since, user_id, until))
     if server_ids is not None:
         conds.append(RequestLog.server_id.in_(server_ids))
     stmt = (
@@ -1052,18 +1096,23 @@ def _routing_metrics(rows: list[tuple]) -> dict:
     }
 
 
-async def _routing_rows(db: AsyncSession, *, since: datetime, user_id: int | None) -> list[tuple]:
-    conds = _window([], since, user_id)
+async def _routing_rows(
+    db: AsyncSession, *, since: datetime, until: datetime | None = None, user_id: int | None,
+) -> list[tuple]:
+    conds = _window([], since, user_id, until)
     return list((await db.exec(select(*_ROUTING_COLS).where(*conds))).all())
 
 
-async def routing_report(db: AsyncSession, *, since: datetime, user_id: int | None = None) -> dict:
+async def routing_report(
+    db: AsyncSession, *, since: datetime, until: datetime | None = None, user_id: int | None = None,
+) -> dict:
     """Overall pinning + warm-model effectiveness and latency/throughput breakdown."""
-    return _routing_metrics(await _routing_rows(db, since=since, user_id=user_id))
+    return _routing_metrics(await _routing_rows(db, since=since, until=until, user_id=user_id))
 
 
 async def routing_by_server(
-    db: AsyncSession, *, since: datetime, user_id: int | None = None, limit: int | None = 20
+    db: AsyncSession, *, since: datetime, until: datetime | None = None, user_id: int | None = None,
+    limit: int | None = 20,
 ) -> list[dict]:
     """Per-server routing report: counts, tokens, pin hit rate, warm-model rate, throughput.
 
@@ -1071,7 +1120,7 @@ async def routing_by_server(
     server with traffic in the window, which the unified per-server stat set needs (#204) — a
     page must not silently drop a low-traffic server from its fleet table.
     """
-    conds = _window([], since, user_id)
+    conds = _window([], since, user_id, until)
     conds.append(RequestLog.server_id.is_not(None))  # #133: refusals are not a server's routing story
     rows = (
         await db.exec(
@@ -1095,10 +1144,11 @@ async def routing_by_server(
 
 
 async def routing_by_model(
-    db: AsyncSession, *, since: datetime, user_id: int | None = None, limit: int = 20
+    db: AsyncSession, *, since: datetime, until: datetime | None = None, user_id: int | None = None,
+    limit: int = 20,
 ) -> list[dict]:
     """Per-model routing report: pin hit rate, warm-model rate, throughput."""
-    conds = _window([], since, user_id)
+    conds = _window([], since, user_id, until)
     rows = (await db.exec(select(RequestLog.model_requested, *_ROUTING_COLS).where(*conds))).all()
     groups: dict[str, list[tuple]] = defaultdict(list)
     for row in rows:
@@ -1166,13 +1216,8 @@ def _speed_metrics(
 
 
 async def speed_report(
-    db: AsyncSession,
-    *,
-    since: datetime,
-    user_id: int | None = None,
-    min_samples: int = 3,
-    limit: int | None = 50,
-    min_text_tokens: int = SPEED_MIN_TEXT_TOKENS,
+    db: AsyncSession, *, since: datetime, until: datetime | None = None, user_id: int | None = None,
+    min_samples: int = 3, limit: int | None = 50, min_text_tokens: int = SPEED_MIN_TEXT_TOKENS,
 ) -> dict:
     """Tokens-per-second at three granularities: per model, per server, per (server, model).
 
@@ -1186,7 +1231,7 @@ async def speed_report(
     returns every group — the model catalog needs the full table, not a leaderboard, or a
     low-rank model's row would silently report zero samples (#86, found by the #100 suite).
     """
-    conds = _window([], since, user_id)
+    conds = _window([], since, user_id, until)
     rows = (
         await db.exec(
             select(RequestLog.server_id, RequestLog.model_resolved, Server.name, *_SPEED_COLS)
@@ -1287,7 +1332,8 @@ WINDOWED_SERVER_FIELDS: tuple[str, ...] = (
 
 
 async def server_rollup(
-    db: AsyncSession, *, since: datetime, user_id: int | None, is_admin: bool, min_samples: int = 3
+    db: AsyncSession, *, since: datetime, until: datetime | None = None, user_id: int | None,
+    is_admin: bool, min_samples: int = 3,
 ) -> list[dict]:
     """Every server the viewer can access, with the one per-server stat set attached.
 
@@ -1310,12 +1356,12 @@ async def server_rollup(
     scope = None if is_admin else user_id
     routing = {
         r["server_id"]: r
-        for r in await routing_by_server(db, since=since, user_id=scope, limit=None)
+        for r in await routing_by_server(db, since=since, until=until, user_id=scope, limit=None)
     }
     speed = {
         r["server_id"]: r
         for r in (await speed_report(
-            db, since=since, user_id=scope, min_samples=min_samples, limit=None
+            db, since=since, until=until, user_id=scope, min_samples=min_samples, limit=None
         ))["servers"]
     }
     out: list[dict] = []
@@ -1357,8 +1403,8 @@ async def server_rollup(
 
 
 async def recent_requests(
-    db: AsyncSession, *, since: datetime, user_id: int | None = None, limit: int = 50,
-    errors_only: bool = False, server_ids: list[int] | None = None,
+    db: AsyncSession, *, since: datetime, until: datetime | None = None, user_id: int | None = None,
+    limit: int = 50, errors_only: bool = False, server_ids: list[int] | None = None,
 ) -> list[dict]:
     """Per-request detail: client IP, key name, user, model, server, queue wait, warm-gate load
     window, total time, tokens, and derived prefill/decode rates — joined so tombstoned names survive.
@@ -1380,7 +1426,7 @@ async def recent_requests(
     marker. It has no identity to withhold and nobody's account to name — masking it would tell a
     server owner "another user" ran on their engine when the true answer is that no credential was
     presented."""
-    conds = _window([], since, user_id)
+    conds = _window([], since, user_id, until)
     if errors_only:
         conds = _failed(conds)
     if server_ids is not None:

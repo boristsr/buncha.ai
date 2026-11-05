@@ -5,18 +5,29 @@
 {% block main_class %}wide{% endblock %}
 {% block content %}
   <h1>Request log</h1>
-  <p class="muted">
-    Window:
-    <a class="{{ 'active' if window == 1 else '' }}" href="/requests?window=1">1h</a> ·
-    <a class="{{ 'active' if window == 24 else '' }}" href="/requests?window=24">24h</a> ·
-    <a class="{{ 'active' if window == 168 else '' }}" href="/requests?window=168">7d</a> ·
-    <a class="{{ 'active' if window == 720 else '' }}" href="/requests?window=720">30d</a>
-    — last {{ window }} hour{{ 's' if window != 1 else '' }}{% if not user.is_admin %} for your requests and the requests that ran on servers you own{% endif %}. Latest 100 requests.
-  </p>
+  {% if note %}
+    <div class="flash flash-warn" role="status">{{ note }}</div>
+  {% endif %}
+  {% if period %}
+    <p class="muted">
+      Period: <strong>{{ period }}</strong>{% if not user.is_admin %} — your requests and the requests
+      that ran on servers you own{% endif %}. Latest 100 attempts in it.
+      <a href="{{ range_url }}">Back to the last {{ window }} hours</a>
+    </p>
+  {% else %}
+    <p class="muted">
+      Window:
+      <a class="{{ 'active' if window == 1 else '' }}" href="/requests?window=1">1h</a> ·
+      <a class="{{ 'active' if window == 24 else '' }}" href="/requests?window=24">24h</a> ·
+      <a class="{{ 'active' if window == 168 else '' }}" href="/requests?window=168">7d</a> ·
+      <a class="{{ 'active' if window == 720 else '' }}" href="/requests?window=720">30d</a>
+      — last {{ window }} hour{{ 's' if window != 1 else '' }}{% if not user.is_admin %} for your requests and the requests that ran on servers you own{% endif %}. Latest 100 requests.
+    </p>
+  {% endif %}
   <p class="muted">
     View:
-    <a class="{{ 'active' if not errors_only else '' }}" href="/requests?window={{ window }}">All requests</a> ·
-    <a class="{{ 'active' if errors_only else '' }}" href="/requests?window={{ window }}&errors_only=1">Errors only</a>
+    <a class="{{ 'active' if not errors_only else '' }}" href="/requests?{{ view_query }}">All requests</a> ·
+    <a class="{{ 'active' if errors_only else '' }}" href="/requests?{{ view_query }}&errors_only=1">Errors only</a>
     — every row the router counts as failed (#125): an engine 4xx or 5xx, a transport failure, and
     the router's own admission refusals. A refusal row names no server, because the router answered
     it before choosing one.
@@ -100,6 +111,6 @@
     </table>
     </div>
   {% else %}
-    <p class="muted">{{ 'No failed requests in this window.' if errors_only else 'No requests in this window.' }}</p>
+    <p class="muted">{% if errors_only %}No failed requests {{ period_in }}.{% else %}No requests {{ period_in }}.{% endif %}</p>
   {% endif %}
 {% endblock %}
