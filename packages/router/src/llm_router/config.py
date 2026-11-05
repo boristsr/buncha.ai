@@ -451,6 +451,19 @@ class Settings(BaseSettings):
     # An upstream 5xx that arrives faster than this is the swap-window signature: it
     # demotes the model's warm verdict so the next arrival re-checks before real traffic.
     warm_instant_failure_ms: int = 150
+    # #333: the model-thrash axis. The three windows above all bound an engine that is *failing*;
+    # none of them bounds how often the router deliberately makes a single-model machine swap, and a
+    # swap costs more than the generation it serves (2026-11-05 on 2080ti: `warm_gate_ms` p50 7.7 s
+    # against engine `latency_ms` p50 3.7 s, 99 swaps in 1 200 s). Ping-pong axis: a model this
+    # machine evicted is not loaded back onto it for this long, so two callers alternating between
+    # two models cannot each pay a load and neither ever get a warm answer.
+    model_swap_cooldown_s: float = 60.0
+    # Rate axis: at most `model_swap_cooldown_max_swaps` router-caused swaps per machine per window.
+    # Both defaults come from the measured healthy rate rather than from a guess — the 2026-11-04
+    # 30-minute run averaged one switch per ~225 s and served 182 of 199 — so these caps bind the
+    # pathological shape and leave that run untouched. They are settings, not policy.
+    model_swap_cooldown_window_s: float = 300.0
+    model_swap_cooldown_max_swaps: int = 4
     # Failover backoff (#104): pause before transparently retrying the next candidate after
     # an upstream 5xx / transport failure, so a retry never hammers a mid-swap engine.
     # 0 disables the pause.

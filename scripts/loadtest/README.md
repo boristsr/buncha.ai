@@ -92,7 +92,8 @@ marking the model failed (#113's bad-vector-shape case is the reason it exists).
 same guess but sends each pick once, with no flip — a misclassified model fails there rather than
 being retried on the other route.
 An **availability refusal is terminal and never re-routed** (#214): `queue_full`, `queue_timeout`,
-`model_warming`, `model_load_failed`, `model_unavailable`, `server_offline`, `sticky_target_unavailable`
+`model_warming`, `model_load_failed`, `model_swap_cooldown` (#333), `model_unavailable`,
+`server_offline`, `sticky_target_unavailable`
 and `client_cancelled`
 are the router's capacity answer, not a route signal. Re-booking them doubled the offered load on the
 server that had just refused, turned a queue refusal into a fabricated request-shape 400 on the flipped
@@ -269,7 +270,8 @@ The **`fault buckets`** line (#134, run B2 evidence) classifies every failure by
 family — because a healthy-but-full router and a broken router used to look identical in one 5xx blob:
 
 - **availability** — the router's own admission/capacity refusals: `503 queue_full` / `model_warming`
-  / `model_load_failed` / `server_offline` / `model_unavailable`, `504 queue_timeout`, sticky
+  / `model_load_failed` / `model_swap_cooldown` (#333) / `server_offline` / `model_unavailable`,
+  `504 queue_timeout`, sticky
   `sticky_target_unavailable`,
   plus their stream-path twins (`http_503`/`http_504`, which carry no JSON error envelope). These are
   *fleet pressure*, not faults — and they are the client-side mirror of the #133 null-server refusal
@@ -526,7 +528,8 @@ The client report and `RequestLog` are two views of one ledger. The rules that m
   row histogram to contain classes the client report cannot show.
 - **Out-of-queue refusals log one null-server row each (#133).** Requests the router never
   dispatched — `503 queue_full`, `504 queue_timeout`, `model_unavailable` / `server_offline`
-  (#32/#124), warm-guard `model_warming` (#103), load-failure `model_load_failed` (#312), sticky
+  (#32/#124), warm-guard `model_warming` (#103), load-failure `model_load_failed` (#312),
+  swap-cooldown `model_swap_cooldown` (#333), sticky
   `sticky_target_unavailable` — are answered
   before any engine attempt, and each writes exactly one RequestLog row with `server_id = NULL`:
   its refusal class, the model/profile name the client asked for, and for the queue family the
@@ -546,6 +549,15 @@ The client report and `RequestLog` are two views of one ledger. The rules that m
   attempt, more with failover); `transport` deliberately has *no* row when the client aborted before
   the router answered — a stalled client is not a server fault, and the server often still logs the
   request it finished serving after the client left.
+- **Two swap counts, and they are not the same measurement.** The report's `model_switches`
+  (`batchsoak`/`soak`) counts what *this client's own workers* switched to: stickiness is per worker
+  (`batchsoak.py:505`), so with several workers a single-model engine can be re-loading on nearly
+  every admission while the client still reports `model_switches: 0` — 2026-11-05 measured 99 model
+  transitions between served rows against a report claiming zero. #333's router-side
+  `swaps_in_window`/`swap_refusals` (the `[servers]` checkpoint line, and `GET
+  /admin/api/v1/analytics/live`) count swaps the router actually caused, which is the number the
+  cooldown's caps are enforced against; the ledger's `model_swap_cooldown` rows are its refusals.
+  Quote the router's counter when judging churn, and the client's when judging what the run offered.
 - **Filter to the run's key.** `/admin/api/v1/analytics/requests?window=…&limit=…` (or the Requests
   page) lists per-request detail — key name, server, `error_class`, queue wait, pin state — so
   every client-visible failure of *this* run is explicable. Error-class semantics are api.md §7.
@@ -686,7 +698,8 @@ the gate path instead of randomizing it away:
   `by_status`/`by_error`/`by_fault`/`lat_ms_p50/p95`, plus `ttfb_ms_p50/p95` on `stream`), `forms`
   (#200: the same shape split by id form — `bare`/`qualified`), `lanes` (#200: the same shape per
   fairness lane, keyed by server; absent without `--per-server-concurrency`), and `servers`
-  (name → `active`/`queued`/`serving`/`single_model`; empty without `--admin-token`).
+  (name → `active`/`queued`/`serving`/`single_model`, plus #333's router-side `swaps_in_window` and
+  `swap_refusals` when the router reports them; empty without `--admin-token`).
 - **Mixed model-id forms per request** (`--bare-pct N`, #200) — ~N% of requests address the model
   **bare** (`qwen3.5-2b`) and the rest use the advertised `<server>/<model>` / `<user>/<profile>` id,
   so both resolution paths collide inside the same sticky phases and queue dynamics. Bare ids are a

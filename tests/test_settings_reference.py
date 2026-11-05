@@ -57,7 +57,7 @@ def test_the_reference_names_every_settings_field_once():
     text = REFERENCE.read_text(encoding="utf-8")
     rows = [line for line in _generated_block(text).split("\n")
             if line.startswith("| `") and not line.startswith("| Setting")]
-    assert len(rows) == len(Settings.model_fields) == 109, len(rows)
+    assert len(rows) == len(Settings.model_fields) == 112, len(rows)
 
     for key in Settings.model_fields:
         assert f"| `{key}` |" in text, f"{key} has no row"
@@ -89,8 +89,8 @@ def test_the_reference_says_which_tier_each_field_is():
     boot = len(Settings.model_fields) - len(RUNTIME_SETTINGS)
     assert f"## Boot-only settings ({boot})" in text
     # #106's signposts, restated in the operator-facing guide.
-    assert "**86 are runtime-editable**" in text and "**23 are boot-only**" in text
-    assert DEPLOYMENT.read_text(encoding="utf-8").count("Of the 109 settings fields") == 1
+    assert "**89 are runtime-editable**" in text and "**23 are boot-only**" in text
+    assert DEPLOYMENT.read_text(encoding="utf-8").count("Of the 112 settings fields") == 1
 
 
 def test_the_tuning_keys_are_marked_and_not_invited():
@@ -143,7 +143,7 @@ def test_the_environment_table_names_the_gap_it_used_to_have():
 def test_the_guide_states_which_surface_owns_which_key():
     """The ownership rule, in prose, where the field-count sentence is made.
 
-    deployment.md says "Of the 109 settings fields, 86 are runtime-editable", which reads like a
+    deployment.md says "Of the 112 settings fields, 89 are runtime-editable", which reads like a
     promise that its own environment table covers the other 23. It does not, and never should: the
     table is the operator-facing half. The paragraph now says so and points at the reference, so a
     reader who cannot find a key here knows where to look.

@@ -205,9 +205,14 @@ def _server_line(rows: list[dict]) -> str:
     parts = []
     for row in rows:
         serving = row.get("serving_model") or "-"
+        # #333: the router's own swap figures for this machine, beside the model it is serving. The
+        # client-side `model_switches` counter below is a different measurement — see README.
+        swap = f" swaps={row.get('swaps_in_window', 0)} refused={row.get('swap_refusals', 0)}" if (
+            row.get("swaps_in_window") or row.get("swap_refusals")
+        ) else ""
         parts.append(
             f"{row.get('name', '?')}: active={row.get('active', '?')} queued={row.get('queued', 0)} "
-            f"serving={serving} single_model={str(row.get('single_model_mode', '?')).lower()}"
+            f"serving={serving} single_model={str(row.get('single_model_mode', '?')).lower()}{swap}"
         )
     return " | ".join(parts)
 
@@ -564,6 +569,10 @@ async def cmd_batchsoak(
                 str(row.get("name", "?")): {
                     "active": row.get("active"), "queued": row.get("queued"),
                     "serving": row.get("serving_model"), "single_model": row.get("single_model_mode"),
+                    # #333: the router's counters, so a run can be read against the ledger's
+                    # `model_swap_cooldown` rows instead of only against `model_switches`.
+                    "swaps_in_window": row.get("swaps_in_window"),
+                    "swap_refusals": row.get("swap_refusals"),
                 }
                 for row in snap_rows
             },

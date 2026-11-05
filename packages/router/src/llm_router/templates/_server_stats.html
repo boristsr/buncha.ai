@@ -74,7 +74,7 @@ are stated in the column labels. `analytics.PER_SERVER_STATS` is the matching fi
           <th title="The server's label, then the slug clients address it by — the server's name, a slash, then the model (#207). A `shared` chip marks a server someone else owns: its owner's capacity, load and windowed figures stay theirs (#206).">Server</th>
           <th title="Health as the monitor last saw it, refreshed by the live poll without a reload (#115, #120). `degraded` means the engine could not be reached, so the router takes it out of routing and retries it automatically; `disabled` means its owner took it out of rotation while everything already running or queued drains (#114, #124).">Status</th>
           <th title="Live scheduler state, not windowed: requests running now / waiting for a slot, against this server's concurrency cap.">Active / Queued</th>
-          <th title="The model this server is batching right now, and whether its single-model gate (#98) is holding other models in the queue.">Serving</th>
+          <th title="The model this server is batching right now, and whether its single-model gate (#98) is holding other models in the queue. A `swaps` chip beside it is the router's model-swap cooldown (#333) at work on that machine.">Serving</th>
           <th class="num" title="Every logged attempt attributed to this server in the window, failures included — the Errors and Unsupported columns beside it are slices of this same total, never an addition to it. Out-of-queue refusals (#133) are the router's own admission decision, so no server owns that row.">Requests ({{ window_hours }} h)</th>
           <th class="num" title="Failed attempts over the same window that are this server's fault: an engine's own 4xx or 5xx, a transport failure where the engine never answered, or a failed warm-up probe. A chat-only host asked for speech is not failing, so its &#8220;no such route&#8221; answers are the Unsupported column beside it instead (#234).">Errors ({{ window_hours }} h)</th>
           <th class="num" title="Attempts this engine answered &#8220;no such route&#8221; to — 404, 405, 406 or 501 on a route it does not mount, or a 200 whose body is an error object (#231). The router fails over to a server that can answer, and the host is not demoted or marked degraded for it (#234). These rows are inside the Requests total and outside the Errors one: a server that cannot do speech is a fine server for chat.">Unsupported ({{ window_hours }} h)</th>
@@ -134,6 +134,13 @@ are stated in the column labels. `analytics.PER_SERVER_STATS` is the matching fi
                 {% if detail %}
                   {{ s.serving_model or '—' }}
                   {% if s.single_model_mode %}<span class="tag" title="Single-model mode (#98): only one model's requests run concurrently; other models queue until it drains. This is why a server can show queued requests while slots are free.">single-model</span>{% endif %}
+                  {#- #333: the answer to "why is a machine with free slots refusing this model?".
+                      Rendered only when the cooldown has actually bitten, so an ordinary fleet's
+                      markup is unchanged; the numbers are live and in-process, like the two tiles
+                      beside them, and the history is the ledger's refusal rows (#133). -#}
+                  {% if s.swap_refusals or s.swap_holds %}
+                  <span class="tag" title="Model-swap cooldown (#333) is active on this machine: {{ s.swaps_in_window }} router-caused model swap(s) inside its cooldown window, {{ s.swap_refusals }} candidate(s) passed over with 503 model_swap_cooldown in the same window, {{ s.swap_holds }} model(s) held out of a reload right now. Both windows and the swap cap are the Warm-handoff guard card on the Settings page.">swaps {{ s.swaps_in_window }} &#183; refused {{ s.swap_refusals }}</span>
+                  {% endif %}
                 {% else %}
                   <span class="muted" title="Not shown to you (#206): which model someone else's engine is batching right now, and whether its queue is gated (#98).">not shown to you</span>
                 {% endif %}

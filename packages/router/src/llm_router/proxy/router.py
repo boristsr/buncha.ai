@@ -516,7 +516,8 @@ def _record_refusal(
 
     The router answered 5xx — or 499 `client_cancelled` (#169) — before any engine attempt:
     `model_unavailable`, `model_warming`, `model_load_failed` (#312: a machine inside the window
-    where its load attempt failed), `server_offline`, `queue_full`, `queue_timeout`,
+    where its load attempt failed), `model_swap_cooldown` (#333: a machine is being kept on the model
+    it holds rather than swapping for this request), `server_offline`, `queue_full`, `queue_timeout`,
     `client_cancelled`, and the sticky-chain `sticky_target_unavailable`. The row carries
     the refusal, not an attempt: `server_id`
     stays NULL because a refusal is the router's admission decision, not any server's
@@ -1489,6 +1490,14 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
     # left among them, which is what makes that refusal's `Retry-After` a real number.
     load_failed_servers: list[str] = []
     load_failed_retry = 0
+    # #333: candidates the model-thrash cooldown passed over because serving this request would mean
+    # evicting a model that machine holds. Same vocabulary as the two above and for the same reason:
+    # #206 withholds a foreign shared server's load state, and "it is being kept on its current
+    # model" is that state, so the names ride the log line at the refusal. `swap_cooldown_retry` is
+    # the longest hold left among them — the soonest a caller could get a swap.
+    swap_cooldown_servers: list[str] = []
+    swap_cooldown_reasons: set[str] = set()
+    swap_cooldown_retry = 0
     # #103: candidates held out by the warm-handoff gate (probe cooldown / load-timeout).
     # If nothing else answers, the client gets one honest 503 model_warming rather than
     # an engine 500 it would misread as a broken request.
@@ -1549,6 +1558,23 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 )
                 log.info("load_failure_skip", server_id=ch.server.id, server=ch.server.name,
                          model=resolved, retry_after_s=load_failed_retry)
+                continue
+        # #333: serving this request here would mean evicting a model this machine holds, and either
+        # the ping-pong cooldown or the swap-rate cap says not yet. Skipped before the slot like the
+        # memory above and for the same reason: a swap that the router can show will not be worth it
+        # must not be paid by every request that arrives while it is a bad idea. Costs no queue time,
+        # no warm-up probe, no engine round trip and no attempt row; the refusal below is what the
+        # caller gets, and it carries the rest of the hold. The guard itself decides whether this
+        # machine can swap at all (#333 scope 4), so nothing here needs to know about the flag.
+        if resolved is not None:
+            swap_reason, swap_hold = warmth.swap_guard_holds(ch.server, resolved)
+            if swap_reason:
+                warmth.note_swap_refusal(ch.server.id)
+                swap_cooldown_servers.append(ch.server.name)
+                swap_cooldown_reasons.add(swap_reason)
+                swap_cooldown_retry = max(swap_cooldown_retry, swap_hold)
+                log.info("model_swap_cooldown_skip", server_id=ch.server.id, server=ch.server.name,
+                         model=resolved, reason=swap_reason, retry_after_s=swap_hold)
                 continue
         forward_body = raw_body
         rewrite_model = requested is not None and resolved != requested
@@ -1986,6 +2012,37 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             "Retry-After rather than retrying at once (#312)",
             "server_error", code="model_load_failed",
             headers={"retry-after": str(max(1, load_failed_retry))},
+        )
+    if swap_cooldown_servers and last_error is None and not warm_skipped:
+        # Every machine that could have taken this request is being kept on the model it already
+        # holds (#333), and nothing reached an engine. Deliberately a different code from
+        # `model_warming`: that one promises a load that is happening, and here the router has
+        # decided not to start one — the whole point is that a swap nobody needs is worse than the
+        # wait. `Retry-After` is the rest of the hold, which is a number the caller can act on;
+        # which machines, and whether it was the ping-pong hold or the rate cap, is the operator's
+        # fact and rides this log line (#206 withholds a foreign shared server's load state, and this
+        # is that state). One null-server refusal row (#133): nothing waited and nothing was tried.
+        _record_refusal(
+            ctx.principal, ctx.requested, ctx.virtual_profile, status=503,
+            error_class="model_swap_cooldown",
+            model_resolved=resolved if requested is not None else None,
+            request_priority=ctx.request_priority, streamed=stream,
+        )
+        log.warning(
+            "model_swap_cooldown_all_candidates",
+            servers=sorted(set(swap_cooldown_servers)),
+            reasons=sorted(swap_cooldown_reasons),
+            model=resolved or ctx.requested,
+            key_id=ctx.principal.key_id,
+            retry_after_s=swap_cooldown_retry,
+        )
+        raise OpenAIAPIError(
+            503,
+            "The servers that could take this request are being kept on the models they already "
+            "hold, because serving it would mean swapping and the router's model-swap cooldown is "
+            "still running; wait for the Retry-After rather than retrying at once (#333)",
+            "server_error", code="model_swap_cooldown",
+            headers={"retry-after": str(max(1, swap_cooldown_retry))},
         )
     if warm_skipped and last_error is None:
         # Every reachable candidate was held out by the warm gate (#103) and nothing ever

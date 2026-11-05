@@ -83,6 +83,10 @@ SETTING_LABELS: dict[str, str] = {
     "warm_cooldown_s": "Probe failure cooldown",
     "warm_busy_cooldown_s": "Mid-swap cooldown",
     "warm_instant_failure_ms": "Instant-failure window",
+    # #333: the model-thrash axis, kept beside the warm-guard timings it complements.
+    "model_swap_cooldown_s": "Model-swap cooldown",
+    "model_swap_cooldown_window_s": "Swap-rate window",
+    "model_swap_cooldown_max_swaps": "Swap-rate cap",
     "failover_backoff_s": "Failover backoff",
     "request_log_retention_days": "Request log retention",
     # #293: the vault's window. Named apart from the request-log row because it is a different promise
@@ -229,6 +233,11 @@ ROUTING_HELP: dict[str, str] = {
     "warm_cooldown_s": "After a warm-up probe fails, how long requests skip that server instead of probing it again — this is what bounds how often a struggling engine is touched. #312 extends the same window to a failed load: a probe that spent real time and failed, and a loading wait that ran out, are remembered here, so the requests queued behind them are refused 503 model_load_failed with Retry-After instead of paying for another doomed load.",
     "warm_busy_cooldown_s": "A warm-up probe refused within warm_instant_failure_ms carries the model-swap signature: the engine is mid-swap, not broken. Skip that server only this long before probing again; probe failures that took real time still use warm_cooldown_s #181.",
     "warm_instant_failure_ms": "A 5xx that comes back from a single-model engine faster than this is read as the model-swap signature, not a broken engine. On a warm-up probe it takes the shorter busy cooldown; on a served request it drops that model's warm verdict, so the next arrival is re-checked before real traffic goes out.",
+    # #333: the fourth cooldown, and the only one of the four that bounds a swap the router *causes*
+    # rather than an engine that is failing. Written to be read beside the three above.
+    "model_swap_cooldown_s": "How long a model this router evicted from a single-model machine stays off that machine (#333). Going back to a just-evicted model is the thrash shape: two callers alternating between two models pay a load every turn and neither ever gets a warm answer. A request whose only home is that machine is refused 503 model_swap_cooldown with Retry-After before its slot is taken — no queue time, no warm-up probe, no engine round trip, no attempt row. A waiter that has already waited at least as long as the hold still gets its load, so the guard cannot starve a caller; 0 turns the ping-pong guard off, and turning the warm guard off turns this off with it.",
+    "model_swap_cooldown_window_s": "How long a machine's swap-rate cap counts router-caused model swaps (#333). A load that evicts nothing is not a swap — an idle single-model engine bringing up its first model, and any host that really holds several models resident, pay no cap here.",
+    "model_swap_cooldown_max_swaps": "How many router-caused model swaps one machine may make inside model_swap_cooldown_window_s (#333). Past the cap its candidates are refused 503 model_swap_cooldown carrying the seconds until the oldest swap leaves the window, which is the number a caller can act on. The default is a measured rate rather than a round number: the 2026-11-04 run this fleet calls healthy averaged one swap per ~225 s, so 4 per 300 s leaves that traffic alone and bounds the churn shape measured the same week — 99 swaps in 1 200 s on one 2-slot machine.",
     "failover_backoff_s": "Pause before transparently retrying the next server after an upstream 5xx or connection failure, so failover never hammers an engine that is mid-swap or wedged. 0 disables the pause.",
     "request_log_retention_days": "How many days of request logs and server metrics to keep before the retention job prunes older rows.",
     # #293. The wording has to carry both halves of the promise in one line: that erasure is immediate
@@ -457,10 +466,13 @@ ROUTING_GROUPS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
     ),
     (
         "warm", "Warm-handoff guard",
-        "Single-model engines: keep client traffic out of the model-swap window (#103, #180, #181).",
+        "Single-model engines: keep client traffic out of the model-swap window (#103, #180, #181), "
+        "and keep the router from making the engine swap so often that the swap costs more than the "
+        "work it serves (#333).",
         (
-            "warm_guard_enabled", "warm_state_cache_s", "warm_valid_s", "warm_probe_timeout_s",
-            "warm_probe_wait_s", "warm_wait_timeout_s", "warm_cooldown_s",
+            "warm_guard_enabled", "model_swap_cooldown_s", "model_swap_cooldown_window_s",
+            "model_swap_cooldown_max_swaps", "warm_state_cache_s", "warm_valid_s",
+            "warm_probe_timeout_s", "warm_probe_wait_s", "warm_wait_timeout_s", "warm_cooldown_s",
             "warm_busy_cooldown_s", "warm_instant_failure_ms",
         ),
     ),

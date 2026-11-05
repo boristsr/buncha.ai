@@ -31,6 +31,7 @@ from ..proxy.realtime_sessions import live_sessions_per_key
 from ..proxy.route_gaps import GAP_ERROR_CLASSES
 from ..routing.metrics import metrics_registry
 from ..routing.scheduler import scheduler_registry
+from ..routing.warmth import swap_counters as _swap_counters
 
 
 def _owned_server_ids(user_id: int):
@@ -53,6 +54,9 @@ OWNER_ONLY_SERVER_FIELDS: tuple[str, ...] = (
     # the health status to route to it, not the topology behind it.
     "connect_mode", "node_type", "max_concurrent", "single_model_mode", "serving_model",
     "owner_id", "owner", "active", "queued",
+    # #333: the swap counters answer "is the router making this machine churn models?", which is a
+    # statement about that machine's load just like `active` and `queued` beside them.
+    "swaps_in_window", "swap_refusals", "swap_holds",
     "ewma_ttfb_ms", "ewma_latency_ms", "ewma_tps", "error_rate_1h",
 )
 
@@ -125,8 +129,9 @@ def _failed(conds: list) -> list:
     Engine-attempt failures set `error_class` on a server-attributed row, which is how a
     status-0 transport failure (the engine never answered) is captured alongside upstream
     4xx/5xx. Out-of-queue refusals (`queue_full` / `queue_timeout` / `server_offline` /
-    `model_unavailable` / `model_warming` / `model_load_failed`) are logged as null-server rows
-    carrying their refusal class (#133), so this predicate counts them too — outage windows and refusal
+    `model_unavailable` / `model_warming` / `model_load_failed` / `model_swap_cooldown` #333) are
+    logged as null-server rows carrying their refusal class (#133), so this predicate counts them
+    too — outage windows and refusal
     load enter every window aggregate here. Per-server views deliberately exclude the
     null-server rows: a refusal was the router's admission decision, not the server's fault.
 
@@ -602,9 +607,10 @@ async def errors_by_class(
     Engine-attempt classes are `upstream_5xx` / `upstream_4xx` / `transport_error` /
     `warm_probe_failed`; a failed row without a class (pre-dispatch aborts) groups under
     "other". Out-of-queue refusals (#133) surface with their refusal class
-    (`model_unavailable` / `model_warming` / `model_load_failed` / `server_offline` /
-    `queue_full` / `queue_timeout`) on null-server rows; with `server_ids` set they drop out — a
-    refusal is the fleet's admission decision, not one server's failure (see `_failed`).
+    (`model_unavailable` / `model_warming` / `model_load_failed` / `model_swap_cooldown` #333 /
+    `server_offline` / `queue_full` / `queue_timeout`) on null-server rows; with `server_ids` set
+    they drop out — a refusal is the fleet's admission decision, not one server's failure (see
+    `_failed`).
     """
     conds = _failed(_window([], since, user_id))
     if server_ids is not None:
@@ -764,6 +770,10 @@ async def server_status(db: AsyncSession, *, user_id: int | None, is_admin: bool
             "owner": owner_names.get(s.owner_id),
             "active": sched.active if sched else 0,
             "queued": sched.queued if sched else 0,
+            # #333: what the router has recently made this machine do — swaps it caused, candidates
+            # the swap cooldown passed over, and how many models are held out of a reload right now.
+            # Live like the two above, and the operator's answer to "why am I getting 503s".
+            **_swap_counters(s.id),
             "ewma_ttfb_ms": round(m.ewma_ttfb_ms, 1) if m and m.ewma_ttfb_ms is not None else None,
             "ewma_latency_ms": round(m.ewma_latency_ms, 1) if m and m.ewma_latency_ms is not None else None,
             "ewma_tps": round(m.ewma_tps, 1) if m and m.ewma_tps is not None else None,
@@ -786,7 +796,9 @@ async def queue_backlog(db: AsyncSession, *, user_id: int | None, is_admin: bool
     getting a backlog of requests for this model" — rather than a queue depth per machine, and
     #312's replication rule and #315's dispatch trigger are both meant to read this. It is a live
     snapshot of the scheduler's heaps, not history: what happened is already in the ledger as
-    refusal rows (#133), and a load decision needs the present, not the past.
+    refusal rows (#133), and a load decision needs the present, not the past. Each machine's row
+    also carries #333's swap counters, because the other reason a machine holds a backlog it is not
+    draining is that its cooldown says stay on the current model.
 
     #206's withholding applies per server, and here it bites: a machine the viewer does not own
     reports no load figure anywhere else in the fleet views, so its waiters are *left out* of the
@@ -817,6 +829,10 @@ async def queue_backlog(db: AsyncSession, *, user_id: int | None, is_admin: bool
                     "display_name": servers[s.server_id].display_name,
                     "waiting": s.waiting,
                     "oldest_wait_s": s.oldest_wait_s,
+                    # #333: why a machine with free slots can be refusing this model — the swaps it
+                    # has caused and the candidates its swap cooldown has passed over. Only owners
+                    # reach this row at all (the filter above), so this is load state they own.
+                    **_swap_counters(s.server_id),
                 }
                 for s in visible
             ],
@@ -1196,6 +1212,10 @@ PER_SERVER_STATS: tuple[str, ...] = (
     "owned",
     # live queue + serving state (in-memory, no window)
     "active", "queued", "max_concurrent", "serving_model", "single_model_mode", "status",
+    # #333: the router's own recent model-swap behaviour on this machine — swaps it caused,
+    # candidates the swap cooldown passed over, models held out of a reload — counted over the
+    # cooldown window rather than the page's `since`. In-memory like the six above.
+    "swaps_in_window", "swap_refusals", "swap_holds",
     # windowed counts
     "requests", "errors", "unsupported", "error_rate", "prompt_tokens", "completion_tokens",
     # windowed averages over served dispatches

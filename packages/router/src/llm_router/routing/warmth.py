@@ -42,8 +42,22 @@ each pay another full load-wait. A candidate refused this way is skipped before 
 nothing else answers the caller gets 503 `model_load_failed` with a Retry-After that is the
 remaining window — a wait that can actually end — instead of "warming, retry shortly".
 
+The fourth cooldown is the model-thrash axis (#333), and it is the only one of the four that bounds a
+swap the router *causes* rather than an engine that is failing. A machine that has just been made to
+evict a model is not made to load it back for `model_swap_cooldown_s`, and no machine may make more
+than `model_swap_cooldown_max_swaps` router-caused swaps per `model_swap_cooldown_window_s`. Both
+bind only where a load requires eviction, so an idle engine bringing up its first model and a host
+that genuinely holds several models pay nothing. A candidate passed over by either guard is skipped
+before its slot, exactly like the load-failure memory above, and the refusal is 503
+`model_swap_cooldown` carrying the rest of the hold as `Retry-After`. Each guard yields to a caller
+that is starving: the ping-pong hold gives way to a waiter on that machine for that model which has
+already waited as long as the hold still has to run (#314's backlog reader), and the rate cap gives
+way once the machine has served nothing for a whole window.
+
 All state is in-memory: a restart re-derives it from the engines (native state) or the
-first probe (opaque). `warm_guard_enabled: False` is a kill switch.
+first probe (opaque). `warm_guard_enabled: False` is a kill switch, and it switches off #333's caps
+too — turning the guard off means "route exactly as before #103", which is not a sentence that
+includes a new refusal class.
 
 Every verdict this module observes is also published to `ServerModel.status` (#227 rule 4):
 a native read, a probe answer, a served dispatch and an instant swap-signature refusal are
@@ -89,6 +103,23 @@ _cooldown: dict[tuple[int, str], float] = {}
 # swap-signature failure is deliberately absent from it: "mid-swap" is not "broken", and #181's
 # short busy cooldown is the right bound for that.
 _load_failed: dict[tuple[int, str], float] = {}
+# #333: the model-thrash axis, in the same in-process shape as the three memories above.
+# (server_id, model) → monotonic deadline until which this machine must not be made to load back a
+# model it has just evicted. Returning to a just-evicted model is the thrash shape the maintainer
+# named (#313's answer: *"thrash prevention is both for prefill cache, but also model thrashing"*):
+# two callers alternating between two models pay a load every turn and neither ever gets a warm
+# answer. Measured on 2026-11-05, a 2-slot machine did exactly that 99 times in 1 200 s, and the gate
+# window cost more than twice the generation it served. A clock, not a grudge, like #312's: the window
+# ends by itself, a model proved resident again ends it sooner, and `invalidate_server` ends all of it.
+_swap_hold: dict[tuple[int, str], float] = {}
+# server_id → monotonic timestamps of router-caused swaps inside `model_swap_cooldown_window_s`, and
+# of the refusals the guards produced in the same window (the queue view's counter, #333 scope 6).
+_swap_times: dict[int, list[float]] = {}
+_swap_refusals: dict[int, list[float]] = {}
+# server_id → the last time this machine did work for a caller (a served dispatch, or a probe that
+# answered). The rate guard's starvation floor reads it: #165's lesson is that a guard protecting a
+# cache must never turn into a refusal that hurts a real caller.
+_last_service: dict[int, float] = {}
 # server_id → (monotonic fetch time, native map or None when the engine is opaque).
 _native: dict[int, tuple[float, dict[str, str] | None]] = {}
 _locks: dict[int, asyncio.Lock] = {}
@@ -112,6 +143,10 @@ def reset() -> None:
     _warm.clear()
     _cooldown.clear()
     _load_failed.clear()
+    _swap_hold.clear()
+    _swap_times.clear()
+    _swap_refusals.clear()
+    _last_service.clear()
     _native.clear()
     _locks.clear()  # locks bind to the loop they were created on; never reuse across tests
     _probe_gates.clear()
@@ -138,20 +173,90 @@ def _forget_native(server_id: int, models: list[str]) -> None:
     )
 
 
+def _native_resident_rivals(server_id: int, model: str) -> list[str]:
+    """Models the cached native read claims are resident besides `model` (#333).
+
+    The cached map only: this is read on the admission path, where a fresh engine round trip is not
+    affordable, and it reports nothing the engine did not report itself (#66).
+    """
+    entry = _native.get(server_id)
+    if entry is None or entry[1] is None:
+        return []
+    return [m for m, state in entry[1].items() if state == LOADED and m != model]
+
+
+def _resident_rivals(server_id: int, model: str) -> list[str]:
+    """Models this machine is believed to hold besides `model` (#333).
+
+    A load only *requires* eviction when something else is resident, so this set is what decides
+    whether the thrash guards bind at all — the ticket's rule that a machine with room must not pay a
+    tax on engines that can take the model without a swap. Three sources, because the router learns
+    residency three ways and on a given engine only one of them may know: the warm map (what this
+    process has proven), the cached native read (what the engine itself reported), and the
+    scheduler's in-flight models (what is being served right now, which is the one that knows during
+    a batch before any verdict has been written).
+    """
+    now = time.monotonic()
+    rivals = {
+        key[1] for key, until in _warm.items()
+        if key[0] == server_id and until > now and key[1] != model
+    }
+    rivals.update(_native_resident_rivals(server_id, model))
+    sched = scheduler_registry.peek(server_id)
+    if sched is not None:
+        rivals.update(m for m, count in sched.active_by_model.items() if count > 0 and m != model)
+    return sorted(rivals)
+
+
+def _note_swap(server_id: int, model: str, pushed_out: list[str]) -> None:
+    """Book that this machine has just been made to hold `model` instead of something else (#333).
+
+    Called from `_confirm`, which is where the router learns a model is resident. `pushed_out` empty
+    means nothing was resident, so this was a first load rather than a swap: only the service stamp
+    moves, and a machine bringing up its first model is not thrashing.
+
+    With `warm_guard_enabled` off nothing is booked at all: that switch means "route exactly as before
+    #103", so it also removes this module's swap memories, its counters and its log line rather than
+    leaving a bookkeeping trail behind a guard that is not reading it.
+    """
+    now = time.monotonic()
+    settings = get_settings()
+    _last_service[server_id] = now
+    if not pushed_out or not settings.warm_guard_enabled:
+        return
+    window = max(1.0, settings.model_swap_cooldown_window_s)
+    times = [t for t in _swap_times.get(server_id, []) if now - t < window]
+    times.append(now)
+    _swap_times[server_id] = times
+    hold = max(0.0, settings.model_swap_cooldown_s)
+    if hold > 0:
+        until = now + hold
+        for other in pushed_out:
+            _swap_hold[(server_id, other)] = until
+    log.info("model_swap", server_id=server_id, model=model, pushed_out=pushed_out,
+             swaps_in_window=len(times), cooldown_s=hold, window_s=window)
+
+
 def _confirm(server_id: int, model: str, single_model: bool) -> list[str]:
     """Mark `model` warm; return the models the swap inference evicted."""
     settings = get_settings()
     _warm[(server_id, model)] = time.monotonic() + max(1.0, settings.warm_valid_s)
+    _last_service[server_id] = time.monotonic()  # #333: this machine did work for a caller
     if not single_model:
         return []
     # Swap inference: a single-model engine hosts one model at a time, so serving this one
     # means the others were evicted. They must re-verify on their next arrival instead of
     # trusting a stale warm flag — and #227 rule 4 treats that inference as an observation
     # worth storing, because it is the only one available between health cycles.
+    # #333 reads the engine's own `LOADED` rivals *before* `_forget_native` rewrites them below: a
+    # model the engine claimed but this process never proved warm was still pushed out by this swap,
+    # and the ping-pong hold has to cover it too.
+    engine_rivals = _native_resident_rivals(server_id, model)
     evicted = [k[1] for k in _warm if k[0] == server_id and k[1] != model]
     for key in [k for k in _warm if k[0] == server_id and k[1] != model]:
         _warm.pop(key, None)
     _forget_native(server_id, evicted)  # #226: the cached read must not contradict this
+    _note_swap(server_id, model, sorted(set(evicted) | set(engine_rivals)))
     return evicted
 
 
@@ -257,6 +362,12 @@ def invalidate_server(server_id: int) -> None:
         log.info("warmth_invalidated", server_id=server_id, dropped_warm=len(warm),
                  dropped_cooldown=len(cooldown), dropped_load_failed=len(failed),
                  dropped_native=native is not None)
+    # #333's swap memories deliberately survive this call. A flap that only lost the network leaves
+    # the engine holding the same model, and dropping the ping-pong hold there would restore the
+    # thrash the guard exists to prevent on the first arrival after recovery. A real engine restart
+    # needs no clearing either: warmth and the native read are gone, so nothing is believed resident,
+    # and the guard's own "a load that evicts nothing is not a swap" test releases the hold on the
+    # next arrival. The rate window needs no help — it is a wall-clock rate and ages out by itself.
 
 
 def load_failed(server_id: int, model: str) -> bool:
@@ -306,6 +417,120 @@ def record_load_failure(server_id: int, model: str, *, cause: str, latency_ms: i
 def forget_load_failure(server_id: int, model: str) -> None:
     """Drop one remembered load failure — the router's own current fact about residency (#312)."""
     _load_failed.pop((server_id, model), None)
+
+
+def _starving(server_id: int, model: str, hold_left_s: float) -> bool:
+    """#333's starvation floor for the ping-pong guard, read through #314's backlog reader.
+
+    The ticket's rule is that the guard must never become a refusal that hurts a real caller, which
+    is #165's residency floor written down. A waiter on this machine for this model that has already
+    waited at least as long as the router still intends to hold it has paid the cooldown's worth of
+    waiting, so letting the swap happen is cheaper for that caller than refusing it again.
+
+    Compared against the **remaining** hold rather than the whole `model_swap_cooldown_s` on purpose:
+    a waiter cannot live longer than `queue_wait_timeout_s` (60 s by default), so a floor measured
+    against the full cooldown would be a guard that never fires on the default fleet and only exists
+    in the ticket. Consulted only when a guard is about to bite, so the request path never pays the
+    heap scan.
+    """
+    try:
+        rows = scheduler_registry.backlog_by_model()
+    except Exception as exc:  # a reader that cannot answer must not change the answer
+        log.debug("swap_starvation_reader_failed", server_id=server_id, model=model, error=str(exc))
+        return False
+    for row in rows:
+        if row.model != model:
+            continue
+        for srv in row.servers:
+            if srv.server_id == server_id and srv.oldest_wait_s >= hold_left_s:
+                log.info("model_swap_cooldown_starved", server_id=server_id, model=model,
+                         waited_s=srv.oldest_wait_s, hold_left_s=round(hold_left_s, 1))
+                return True
+    return False
+
+
+def swap_guard_holds(server: Server, model: str) -> tuple[str, int]:
+    """Does #333's cooldown decline to make this machine swap in order to serve `model`?
+
+    Returns `("", 0)` when the load may proceed, else the reason (`"ping_pong"` / `"rate"`) and the
+    seconds the caller should wait — the `Retry-After` of the refusal a caller gets when no other
+    candidate answers. Synchronous and cheap by construction, so the candidate walk can consult it
+    **before taking a slot** (#312's shape: no queue time, no warm-up probe, no engine round trip, no
+    attempt row). It reads only this process's memories; the one call that could be expensive,
+    #314's backlog scan, happens only when a guard is already about to bite.
+    """
+    settings = get_settings()
+    if not settings.warm_guard_enabled or not server.single_model_mode:
+        return "", 0
+    now = time.monotonic()
+    key = (server.id, model)
+    # The router's own current fact about residency outranks the memory, exactly as #312's does: a
+    # model proven resident needs no load at all, so there is no swap to cooldown and the hold is
+    # stale rather than protective.
+    native = _native.get(server.id)
+    resident = _warm.get(key, 0.0) > now or (
+        native is not None and native[1] is not None and native[1].get(model) == LOADED
+    )
+    if resident or not _resident_rivals(server.id, model):
+        # No rival means this load evicts nothing, so it is not a swap (#333 scope 4): an idle
+        # single-model engine bringing up its first model, and any host that really holds several
+        # models, must not pay a cap. The hold is spent by that decision.
+        _swap_hold.pop(key, None)
+        return "", 0
+    hold_until = _swap_hold.get(key)
+    if hold_until is not None:
+        left = hold_until - now
+        if left <= 0:
+            _swap_hold.pop(key, None)
+        elif not _starving(server.id, model, left):
+            return "ping_pong", max(1, math.ceil(left))
+    window = max(1.0, settings.model_swap_cooldown_window_s)
+    times = [t for t in _swap_times.get(server.id, []) if now - t < window]
+    if times:
+        _swap_times[server.id] = times
+    else:
+        _swap_times.pop(server.id, None)
+    if len(times) < max(1, settings.model_swap_cooldown_max_swaps):
+        return "", 0
+    if now - _last_service.get(server.id, 0.0) >= window:
+        # The rate guard's starvation floor: this machine has done nothing for a whole window, so
+        # what the cap is protecting is a cache nobody is waiting for.
+        return "", 0
+    # The honest hint: the moment the oldest swap leaves the window is when the cap opens, which is
+    # strictly better information than "1 second" (#362 measured what that floor costs a polite
+    # client). Floored at 1 because the window is a float and a hint of 0 asks the client to retry
+    # into the same refusal.
+    return "rate", max(1, math.ceil(window - (now - min(times))))
+
+
+def note_swap_refusal(server_id: int) -> None:
+    """Count one candidate this guard passed over, for the queue view (#333 scope 6)."""
+    window = max(1.0, get_settings().model_swap_cooldown_window_s)
+    now = time.monotonic()
+    kept = [t for t in _swap_refusals.get(server_id, []) if now - t < window]
+    kept.append(now)
+    _swap_refusals[server_id] = kept
+
+
+def swap_counters(server_id: int) -> dict[str, int]:
+    """This machine's live #333 figures, for the queue view and the per-server stats rows.
+
+    `swaps_in_window` counts router-caused swaps inside `model_swap_cooldown_window_s`,
+    `swap_refusals` the candidates the guards passed over in the same window, `swap_holds` the models
+    the ping-pong cooldown is holding right now. Live and in-process, like `active` and `queued` on
+    the same row — the history is already the ledger's `model_swap_cooldown` rows (#133). Zeroes are
+    the truth here rather than an unmeasured figure: these describe the router's own decisions, not
+    an engine's answer, so a machine that has not swapped really has not swapped.
+    """
+    window = max(1.0, get_settings().model_swap_cooldown_window_s)
+    now = time.monotonic()
+    return {
+        "swaps_in_window": sum(1 for t in _swap_times.get(server_id, []) if now - t < window),
+        "swap_refusals": sum(1 for t in _swap_refusals.get(server_id, []) if now - t < window),
+        "swap_holds": sum(
+            1 for (sid, _model), until in _swap_hold.items() if sid == server_id and until > now
+        ),
+    }
 
 
 def retry_after(server_id: int, model: str, reason: str) -> int:

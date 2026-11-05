@@ -37,6 +37,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import heapq
+import itertools
 import json
 import os
 import socket
@@ -49,6 +51,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from sqlmodel import select
 
+from llm_router import settings_catalog
 from llm_router.auth.tokens import generate_client_key, hash_token
 from llm_router.config import get_settings
 from llm_router.db import get_session_factory
@@ -61,13 +64,16 @@ from llm_router.models import (
     RequestLog,
     Server,
     ServerModel,
+    ShareScope,
     User,
 )
+from llm_router.monitor import analytics
 from llm_router.proxy.discovery import discover_server
 from llm_router.proxy.router import _pin_has_capacity
 from llm_router.routing import warmth
 from llm_router.routing.log_writer import flush_logs
 from llm_router.routing.scheduler import QueueEntry, ServerScheduler, scheduler_registry
+from llm_router.security import hash_password
 from llm_router.settings_runtime import RUNTIME_SETTINGS
 
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
@@ -573,16 +579,23 @@ async def test_ollama_residency_is_read_from_api_ps():
 async def test_opaque_engine_probes_then_reprobes_after_a_model_swap():
     """No native state (openai-family mock): first arrival for a model is a 1-token probe;
     warm hits within `warm_valid_s` skip re-probing; serving a *different* model demotes
-    the previous warm verdict (a single-model engine swapped away from it) → re-probe."""
+    the previous warm verdict (a single-model engine swapped away from it) → re-probe.
+
+    `model_swap_cooldown_s: 0` here because #333 turns this test's own shape — coming back to the
+    model that was just evicted — into a refusal before the slot. The re-probe path below is the
+    demotion behaviour this test exists to pin; the guard on that path is
+    `test_a_model_the_router_just_evicted_is_not_loaded_back`.
+    """
     uid = uuid.uuid4().hex[:8]
     m_a, m_b = f"opaque-a-{uid}", f"opaque-b-{uid}"
     events: list[tuple[str, str, int]] = []
     engine_app = _make_jit_engine({m_a: 0.3, m_b: 0.3}, events, kind="opaque")
     engine, router, key, _sid, client = await _boot(engine_app)
     try:
-        for model in (m_a, m_a, m_b, m_a):
-            r = await _chat(client, key, model)
-            assert r.status_code == 200, r.text
+        with _settings(model_swap_cooldown_s=0.0):
+            for model in (m_a, m_a, m_b, m_a):
+                r = await _chat(client, key, model)
+                assert r.status_code == 200, r.text
         assert _kinds(events) == [
             (m_a, "probe"), (m_a, "real"),
             (m_a, "real"),                  # warm verdict reused, no re-probe
@@ -599,20 +612,26 @@ async def test_embedding_requests_also_pass_the_warm_gate():
     embedding model is carried through its load by an internal 1-token embedding probe
     before the client's embedding is served, and swap demotion applies across families:
     after a chat model is served, the returning embedding re-probes. The batchsoak's
-    instant 500/502 embedding rows were landing unprotected in exactly this window."""
+    instant 500/502 embedding rows were landing unprotected in exactly this window.
+
+    As on the chat re-probe test, `model_swap_cooldown_s: 0` keeps #333's ping-pong guard out of
+    the way: the returning embedding model is what this test is about, and #333 refuses exactly
+    that arrival when its hold is open.
+    """
     uid = uuid.uuid4().hex[:8]
     m_e, m_c = f"embed-wg-{uid}", f"llm-wg-{uid}"
     events: list[tuple[str, str, int]] = []
     engine_app = _make_jit_engine({m_e: 0.3, m_c: 0.3}, events, kind="opaque")
     engine, router, key, _sid, client = await _boot(engine_app)
     try:
-        r = await _embed(client, key, m_e)
-        assert r.status_code == 200, r.text
-        assert r.json()["data"][0]["embedding"] == [0.1, 0.2, 0.3]
-        r = await _chat(client, key, m_c)   # engine swaps to the chat model…
-        assert r.status_code == 200, r.text
-        r = await _embed(client, key, m_e)  # …the embedding model is now swapped out
-        assert r.status_code == 200, r.text
+        with _settings(model_swap_cooldown_s=0.0):
+            r = await _embed(client, key, m_e)
+            assert r.status_code == 200, r.text
+            assert r.json()["data"][0]["embedding"] == [0.1, 0.2, 0.3]
+            r = await _chat(client, key, m_c)   # engine swaps to the chat model…
+            assert r.status_code == 200, r.text
+            r = await _embed(client, key, m_e)  # …the embedding model is now swapped out
+            assert r.status_code == 200, r.text
         assert _kinds(events) == [
             (m_e, "probe"), (m_e, "real"),   # cold embedding: probe carries the load
             (m_c, "probe"), (m_c, "real"),   # chat swap: same protection
@@ -1295,3 +1314,324 @@ async def test_the_gate_s_own_failed_attempt_carries_the_window_the_refusal_does
         assert refusal[0].server_id is None and refusal[0].warm_gate_ms is None
     finally:
         await _teardown(client, engine, router)
+
+
+# --------------------------------------------------------------------------- model-thrash cooldown (#333)
+#
+# The three cooldowns above all bound an engine that is *failing*. #333 bounds the one the router
+# *causes*: a single-model machine must not be made to load back a model it has just evicted
+# (`model_swap_cooldown_s`), and must not make more than `model_swap_cooldown_max_swaps` swaps per
+# `model_swap_cooldown_window_s`. Both bind only where a load evicts something, both are skipped
+# before the slot in #312's shape, and both yield to a caller that is starving.
+def _thrash_server(server_id: int, *, single_model: bool = True) -> Server:
+    """A server row for the guard's own unit reads — no engine behind it, nothing persisted.
+
+    `swap_guard_holds` reads `id` and `single_model_mode` plus this module's memories and the
+    scheduler's queue, so a row that exists only in memory is the whole truth it can see.
+    """
+    return Server(
+        id=server_id, owner_id=1, name=f"thrash-{server_id}", connect_mode=ConnectMode.direct,
+        engine_url=DEAD_ENGINE, max_concurrent=1, single_model_mode=single_model,
+    )
+
+
+_seq_for_tests = itertools.count(1)
+
+
+def _park_waiter(server: Server, model: str, waited_s: float) -> None:
+    """A waiter that has been queued on this machine for `model` for `waited_s` (#314's reader).
+
+    Pushed straight onto the scheduler's heap with a back-dated `enqueue_time`, because the age of a
+    waiter is the fact the starvation floor reads, and making that true by sleeping would make the
+    test's verdict depend on how loaded the machine running it is.
+    """
+    sched = scheduler_registry.get(server)
+    heapq.heappush(sched.shared_heap, QueueEntry(
+        rank=1, enqueue_time=time.monotonic() - waited_s, seq=next(_seq_for_tests),
+        future=asyncio.get_running_loop().create_future(), model=model,
+    ))
+
+
+async def test_a_model_the_router_just_evicted_is_not_loaded_back():
+    """Ping-pong guard: the model that was just pushed out is refused before the slot (#333 scope 1/2).
+
+    Served `keep`, then served `swap` — which the engine implemented by evicting `keep`. The caller
+    that now wants `keep` again is the second half of the thrash shape, and the guard is what stops it
+    from paying a third load: no engine attempt, no slot, one null-server refusal row with Retry-After.
+    """
+    uid = uuid.uuid4().hex[:8]
+    keep = f"thrash-keep-{uid}"
+    swap = f"thrash-swap-{uid}"
+    events: list[tuple[str, str, int]] = []
+    engine_app = _make_jit_engine({keep: 0.3, swap: 0.3}, events, kind="opaque")
+    engine, router, key, sid, client = await _boot(engine_app)
+    try:
+        assert (await _chat(client, key, keep)).status_code == 200
+        # A first load onto an idle engine evicts nothing, so it is not a swap and pays no cap.
+        assert warmth.swap_counters(sid)["swaps_in_window"] == 0
+        assert (await _chat(client, key, swap)).status_code == 200
+        assert warmth.swap_counters(sid)["swaps_in_window"] == 1
+        assert (sid, keep) in warmth._swap_hold
+
+        factory = get_session_factory()
+        async with factory() as session:
+            server_row = (await session.exec(select(Server).where(Server.id == sid))).one()
+        name = server_row.name
+
+        tried = len(events)
+        sched = scheduler_registry.peek(sid)
+        r = await _chat(client, key, keep)
+        assert r.status_code == 503, r.text
+        assert r.json()["error"]["code"] == "model_swap_cooldown"
+        # The hint is the rest of the hold, and it is a number the caller can act on.
+        assert int(r.headers["retry-after"]) >= 1
+        # #206: the message must not name a server the caller may not be able to see.
+        assert name not in r.text
+        assert len(events) == tried, "the refused request reached the engine"
+        assert sched is not None and sched.active == 0 and sched.queued == 0
+        # Which guard bit, and on which machine, is the operator's fact — it rides the log line
+        # (`model_swap_cooldown_skip`, `model_swap_cooldown_all_candidates`), not the caller's
+        # message (#206). Read back here rather than captured: the app logs on its own server's
+        # pipeline, so the guard's verdict and the counter are what this process can assert.
+        assert warmth.swap_guard_holds(server_row, keep)[0] == "ping_pong"
+        assert warmth.swap_counters(sid)["swap_refusals"] == 1
+
+        rows = await _log_rows(keep)
+        refusal = [row for row in rows if row.error_class == "model_swap_cooldown"]
+        assert len(refusal) == 1
+        assert refusal[0].server_id is None, "a refusal is the router's decision, not the engine's"
+        assert refusal[0].queue_wait_ms is None, "it was refused before its slot, so it never waited"
+        assert warmth.swap_counters(sid)["swap_holds"] == 1
+    finally:
+        await _teardown(client, engine, router)
+
+
+async def test_the_ping_pong_hold_ends_and_the_model_answers_again():
+    """A clock, not a grudge (#333's own wording): past the window the same request is served."""
+    uid = uuid.uuid4().hex[:8]
+    keep = f"thrash-expire-{uid}"
+    swap = f"thrash-expire-b-{uid}"
+    events: list[tuple[str, str, int]] = []
+    engine_app = _make_jit_engine({keep: 0.3, swap: 0.3}, events, kind="opaque")
+    engine, router, key, sid, client = await _boot(engine_app)
+    try:
+        assert (await _chat(client, key, keep)).status_code == 200
+        assert (await _chat(client, key, swap)).status_code == 200
+        assert (await _chat(client, key, keep)).status_code == 503
+        # Expire the hold rather than sleep it out: the guard's rule is "the deadline has passed",
+        # and a sleep of the full window would fail on a starved loop for the wrong reason.
+        warmth._swap_hold[(sid, keep)] = time.monotonic() - 0.1
+        assert (await _chat(client, key, keep)).status_code == 200
+        assert [e for e in events if e[0] == keep and e[1] == "real"][-1][2] == 200
+    finally:
+        await _teardown(client, engine, router)
+
+
+async def test_the_hold_survives_a_flap_and_ends_when_nothing_is_resident():
+    """#132's invalidation clears warmth and the native read but not the swap memories (#333).
+
+    A flap that only lost the network leaves the engine holding the same model, so dropping the hold
+    there would restore the thrash on the first arrival after recovery. A real restart needs no
+    clearing: with nothing believed resident, the guard's own "a load that evicts nothing is not a
+    swap" test spends the hold and lets the load through.
+    """
+    server = _thrash_server(941, single_model=True)
+    warmth.reset()
+    try:
+        warmth._warm[(server.id, "a")] = time.monotonic() + 120
+        warmth._confirm(server.id, "b", True)  # b served → a pushed out
+        assert (server.id, "a") in warmth._swap_hold
+
+        warmth.invalidate_server(server.id)
+        assert (server.id, "a") in warmth._swap_hold, "a network flap must not restore the thrash"
+
+        # Recovery on the *same* engine: `b` is proven resident again by the first arrival after the
+        # flap, the rival is back, and the hold bites exactly as it did before the outage.
+        warmth._warm[(server.id, "b")] = time.monotonic() + 120
+        assert warmth.swap_guard_holds(server, "a")[0] == "ping_pong"
+
+        # A restarted engine needs no clearing either: with nothing believed resident, loading `a`
+        # back evicts nothing, so the guard's own scope-4 test spends the hold on that arrival.
+        warmth._warm.pop((server.id, "b"))
+        assert warmth.swap_guard_holds(server, "a") == ("", 0)
+        assert (server.id, "a") not in warmth._swap_hold
+    finally:
+        warmth.reset()
+
+
+def test_the_swap_rate_cap_bites_only_past_the_limit():
+    """Rate guard: the cap counts observed swaps and refuses past it, with the window's end as hint."""
+    warmth.reset()
+    scheduler_registry.clear()
+    server = _thrash_server(942)
+    try:
+        with _settings(model_swap_cooldown_s=0.0, model_swap_cooldown_max_swaps=2,
+                       model_swap_cooldown_window_s=300.0):
+            warmth._warm[(server.id, "m1")] = time.monotonic() + 120
+            assert warmth.swap_guard_holds(server, "m2") == ("", 0)
+            warmth._confirm(server.id, "m2", True)          # swap 1
+            assert warmth.swap_guard_holds(server, "m3") == ("", 0)
+            warmth._confirm(server.id, "m3", True)          # swap 2 — at the cap
+            reason, wait_s = warmth.swap_guard_holds(server, "m4")
+            assert reason == "rate"
+            assert 1 <= wait_s <= 300, "the hint is when the oldest swap leaves the window"
+    finally:
+        warmth.reset()
+        scheduler_registry.clear()
+
+
+def test_the_swap_rate_cap_gives_way_to_a_machine_nobody_is_waiting_for():
+    """The rate guard's starvation floor: a machine that has served nothing for a window may swap."""
+    warmth.reset()
+    scheduler_registry.clear()
+    server = _thrash_server(943)
+    try:
+        with _settings(model_swap_cooldown_s=0.0, model_swap_cooldown_max_swaps=1,
+                       model_swap_cooldown_window_s=300.0):
+            warmth._warm[(server.id, "m1")] = time.monotonic() + 120
+            warmth._confirm(server.id, "m2", True)          # swap 1 — cap reached
+            assert warmth.swap_guard_holds(server, "m3")[0] == "rate"
+            # Nothing served for a whole window: the cache the cap protects belongs to no caller.
+            warmth._last_service[server.id] = time.monotonic() - 301.0
+            assert warmth.swap_guard_holds(server, "m3") == ("", 0)
+    finally:
+        warmth.reset()
+        scheduler_registry.clear()
+
+
+async def test_the_ping_pong_hold_yields_to_a_waiter_that_has_already_waited():
+    """#314's backlog reader is the escape hatch (#333 scope 3) — and only for an old enough waiter."""
+    warmth.reset()
+    scheduler_registry.clear()
+    server = _thrash_server(944)
+    try:
+        with _settings(model_swap_cooldown_s=60.0):
+            warmth._warm[(server.id, "a")] = time.monotonic() + 120
+            warmth._confirm(server.id, "b", True)           # a pushed out, held for 60 s
+            assert warmth.swap_guard_holds(server, "a")[0] == "ping_pong"
+
+            # A waiter younger than the rest of the hold does not release it: refusing it costs it
+            # nothing, and loading would pay a swap for a request that has barely waited.
+            _park_waiter(server, "a", 5.0)
+            assert warmth.swap_guard_holds(server, "a")[0] == "ping_pong"
+
+            # A waiter older than the hold has already paid the cooldown's worth of waiting.
+            _park_waiter(server, "a", 90.0)
+            assert warmth.swap_guard_holds(server, "a") == ("", 0)
+    finally:
+        warmth.reset()
+        scheduler_registry.clear()
+
+
+def test_a_multi_model_machine_pays_no_swap_tax():
+    """Scope 4: on a host that really holds several models a load is not a swap (#333)."""
+    warmth.reset()
+    scheduler_registry.clear()
+    server = _thrash_server(945, single_model=False)
+    try:
+        warmth._warm[(server.id, "m1")] = time.monotonic() + 120
+        with _settings(model_swap_cooldown_max_swaps=1):
+            warmth._confirm(server.id, "m2", False)         # multi-model: nothing was evicted
+            assert warmth.swap_guard_holds(server, "m3") == ("", 0)
+        assert warmth.swap_counters(server.id)["swaps_in_window"] == 0
+        assert warmth.swap_counters(server.id)["swap_holds"] == 0
+    finally:
+        warmth.reset()
+        scheduler_registry.clear()
+
+
+async def test_the_swap_guard_is_off_when_the_warm_guard_is_off():
+    """`warm_guard_enabled: false` means "route exactly as before #103" — no new refusal class."""
+    uid = uuid.uuid4().hex[:8]
+    keep = f"thrash-off-{uid}"
+    swap = f"thrash-off-b-{uid}"
+    events: list[tuple[str, str, int]] = []
+    engine_app = _make_jit_engine(
+        {keep: 0.3, swap: 0.3}, events, kind="opaque", serve_cold_real=True
+    )
+    engine, router, key, sid, client = await _boot(engine_app)
+    try:
+        with _settings(warm_guard_enabled=False):
+            assert (await _chat(client, key, keep)).status_code == 200
+            assert (await _chat(client, key, swap)).status_code == 200
+            assert (await _chat(client, key, keep)).status_code == 200, "the guard is not off"
+        assert warmth.swap_counters(sid) == {
+            "swaps_in_window": 0, "swap_refusals": 0, "swap_holds": 0,
+        }, "a guard that is off must not leave bookkeeping behind"
+        assert not warmth._swap_hold
+    finally:
+        await _teardown(client, engine, router)
+
+
+async def test_the_swap_counters_reach_the_owner_only_live_rows():
+    """Scope 6: the counter is on the fleet rows, and withheld with the rest of a foreign load (#206)."""
+    uid = uuid.uuid4().hex[:8]
+    keep = f"thrash-count-{uid}"
+    swap = f"thrash-count-b-{uid}"
+    events: list[tuple[str, str, int]] = []
+    engine_app = _make_jit_engine({keep: 0.3, swap: 0.3}, events, kind="opaque")
+    engine, router, key, sid, client = await _boot(engine_app)
+    try:
+        assert (await _chat(client, key, keep)).status_code == 200
+        assert (await _chat(client, key, swap)).status_code == 200
+
+        factory = get_session_factory()
+        async def _rows(user_id: int | None, is_admin: bool) -> list[dict]:
+            async with factory() as session:
+                return await analytics.server_status(session, user_id=user_id, is_admin=is_admin)
+
+        mine = [row for row in await _rows(None, True) if row["id"] == sid]
+        assert mine[0]["swaps_in_window"] == 1
+        assert mine[0]["swap_holds"] == 1
+
+        # A second account that only has this server shared with it reads no load figures at all.
+        async with factory() as session:
+            stranger = User(username=f"thrash-viewer-{uid}", password_hash=hash_password("x"),
+                            is_admin=False)
+            session.add(stranger)
+            await session.commit()
+            await session.refresh(stranger)
+            server = (await session.exec(select(Server).where(Server.id == sid))).one()
+            server.share_scope = ShareScope.all
+            session.add(server)
+            await session.commit()
+        shared = [row for row in await _rows(stranger.id, False) if row["id"] == sid]
+        assert shared, "a shared server stays visible"
+        for key_name in ("swaps_in_window", "swap_refusals", "swap_holds"):
+            assert shared[0][key_name] is None, key_name
+    finally:
+        await _teardown(client, engine, router)
+
+
+def test_the_three_swap_settings_are_runtime_knobs_on_the_warm_card():
+    """Scope 5: settings, not policy — editable live, grouped with the warm guard they complement."""
+    for key in ("model_swap_cooldown_s", "model_swap_cooldown_window_s",
+                "model_swap_cooldown_max_swaps"):
+        assert key in RUNTIME_SETTINGS, key
+        assert key in settings_catalog.SETTING_LABELS, key
+        assert key in settings_catalog.SETTING_MEANINGS, key
+        # Not demoted: a caller asking "why am I getting 503s" has to find these without expanding
+        # a collapsed card, and #251's tier is presentation for knobs nobody needs to see first.
+        assert key not in settings_catalog.ADVANCED_KEYS, key
+        assert key not in settings_catalog.TUNING_DEFAULTS, key
+    warm_keys = {name: keys for name, _title, _blurb, keys in settings_catalog.ROUTING_GROUPS}["warm"]
+    for key in ("model_swap_cooldown_s", "model_swap_cooldown_window_s",
+                "model_swap_cooldown_max_swaps"):
+        assert key in warm_keys, key
+
+
+def test_a_model_proven_resident_is_never_held_out_by_the_memory():
+    """#312's rule again, on the new memory: the router's current fact outranks what it remembers."""
+    warmth.reset()
+    scheduler_registry.clear()
+    server = _thrash_server(946)
+    try:
+        warmth._swap_hold[(server.id, "a")] = time.monotonic() + 3600
+        warmth._warm[(server.id, "a")] = time.monotonic() + 120  # proven resident since the swap
+        warmth._warm[(server.id, "b")] = time.monotonic() + 120  # so there is a rival, and a hold
+        assert warmth.swap_guard_holds(server, "a") == ("", 0)
+        # The hold is stale rather than protective, and is dropped rather than kept to bite later.
+        assert (server.id, "a") not in warmth._swap_hold
+    finally:
+        warmth.reset()
+        scheduler_registry.clear()

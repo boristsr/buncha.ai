@@ -24,8 +24,9 @@ def openai_error(
 
 # docs/anthropic.md §7 table, keyed by the status a router condition raises with (the
 # conditions are raised protocol-agnostically; the door the request arrived at decides the
-# rendering). A router 503 is "busy now, retry later" on both wires: model_unavailable and
-# model_warming become this wire's 529 overloaded_error, Retry-After riding along.
+# rendering). A router 503 is "busy now, retry later" on both wires: model_unavailable,
+# model_warming and model_swap_cooldown (#333, the router declining to swap a single-model machine)
+# become this wire's 529 overloaded_error, Retry-After riding along.
 _ANTHROPIC_BY_STATUS: dict[int, tuple[int, str]] = {
     400: (400, "invalid_request_error"),
     401: (401, "authentication_error"),

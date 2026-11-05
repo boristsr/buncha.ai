@@ -1009,9 +1009,9 @@ def test_the_ticket_adds_no_setting_and_no_notification_switch():
     fields, runtime = len(Settings.model_fields), len(RUNTIME_SETTINGS)
     # #293 added one field (`deleted_account_pii_retention_days`) and one boot-only secret, #322
     # added one runtime switch (`cancel_inflight_on_disconnect`), and #325 moved Gotify's URL and app
-    # token from boot-only to runtime rows, so the signpost moved to (109, 86);
+    # token from boot-only to runtime rows, so the signpost moved to (112, 89);
     # #292 itself still adds nothing configurable.
-    assert (fields, runtime) == (109, 86)
+    assert (fields, runtime) == (112, 89)
     repo = Path(__file__).resolve().parents[1]
     assert f"Of the {fields} settings fields, {runtime} are runtime-editable" in \
         (repo / "docs" / "deployment.md").read_text(encoding="utf-8")

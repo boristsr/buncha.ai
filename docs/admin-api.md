@@ -832,7 +832,9 @@ the grantee. It does not make it theirs to inspect. One rule, `analytics.sees_se
 - **Kept for a grantee:** the server exists, its id and name, and health `status`
   (`#115`'s `unreachable` included). That is everything needed to send it a request.
 - **Withheld (arrives as `null`, never `0`)**: `connect_mode`, `node_type`, `max_concurrent`,
-  `single_model_mode`, `serving_model`, `owner_id`, `owner`, `active`, `queued`, `ewma_ttfb_ms`,
+  `single_model_mode`, `serving_model`, `owner_id`, `owner`, `active`, `queued`,
+  `swaps_in_window`, `swap_refusals`, `swap_holds` (#333's swap counters — how often the router made
+  that engine change models is a statement about its load), `ewma_ttfb_ms`,
   `ewma_latency_ms`, `ewma_tps`, `error_rate_1h` — plus every windowed aggregate (`requests`,
   `errors`, `unsupported`, `error_rate`, tokens, latency means, pin/warm rates, tokens/sec). `owned`
   on the row says which case applies.
@@ -1530,13 +1532,14 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   "rate_limit_per_ip_unauth_per_min": 30}` in one write however the keys are ordered. The Settings
   page posts the same document to `POST /settings` and behaves the same way: one refused field flashes
   and saves no field. The whitelist is `RUNTIME_SETTINGS` (`settings_runtime.py`):
-  **86 of the 109 settings fields**, and
+  **89 of the 112 settings fields**, and
   `GET /settings` returns exactly that set, so it is also how you tell a runtime-editable key from a
   boot-only one. The families are: the notification bus below, the queue and admission guards
   (`queue_global_depth`, `queue_wait_timeout_s`, `queue_per_server_factor`,
   `cancel_queued_on_disconnect`, `client_disconnect_poll_s`), affinity and stickiness
   (`family_affinity_max_wait_s`, `pin_ttl_s`), conversation residency (`conv_*`, #165), the
-  warm-handoff gate (`warm_*`, #103/#180/#181), failover
+  warm-handoff gate (`warm_*`, #103/#180/#181, and the model-swap cooldown `model_swap_cooldown_*`,
+  #333), failover
   and scoring (`failover_backoff_s`, `score_w_*`, `node_fast_tps_threshold`), access and sharing
   (`allow_public_signup`, `signup_auto_approve`, `ip_allowlist`, `trust_forwarded_for`,
   `allow_private_engine_urls`, `cookie_secure`, `allow_anonymous_access` — security-relevant and
@@ -1699,7 +1702,13 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
 - `GET /admin/api/v1/analytics/queue` — **who is waiting right now, for which model (#314)**. A live
   snapshot of the admission queues rather than history: `{"total_waiting": n, "models": [{"model",
   "waiting", "oldest_wait_s", "servers": [{"id", "name", "display_name", "waiting",
-  "oldest_wait_s"}]}]}`, ordered by the longest-waiting model first. It answers *"there is a backlog
+  "oldest_wait_s", "swaps_in_window", "swap_refusals", "swap_holds"}]}]}`, ordered by the
+  longest-waiting model first. The three `swap_*` figures are #333's live counters for that machine —
+  router-caused swaps inside its cooldown window, candidates the cooldown passed over in the same
+  window, and models held out of a reload now — which is the other reason a machine can hold a
+  backlog it is not draining. They answer *"why is this machine not taking these waiters"* beside
+  `waiting`, and they are withheld with the rest of a foreign server's load (#206).
+  It answers *"there is a backlog
   for model X"* rather than *"server N has a queue of k"*, which is the question the scheduling model
   asks (#315) and the input #312's replication rule and #315's dispatch trigger are meant to read.
   `queued` on the tiles still counts waiters per machine; this counts them per model, and the two

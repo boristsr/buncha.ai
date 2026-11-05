@@ -111,6 +111,11 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     "warm_cooldown_s": (float, 0.0, 3600.0),
     "warm_busy_cooldown_s": (float, 0.0, 3600.0),  # #181 swap-signature re-check window, read per probe
     "warm_instant_failure_ms": (int, 0, 60_000),
+    # #333 model-thrash cooldown, read per admission like the windows above: the ping-pong hold and
+    # the swap-rate cap are both live-judged, so a Settings edit applies to the next request.
+    "model_swap_cooldown_s": (float, 0.0, 3600.0),
+    "model_swap_cooldown_window_s": (float, 1.0, 3600.0),
+    "model_swap_cooldown_max_swaps": (int, 1, 1000),
     "failover_backoff_s": (float, 0.0, 30.0),
     "request_log_retention_days": (int, 1, 3650),
     # #293: `0` disables the vault (erasure stays immediate), and the ceiling is the ticket's rule
