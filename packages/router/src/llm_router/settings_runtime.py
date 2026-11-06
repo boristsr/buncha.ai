@@ -40,7 +40,13 @@ from sqlmodel import select
 
 from .config import ENV_PREFIX, PII_RETENTION_CEILING_DAYS, Settings, get_settings, normalize_security_contact
 from .db import get_session_factory
-from .engine_keys import accepted_keys, decrypt_credential, encrypt_credential, stored_key_id
+from .engine_keys import (
+    CredentialUnreadable,
+    accepted_keys,
+    decrypt_credential,
+    encrypt_credential,
+    stored_key_id,
+)
 from .i18n import validate_locale
 from .logging_config import get_logger
 from .models import Setting
@@ -765,6 +771,35 @@ async def _read_rows() -> dict[str, Any]:
     return out
 
 
+def _moved(key: str, staged_value: Any, persisted_value: Any, stored: dict[str, Any]) -> bool:
+    """Whether writing this key would actually change what is stored (#372).
+
+    The Settings page posts its whole document, so a save aimed at the instance name also posts the
+    other 97 fields with the values they already had. Counting those as writes is what made the flash
+    say `updated 3 setting(s), reset 96 to env default` for one keystroke, and the write half of that
+    was worse than the wording: it re-created rows nobody had touched, and `stored_credential`
+    re-encrypted every credential with a fresh IV (#247) on every save.
+
+    A key with no row moves when it stages a value, and a key that stages "no override" moves only
+    when a row is there to drop. A credential is compared as **plaintext**: the row holds an envelope
+    whose bytes differ every time it is written, so comparing envelopes would call every save a
+    change. A row this process cannot decrypt is not proof of equality — the write goes through,
+    which is also what lets an operator re-enter a value whose key has been retired.
+    """
+    if key not in stored:
+        return staged_value is not _NO_OVERRIDE
+    if staged_value is _NO_OVERRIDE:
+        return True
+    if key in SECRET_RUNTIME_SETTINGS:
+        try:
+            return read_credential(key, stored[key]) != read_credential(key, persisted_value)
+        except CredentialUnreadable:
+            return True
+    # The row holds JSON, so a `list` value decodes to a list and an `int` to an int — the same shapes
+    # `_coerce` produced, which is what makes a plain comparison the right question here.
+    return bool(stored[key] != persisted_value)
+
+
 async def _reconcile_engine_guard(
     keys: Any, actor_name: str, reports: list[Any] | None
 ) -> None:
@@ -898,7 +933,7 @@ async def apply_runtime_settings(
     actor_name: str = "the router",
     guard_reports: list[Any] | None = None,
 ) -> dict[str, str]:
-    """Validate a whole settings document, then write it and apply it. Returns key → set/cleared.
+    """Validate a whole settings document, then write it and apply it. Returns the keys that moved.
 
     Atomicity is the point (#259). The REST route and the Settings page used to walk the document key
     by key and apply each key as they validated it, so a payload refused on a *later* key left the
@@ -910,6 +945,11 @@ async def apply_runtime_settings(
     Here every key is coerced and every pair rule is run against one merged view first, all rows are
     written in a single transaction, and the live settings object is updated only after that commit —
     so a refusal, including a database error part-way through, moves nothing.
+
+    The returned dictionary holds **only the keys whose stored value moved** (#372): the Settings page
+    posts its whole document, and a save aimed at the instance name restates 97 values that were
+    already right. Those restated keys are validated and left untouched — no row, no fresh credential
+    envelope, no #277 guard pass — and a caller that reports the write has to report the moved ones.
 
     ``clear_when_default`` is the Settings page's rule (see `_stage`); the REST API keeps `null` as the
     only way to drop an override (#121).
@@ -925,10 +965,18 @@ async def apply_runtime_settings(
     # page reading one row and the provider dialling another.
     persisted = {key: stored_credential(key, value) for key, value in staged.items()
                  if value is not _NO_OVERRIDE}
-    if staged:
+    # #372: the Settings page posts its whole document, so almost every key in a save aimed at one
+    # field already holds exactly that value. Only the keys that actually move are written, applied
+    # and reported — everything else is restated, and re-writing a restated value re-created its row,
+    # re-encrypted its credential and re-ran #277's guard for it. Validation above is unchanged: the
+    # document is still refused as a whole (#259) and the pair rules still see the merged result (#208).
+    stored = await _read_rows()
+    moved = {key: value for key, value in staged.items()
+             if _moved(key, value, persisted.get(key, _NO_OVERRIDE), stored)}
+    if moved:
         factory = get_session_factory()
         async with factory() as session:
-            for key, value in staged.items():
+            for key, value in moved.items():
                 row = await session.get(Setting, key)
                 if value is _NO_OVERRIDE:
                     if row is not None:
@@ -943,15 +991,20 @@ async def apply_runtime_settings(
 
         settings = get_settings()
         env = Settings()
-        for key, value in staged.items():
+        for key, value in moved.items():
             setattr(settings, key, getattr(env, key) if value is _NO_OVERRIDE else persisted[key])
 
     # After the live values, never before: the guard's whole answer is "what does the switch say
     # now", and reconciling against the pre-write value would stop or release the wrong rows while
-    # reporting the write as the cause.
-    await _reconcile_engine_guard(staged.keys(), actor_name, guard_reports)
+    # reporting the write as the cause. Only the keys this write actually moved are asked (#372):
+    # a save aimed at the instance name restates the switch on the page, and reconciling the whole
+    # fleet for that logged and notified servers nobody touched.
+    await _reconcile_engine_guard(moved.keys(), actor_name, guard_reports)
 
-    return {key: ("cleared" if value is _NO_OVERRIDE else "set") for key, value in staged.items()}
+    # Only the keys that moved are reported, because that is what the caller can honestly say about
+    # the write (#372). `persisted` covers the rest of the document: validation and encryption ran for
+    # every posted key, so a restated key stays exactly where it was.
+    return {key: ("cleared" if value is _NO_OVERRIDE else "set") for key, value in moved.items()}
 
 
 async def reset_runtime_settings(

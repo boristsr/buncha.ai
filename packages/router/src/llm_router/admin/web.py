@@ -4060,6 +4060,18 @@ _FLASH_CARRIES_THE_RULE: frozenset[str] = (
     frozenset(settings_catalog.NOTIFY_SETUP) | frozenset(settings_catalog.NOTIFY_SECRET)
 )
 
+# How many keys a save is allowed to name in the flash (#372). Naming them is the point — an operator
+# who edited one field should read that field's name rather than a count — but the Advanced card has
+# dozens of rows and a flash is a sentence, not a changelog. Past this many the rest are counted.
+_FLASH_NAMES_KEYS = 4
+
+
+def _named_keys(keys: list[str]) -> str:
+    """Name the settings a save moved: up to four keys, then a count of the rest (#372)."""
+    if len(keys) <= _FLASH_NAMES_KEYS:
+        return ", ".join(keys)
+    return f"{', '.join(keys[:_FLASH_NAMES_KEYS])} and {len(keys) - _FLASH_NAMES_KEYS} more"
+
 
 @router.get("/settings")
 async def settings_page(
@@ -4250,13 +4262,18 @@ async def settings_update(
             category="error",
             message=message,
         )
-    updated = sum(1 for action in actions.values() if action == "set")
-    cleared = sum(1 for action in actions.values() if action == "cleared")
+    # #372: `actions` holds only the keys whose stored value moved, so this says what the save did
+    # rather than what the page posted. The names are the point — an operator who edited one field
+    # should read one field's name, and a Save bar that fired on an already-correct value should say
+    # nothing happened. The list is capped because a whole-card save can name a dozen keys, and a
+    # flash is not a changelog.
+    updated = [key for key, action in actions.items() if action == "set"]
+    cleared = [key for key, action in actions.items() if action == "cleared"]
     parts = []
     if updated:
-        parts.append(f"updated {updated} setting(s)")
+        parts.append(f"updated {_named_keys(updated)}")
     if cleared:
-        parts.append(f"reset {cleared} to env default")
+        parts.append(f"reset {_named_keys(cleared)} to env default")
     message = "Saved: " + ", ".join(parts) if parts else "No changes."
     # #277: a switch move that stopped or restored machines is the half of this save an operator
     # cannot see on this page — the servers it names live on another one — so it is said in the

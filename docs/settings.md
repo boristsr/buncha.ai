@@ -195,3 +195,12 @@ says how to check that a variable landed. For anything you change at runtime,
 `docs/admin-api.md` §10 is the API surface; `docs/security.md` covers the three posture keys
 (`allow_private_engine_urls`, `cookie_secure`, `trust_forwarded_for`) and why a config document cannot
 loosen them without an acknowledgement (#279).
+
+One page behaviour worth knowing before you read the flash: a Save writes **only the fields that
+moved** (#372). The cards are one form, so the page used to post all 98 controls whatever you typed,
+and a save aimed at the instance name answered `updated 3 setting(s), reset 96 to env default` while
+re-creating rows for values that had not changed. With JavaScript the page posts the fields you
+actually edited, and its flash names them — `Saved: updated server_name`, or `No changes.` when the
+Save bar fired on a field that was already correct; without JavaScript every field is posted and the
+router still writes only what moved. An override row is therefore only ever present for a value you
+chose, which is what makes the `overridden` tag beside a row mean something.

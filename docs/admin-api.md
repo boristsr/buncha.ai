@@ -1562,13 +1562,20 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   PUT **merges** key-by-key; only the keys in the body are touched. A key sent as `null` drops its
   override and reverts to the env/startup default — the REST counterpart of the settings page's
   per-field Reset (#121).
+  A key whose stored row already holds the value you sent is **not written again** (#372): no row is
+  re-created, a credential does not get a fresh #247 envelope, and #277's revocation pass does not
+  run for it. Validation is unchanged — the whole document is still coerced and judged first, and the
+  response maps describe the resulting state rather than the edit.
   Unknown keys are rejected with `422` (`admin/api.py`). A rejected write changes **nothing** (#259):
   the whole payload is validated against the state it would produce before any key is written, so a
   `422` means the settings are exactly as they were — including the pair rule, which is checked
   against that merged result and so accepts `{"allow_anonymous_access": true,
   "rate_limit_per_ip_unauth_per_min": 30}` in one write however the keys are ordered. The Settings
   page posts the same document to `POST /settings` and behaves the same way: one refused field flashes
-  and saves no field. The whitelist is `RUNTIME_SETTINGS` (`settings_runtime.py`):
+  and saves no field. With JavaScript it posts only the fields the operator changed (#372), and its
+  flash names the keys that moved — `Saved: updated server_name`, or `No changes.` when the Save bar
+  fired on a field that was already right; without JavaScript it posts all 98 fields and the router
+  still writes only the values that moved. The whitelist is `RUNTIME_SETTINGS` (`settings_runtime.py`):
   **98 of the 121 settings fields**, and
   `GET /settings` returns exactly that set, so it is also how you tell a runtime-editable key from a
   boot-only one. One of them is `ui_locale` (#353), the interface language this API's **pages** default

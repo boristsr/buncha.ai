@@ -95,7 +95,17 @@ def _csrf(client: TestClient) -> str:
 
 def _flash_error(html: str) -> str:
     """The rendered error paragraph — the only place a page refusal can reach an operator."""
-    marker = 'class="flash flash-error">'
+    return _flash_of(html, "error")
+
+
+def _flash_success(html: str) -> str:
+    """The rendered success paragraph, which is what #372's wording is under test in."""
+    return _flash_of(html, "success")
+
+
+def _flash_of(html: str, category: str) -> str:
+    """One rendered flash paragraph, read by its category so an assertion cannot match the other."""
+    marker = f'class="flash flash-{category}">'
     start = html.index(marker) + len(marker)
     return html[start:html.index("</div>", start)]
 
@@ -335,9 +345,9 @@ def test_a_bad_field_on_the_page_leaves_the_other_fields_alone():
         )
 
 
-def test_the_page_saves_a_good_document_and_counts_it_as_before():
-    """The success path keeps its flash wording and its set/cleared counts (#259 replaced the loop
-    that produced them, so the counts are pinned rather than assumed)."""
+def test_the_page_saves_a_good_document_and_names_what_it_moved():
+    """The success path's flash names the keys that moved (#259 kept the write atomic, #372 made the
+    flash say what that write changed rather than what the form posted)."""
     _ensure_admin()
     with TestClient(app) as c:
         _login(c)
@@ -355,9 +365,95 @@ def test_the_page_saves_a_good_document_and_counts_it_as_before():
             },
             follow_redirects=False,
         )
-        flash = c.get("/settings").text
-        assert "updated 1 setting(s)" in flash and "reset 1 to env default" in flash, flash
+        flash = _flash_success(c.get("/settings").text)
+        assert "updated pin_ttl_s" in flash and f"reset {PLAIN_KEY} to env default" in flash, flash
         body = c.get("/admin/api/v1/settings").json()
         assert PLAIN_KEY not in body["overrides"]
         assert body["effective"][PLAIN_KEY] == Settings().queue_global_depth
         assert body["overrides"]["pin_ttl_s"] == 900
+
+
+def test_a_save_that_changes_one_field_writes_one_row_and_names_it():
+    """#372: the page posts its whole document, and only the field that moved is written.
+
+    The maintainer's repro is a keystroke in the instance name beside two unrelated overrides: the
+    flash used to read `updated 3 setting(s), reset 94 to env default`, because the two untouched
+    overrides were re-written with the values they already held and every unset key was counted as a
+    reset of nothing. Here the document is the same shape — the posted document is what the browser
+    sends, not what the operator edited — and the write, the live object and the flash all follow the
+    edit: one row, one name.
+    """
+    _ensure_admin()
+    with TestClient(app) as c:
+        _login(c)
+        assert c.put(
+            "/admin/api/v1/settings", json={"queue_wait_timeout_s": 120.0, "log_level": "warning"}
+        ).status_code == 200
+        before = _override_rows()
+        assert set(before) == {"queue_wait_timeout_s", "log_level"}
+
+        posted = c.post(
+            "/settings",
+            data={
+                "csrf_token": _csrf(c),
+                "queue_wait_timeout_s": "120",  # restated with the value it already holds
+                "log_level": "warning",          # ditto
+                "server_name": "Renamed instance",  # the only field the operator touched
+            },
+            follow_redirects=False,
+        )
+        assert posted.status_code == 303
+        flash = _flash_success(c.get("/settings").text)
+        assert flash == "Saved: updated server_name", flash
+
+        rows = _override_rows()
+        assert rows["server_name"] == '"Renamed instance"'
+        for key in ("queue_wait_timeout_s", "log_level"):
+            assert rows[key] == before[key], f"{key} was re-written with its own value"
+
+
+def test_a_save_that_moves_nothing_says_no_changes_and_writes_no_row():
+    """The Save bar firing on an already-correct field must not claim a write (#372).
+
+    This is the fresh-database half of the repro: with no overrides at all, a save of the whole card
+    used to answer `updated 1 setting(s), reset 96 to env default` — ninety-six settings "reset" that
+    had nothing stored to reset, and a row created for every value that merely differed from its
+    environment default.
+    """
+    _ensure_admin()
+    with TestClient(app) as c:
+        _login(c)
+        before = _snapshot(c)
+        assert not before["rows"], "the repro needs a database with no overrides"
+
+        posted = c.post(
+            "/settings",
+            data={"csrf_token": _csrf(c), PLAIN_KEY: str(before["effective"][PLAIN_KEY])},
+            follow_redirects=False,
+        )
+        assert posted.status_code == 303
+        assert _flash_success(c.get("/settings").text) == "No changes."
+        _assert_unchanged(c, before)
+
+
+def test_the_rest_api_reports_the_write_it_made_and_not_the_document_it_received():
+    """`PUT /settings` merges key by key, so a key sent with its current value is not a write (#372).
+
+    The REST path never counted phantom resets — it only sees the keys in the body — but it did
+    re-create a row on every call, which is what re-encrypted credentials with a fresh IV (#247). The
+    response maps are unchanged, because they describe the state, not the edit.
+    """
+    _ensure_admin()
+    with TestClient(app) as c:
+        _login(c)
+        assert c.put("/admin/api/v1/settings", json={PLAIN_KEY: 12}).status_code == 200
+        before = _override_rows()
+
+        again = c.put("/admin/api/v1/settings", json={PLAIN_KEY: 12})
+        assert again.status_code == 200
+        assert again.json()["overrides"][PLAIN_KEY] == 12
+        assert _override_rows() == before, "a restated value re-wrote its row"
+
+        cleared = c.put("/admin/api/v1/settings", json={PLAIN_KEY: None})
+        assert cleared.status_code == 200
+        assert PLAIN_KEY not in _override_rows(), "a clear that had a row to drop wrote nothing"

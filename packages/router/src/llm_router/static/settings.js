@@ -26,10 +26,41 @@
   // #74: reveal a floating Save bar the first time any setting changes, so an unsaved edit
   // is obvious and stays reachable at the bottom of the viewport. Progressive enhancement —
   // the inline Save button above is the no-JS path.
+  //
+  // #372 adds the other half of what "changed" means: the same snapshot of the page decides which
+  // fields a Save posts. The page is one form over all 18 cards, so a plain submit sends 98 fields
+  // and the server read the rest of the document as writes — one keystroke in the instance name
+  // answered `updated 3 setting(s), reset 96 to env default` and re-created rows nobody had touched.
   (function () {
     var form = document.querySelector(".settings-form");
     var bar = document.getElementById("save-bar");
     if (!form || !bar) return;
+
+    var fields = Array.prototype.slice.call(
+      form.querySelectorAll("input, select, textarea"));
+    // What each control held when this page was rendered, grouped by the settings key it writes.
+    // Grouped, because a checkbox posts two inputs under one name — a hidden `false` beside the
+    // box — so taking the box off counts as a change to the *key* even though the hidden input
+    // never moved, and disabling that hidden input would post nothing at all.
+    var initial = [];
+    var byName = {};
+    fields.forEach(function (el, index) {
+      initial[index] = el.type === "checkbox" || el.type === "radio" ? el.checked : el.value;
+      var name = el.name || "";
+      if (name && byName[name] === undefined) byName[name] = [];
+      if (name) byName[name].push(index);
+    });
+
+    function holds(key) {
+      var group = byName[key];
+      if (!group) return true;
+      return group.every(function (index) {
+        var el = fields[index];
+        var value = el.type === "checkbox" || el.type === "radio" ? el.checked : el.value;
+        return value === initial[index];
+      });
+    }
+
     var dirty = false;
     function markDirty() {
       if (dirty) return;
@@ -40,6 +71,21 @@
     }
     form.addEventListener("input", markDirty);
     form.addEventListener("change", markDirty);
+
+    // Take the untouched keys out of the submit: a disabled control is not submitted, so this is the
+    // browser's own mechanism rather than a hand-built payload. `csrf_token` always goes, and the
+    // no-JS path still posts the whole document — `apply_runtime_settings` (#372) writes, applies and
+    // reports only the keys that actually moved, so both paths say the same thing.
+    //
+    // #208's pair rule does not need its partner field: `_stage` merges the posted keys onto the live
+    // settings before it checks the pair, so turning keyless access on beside an unchanged cap is
+    // refused on the cap's current value exactly as it was when both keys were posted.
+    form.addEventListener("submit", function () {
+      Object.keys(byName).forEach(function (name) {
+        if (name === "csrf_token" || !holds(name)) return;
+        byName[name].forEach(function (index) { fields[index].disabled = true; });
+      });
+    });
   })();
 
   // #76 / #205: the "?" badges are wired by /static/ui.js, mounted for every page in

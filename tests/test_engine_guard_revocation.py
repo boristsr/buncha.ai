@@ -848,7 +848,9 @@ def test_the_settings_page_says_what_the_guard_moved_and_says_it_once():
                        follow_redirects=True)
             flash = _flash(r.text)
             assert flash.count("Saved") == 1, flash
-            assert "Saved: updated 1 setting(s)" in flash
+            # #372: the flash names the key that moved, because that is the only honest thing this
+            # save can claim — the page posts every card, and the other 97 fields changed nothing.
+            assert "Saved: updated allow_private_engine_urls" in flash
             assert "took 2 server(s) out of rotation" in flash
             assert "#277" in flash
             assert f"g-flash1-{tag}" in flash and f"g-flash2-{tag}" in flash
@@ -867,6 +869,37 @@ def test_the_settings_page_says_what_the_guard_moved_and_says_it_once():
             r = c.post("/settings", data={"csrf_token": _csrf(c), KEY: "true"},
                        follow_redirects=True)
             assert "guard" not in _flash(r.text)
+    finally:
+        asyncio.run(reset_runtime_settings())
+
+
+def test_a_save_that_restates_the_switch_does_not_re_read_the_fleet():
+    """#372: #277's pass runs because the switch moved, not because the page posted it.
+
+    The page posts every card on every Save, so `allow_private_engine_urls` used to join a document
+    aimed at the instance name — and reconciling the whole fleet for it logged and notified about
+    rows nobody touched. A row the switch had already stopped stays stopped, and the flash of an
+    unrelated save says nothing about a guard it did not move.
+    """
+    _ensure_admin()
+    sid = _server(f"g-rest-{uuid.uuid4().hex[:8]}", LOOPBACK)
+    try:
+        with TestClient(app) as c:
+            _login(c)
+            assert c.put("/admin/api/v1/settings", json={KEY: False}).status_code == 200
+            assert _flags(sid) == (False, GUARD_PRIVATE_ENGINE_URLS)
+
+            with capture_logs() as logs:
+                saved = c.post(
+                    "/settings",
+                    data={"csrf_token": _csrf(c), KEY: "false",  # restated with the value it holds
+                          "server_name": "Renamed instance"},
+                    follow_redirects=True,
+                )
+            assert _flash(saved.text) == "Saved: updated server_name", _flash(saved.text)
+            for event in ("engine_guard_stopped", "engine_guard_released", "engine_guard_reconciled"):
+                assert [e for e in logs if e["event"] == event] == [], f"{event} on an unrelated save"
+            assert _flags(sid) == (False, GUARD_PRIVATE_ENGINE_URLS), "the stopped row moved on its own"
     finally:
         asyncio.run(reset_runtime_settings())
 
