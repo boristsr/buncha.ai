@@ -14,6 +14,11 @@ easy to collide with. This is the regenerate control, and the contract that make
   on click, stays generated-only and its POST refuses anything else.
 * the name is the `<server>/` half of every public model id, so renaming moves ids clients already
   have. The card says so before saving, and the rename's flash says it after.
+* #346's other half is the same button on the boxes that are **labels** — the instance name on
+  Settings → Branding and a server's Display name. Those ask `GET /labels/name-suggestion`, which
+  answers a space-joined `<Verb> <Creature>` and consults no database: a label is not a namespace
+  prefix, cannot collide, and moves no public id, so it carries neither the warning nor the confirm
+  the name box has.
 
 JavaScript cannot run under TestClient, so the dice's wiring is asserted as served `/static/ui.js`
 content (as in `test_server_page_settings.py`), while everything the server renders and enforces is
@@ -35,7 +40,7 @@ from llm_router import models
 from llm_router.db import get_engine, get_session_factory
 from llm_router.main import app
 from llm_router.models import ConnectMode, Server, ServerModel, User
-from llm_router.names import is_generated_name, is_slug
+from llm_router.names import CREATURES, VERBS, is_generated_name, is_slug
 from llm_router.security import hash_password
 
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
@@ -220,6 +225,57 @@ def test_suggestion_works_with_a_bearer_admin_token():
         assert is_generated_name(named.json()["name"])
 
 
+# --------------------------------------------------------------------------- the label suggestion (#346)
+def _label_dice(window: str, target: str) -> str:
+    """The dice button that fills a given box, or a failure naming that box."""
+    match = re.search(rf'<button[^>]*data-target="{target}"[^>]*>', window)
+    assert match is not None, f"no dice button targets {target}"
+    return match.group(0)
+
+
+def test_the_label_suggestion_requires_login():
+    with TestClient(app) as c:
+        r = c.get("/labels/name-suggestion")
+        assert r.status_code == 401, r.status_code
+        assert "login" in r.json()["detail"]
+
+
+def test_the_label_suggestion_is_spaced_and_asks_nothing_of_the_database():
+    """The label answer is a spaced pair, and unlike the name answer it is never uniqueness-checked.
+
+    `/servers/name-suggestion` must be free against both halves of the shared `<prefix>/<rest>`
+    namespace and walk the `-2` counter, because that name is what clients address. A label is not a
+    prefix and cannot collide, so handing the same pair out twice is correct rather than a bug — and
+    a `-2` suffix would be wrong there: it is a namespace artefact, and a label ending in a counter
+    reads like a database row. Nothing is written by either answer.
+    """
+    _ensure_admin()
+    with TestClient(app) as c:
+        _login(c)
+        before = _active_names()
+        answers = [c.get("/labels/name-suggestion").json()["name"] for _ in range(30)]
+        assert _active_names() == before, "asking for a label must not reserve or create anything"
+        for label in answers:
+            verb, creature = label.split(" ")
+            assert verb in VERBS and creature in CREATURES, label
+            assert not is_slug(label), "the label answer arrived in the slug form"
+            assert not is_generated_name(label), "a label is not a generated server name"
+            assert not re.search(r"-\d+$", label), f"a namespace counter leaked into a label: {label}"
+        assert len(set(answers)) > 1, "the word list must not be fixed"
+
+
+def test_the_label_suggestion_works_with_a_bearer_admin_token():
+    _ensure_admin()
+    with TestClient(app) as c:
+        _login(c)
+        raw = c.post("/admin/api/v1/tokens", json={"name": "label-picker-346"}).json()["token"]
+        anon = TestClient(app)
+        assert anon.get("/labels/name-suggestion").status_code == 401
+        named = anon.get("/labels/name-suggestion", headers={"Authorization": f"Bearer {raw}"})
+        assert named.status_code == 200, named.text
+        assert " " in named.json()["name"]
+
+
 # --------------------------------------------------------------------------- what the card offers
 def test_a_generated_name_offers_the_dice_and_states_the_consequence():
     admin_id = _ensure_admin()
@@ -326,6 +382,78 @@ def test_the_closed_register_card_says_a_name_can_be_rolled():
     assert "blank" in intro, "#207's blank-means-generated fallback stays stated"
 
 
+def test_the_registration_form_offers_a_label_dice_and_a_spaced_placeholder():
+    """#346: the label box gets its own dice, and its placeholder is the spaced pair.
+
+    Before this the only 🎲 on the page wrote into the slug box, so the label an operator actually
+    reads had no generator, and the placeholder shown in it was `Galloping-Goliath` — a hostname in a
+    box whose own hint says spaces are fine.
+    """
+    _ensure_admin()
+    with TestClient(app) as c:
+        _login(c)
+        form = _register_form(c.get("/servers").text)
+        dice = _label_dice(form, "register-display-name")
+        assert "hidden" in dice, "ui.js reveals it once the click has an answer"
+        assert 'data-endpoint="/labels/name-suggestion"' in dice
+        assert "data-warning" not in dice, "a label moves no public id, so there is nothing to warn about"
+        placeholder = re.search(
+            r'<input id="register-display-name"[^>]*placeholder="([^"]*)"', form
+        ).group(1)
+        verb, creature = placeholder.split(" ")
+        assert verb in VERBS and creature in CREATURES, placeholder
+        assert "spaces are fine" in form
+
+
+def test_each_server_card_offers_a_label_dice_beside_the_name_dice():
+    """Two dice per card, and only one of them is allowed to warn about public ids."""
+    admin_id = _ensure_admin()
+    name = _generated("Prancing-Ostrich")
+    sid = _insert_server(name, admin_id)
+    try:
+        with TestClient(app) as c:
+            _login(c)
+            card = _card_window(c.get("/servers").text, name)
+            assert f'id="server-display-name-{sid}"' in card, "the label box needs an id to be targeted"
+            label_dice = _label_dice(card, f"server-display-name-{sid}")
+            assert "hidden" in label_dice
+            assert 'data-endpoint="/labels/name-suggestion"' in label_dice
+            assert "data-warning" not in label_dice
+            # The identity box keeps the first dice and the public-id warning: relabelling must not
+            # borrow that wording, and renaming must not lose it.
+            name_dice = re.search(r"<button[^>]*data-roll-name[^>]*>", card).group(0)
+            assert f'data-target="server-name-{sid}"' in name_dice
+            assert 'data-endpoint="/servers/name-suggestion"' in name_dice
+            assert f'data-warning="server-name-warning-{sid}"' in name_dice
+            assert card.index(name_dice) < card.index(label_dice)
+            assert "Roll a generated label" in card
+    finally:
+        with TestClient(app) as c:
+            _login(c)
+            assert c.delete(f"/admin/api/v1/servers/{sid}").status_code == 204
+
+
+def test_the_instance_name_box_on_settings_offers_the_label_dice():
+    """#346: the instance name is the only Branding field that is a label, so it is the only one rolled.
+
+    The dice writes into the box and saves nothing — `ui.js` fires the `input` event that reveals the
+    #74 Save bar, and the inline Save below is still the no-JS path. `ui_locale` is a language code,
+    not a name, so giving it a generator would invite an operator to roll nonsense into it.
+    """
+    _ensure_admin()
+    with TestClient(app) as c:
+        _login(c)
+        page = c.get("/settings").text
+        start = page.index("<h2>Branding</h2>")
+        branding = page[start:page.index("<h2>Tunnel command", start)]
+        dice = _label_dice(branding, "server_name")
+        assert "hidden" in dice and 'data-endpoint="/labels/name-suggestion"' in dice
+        assert 'data-target="ui_locale"' not in branding
+        assert page.count('data-endpoint="/labels/name-suggestion"') == 1, (
+            "the instance name is the only label among the page's settings controls"
+        )
+
+
 def test_the_dice_is_wired_in_the_served_script():
     """The JS half cannot run under TestClient, so its wiring is asserted as served content."""
     with TestClient(app) as c:
@@ -334,6 +462,10 @@ def test_the_dice_is_wired_in_the_served_script():
                      "data-current-name", "window.confirm"):
         assert fragment in script, fragment
     assert "form.remove()" in script, "the dice supersedes the no-JS rename form"
+    # #346: writing `value` from script fires no event, and the Settings page reveals its #74 Save bar
+    # on a bubbling `input`. Without this the instance-name dice fills the box and the page still
+    # looks unchanged.
+    assert 'new Event("input", { bubbles: true })' in script
 
 
 # --------------------------------------------------------------------------- the no-JS rename path

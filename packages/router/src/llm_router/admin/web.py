@@ -78,6 +78,7 @@ from ..names import (
     is_generated_name,
     is_slug,
     public_id,
+    suggested_display_name,
     suggested_server_name,
 )
 from ..net import client_ip
@@ -1668,6 +1669,9 @@ async def _render_servers(
         # #296: the nested-router outcome, said at the action rather than three minutes later on a tag.
         nested_notice=nested_notice, nested_refused=nested_refused,
         suggested_name=suggested_server_name(),
+        # #346: the Display name box's placeholder and 🎲 answer are the space-joined pair, not the
+        # slug suggestion above. Same words, different join, because this box is a label.
+        suggested_label=suggested_display_name(),
         status_code=status_code,
         status=status, enabled=enabled, server_errors=server_errors,
     )
@@ -1752,6 +1756,29 @@ async def server_name_suggestion(
     if user is None:
         return JSONResponse({"detail": "login required"}, status_code=401)
     return JSONResponse({"name": await free_server_name(db)})
+
+
+@router.get("/labels/name-suggestion")
+async def label_name_suggestion(
+    request: Request,
+    user: User | None = Depends(get_current_user),
+):
+    """#346: one fresh `<Verb> <Creature>` **label** as JSON, for the boxes that are not ids.
+
+    Deliberately not the same route as `/servers/name-suggestion`, and deliberately without a
+    database round trip: this answer fills the instance-name box on Settings → Branding and a
+    server's Display name box, neither of which is a namespace prefix. A server name has to be free
+    against both halves of `<prefix>/<rest>` and walk the `-2` counter; a label cannot collide, so
+    asking the database would invent a check that means nothing and cost a query per click.
+
+    Space-joined for the same reason (`names.suggested_display_name`): these fields take spaces, and
+    the dashed form reads like a hostname in a box whose hint invites `Studio Mac`. Session cookie or
+    Bearer admin token like every handler here, and nothing is written — the value lands in the box
+    only when the operator saves the form.
+    """
+    if user is None:
+        return JSONResponse({"detail": "login required"}, status_code=401)
+    return JSONResponse({"name": suggested_display_name()})
 
 
 @router.get("/users/search")

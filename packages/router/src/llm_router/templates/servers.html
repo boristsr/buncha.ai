@@ -76,13 +76,25 @@
               title="Roll a different generated name. Nothing is registered until you submit.">🎲 Regenerate name</button>
       <label>Display name (optional)
         {# #207: a free-text label — spaces allowed, not unique, never an id. It changes only what
-           the UI shows; the Name field above stays the public-id prefix. #}
-        <input name="display_name" value="" placeholder="{{ suggested_name }}" maxlength="120">
+           the UI shows; the Name field above stays the public-id prefix. #346: the placeholder is the
+           space-joined suggestion (`Studio Mac`-shaped, as this box's own hint says), and the box gets
+           its own 🎲 — before this the dice existed only for the slug box, so the label an operator
+           actually reads had no generator and the generator it did show was a hostname. #}
+        <input id="register-display-name" name="display_name" value=""
+               placeholder="{{ suggested_label }}" maxlength="120">
         <small class="hint">A human-readable label, e.g. <code>Studio Mac</code>: spaces are fine, uniqueness is not required.
-        It is <strong>not</strong> the name clients address — models stay
+        Roll a generated one with 🎲 below, or type your own — the suggestion is space-joined for exactly
+        this box. It is <strong>not</strong> the name clients address — models stay
         <code>{{ suggested_name }}/&lt;model&gt;</code>, and request-log rows key on the server row rather
         than on this text — so relabelling never breaks a client config.</small>
       </label>
+      {# #346: the label dice. No `data-warning`: changing a label moves no public id, so there is
+         nothing to warn about and no confirm to raise (`ui.js` only asks for one when the box carries
+         `data-current-name`, which the name box alone does). #}
+      <button type="button" class="btn-secondary roll-name" hidden
+              data-roll-name data-target="register-display-name"
+              data-endpoint="/labels/name-suggestion"
+              title="Roll a generated label into this box. Spaces, not a slug: this label is for people, not for client configs.">🎲 Regenerate label</button>
       <label>Engine URL
         <input name="engine_url" value="http://127.0.0.1:8000" required>
       </label>
@@ -354,13 +366,24 @@
                   name changes every model id that points here, while the request log keeps the id
                   each request was made with.</small>
                 {# #207: the label is decoration, so it is editable without the slug rule and
-                   without a uniqueness check — and changing it never re-numbers a public id. #}
-                <label>Display name
-                  <input name="display_name" value="{{ s.display_name or '' }}" maxlength="120"
-                         placeholder="{{ s.name }}">
+                   without a uniqueness check — and changing it never re-numbers a public id. #346:
+                   this box now has its own 🎲. It used to have none, which left the name clients
+                   address generatable and the name the operator reads not; its suggestion is
+                   space-joined, because a label in a box that says "Shown beside the name in this UI"
+                   should not look like a slug. No `data-warning` and no confirm: a label moves no
+                   public id. #}
+                <label for="server-display-name-{{ s.id }}">Display name
+                  <input id="server-display-name-{{ s.id }}" name="display_name" value="{{ s.display_name or '' }}"
+                         maxlength="120" placeholder="{{ s.name }}">
                   <small class="hint">Shown beside the name in this UI. Clients still address this
-                    server as <code>{{ s.name }}/&lt;model&gt;</code>; blank shows the name alone.</small>
+                    server as <code>{{ s.name }}/&lt;model&gt;</code>; blank shows the name alone.
+                    Roll a generated label with 🎲 below, or type anything — spaces are fine and this
+                    text is not an id.</small>
                 </label>
+                <button type="button" class="btn-secondary roll-name" hidden
+                        data-roll-name data-target="server-display-name-{{ s.id }}"
+                        data-endpoint="/labels/name-suggestion"
+                        title="Roll a generated label into this box. Nothing changes until you save, and no model id moves: this label is for people, not for client configs.">🎲 Regenerate label</button>
               </fieldset>
 
               {# #140: Connection / Sharing / Model availability are collapsible subsections so

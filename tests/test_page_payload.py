@@ -106,21 +106,26 @@ KB = 1024
 # does and does not promise. That is the whole growth, and it is the knob itself rather than markup
 # around it, so the budget moves to 155 KB and nothing was shortened to fit.
 REVIEW_BUDGETS: dict[str, int] = {
-    "/servers": 163 * KB,  # #346: the roll-name dice moved onto every card, not only a generated
+    "/servers": 166 * KB,  # #346: the roll-name dice moved onto every card, not only a generated
     # name's, so each card now renders its public-id warning plus a new Name hint saying a slug may be
     # typed or a name rolled, and the collapsed register section gained a line saying the Name box
     # arrives pre-filled and 🎲 rolls another. Both are the copy this ticket asked for; nothing else
-    # grew, and the dice's own markup is unchanged.
+    # grew, and the dice's own markup is unchanged. #346's second half adds a **label** dice beside
+    # every card's Display name box and the register form's — its own 🎲, a hint saying a label may be
+    # rolled or typed, and a spaced placeholder in place of the slug suggestion: 164,478 bytes on the
+    # fixture fleet before that, 168,674 after. The +4,196 bytes is the button and its copy on each
+    # card; nothing was shortened to fit.
     "/model-params": 139 * KB,
     "/model-costs": 56 * KB,
-    "/settings": 190 * KB,  # #353: one more control on the Branding card — `ui_locale`, a select whose
+    "/settings": 192 * KB,  # #353: one more control on the Branding card — `ui_locale`, a select whose
     # options are the languages this build ships catalogs for, its tooltip, and the sentence saying what
     # outranks this default (the account's own choice, then `?lang=`). 175,104 bytes at #352, 177,204
     # after that card, 179,353 here, 182,095 after #344's `model_evict_shadow_enabled` on the residency
     # card, 189,478 after #334's four pre-warm fields — the switch on the warm card and its three tuning
     # knobs inside that card's Advanced section. Each step is the field, its label, its control and the
     # tooltip that says what it does — the growth is the knob and its copy, and nothing was shortened to
-    # fit.
+    # fit. #346 adds one more control to that card: the 🎲 beside the instance name, the only Branding
+    # field that is a label rather than a language code — 194,089 bytes before it, 194,440 after (+351).
     "/tokens": 12 * KB,  # #347: a new page. Two tables and one mint card, and most of its weight is
     # the six column explanations #219 requires plus the shown-once advice — the budget is here to catch
     # tooltips growing, not rows: three tokens cost 9.1 KB on the fixture fleet, and a row adds about

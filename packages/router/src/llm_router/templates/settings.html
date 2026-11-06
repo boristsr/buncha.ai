@@ -187,6 +187,18 @@
             </div>
             <input id="{{ f.key }}" name="{{ f.key }}"
                    value="{{ f.value if f.value is not none else '' }}">
+            {% if f.key == 'server_name' %}
+              {# #346: the instance name had no dice. It is the one field on this page whose value is a
+                 label rather than a number, a flag or a URL, so it is the one that wants a generator —
+                 and the suggestion it gets is the space-joined pair, not the slug
+                 `suggested_server_name` produces for a server's public-id prefix. Nothing is saved by
+                 the click: `ui.js` fires an `input` event after filling the box, which is what makes
+                 the #74 Save bar appear, and the inline Save below stays the no-JS path. #}
+              <button type="button" class="btn-secondary roll-name" hidden
+                      data-roll-name data-target="{{ f.key }}"
+                      data-endpoint="/labels/name-suggestion"
+                      title="Roll a generated instance name into this box. Nothing is saved until you press Save settings.">🎲 Regenerate name</button>
+            {% endif %}
             <div class="field-foot">
               <small class="muted">env default: <code>{{ f.default if f.default is not none else '—' }}</code></small>
               {% if f.overridden %}

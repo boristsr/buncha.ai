@@ -34,6 +34,11 @@
 //    control. #346: the dice is rendered for every name, hand-typed ones included, because it only
 //    fills the box; the fallback form is rendered for a generated name alone, since that click
 //    renames immediately and #207 leaves a chosen name the operator's to resolve.
+//    #346's other half: the same button on the label boxes — the instance name on Settings → Branding
+//    and a server's Display name. Those ask `/labels/name-suggestion`, which answers a space-joined
+//    `<Verb> <Creature>` and consults no database, because a label is not a namespace prefix and
+//    cannot collide. They carry no `data-warning` and their box has no `data-current-name`, so no
+//    confirm fires: relabelling moves no public id.
 //
 // 4. Copy to clipboard (#281): `models.html` and `keys_config.html` each carried their own copy of
 //    this — fifteen lines apiece, one copying a `data-copy` string and one a `data-copy-target`
@@ -197,6 +202,11 @@
         .then(function (body) {
           if (!body || !body.name) throw new Error("no name available");
           input.value = body.name;
+          // #346: writing `value` from script fires no event, and the Settings page reveals its #74
+          // Save bar on an `input`/`change` that bubbles to the form. Without this the instance-name
+          // dice fills the box and the page still says nothing has changed, so the only way to save
+          // what was just rolled is to hunt for the inline button at the bottom.
+          input.dispatchEvent(new Event("input", { bubbles: true }));
           if (warn) {
             var slot = warn.querySelector("[data-new-name]");
             if (slot) slot.textContent = body.name;

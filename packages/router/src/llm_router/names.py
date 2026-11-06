@@ -18,6 +18,12 @@ Because a blank server name used to become the literal ``server`` — and so col
 second registration — a new server with no name is given a generated ``<Verb>-<Creature>``
 prefix instead (#207). ``suggested_server_name`` below produces it; it is joined with a dash
 rather than a space precisely because ``SLUG_RE`` forbids spaces.
+
+The same pair in a **space-joined** form serves the fields that are labels rather than ids
+(#346): ``suggested_display_name``. The instance name on the Settings page and a server's
+display name accept spaces, are never a public-id prefix, and are read by a person — handing
+``Galloping-Goliath`` to a box whose own hint says "spaces are fine, e.g. Studio Mac" made the
+generator look like a hostname generator, which is what the maintainer reported.
 """
 from __future__ import annotations
 
@@ -104,6 +110,29 @@ def suggested_server_name(rng: random.Random | None = None) -> str:
 def countered(name: str, n: int) -> str:
     """``name`` with a collision counter appended: ``Galloping-Goliath`` → ``Galloping-Goliath-2``."""
     return f"{name}{NAME_SEPARATOR}{n}"
+
+
+# --------------------------------------------------------------------------- generated labels (#346)
+# The same `<Verb> <Creature>` pair, joined with a space, for the fields a person reads rather than
+# a client addresses: the instance name (Settings → Branding, `server_name`) and a server's
+# `display_name`. Neither is slug-checked and neither can collide — they are not namespace prefixes,
+# so there is no `-2` walk and no database question to ask. `NAME_SEPARATOR` stays a dash: it is what
+# makes a *server* name slug-safe, and `is_generated_name` below reads that dashed shape to decide
+# whether a slug is still a suggestion the router may rename (#207). Turning it into a space would
+# break both, so the label form is a second function over the same word lists rather than a change to
+# the one constant.
+LABEL_SEPARATOR = " "
+
+
+def suggested_display_name(rng: random.Random | None = None) -> str:
+    """A fresh ``<Verb> <Creature>`` label, e.g. ``Galloping Goliath`` (#346).
+
+    No uniqueness check, because nothing is addressed by it: a display name is decoration beside the
+    name that is the public-id prefix (#207), and the instance name only appears in the page header
+    and on the landing page. ``rng`` is injectable for the same reason as ``suggested_server_name``.
+    """
+    source = rng if rng is not None else _RNG
+    return f"{source.choice(VERBS)}{LABEL_SEPARATOR}{source.choice(CREATURES)}"
 
 
 def is_generated_name(value: str) -> bool:

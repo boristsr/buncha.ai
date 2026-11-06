@@ -16,6 +16,10 @@ Two namespace rules are pinned here as well, both in-ticket (#207):
   `<username>/<profile>`, and `proxy.eligibility` resolves a prefix as a server first), so a
   generated name must skip a live username, a supplied name cannot take one, and the counter
   fallback (`Galloping-Goliath-2`) covers two operators being handed the same suggestion.
+
+#346 added the spaced sibling — `names.suggested_display_name`, for the instance name and a server's
+display name, which are labels rather than ids — and the last test below pins why the two joins stay
+two functions rather than one configurable separator.
 """
 from __future__ import annotations
 
@@ -44,6 +48,7 @@ from llm_router.names import (
     is_slug,
     public_id,
     split_prefixed,
+    suggested_display_name,
     suggested_server_name,
 )
 from llm_router.security import hash_password
@@ -168,6 +173,36 @@ def test_generated_suggestion_is_slug_safe_and_shaped():
     for not_generated in ("server", "my-vllm", "My Test Server", "Galloping-Nonexistent",
                           "Galloping-Goliath-x", "Galloping", "a-b-c", ""):
         assert not is_generated_name(not_generated), not_generated
+
+
+def test_the_label_form_is_the_same_pair_spaced_and_never_a_slug():
+    """#346: a spaced generator for the boxes a person reads, over the same word lists.
+
+    The two joins are not a style preference. A server name is the `<server>/` half of every public
+    model id, so `SLUG_RE` forbids a space there and `NAME_SEPARATOR` is a dash by necessity. The
+    instance name (`server_name`, Settings → Branding) and a server's `display_name` are free text no
+    client addresses, and handing those boxes `Galloping-Goliath` made the generator look like a
+    hostname generator — in a field whose own hint reads "spaces are fine, e.g. Studio Mac".
+
+    What must stay asymmetric is the predicate. `is_generated_name` decides whether a *slug* is still
+    a suggestion the router may rename on its own (#207's rule behind the no-JS rename form); a label
+    matching it would put that rule on a field that moves no ids, and the spaced form is not slug-safe
+    in the first place.
+    """
+    rng = random.Random(346)
+    for _ in range(60):
+        label = suggested_display_name(rng)
+        verb, creature = label.split(" ")
+        assert verb in VERBS and creature in CREATURES, label
+        assert "-" not in label, label
+        # A label is decoration: it cannot be a namespace prefix, and must not pretend to be one.
+        assert not is_slug(label), label
+        assert not is_generated_name(label), label
+    assert len({suggested_display_name(rng) for _ in range(40)}) > 1, "the word list must not be fixed"
+
+    # Same two lists, same draws, different join: the label form is the name form with a space.
+    slug_rng, label_rng = random.Random(11), random.Random(11)
+    assert suggested_server_name(slug_rng).replace("-", " ") == suggested_display_name(label_rng)
 
 
 # --------------------------------------------------------------------------- REST create
