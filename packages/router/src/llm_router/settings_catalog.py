@@ -202,7 +202,8 @@ BRANDING_HELP: dict[str, str] = {
 # Vulnerability disclosure (#281), its own card for the same reason branding has one: the field is a
 # statement the instance makes in public, and the decision inside it — publish an address, or publish a
 # URL to a form anybody can reach — is not a formatting choice. The card's prose carries that tradeoff
-# once, so the tooltip below carries only what the save itself enforces.
+# once, so the tooltip below carries only what the save itself enforces. Where the card renders is the
+# template's business: #371 moved it below the operational cards, above Advanced.
 DISCLOSURE_HELP: dict[str, str] = {
     "security_contact": "The contact line `/.well-known/security.txt` publishes, in the form RFC 8252 allows: `mailto:you@example.com`, or an `https://` URL for a disclosure form or page. Anything else is refused when you save it, and blank takes the file down to a 404. Runtime-editable because the person who reads a disclosure mailbox changes more often than the deployment does.",
 }

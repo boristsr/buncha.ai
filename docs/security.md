@@ -1448,7 +1448,9 @@ page, and #276 shows a stolen `lr_session` already survives a password change.
   quietly stale; retiring a contact is blanking the setting. `mailto:` or `https://` only, validated on
   the write (the boot, the Settings page, `PUT /settings`) rather than at the render, and `http://`
   refused for the reason in §10. The Settings page's **Vulnerability disclosure** card carries the
-  mailto-vs-public-form tradeoff, because that decision belongs to the operator.
+  mailto-vs-public-form tradeoff, because that decision belongs to the operator. #371 moved that card to
+  the bottom of the page, above the Advanced tier: it is a set-and-forget field, and the page's own rule
+  is that rarely-touched things go below the ones an operator tunes.
 * **The deployment half.** `secprobe --base-url …` (#195, checklist item 10) demands this list from a
   live instance, because a proxy that answers a path itself decides its own headers. The four headers are
   checked for their **values** — a proxy rewriting one has weakened the control while leaving it present —

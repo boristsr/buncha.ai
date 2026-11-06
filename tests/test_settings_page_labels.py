@@ -9,7 +9,9 @@ move into one collapsed card at the bottom, so a group's heading may be an `<h3>
 which changes where a control is found but never whether it exists. #303 moved the labels and the
 grouping dictionaries out of `admin/web.py` into `settings_catalog`, the one catalogue both this
 page and the settings reference read; the assertions below are unchanged apart from where the
-structures now come from.
+structures now come from. #371 moved the Vulnerability disclosure card to the bottom of the page,
+immediately above the Advanced tier, and one assertion below pins that position so the card cannot
+creep back to the fourth slot #281 gave it.
 """
 from __future__ import annotations
 
@@ -265,6 +267,42 @@ def test_an_unclaimed_key_still_renders_in_other(monkeypatch):
     assert "<h2>Other</h2>" in html
     assert 'name="score_w_tps"' in html
     assert "Score weight — throughput" in html
+
+
+def test_the_disclosure_card_sits_below_the_cards_an_operator_tunes():
+    """#371: the vulnerability-disclosure card is set-and-forget, so it belongs at the bottom.
+
+    #281 put it fourth, directly after Branding, on the reasoning that a security artefact should be
+    easy to find. In practice it is filled once and only revisited to retire the contact, so an
+    operator scanning the page for *Branding* ran into a public disclosure field instead — and #251's
+    own rule for the bottom of the page is "the rarely-touched thing goes below the tuned ones".
+
+    Position is all this pins. The card's prose and its single control are #281's contract
+    (`test_security_txt.py`) and #205's registry contract above, both indifferent to where it sits;
+    without this assertion the card can creep back to position 4 in a later refactor.
+    """
+    html = _page()
+    disclosure = html.find(_heading("Vulnerability disclosure"))
+    assert disclosure != -1, "the disclosure card is not on the page"
+
+    # Directly above the Advanced tier: nothing else follows it but the fail-safe card.
+    advanced, _end = _advanced_span(html)
+    assert disclosure < advanced, "the disclosure card has moved inside or below the Advanced tier"
+
+    # Above it: every routing group card that still renders on the default page (Data retention,
+    # Sign-in & sign-up guards are the last two), and the dedicated cards an operator tunes. A group
+    # demoted wholesale into the tier has no `<h2>` of its own, so it is skipped rather than asserted.
+    for _n, title, _b, _k in settings_catalog.ROUTING_GROUPS:
+        anchor = html.find(_heading(title))
+        if anchor != -1:
+            assert anchor < disclosure, f"{title} now sits below the disclosure card"
+    for title in ("Client IP allow list", "Security posture", "Branding", "Notifications"):
+        assert html.find(_heading(title)) < disclosure, title
+
+    # Its one control is still reachable exactly once, from the card at its new position.
+    positions = [i for i in range(len(html)) if html.startswith('name="security_contact"', i)]
+    assert len(positions) == 1, "the disclosure field is rendered more than once"
+    assert positions[0] > disclosure
 
 
 def test_ip_allowlist_textarea_has_a_label_and_a_badge():
