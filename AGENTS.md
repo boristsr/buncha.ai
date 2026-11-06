@@ -16,25 +16,31 @@ development guide: [`docs/development.md`](docs/development.md).
 3. **Proxy (client) surface:** [`docs/api.md`](docs/api.md) — the OpenAI-compatible
    `/v1` API that inference clients call (authenticated with client keys, not admin
    tokens).
-4. **MCP (agent-native) surface:** [`docs/mcp.md`](docs/mcp.md) — an MCP server that wraps
+4. **Routing current state:** [`docs/routing.md`](docs/routing.md) — what the routing, queueing and
+   prioritisation *do today*, in the order a request travels them, plus the policy rules that are not
+   tuning. Read it **before changing routing**, and read ticket #309's comments for the decision
+   history behind those rules. A change that contradicts a logged decision is a reversal and needs the
+   maintainer (the triage rule below); when behaviour moves, this file is rewritten in the same commit
+   and #309 gets a log entry.
+5. **MCP (agent-native) surface:** [`docs/mcp.md`](docs/mcp.md) — an MCP server that wraps
    the admin API as agent tools, so an agent can configure a live server using only MCP
    tools and one admin token.
-5. **Contributing to the code:** [`docs/development.md`](docs/development.md) — how to run
+6. **Contributing to the code:** [`docs/development.md`](docs/development.md) — how to run
    the router and tests, the repo layout, the conventions the code enforces, and the
    model → migration → handler → template → test loop for adding a feature.
-6. **Configure-a-server runbook (bundled skill):** [`.opencode/skills/llm-router-configure`](.opencode/skills/llm-router-configure/SKILL.md)
+7. **Configure-a-server runbook (bundled skill):** [`.opencode/skills/llm-router-configure`](.opencode/skills/llm-router-configure/SKILL.md)
    — an OpenCode skill that walks an agent from a base URL + one admin token to a live,
    routable inference server. OpenCode auto-discovers it from `.opencode/skills/` for any
    agent working in this repo; load it explicitly with the `skill` tool (id
    `llm-router-configure`) or `@llm-router-configure`.
-7. **Load-test tooling:** [`scripts/loadtest/README.md`](scripts/loadtest/README.md) — `list` / `probe` /
+8. **Load-test tooling:** [`scripts/loadtest/README.md`](scripts/loadtest/README.md) — `list` / `probe` /
    `random` / `stress` / `soak` / `batchsoak` / `features` / `reasoning` / `realtime` / `secprobe` against a
    live router, plus `fake_engine` (a fixed-latency echo engine, so throughput and priority can be measured
    without a real backend): the full flag reference, recommended load profiles, how to read the reports and
    reconcile them with the requestlog, safe kill patterns, and a worked queue-stress example. Which mode to
    pick, and the rules that keep a run from damaging someone's fleet or this machine, are summarised in
    **Load testing a live fleet** below.
-8. **Keeping the docs true:** [`docs/development.md` § Documentation currency](docs/development.md) and
+9. **Keeping the docs true:** [`docs/development.md` § Documentation currency](docs/development.md) and
    [`docs/development.md` § Releasing a version](docs/development.md) — agents are the majority authors of
    the docs in this repo, so this is your step, not a reviewer's. The derivable half is guarded
    (`tests/test_docs_currency.py`: routes, `/v1` surface, settings, MCP tools, entry points, the version

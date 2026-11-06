@@ -364,8 +364,10 @@ The shortest path, using **cached vs uncached input tokens (#66)** as the worked
    assert the end-to-end capture through a mock engine. See `tests/test_cached_tokens.py`.
 7. **Docs** — the same commit updates the documentation the change moved: a new route appears in
    `docs/admin-api.md` or `docs/api.md`, a new setting joins the catalogue (and therefore
-   `docs/settings.md`), a new MCP tool joins `docs/mcp.md`. See the next subsection — the guards
-   notice it when you forget.
+   `docs/settings.md`), a new MCP tool joins `docs/mcp.md`, and a change to how a request is
+   eligible, ordered, admitted, warmed or abandoned rewrites [`docs/routing.md`](routing.md) (the
+   routing current state) and appends a dated log entry to #309, the decision history. See the next
+   subsection — the guards notice it when you forget.
 
 For a UI-only feature, the loop is usually: template (`templates/*.html`) → `static/style.css` or a
 `static/*.js` enhancement → a `TestClient` test asserting the rendered markup. Keep the no-JS path
@@ -411,8 +413,15 @@ pass on today's docs proves nothing until it is shown to fail on a stale one.
    tests/test_settings_catalog.py -q`, or the whole suite, which includes them).
 2. Run `scripts/docwriter` on the interface prose the change touched (§ *Rewriting interface prose and
    docs copy*) rather than retyping it: it refuses a rewrite that renames or invents an identifier.
+   The documents it works on are `docs/api.md`, `docs/admin-api.md`, `docs/deployment.md`,
+   `docs/settings.md`, `docs/mcp.md`, `docs/routing.md` and the UI templates.
 3. Read the prose those files describe and fix only what the change made false. Prose is not derivable,
    so this half stays a human read — the guards exist to stop the derivable half from drifting silently.
+4. **If routing behaviour moved** — eligibility, ordering, admission, queueing, the warm handoff,
+   disconnect handling, or any rule in § *Routing, queueing and prioritisation* — rewrite
+   `docs/routing.md` in this same commit and append one dated log entry to #309, the decision history.
+   The file is the current state and the ticket is the history; a commit that moves behaviour and
+   updates neither leaves the routing document describing a router that no longer exists.
 
 **The practice, at milestone close** — the same three steps over the milestone's diff instead of one
 ticket's, which is what #109 does when it lands a pass. #108's census is the record of what the docs
@@ -542,6 +551,12 @@ gate that refuses a tag nobody has yet produced would be written against a versi
 5. **Run the documentation currency pass** — the subsection above, over the release's diff: the guards,
    then `scripts/docwriter` on the interface prose the release touched, then reading the prose it
    changed. This is #109's recurring review, and a release is the moment an operator reads the docs.
+   Routing is checked against one named target rather than a general scan: if the release moved
+   eligibility, ordering, admission, queueing, the warm handoff or disconnect handling, `docs/routing.md`
+   is rewritten to the shipped behaviour and #309 — the decision history — carries a dated log entry for
+   each move. A release whose routing document describes a previous build is the failure #335 exists to
+   prevent, and `tests/test_docs_currency.py` checks the file's shape and its knob defaults, not whether
+   its prose still reads true. That half is this step.
 6. **Tag, then build the images.** `git tag -a vX.Y.Z` on the commit that passed steps 4 and 5, push it,
    then build and publish `Dockerfile.router` and `Dockerfile.agent` (`docs/deployment.md` §1 and §5).
    Images built from a different commit than the tag make the version in the footer a claim about code

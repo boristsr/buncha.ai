@@ -1,10 +1,11 @@
 """#314's reader: the backlog per model, not the queue depth per machine.
 
-The maintainer's scheduling model (#315, recorded on #309's log entry 2) asks *"we are getting a
-backlog of requests for such and such model"* — one number per model, with the longest wait inside
-it. `GET /admin/api/v1/analytics/queue` is that reader, and #312's replication rule plus #315's
+The maintainer's scheduling model (#315, whose decision is recorded on #309's history) asks *"we are
+getting a backlog of requests for such and such model"* — one number per model, with the longest wait
+inside it. `GET /admin/api/v1/analytics/queue` is that reader, and #312's replication rule plus #315's
 dispatch trigger are meant to read it, so its shape is locked here: aggregated per model, split per
 machine, longest-wait first, and silent about a machine whose load the viewer may not see (#206).
+What the reader feeds today is `docs/routing.md` §6 and §7; #309 carries why the shape is per model.
 
 Waiters are placed into the scheduler's heaps directly rather than driven through a live engine:
 what is under test is how the reader reports a waiting population, and a real engine would make the

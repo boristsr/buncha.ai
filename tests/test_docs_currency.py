@@ -55,6 +55,7 @@ MCP_GUIDE = REPO / "docs" / "mcp.md"
 DEPLOYMENT = REPO / "docs" / "deployment.md"
 REFERENCE = REPO / "docs" / "settings.md"
 DEVELOPMENT = REPO / "docs" / "development.md"
+ROUTING = REPO / "docs" / "routing.md"
 ENV_EXAMPLE = REPO / ".env.example"
 AGENTS = REPO / "AGENTS.md"
 
@@ -302,6 +303,215 @@ def undocumented_boot_only(deployment_text: str | None = None) -> list[str]:
 def guide_files() -> list[Path]:
     """Every document a contributor may leave stale, including the agent-facing ones."""
     return [*sorted((REPO / "docs").glob("*.md")), AGENTS, REPO / "README.md"]
+
+
+# #335: `docs/routing.md` is the routing **current state**, and #309 is its decision history. The
+# derivable half of that split is guarded here — the file's shape, the knobs it names, and the fact
+# that behaviour citations point at the file rather than at a ticket body nobody can diff.
+ROUTING_HEADINGS = (
+    "# Routing, queueing and prioritisation — the current state",
+    "## 2. The words the router uses about what it knows",
+    "## 4. Eligibility — who may serve this request",
+    "## 5. Ordering — who is tried first",
+    "## 6. Admission and queueing",
+    "## 7. Warm handoff on a single-model engine",
+    "## 8. Upstream call, failover, and the caller leaving",
+    "## 11. Rules that are policy, not tuning",
+    "## 12. Approved, and not built",
+    "## 13. Knobs on this path",
+)
+
+# The Settings-page cards whose knobs shape a routing decision (`settings_catalog.ROUTING_GROUPS`).
+# `logging`, `retention` and `security` are deliberately absent: they shape what the router records and
+# who may sign in, not which server a request goes to. A key added to one of the eight below must be
+# written into the routing document, because that file is what an agent reads before changing routing.
+ROUTING_CARDS = frozenset({
+    "queueing", "conversation", "residency", "pinflip", "warm", "health", "upstream", "scoring",
+})
+
+_KNOB_ROW_RE = re.compile(r"^\| `([a-z][a-z0-9_]+)` \| `([^`]+)` \|")
+
+
+def routing_knobs(text: str | None = None) -> dict[str, str]:
+    """The knob table in `docs/routing.md` §13: every routing-shaping setting with its stated default.
+
+    Only the table is read. Prose mentions a key in a sentence without a default, and a guard that
+    demanded a default beside every mention would be a guard on punctuation rather than on facts.
+    """
+    routing = ROUTING.read_text(encoding="utf-8") if text is None else text
+    knobs = {
+        match.group(1): match.group(2)
+        for line in routing.splitlines()
+        if (match := _KNOB_ROW_RE.match(line)) is not None
+    }
+    assert knobs, "docs/routing.md has no knob table, which would make its default guard vacuous"
+    return knobs
+
+
+def default_text(value: object) -> str:
+    """How `docs/routing.md` spells a default: `false`, `256`, `0.25`, and `60` rather than `60.0`.
+
+    One float-integral spelling (no trailing `.0`) is deliberate. The document lists sixty knobs and a
+    reader compares two of them; `60` and `60.0` in the same table read like two different numbers, and
+    #227's lesson is that a stated number is only worth what its reader can trust.
+    """
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value)
+
+
+def test_the_routing_document_exists_with_the_sections_a_request_travels() -> None:
+    """#335: the current routing state lives in git, in request order, not in a ticket body.
+
+    #309 carried the current state in its body for two days and one of its maintainer answers cited a
+    comment that does not exist. A ticket body has no diff and no review; a file in git drifts as a
+    diff, reviewed beside the code that moved it. These assertions are about the file's shape — the
+    sections in the order a request travels them — because that ordering is the whole promise the
+    document makes to a reader trying to find where their request stopped.
+    """
+    assert ROUTING.exists(), "docs/routing.md is gone: the routing current state has nowhere to live"
+    routing = ROUTING.read_text(encoding="utf-8")
+    for heading in ROUTING_HEADINGS:
+        assert heading in routing, f"docs/routing.md has lost the section {heading!r}"
+
+    positions = [routing.index(heading) for heading in ROUTING_HEADINGS]
+    assert positions == sorted(positions), (
+        "docs/routing.md's sections are out of request order: eligibility must come before ordering, "
+        "ordering before admission, admission before the warm handoff and the upstream call"
+    )
+
+    # The split with #309 has to be stated in both directions, or the two halves overlap and the file
+    # becomes a second source of truth — the bug #335 exists to remove.
+    assert "#309" in routing, "the file does not point at the ticket that holds the decision history"
+    assert "docs/api.md" in routing, (
+        "the file must hand the caller-visible refusal shapes to docs/api.md rather than restating them"
+    )
+    assert "unmeasured" in routing and "supported" in routing and "unsupported" in routing, (
+        "the verdict vocabulary has exactly one home, and it is this file (#309's §3)"
+    )
+
+
+def test_every_knob_the_routing_document_names_exists_and_is_stated_with_its_live_default() -> None:
+    """The forward guard: a knob named in the routing document is a knob that exists, at that default.
+
+    `docs/routing.md` states a default beside every knob in its table, so a default that moves without
+    the document saying so is a lie an agent will route against — #291's failure mode, aimed at the
+    file that shapes routing decisions rather than at the operator guide.
+    """
+    fields = Settings.model_fields
+    stale = sorted(f"{key}={stated!r} but the router runs {default_text(fields[key].default)!r}"
+                   for key, stated in routing_knobs().items()
+                   if key in fields and stated != default_text(fields[key].default))
+    assert stale == [], f"docs/routing.md states defaults that are not the shipped ones: {stale}"
+
+
+def test_the_routing_document_names_no_key_the_catalog_lacks() -> None:
+    """The reverse guard: a setting name in the document that nothing reads.
+
+    A routing document that names a renamed or invented key is worse than an operator guide that does,
+    because its reader is someone changing routing: they will code against the name, and #66's whole
+    discipline is that a name nobody defines must not become a fact.
+    """
+    invented = sorted(set(routing_knobs()) - set(Settings.model_fields))
+    assert invented == [], f"docs/routing.md names settings that do not exist: {invented}"
+
+
+def test_every_knob_on_a_routing_card_is_named_in_the_routing_document() -> None:
+    """Completeness: the Settings-page routing cards and the routing document cover the same keys.
+
+    The cards are the catalog's own claim about which knobs shape a routing decision
+    (`settings_catalog.ROUTING_GROUPS`), so they are the list to read rather than a hand-written one
+    that drifts — #291's rule that every guard read a live source instead of a counted number. A new
+    routing setting that lands without a line in `docs/routing.md` is exactly the silent gap this
+    catches: the page shows it, the guide never mentions it, and an agent changing routing never learns
+    it exists.
+    """
+    card_keys = {key for group in settings_catalog.ROUTING_GROUPS
+                 if group[0] in ROUTING_CARDS for key in group[3]}
+    assert card_keys, "no routing card was matched, which would make this guard vacuous"
+    missing = sorted(card_keys - set(routing_knobs()))
+    assert missing == [], f"routing settings with no line in docs/routing.md: {missing}"
+
+
+def test_the_routing_document_guard_fails_on_a_stale_default_and_a_missing_knob() -> None:
+    """Non-vacuity (#291's rule): the guards must report a document that has drifted.
+
+    One edit, two reports: a default changed and a knob deleted. A matcher that passes on a stale file
+    is the failure #291 was written against, and `docs/routing.md` is the file where a stale number is
+    most costly, because its reader is the person rewriting routing.
+    """
+    routing = ROUTING.read_text(encoding="utf-8")
+    knobs = routing_knobs()
+    probe_key = next(k for k in knobs if k in Settings.model_fields and knobs[k] != "0")
+
+    moved = routing.replace(f"| `{probe_key}` | `{knobs[probe_key]}` |",
+                            f"| `{probe_key}` | `999999` |", 1)
+    assert moved != routing, "the probe could not edit the knob table"
+    stale = [key for key, stated in routing_knobs(moved).items()
+             if key in Settings.model_fields and stated != default_text(Settings.model_fields[key].default)]
+    assert stale == [probe_key], f"the default guard missed the changed default: {stale}"
+
+    removed = routing.replace(f"| `{probe_key}` | `{knobs[probe_key]}` |", "", 1)
+    assert probe_key not in routing_knobs(removed), "the knob table still lists a deleted row"
+    card_keys = {key for group in settings_catalog.ROUTING_GROUPS
+                 if group[0] in ROUTING_CARDS for key in group[3]}
+    gap = card_keys - set(routing_knobs(removed))
+    if probe_key in card_keys:
+        assert gap == {probe_key}, f"the completeness guard missed the deleted knob: {gap}"
+
+
+def test_a_behaviour_citation_in_the_code_points_at_the_document_not_the_ticket() -> None:
+    """The tested half of #335's split: code cites `docs/routing.md`, history stays on #309.
+
+    Four citations read *"#309 §4.5"* and *"log entry 2 on #309"* before this move — a reader who
+    followed one into a ticket body found prose with no diff, no review, and (twice) a comment
+    reference that had drifted. Behaviour citations now name the file; #309 keeps its name only where
+    the point genuinely is the history.
+    """
+    for path in (REPO / "packages/router/src/llm_router/proxy/router.py",
+                 REPO / "tests/test_start_now_admission.py",
+                 REPO / "tests/test_backlog_reader.py"):
+        text = path.read_text(encoding="utf-8")
+        assert "#309 §" not in text and "#309's log entry" not in text, (
+            f"{path.name} cites the ticket body for behaviour again: #309 is the history, "
+            "docs/routing.md is the current state"
+        )
+    assert "docs/routing.md" in (REPO / "packages/router/src/llm_router/proxy/router.py").read_text(
+        encoding="utf-8"
+    ), "the dispatch walk no longer points a reader at the routing document"
+
+
+def test_the_operating_guide_points_at_the_routing_document_before_routing_changes() -> None:
+    """AGENTS.md must name `docs/routing.md`, or an unattended run discovers it by grep (#335).
+
+    Today an agent working on routing reads `docs/api.md` and finds #309 by searching. The pointer is
+    what makes "read the current state, then the history, before changing routing" the default path
+    instead of an accident — and the `decision` label keeps being the maintainer's signal, untouched.
+    """
+    guide = AGENTS.read_text(encoding="utf-8")
+    assert "docs/routing.md" in guide, "AGENTS.md no longer names the routing current-state file"
+    assert "#309" in guide, "the guide no longer names the ticket that holds the decision history"
+    routing = ROUTING.read_text(encoding="utf-8")
+    assert "AGENTS.md" in routing, (
+        "the routing document must point at the guide whose triage rule says a reversal needs the "
+        "maintainer, or a reader of the file alone never learns the boundary"
+    )
+
+
+def test_the_release_procedure_carries_the_routing_document_step() -> None:
+    """The release procedure gains the one step #335 adds, and it has to say both halves.
+
+    "Routing behaviour moved ⇒ `docs/routing.md` is rewritten in the same commit and #309 gets a log
+    entry" is the discipline that keeps the file and the history from diverging, and it belongs in the
+    release procedure because a release is the moment someone reads the routing document.
+    """
+    development = DEVELOPMENT.read_text(encoding="utf-8")
+    assert "docs/routing.md" in development, "the contributing guide no longer mentions the routing file"
+    release = _section(development, "## Releasing a version")
+    assert "docs/routing.md" in release, "the release procedure lost the routing-document step"
+    assert "#309" in release, "the release procedure lost the decision-history ticket the step names"
 
 
 NON_SETTINGS_HEADING = "### Names that look like settings but are not"

@@ -599,7 +599,7 @@ def _log_row(ctx: _Ctx, ch: Choice, resolved: str | None, *, status: int, error_
 # the queue does not answer with ride through as themselves — an unknown reason sorts last in the note
 # rather than costing a refusal its explanation.
 _TERMINAL_REFUSAL_REASONS = {
-    "queue_timeout": QUEUE_TIMEOUT,      # 504: the wait ran out (#309's backlog wait)
+    "queue_timeout": QUEUE_TIMEOUT,      # 504: the wait ran out (docs/routing.md §6)
     "server_offline": SERVER_OFFLINE,    # the machine died while this request waited on it
     "client_cancelled": CANCELLED,       # #169/#322: nobody is left to answer, and nobody caused it
 }
@@ -2084,7 +2084,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 #
                 # `queue_timeout` deliberately stays terminal: that caller has already paid
                 # `queue_wait_timeout_s` on the machine it chose, and queueing again elsewhere
-                # would double a wait the client may no longer have (#309 §4.5). It becomes a
+                # would double a wait the client may no longer have (docs/routing.md §6). It becomes a
                 # backlog wait, and therefore re-dispatchable, when #315 moves the queue.
                 # `server_offline` and #169's `client_cancelled` are terminal for the same reason
                 # they always were — the request has nowhere to go, or nobody is left to answer.

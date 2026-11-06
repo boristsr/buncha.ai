@@ -1,0 +1,616 @@
+# Routing, queueing and prioritisation — the current state
+
+**What the routing, queueing and prioritisation do today**, in the order a request travels them.
+Written from the shipped tree, not from a design document: everything below is what the code at this
+commit does. Nothing here is history.
+
+#309 is the **decision history** — a dated, append-only log of every change to this behaviour, what it
+cost, and which measurement showed the effect. Read this file to know what the router does; read
+#309's comments to know why it came to do that, and to see a rule that has been reversed. Changing
+routing without reading §11 first is how a change silently undoes a decision the maintainer made.
+
+Two other documents own surfaces this one touches, and neither is restated here:
+
+| | |
+| --- | --- |
+| [`docs/api.md`](api.md) | The **caller-visible** surface: endpoints, request bodies, the refusal table, `Retry-After` shapes, realtime protocol. What a client codes against. |
+| [`docs/settings.md`](settings.md) | Every settings key, its environment variable, and its full meaning. §13 lists only the knobs this path reads and their defaults. |
+| [`docs/admin-api.md`](admin-api.md) §4.4e | The route matrix as an operator reads it: the server card, REST, MCP. |
+
+## 1. What this file is, and what it is not
+
+* **Current state only.** A section that describes something not built is wrong, and §12 exists so an
+  approved-but-unshipped idea is *labelled* rather than quietly merged into the description.
+* **Derived from code.** Each section names the module that implements it. If the two disagree, the
+  code is the bug and the disagreement gets its own ticket.
+* **Rewritten when behaviour moves**, in the same commit as that change (§14). Its currency is
+  machine-checked in `tests/test_docs_currency.py`: the headings, and every knob it names with its
+  live default.
+* **Not the tuning guide.** §13 is an index of defaults; the reasoning behind a default belongs in
+  #309's log entry for the ticket that moved it.
+
+## 2. The words the router uses about what it knows
+
+Three vocabularies carry every routing decision, and they are deliberately separate — one question
+each. A fourth, availability, is a row state rather than a verdict.
+
+| Question | Answers | Where it comes from |
+| --- | --- | --- |
+| **Does this engine mount this route?** | `supported` / `unsupported` / `unmeasured` | The route matrix: the engine's own probe answer (`origin-answer`), this router's shipped family-and-version table (`known-by-version`). `native-read` is a third name in this vocabulary that **nothing produces yet** (#317's tier-1 inference). |
+| **Can this model do what this request asks?** | `true` / `false` / *unreported* | The operator's capability tags first, then what the engine answered for that door, then the engine family's floor (#64). |
+| **Is this model resident right now?** | `ready` / `loading` / `unloaded` | The engine's own load-state endpoint where it publishes one (LM Studio, Ollama — #103 Tier 1, #227), else the warm gate's probe. |
+| **Is this server usable for this caller?** | live / not live | Enabled, owner active (#292), tunnel connected or not marked degraded (#121). |
+
+The rule that ties them together, and the reason the words are spelled once in
+`proxy/route_matrix.py` and `models.py` instead of at each call site:
+
+* **`unmeasured` is inert.** An engine the battery could not read, or an engine family the shipped
+  table has not measured, is dispatched exactly as it was before any of this existed (#239, #66).
+  An unknown is never read as a refusal.
+* **A `false` capability excludes; an unreported capability is kept** and ranked last, because
+  dropping silent rows would refuse every model on an engine that reports nothing (oMLX) (#64).
+* **A verdict's *source* decides its authority, not its verdict word** (#330). Only `origin-answer`
+  and `known-by-version` may take a host out of candidacy. A `native-read` inference — if anything
+  ever writes it — may cancel a probe and may rank a candidate, never exclude a host or skip a load
+  (#317's tier rule, which #330 kept). A source this build does not name proves nothing.
+* **A live answer outranks stored knowledge.** A route that has answered on a real request in this
+  process is a candidate again even while the stored column still says absent (#233's memory), so a
+  mis-probe or a wrong shipped claim costs a host nothing beyond one answered request.
+
+## 3. Credential, limits, and door
+
+A client key resolves to a principal. A keyless caller is admitted only when `allow_anonymous_access`
+is on (default off, #208), and is then held to `anonymous_max_request_body_bytes` (`1048576`) instead
+of `max_request_body_bytes` (`67108864`), sees no virtual profiles, and queues below every
+credentialed request (§9).
+
+Token-bucket rate limits are counted where the credential is authenticated: per key
+(`rate_limit_per_key_per_min`, 0 = off), per source address for unauthenticated or unresolvable
+credentials (`rate_limit_per_ip_unauth_per_min`, `60` — charged *before* the database lookup a bad
+credential triggers, #290's shape), and optionally per address after authentication
+(`rate_limit_per_ip_per_min`, off). A capped caller gets `429` + `Retry-After`. Counts are per router
+process.
+
+The wire decides the door: `/v1/chat/completions`, `/v1/completions`, `/v1/responses`,
+`/v1/messages` (including `/v1/messages/count_tokens`), `/v1/embeddings`, images, audio, realtime. A
+server is a candidate only if it speaks that dialect (#192): a cross-protocol request answers `404`
+like a genuinely unknown model, because there is no route for it here either.
+
+A model id may name a machine (`<server>/<model>`) or a shared profile (`<user>/<profile>`); a bare
+id resolves across every authorized server offering it, and falls back to a uniquely-named profile.
+A virtual profile is an ordered pool plus a strategy — `any` (least-loaded, warm first), `best` (pool
+order, the admin's ranking), `fastest` (highest EWMA tokens/sec, warm first), `custom` (pool order) —
+and its pool is ordered by `routing/virtual.py`, which **ignores the score weights of §5**. Where a
+server has a fresh last-used-model signal for that pool (`last_used_model_ttl_s`, `300`, boot-only),
+that model is offered instead of the pool's first entry, because it is known resident (#82).
+
+## 4. Eligibility — who may serve this request
+
+`proxy/eligibility.py::candidates_for_model` builds the candidate list, and the order of its checks is
+part of the behaviour: a host ruled out by an earlier rule never reaches a later one.
+
+1. **Authorization** (§6.5, #141, #208): share scope and privacy mode decide which servers a key may
+   use at all.
+2. **Liveness**, in this order: **owner parked** (#292 — a deactivated or tombstoned account's servers
+   serve nothing, whatever the row looks like), then **manually disabled** (#33), then the tunnel
+   connection or the degraded mark (#121). The order matters for the refusal: a parked owner's host
+   produces `owner_disabled` (403, no `Retry-After`, only an administrator can change it), not a
+   retryable `model_unavailable`. A model with at least one genuinely retryable host still answers 503.
+3. **A row for that model id exists** on the server.
+4. **Availability mode** (#99): `disabled` makes a server advertise nothing; allow-list and
+   block-list filter ids. A blocked id is `404`, not `503`.
+5. **Capability demand** (#64): a host that answers `false` to a flag this request needs is not a
+   candidate for it. When every host of an otherwise-resolvable model refuses, the router answers its
+   own `400 capability_not_supported` — attributable in the ledger with no `server_id`, because it is
+   the router's decision, and naming the capability an engine's opaque "unsupported task type" never
+   does.
+6. **Route knowledge** (#327, #330): a host whose stored verdict says this surface is absent, from a
+   **trusted source**, is dropped from candidacy. This is where #311's narrow pass-over used to live;
+   since #327 the host is not a candidate at all, so the request goes to a machine that mounts the
+   route instead of being dispatched onto one that cannot answer it. Three exclusions are deliberate
+   non-exclusions: `unmeasured`, a `native-read` inference, and a path outside the battery's registry
+   (the chat floor, `/v1/messages`, realtime have no rows and so prove nothing). #319 keeps an
+   unkeyed probe trustworthy — an engine reachable without a credential *is* the engine the router
+   routes to — and the battery's own discipline is that the word must be `unsupported` and the
+   route's `404` must agree with the control path (#310).
+   **A caller who named the machine is exempt** (`<server>/<model>`): that caller asked for a host,
+   not for a host that supports a surface. A profile member carrying a `server/` prefix is the
+   profile owner's choice and is *not* exempt.
+7. **Sorting**: capability penalty first (a host that reported the flag beats one that stayed
+   silent), then warmth, then server id.
+
+When the list comes back empty, the refusal is chosen in this precedence, because "retrying is
+honest" outranks "retrying is pointless", which outranks "nothing to do with you":
+`503 model_unavailable` (+ `Retry-After` from the offline backoff, #32) → `403 owner_disabled` when
+every host is parked → `400 capability_not_supported` → `404 endpoint_not_supported`, naming which
+hosts were ruled out and by which kind of verdict (#330: a probe finding and a shipped table claim
+need the same fix but describe different facts) → `404 model_not_found`.
+
+Servers taken out of rotation by a policy guard are invisible at step 2 as disabled rows
+(#277's private-address guard at save time, **#289**'s standing address check on the health cadence,
+which disables a host under its own guard cause and leaves it until a person re-enables it — a failed
+lookup is an outage, not a violation). Nested routers are refused unless `allow_nested_router`
+(#139, #296). Tombstoned servers and models (#168, #88) are excluded by the queries that find them.
+
+## 5. Ordering — who is tried first
+
+`routing/scoring.py::rank_candidates` ranks a bare model id; a virtual profile's pool is ordered by
+`routing/virtual.py` instead and never sees these weights.
+
+**Warmth beats score, always.** The final sort key is
+`(warm_tier, -score, active, server_id)` — `ready` before `loading` before `unloaded`, score
+descending within a tier, then fewest requests already running, then server id as the deterministic
+stand-in for "then random". A cold candidate stays eligible; load state only moves it down.
+
+The score is `w_tps·throughput + w_lat·(1−latency) + w_err·(1−error_rate) + w_load·headroom +
+w_node·node_affinity` over the EWMA metrics registry, min-max normalised across the candidates. Weights
+are relative, not normalised; a factor nothing has measured reads as `0.5` neutral rather than zero —
+an unmeasured value is not a guessed one (#66). Two terms are shaped by the fleet rather than the
+formula:
+
+* **Headroom is not free slots.** On a `single_model_mode` server busy with a different model, free
+  slots cannot take this request, so headroom is 0 (#98).
+* **Node affinity is ask-relative** (#6.1): a high-priority request prefers fast nodes, a low-priority
+  one prefers slow nodes that have headroom (preserving fast capacity), a medium one is neutral.
+
+Affinity **overrides** the ranking rather than joining it:
+
+* `previous_response_id` is a **hard** route to the server that produced the response
+  (`routing/sticky.py`, state kept `response_state_ttl_s` = `3600`). It resolves to one candidate, so
+  nothing below can reorder it.
+* A connection pin (`routing/pins.py`, `pin_ttl_s` = `600`) is a **preference**, and jumps to the
+  front only when it is eligible, ready, and **worth jumping** (#122): a pinned server with no
+  headroom for this model, or with waiters already queued ahead of this request, loses the pin to the
+  ranking rather than queueing the request on the busy machine. A pin dies with the server.
+
+After ranking, `proxy/router.py::_prefer_startable` re-groups the walk by **could this machine start
+the request this instant** (#314, #122's pin rule generalised to every candidate): a slot it may take,
+no waiter ahead of it, no warm-up probe in flight, stored load state `ready`, no remembered route gap
+(#233). Startable candidates go first, each group keeping its ranked order, and a busy candidate stays
+the fallback — reordering, never dropping, so a flaky resident peer cannot cost the request the queue
+it would have been served from. A machine whose model the router has not proven resident is never
+startable: the alternative to queueing behind a warm server is paying a load, and a load dwarfs
+generation speed (#312's premise).
+
+**What the ranking costs per request.** `proxy/route_matrix.py::load_matrices` is one batched read of
+the verdict rows per request (#332's move from one JSON document per server to a row per route),
+`inactive_owner_ids` is one query (#292), and the capability view is computed per candidate from two
+small blobs. All of it is bounded by the candidate list — at most one entry per authorized server
+offering the model.
+
+## 6. Admission and queueing
+
+**Every queue is per-server.** `routing/scheduler.py::ServerScheduler` holds one scheduler per server,
+keyed by server id in `scheduler_registry`. There is **no fleet-wide queue** — #315's single shared
+backlog is approved and not built (§12), and `queue_global_depth` (`256`) is only a fleet-wide refusal
+cap checked at admission. A `ServerScheduler.shared_heap` is that server's non-owner heap, not a
+shared queue.
+
+Each server has `max_concurrent` slots (a column on the server row, default 1, #145). A request first
+tries a **non-blocking** slot grab; failing that it is enqueued into a heap ordered
+`(rank, enqueue_time, seq)` and awaits a slot. There is **no preemption** — an active request is never
+terminated for a higher-priority arrival.
+
+Queue bounds and drain order:
+
+* **Per server**: a server whose queue reaches `queue_per_server_factor` (`10`) × `max_concurrent` is
+  saturated, and the next request for it is refused rather than queued.
+* **Fleet-wide**: `scheduler_registry.global_queued()` at `queue_global_depth` (`256`) answers the
+  same `503 queue_full`.
+* **Two heaps, two passes**: a slot frees to the server **owner's** waiters first, then everyone else
+  (§6.1/#6.2 — the owner heap is an account privilege). A keyless waiter's `user_id` is null, so it
+  always lands on the shared heap (#208).
+* **Single-model gate** (#98): while a `single_model_mode` server is busy, a freed slot goes only to
+  waiters for an **in-flight model**. Other-model waiters stay queued until that model has fully
+  drained.
+* **Family affinity** (#154): a drained single-model server prefers waiters of the family it just
+  served (chat vs embeddings), because those engines reload per alternation. The bound is
+  `family_affinity_max_wait_s` (`30`): once the best-ranked cross-family waiter has waited that long,
+  plain global order wins again, so a family can be preferred and never monopolised.
+* **A model mid-warm-up grants nothing** (#103): even a free slot is refused while a probe is running
+  for that model, because a real request landing in the swap window is refused by the engine.
+
+Refusals distinguish admission from reachability, and that distinction is a measurement surface (the
+shapes and codes a client codes against are in `docs/api.md` §7):
+
+| What happened | What the caller gets | What it means downstream |
+| --- | --- | --- |
+| Queue at the cap, **and another candidate exists** | nothing — the walk moves to the next server | #314: a full queue is a hop, not an answer. Nothing was spent (no slot, no wait), so the caller never hears it unless *every* candidate was full. |
+| Queue at the cap on **every** candidate | `503 queue_full` + `Retry-After` | One null-server refusal row (#133) with `queue_wait_ms` 0. The hint is #362's drain estimate — waiters ahead × that server's recent mean served time, clamped to `[1, queue_wait_timeout_s]`. A server that has served nothing yet answers the floor of `1`, which is not guessed (#66). |
+| Waited `queue_wait_timeout_s` (`60`) and lost | `504 queue_timeout`, **terminal** | The row carries the wait that ended. `queue_timeout` is not retried on another server: that caller has already paid the wait on the machine it chose, and queueing elsewhere would double a wait the client may no longer have. It becomes re-dispatchable only when #315 moves the queue. |
+| The server died while waiting | `503 server_offline`, terminal | |
+| The client hung up **while queued** | `499 client_cancelled` | #169: the waiter is cancelled out of the queue immediately, so queue capacity and warm-up effort go to callers still present. No engine attempt, no pin or last-used side effect. |
+
+Who is waiting, for which model, and for how long is readable live at
+`GET /admin/api/v1/analytics/queue` (#314). `scheduler_registry.backlog_by_model()` groups waiters by
+**the model they target**, across every server, most-urgent first — the shape a capacity decision
+needs, not a queue depth per machine. It is read by the queue view, by #333's starvation floor, and by
+#334's pre-warm; it is deliberately not on the request path.
+
+Realtime sockets and the turn backlog hold slots without being requests (#270:
+`realtime_max_sessions_per_key` `8`, `realtime_max_sessions_per_ip` `0` = off,
+`realtime_max_queued_events` `32`). A realtime turn takes a slot the same way and releases it on every
+arm; the queue's refusals are terminal for the turn exactly as they are for HTTP.
+
+## 7. Warm handoff on a single-model engine
+
+`routing/warmth.py`. `warm_guard_enabled` (`true`) holds traffic out of the model-swap window, where a
+single-model engine rejects everything in milliseconds (the 2026-10-20 soak: 951 × 500 at ~11 ms on
+`2080ti`). Turning it off means "route exactly as before #103": the gate, its cooldowns, its swap
+memories, its counters and its log lines all stop — nothing keeps a bookkeeping trail behind a guard
+that is not reading it.
+
+**Where it runs.** Only on a `single_model_mode` server, only for a request with a body and a resolved
+model, and only on the generation paths in `_WARM_GATE_PATHS`: chat, completions, embeddings,
+messages, and `count_tokens`. **Realtime turns never run it** — a socket turn has no single probe
+payload to warm on, and its row's `warm_gate_ms` is null.
+
+**Tier 1 — read the engine.** Where the engine publishes load state (LM Studio's per-model `state`,
+Ollama's `/api/ps`), the router reads it, cached for `warm_state_cache_s` (`2`) and serialised so a
+queue of arrivals cannot turn admission into a GET storm. `loaded` → admit. `loading` → **wait it
+out** for `warm_wait_timeout_s` (`120`, #312 raised it from 60 because a real load is longer than the
+queue wait), polling until resident; an expired wait records a load failure (§below) rather than
+guessing.
+
+**Tier 2 — probe.** An opaque engine gets an internal 1-token request on the target path, on the same
+wire as the client's request (#163); on a JIT engine that probe *is* the load (`warm_probe_timeout_s`
+`180`). One swap window per engine: probes are single-flight, and an arrival for another model waits
+behind the running probe for `warm_probe_wait_s` (`45`) then re-evaluates — waiting the bound out is
+`probe_busy`, which spends no engine round trip. A model proven warm is trusted for `warm_valid_s`
+(`120`), which ends immediately when a different model is served.
+
+`ensure_warm` answers with one of these, and the caller's behaviour follows the answer:
+
+| Verdict | Admit? | What the walk does |
+| --- | --- | --- |
+| `guard_off` | yes | switch off — route as before #103 |
+| `warm` / `native_loaded` / `native_warmed` | yes | resident, or resident by the time the wait ended |
+| `probed` | yes | the probe answered below 400 |
+| `probe_4xx_warm` | yes | the engine spent more than `warm_instant_failure_ms` (`150`) on the warmup payload: it loaded, it only rejected the synthetic body |
+| `probe_refused` | yes | a **fast** 4xx means the engine answers HTTP but not this probe shape — not a warmth verdict, so the real request goes through and the engine answers the client directly |
+| `cooldown` | no | probe cooldown, `warm_cooldown_s` (`30`) |
+| `loading_timeout` | no | the engine said `loading` and `warm_wait_timeout_s` ran out; this records a load failure |
+| `probe_busy` | no | another model's probe owns the engine and `warm_probe_wait_s` ran out |
+| `probe_failed` | no | 5xx or transport failure. A failure that returned inside `warm_instant_failure_ms` is the mid-swap signature, not a broken engine, and cools for `warm_busy_cooldown_s` (`3`) instead (#181) |
+| `key_unreadable` | no | **not a warmth verdict** (#247): the stored engine credential cannot be decrypted, so the probe never reached the engine. Answered as a named configuration fault, never as "warming" |
+
+**Things that decline a candidate before its slot is even taken.** Four of them, each costing no queue
+time, no probe, no engine round trip and no attempt row:
+
+1. **Route-gap memory** (#233): this process has already been told "no such route" by that engine on
+   that path. Nothing ages it out — the engine's verdict is re-derived by a family or version change
+   or by *Refresh models*, so a steady server keeps the answer and keeps not asking.
+2. **Load-failure memory** (#312): a probe that spent real time and failed, or an expired load-wait,
+   marks that server-and-model pair for `warm_cooldown_s`. Dispatch passes the machine over, so a
+   queue of waiters pays **one** doomed load instead of one each. The memory ends on evidence, not
+   only on its clock: the model proved resident, a served request, a probe that answered, or
+   `invalidate_server` (rediscovery after an outage, an agent reconnecting). An instant swap-signature
+   refusal is never remembered.
+3. **The swap cooldown** (#333): serving this request would mean evicting a model the machine holds,
+   and either the ping-pong hold (`model_swap_cooldown_s`, `60`) or the swap-rate cap
+   (`model_swap_cooldown_max_swaps` `4` per `model_swap_cooldown_window_s` `300`) says not yet. Two
+   guards decide nothing when there is nothing to evict — a load that pushes out no model is not a
+   swap — and both release when a waiter on that machine for that model has already waited at least as
+   long as the router still intends to hold it (#333's starvation floor, read through #314's backlog).
+   A load that evicts nothing is booked as a first load, not as a swap.
+4. **A proven-absent route** (#327/#330) — excluded at eligibility (§4), so it never reaches the walk.
+
+The gate itself runs **after** the slot is granted, and its window is `warm_gate_ms` on the row
+(#211): `queue_wait_ms + warm_gate_ms + latency_ms` is the client's wall time. A candidate the gate
+held out spent that slot time anyway, and its failure row is where a warming engine's cost becomes
+visible per attempt. The attempt clock is reset after the gate, so a load never inflates latency, EWMA
+metrics, or the instant-failure signature.
+
+**When nothing serves, the caller gets one honest refusal**, chosen in this order — each is a different
+promise, and the order is which promise is the truest:
+`model_load_failed` (a load was attempted and failed; `Retry-After` is the window left, which is why it
+is not `model_warming`) → `model_swap_cooldown` (the router has decided *not* to start a load;
+`Retry-After` is the rest of the hold, and whether it was the ping-pong hold or the rate cap is the
+operator's fact, not the caller's, #206) → `model_warming` (a load is happening; wait) → `queue_full`
+on every candidate → `endpoint_not_supported` → `server_misconfigured` (#247) → the `502` fallback.
+Which machines were declined rides the log line, never the refusal: a shared server's load state is not
+a stranger's fact (#206). Each refusal is one null-server row (#133), with its own `admission_note`.
+
+**The idle-time pre-warm (#334) is the one place the router spends engine time for a request that has
+not arrived.** `routing/prewarm.py`, off by default (`prewarm_enabled`, `false`) and inert without
+`warm_guard_enabled`. Every 30 s (`prewarm_interval_s`) it ranks the models the fleet actually *served*
+most inside `prewarm_window_s` (`3600`) — served attempts only, so a refusal never ranks a model and
+the loop never ranks its own work — takes the top five, and for each one looks for a `single_model_mode`
+machine doing nothing at all: nothing in flight, nothing queued, no probe running, no load cooling.
+It never queues (the slot grab is non-blocking), asks nothing of a multi-model engine, and skips any
+model with a waiter anywhere — a model with waiters is #312's reactive path, read through #314's
+backlog.
+
+The load is **priced before it is paid for**: that exact server-and-model pair's median
+`warm_gate_ms` from real served loads. No history is *unpriced*, and unpriced is skipped rather than
+tried — an unknown cost is not a cheap one (#66). Above `prewarm_max_warm_ms` (`30000`) the machine is
+left alone. A resident is never evicted when a live pin holds it (#344's same rule), when a waiter
+wants it, or when it appears in this pass's own demand ranking; a swap that survives those checks is
+still judged by #333. One engine ask per model per pass, one ask per machine, at most three machines
+put into a cold load per pass. A fast engine refusal or an unreadable key is memoised for
+`warm_cooldown_s` so the cadence stops re-asking a question that engine will never answer. Each **ask**
+writes one ledger row (§10); declines write none, because nothing reached an engine.
+
+## 8. Upstream call, failover, and the caller leaving
+
+**Two attempts is the budget** (`_MAX_ATTEMPTS`). An upstream `404`/`405`/`406`/`501`, and a `200`
+whose top-level body is an `error` object (#231), retried on the next server is what teaches
+`proxy/route_gaps.py` that a route is missing (#233) — the fact used to be logged and forgotten, so two
+such engines could spend the whole budget before a working one was reached. A 5xx or a connection
+failure pauses `failover_backoff_s` (`0.25`) before the next server, so failover never hammers an
+engine that is mid-swap.
+
+Upstream patience is `upstream_connect_timeout` (`5`) and `upstream_read_timeout` (`300`). An answer the
+router must hold in memory is bounded by `max_response_body_bytes` (`67108864`, boot-only, #266) and
+refused with `502 response_too_large` rather than buffered. Health probes run every
+`health_check_interval_s` (`60`) via `GET /v1/models`; `health_failure_threshold` (`3`) consecutive
+failures mark a server degraded and exclude it until it recovers (#121).
+
+**The caller leaving has three states** (#322, extending #169 past the queue — #321 measured 93 % of one
+machine's engine time going to clients who had already gone):
+
+* **Connected** — the attempt runs and the engine's answer is the answer.
+* **Gone** — polled at `client_disconnect_poll_s` (`0.25`), the same cadence and the same definition of
+  "gone" as the queue's watch. A confirmed disconnect closes in #264's capacity-first order (response,
+  client, slot — a tunnel transport turns that into the agent's `cancel` frame), records
+  `499 client_cancelled` **with its `server_id` and its real latency**, and ends the walk: no failover,
+  no fault attempt, no health penalty. It is not written to the metrics registry, because a client
+  hanging up says nothing about a machine. What the engine does with a closed connection is the
+  engine's business; the obligation ends at closing it, through the tunnel agent as well as directly.
+* **No client** — `disconnect_check is None`. A router-authored load (#334's pre-warm) is not a
+  disconnect and must never read as one, which would cancel every pre-warm the instant it starts.
+
+Two switches, read per request so a Settings edit applies on the next one:
+`cancel_queued_on_disconnect` (`true`, #169) and `cancel_inflight_on_disconnect` (`true`, #322 — which
+reversed #169's waiting-phase-only boundary). Streams already did this and are unchanged. A slot
+granted a moment before a disconnect poll is outranks the poll: the dispatch is watched instead.
+
+**The socket door is different, and not by accident.** A realtime client vanishing mid-turn aborts the
+upstream and logs the turn as a **completed stream** — there is no `499 client_cancelled` row on that
+path, and #322's polling does not run there.
+
+## 9. Prioritisation
+
+`routing/priority.py`. Key priority × request priority (`x-priority`, default medium) → nine ranks,
+lower dispatches first. A caller with no key has no key priority to combine with: it lands on
+`ANONYMOUS_RANK` (`10`), below all nine, with its header ignored (#208) — and it is the first traffic to
+time out when a server is saturated. Nothing can mint the keyless tier: the REST key schema, the admin
+form and the header parser all refuse `anonymous`, so a client cannot demote itself into it.
+
+Priority does **not** select servers. It affects routing in exactly two places: the queue order above,
+and #6.1's node affinity inside the score (§5). The server owner's heap (§6) is a separate account
+privilege, not a rank. The ledger records `key_priority` on every row and `request_priority` — null for
+a keyless request, because writing the neutral weight it routed on would put a priority in the row that
+no client asked for (#66).
+
+## 10. What routing records
+
+`models.RequestLog`, written through `routing/log_writer.py`. The columns a routing report must know:
+
+| Column | What it says |
+| --- | --- |
+| `error_class` | Why the request ended, in one of the router's own names — see below. |
+| `admission_note` | #341: which hosts were ruled out and under which rule (`route(origin-answer)`, `capability(tools,vision)`, `load_failed`, `swap_cooldown`, `queue_full`, `warming`, …), rendered in a fixed order so identical refusals collapse into one Analytics group. Null means nothing was ruled out, which is a different fact from an empty string. |
+| `queue_wait_ms` | Time waiting for a slot: 0 on a non-blocking grab, >0 when queued. |
+| `warm_gate_ms` | The warm handoff's window on that attempt (#211). Null when no gate ran, 0 when the engine was already resident. |
+| `pin_state` | `hit` / `created` / `renewed` / `sticky` (§6.4). |
+| `model_status` | The stored verdict only, never a synthesized `ready` (#227). |
+| `auth_source` | `key` or `anonymous` (#208) — a keyless row is *known* to have had no credential, unlike a row an older router wrote. |
+| `key_priority`, `request_priority` | §9. |
+| `cached_tokens` | #159 — the re-prefill economics everything else here is measured against. |
+| `conversation_id`, `conv_turn_no`, `conv_prefix_blocks`, `conv_chain_chars` | #165 Phase 1's instrument. Nothing routes on them. |
+| `shadow_conv_*` | #165 Phase 2b's residency counterfactual, written only when `conv_shadow_enabled` (`false`) is on. |
+| `flip_verdict`, `flip_pinned_server_id`, `flip_cost_ms` | #352's pin-displacement shadow (`pin_flip_shadow_enabled`, `true`): whether this client is waiting behind traffic that outranks it on the machine its pin names, while another machine it may use could start it now. Records only. |
+| `shadow_evict_*` | #344's eviction shadow (`model_evict_shadow_enabled`, `true`): what evicting this machine's resident model would have cost and what waiting it would have removed, asked at the moment #333's guard decides. Records only. |
+| `server_id` | **Null on a refusal row** (#133): a refusal is the router's decision, not a server's failure. |
+
+`error_class` values a report must classify, grouped by what they mean:
+
+* **The engine's fault**: `upstream_5xx`, `upstream_4xx`, `transport_error` (status 0), `stream_error`,
+  `warm_probe_failed`, `decrypt_failed` (a config fault, #247).
+* **The route's absence**: `unsupported_endpoint` and `unsupported_error_body` (#231/#234), each with
+  a `gap_reason` saying why the router asked at all — `known`, `never_tried`, `route_answered`,
+  `forgotten_version`, `forgotten_refresh`, `forgotten_reset`. A candidate whose gap is *remembered*
+  is skipped before its slot and writes **no row**, so every gap row is an attempt that learned
+  something.
+* **Admission's answer**: `model_unavailable`, `owner_disabled`, `capability_not_supported`,
+  `endpoint_not_supported`, `model_not_found`, `model_warming`, `model_load_failed`,
+  `model_swap_cooldown`, `queue_full`, `queue_timeout`, `server_offline`, `sticky_target_unavailable`,
+  `server_misconfigured`, `rate_limit_exceeded`, `response_too_large`, and realtime's
+  `realtime_session_limit_exceeded` / `realtime_queue_full`.
+* **The caller**: `client_cancelled` (#169 queued, #322 mid-attempt).
+* **The router's own work**: `prewarm_load` (#334).
+
+Analytics reads those groups as three exclusions, each for a different reason:
+
+* `_faults` — "is this machine failing?" — excludes **gap rows** (#234) and **caller-gone rows** (#322).
+* `_failed` — the error listing, refusal counts, the Requests page — keeps both: they really happened.
+* `ROUTER_OWNED_CLASSES` (`prewarm_load`) — excluded from **every** traffic aggregate, including
+  `_failed`, because a pre-warm is not a request anyone made: counting it would report traffic no
+  client caused and blame an engine for a load it was asked to do. `recent_requests` and
+  `GET /analytics/requests` are the only views that include them, and there the Requests page labels the
+  row as the router's work rather than masking its null identity as a stranger's request (#206).
+  `analytics.most_used_models` and `analytics.median_warm_gate_ms` — the pre-warm's demand reader and
+  its price reader — exclude them too, so the loop cannot rank or price its own work.
+
+The routing readers worth naming: `queue_backlog` (live, per model, with #333's swap counters per
+machine), `errors_by_class`, `refusals_by_model` (grouped by class **and** `admission_note`, #341),
+`_routing_metrics`' pin and model-status buckets and its mean queue-wait / TTFT / decode / prefill
+rates, `flip_report` (#352's verdict counts and cost-vs-wait comparison), `speed_report`, and
+`monitor/thrash.py`'s cold-versus-warm turn economics. Route verdicts are readable on the server card,
+REST and MCP (`docs/admin-api.md` §4.4e).
+
+## 11. Rules that are policy, not tuning
+
+A rule below is a decision. Changing one is a **reversal**, which needs the maintainer (AGENTS.md's
+triage rule, #295): it goes on #309 as a new log entry, and #309's `decision` label is where a
+maintainer looks for what waits on them.
+
+* Warm tier beats score — a warm node always beats an eligible cold one.
+* A capability that answers `false` excludes; an unknown capability is kept (#64).
+* `unmeasured` must never read as unsupported (#239, #66).
+* A verdict's source decides its authority: `origin-answer` and `known-by-version` may exclude and may
+  skip a load (#330, 2026-11-04); a `native-read` inference may cancel a probe and rank, never
+  exclude (#317); an operator's declared word outranks a probe (#305); a live answer outranks a stored
+  verdict (#305/#233). **Two amendments on 2026-11-04 widened this**: a proven-absent route removes the
+  machine from candidacy rather than being stepped around (#327, reversing #305's narrower boundary),
+  and the shipped table carries the same authority as an origin's answer (#330).
+* A route verdict is one of three inputs — route, capability, load state (#305).
+* Sticky `previous_response_id` is a hard constraint; a pin is a preference (§5).
+* No preemption of an in-flight request.
+* A keyless caller queues below all nine priority levels (#208).
+* A queue-timeout waiter is not retried on another server (§6) — and stays terminal **until #315**,
+  because the caller has already paid that wait.
+* A request is never parked in a queue when another candidate can **start it now** (#314, landed
+  2026-11-02); `queue_full` falls through to the next candidate (#314).
+* `single_model_mode` inference only ever turns the flag **on**, and a human-set value wins forever
+  (#255).
+* A cold load the engine reports as loading is waited out for **120 s**, then answered with a
+  `Retry-After` rather than a silent skip (#312, landed 2026-11-04; the refusal after an expired wait
+  is its own class, `model_load_failed`).
+* A failed load is remembered per server-and-model, so a queue pays one doomed load (#312).
+* A swap the router can show is not worth it is declined before the slot, and never starves a real
+  waiter (#333).
+* A load is paid **because a waiter is standing there**. A load paid for a model with no waiters is
+  allowed only on a machine doing nothing else, targets the model the fleet actually used most, is
+  priced from that pair's own history, and is **off until an operator asks** (#334, from the
+  maintainer's #313 answer of 2026-11-04: *"pre-warming should never be needed under active queue
+  conditions, but yes you can pre warm a server based on most used model when the queue is empty"*).
+* A caller that hangs up ends the router's work **mid-attempt**, not only while queued (#322,
+  reversing #169's waiting-phase-only boundary, 2026-11-04): no failover, no health penalty, and a
+  `499 client_cancelled` row rather than a transport failure.
+* The engine-address guard is a **standing check on the health cadence**, not a save-time-only one
+  (#289, 2026-11-04): a stored hostname that resolves somewhere policy forbidden disables the server
+  under its own guard cause until a person re-enables it; a lookup failure is an outage, not a
+  violation. The boundary it leaves in place: the switch governs what may be saved, a hard address
+  guarantee means storing a literal IP, and a tunnel server's agent dials its own `ENGINE_URL` with no
+  guard at all (#331, parked by that answer).
+* A refusal never names a shared server's load state (#206); the machines ride the log line.
+* A router-authored row is excluded from traffic aggregates and shown as the router's work (#334).
+
+The five objectives every decision above trades off (maintainer, 2026-11-02), ranked as *what is being
+minimised*, not as a priority order: re-prefill from conversation pinning; prefill thrash between
+conversations; model-load thrash (a load dwarfs generation, so a machine that swaps constantly is not
+fast in real terms); tokens per second while generating; time spent in queue. Churn is expected and
+bounded by cooldowns and metrics, not banned. "A large queue" has no fixed definition — it is tuned by
+measurement, not declared.
+
+## 12. Approved, and not built
+
+Nothing in this section is behaviour. It exists so a reader cannot infer a mechanism from an approval.
+
+* **#315 — one shared backlog of waiters**, each carrying an allowed-server rule, dispatched to
+  machines as they become available and only when that machine can serve the waiter now (maintainer,
+  2026-11-02). It supersedes §6's "a queue-timeout waiter is not retried on another server" and would
+  re-derive `queue_per_server_factor` and `queue_wait_timeout_s`. **Not built**: §6 describes per-server
+  queues, and #314's part of that direction — never queue when another candidate can start now,
+  `queue_full` falls through — is built and is described in §5 and §6.
+* **#312/#313's replication** — a second resident copy of a model on a second machine when the first is
+  saturated. Approved as *react* (pay the load when a compatible server and a queued request exist, no
+  predictor while traffic is present); the idle-time half is built as #334 (§7). Two resident copies
+  still require #98/#255 evidence, and are not built.
+* **An explicit load call** for engines that do not load on request. LM Studio answers a cold probe with
+  a fast `400 "No models loaded"`, which #103 treats as inconclusive, so the client gets the engine's own
+  refusal. The control endpoint has to be confirmed on a live instance, because a wrong call evicts the
+  resident model. Not built.
+* **#165's residency planner is shadow-only.** Phase 1 instruments conversations, Phase 2b records what a
+  residency window would have protected and cost, Phase 3 is not built. Nothing routes on conversation
+  identity. `conv_shadow_enabled` defaults **off** while #352's and #344's shadows default **on** — an
+  asymmetry that is deliberate (the residency shadow is the one that would delay a request, so it needs
+  an operator to ask for it) and that a report must know.
+* **#352's flip and #344's eviction are measurement.** Both are record-only; routing is identical either
+  way. Their defaults are on, so the columns fill without anyone turning anything, and the verdicts are
+  evidence for a decision that has not been made yet.
+* **#331** — a guard on a tunnel agent's `ENGINE_URL` — parked by #289's answer.
+
+## 13. Knobs on this path
+
+Every knob the routing path reads, with its current default. `docs/settings.md` owns the full
+reference — environment variable, bounds, and meaning — and the Settings page's cards come from
+`settings_catalog.py`, so this table is an index, not a second source.
+
+| Knob | Default | Where it acts |
+| --- | --- | --- |
+| `allow_anonymous_access` | `false` | §3 — whether a keyless caller is admitted at all (#208) |
+| `anonymous_max_request_body_bytes` | `1048576` | §3 — the body cap on that caller |
+| `max_request_body_bytes` | `67108864` | §3 — the cap on a credentialed one |
+| `rate_limit_per_key_per_min` | `0` | §3 — per key; 0 is off |
+| `rate_limit_per_ip_unauth_per_min` | `60` | §3 — per address before authentication |
+| `rate_limit_per_ip_per_min` | `0` | §3 — per address after authentication; off |
+| `realtime_max_sessions_per_key` | `8` | §6 — sockets held without being requests (#270) |
+| `realtime_max_sessions_per_ip` | `0` | §6 — off |
+| `realtime_max_queued_events` | `32` | §6 — the turn backlog |
+| `queue_global_depth` | `256` | §6 — a fleet-wide refusal cap, not a shared queue (#315) |
+| `queue_per_server_factor` | `10` | §6 — one server's waiting limit, × `max_concurrent` |
+| `queue_wait_timeout_s` | `60` | §6 — the wait a `504 queue_timeout` answers, and #362's hint ceiling |
+| `family_affinity_max_wait_s` | `30` | §6 — #154's starvation bound |
+| `cancel_queued_on_disconnect` | `true` | §8 — #169's queue watch |
+| `cancel_inflight_on_disconnect` | `true` | §8 — #322's attempt watch |
+| `client_disconnect_poll_s` | `0.25` | §8 — the one cadence both watches share |
+| `score_w_tps` | `0.35` | §5 |
+| `score_w_lat` | `0.2` | §5 |
+| `score_w_err` | `0.15` | §5 |
+| `score_w_load` | `0.2` | §5 |
+| `score_w_node` | `0.1` | §5 |
+| `node_fast_tps_threshold` | `50` | §5 — what counts as a fast node |
+| `pin_ttl_s` | `600` | §5 — the pin preference (#122) |
+| `response_state_ttl_s` | `3600` | §5 — how long a hard `previous_response_id` route lives |
+| `last_used_model_ttl_s` | `300` | §3 — boot-only; the profile's resident-model preference (#82) |
+| `conv_telemetry_enabled` | `true` | §10 — #165 Phase 1's instrument |
+| `conv_block_chars` | `4096` | §10 — the prefix block size the instrument counts |
+| `conv_ttl_s` | `1800` | §10 — how long a conversation identity lives |
+| `conv_shadow_enabled` | `false` | §10/#12 — Phase 2b's residency counterfactual |
+| `conv_residency_floor_chars` | `32768` | §12 — the residency floor the shadow would apply |
+| `conv_residency_window_s` | `60` | §12 — the hold the shadow would grant |
+| `conv_residency_deficit_turns` | `3` | §12 |
+| `conv_residency_hold_cap_s` | `300` | §12 |
+| `conv_prefill_ms_per_kchar` | `250` | §10/#12 — the price both shadows rebuild a prompt at |
+| `pin_flip_shadow_enabled` | `true` | §10 — #352's displacement verdict, record-only |
+| `pin_flip_cooldown_s` | `90` | §12 — the window that would refuse to move a client twice |
+| `model_evict_shadow_enabled` | `true` | §10 — #344's eviction verdict, record-only |
+| `warm_guard_enabled` | `true` | §7 — the gate, its cooldowns, its swap memories |
+| `warm_state_cache_s` | `2` | §7 — Tier 1's read freshness, and the load-wait poll cadence |
+| `warm_valid_s` | `120` | §7 — how long a proven-warm model is trusted |
+| `warm_probe_timeout_s` | `180` | §7 — the probe, which on a JIT engine *is* the load |
+| `warm_probe_wait_s` | `45` | §7 — the engine-wide single-swap gate's bound (#180) |
+| `warm_wait_timeout_s` | `120` | §7 — how long a reported load is waited out (#312) |
+| `warm_cooldown_s` | `30` | §7 — a failed probe, and #312's load-failure memory |
+| `warm_busy_cooldown_s` | `3` | §7 — the mid-swap signature (#181) |
+| `warm_instant_failure_ms` | `150` | §7 — what separates a swap signature from a failed load |
+| `model_swap_cooldown_s` | `60` | §7 — #333's ping-pong hold |
+| `model_swap_cooldown_window_s` | `300` | §7 — #333's rate window |
+| `model_swap_cooldown_max_swaps` | `4` | §7 — #333's router-caused swaps per window |
+| `prewarm_enabled` | `false` | §7 — off until an operator asks (#334) |
+| `prewarm_interval_s` | `30` | §7 — the cadence |
+| `prewarm_window_s` | `3600` | §7 — the demand window |
+| `prewarm_max_warm_ms` | `30000` | §7 — the price cap above which a machine is left alone |
+| `failover_backoff_s` | `0.25` | §8 — the pause before the next candidate (#104) |
+| `health_check_interval_s` | `60` | §8 — the probe cadence, and #289's standing address check |
+| `health_failure_threshold` | `3` | §8 — failures that mark a server degraded (#121) |
+| `keepalive_interval_s` | `15` | §8 — tunnel keepalive |
+| `upstream_connect_timeout` | `5` | §8 |
+| `upstream_read_timeout` | `300` | §8 — the patience #321 measured against |
+| `max_response_body_bytes` | `67108864` | §8 — boot-only (#266); the buffered-answer cap |
+| `backoff_base_s` | `1` | §4 — boot-only; the doubling `Retry-After` on an offline host (#32) |
+| `backoff_max_s` | `300` | §4 — boot-only; its ceiling |
+
+## 14. Changing this file
+
+* **Routing behaviour moves ⇒ this file is rewritten in the same commit** as the change, and #309 gets a
+  log entry naming what changed, which knob or module moved, what it costs, what measures the effect, and
+  the commit. One ticket per commit still holds: the commit names its implementation ticket, never #309.
+* **A disagreement between this file and the code** is a bug in one of them. Say which, with evidence, in
+  its own ticket — do not quietly reword either.
+* **A reversal** needs the maintainer. `docs/development.md`'s release procedure carries the same step,
+  because a release is the moment an operator reads this file.
+* **Prose stays a human read.** `tests/test_docs_currency.py` checks that the file exists with these
+  headings, that every knob it names exists and carries its live default, and that no key it names is
+  one the catalogue lacks. Whether the *description* of a guard is right is yours.
+
+## 15. Reading list
+
+`docs/api.md` (§7's refusal table, and the prose blocks on startability, warm-gate windows, swap
+cooldowns, pre-warm, disconnect) · `docs/admin-api.md` §4.4b (single-model mode), §4.4e (the route
+matrix), §4.6 (health marking), Analytics (§`queue`, §`flips`) · `docs/settings.md` ·
+`docs/security.md` (the posture keys) · `docs/development.md` (§ *Where each concern lives*, §
+Documentation currency) · **#309** — the decision history for everything above.

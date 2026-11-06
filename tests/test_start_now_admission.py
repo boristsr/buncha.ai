@@ -1,9 +1,11 @@
 """#314: a request is not parked behind waiters when another candidate could start it now.
 
-The maintainer's scheduling model (#315, recorded on #309's log entry 2) is one queue dispatched to
-machines as they become available, and only when a machine can actually serve the request. Step one
-gets that behaviour without restructuring the queue: the candidate walk is ordered by *can this
-machine begin the request this instant*, and a full queue becomes a hop rather than an answer.
+The maintainer's scheduling model (#315, whose decision is recorded on #309's history) is one queue
+dispatched to machines as they become available, and only when a machine can actually serve the
+request. Step one gets that behaviour without restructuring the queue: the candidate walk is ordered
+by *can this machine begin the request this instant*, and a full queue becomes a hop rather than an
+answer. What the tree does today is `docs/routing.md` §5 and §6 — the file is the current state, and
+#309 is the history behind it.
 
 Both integration tests route through a `custom` virtual profile, because that is what isolates the
 rule: the score already prefers an idle machine in a tie (#122's test proves it), so the behaviour
