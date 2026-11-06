@@ -1630,7 +1630,17 @@ async def recent_requests(
     #352 adds the pin-displacement shadow's three columns (`flip_verdict`, `flip_pinned_server_id`,
     `flip_cost_ms`, plus the pinned machine's `flip_pinned_server_name`). The verdict and its price
     are the router's own decision and stay on a masked row; the machine the pin pointed at is the
-    caller's routing map, so a foreign row reads "another server" for it."""
+    caller's routing map, so a foreign row reads "another server" for it.
+
+    #344 adds the eviction shadow's five (`shadow_evict_verdict`, `shadow_evict_model`,
+    `shadow_evict_cost_ms`, `shadow_evict_saved_ms`, `shadow_evict_waiters`): the model a load of
+    this request's model would have pushed out on that machine, what its conversation pays rebuilding
+    its prompt, and the waiting on that machine the swap would have removed. All five describe the
+    machine the request landed on, which is what a server owner is allowed to see about their own
+    engine (#206), so none of them is masked; they are NULL on the rows where no question was asked,
+    which is most of the ledger. They are NULL on the rows where no question was asked: the switch
+    off, not a single-model host, the wanted model already resident, nothing else resident, a machine
+    this router has never queued on, or a refusal that is not about a swap."""
     conds = _window([], since, user_id, until)
     if errors_only:
         conds = _failed(conds)
@@ -1696,6 +1706,20 @@ async def recent_requests(
             "flip_verdict": log.flip_verdict, "flip_cost_ms": log.flip_cost_ms,
             "flip_pinned_server_id": None if pinned_masked else log.flip_pinned_server_id,
             "flip_pinned_server_name": OTHER_SERVER if pinned_masked else pinned_name,
+            # #344: the resident-model eviction shadow — what was resident on this machine, what
+            # pushing it out would cost that conversation, and what waiting on this machine the swap
+            # would have removed. Like `model_status` and `flip_cost_ms` these describe the machine
+            # the request landed on rather than the caller's routing map, so they survive masking,
+            # and a server-scoped listing can only ever show the viewer's own engine. Read
+            # `shadow_evict_saved_ms` against `queue_wait_ms` on the same row. Null on every row
+            # where the question was not asked (#66): the switch off, not a single-model host, the
+            # wanted model already resident, nothing else resident, or a refusal that is not about a
+            # swap.
+            "shadow_evict_verdict": log.shadow_evict_verdict,
+            "shadow_evict_model": log.shadow_evict_model,
+            "shadow_evict_cost_ms": log.shadow_evict_cost_ms,
+            "shadow_evict_saved_ms": log.shadow_evict_saved_ms,
+            "shadow_evict_waiters": log.shadow_evict_waiters,
             "queue_wait_ms": log.queue_wait_ms, "ttft_ms": log.ttft_ms,
             # #211: the warm-handoff load window on this attempt. Read beside the queue wait and the
             # latency: the three are consecutive, so a JIT host's load seconds stop being unattributed.

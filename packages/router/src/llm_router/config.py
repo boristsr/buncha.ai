@@ -371,6 +371,15 @@ class Settings(BaseSettings):
     # shown how often displacement actually repeats. 0 turns the limit off, which makes every
     # displacement verdict eligible and the flip-rate column on Analytics the only bound.
     pin_flip_cooldown_s: float = 90.0
+    # Priced eviction of a resident model (#344, #165's Phase 3): when a single-model machine is
+    # warm on some other model, the router asks whether pushing it out to load the model this
+    # request wants is worth the swap — the *queue* decides (the wait the swap removes), the price
+    # is what the pushed-out conversation pays when it comes back (#165's prefill rate). Recorded
+    # only, never acted on: routing is identical either way, and the verdicts are the evidence the
+    # acting commit needs. On by default for the same reason as #352's shadow — #344's decision can
+    # only be made from rows a live fleet produced. Off means the planner asks nothing and the five
+    # `shadow_evict_*` columns stay NULL, which reads "not evaluated" (#66), and costs nothing.
+    model_evict_shadow_enabled: bool = True
     keepalive_interval_s: float = 15.0
     # Optional per-client-key request-rate cap (§11). Token-bucket capacity per minute;
     # 0 disables. Enforced in the /v1 auth dependency; excess → 429 + Retry-After.

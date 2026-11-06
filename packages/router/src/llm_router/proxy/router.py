@@ -79,7 +79,7 @@ from ..routing.log_writer import enqueue_log
 from ..routing.metrics import metrics_registry
 from ..routing.pins import pin_table
 from ..routing.priority import parse_request_priority, priority_rank
-from ..routing.residency import residency_planner
+from ..routing.residency import EvictionDecision, residency_planner
 from ..routing.scheduler import (
     Slot,
     acquire_slot,
@@ -425,6 +425,21 @@ class _Ctx:
     flip_verdict: str | None = None
     flip_pinned_server_id: int | None = None
     flip_cost_ms: int | None = None
+    # #344 (#165's Phase 3) shadow eviction verdict for **this candidate**, evaluated where #333's
+    # swap guard decides — the dispatch boundary at which the router either evicts a resident model
+    # or declines to. `shadow_evict_model` is the resident a load of this candidate's model would
+    # push out, `shadow_evict_cost_ms` what that model's conversation pays rebuilding its prefix,
+    # `shadow_evict_saved_ms` the queueing the swap would remove on this machine, and
+    # `shadow_evict_waiters` how many requests that queueing belongs to. Reset per candidate below:
+    # a verdict is a fact about one machine, and a skipped candidate must not lend its answer to the
+    # next server's row (#66). All five stay NULL when no question was asked — switch off, not a
+    # single-model host, the wanted model already resident, nothing else resident, or a machine this
+    # router has never queued on — which reads "not evaluated", never "nothing worth evicting".
+    shadow_evict_verdict: str | None = None
+    shadow_evict_model: str | None = None
+    shadow_evict_cost_ms: int | None = None
+    shadow_evict_saved_ms: int | None = None
+    shadow_evict_waiters: int | None = None
     # #341: why nothing could serve this request, collected while eligibility was choosing its
     # candidates. None until the walk has resolved candidates (a refusal raised before that has
     # nothing to report); rendered only onto a refusal row, because a request that reached an engine
@@ -561,6 +576,13 @@ def _log_row(ctx: _Ctx, ch: Choice, resolved: str | None, *, status: int, error_
         # (#66), and no verdict here moved, delayed, or reordered anything.
         "flip_verdict": ctx.flip_verdict, "flip_pinned_server_id": ctx.flip_pinned_server_id,
         "flip_cost_ms": ctx.flip_cost_ms,
+        # #344: the eviction counterfactual for this candidate — what was resident here, what pushing
+        # it out costs the conversation that comes back, and what queueing that load removes. On a row
+        # that reached an engine it says what this dispatch spent; on a refusal it says what the router
+        # chose not to spend. NULL unless the shadow asked this candidate (#66).
+        "shadow_evict_verdict": ctx.shadow_evict_verdict, "shadow_evict_model": ctx.shadow_evict_model,
+        "shadow_evict_cost_ms": ctx.shadow_evict_cost_ms, "shadow_evict_saved_ms": ctx.shadow_evict_saved_ms,
+        "shadow_evict_waiters": ctx.shadow_evict_waiters,
     })
     # The turn just ended on this (server, model) pair: tell the shadow planner, so its horizon
     # runs from a real completion and its turn-cost EMA comes from real served turns. Off is a
@@ -599,6 +621,9 @@ def _record_refusal(
     conv: ConvIdentity | None = None, streamed: bool, admission_note: str | None = None,
     flip_verdict: str | None = None, flip_pinned_server_id: int | None = None,
     flip_cost_ms: int | None = None,
+    shadow_evict_verdict: str | None = None, shadow_evict_model: str | None = None,
+    shadow_evict_cost_ms: int | None = None, shadow_evict_saved_ms: int | None = None,
+    shadow_evict_waiters: int | None = None,
 ) -> None:
     """One RequestLog row for an out-of-queue refusal (#133).
 
@@ -634,6 +659,18 @@ def _record_refusal(
     `server_id` stays NULL for the same reason it always does — the wait is the queue's decision, not
     that server's fault — and `flip_pinned_server_id` is what keeps the starved machine countable
     anyway.
+
+    The five `shadow_evict_*` fields (#344, #165's Phase 3) answer a different question, so they ride
+    a narrower set of refusals than the flip fields do: only `model_swap_cooldown` and the refusals
+    that **ended a wait**. `model_swap_cooldown` is the refusal the eviction shadow exists to explain
+    — the router left a machine on the model it holds, and the verdict says whether that model was
+    genuinely unused and what a swap would have cost against the queueing it would have removed. The
+    queue refusals carry it for the same reason #352's fields do: the wait is what evicting would have
+    shortened, and on those rows the verdict is the same candidate's, taken from the walk context. A
+    refusal that was never about a swap passes None even when a candidate produced a verdict earlier
+    in the walk — `model_load_failed` rules a machine out before the shadow is asked, `model_warming`
+    means a load is already running, and `queue_full` is a slot problem an eviction cannot fix, so a
+    verdict on those rows would describe an act the refusal is not about (#66).
     """
     enqueue_log({
         "ts": utcnow(),
@@ -660,6 +697,11 @@ def _record_refusal(
         # #352: the displacement verdict for the wait this refusal ended, if one was weighed.
         "flip_verdict": flip_verdict, "flip_pinned_server_id": flip_pinned_server_id,
         "flip_cost_ms": flip_cost_ms,
+        # #344: the eviction counterfactual on the refusal a swap decision produced (#333's cooldown)
+        # or ended a wait on. NULL on every other refusal, where nothing was weighed (#66).
+        "shadow_evict_verdict": shadow_evict_verdict, "shadow_evict_model": shadow_evict_model,
+        "shadow_evict_cost_ms": shadow_evict_cost_ms, "shadow_evict_saved_ms": shadow_evict_saved_ms,
+        "shadow_evict_waiters": shadow_evict_waiters,
     })
 
 
@@ -1192,6 +1234,85 @@ def _prefix_cost_ms(chain_chars: int | None) -> int | None:
     if chain_chars is None:
         return None
     return int(chain_chars / 1000.0 * get_settings().conv_prefill_ms_per_kchar)
+
+
+def _shadow_eviction(ctx: _Ctx, server: Server, wanted: str,
+                     swap_reason: str) -> EvictionDecision | None:
+    """#344 (#165's Phase 3): would pushing this machine's resident model out be worth the swap?
+
+    Asked at the one point in the walk where the answer exists — after #333's guard has decided
+    whether a swap may happen at all, and before a candidate that fails that guard is skipped. A
+    verdict gathered only from candidates that *pass* the guard could never explain the refusal the
+    guard produces, and that refusal is the row #344 exists to read: a machine left on the model it
+    holds while requests wait for the model it does not.
+
+    Evaluation only, the same contract as the two shadows beside it: `ctx.shadow_evict_*` is written
+    and nothing here evicts, delays, loads, or reorders. Every fact it needs is already in this
+    process — residency and its rivals from `routing/warmth`, the per-server queue from the
+    scheduler, live pins from the pin table, #333's own reason from the guard above — so the shadow
+    asks nothing of an engine and nothing of the database, and its verdict is the *same* residency
+    answer the guard decided with rather than a second opinion.
+
+    Returns without recording when there is no question to ask for this candidate: a host that really
+    holds several models evicts nothing to load another, a model already resident is loaded without a
+    swap, a machine with nothing resident has nothing to push out, and a machine this router has never
+    queued on has no queue to price against. All four leave the columns NULL, which reads "not
+    evaluated", never "nothing worth evicting" (#66). The decision is returned as well so the walk can
+    keep one of them for the refusal row below; the attempt rows get this candidate's answer through
+    `ctx`.
+    """
+    try:
+        # Only a single-model host swaps to load a second model. A host that really holds several
+        # loads this one alongside the rest, so there is no resident to evict and no price to ask —
+        # the same scope #333's guard keeps (its scope 4), so the two read the same machines.
+        if not server.single_model_mode:
+            return None
+        if warmth.resident(server.id, wanted):
+            return None
+        rivals = warmth.resident_rivals(server.id, wanted)
+        if not rivals:
+            return None
+        sched = scheduler_registry.peek(server.id)
+        # No scheduler means this machine has never been queued on, so its queue is not empty — it is
+        # absent. A verdict priced from `(0, 0.0)` there would claim "nothing to gain" from a fact
+        # this process does not have (#66), so the question is not asked at all.
+        if sched is None:
+            return None
+        # Price the model the machine is *serving* when the queue says so. A machine batched on X
+        # while an older Y is merely believed resident pushes X out, and pricing Y would record a
+        # rebuild cost for a conversation nobody is losing.
+        rival = sched.current_model if sched.current_model in rivals else rivals[0]
+        rival_waiters, _ = sched.wait_facts(rival)
+        wanted_waiters, wanted_waited = sched.wait_facts(wanted)
+        decision = residency_planner.evict_verdict(
+            server.id,
+            rival,
+            rival_inflight=sched.active_by_model.get(rival, 0),
+            rival_pinned=pin_table.holds(server.id, rival),
+            rival_waiters=rival_waiters,
+            wanted_waiters=wanted_waiters,
+            wanted_waited_s=wanted_waited,
+            cooldown=swap_reason,
+        )
+    except Exception:  # shadow telemetry is never allowed to break a request, as in #165 and #352
+        return None
+    if decision is None:
+        return None  # the switch went off between the caller's read and this one
+    ctx.shadow_evict_verdict = decision.verdict
+    ctx.shadow_evict_model = decision.rival
+    ctx.shadow_evict_cost_ms = decision.cost_ms
+    ctx.shadow_evict_saved_ms = decision.saved_ms
+    ctx.shadow_evict_waiters = decision.waiters
+    # The verdict is the operator's fact, not the caller's (#206 withholds a foreign shared server's
+    # load state, and which model sits on which machine is that state). It rides the log line the
+    # same way #352's `pin_flip_shadow` does, so a live shadow period can be read without the ledger.
+    log.info(
+        "model_evict_shadow",
+        server_id=server.id, model=wanted, rival=decision.rival, verdict=decision.verdict,
+        swap_cost_ms=decision.cost_ms, queue_saved_ms=decision.saved_ms,
+        wanted_waiters=decision.waiters, swap_guard=swap_reason or None,
+    )
+    return decision
 
 
 def _prefer_startable(choices: list[Choice], engine_path: str) -> list[Choice]:
@@ -1766,6 +1887,11 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
     swap_cooldown_servers: list[str] = []
     swap_cooldown_reasons: set[str] = set()
     swap_cooldown_retry = 0
+    # #344: the eviction verdict of the **first** candidate the shadow asked, kept for the refusal the
+    # walk raises when every candidate was held on its model. The walk order is the router's own
+    # preference order (#314 put a startable machine first), so the swap worth most making is the one
+    # the refusal should report, not the last machine the loop happened to reach.
+    evict_note: EvictionDecision | None = None
     # #103: candidates held out by the warm-handoff gate (probe cooldown / load-timeout).
     # If nothing else answers, the client gets one honest 503 model_warming rather than
     # an engine 500 it would misread as a broken request.
@@ -1804,6 +1930,14 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
     for ch in choices:
         if attempts >= _MAX_ATTEMPTS:
             break
+        # #344: the eviction verdict belongs to *this* candidate's machine, so a previous candidate's
+        # answer is cleared before anything here rules this one out. A candidate the shadow never
+        # asked keeps all five NULL rather than inheriting a neighbour's verdict (#66).
+        ctx.shadow_evict_verdict = None
+        ctx.shadow_evict_model = None
+        ctx.shadow_evict_cost_ms = None
+        ctx.shadow_evict_saved_ms = None
+        ctx.shadow_evict_waiters = None
         if route_gaps.has(ch.server.id, engine_path):
             # #233: this engine has already answered "no such route" for this path, and the answer is
             # remembered in memory. Skipping it before the slot is grabbed costs no queue time, no
@@ -1842,6 +1976,15 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
         # machine can swap at all (#333 scope 4), so nothing here needs to know about the flag.
         if resolved is not None:
             swap_reason, swap_hold = warmth.swap_guard_holds(ch.server, resolved)
+            # #344's shadow, asked here rather than below the slot grab: the guard above is the exact
+            # moment the router decides whether to evict this machine's resident model, and a verdict
+            # gathered only after the slot would be missing for every candidate the guard skips — the
+            # candidates whose refusal is the evidence #344 needs. Records only: the walk order, the
+            # slot and the dispatch below are untouched by what this writes.
+            if get_settings().model_evict_shadow_enabled:
+                evicted = _shadow_eviction(ctx, ch.server, resolved, swap_reason)
+                if evicted is not None and evict_note is None:
+                    evict_note = evicted
             if swap_reason:
                 warmth.note_swap_refusal(ch.server.id)
                 swap_cooldown_servers.append(ch.server.name)
@@ -1981,6 +2124,14 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 # names the machine the client's cache was held on.
                 flip_verdict=ctx.flip_verdict, flip_pinned_server_id=ctx.flip_pinned_server_id,
                 flip_cost_ms=ctx.flip_cost_ms,
+                # #344: this candidate's own eviction verdict — the wait ran out on the machine whose
+                # swap question was just asked above, so `ctx` is the right source here rather than the
+                # walk's first note: the row says what evicting *this* machine would have saved.
+                shadow_evict_verdict=ctx.shadow_evict_verdict,
+                shadow_evict_model=ctx.shadow_evict_model,
+                shadow_evict_cost_ms=ctx.shadow_evict_cost_ms,
+                shadow_evict_saved_ms=ctx.shadow_evict_saved_ms,
+                shadow_evict_waiters=ctx.shadow_evict_waiters,
             )
             raise
 
@@ -2352,6 +2503,16 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             model_resolved=resolved if requested is not None else None,
             request_priority=ctx.request_priority, streamed=stream,
             admission_note=_admission_note_of(ctx.trace),
+            # #344: the refusal this shadow was built for. The router has just declined a swap on
+            # every machine that could have taken the request, and the verdict says whether the model
+            # they were kept on was genuinely unused and what the swap would have cost against the
+            # waiting it would have removed. `evict_note` is the first candidate's answer — the
+            # walk order is the router's preference order, so it names the swap worth most making.
+            shadow_evict_verdict=evict_note.verdict if evict_note else None,
+            shadow_evict_model=evict_note.rival if evict_note else None,
+            shadow_evict_cost_ms=evict_note.cost_ms if evict_note else None,
+            shadow_evict_saved_ms=evict_note.saved_ms if evict_note else None,
+            shadow_evict_waiters=evict_note.waiters if evict_note else None,
         )
         log.warning(
             "model_swap_cooldown_all_candidates",

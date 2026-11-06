@@ -94,7 +94,13 @@ PIN_FLIP_REVISION = "d8f3b2e7a1c6"
 # #353: `user.locale`, the account's own UI language. Nullable, because "no choice yet" has to mean
 # follow the operator's `ui_locale` default rather than freeze every existing account on English.
 USER_LOCALE_REVISION = "e1c7a9f4b2d8"
-HEAD_REVISION = USER_LOCALE_REVISION
+# #344: the five `requestlog` columns the resident-model eviction shadow writes — `shadow_evict_verdict`,
+# `shadow_evict_model`, `shadow_evict_cost_ms`, `shadow_evict_saved_ms`, `shadow_evict_waiters`. Like
+# #352's pinned-server id, `shadow_evict_model` is a plain string with no foreign key: it names a model
+# this machine may no longer even list, and the row is evidence about a cache rather than a reference to
+# a row that has to exist.
+EVICTION_SHADOW_REVISION = "a3f8d2c6b9e1"
+HEAD_REVISION = EVICTION_SHADOW_REVISION
 
 
 def _login(client: TestClient) -> None:
@@ -231,6 +237,8 @@ def test_the_migration_is_the_single_head_of_the_chain():
         "#352 did not extend #341's revision"
     assert revisions[USER_LOCALE_REVISION] == PIN_FLIP_REVISION, \
         "#353 did not extend #352's revision"
+    assert revisions[EVICTION_SHADOW_REVISION] == USER_LOCALE_REVISION, \
+        "#344 did not extend #353's revision"
 
 
 def test_a_database_written_before_the_column_upgrades_to_rows_that_read_null(tmp_path):

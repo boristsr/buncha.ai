@@ -1566,7 +1566,7 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   "rate_limit_per_ip_unauth_per_min": 30}` in one write however the keys are ordered. The Settings
   page posts the same document to `POST /settings` and behaves the same way: one refused field flashes
   and saves no field. The whitelist is `RUNTIME_SETTINGS` (`settings_runtime.py`):
-  **92 of the 115 settings fields**, and
+  **93 of the 116 settings fields**, and
   `GET /settings` returns exactly that set, so it is also how you tell a runtime-editable key from a
   boot-only one. One of them is `ui_locale` (#353), the interface language this API's **pages** default
   to; it changes nothing about this JSON surface, which stays English, and neither do the docs —
@@ -1965,6 +1965,31 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   redrawing that stranger's routing map. The three columns ride every judged row in the ledger
   (`flip_verdict`, `flip_pinned_server_id`, `flip_cost_ms`), so `GET /analytics/requests` lists them
   per attempt and the Requests page shows them beside the pin.
+- Resident-model eviction (#344, #165's Phase 3) is recorded the same way and **never acted on**. On a
+  single-model machine warm on some *other* model, the router weighs whether pushing that model out to
+  load the one this request wants is worth the swap: the resident is eligible only when it is
+  genuinely unused — nothing in flight on it, no live pin, no waiter wanting it (#314), outside #165's
+  residency window — #333's cooldown must be clear (#313's condition: *"as long as it doesn't violate
+  any of our thrash prevention cooldown timers"*), and the waiting the swap removes then has to pay for
+  the prefix it spends. Five columns carry the answer: `shadow_evict_verdict`, `shadow_evict_model`
+  (the resident a load would push out), `shadow_evict_cost_ms` (what that model's own conversation pays
+  re-prefilling when it comes back, at `conv_prefill_ms_per_kchar`), `shadow_evict_saved_ms` (the
+  waiting already accrued on that machine by requests wanting the wanted model) and
+  `shadow_evict_waiters` (how many requests that waiting belongs to — the same milliseconds mean
+  different things at one request and at twenty). The verdict names why: `inflight`, `pinned`, `wanted`
+  and `window` are each one condition the resident fails, `cooldown` is #333 still holding, `unknown`
+  means there was no measurement to price with (conversation telemetry off, so no chain size), and
+  `costly` / `evict` are the priced answer at the same 2× ratio the thrash report enforces a residency
+  hold by. They ride the rows where the question was actually asked — an attempt on a single-model
+  machine that was warm on a rival model, the `model_swap_cooldown` refusal, and the refusals that
+  ended a wait — and are NULL on every other row, which reads *not evaluated*, never *nothing worth
+  evicting* (#66): the switch off, not a single-model host, the wanted model already resident, nothing
+  else resident, a machine never queued on, or a refusal that is not about a swap.
+  `GET /analytics/requests` lists the five per row — they describe the machine the request landed on,
+  which is what a server owner may see about their own engine, so #206's masking leaves them alone.
+  No aggregate report mines them yet and no page shows them, and no swap is made from them:
+  `model_evict_shadow_enabled` is on by default so the evidence accrues on a live fleet, and the
+  commit that acts on it is a later one, gated on these rows.
 
 ---
 

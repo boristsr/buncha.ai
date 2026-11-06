@@ -691,6 +691,28 @@ class RequestLog(SQLModel, table=True):
     flip_verdict: str | None = None
     flip_pinned_server_id: int | None = None
     flip_cost_ms: int | None = None
+    # Resident-model eviction shadow (#344, #165's Phase 3), evaluated at the same dispatch boundary
+    # and never acted on: on a single-model machine warm on some *other* model, would pushing that
+    # model out to load this request's model be worth the swap, and what would it cost? The verdict
+    # is the vocabulary `routing/residency` defines (`evict` / `costly` / `cooldown` / `inflight` /
+    # `pinned` / `wanted` / `window` / `unknown`) — each one says why the swap is or is not worth
+    # making, so a row explains a declined engine instead of only recording it.
+    # `shadow_evict_model` is the resident model a load would push out. `shadow_evict_cost_ms` is
+    # what that model's own conversation pays re-prefilling when it comes back (#165's prefill rate
+    # over the chain the residency planner measured), and `shadow_evict_saved_ms` is the queueing the
+    # swap removes: the wait the wanted model's live waiters on this server have already accrued.
+    # `shadow_evict_waiters` counts those waiters — the same saved milliseconds mean different things
+    # at one request and at twenty. A verdict that fails one of the "unused" conditions carries no
+    # cost, because nothing was weighed. All five stay NULL when no question was asked: the switch
+    # off, not a single-model host, the wanted model already resident, nothing else resident, a
+    # machine never queued on, or a refusal that is not about a swap (#66 — absent is not "nothing
+    # worth evicting"). Nothing here moved or delayed a request: these rows are the evidence #344
+    # needs before the acting commit exists.
+    shadow_evict_verdict: str | None = None
+    shadow_evict_model: str | None = None
+    shadow_evict_cost_ms: int | None = None
+    shadow_evict_saved_ms: int | None = None
+    shadow_evict_waiters: int | None = None
 
 
 class ServerMetrics(SQLModel, table=True):

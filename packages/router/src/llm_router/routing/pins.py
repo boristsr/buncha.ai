@@ -52,6 +52,25 @@ class PinTable:
             return None
         return pin.server_id
 
+    def holds(self, server_id: int, model: str) -> bool:
+        """Is any live pin holding this server for this model (#344)?
+
+        #344's rule is that a resident model a client is pinned to is not "unused": that client's
+        next turn expects this machine's cache, and pushing the model out spends it. The pin is still
+        a preference, not a guarantee (§6.4) — this answers whether the router is *allowed* to treat
+        the model as free, and the shadow records the refusal when it is not.
+
+        A scan over the live pins rather than a key lookup, because the question is about the machine
+        and no caller key identifies it. Bounded the same way `invalidate_server` already is, by the
+        number of unexpired pins. Expired entries are swept by `get`, so this reads stale pins as
+        absent without mutating the table.
+        """
+        now = time.time()
+        return any(
+            pin.server_id == server_id and key[1] == model and pin.expires_at > now
+            for key, pin in self._pins.items()
+        )
+
     async def set(self, key_id: int | None, model: str, server_id: int, ttl_s: int) -> None:
         """Set/refresh a pin (TTL reset) in memory and persist it.
 

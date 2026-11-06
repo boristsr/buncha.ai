@@ -220,6 +220,35 @@ class ServerScheduler:
             heapq.heappush(heap, entry)
         return found
 
+    def wait_facts(self, model: str, *, now: float | None = None) -> tuple[int, float]:
+        """How many live waiters on **this server** target `model`, and the wait they have accrued.
+
+        The per-server projection of #314's `backlog_by_model()`, for a decision that is about one
+        machine rather than the fleet: #344's eviction price asks "how much waiting is this server's
+        queue holding", and the fleet-wide reader is a scan over every server's heaps — the one its
+        own docstring says is not on the request path. Same exclusions as that reader makes, for the
+        same reasons (#169's departed callers stay in the heap until something pops them, and a
+        waiter whose future is already resolved has been granted and is no longer waiting), and the
+        same bound: a server's heaps are capped by `queue_per_server_factor * max_concurrent`.
+
+        `waited_s` is the *sum* of the waiters' elapsed wait rather than the oldest one: #344 prices
+        a swap against the queueing it removes, and that is the whole cohort's wait, not one
+        caller's. `(0, 0.0)` means no live waiter targets this model on this machine. A caller that
+        finds no scheduler at all asks nothing rather than reading that zero as "nobody is waiting"
+        (#66): a server the router has never queued for has no queue to report, which is a different
+        fact from an empty one.
+        """
+        now = now if now is not None else time.monotonic()
+        waited = 0.0
+        waiting = 0
+        for heap in (self.owner_heap, self.shared_heap):
+            for entry in heap:
+                if entry.cancelled or entry.future.done() or entry.model != model:
+                    continue
+                waiting += 1
+                waited += max(0.0, now - entry.enqueue_time)
+        return waiting, waited
+
     def outranking_waiters(self, rank: int, user_id: int | None) -> int:
         """#352: how many live waiters hold a slot ahead of this request **on rank alone**.
 

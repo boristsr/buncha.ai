@@ -192,10 +192,25 @@ def test_shadow_knobs_are_runtime_tunable():
 
 
 def test_kill_switch_costs_nothing_and_leaves_no_state():
-    with _planner(conv_shadow_enabled=False, conv_residency_floor_chars=1_000):
+    # #344 gave this pair table a second reader — the eviction shadow — so "no bookkeeping at all"
+    # is now both switches off. #165's own contract is untouched: `decide` answers from
+    # `conv_shadow_enabled` alone, so with only that one off no hold is weighed and no column is
+    # written, whatever the eviction shadow is recording.
+    with _planner(conv_shadow_enabled=False, model_evict_shadow_enabled=False,
+                  conv_residency_floor_chars=1_000):
         residency_planner.note_dispatch(1, "m", _conv("a", 40_000), now=100.0)
         residency_planner.note_completion(1, "m", "a", ok=True, latency_ms=1_000, now=101.0)
         assert residency_planner._pairs == {}  # off means no bookkeeping, not a different answer
+        d = residency_planner.decide(1, "m", _conv("b", 1_000), now=102.0)
+        assert not d.eligible and d.hold_ms is None and d.saved_ms is None and d.interrupt_id is None
+
+    with _planner(conv_shadow_enabled=False, model_evict_shadow_enabled=True,
+                  conv_residency_floor_chars=1_000):
+        # #344 reading this table must not make #165's shadow answer: the residency hold is still
+        # gated on its own switch alone (#165's kill switch is not widened by a second reader).
+        residency_planner.note_dispatch(1, "m", _conv("a", 40_000), now=100.0)
+        residency_planner.note_completion(1, "m", "a", ok=True, latency_ms=1_000, now=101.0)
+        assert residency_planner._pairs, "the eviction shadow needs the resident's chain size"
         d = residency_planner.decide(1, "m", _conv("b", 1_000), now=102.0)
         assert not d.eligible and d.hold_ms is None and d.saved_ms is None and d.interrupt_id is None
 
@@ -296,9 +311,10 @@ def test_shadow_columns_record_the_counterfactual():
                 await _send(router_port, key, model, "A" * 200)
                 await _send(router_port, key, model, "B" * 30)
                 # Off again: two further conversations leave the columns empty and the planner
-                # holding no state at all.
+                # holding no state at all — which since #344 means both residency shadows, because
+                # the eviction shadow reads the same pair table.
                 residency_planner.clear()
-                with _settings(conv_shadow_enabled=False):
+                with _settings(conv_shadow_enabled=False, model_evict_shadow_enabled=False):
                     await _send(router_port, key, model, "C" * 200)
                     await _send(router_port, key, model, "D" * 200)
                 assert residency_planner._pairs == {}

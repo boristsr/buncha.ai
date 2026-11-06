@@ -73,6 +73,10 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     "conv_residency_deficit_turns": (int, 0, 100),  # #165 turns added to the horizon
     "conv_residency_hold_cap_s": (int, 1, 3600),  # #165 starvation floor for any shadow hold
     "conv_prefill_ms_per_kchar": (float, 1.0, 100_000.0),  # #165 price of a lost prefix
+    # Priced eviction shadow (#344, #165 Phase 3): read per candidate, records-only like the two
+    # shadows above. Off means the eviction question is never asked and the five `shadow_evict_*`
+    # columns stay NULL. It shares #165's prefill rate above rather than carrying its own price.
+    "model_evict_shadow_enabled": (bool, None, None),  # #344 shadow kill switch, read per candidate
     # Pin displacement shadow (#352): also read per dispatch, and also records-only. The switch off
     # means the planner asks nothing and the three flip columns stay NULL; the window is the
     # flip-rate limit the verdicts are measured against, and 0 turns the limit off without turning

@@ -346,7 +346,7 @@ async def _settings_out() -> SettingsOut:
 async def read_settings(admin: User = Depends(require_admin)) -> SettingsOut:
     """The runtime-editable settings, as three maps (admin only).
 
-    `effective` is the current value of every runtime-editable key — 92 of the router's 115 settings
+    `effective` is the current value of every runtime-editable key — 93 of the router's 116 settings
     fields; `overrides` holds only those changed at runtime, which are persisted in the database and
     therefore survive a restart; `defaults` is what a reset restores, i.e. the environment and
     startup values. Secrets and boot-only fields (the two signing secrets, the data dir, host and

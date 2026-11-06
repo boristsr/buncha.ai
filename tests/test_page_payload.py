@@ -113,11 +113,12 @@ REVIEW_BUDGETS: dict[str, int] = {
     # grew, and the dice's own markup is unchanged.
     "/model-params": 139 * KB,
     "/model-costs": 56 * KB,
-    "/settings": 176 * KB,  # #353: one more control on the Branding card — `ui_locale`, a select whose
+    "/settings": 183 * KB,  # #353: one more control on the Branding card — `ui_locale`, a select whose
     # options are the languages this build ships catalogs for, its tooltip, and the sentence saying what
     # outranks this default (the account's own choice, then `?lang=`). 175,104 bytes at #352, 177,204
-    # after that card, 179,353 here: the growth is the field and its copy, and nothing was shortened to
-    # fit.
+    # after that card, 179,353 here, 182,095 after #344's `model_evict_shadow_enabled` on the residency
+    # card. Each step is the field, its label, its control and the tooltip that says what it does — the
+    # growth is the knob and its copy, and nothing was shortened to fit.
     "/tokens": 12 * KB,  # #347: a new page. Two tables and one mint card, and most of its weight is
     # the six column explanations #219 requires plus the shown-once advice — the budget is here to catch
     # tooltips growing, not rows: three tokens cost 9.1 KB on the fixture fleet, and a row adds about

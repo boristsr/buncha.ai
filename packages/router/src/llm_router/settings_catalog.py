@@ -66,6 +66,10 @@ SETTING_LABELS: dict[str, str] = {
     "conv_residency_deficit_turns": "Residency deficit turns",
     "conv_residency_hold_cap_s": "Residency hold cap",
     "conv_prefill_ms_per_kchar": "Cold prefill cost",
+    # #344: #165's Phase 3, priced with the rate above and sharing the residency card because the
+    # two shadows weigh the same cache from opposite ends — one protects a conversation's hold,
+    # this one asks whether that hold is worth pushing out for the queue that is waiting.
+    "model_evict_shadow_enabled": "Resident-model eviction shadow",
     "keepalive_interval_s": "Tunnel keepalive interval",
     "rate_limit_per_key_per_min": "Rate limit per key",
     "rate_limit_per_ip_unauth_per_min": "Rate limit per address, unauthenticated",
@@ -219,6 +223,7 @@ ROUTING_HELP: dict[str, str] = {
     "conv_residency_deficit_turns": "Residency scheduling (#165): how many turns of the protected conversation's missing prefix are added to its hold horizon, in turn costs. Larger values give a resumed conversation longer to make its cache pay for itself; smaller values release the engine sooner.",
     "conv_residency_hold_cap_s": "Residency scheduling (#165): the ceiling on any single protection hold, which is also the starvation floor — no waiting request can be held behind a residency window longer than this, however big the protected conversation is.",
     "conv_prefill_ms_per_kchar": "Residency scheduling (#165): how many milliseconds a cold prefill takes per 1,000 fingerprint characters, used to price a lost prefix against the wait a protection window adds. Calibrate it from the thrash report's measured cold-prefill rate for your engines.",
+    "model_evict_shadow_enabled": "Resident-model eviction shadow (#344, #165's Phase 3): on a single-model machine that is warm on some other model, the router weighs whether pushing that model out to load the one this request wants is worth the swap. The queue decides — the waiting this swap would end — and the price is what the pushed-out conversation pays re-prefilling when it comes back, at the cold-prefill rate above. A resident that is not free is recorded with the reason instead: still in flight, pinned to a client, wanted by a waiter, inside its residency window, or inside the swap cooldown (#333). Nothing is swapped and nothing is delayed: the verdict, the model it would push out, both figures and how many requests are waiting go into the request log, so the trade can be read against real traffic before anyone acts on it. Off means the question is never asked and those five request-log columns stay empty.",
     # #352: written to be read beside the residency rows above — it borrows their prefill price and
     # shares their shadow discipline. The wording has to carry both promises at once: that the
     # verdict is recorded, and that nothing acts on it, because a reader who believes the second part
@@ -476,10 +481,11 @@ ROUTING_GROUPS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
     ),
     (
         "residency", "Conversation residency",
-        "What the #165 residency planner would have protected, recorded and never acted on: the hold each request would have caused and what that hold would have saved, delaying nothing. Needs conversation telemetry on.",
+        "What the #165 residency planner would have protected, recorded and never acted on: the hold each request would have caused and what that hold would have saved, delaying nothing. Needs conversation telemetry on. #344's eviction shadow sits here too: it prices the same cache from the other end.",
         (
             "conv_shadow_enabled", "conv_residency_floor_chars", "conv_residency_window_s",
             "conv_residency_deficit_turns", "conv_residency_hold_cap_s", "conv_prefill_ms_per_kchar",
+            "model_evict_shadow_enabled",
         ),
     ),
     (
@@ -570,6 +576,9 @@ ADVANCED_KEYS: frozenset[str] = frozenset({
     # wholesale, blurb included, because that blurb is what explains the numbers.
     "conv_shadow_enabled", "conv_residency_floor_chars", "conv_residency_window_s",
     "conv_residency_deficit_turns", "conv_residency_hold_cap_s", "conv_prefill_ms_per_kchar",
+    # #344's eviction shadow is the same instrument on the same card, so it moves with it: a
+    # kill switch for a planner that acts on nothing is not a first-week knob.
+    "model_evict_shadow_enabled",
     # The #352 displacement shadow is the same kind of instrument: it records a counterfactual at the
     # dispatch boundary and acts on none of it, so its switch and its window are internals rather
     # than first-week knobs. Its card moves wholesale, blurb included, for the same reason as above.

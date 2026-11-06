@@ -208,6 +208,32 @@ def _resident_rivals(server_id: int, model: str) -> list[str]:
     return sorted(rivals)
 
 
+def resident(server_id: int, model: str) -> bool:
+    """Does this machine hold `model` right now, on the router's own facts (#344)?
+
+    The same test #333's guard makes before refusing a swap — the warm map this process has proven,
+    or the engine's own cached `LOADED` — exposed as a read so a second reader cannot invent a third
+    notion of residency. #344's eviction shadow needs it because a model that is *already* resident
+    is loaded without evicting anything: pricing a swap there would record a cost for an act that was
+    never required.
+    """
+    if _warm.get((server_id, model), 0.0) > time.monotonic():
+        return True
+    native = _native.get(server_id)
+    return native is not None and native[1] is not None and native[1].get(model) == LOADED
+
+
+def resident_rivals(server_id: int, model: str) -> list[str]:
+    """Public read of the same set #333's guard decides with (#344).
+
+    The eviction shadow must ask the same question the guard asks — *would loading this model push
+    something out* — and get the same answer, or the two of them disagree about whether a swap is
+    even happening on this machine. Nothing here is recomputed from a second source of residency
+    truth: this is the one place the router keeps it.
+    """
+    return _resident_rivals(server_id, model)
+
+
 def _note_swap(server_id: int, model: str, pushed_out: list[str]) -> None:
     """Book that this machine has just been made to hold `model` instead of something else (#333).
 
@@ -466,12 +492,9 @@ def swap_guard_holds(server: Server, model: str) -> tuple[str, int]:
     key = (server.id, model)
     # The router's own current fact about residency outranks the memory, exactly as #312's does: a
     # model proven resident needs no load at all, so there is no swap to cooldown and the hold is
-    # stale rather than protective.
-    native = _native.get(server.id)
-    resident = _warm.get(key, 0.0) > now or (
-        native is not None and native[1] is not None and native[1].get(model) == LOADED
-    )
-    if resident or not _resident_rivals(server.id, model):
+    # stale rather than protective. `resident()` is that fact, and #344's eviction shadow reads the
+    # same one, so the two of them cannot disagree about whether a swap is happening at all.
+    if resident(server.id, model) or not _resident_rivals(server.id, model):
         # No rival means this load evicts nothing, so it is not a swap (#333 scope 4): an idle
         # single-model engine bringing up its first model, and any host that really holds several
         # models, must not pay a cap. The hold is spent by that decision.
