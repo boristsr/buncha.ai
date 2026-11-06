@@ -997,6 +997,83 @@ The fixture itself is covered by `tests/test_fake_engine.py` (shape + one router
 discovery, echoed usage in the requestlog, streamed reassembly). The 4–6-instance throughput /
 priority measurement plan from #166 runs against a router instance as part of a load session.
 
+## Simulated engine fleet (`sim_engine`, #370)
+
+`fake_engine` answers every model instantly and holds them all at once, so the timing that routing
+actually depends on cannot be measured with it: no load cost, no switch, no eviction, no refusal.
+The hardware fleet is final at 5 slots, so those properties cannot be had by asking the real boxes
+harder either. `sim_engine` is a fork of the fixture that models exactly five machine behaviours and
+reuses `fake_engine`'s echo, token and SSE helpers, so the difference between the two is timing and
+not the wire shape.
+
+| Property | Flags | What it reproduces |
+|---|---|---|
+| Residency with a switch cost | `--models llama-7b:load-ms=4000,qwen:load-ms=1500 --resident 1 --load-ms 0` | `single_model_mode`'s shape: a non-resident model pays its load time and takes the only slot, evicting the previous model (#363's ~5 req/min ceiling, #333's cooldown) |
+| Prefill proportional to prompt size | `--prefill-ms-per-1k-tokens 120` | a 10 000-token prompt is slower than a 10-token one, so `prompt_tokens` in the ledger is a variable (#315's `idle_fill`, #165's prefill rate) |
+| KV-cache warmth and eviction | `--cache-ttl-s 300 --cache-mb 1024 --cache-hit-ms 20` | a second request on a resident model within the TTL pays `--cache-hit-ms` instead of its prefill; going over `--cache-mb` pushes a model out and its next request pays the load time again (#344's trade, #368's counts) |
+| Capacity and refusals | `--max-concurrent 2 --retry-after-cap-s 60` | the router's own 503 `queue_full` envelope with a `Retry-After` drained from the holds the engine carries (#312's backoff, #362's hint) |
+| A fleet in one process | `--fleet fleet.toml` | N profiles, one command, so a queue or priority scenario is a spec file |
+
+`GET /engine/stats` on each engine is the point of the whole thing: it reports the resident model set,
+`loads`, `swaps` (models pushed out to make room — #333's cooldown counts these), `evictions` (models
+pushed out by KV byte pressure — #344's trade), `cache_expiries`, `cache_mb_used`, `refusals`,
+`in_flight`, `mean_hold_ms` and the current `retry_after_s`. Wall clock alone cannot tell a 4 s load
+from a queue wait, so a measurement that has to guess which one it saw is not a measurement.
+
+```bash
+python -m scripts.loadtest.sim_engine --port 8111 --models llama-7b:load-ms=4000 --resident 1 \
+    --prefill-ms-per-1k-tokens 120 --cache-ttl-s 300 --cache-mb 1024 --cache-hit-ms 20
+python -m scripts.loadtest.sim_engine --port 8112 --models fake-fast --latency-ms 50 --max-concurrent 2
+curl -s http://127.0.0.1:8111/engine/stats | jq '{resident, loads, swaps, evictions, mean_hold_ms}'
+```
+
+The same fleet as one spec — `[defaults]` applies to every engine, one `[[engine]]` per machine:
+
+```toml
+# fleet.toml — a swapping single-model box, a fast multi-model one, and a refusing one
+[defaults]
+latency_ms = 50
+max_concurrent = 4
+
+[[engine]]
+name = "swap"
+port = 8111
+models = ["llama-7b:load-ms=4000", "qwen-3b:load-ms=1500"]
+resident = 1
+prefill_ms_per_1k = 120
+cache_ttl_s = 300
+cache_mb = 1024
+cache_hit_ms = 20
+
+[[engine]]
+name = "fast"
+port = 8112
+models = "fake-fast"
+
+[[engine]]
+name = "tiny"
+port = 8113
+models = "fake-a"
+max_concurrent = 1          # below the router's own cap: the engine is what refuses
+retry_after_cap_s = 5
+```
+
+```bash
+python -m scripts.loadtest.sim_engine --fleet fleet.toml   # three engines, one process, one command
+```
+
+Register each port in direct mode exactly as above. One rule matters more than the others: keep the
+router's `max_concurrent` **below** the engine's own cap unless the run is specifically about the
+engine's refusal (#312's backoff, #32's failure window). With the router's cap lower it is the
+router's scheduler that refuses — which is the normal case, and the difference between a measured
+router decision and a measured engine one is the whole point of #133's error classes.
+
+Use it for the shape, not the absolute: the fixture answers in milliseconds unless you tell it not
+to, so a run's numbers describe the profile you wrote. `tests/test_sim_engine.py` asserts the shapes
+(a non-resident model costs `load-ms`, a warm turn costs less than a cold prefill, an eviction makes
+the next request pay again, a full engine answers `queue_full` with a hint that says when a slot may
+really open), and it is in the slow set because those are timing assertions.
+
 ## Security probe (`secprobe`, #195)
 
 Everything else in this tool puts load on inference. `secprobe` proves a different thing on the same

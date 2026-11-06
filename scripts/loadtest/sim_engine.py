@@ -1,0 +1,612 @@
+"""Simulated inference engine: residency, switch cost, prefill, eviction, refusal (#370).
+
+``fake_engine`` (#166) answers every advertised model instantly and holds them all at once. That is
+the right shape for measuring throughput and priority, and the wrong shape for everything the
+routing tickets need: #363's ~5 req/min ceiling on a single-model machine, #333's swap cooldown,
+#344's eviction trade, #368's eviction counts and #312's drain hint all describe a machine that can
+hold one thing at a time, pays seconds to change its mind, and refuses when it is full. The hardware
+fleet is final at 5 slots, so those properties cannot be measured by asking the real boxes harder.
+
+This fork adds exactly five properties and nothing else, and it reuses ``fake_engine``'s own echo,
+token and SSE helpers rather than reimplementing them — the difference between the two fixtures is
+timing, not wire shape. What it models:
+
+1. **Residency with a switch cost.** Each ``--models`` entry carries a load time
+   (``llama-7b:load-ms=4000``). A request for a model that is not resident pays it; ``--resident 1``
+   makes the engine drop its previous model to take the new one, which is `single_model_mode`'s
+   shape. ``GET /engine/stats`` reports the resident set, the switch count and the eviction count, so
+   a test asserts the churn rather than inferring it from wall clock.
+2. **Prefill proportional to prompt size.** ``--prefill-ms-per-1k-tokens`` on top of ``--latency-ms``,
+   so a 10 000-token prompt is slower than a 10-token one and the ledger's ``prompt_tokens`` becomes
+   a variable instead of decoration.
+3. **KV-cache warmth and eviction.** A second request on a resident model within ``--cache-ttl-s``
+   pays ``--cache-hit-ms`` instead of its full prefill; the KV bytes served requests leave behind are
+   counted against ``--cache-mb``, and going over that budget evicts models, so their next request
+   pays the load time again.
+4. **Capacity and refusals.** ``--max-concurrent`` refuses with the router's own 503 shape
+   (``rate_limit_error`` / ``code: "queue_full"``) and a ``Retry-After`` drained from the holds the
+   engine is already carrying — #362's reasoning, on the engine's side of the wire. The load client
+   honours both headers (``--retry-after-max``, ``--failfast-after``), so a repro built on this engine
+   behaves correctly by construction.
+5. **A fleet in one process.** ``--fleet fleet.toml`` starts N engines with different profiles from
+   one command, so a queue or priority scenario is a spec file rather than four shell lines.
+
+Run it exactly like the echo fixture::
+
+    python -m scripts.loadtest.sim_engine --port 8111 --models llama-7b:load-ms=4000 --resident 1
+    python -m scripts.loadtest.sim_engine --fleet fleet.toml
+
+Register each instance in direct mode, and set the router's ``max_concurrent`` *below* the engine's
+own cap unless the point of the run is precisely the engine's refusal (#312's backoff): with the
+router's cap lower, it is the router's scheduler that refuses, which is the normal case.
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import math
+import random
+import time
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, StreamingResponse
+
+from .fake_engine import (
+    OpenAIError,
+    _choices,
+    _completion_text,
+    _parse,
+    _prompt_text,
+    _stream,
+    _tokens,
+    _usage,
+)
+
+# A rough KV-cache footprint per prompt token. Only its order of magnitude matters: the byte budget
+# is what decides when a model is pushed out, and a real 7B box holds a few hundred MB of cache for
+# a resident conversation.
+KV_BYTES_PER_TOKEN = 512
+
+# Ceiling on a refusal's Retry-After, mirroring the router's own patience (#362: a hint longer than
+# the queue wait timeout is an instruction to give up rather than a wait).
+DEFAULT_RETRY_AFTER_CAP_S = 60
+
+
+@dataclass(frozen=True)
+class Profile:
+    """One engine's behaviour. Frozen so a fleet's engines are fixed at start and comparable after."""
+
+    name: str
+    models: dict[str, float]
+    resident: int = 0  # 0 = unlimited; 1 = single_model_mode's shape
+    latency_ms: float = 0.0
+    jitter_ms: float = 0.0
+    prefill_ms_per_1k: float = 0.0
+    cache_ttl_s: float = 0.0  # 0 = a resident model's KV never goes cold
+    cache_mb: float = 0.0  # 0 = no byte budget, so no pressure eviction
+    cache_hit_ms: float = 0.0
+    max_concurrent: int = 0  # 0 = unlimited capacity
+    retry_after_cap_s: int = DEFAULT_RETRY_AFTER_CAP_S
+    stream_chunk_ms: float = 0.0
+    streaming: bool = True
+    max_echo_tokens: int = 2048
+    kv_bytes_per_token: int = KV_BYTES_PER_TOKEN
+
+
+def parse_models(spec: str, default_load_ms: float = 0.0) -> dict[str, float]:
+    """``"a,b:load-ms=4000"`` -> ``{"a": 0.0, "b": 4000.0}``.
+
+    A bare name pays `default_load_ms` (``--load-ms``), which makes a fleet of equally-sized models
+    one short flag instead of a list; the per-entry form is for a machine whose models really do cost
+    different amounts to load. An attribute nobody recognises is an error rather than a typo that
+    silently loads instantly.
+    """
+    out: dict[str, float] = {}
+    for entry in spec.split(","):
+        entry = entry.strip()
+        if not entry:
+            continue
+        name, _, rest = entry.partition(":")
+        load_ms = default_load_ms
+        if rest:
+            for pair in rest.split(":"):
+                key, _, value = pair.partition("=")
+                if key.strip() == "load-ms":
+                    load_ms = float(value)
+                elif key.strip():
+                    raise ValueError(f"unknown model attribute {key.strip()!r} in {entry!r}")
+        out[name.strip()] = load_ms
+    if not out:
+        raise ValueError("--models must name at least one model")
+    return out
+
+
+@dataclass
+class _Model:
+    """One advertised model on this machine: resident or not, warm or cold, and what it costs."""
+
+    load_ms: float
+    resident: bool = False
+    loaded_at: float | None = None
+    last_use: float | None = None
+    cache_bytes: int = 0
+    uses: int = 0
+    loads: int = 0
+
+
+@dataclass
+class Engine:
+    """The machine's state: one instance per engine, one engine per port.
+
+    Everything here is a counter a test or a report can read. The router's decisions about warming,
+    swapping and evicting are only verifiable against the *engine's* side of the churn, and wall
+    clock alone cannot tell a 4 s load from a queue wait — which is the whole reason this fixture
+    exists (#370) rather than a smaller `--latency-ms`.
+    """
+
+    profile: Profile
+    models: dict[str, _Model] = field(default_factory=dict)
+    in_flight: int = 0
+    holds: dict[int, tuple[float, float]] = field(default_factory=dict)  # token -> (admitted, est ms)
+    requests: int = 0
+    refusals: int = 0
+    loads: int = 0  # every time a model had to be brought in — the switch count #363 measures
+    swaps: int = 0  # models pushed out to make room for one (#333's cooldown counts these)
+    evictions: int = 0  # models pushed out by KV byte pressure (#344's trade)
+    expiries: int = 0
+    mean_hold_ms: float | None = None
+    _next_token: int = 0
+
+    def __post_init__(self) -> None:
+        self.models = {name: _Model(load_ms=ms) for name, ms in self.profile.models.items()}
+
+    # ---------------------------------------------------------------- residency
+    @property
+    def resident_models(self) -> list[str]:
+        return [name for name, m in self.models.items() if m.resident]
+
+    @property
+    def cache_enabled(self) -> bool:
+        """Warmth is a feature you opt into: with neither a TTL nor a byte budget this engine is the
+        plain echo fixture again, and every request pays its full prefill (#370 keeps #166's shape
+        available rather than making warmth the default)."""
+        return self.profile.cache_ttl_s > 0 or self.profile.cache_mb > 0
+
+    def cache_bytes(self) -> int:
+        return sum(m.cache_bytes for m in self.models.values() if m.resident)
+
+    def _expire_caches(self, now: float) -> None:
+        """Drop KV bytes older than the TTL. Cold KV and cold weights are different things: expiring
+        a cache costs the next request its prefill, while an eviction costs it the load time."""
+        ttl = self.profile.cache_ttl_s
+        if ttl <= 0:
+            return
+        for m in self.models.values():
+            if m.cache_bytes and m.last_use is not None and now - m.last_use > ttl:
+                m.cache_bytes = 0
+                self.expiries += 1
+
+    def _push_out(self, now: float, keep: str, *, for_capacity: bool) -> int:
+        """Push resident models out, least-recently-used first; return how many.
+
+        Two reasons, counted apart because the router prices them apart (#370): making room for a
+        model being loaded is a **swap** (#333's cooldown, #363's churn), while KV byte pressure
+        pushing one out is an **eviction** (#344's trade, #368's report). A run that conflated them
+        could not tell #368 a true eviction count.
+
+        `keep` is the model this request is answering: a machine does not spend the cache of the
+        conversation it is serving to make room for it. When that model alone exceeds the byte
+        budget the budget is simply not satisfiable and it is kept anyway — a box configured too
+        small is the measurement, not a bug to hide from.
+        """
+        budget = int(self.profile.cache_mb * 1_048_576) if not for_capacity else 0
+        room_for = self.profile.resident if for_capacity else 0
+        pushed = 0
+        while True:
+            over_bytes = budget > 0 and self.cache_bytes() > budget
+            over_slots = room_for > 0 and len(self.resident_models) >= room_for
+            if not (over_bytes or over_slots):
+                return pushed
+            candidates = sorted(
+                ((name, m) for name, m in self.models.items()
+                 if m.resident and name != keep),
+                key=lambda pair: pair[1].last_use or pair[1].loaded_at or 0.0,
+            )
+            if not candidates:
+                return pushed
+            _, victim = candidates[0]
+            victim.resident = False
+            victim.cache_bytes = 0
+            victim.loaded_at = None
+            pushed += 1
+            if for_capacity:
+                self.swaps += 1
+            else:
+                self.evictions += 1
+
+    def plan(self, model: str, prompt_tokens: int, now: float) -> tuple[float, bool]:
+        """What this request costs the machine, mutating the residency it changes.
+
+        Returns ``(cost_ms, warm)``. Loading a non-resident model costs its ``load-ms`` and, when the
+        resident set is at its cap, pushes out the least-recently-used model to make room: that pair
+        is the switch #333 counts and #344 prices. A warm model pays ``cache_hit_ms`` instead of its
+        prefill — the reduced prefill #165 reads off a row's `cached_tokens`.
+        """
+        self._expire_caches(now)
+        state = self.models[model]
+        cost_ms = 0.0
+        if not state.resident:
+            if self.profile.resident:
+                self._push_out(now, keep=model, for_capacity=True)
+            cost_ms += state.load_ms
+            state.resident = True
+            state.loaded_at = now
+            state.cache_bytes = 0
+            state.loads += 1
+            self.loads += 1
+        warm = (
+            self.cache_enabled
+            and state.cache_bytes > 0
+            and state.last_use is not None
+            and (self.profile.cache_ttl_s <= 0 or now - state.last_use <= self.profile.cache_ttl_s)
+        )
+        cost_ms += (
+            self.profile.cache_hit_ms if warm
+            else prompt_tokens / 1000.0 * self.profile.prefill_ms_per_1k
+        )
+        self._push_out(now, keep=model, for_capacity=False)
+        return cost_ms, warm
+
+    # ---------------------------------------------------------------- capacity
+    def admit(self, now: float) -> int:
+        """Take a slot and return its token, or refuse in the router's own shape.
+
+        The refusal is the router's ``queue_full`` envelope rather than an engine-family error
+        because the point is what the *caller* does with it: the load client reads `code` and
+        `Retry-After` exactly as it does against real hardware (--retry-after-max, --failfast-after),
+        so #312's backoff and #32's failure window can be exercised without a fleet (#370).
+
+        The hint is the soonest a slot may open, from the holds this engine already carries — the
+        same two facts `queue_full_retry_after` reads (#362), on the engine's side instead of the
+        router's. A machine carrying nothing has nothing to say, so it keeps the 1-second floor
+        rather than guessing (#66).
+        """
+        cap = self.profile.max_concurrent
+        if cap and self.in_flight >= cap:
+            self.refusals += 1
+            raise OpenAIError(
+                503,
+                f"{self.profile.name} is at its {cap}-request cap; retry shortly",
+                "rate_limit_error",
+                code="queue_full",
+                headers={"retry-after": str(self.retry_after_s(now))},
+            )
+        self._next_token += 1
+        self.holds[self._next_token] = (now, 0.0)
+        self.in_flight += 1
+        self.requests += 1
+        return self._next_token
+
+    def price(self, token: int, total_ms: float) -> None:
+        """Record how long this request will hold the slot, which is what a later hint drains from."""
+        started, _ = self.holds[token]
+        self.holds[token] = (started, total_ms)
+
+    def release(self, token: int, now: float) -> None:
+        """End this request's slot and fold its real duration into the engine's mean hold."""
+        started, _ = self.holds.pop(token, (now, 0.0))
+        held_ms = max(0.0, (now - started) * 1000.0)
+        self.in_flight = max(0, self.in_flight - 1)
+        # An EWMA, so one slow model does not permanently inflate the hint after it has drained.
+        self.mean_hold_ms = held_ms if self.mean_hold_ms is None else 0.7 * self.mean_hold_ms + 0.3 * held_ms
+
+    def retry_after_s(self, now: float) -> int:
+        """Seconds until the earliest hold on this engine may end, floored at 1 and capped."""
+        if not self.holds:
+            return 1
+        remaining = [max(0.0, est - (now - started) * 1000.0) for started, est in self.holds.values()]
+        if not any(remaining):  # every estimate already spent: the next drain is the honest answer
+            return 1
+        seconds = max(1, math.ceil(min(remaining) / 1000.0))
+        return min(seconds, max(1, self.profile.retry_after_cap_s))
+
+    # ---------------------------------------------------------------- accounting
+    def finish(self, model: str, prompt_tokens: int, warm: bool, now: float) -> None:
+        """Record the KV this served request leaves behind, and let it press on the budget.
+
+        With neither a TTL nor a byte budget this engine models no cache at all, so it records none:
+        bytes nobody can hit and nothing can evict would only make `cache_mb_used` claim a cache the
+        machine does not have (#66's absent-is-not-a-value, applied to the fixture's own counters).
+        """
+        state = self.models[model]
+        state.uses += 1
+        state.last_use = now
+        if not self.cache_enabled:
+            state.cache_bytes = 0
+            return
+        grown = prompt_tokens * self.profile.kv_bytes_per_token
+        # A warm turn reuses its prefix and adds this turn's KV on top; a cold one rebuilds from
+        # nothing, which is exactly the bytes the next request can hit.
+        state.cache_bytes = state.cache_bytes + grown if warm else grown
+        self._push_out(now, keep=model, for_capacity=False)
+
+    def stats(self, now: float) -> dict[str, Any]:
+        """What this machine is doing now, in figures a test can assert on."""
+        return {
+            "name": self.profile.name,
+            "resident": self.resident_models,
+            "resident_limit": self.profile.resident,
+            "models": {
+                name: {
+                    "resident": m.resident,
+                    "load_ms": m.load_ms,
+                    "loads": m.loads,
+                    "uses": m.uses,
+                    "cache_bytes": m.cache_bytes,
+                }
+                for name, m in self.models.items()
+            },
+            "loads": self.loads,
+            "swaps": self.swaps,
+            "evictions": self.evictions,
+            "cache_expiries": self.expiries,
+            "cache_mb_used": round(self.cache_bytes() / 1_048_576, 3),
+            "cache_mb_limit": self.profile.cache_mb,
+            "requests": self.requests,
+            "refusals": self.refusals,
+            "in_flight": self.in_flight,
+            "max_concurrent": self.profile.max_concurrent,
+            "mean_hold_ms": round(self.mean_hold_ms, 1) if self.mean_hold_ms is not None else None,
+            "retry_after_s": self.retry_after_s(now),
+        }
+
+
+def build_app(profile: Profile) -> FastAPI:
+    """One engine's ASGI app. A fresh app and a fresh `Engine` per profile, so a fleet shares nothing."""
+    app = FastAPI(title=f"sim-engine-{profile.name}", docs_url=None, redoc_url=None)
+    engine = Engine(profile=profile)
+    app.state.engine = engine
+
+    @app.exception_handler(OpenAIError)
+    async def _error(_: Request, exc: OpenAIError) -> JSONResponse:
+        return JSONResponse(
+            status_code=exc.status,
+            content={"error": {"message": exc.message, "type": exc.type_, "param": None, "code": exc.code}},
+            headers=exc.headers,
+        )
+
+    async def _prepare(request: Request, *, completion_style: bool) -> tuple[str, str, int, int, float, int]:
+        """Validate, take a slot, pay this machine's cost, and return the echo with its counts.
+
+        The slot's token comes back with it: a stream must release it when the *stream* ends, not
+        when the handler returns, or the engine's capacity would lie about what is on it.
+        """
+        body = await _parse(request)
+        model = str(body.get("model") or "")
+        if model not in engine.models:
+            raise OpenAIError(404, f"model {model!r} is not served by this engine", "model_not_found")
+        if body.get("stream") and not profile.streaming:
+            raise OpenAIError(400, "streaming is disabled on this engine (--no-stream)",
+                              "invalid_request_error")
+        prompt = _prompt_text(body, completion_style=completion_style)
+        prompt_tokens = _tokens(prompt)
+        requested_max = body.get("max_completion_tokens", body.get("max_tokens"))
+        requested_max = int(requested_max) if isinstance(requested_max, (int, float)) else None
+        content = _completion_text(model, prompt, requested_max, profile.max_echo_tokens)
+
+        token = engine.admit(time.monotonic())
+        cost_ms, warm = engine.plan(model, prompt_tokens, time.monotonic())
+        decode_ms = profile.latency_ms + (
+            random.uniform(0, profile.jitter_ms) if profile.jitter_ms else 0.0
+        )
+        # A stream holds its slot for the whole turn, so the chunk pace is part of the hold a later
+        # refusal drains from — the same reason --stream-chunk-ms exists in the echo fixture.
+        total_ms = cost_ms + decode_ms + len(content.split()) * profile.stream_chunk_ms
+        engine.price(token, total_ms)
+        if cost_ms + decode_ms > 0:
+            await asyncio.sleep((cost_ms + decode_ms) / 1000.0)
+        engine.finish(model, prompt_tokens, warm, time.monotonic())
+        return model, content, prompt_tokens, _tokens(content), profile.stream_chunk_ms, token
+
+    @app.get("/v1/models")
+    async def models() -> dict:  # the router's health + discovery shape (§11)
+        now = int(time.time())
+        return {
+            "object": "list",
+            "data": [
+                {"id": name, "object": "model", "created": now, "owned_by": f"loadtest-{profile.name}"}
+                for name in engine.models
+            ],
+        }
+
+    @app.get("/engine/stats")
+    async def stats() -> dict:
+        """The engine's side of the churn: resident models, switches, evictions, capacity."""
+        return engine.stats(time.monotonic())
+
+    def _streaming(model: str, content: str, ptok: int, ctok: int, *, completion_style: bool,
+                   body: dict, chunk_ms: float, token: int) -> StreamingResponse:
+        """Reuse the echo's SSE generator, and release the slot only when the stream ends."""
+        inner = _stream(model, content, ptok, ctok, completion_style=completion_style, body=body,
+                        chunk_ms=chunk_ms)
+
+        async def with_release():
+            try:
+                async for chunk in inner.body_iterator:
+                    yield chunk
+            finally:
+                engine.release(token, time.monotonic())
+
+        return StreamingResponse(with_release(), media_type="text/event-stream")
+
+    @app.post("/v1/chat/completions")
+    async def chat(request: Request):
+        body = await _parse(request)  # parsed again in _prepare — cheap, keeps validation order identical
+        if body.get("stream"):
+            model, content, ptok, ctok, chunk_ms, token = await _prepare(request, completion_style=False)
+            return _streaming(model, content, ptok, ctok, completion_style=False, body=body,
+                              chunk_ms=chunk_ms, token=token)
+        model, content, ptok, ctok, _, token = await _prepare(request, completion_style=False)
+        engine.release(token, time.monotonic())
+        choices = _choices(body, lambda i: {
+            "index": i, "logprobs": None, "finish_reason": "stop",
+            "message": {"role": "assistant", "content": content},
+        })
+        return {"id": f"chatcmpl-{profile.name}", "object": "chat.completion",
+                "created": int(time.time()), "model": model, "choices": choices,
+                "usage": _usage(ptok, ctok)}
+
+    @app.post("/v1/completions")
+    async def completions(request: Request):
+        body = await _parse(request)
+        if body.get("stream"):
+            model, content, ptok, ctok, chunk_ms, token = await _prepare(request, completion_style=True)
+            return _streaming(model, content, ptok, ctok, completion_style=True, body=body,
+                              chunk_ms=chunk_ms, token=token)
+        model, content, ptok, ctok, _, token = await _prepare(request, completion_style=True)
+        engine.release(token, time.monotonic())
+        choices = _choices(body, lambda i: {
+            "index": i, "logprobs": None, "finish_reason": "stop", "text": content})
+        return {"id": f"cmpl-{profile.name}", "object": "text_completion",
+                "created": int(time.time()), "model": model, "choices": choices,
+                "usage": _usage(ptok, ctok)}
+
+    return app
+
+
+# --------------------------------------------------------------------------- the fleet spec
+_SPEC_KEYS = frozenset({
+    "name", "models", "resident", "latency_ms", "jitter_ms", "prefill_ms_per_1k", "cache_ttl_s",
+    "cache_mb", "cache_hit_ms", "max_concurrent", "retry_after_cap_s", "stream_chunk_ms",
+    "streaming", "max_echo_tokens", "kv_bytes_per_token",
+})
+
+
+def _profile_from(spec: dict[str, Any], defaults: dict[str, Any], index: int) -> tuple[Profile, int]:
+    """One ``[[engine]]`` table, over ``[defaults]``, into a Profile and the port it listens on."""
+    merged = {**defaults, **spec}
+    unknown = set(merged) - _SPEC_KEYS - {"port"}
+    if unknown:
+        raise ValueError(f"unknown engine keys in fleet spec: {', '.join(sorted(unknown))}")
+    models = merged.get("models", "")
+    profile_models = parse_models(models) if isinstance(models, str) else _models_from_list(models)
+    port = int(merged.get("port") or 0)
+    if not port:
+        raise ValueError(f"fleet spec engine {index} needs a `port`")
+    return Profile(
+        name=str(merged.get("name") or f"engine-{index}"),
+        models=profile_models,
+        resident=int(merged.get("resident", 0)),
+        latency_ms=float(merged.get("latency_ms", 0.0)),
+        jitter_ms=float(merged.get("jitter_ms", 0.0)),
+        prefill_ms_per_1k=float(merged.get("prefill_ms_per_1k", 0.0)),
+        cache_ttl_s=float(merged.get("cache_ttl_s", 0.0)),
+        cache_mb=float(merged.get("cache_mb", 0.0)),
+        cache_hit_ms=float(merged.get("cache_hit_ms", 0.0)),
+        max_concurrent=int(merged.get("max_concurrent", 0)),
+        retry_after_cap_s=int(merged.get("retry_after_cap_s", DEFAULT_RETRY_AFTER_CAP_S)),
+        stream_chunk_ms=float(merged.get("stream_chunk_ms", 0.0)),
+        streaming=bool(merged.get("streaming", True)),
+        max_echo_tokens=int(merged.get("max_echo_tokens", 2048)),
+        kv_bytes_per_token=int(merged.get("kv_bytes_per_token", KV_BYTES_PER_TOKEN)),
+    ), port
+
+
+def _models_from_list(models: list[Any]) -> dict[str, float]:
+    """A spec list of ``"name"`` or ``"name:load-ms=4000"`` entries, merged so nothing is lost."""
+    out: dict[str, float] = {}
+    for entry in models:
+        out.update(parse_models(str(entry)))
+    if not out:
+        raise ValueError("fleet spec needs at least one model")
+    return out
+
+
+def parse_fleet(path: Path) -> list[tuple[Profile, int]]:
+    """Read a fleet spec: ``[defaults]`` plus one ``[[engine]]`` per simulated machine."""
+    with path.open("rb") as fh:
+        data = tomllib.load(fh)
+    defaults = data.get("defaults") or {}
+    engines = data.get("engine") or []
+    if not engines:
+        raise ValueError(f"{path} has no [[engine]] entries")
+    return [_profile_from(dict(engine), defaults, i + 1) for i, engine in enumerate(engines)]
+
+
+async def _serve_all(fleet: list[tuple[Profile, int]], host: str) -> None:
+    """Every engine on its own port, in one process and one event loop (#370's fifth property)."""
+    import uvicorn
+
+    servers = [
+        uvicorn.Server(uvicorn.Config(build_app(profile), host=host, port=port, log_level="warning"))
+        for profile, port in fleet
+    ]
+    shapes = ", ".join(
+        f"{profile.name}:{port} ({len(profile.models)} models, resident={profile.resident or 'all'})"
+        for profile, port in fleet
+    )
+    print(f"sim-engine fleet on {len(fleet)} ports: {shapes}", flush=True)
+    await asyncio.gather(*(server.serve() for server in servers))
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(
+        description="Simulated inference engine with residency, prefill, eviction and refusal (#370)."
+    )
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=None, help="required unless --fleet is given")
+    ap.add_argument("--fleet", help="TOML spec: [defaults] plus one [[engine]] per machine")
+    ap.add_argument("--name", default="sim")
+    ap.add_argument("--models", default="sim-echo",
+                    help="ids, each optionally with a load time: a:load-ms=4000,b")
+    ap.add_argument("--load-ms", type=float, default=0.0, help="load time for a model without load-ms")
+    ap.add_argument("--resident", type=int, default=0,
+                    help="how many models stay loaded (1 = single_model_mode, 0 = unlimited)")
+    ap.add_argument("--latency-ms", type=float, default=0.0, help="decode time per request")
+    ap.add_argument("--jitter-ms", type=float, default=0.0)
+    ap.add_argument("--prefill-ms-per-1k-tokens", type=float, default=0.0)
+    ap.add_argument("--cache-ttl-s", type=float, default=0.0,
+                    help="0 = a resident model's KV never goes cold")
+    ap.add_argument("--cache-mb", type=float, default=0.0,
+                    help="KV byte budget; exceeding it evicts the least-recently-used model")
+    ap.add_argument("--cache-hit-ms", type=float, default=0.0, help="what a warm turn pays")
+    ap.add_argument("--max-concurrent", type=int, default=0,
+                    help="0 = unlimited; at the cap the engine refuses 503 queue_full")
+    ap.add_argument("--retry-after-cap-s", type=int, default=DEFAULT_RETRY_AFTER_CAP_S)
+    ap.add_argument("--stream-chunk-ms", type=float, default=0.0)
+    ap.add_argument("--max-echo-tokens", type=int, default=2048)
+    ap.add_argument("--no-stream", action="store_true", help="refuse stream:true with a 400")
+    args = ap.parse_args()
+
+    if args.fleet:
+        asyncio.run(_serve_all(parse_fleet(Path(args.fleet)), args.host))
+        return
+    if args.port is None:
+        ap.error("--port is required unless --fleet is given")
+    profile = Profile(
+        name=args.name,
+        models=parse_models(args.models, args.load_ms),
+        resident=args.resident,
+        latency_ms=args.latency_ms,
+        jitter_ms=args.jitter_ms,
+        prefill_ms_per_1k=args.prefill_ms_per_1k_tokens,
+        cache_ttl_s=args.cache_ttl_s,
+        cache_mb=args.cache_mb,
+        cache_hit_ms=args.cache_hit_ms,
+        max_concurrent=args.max_concurrent,
+        retry_after_cap_s=args.retry_after_cap_s,
+        stream_chunk_ms=args.stream_chunk_ms,
+        streaming=not args.no_stream,
+        max_echo_tokens=args.max_echo_tokens,
+    )
+    import uvicorn
+
+    uvicorn.run(build_app(profile), host=args.host, port=args.port, log_level="warning")
+
+
+if __name__ == "__main__":
+    main()

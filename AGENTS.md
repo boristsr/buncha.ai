@@ -43,10 +43,12 @@ development guide: [`docs/development.md`](docs/development.md).
 9. **Load-test tooling:** [`scripts/loadtest/README.md`](scripts/loadtest/README.md) — `list` / `probe` /
    `random` / `stress` / `soak` / `batchsoak` / `features` / `reasoning` / `realtime` / `secprobe` against a
    live router, plus `fake_engine` (a fixed-latency echo engine, so throughput and priority can be measured
-   without a real backend): the full flag reference, recommended load profiles, how to read the reports and
-   reconcile them with the requestlog, safe kill patterns, and a worked queue-stress example. Which mode to
-   pick, and the rules that keep a run from damaging someone's fleet or this machine, are summarised in
-   **Load testing a live fleet** below.
+   without a real backend) and `sim_engine` (#370: its fork, which loads and swaps resident models, scales
+   prefill with prompt size, evicts under KV pressure, refuses `queue_full` with a drain hint, and starts N
+   profiles from one `--fleet fleet.toml`): the full flag reference, recommended load profiles, how to read
+   the reports and reconcile them with the requestlog, safe kill patterns, and a worked queue-stress
+   example. Which mode to pick, and the rules that keep a run from damaging someone's fleet or this machine,
+   are summarised in **Load testing a live fleet** below.
 10. **Keeping the docs true:** [`docs/development.md` § Documentation currency](docs/development.md) and
    [`docs/development.md` § Releasing a version](docs/development.md) — agents are the majority authors of
    the docs in this repo, so this is your step, not a reviewer's. The derivable half is guarded

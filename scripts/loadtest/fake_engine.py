@@ -90,22 +90,34 @@ async def _parse(request: Request) -> dict:
     try:
         body = await request.json()
     except (json.JSONDecodeError, ValueError):
-        raise _OpenAIError(400, "body is not valid JSON", "invalid_request_error") from None
+        raise OpenAIError(400, "body is not valid JSON", "invalid_request_error") from None
     if not isinstance(body, dict):
-        raise _OpenAIError(400, "body must be a JSON object", "invalid_request_error")
+        raise OpenAIError(400, "body must be a JSON object", "invalid_request_error")
     return body
 
 
-class _OpenAIError(Exception):
-    def __init__(self, status: int, message: str, type_: str) -> None:
+class OpenAIError(Exception):
+    """An OpenAI-shaped error envelope. Shared with `sim_engine` (#370)'s fork of this fixture.
+
+    `code` and `headers` default to None so the echo fixture's own refusals stay byte-for-byte what
+    #166's tests assert; the fork needs both because a capacity refusal is only useful to a retry
+    loop if it carries the router's own `code` and `Retry-After` (#312's backoff, #362's drain hint).
+    """
+
+    def __init__(
+        self, status: int, message: str, type_: str,
+        code: str | None = None, headers: dict[str, str] | None = None,
+    ) -> None:
         self.status, self.message, self.type_ = status, message, type_
+        self.code, self.headers = code, headers
 
 
-@app.exception_handler(_OpenAIError)
-async def _openai_error_handler(_: Request, exc: _OpenAIError) -> JSONResponse:
+@app.exception_handler(OpenAIError)
+async def _openai_error_handler(_: Request, exc: OpenAIError) -> JSONResponse:
     return JSONResponse(
         status_code=exc.status,
-        content={"error": {"message": exc.message, "type": exc.type_, "param": None, "code": None}},
+        content={"error": {"message": exc.message, "type": exc.type_, "param": None, "code": exc.code}},
+        headers=exc.headers,
     )
 
 
@@ -128,18 +140,23 @@ def _prompt_text(body: dict, *, completion_style: bool) -> str:
     return "\n".join(p for p in parts if p)
 
 
-def _completion_text(model: str, prompt: str, requested_max: int | None) -> str:
+def _completion_text(model: str, prompt: str, requested_max: int | None,
+                     max_echo_tokens: int | None = None) -> str:
     """Echo content with the model name prefix.
 
     No requested max → the exact full echo (ticket semantics: output tokens = echo length).
     A requested max → cut/pad with filler words to land on exactly ``min(requested,
     --max-echo-tokens)`` words, so benchmark output sizes are predictable.
+
+    `max_echo_tokens` defaults to this module's configured cap; `sim_engine` (#370) passes its own
+    per-profile value instead of sharing the echo fixture's process-wide CONFIG.
     """
     base = f"[{model}] {prompt}" if prompt else f"[{model}]"
     base_words = base.split()
     if requested_max is None:
         return " ".join(base_words)
-    cap = max(1, min(requested_max, CONFIG["max_echo_tokens"]))
+    cap = max(1, min(requested_max, CONFIG["max_echo_tokens"] if max_echo_tokens is None
+                     else max_echo_tokens))
     words = base_words[:cap]
     i = 0
     while len(words) < cap:
@@ -153,9 +170,9 @@ async def _prepare(request: Request, *, completion_style: bool) -> tuple[str, st
     body = await _parse(request)
     model = str(body.get("model") or "")
     if model not in CONFIG["models"]:
-        raise _OpenAIError(404, f"model {model!r} is not served by this fake engine", "model_not_found")
+        raise OpenAIError(404, f"model {model!r} is not served by this fake engine", "model_not_found")
     if body.get("stream") and not CONFIG["streaming"]:
-        raise _OpenAIError(400, "streaming is disabled on this fake engine (--no-stream)", "invalid_request_error")
+        raise OpenAIError(400, "streaming is disabled on this fake engine (--no-stream)", "invalid_request_error")
     delay = (CONFIG["latency_ms"] + (random.uniform(0, CONFIG["jitter_ms"]) if CONFIG["jitter_ms"] else 0)) / 1000.0
     if delay > 0:
         await asyncio.sleep(delay)
@@ -220,12 +237,17 @@ async def completions(request: Request):
             "choices": choices, "usage": _usage(ptok, ctok)}
 
 
-def _stream(model: str, content: str, ptok: int, ctok: int, *, completion_style: bool, body: dict) -> StreamingResponse:
-    """SSE delta chunks → finish chunk → optional usage chunk → [DONE]."""
+def _stream(model: str, content: str, ptok: int, ctok: int, *, completion_style: bool, body: dict,
+            chunk_ms: float | None = None) -> StreamingResponse:
+    """SSE delta chunks → finish chunk → optional usage chunk → [DONE].
+
+    `chunk_ms` defaults to this module's configured pace; `sim_engine` (#370) passes its own
+    per-profile value so a fleet spec can pace each engine differently in one process.
+    """
     rid = f"chatcmpl-{uuid.uuid4().hex[:12]}"
     now = int(time.time())
     include_usage = bool((body.get("stream_options") or {}).get("include_usage"))
-    chunk_s = CONFIG["stream_chunk_ms"] / 1000.0
+    chunk_s = (CONFIG["stream_chunk_ms"] if chunk_ms is None else chunk_ms) / 1000.0
 
     # Split into word groups; joining them with single spaces reconstructs `content` exactly.
     words = content.split()
