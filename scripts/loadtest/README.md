@@ -1014,6 +1014,14 @@ not the wire shape.
 | Capacity and refusals | `--max-concurrent 2 --retry-after-cap-s 60` | the router's own 503 `queue_full` envelope with a `Retry-After` drained from the holds the engine carries (#312's backoff, #362's hint) |
 | A fleet in one process | `--fleet fleet.toml` | N profiles, one command, so a queue or priority scenario is a spec file |
 
+Switch the cache knobs **off** when the measurement is about time rather than warmth. Measured on
+2026-11-06: with `cache_ttl_s`/`cache_mb` left at their defaults a 12 000-token prompt is a cache hit
+and answers in 43 ms, so a run meant to watch a caller abandon a dispatched turn has nothing left to
+abandon. With `cache_ttl_s = 0` and `cache_mb = 0` the same prompt pays its real prefill — 1.44 s at
+`--prefill-ms-per-1k-tokens 120`, and ~10 s at 83 000 tokens — which is what makes #322's dispatched
+phase and #333's starvation floor measurable at all. The byte budget being zero also means no pressure
+eviction, so `evictions` stays 0 and #344's trade has to come from `--cache-mb` instead.
+
 `GET /engine/stats` on each engine is the point of the whole thing: it reports the resident model set,
 `loads`, `swaps` (models pushed out to make room — #333's cooldown counts these), `evictions` (models
 pushed out by KV byte pressure — #344's trade), `cache_expiries`, `cache_mb_used`, `refusals`,
