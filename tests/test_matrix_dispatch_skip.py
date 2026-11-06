@@ -57,6 +57,7 @@ import socket
 import uuid
 
 import httpx
+import pytest
 import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
@@ -92,6 +93,10 @@ from llm_router.proxy.route_matrix import (
     stored_matrix,
 )
 from llm_router.routing.log_writer import flush_logs
+
+# Long set (#354): 9.4 s measured — the tests wait on real router timers and stub-engine latency.
+pytestmark = pytest.mark.slow
+
 
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
 # The route under test, and the two others these tests send. `completions` is #103's warm-gate path with

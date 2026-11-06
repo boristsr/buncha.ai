@@ -34,6 +34,7 @@ import socket
 import uuid
 
 import httpx
+import pytest
 import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
@@ -244,6 +245,7 @@ async def _speech(router_port: int, key: str, model: str) -> httpx.Response:
 
 
 # --------------------------------------------------------------------------- the walk
+@pytest.mark.slow  # long set (#354): >= 1 s measured
 async def test_two_gap_answers_do_not_use_up_the_search():
     """The bug: two chat-only hosts 404 on the route, the capable host ranks third, and the client was
     told nobody implements it. A route-absent answer now spends no fault attempt, so the walk reaches the
@@ -280,6 +282,7 @@ async def test_two_gap_answers_do_not_use_up_the_search():
         await _shutdown(*engines, router)
 
 
+@pytest.mark.slow  # long set (#354): >= 1 s measured
 async def test_a_fault_still_costs_first_candidate_plus_one_failover():
     """The other half of the split: two hosts that fail on the route are expensive, so the walk stops
     after first candidate + one failover and relays that engine's answer. The capable third server is

@@ -37,6 +37,7 @@ import uuid
 from typing import Any
 
 import httpx
+import pytest
 import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
@@ -67,6 +68,10 @@ from llm_router.proxy.protocols import ANTHROPIC, OPENAI
 from llm_router.proxy.requirements import requirements_for
 from llm_router.routing.log_writer import flush_logs
 from llm_router.routing.metrics import metrics_registry
+
+# Long set (#354): 8.0 s measured — the tests wait on real router timers and stub-engine latency.
+pytestmark = pytest.mark.slow
+
 
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
 # Port 9 (discard): direct discovery probes it and fails fast — the #32 "unreachable host" shape.

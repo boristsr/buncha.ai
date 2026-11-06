@@ -35,6 +35,13 @@ testpaths = ["tests"]
 # `tests/conftest.py` does not touch sys.path. Without this, the documented `uv run pytest` aborts in
 # collection with `ModuleNotFoundError: No module named 'scripts'` and ZERO tests run.
 pythonpath = ["."]
+# #354 splits the suite into a quick set and a long set. `slow` is the long set: everything that
+# measured >= 5 s as a file, or >= 1 s as a single test, in the durations run posted on #354.
+# `--strict-markers` keeps a misspelled marker from silently doing nothing.
+markers = [
+    "slow: long-set member — run with `-m slow` less often than the quick loop (`-m \"not slow\"`)",
+]
+addopts = "--strict-markers"
 
 # --- Linting / type-checking (added for extra validation) ---
 [tool.ruff]

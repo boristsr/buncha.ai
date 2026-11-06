@@ -35,6 +35,7 @@ import re
 import uuid
 from datetime import timedelta
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
@@ -43,6 +44,10 @@ from llm_router.auth.tokens import hash_token
 from llm_router.db import get_session_factory
 from llm_router.main import app
 from llm_router.models import AdminApiToken, User, utcnow
+
+# Long set (#354): 5.6 s measured — each test pays real argon2 hashing for accounts and sign-ins.
+pytestmark = pytest.mark.slow
+
 
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]

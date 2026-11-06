@@ -33,9 +33,13 @@ _ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
+import pytest  # noqa: E402
 from scripts.loadtest.batchsoak import cmd_batchsoak, size_weight  # noqa: E402
 from scripts.loadtest.client import ModelSpec, Outcome  # noqa: E402
 from scripts.loadtest.run import _build_parser  # noqa: E402
+
+# Long set (#354): 12.8 s measured — the tests wait on real router timers and stub-engine latency.
+pytestmark = pytest.mark.slow
 
 A = ModelSpec(id="srvA/tiny-0.8b")
 B = ModelSpec(id="srvA/mid-9b")

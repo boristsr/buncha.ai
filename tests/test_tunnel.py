@@ -55,6 +55,10 @@ from llm_router.tunnel.protocol import b64d, b64e
 from llm_router.tunnel.registry import TunnelConnection, registry
 from llm_router.tunnel.transport import TunnelTransport, _TunnelByteStream
 
+# Long set (#354): 6.8 s measured — each test pays real argon2 hashes and waits on real router timers.
+pytestmark = pytest.mark.slow
+
+
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
 
 

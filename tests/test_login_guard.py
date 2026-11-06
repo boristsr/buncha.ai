@@ -29,6 +29,10 @@ from llm_router.notify import LoginStorm
 from llm_router.notify.manager import NotificationManager
 from llm_router.security import hash_password
 
+# Long set (#354): 13.4 s measured — each test pays real argon2 hashing for accounts and sign-ins.
+pytestmark = pytest.mark.slow
+
+
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
 

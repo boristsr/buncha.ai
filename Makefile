@@ -2,7 +2,7 @@
 # Run `make <target>` from the repo root. Bare `make` prints this help.
 
 .DEFAULT_GOAL := help
-.PHONY: help install sync lint fix typecheck tycheck test check
+.PHONY: help install sync lint fix typecheck tycheck test test-quick test-long check
 
 help: ## Show available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) \
@@ -23,8 +23,14 @@ typecheck: ## mypy — type-check all three packages
 tycheck: ## ty — fast type-check (Astral), same check surface as mypy
 	@uv run ty check
 
-test: ## Run the full test suite
+test: ## Full suite — the gate before committing (~9.5 min)
 	@uv run pytest
+
+test-quick: ## Quick set (#354): the suite minus the `slow`-tagged files (~3.7 min)
+	@uv run pytest -q -m "not slow"
+
+test-long: ## Long set (#354): the `slow`-tagged files and tests (~5.7 min)
+	@uv run pytest -q -m slow
 
 check: lint typecheck tycheck test ## Full gate: lint + mypy + ty + tests
 	@echo "✔ all checks passed"

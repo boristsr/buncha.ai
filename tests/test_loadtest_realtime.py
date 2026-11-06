@@ -20,6 +20,7 @@ for _p in (str(_ROOT), str(_ROOT / "tests")):
         sys.path.insert(0, _p)
 
 # Reuse the #100 harness verbatim: same mock engine kinds, same router bootstrap helpers.
+import pytest  # noqa: E402
 from scripts.loadtest.client import RouterClient  # noqa: E402
 from scripts.loadtest.realtime import (  # noqa: E402
     RealtimeReport,
@@ -46,6 +47,7 @@ async def _run_mode(router_port: int, key: str, *, model_filter: str, **flags) -
 
 
 # --------------------------------------------------------------------------- end to end
+@pytest.mark.slow  # long set (#354): >= 1 s measured
 async def test_realtime_mode_clean_engine_passes(capsys):
     """All three request styles + concurrency + sustained sessions against a healthy engine:
     exit 0, sessions held and reconnected, every realtime turn logged like an HTTP one."""

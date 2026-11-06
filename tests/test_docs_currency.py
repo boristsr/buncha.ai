@@ -653,3 +653,40 @@ def test_every_test_file_named_in_the_docs_exists() -> None:
     assert named, "no test file is referenced anywhere in the docs, which would itself be suspicious"
     missing = sorted(name for name in named if not (REPO / name).exists())
     assert missing == [], f"docs reference test files that do not exist: {missing}"
+
+
+def test_the_quick_and_long_sets_the_docs_promise_are_the_configured_ones() -> None:
+    """#354's split is a documented interface, so the config, the Makefile and the prose must agree.
+
+    Nothing runs `-m "not slow"` automatically, so the drift this guard catches is silent: a marker
+    renamed in `pyproject.toml`, or a Makefile target dropped, leaves `docs/development.md` describing
+    a split that no longer selects anything. The suite itself proves the marker *works* — a test would
+    fail to collect under `--strict-markers` — but only when someone runs it that way.
+    """
+    config = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))
+    markers = config["tool"]["pytest"]["ini_options"].get("markers", [])
+    assert any(marker.startswith("slow:") for marker in markers), (
+        "the `slow` marker #354 registers is gone from [tool.pytest.ini_options] markers"
+    )
+    assert "--strict-markers" in config["tool"]["pytest"]["ini_options"].get("addopts", ""), (
+        "without it a misspelled marker selects nothing and reports success"
+    )
+
+    makefile = (REPO / "Makefile").read_text(encoding="utf-8")
+    for target in ("test-quick", "test-long"):
+        assert f"{target}:" in makefile, f"the Makefile lost `make {target}`"
+
+    development = DEVELOPMENT.read_text(encoding="utf-8")
+    flat = _flat(development)
+    for command in ('-m "not slow"', "-m slow", "make test-quick", "make test-long"):
+        assert command in development, f"docs/development.md no longer names {command}"
+    assert "make check" in flat and "not the quick set" in flat, (
+        "the doc must keep saying the full suite, not the quick set, is the gate"
+    )
+
+    tagged = [path for path in (REPO / "tests").glob("test_*.py")
+              if "pytest.mark.slow" in path.read_text(encoding="utf-8")]
+    assert len(tagged) >= 10, (
+        f"only {len(tagged)} test files carry a `slow` mark — the long set has quietly emptied, "
+        "and `-m \"not slow\"` is now the whole suite under a different name"
+    )

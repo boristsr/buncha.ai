@@ -25,6 +25,7 @@ import os
 import socket
 from pathlib import Path
 
+import pytest
 import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -65,6 +66,10 @@ from llm_router.proxy.route_gaps import GAP_NEVER_TRIED, route_gaps
 from llm_router.routing.log_writer import flush_logs
 from llm_router.routing.scheduler import scheduler_registry
 from llm_router.settings_runtime import RUNTIME_SETTINGS
+
+# Long set (#354): 15.3 s measured — the tests wait on real router timers and stub-engine latency.
+pytestmark = pytest.mark.slow
+
 
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
 

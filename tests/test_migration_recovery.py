@@ -13,6 +13,7 @@ refusal an instruction rather than a dead end.
 """
 from __future__ import annotations
 
+import pytest
 from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
@@ -147,6 +148,7 @@ def test_a_repair_reports_every_object_it_declined_to_touch(tmp_path, capsys):
 
 
 # --------------------------------------------------------------------------- the whole chain, both ways
+@pytest.mark.slow  # long set (#354): >= 1 s measured
 def test_downgrade_to_base_then_upgrade_head_round_trips(tmp_path, capsys):
     """Every downgrade in the chain runs against a schema that holds its objects, then rebuilds it.
 

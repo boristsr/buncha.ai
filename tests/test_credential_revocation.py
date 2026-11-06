@@ -43,6 +43,10 @@ from llm_router.notify import CredentialsInvalidatedByAdmin
 from llm_router.notify.manager import NotificationManager
 from llm_router.security import sha256_hex
 
+# Long set (#354): 10.0 s measured — each test pays real argon2 hashing for accounts and sign-ins.
+pytestmark = pytest.mark.slow
+
+
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
 VERSIONS_DIR = os.path.abspath(

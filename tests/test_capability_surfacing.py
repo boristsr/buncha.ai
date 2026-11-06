@@ -33,6 +33,7 @@ from collections.abc import Callable, Coroutine
 from typing import Any
 
 import httpx
+import pytest
 import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
@@ -55,6 +56,10 @@ from llm_router.models import (
 )
 from llm_router.names import public_id
 from llm_router.proxy.discovery import discover_server
+
+# Long set (#354): 5.3 s measured — the tests wait on real router timers and stub-engine latency.
+pytestmark = pytest.mark.slow
+
 
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
 ANTHROPI = {"anthropic-version": "2023-06-01"}

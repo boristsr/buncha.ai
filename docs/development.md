@@ -30,7 +30,9 @@ cp .env.example .env                                          # set LLM_ROUTER_S
                                                               # LLM_ROUTER_ENGINE_SECRET (#247)
 uv run alembic -c packages/router/alembic.ini upgrade head    # create/upgrade the schema
 uv run llm-router                                             # dev router → http://0.0.0.0:8000
-uv run pytest                                                 # the whole suite
+uv run pytest                                                 # the whole suite (~9.5 min) — the gate
+uv run pytest -q -m "not slow"                                # quick set (#354), ~3.8 min
+uv run pytest -q -m slow                                      # long set (#354), ~5.7 min
 uv run pytest tests/test_proxy.py -q                          # one file
 uv run ruff check .                                           # lint (Ruff)
 uv run ruff check . --fix                                     # lint + safe autofixes
@@ -39,9 +41,11 @@ uv run ty check                                               # type-check (ty)
 ```
 
 The same commands are wrapped by the root **Makefile**, so a full gate is one line: `make sync`
-(`uv sync`), `make lint`, `make fix`, `make typecheck` (mypy), `make tycheck` (ty), `make test`, and
-`make check` — lint → mypy → ty → tests, in that order. Bare `make` prints the target list. Run it
-from the repo root. **`make check` is the gate to pass before committing.**
+(`uv sync`), `make lint`, `make fix`, `make typecheck` (mypy), `make tycheck` (ty), `make test`
+(the whole suite), `make test-quick` and `make test-long` (#354's two sets), and `make check` —
+lint → mypy → ty → tests, in that order. Bare `make` prints the target list. Run it from the repo
+root. **`make check` is the gate to pass before committing** — it runs the whole suite, not the
+quick set.
 
 `[tool.pytest.ini_options] pythonpath = ["."]` is load-bearing (#256): the docwriter suite imports the
 repo-root `scripts` package, and pytest's default `prepend` import mode only puts `tests/` on `sys.path`.
@@ -64,9 +68,9 @@ a container has no repo checkout, and the check needs the same secret resolution
 are green across all three packages; keep them green before committing.
 
 - **Ruff** runs a curated rule set aimed at real bugs and import hygiene, not formatting churn —
-  `select = ["E4","E7","E9","F","I","UP","B","C4","SIM","ASYNC","RET","RUF"]` (`pyproject.toml:47`);
-  `ruff format` is deliberately *not* wired in so the repo's hand-wrapped ~120-col style is
-  preserved. Ignored, each with a written reason in the file: `E501` (wrapping is done by hand),
+  `select = ["E4","E7","E9","F","I","UP","B","C4","SIM","ASYNC","RET","RUF"]` (`[tool.ruff.lint]` in
+  `pyproject.toml`); `ruff format` is deliberately *not* wired in so the repo's hand-wrapped ~120-col
+  style is preserved. Ignored, each with a written reason in the file: `E501` (wrapping is done by hand),
   `B008` (FastAPI `Depends`/`Query` in argument defaults is the DI idiom here), `RUF001`/`RUF002`
   (intentional `→`/`×` typography in strings and docstrings), `SIM105` (an explicit `try/except`
   kept over `contextlib.suppress`), `UP042` (SQLModel enums need `str, Enum`, not `StrEnum`).
@@ -207,6 +211,45 @@ Match these when adding code; several are backed by DB constraints or shared hel
 ## Testing
 
 The suite lives in `tests/` and runs with `asyncio_mode = "auto"` (async test functions just work).
+
+### Quick set and long set (#354)
+
+The whole suite is one undifferentiated run of 2 256 tests and costs about **9.5 minutes**. Its time
+is *not* concentrated in a handful of slow tests: a `--durations=0` run measured 560 s of test time,
+of which the slowest 30 tests account for only 95 s, while the 293 calls above 0.5 s account for
+320 s. Two kinds of cost make up that spread, and neither can be shortened without weakening what
+the test actually verifies:
+
+- **Real argon2 hashing.** `security.py` uses the OWASP parameters: 45 ms to hash a password, 89 ms
+  to verify one. An admin-UI module that creates an account and signs in per test therefore pays
+  ~0.6 s of pure hashing on top of the page render. Cheaper parameters would make the suite fast by
+  testing a hash nobody deploys.
+- **Real clocks.** The warm gate's probe interval, `queue_wait_timeout_s`, the failover backoff
+  window, the SSE keep-alive, and the latency a stub engine is told to have. A test that asserts
+  "the second request waits, then is admitted" cannot run in zero time, and cutting the interval it
+  waits on is changing the premise, not the speed.
+
+So there are two sets, selected by the `slow` marker registered in `pyproject.toml`
+(`--strict-markers` is in `addopts`, so a misspelled marker fails instead of doing nothing):
+
+| Command | Selection | What it is | Measured |
+|---|---|---|---|
+| `uv run pytest -q -m "not slow"` (`make test-quick`) | 1 648 tests | the inner loop while editing | **3:42** |
+| `uv run pytest -q -m slow` (`make test-long`) | 608 tests in 32 files + 10 tests | the expensive half, run less often | **5:40** |
+| `uv run pytest` (`make test`, inside `make check`) | 2 256 tests | **the gate** — the only thing that proves the long half | **9:29** |
+
+The quick set is a convenience, not a gate: `-m "not slow"` says nothing about the routing timing,
+credential, and streaming behaviour the long half pins, so the full suite still runs before a commit
+and before a release. Targeted work ignores the split anyway — `uv run pytest tests/test_warm_guard.py -q`
+runs that file whether or not it is marked.
+
+Tagging is by measurement rather than by feel. A file joins the long set when the **whole file**
+measured >= 5 s (`pytestmark = pytest.mark.slow` at module level); a single test joins when it
+measured >= 1 s inside a cheaper file. Each mark carries its measured seconds and the reason in a
+comment. conftest watches for drift — any untagged test that crosses 1 s is listed at the end of a
+run as a long-set candidate (suppressed when you pass `--durations`, which already lists them). When
+the split starts to feel wrong, re-measure with `uv run pytest -q --durations=0` and re-tag from that
+table; the numbers above are from the 2026-11-06 run recorded on #354.
 
 - **`conftest.py` sets the environment before the app is imported**: an isolated temp data dir
   (`/tmp/opencode/llm_router_tests`), a deterministic bootstrap admin (`admin` / `admin-pass-123`),

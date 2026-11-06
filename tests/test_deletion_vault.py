@@ -48,6 +48,10 @@ from llm_router.models import ClientKey, DeletionVault, RequestLog, User, utcnow
 from llm_router.security import decrypt_secret, key_id, sha256_hex
 from llm_router.settings_runtime import BOUND_HELP, RUNTIME_SETTINGS
 
+# Long set (#354): 9.8 s measured — each test pays real argon2 hashing for accounts and sign-ins.
+pytestmark = pytest.mark.slow
+
+
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
 USER_PASS = "passw0rd123"

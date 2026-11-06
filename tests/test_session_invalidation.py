@@ -24,6 +24,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import cast
 
+import pytest
 import sqlalchemy as sa
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
@@ -42,6 +43,10 @@ from llm_router.db import get_session_factory
 from llm_router.main import app
 from llm_router.models import ClientKey, KeyPriority, User, utcnow
 from llm_router.security import sha256_hex
+
+# Long set (#354): 5.3 s measured — each test pays real argon2 hashing for accounts and sign-ins.
+pytestmark = pytest.mark.slow
+
 
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]

@@ -46,6 +46,7 @@ import time
 import uuid
 
 import httpx
+import pytest
 import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
@@ -75,6 +76,10 @@ from llm_router.routing.log_writer import flush_logs
 from llm_router.routing.scheduler import QueueEntry, ServerScheduler, scheduler_registry
 from llm_router.security import hash_password
 from llm_router.settings_runtime import RUNTIME_SETTINGS
+
+# Long set (#354): 34.6 s measured — each test pays real argon2 hashes and waits on real router timers.
+pytestmark = pytest.mark.slow
+
 
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
 DEAD_ENGINE = "http://127.0.0.1:59999"

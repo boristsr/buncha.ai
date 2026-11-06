@@ -37,6 +37,10 @@ from sqlalchemy.exc import OperationalError
 from llm_router.config import get_settings
 from llm_router.db import get_session_factory, session_scope
 
+# Long set (#354): 11.6 s measured — measured cost, see the durations table on #354.
+pytestmark = pytest.mark.slow
+
+
 # Scenario timing (measured): cancel lands 1.5 s in while the write is wedged behind
 # the EXCLUSIVE blocker; SQLite's busy_timeout is 5 s (db.py _configure_sqlite) and
 # db.py's teardown guard caps a stuck teardown at 10 s, so the scenario closes in

@@ -33,6 +33,9 @@ from scripts.loadtest.client import ModelSpec, Outcome, RouterClient, fault_buck
 from scripts.loadtest.commands import TransportMix, cmd_soak, cmd_stress  # noqa: E402
 from scripts.loadtest.run import _build_parser, main  # noqa: E402
 
+# Long set (#354): 6.2 s measured — the tests wait on real router timers and stub-engine latency.
+pytestmark = pytest.mark.slow
+
 A = ModelSpec(id="srvA/tiny-0.8b")
 B = ModelSpec(id="srvA/mid-9b")
 EMB = ModelSpec(id="srvB/bge-m3-embed", embedding=True)

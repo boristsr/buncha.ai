@@ -25,6 +25,7 @@ import uuid
 from datetime import timedelta
 
 import httpx
+import pytest
 import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
@@ -54,6 +55,10 @@ from llm_router.routing.log_writer import flush_logs
 from llm_router.routing.scheduler import QueueEntry, ServerScheduler, scheduler_registry
 from llm_router.security import hash_password
 from llm_router.settings_runtime import RUNTIME_SETTINGS
+
+# Long set (#354): 5.2 s measured — each test pays real argon2 hashes and waits on real router timers.
+pytestmark = pytest.mark.slow
+
 
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]

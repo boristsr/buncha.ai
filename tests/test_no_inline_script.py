@@ -36,6 +36,7 @@ import uuid
 from html.parser import HTMLParser
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
@@ -58,6 +59,10 @@ from llm_router.models import (
 from llm_router.names import countered, is_generated_name, suggested_server_name
 from llm_router.security import MIN_PASSWORD_LEN, hash_password
 from llm_router.settings_runtime import clear_runtime_setting, set_runtime_setting
+
+# Long set (#354): 6.2 s measured — each test pays real argon2 hashing for accounts and sign-ins.
+pytestmark = pytest.mark.slow
+
 
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]

@@ -20,6 +20,7 @@ import time
 import uuid
 
 import httpx
+import pytest
 import uvicorn
 from fastapi import FastAPI, Request
 from sqlmodel import select
@@ -156,6 +157,7 @@ async def _chat(client: httpx.AsyncClient, key: str, model: str) -> httpx.Respon
     )
 
 
+@pytest.mark.slow  # long set (#354): >= 1 s measured
 async def test_saturated_pinned_server_falls_through_to_the_idle_one():
     model = f"pin-{uuid.uuid4().hex[:8]}"
     slow_s = 0.8

@@ -40,6 +40,9 @@ from scripts.loadtest.batchsoak import Lane, _burst_targets, build_lanes, cmd_ba
 from scripts.loadtest.client import ModelSpec, Outcome, RouterClient  # noqa: E402
 from scripts.loadtest.run import _build_parser  # noqa: E402
 
+# Long set (#354): 7.3 s measured — the tests wait on real router timers and stub-engine latency.
+pytestmark = pytest.mark.slow
+
 # The skew this mode exists to remove: 8 ids on one host, 2 on another.
 A = [ModelSpec(id=f"srvA/m{i}-0.8b", owned_by="srvA") for i in range(8)]
 B = [ModelSpec(id=f"srvB/n{i}-0.8b", owned_by="srvB") for i in range(2)]

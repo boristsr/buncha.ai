@@ -157,6 +157,7 @@ def test_the_header_line_names_the_seed_or_says_there_is_none():
 
 
 # --------------------------------------------------------------------------- a seed reproduces the run
+@pytest.mark.slow  # long set (#354): >= 1 s measured
 async def test_the_same_seed_issues_the_same_requests_in_the_same_order(capsys, monkeypatch):
     """The ticket's property, measured on the mode whose reports people compare: pick-by-pick identity.
 
@@ -173,6 +174,7 @@ async def test_the_same_seed_issues_the_same_requests_in_the_same_order(capsys, 
     assert "--seed" in out  # the header says how to re-run it, so a report is self-describing
 
 
+@pytest.mark.slow  # long set (#354): >= 1 s measured
 async def test_without_a_seed_two_runs_differ(capsys, monkeypatch):
     """The other half of the default: no flag still varies, so a soak keeps sampling the machine."""
     first = await _run_batch(seed=None, monkeypatch=monkeypatch)
@@ -181,6 +183,7 @@ async def test_without_a_seed_two_runs_differ(capsys, monkeypatch):
     assert "seed: none" in capsys.readouterr().out
 
 
+@pytest.mark.slow  # long set (#354): >= 1 s measured
 async def test_a_seed_fixes_the_sticky_phases_and_jitter_as_well_as_the_picks(monkeypatch):
     """One generator behind everything a mode draws, so "same seed" means the same *run*.
 

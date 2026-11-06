@@ -24,9 +24,13 @@ _ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
+import pytest  # noqa: E402
 from scripts.loadtest.client import ModelSpec, Outcome, fault_bucket  # noqa: E402
 from scripts.loadtest.commands import cmd_soak, cool_window  # noqa: E402
 from scripts.loadtest.run import _build_parser, _Tee  # noqa: E402
+
+# Long set (#354): 6.7 s measured — the tests wait on real router timers and stub-engine latency.
+pytestmark = pytest.mark.slow
 
 DEAD = ModelSpec(id="stub.dead-model")
 LIVE = ModelSpec(id="stub.live-model")

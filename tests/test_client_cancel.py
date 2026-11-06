@@ -64,6 +64,10 @@ from llm_router.routing.metrics import metrics_registry
 from llm_router.routing.scheduler import acquire_slot, scheduler_registry
 from llm_router.security import hash_password
 
+# Long set (#354): 16.4 s measured — each test pays real argon2 hashes and waits on real router timers.
+pytestmark = pytest.mark.slow
+
+
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
 

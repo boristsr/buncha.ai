@@ -51,6 +51,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
+import pytest
 import sqlalchemy as sa
 import uvicorn
 from alembic.migration import MigrationContext
@@ -109,6 +110,10 @@ from llm_router.proxy.route_matrix import (
 )
 from llm_router.proxy.transport import build_client
 from llm_router.security import hash_password
+
+# Long set (#354): 7.3 s measured — each test pays real argon2 hashes and waits on real router timers.
+pytestmark = pytest.mark.slow
+
 
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]

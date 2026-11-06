@@ -17,6 +17,7 @@ import uuid
 from datetime import timedelta
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import delete
 from sqlmodel import select
@@ -450,6 +451,7 @@ def test_a_runtime_window_change_leaves_the_baseline_on_one_scale(monkeypatch):
 
 
 # --------------------------------------------------------------------------- signup event
+@pytest.mark.slow  # long set (#354): >= 1 s measured
 def test_pending_signup_queues_a_registration_event(monkeypatch):
     bus = _fresh_bus(monkeypatch)
     cap = Capture()
@@ -473,6 +475,7 @@ def test_pending_signup_queues_a_registration_event(monkeypatch):
 
 
 # --------------------------------------------------------------------------- bus loop
+@pytest.mark.slow  # long set (#354): >= 1 s measured
 def test_bus_loop_delivers_queued_events(monkeypatch):
     bus = _fresh_bus(monkeypatch)
     cap = Capture()

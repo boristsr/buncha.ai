@@ -156,3 +156,43 @@ async def _fresh_world() -> None:
     route_gaps.clear()  # #234: routing's memory is keyed by server id too, and ids restart with the schema
     await pin_table.load()  # reload from the just-wiped DB → empties the in-memory pin cache
     await bootstrap_admin()  # deterministic admin, same shape as the startup call
+
+
+# --- #354: keep the `slow` tags honest -------------------------------------------
+# The quick/long split is made by measurement, so the measurement has to stay visible while the
+# suite runs. A test that drifts past 1 s and carries no `slow` marker is a long-set candidate:
+# listing them at the end of a run is what stops the tags rotting as tests get slower, without
+# needing a CI job to notice. Suppressed when `--durations` was asked for, because that table
+# already says the same thing more precisely.
+_LONG_HINT_S = 1.0
+_long_candidates: list[tuple[float, str]] = []
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(item, call):
+    report = (yield)
+    if (
+        report.when == "call"
+        and report.duration >= _LONG_HINT_S
+        and not item.get_closest_marker("slow")
+    ):
+        _long_candidates.append((report.duration, item.nodeid))
+    return report
+
+
+def pytest_sessionfinish(session, exitstatus):
+    if not _long_candidates or getattr(session.config.option, "durations", None) is not None:
+        return
+    terminal = session.config.pluginmanager.get_plugin("terminalreporter")
+    if terminal is None:  # e.g. `-p no:terminal`
+        return
+    _long_candidates.sort(reverse=True)
+    terminal.write_line("")
+    terminal.write_line(
+        f"#354: {len(_long_candidates)} untagged tests took >= {_LONG_HINT_S} s "
+        "— candidates for `-m slow`:"
+    )
+    for duration, nodeid in _long_candidates[:10]:
+        terminal.write_line(f"  {duration:6.2f}s  {nodeid}")
+    if len(_long_candidates) > 10:
+        terminal.write_line(f"  … and {len(_long_candidates) - 10} more; --durations=0 lists them all")

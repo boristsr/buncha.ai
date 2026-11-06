@@ -72,6 +72,7 @@ import os
 import socket
 
 import httpx
+import pytest
 import uvicorn
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -109,6 +110,10 @@ from llm_router.proxy.wire import (
     wire_for,
 )
 from llm_router.routing.log_writer import flush_logs
+
+# Long set (#354): 10.2 s measured — the tests wait on real router timers and stub-engine latency.
+pytestmark = pytest.mark.slow
+
 
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
 

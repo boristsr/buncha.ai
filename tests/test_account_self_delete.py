@@ -62,6 +62,10 @@ from llm_router.security import sha256_hex, verify_password
 from llm_router.settings_runtime import RUNTIME_SETTINGS
 from llm_router.tunnel.endpoint import _lookup_server
 
+# Long set (#354): 7.4 s measured — each test pays real argon2 hashing for accounts and sign-ins.
+pytestmark = pytest.mark.slow
+
+
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_PASSWORD"]
 USER_PASS = "passw0rd123"

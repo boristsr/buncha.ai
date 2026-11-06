@@ -30,6 +30,10 @@ from llm_router.proxy.errors import OpenAIAPIError
 from llm_router.routing.metrics import metrics_registry
 from llm_router.routing.scheduler import acquire_slot, queue_full_retry_after, scheduler_registry
 
+# Long set (#354): 13.4 s measured — the tests wait on real router timers and stub-engine latency.
+pytestmark = pytest.mark.slow
+
+
 
 @contextlib.contextmanager
 def _busy_server(server_id: int, *, queued: int, mean_ms: float | None, slots: int = 1):

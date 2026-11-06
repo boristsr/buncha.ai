@@ -29,6 +29,7 @@ import uuid
 from datetime import timedelta
 
 import httpx
+import pytest
 from sqlmodel import select
 
 import test_refusal_log as rl
@@ -75,6 +76,10 @@ from llm_router.proxy.route_matrix import (
 )
 from llm_router.routing.log_writer import flush_logs
 from llm_router.routing.scheduler import scheduler_registry
+
+# Long set (#354): 5.4 s measured — the tests wait on real router timers and stub-engine latency.
+pytestmark = pytest.mark.slow
+
 
 DEAD_ENGINE = rl.DEAD_ENGINE
 ADMIN_USER = os.environ["LLM_ROUTER_BOOTSTRAP_ADMIN_USERNAME"]
