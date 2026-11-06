@@ -518,8 +518,11 @@ unload one model to load another, which can terminate in-flight requests to the 
   same watch also covers a **dispatched** non-streaming request: its engine connection is closed
   (a tunnel agent is told to cancel with that close), the slot returns at once, and the row reads
   `499 client_cancelled` against the server that was working — out of the fault aggregates, so a
-  caller's own timeout is not counted as an engine failure (#321).
-  `cancel_queued_on_disconnect` and `cancel_inflight_on_disconnect` turn the two phases off
+  caller's own timeout is not counted as an engine failure (#321). Neither watch covers the warm
+  gate's wait (#361): that wait runs to `warm_probe_timeout_s` even after its caller has gone, and
+  only its row is corrected to `499 client_cancelled` with the gate's `warm_gate_ms`, so a machine
+  that was merely warming stops being charged a 5xx.
+  `cancel_queued_on_disconnect` and `cancel_inflight_on_disconnect` turn the two watched phases off
   separately; `client_disconnect_poll_s` sets the shared check cadence.
 - Load scoring knows the gate: a single-model server busy on another model scores with zero
   headroom for this model, so routing prefers a server that can actually take the request; a

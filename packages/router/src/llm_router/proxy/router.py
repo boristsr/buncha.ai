@@ -2262,7 +2262,25 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                     # happened. Cooldown/timeout skips left no engine attempt at all — no
                     # attempt row either; the refusal the client gets instead gets the
                     # null-server row at the `model_warming` raise below (#133).
-                    _record_failure(ctx, ch, resolved, 502, "warm_probe_failed", start)
+                    #
+                    # #361: unless its caller has already gone. This wait is the one long
+                    # await #322's attempt watch does not cover — the gate runs after the slot
+                    # grant and before the engine call — so a client that hung up during it used
+                    # to leave a 502 charged to a machine that was only warming (2080ti row
+                    # 585664: `warm_gate_ms` 180 052, the caller gone 60 s earlier). Reading the
+                    # disconnect here writes the caller's own class instead, keeping `server_id`
+                    # and this attempt's real `warm_gate_ms` — the admission capacity that
+                    # departed caller cost — and keeps it out of the fault aggregates. It is a
+                    # one-line read, not a cancellation: **the wait still runs to its own bound**,
+                    # because #360 holds the question of whether the gate should hand the slot
+                    # back, and that answer is not this commit's to pre-empt. Nor is it governed
+                    # by `cancel_inflight_on_disconnect`: that switch decides whether #322's
+                    # watch *acts*, not which class a row gets, and turning it off must not make
+                    # the ledger blame an innocent engine again.
+                    if await request.is_disconnected():
+                        _record_abandon(ctx, ch, resolved, start)
+                    else:
+                        _record_failure(ctx, ch, resolved, 502, "warm_probe_failed", start)
                 slot.release()
                 attempts += 1  # the gate held this candidate out after taking a slot (#103)
                 continue

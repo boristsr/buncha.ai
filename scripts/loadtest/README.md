@@ -508,7 +508,14 @@ ends the router's side of the request: since #322 a dispatched attempt is cancel
 `client_disconnect_poll_s` of its client going, so the slot returns and the ledger writes its own
 `499 client_cancelled` row against the server that was working rather than leaving an orphan that
 kept burning engine time to the read timeout (#321 measured exactly that on a two-slot machine; the
-drain lesson of #98 is still why a stuck slot starves everyone behind it). A client that abandons a
+drain lesson of #98 is still why a stuck slot starves everyone behind it). **That "ends the router's
+side" claim is true of a dispatched attempt only.** A client that abandons a request sitting in the
+warm gate's wait (#103) does not stop it: on a single-model server that wait runs out
+`warm_probe_timeout_s` (default 180 s) whether or not anyone is listening, and since #361 its row
+reads `499 client_cancelled` with `warm_gate_ms` near that timeout — abandonment inside the gate, not
+a hung engine (#361's shape is 2080ti row 585664: `warm_gate_ms` 180 052 against a client that gave up
+at 120 s). Whether the wait should end early is #360, so expect such a slot to stay held for the rest
+of the probe window. A client that abandons a
 **queued** request looks the same as before #169: null-server `499` row. Only set `--timeout` *below*
 the queue timeout when measuring client abandonment on purpose —
 and then read the transport line accordingly. The same rule governs `--failfast-timeout` (#134):
@@ -538,7 +545,12 @@ The client report and `RequestLog` are two views of one ledger. The rules that m
 - **Some rows have no client-side twin at all.** When a candidate must load a model before serving,
   the router runs its internal warm-up probe (#103); a failed probe logs a `warm_probe_failed` row
   (502) under the requesting key even though the client never sees that probe's status. Expect the
-  row histogram to contain classes the client report cannot show.
+  row histogram to contain classes the client report cannot show. Read that 502 the other way when
+  the client gave up during the gate: since #361 a caller that hung up inside the gate's wait gets a
+  `499 client_cancelled` row instead, attributed to that server and carrying a `warm_gate_ms` close to
+  `warm_probe_timeout_s`, and that pairing — client `ReadTimeout` / `status 0` beside a gate-length
+  `499` — is abandonment, not a wedged engine (#360 is the open question of whether the wait should
+  end early, so the row can arrive a minute after the client left).
 - **Out-of-queue refusals log one null-server row each (#133).** Requests the router never
   dispatched — `503 queue_full`, `504 queue_timeout`, `model_unavailable` / `server_offline`
   (#32/#124), warm-guard `model_warming` (#103), load-failure `model_load_failed` (#312),

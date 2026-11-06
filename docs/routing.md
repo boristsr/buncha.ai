@@ -336,6 +336,16 @@ held out spent that slot time anyway, and its failure row is where a warming eng
 visible per attempt. The attempt clock is reset after the gate, so a load never inflates latency, EWMA
 metrics, or the instant-failure signature.
 
+**A caller that hangs up during that window is its own class (#361).** #322's attempt watch wraps the
+two awaits of the dispatched engine call, so the gate's wait has no watcher: on a 2-slot `2080ti` a
+request whose client gave up at 120 s ran the gate to 180 s and left a `502 warm_probe_failed` charged
+to a machine that had only been warming (`warm_gate_ms` 180 052, sixty seconds after nobody was
+listening). When the wait ends, the router reads the client's disconnect once and records
+`499 client_cancelled` for that attempt instead — keeping `server_id` and the real `warm_gate_ms`, the
+admission capacity the departed caller cost, and keeping it out of `_faults`. **The wait itself is
+untouched**: it still runs to its own bound, because whether the gate should hand the slot back is
+#360, a steering question, and this change holds whichever way that answer goes.
+
 **When nothing serves, the caller gets one honest refusal**, chosen in this order — each is a different
 promise, and the order is which promise is the truest:
 `model_load_failed` (a load was attempted and failed; `Retry-After` is the window left, which is why it
@@ -399,6 +409,11 @@ Two switches, read per request so a Settings edit applies on the next one:
 `cancel_queued_on_disconnect` (`true`, #169) and `cancel_inflight_on_disconnect` (`true`, #322 — which
 reversed #169's waiting-phase-only boundary). Streams already did this and are unchanged. A slot
 granted a moment before a disconnect poll is outranks the poll: the dispatch is watched instead.
+That second switch is scoped to the **engine call**, which is what #361 narrowed its wording to: a slot
+granted and then spent inside the warm-handoff gate (§7) is not watched, so the wait runs to
+`warm_probe_timeout_s` (`180`) even after its caller has gone. Only its ledger row is corrected —
+`499 client_cancelled` carrying `warm_gate_ms`, no `502 warm_probe_failed` and no fault against the
+machine. Whether that wait should end early is #360.
 
 **The socket door is different, and not by accident.** A realtime client vanishing mid-turn aborts the
 upstream and logs the turn as a **completed stream** — there is no `499 client_cancelled` row on that
@@ -454,7 +469,7 @@ no client asked for (#66).
   `model_swap_cooldown`, `queue_full`, `queue_timeout`, `server_offline`, `sticky_target_unavailable`,
   `server_misconfigured`, `rate_limit_exceeded`, `response_too_large`, and realtime's
   `realtime_session_limit_exceeded` / `realtime_queue_full`.
-* **The caller**: `client_cancelled` (#169 queued, #322 mid-attempt).
+* **The caller**: `client_cancelled` (#169 queued, #322 mid-attempt, #361 inside the warm gate's wait).
 * **The router's own work**: `prewarm_load` (#334).
 
 Analytics reads those groups as three exclusions, each for a different reason:
@@ -585,7 +600,7 @@ reference — environment variable, bounds, and meaning — and the Settings pag
 | `queue_wait_timeout_s` | `60` | §6 — the wait a `504 queue_timeout` answers, and #362's hint ceiling |
 | `family_affinity_max_wait_s` | `30` | §6 — #154's starvation bound |
 | `cancel_queued_on_disconnect` | `true` | §8 — #169's queue watch |
-| `cancel_inflight_on_disconnect` | `true` | §8 — #322's attempt watch |
+| `cancel_inflight_on_disconnect` | `true` | §8 — #322's watch over the **dispatched engine call**; not the warm gate's wait, whose abandoned row #361 classifies as `client_cancelled` (#360 owns the wait) |
 | `client_disconnect_poll_s` | `0.25` | §8 — the one cadence both watches share |
 | `backlog_shadow_enabled` | `true` | §6 — #315's shared-backlog counterfactual, record-only |
 | `score_w_tps` | `0.35` | §5 |

@@ -1,4 +1,5 @@
-"""A client that vanishes is cancelled out of the queue (#169) and out of the attempt (#322).
+"""A client that vanishes is cancelled out of the queue (#169) and out of the attempt (#322),
+and its hang-up inside the warm gate's wait is attributed to it rather than to the engine (#361).
 
 The B4a lesson (#156): under overload the router kept tens of thousands of queue
 entries for clients that had already gone — queue capacity and warm-up effort spent on
@@ -24,6 +25,16 @@ callers who had already timed out. So this file also covers:
   state is reached today — no client to poll — and must never read as a disconnect;
 - the two switches being independent: with only the queued one off, a vanished waiter is still
   granted its slot and then abandoned a poll later.
+
+**#361** covers the third phase, which neither switch watches: the warm-handoff gate's wait (#103)
+runs *after* the slot grant and *before* the engine call, so #322's poller is not running across it.
+A caller that hangs up during it leaves the row behind — and on 2026-11-05 `2080ti` that row was a
+`502 warm_probe_failed` charging a 5xx to a machine that had only been warming (`warm_gate_ms`
+180 052, the client gone sixty seconds earlier). The tests below pin the correction: the row is the
+caller's own class with the machine and its gate window kept, the wait itself still runs to
+`warm_probe_timeout_s` because #360 holds the question of whether it should end early, and the
+attribution is not governed by #322's kill switch — that switch decides whether the watch *acts*,
+not which class a departed caller's row gets.
 """
 from __future__ import annotations
 
@@ -34,6 +45,7 @@ import os
 import socket
 import time
 import uuid
+from datetime import timedelta
 
 import httpx
 import pytest
@@ -56,7 +68,9 @@ from llm_router.models import (
     Server,
     ShareScope,
     User,
+    utcnow,
 )
+from llm_router.monitor import analytics
 from llm_router.proxy.discovery import discover_server
 from llm_router.proxy.errors import OpenAIAPIError
 from llm_router.routing.log_writer import flush_logs
@@ -64,7 +78,8 @@ from llm_router.routing.metrics import metrics_registry
 from llm_router.routing.scheduler import acquire_slot, scheduler_registry
 from llm_router.security import hash_password
 
-# Long set (#354): 16.4 s measured — each test pays real argon2 hashes and waits on real router timers.
+# Long set (#354): 26.3 s measured — each test pays real argon2 hashes and waits on real router timers
+# (the #361 pair waits out a whole `warm_probe_timeout_s`, which is the point of them).
 pytestmark = pytest.mark.slow
 
 
@@ -148,13 +163,19 @@ async def _create_key(user_id: int) -> str:
 
 
 async def _create_server(owner_id: int, engine_port: int, *, name: str,
-                         max_concurrent: int | None = None) -> int:
-    """A live direct server discovered from the mock engine (real routing shape)."""
+                         max_concurrent: int | None = None,
+                         single_model_mode: bool = False) -> int:
+    """A live direct server discovered from the mock engine (real routing shape).
+
+    `single_model_mode=True` makes it a one-resident-model host, which is what puts the warm
+    handoff gate (#103) on the request path — the phase #361 is about.
+    """
     factory = get_session_factory()
     async with factory() as session:
         server = Server(
             owner_id=owner_id, name=name, connect_mode=ConnectMode.direct,
             engine_url=f"http://127.0.0.1:{engine_port}", share_scope=ShareScope.all,
+            single_model_mode=single_model_mode,
             **({"max_concurrent": max_concurrent} if max_concurrent else {}),
         )
         session.add(server)
@@ -199,6 +220,37 @@ def _make_engine(model: str, slow_s: float,
             hits["asked"] += 1
         if slow_s:
             await asyncio.sleep(slow_s)
+        return {
+            "id": "chatcmpl-1", "object": "chat.completion", "model": body.get("model"),
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"},
+                         "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        }
+
+    return app
+
+
+def _make_never_engine(model: str, hits: dict[str, int]) -> FastAPI:
+    """An opaque one-resident-model engine that advertises `model` and then **never answers** a
+    completion: every completion request sleeps past the router's probe timeout. That is the
+    `2080ti` shape from #361's run — a JIT engine carrying a load that outlives the caller's own
+    timeout, so the warm gate's wait, not the generation, is what holds the slot.
+
+    The sleep is 4 s: longer than the 3 s `warm_probe_timeout_s` these tests set (so the router's
+    probe genuinely times out) and short enough that `_shutdown`'s 5 s bound still drains the
+    engine cleanly. `hits` counts what the engine was asked, so a test can say the gate probed once.
+    """
+    app = FastAPI(openapi_version=None)
+
+    @app.get("/v1/models")
+    async def _models():
+        return {"object": "list", "data": [{"id": model, "object": "model", "owned_by": "mock"}]}
+
+    @app.post("/v1/chat/completions")
+    async def _chat(request: Request):
+        body = await request.json()
+        hits["asked"] += 1
+        await asyncio.sleep(4.0)
         return {
             "id": "chatcmpl-1", "object": "chat.completion", "model": body.get("model"),
             "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"},
@@ -491,6 +543,115 @@ async def test_kill_switch_lets_an_abandoned_dispatch_run_on():
     assert hits["asked"] == 1
     rows = await _log_rows(model)
     assert _shape(rows) == [(200, None, True)], _shape(rows)
+
+
+# --------------------------------------------------------------------------- #361: the warm gate's wait
+async def test_abandoning_the_warm_gate_is_the_caller_not_the_engine():
+    """#361: the gate's wait is the one long await neither disconnect switch watches, and its row
+    used to blame the engine.
+
+    One request on a `single_model_mode` server whose engine advertises the model and then never
+    answers a completion — the `2080ti` shape from #361's run, where the caller gave up at 120 s and
+    the router answered `502 warm_probe_failed` sixty seconds after nobody was listening, at
+    `warm_gate_ms` 180 052. Here the client vanishes while the gate is still probing, and what the
+    ledger must say is: the **caller** ended this attempt, on **that** machine, having spent that
+    machine's whole gate window. The wait is deliberately *not* cut short — #360 holds the question
+    of whether the gate should hand its slot back — so `active` only reaches 0 when the probe times
+    out, and that wait is what makes the assertion below a measurement rather than a hope.
+    """
+    uid = uuid.uuid4().hex[:8]
+    model = f"cg-{uid}"
+    hits: dict[str, int] = {"asked": 0}
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(_make_never_engine(model, hits), engine_port)
+    router = await _start(router_app, router_port)
+    try:
+        admin_id = await _seed_admin()
+        key = await _create_key(admin_id)
+        server_id = await _create_server(admin_id, engine_port, name=f"cg-srv-{uid}",
+                                         max_concurrent=1, single_model_mode=True)
+        with _settings(warm_probe_timeout_s=3.0):
+            sock = _raw_queued_request(router_port, key, model)
+            # The slot is granted, and the gate holds it while it probes: `active` 1 is the gate
+            # running, not the engine serving.
+            await _wait_sched(server_id, lambda s: s.active == 1)
+            sock.close()  # the caller hangs up inside the gate's wait
+            # #361 does not stop the wait, so the slot returns only when the probe times out (~3 s).
+            # Waiting for the release also lets the walk finish and its rows land.
+            await _wait_sched(server_id, lambda s: s.active == 0, max_wait_s=20.0)
+    finally:
+        await _shutdown(engine, router)
+
+    assert hits["asked"] == 1, f"the departed caller cost the engine more than one probe: {hits}"
+    rows = await _log_rows(model)
+    # The caller's own class, attributed to the machine it held, plus the `model_warming` refusal the
+    # walk answers with (#133's null-server row). No `502 warm_probe_failed` anywhere.
+    assert sorted(_shape(rows)) == [
+        (499, CLIENT_CANCELLED, True), (503, "model_warming", False),
+    ], _shape(rows)
+    cancel = next(r for r in rows if r.status == 499)
+    assert cancel.server_id == server_id, "the machine that was held is still named (#321's rule)"
+    assert cancel.warm_gate_ms is not None and cancel.warm_gate_ms >= 2_000, (
+        f"the gate's window must survive the reclassification: {cancel.warm_gate_ms}")
+    assert cancel.latency_ms is not None and cancel.latency_ms >= 2_000, cancel.latency_ms
+    assert cancel.queue_wait_ms is not None and cancel.queue_wait_ms < 1_000, cancel.queue_wait_ms
+    assert not [r for r in rows if r.error_class == "warm_probe_failed"], _shape(rows)
+    assert metrics_registry.peek(server_id) is None, (
+        "a warming engine is not a failing engine: no EWMA sample, no outcome, no demotion")
+
+    # The two read surfaces, in the directions #361 needs: out of the fault view, still on the
+    # Requests page. `usage_by_server`'s `errors` column is `_FAULT_FLAG` (#234/#322), and
+    # `recent_requests` is the listing behind that page.
+    since = utcnow() - timedelta(minutes=5)
+    factory = get_session_factory()
+    async with factory() as session:
+        servers = await analytics.usage_by_server(session, since=since, limit=200)
+        listed = await analytics.recent_requests(
+            session, since=since, user_id=None, limit=200, errors_only=True
+        )
+    mine = next((row for row in servers if row["server_id"] == server_id), None)
+    assert mine is not None and mine["count"] == 1 and mine["errors"] == 0, mine
+    shown = [row for row in listed if row["model"] == model and row["server_id"] == server_id]
+    assert [(row["status"], row["error_class"]) for row in shown] == [
+        (499, CLIENT_CANCELLED)], shown
+    assert shown[0]["warm_gate_ms"] is not None, shown[0]
+
+
+async def test_the_gate_row_is_not_governed_by_the_dispatch_switch():
+    """#361's classification is a fact about who left, not an act of cancellation, so #322's kill
+    switch must not resurrect the row that blamed the engine.
+
+    `cancel_inflight_on_disconnect=False` is the pre-#322 state for the dispatched call — nothing
+    polls, nothing closes, the attempt runs to the engine's answer. The gate's wait was never watched
+    either way, so with the switch off the abandoned gate still reads `499 client_cancelled`: an
+    operator turning the watch off gets the old *behaviour*, never the old *lie*.
+    """
+    uid = uuid.uuid4().hex[:8]
+    model = f"cgs-{uid}"
+    hits: dict[str, int] = {"asked": 0}
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(_make_never_engine(model, hits), engine_port)
+    router = await _start(router_app, router_port)
+    try:
+        admin_id = await _seed_admin()
+        key = await _create_key(admin_id)
+        server_id = await _create_server(admin_id, engine_port, name=f"cgs-srv-{uid}",
+                                         max_concurrent=1, single_model_mode=True)
+        with _settings(cancel_inflight_on_disconnect=False, warm_probe_timeout_s=3.0):
+            sock = _raw_queued_request(router_port, key, model)
+            await _wait_sched(server_id, lambda s: s.active == 1)
+            sock.close()
+            await _wait_sched(server_id, lambda s: s.active == 0, max_wait_s=20.0)
+    finally:
+        await _shutdown(engine, router)
+
+    assert hits["asked"] == 1
+    rows = await _log_rows(model)
+    assert sorted(_shape(rows)) == [
+        (499, CLIENT_CANCELLED, True), (503, "model_warming", False),
+    ], _shape(rows)
+    assert metrics_registry.peek(server_id) is None, (
+        "the switch governs the watch, not the attribution: the machine is still not charged")
 
 
 # --------------------------------------------------------------------------- queue mechanics
