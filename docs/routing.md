@@ -285,7 +285,14 @@ Ollama's `/api/ps`), the router reads it, cached for `warm_state_cache_s` (`2`) 
 queue of arrivals cannot turn admission into a GET storm. `loaded` → admit. `loading` → **wait it
 out** for `warm_wait_timeout_s` (`120`, #312 raised it from 60 because a real load is longer than the
 queue wait), polling until resident; an expired wait records a load failure (§below) rather than
-guessing.
+guessing. **Two records come out of that read, on purpose (#366).** The cache above is the gate's
+promise — fresh enough to admit traffic without asking again — so only a read taken for an admission may
+write it. The other record is the plain residency fact, and the discovery cycle's read writes that one
+too: it already happens every `health_check_interval_s` (`60`) at no extra cost on the wire, and what the
+engine said about what it holds is a better answer than no answer. Without that second record a machine
+nobody had routed to for a while looked empty to #333's guard, which is how a swap got past the cap
+(§7 item 3). A read that left the engine before a correction the router made itself — a swap, an instant
+refusal — is dropped rather than recorded (#226), and the next cycle's read wins.
 
 **Tier 2 — probe.** An opaque engine gets an internal 1-token request on the target path, on the same
 wire as the client's request (#163); on a JIT engine that probe *is* the load (`warm_probe_timeout_s`
@@ -328,6 +335,14 @@ time, no probe, no engine round trip and no attempt row:
    swap — and both release when a waiter on that machine for that model has already waited at least as
    long as the router still intends to hold it (#333's starvation floor, read through #314's backlog).
    A load that evicts nothing is booked as a first load, not as a swap.
+   **What counts as resident** is the union of three facts, and all three have to be current for the cap
+   to mean anything (#366): this process's warm flags, the engine's own load-state answer, and the models
+   in flight on the scheduler. A guard that reads only expired memory decides there is no swap to bound
+   on a machine that is holding a model — measured on `7600` on 2026-11-06, where a 170 s quiet gap let
+   #334's idle pre-warm book a **5th swap inside a window capped at 4**. Serving a model also corrects
+   the cached native read for every model this swap pushed out, including the ones the engine had claimed
+   but this process had never proved warm: the rival set has to be the engine's current one in both
+   directions, or the guard refuses a load over a model that is already gone.
 4. **A proven-absent route** (#327/#330) — excluded at eligibility (§4), so it never reaches the walk.
 
 The gate itself runs **after** the slot is granted, and its window is `warm_gate_ms` on the row

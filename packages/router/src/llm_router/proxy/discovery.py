@@ -38,7 +38,7 @@ from ..models import (
     utcnow,
 )
 from ..notify import ServerStatusChanged, emit
-from ..routing.warmth import invalidate_server
+from ..routing.warmth import invalidate_server, note_native_residency
 from ..tunnel.registry import registry
 from .engine_enrich import enrich_models
 from .engine_fingerprint import fingerprint_engine
@@ -572,6 +572,11 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
         # OpenAI-compatible) yields None without touching the wire, so those servers pay nothing.
         load_states = await load_state_from(
             client, effective_engine, advertised_ids=advertised_ids, probe=probe)
+        # #366: hand the same answer to the warmth module. The read exists to keep `ServerModel.status`
+        # current, but #333's swap guard and #344's eviction shadow read warmth's residency cache, and
+        # that cache used to be filled only by an admission — so a machine nobody routed to looked like
+        # it held nothing, and a load that really was a swap paid no cap. Nothing new is asked here.
+        note_native_residency(server_id, load_states)
     except Exception as exc:  # transport offline / engine unreachable
         log.warning("discovery_failed", server_id=server_id, error=str(exc))
         return False

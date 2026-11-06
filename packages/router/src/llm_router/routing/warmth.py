@@ -120,8 +120,20 @@ _swap_refusals: dict[int, list[float]] = {}
 # answered). The rate guard's starvation floor reads it: #165's lesson is that a guard protecting a
 # cache must never turn into a refusal that hurts a real caller.
 _last_service: dict[int, float] = {}
-# server_id → (monotonic fetch time, native map or None when the engine is opaque).
+# server_id → (monotonic fetch time, native map or None when the engine is opaque). This is the
+# **gate's** cache: its timestamp is the promise that the map is fresh enough to admit traffic without
+# asking the engine again, so only a read taken for an admission decision may write it (#366).
 _native: dict[int, tuple[float, dict[str, str] | None]] = {}
+# server_id → (monotonic instant the engine answered, its load-state map). This is the **residency**
+# fact: what the machine holds, with no freshness promise attached, because asking "is something else
+# resident?" costs nothing and an old engine answer beats no engine answer. It is written by every read
+# the router makes — the admission path's (`_native_map`) and the discovery cycle's
+# (`note_native_residency`, #366) — and corrected by the same #226 inference as `_native`.
+_engine_states: dict[int, tuple[float, dict[str, str]]] = {}
+# server_id → monotonic instant of the last router-side correction of those reads (#366). A native read
+# that left the engine *before* a correction and lands after it must not put back a `LOADED` this
+# process has since proved false (#226), so the correction needs a timestamp of its own.
+_correction: dict[int, float] = {}
 _locks: dict[int, asyncio.Lock] = {}
 # server_id → asyncio.Lock: the engine-wide probe gate (#180). One warm-up probe per engine
 # may be in flight; arrivals probing other models wait behind it (warm_probe_wait_s).
@@ -148,39 +160,91 @@ def reset() -> None:
     _swap_refusals.clear()
     _last_service.clear()
     _native.clear()
+    _engine_states.clear()
+    _correction.clear()
     _locks.clear()  # locks bind to the loop they were created on; never reuse across tests
     _probe_gates.clear()
 
 
 def _forget_native(server_id: int, models: list[str]) -> None:
-    """Correct a cached native read for models the router *knows* are no longer resident (#226).
+    """Correct the router's native reads for models it *knows* are no longer resident (#226).
 
     A cached `LOADED` is the answer that admits real traffic past the gate without a fresh read.
     When the swap inference evicts a model (serving X on a single-model engine) or a Tier-3
     instant refusal demotes one, that cached claim predates the swap and is a lie — leaving it in
     place is how a request queued behind a load got its drain grant dispatched straight into the
     swap window (the load-average-81 500 this ticket reproduces). Only models the router itself
-    observed leaving the engine are rewritten; the entry's fetch time is untouched, so the
+    observed leaving the engine are rewritten; the gate cache's fetch time is untouched, so the
     engine's next real read still arrives on the `warm_state_cache_s` schedule.
+
+    Both records are corrected (#366): the gate's freshness cache *and* the residency fact, because
+    a rival that has been pushed out must stop counting for the swap guard as well as stop admitting
+    traffic. The correction is stamped so a read that left the engine earlier and lands later cannot
+    put the pushed-out model back (`note_native_residency` below).
     """
+    if not models:
+        return
+    _correction[server_id] = time.monotonic()
     entry = _native.get(server_id)
-    if entry is None or entry[1] is None:
-        return  # opaque engine: no native map to correct
-    fetched, states = entry
-    _native[server_id] = (
-        fetched,
-        {m: (NOT_LOADED if m in models else s) for m, s in states.items()},
-    )
+    if entry is not None and entry[1] is not None:
+        fetched, states = entry
+        _native[server_id] = (
+            fetched,
+            {m: (NOT_LOADED if m in models else s) for m, s in states.items()},
+        )
+    seen = _engine_states.get(server_id)
+    if seen is not None:
+        taken, states = seen
+        _engine_states[server_id] = (
+            taken,
+            {m: (NOT_LOADED if m in models else s) for m, s in states.items()},
+        )
+
+
+def note_native_residency(server_id: int, states: dict[str, str] | None,
+                          *, observed_at: float | None = None) -> None:
+    """Record what the engine says it holds, from a read the caller already made (#366).
+
+    Residency used to be learnable only from an admission: `_native_map` was the sole writer of the
+    native read, and a machine nobody routed to therefore had no engine fact at all — after
+    `warm_valid_s` of quiet #333's guard concluded there was nothing to evict, a load that really was a
+    swap paid no cap, and #344's eviction shadow recorded "not evaluated" on a machine that was holding
+    a model. Measured on `7600` on 2026-11-06: four swaps booked, 170 s of quiet, then #334's pre-warm
+    made a **5th swap inside a window capped at 4** while the engine had been naming its resident model
+    on every health cycle.
+
+    The discovery cycle already makes that read — one request per server per `health_check_interval_s`,
+    for every family that publishes load state (#227 rules 1 and 2) — so this costs nothing on the wire
+    and adds no round trip to admission. It deliberately does **not** fill the gate's cache: that
+    cache's timestamp is the promise that a map is fresh enough to admit traffic unprobed, and a
+    60-second-old answer must not buy that promise (#226's lie is exactly a trusted `LOADED` that is
+    stale). The gate still reads the engine on `warm_state_cache_s` of its own cadence.
+
+    A read that predates a router correction is dropped rather than recorded (#226's rule): the next
+    cycle's read is newer and wins, so a wrong turn costs one interval rather than a resident model that
+    is already gone. An engine that publishes nothing yields None and nothing is learned: an opaque
+    engine's residency stays this module's own inference instead of a guess invented here (#66).
+    """
+    if states is None:
+        return
+    taken = time.monotonic() if observed_at is None else observed_at
+    corrected = _correction.get(server_id)
+    if corrected is not None and corrected > taken:
+        log.debug("native_residency_stale", server_id=server_id, models=len(states),
+                  corrected_after_s=round(corrected - taken, 3))
+        return
+    _engine_states[server_id] = (taken, states)
 
 
 def _native_resident_rivals(server_id: int, model: str) -> list[str]:
-    """Models the cached native read claims are resident besides `model` (#333).
+    """Models the engine itself reported resident besides `model` (#333).
 
-    The cached map only: this is read on the admission path, where a fresh engine round trip is not
-    affordable, and it reports nothing the engine did not report itself (#66).
+    Read from the residency record, which is synchronous and holds nothing the engine did not report
+    (#66): a fresh engine round trip is not affordable on the admission path, and an old engine answer
+    is still a better answer than no engine answer.
     """
-    entry = _native.get(server_id)
-    if entry is None or entry[1] is None:
+    entry = _engine_states.get(server_id)
+    if entry is None:
         return []
     return [m for m, state in entry[1].items() if state == LOADED and m != model]
 
@@ -192,9 +256,9 @@ def _resident_rivals(server_id: int, model: str) -> list[str]:
     whether the thrash guards bind at all — the ticket's rule that a machine with room must not pay a
     tax on engines that can take the model without a swap. Three sources, because the router learns
     residency three ways and on a given engine only one of them may know: the warm map (what this
-    process has proven), the cached native read (what the engine itself reported), and the
-    scheduler's in-flight models (what is being served right now, which is the one that knows during
-    a batch before any verdict has been written).
+    process has proven), the engine's own reported load state (whatever read produced it — an
+    admission's, or the discovery cycle's, #366), and the scheduler's in-flight models (what is being
+    served right now, which is the one that knows during a batch before any verdict has been written).
     """
     now = time.monotonic()
     rivals = {
@@ -219,8 +283,8 @@ def resident(server_id: int, model: str) -> bool:
     """
     if _warm.get((server_id, model), 0.0) > time.monotonic():
         return True
-    native = _native.get(server_id)
-    return native is not None and native[1] is not None and native[1].get(model) == LOADED
+    seen = _engine_states.get(server_id)
+    return seen is not None and seen[1].get(model) == LOADED
 
 
 def resident_rivals(server_id: int, model: str) -> list[str]:
@@ -281,8 +345,14 @@ def _confirm(server_id: int, model: str, single_model: bool) -> list[str]:
     evicted = [k[1] for k in _warm if k[0] == server_id and k[1] != model]
     for key in [k for k in _warm if k[0] == server_id and k[1] != model]:
         _warm.pop(key, None)
-    _forget_native(server_id, evicted)  # #226: the cached read must not contradict this
-    _note_swap(server_id, model, sorted(set(evicted) | set(engine_rivals)))
+    # #226's correction covers the engine's claims too, not only this process's warm flags (#366). A
+    # model the engine said `LOADED` and this process never proved warm was pushed out by this same
+    # swap; leaving it `LOADED` in the cache is how a residency read *after* the swap still named the
+    # old model — a rival that no longer exists, which the guard refuses a load over and #344 prices a
+    # eviction for. The router observed this departure, so it is exactly what the cache must not keep.
+    pushed_out = sorted(set(evicted) | set(engine_rivals))
+    _forget_native(server_id, pushed_out)
+    _note_swap(server_id, model, pushed_out)
     return evicted
 
 
@@ -384,10 +454,15 @@ def invalidate_server(server_id: int) -> None:
     for key in failed:
         _load_failed.pop(key, None)
     native = _native.pop(server_id, None)
-    if warm or cooldown or failed or native is not None:
+    # #366: the residency record goes with it. A rediscovered server, or an agent reconnecting, may
+    # have an engine behind it that restarted; a residency fact kept across that is a rival the guard
+    # would refuse a swap over, and it is the same lie #132 cleared the warm flags for.
+    residency = _engine_states.pop(server_id, None)
+    _correction.pop(server_id, None)
+    if warm or cooldown or failed or native is not None or residency is not None:
         log.info("warmth_invalidated", server_id=server_id, dropped_warm=len(warm),
                  dropped_cooldown=len(cooldown), dropped_load_failed=len(failed),
-                 dropped_native=native is not None)
+                 dropped_native=native is not None, dropped_residency=residency is not None)
     # #333's swap memories deliberately survive this call. A flap that only lost the network leaves
     # the engine holding the same model, and dropping the ping-pong hold there would restore the
     # thrash the guard exists to prevent on the first arrival after recovery. A real engine restart
@@ -587,6 +662,10 @@ async def _native_map(server: Server) -> dict[str, str] | None:
             states = await load_state_map(server)
             _native[server.id] = (time.monotonic(), states)
             if states is not None:
+                # The read is both a gate answer and an observation: the gate keeps its own freshness
+                # window, and the residency record takes the fact (#366) so a later admission that
+                # finds the gate cache still warm does not lose what the engine said.
+                note_native_residency(server.id, states)
                 await _publish_states(server.id, states)
         return states
 

@@ -1625,6 +1625,115 @@ def test_the_three_swap_settings_are_runtime_knobs_on_the_warm_card():
         assert key in warm_keys, key
 
 
+def test_the_swap_cap_sees_a_model_the_engine_still_holds_after_a_quiet_gap():
+    """#366: the guard decides with the engine's residency, not with memory aged out at `warm_valid_s`.
+
+    The shape measured on `7600` on 2026-11-06: four swaps booked inside the window, then 170 s of
+    quiet — long enough for the warm map to expire, short enough that all four swaps were still inside
+    `model_swap_cooldown_window_s`. #334's pre-warm then loaded a fifth model and the log line read
+    `swaps_in_window: 5` against a cap of 4, because `_resident_rivals` had found nothing: no warm flag,
+    no cached native read (only an admission fills that one), no in-flight model. The engine had been
+    answering `/api/v0/models` with its resident model on every health cycle the whole time.
+    """
+    warmth.reset()
+    scheduler_registry.clear()
+    server = _thrash_server(947)
+    try:
+        with _settings(model_swap_cooldown_s=0.0, model_swap_cooldown_max_swaps=2,
+                       model_swap_cooldown_window_s=300.0):
+            now = time.monotonic()
+            warmth._swap_times[server.id] = [now - 130.0, now - 60.0]   # the cap is reached
+            warmth._last_service[server.id] = now - 170.0               # quiet, but not a whole window
+            assert warmth.swap_guard_holds(server, "m3") == ("", 0), \
+                "today's blind spot: nothing resident in memory, so no swap to bound (#333 scope 4)"
+
+            warmth.note_native_residency(server.id, {"m1": LOADED, "m2": NOT_LOADED, "m3": NOT_LOADED})
+            assert warmth.resident_rivals(server.id, "m3") == ["m1"], \
+                "the engine's own answer is a rival the guard must see"
+            reason, wait_s = warmth.swap_guard_holds(server, "m3")
+            assert reason == "rate"
+            assert 1 <= wait_s <= 300, "the hint is when the oldest swap leaves the window"
+    finally:
+        warmth.reset()
+        scheduler_registry.clear()
+
+
+def test_a_native_read_taken_before_a_swap_does_not_resurrect_the_pushed_out_model():
+    """#226 still outranks #366: a health read that left the engine before the swap is dropped.
+
+    The correction stamp is what makes publishing the discovery read safe. `LOADED` in this cache is the
+    answer that admits real traffic past the gate without a fresh read, so a read that was in flight
+    while the machine swapped must not put the evicted model back — the lie is what the load-average-81
+    500 in #226 was. A newer read is the next cycle's, so declining the stale one costs an interval.
+    """
+    warmth.reset()
+    scheduler_registry.clear()
+    server = _thrash_server(948)
+    try:
+        warmth.note_native_residency(server.id, {"a": LOADED, "b": NOT_LOADED})
+        assert warmth._native_resident_rivals(server.id, "b") == ["a"]
+        warmth._confirm(server.id, "b", True)            # serving b evicted a, and corrected the cache
+        assert warmth._native_resident_rivals(server.id, "b") == []
+
+        stale = time.monotonic() - 5.0                   # the request left the engine before the swap
+        warmth.note_native_residency(server.id, {"a": LOADED, "b": NOT_LOADED}, observed_at=stale)
+        assert warmth._native_resident_rivals(server.id, "b") == [], \
+            "a read older than the router's own correction cannot overwrite it"
+
+        warmth.note_native_residency(server.id, {"a": LOADED, "b": NOT_LOADED},
+                                     observed_at=time.monotonic())
+        assert warmth._native_resident_rivals(server.id, "b") == ["a"], \
+            "a newer read wins: the engine reloaded a, and the guard should see that"
+    finally:
+        warmth.reset()
+        scheduler_registry.clear()
+
+
+def test_an_opaque_engine_teaches_no_residency():
+    """#66: an engine that publishes no load state teaches the guard nothing (#333 scope 4 kept)."""
+    warmth.reset()
+    scheduler_registry.clear()
+    server = _thrash_server(949)
+    try:
+        with _settings(model_swap_cooldown_max_swaps=1, model_swap_cooldown_window_s=300.0):
+            now = time.monotonic()
+            warmth._swap_times[server.id] = [now - 10.0]
+            warmth._last_service[server.id] = now
+            warmth.note_native_residency(server.id, None)   # the discovery read for vLLM, oMLX, hosted
+            assert warmth.resident_rivals(server.id, "m2") == []
+            assert warmth.swap_guard_holds(server, "m2") == ("", 0)
+    finally:
+        warmth.reset()
+        scheduler_registry.clear()
+
+
+async def test_a_health_cycle_makes_the_resident_model_visible_without_traffic():
+    """The discovery read is what fills residency now (#366): a quiet machine is not an empty one.
+
+    Driven through the real cycle rather than the module's own dict, because the finding was that two
+    components read the same engine fact through different pipes: discovery wrote `ServerModel.status`
+    and warmth's residency cache stayed empty until someone routed to the machine. `warmth.reset()`
+    after boot stands in for `warm_valid_s` expiring with nobody asking.
+    """
+    uid = uuid.uuid4().hex[:8]
+    resident = f"quiet-resident-{uid}"
+    wanted = f"quiet-wanted-{uid}"
+    events: list[tuple[str, str, int]] = []
+    engine_app = _make_jit_engine(
+        {resident: 0.3, wanted: 0.3}, events, kind="lmstudio", initial_loaded={resident}
+    )
+    engine, router, _key, sid, client = await _boot(engine_app)
+    try:
+        warmth.reset()
+        assert warmth.resident_rivals(sid, wanted) == []  # the memory has aged out, nothing has arrived
+        assert await discover_server(sid)
+        assert warmth.resident_rivals(sid, wanted) == [resident], \
+            "the engine said which model it holds, and the guard must be able to see it"
+        assert not any(e[1] == "real" for e in events), "residency was read, not served into"
+    finally:
+        await _teardown(client, engine, router)
+
+
 def test_a_model_proven_resident_is_never_held_out_by_the_memory():
     """#312's rule again, on the new memory: the router's current fact outranks what it remembers."""
     warmth.reset()
