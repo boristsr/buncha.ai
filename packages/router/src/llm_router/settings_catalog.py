@@ -95,6 +95,12 @@ SETTING_LABELS: dict[str, str] = {
     "model_swap_cooldown_s": "Model-swap cooldown",
     "model_swap_cooldown_window_s": "Swap-rate window",
     "model_swap_cooldown_max_swaps": "Swap-rate cap",
+    # #334: the pre-warm's own three knobs plus its switch, on the warm card because the load it asks
+    # for is the same probe the guard runs.
+    "prewarm_enabled": "Idle-time pre-warm",
+    "prewarm_interval_s": "Pre-warm cadence",
+    "prewarm_window_s": "Pre-warm demand window",
+    "prewarm_max_warm_ms": "Pre-warm load cap",
     "failover_backoff_s": "Failover backoff",
     "request_log_retention_days": "Request log retention",
     # #293: the vault's window. Named apart from the request-log row because it is a different promise
@@ -259,6 +265,12 @@ ROUTING_HELP: dict[str, str] = {
     "model_swap_cooldown_s": "How long a model this router evicted from a single-model machine stays off that machine (#333). Going back to a just-evicted model is the thrash shape: two callers alternating between two models pay a load every turn and neither ever gets a warm answer. A request whose only home is that machine is refused 503 model_swap_cooldown with Retry-After before its slot is taken — no queue time, no warm-up probe, no engine round trip, no attempt row. A waiter that has already waited at least as long as the hold still gets its load, so the guard cannot starve a caller; 0 turns the ping-pong guard off, and turning the warm guard off turns this off with it.",
     "model_swap_cooldown_window_s": "How long a machine's swap-rate cap counts router-caused model swaps (#333). A load that evicts nothing is not a swap — an idle single-model engine bringing up its first model, and any host that really holds several models resident, pay no cap here.",
     "model_swap_cooldown_max_swaps": "How many router-caused model swaps one machine may make inside model_swap_cooldown_window_s (#333). Past the cap its candidates are refused 503 model_swap_cooldown carrying the seconds until the oldest swap leaves the window, which is the number a caller can act on. The default is a measured rate rather than a round number: the 2026-11-04 run this fleet calls healthy averaged one swap per ~225 s, so 4 per 300 s leaves that traffic alone and bounds the churn shape measured the same week — 99 swaps in 1 200 s on one 2-slot machine.",
+    # #334: the four sentences that say what a pre-warm spends, because a knob that loads a model for
+    # nobody is the one place this router asks an engine for work no client requested.
+    "prewarm_enabled": "Load the model the fleet uses most on a machine that is doing nothing else (#334), off by default. A pre-warm spends engine time for a request that has not arrived, so it happens only when the model has no waiters anywhere (#314's backlog reader) and that machine has no request in flight, nothing queued, no warm-up running and no load cooling off. The target is counted from the request log over the window below, restricted to models this machine can actually serve, and #165's conversation data is deliberately not consulted: a pre-warm that favoured one conversation would be a policy change on a different axis. A resident model is never pushed out — a machine holding a model that is in flight, pinned, wanted by a waiter or inside its residency window is declined, and a swap-shaped pre-warm is also declined by the model-swap cooldown above. Off, which is the shipped default, the router asks nothing of an engine on its own initiative.",
+    "prewarm_interval_s": "How often the router looks for an idle machine to pre-warm (#334). It changes only how often the same decision is re-asked, never the decision, and one pass warms at most a few machines so a fleet with many idle engines fills over several passes instead of putting every machine into a cold load at once — that shape is what leaves no machine able to answer if traffic arrives mid-pass.",
+    "prewarm_window_s": "How far back the request log is counted to decide which model is the most used one to pre-warm (#334). Counted on served attempts only, so a refusal or a route gap never ranks a model and the router's own pre-warm rows never rank their own model. Below a minute this stops being a window and becomes a snapshot of the last few requests, which pre-warms whatever happened to happen last; the lower bound is there for that reason.",
+    "prewarm_max_warm_ms": "The most a machine may be asked to spend loading a model for nobody (#334). The price is that exact server-and-model pair's own history: the median load window of real served loads for it inside the window above. A pair with no load history is unpriced and skipped rather than tried, because an unknown cost is not a cheap one — that is what keeps a first run from loading a 26 B model on a card that took 120 s last time someone asked. A machine whose measured loads exceed the cap is left alone.",
     "failover_backoff_s": "Pause before transparently retrying the next server after an upstream 5xx or connection failure, so failover never hammers an engine that is mid-swap or wedged. 0 disables the pause.",
     "request_log_retention_days": "How many days of request logs and server metrics to keep before the retention job prunes older rows.",
     # #293. The wording has to carry both halves of the promise in one line: that erasure is immediate
@@ -497,12 +509,15 @@ ROUTING_GROUPS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
         "warm", "Warm-handoff guard",
         "Single-model engines: keep client traffic out of the model-swap window (#103, #180, #181), "
         "and keep the router from making the engine swap so often that the swap costs more than the "
-        "work it serves (#333).",
+        "work it serves (#333). The idle-time pre-warm (#334) sits here too, because its load is the "
+        "same probe — it just runs while nothing is waiting, and it is off until an operator asks.",
         (
-            "warm_guard_enabled", "model_swap_cooldown_s", "model_swap_cooldown_window_s",
+            "warm_guard_enabled", "prewarm_enabled", "model_swap_cooldown_s",
+            "model_swap_cooldown_window_s",
             "model_swap_cooldown_max_swaps", "warm_state_cache_s", "warm_valid_s",
             "warm_probe_timeout_s", "warm_probe_wait_s", "warm_wait_timeout_s", "warm_cooldown_s",
             "warm_busy_cooldown_s", "warm_instant_failure_ms",
+            "prewarm_interval_s", "prewarm_window_s", "prewarm_max_warm_ms",
         ),
     ),
     (
@@ -563,9 +578,12 @@ ROUTING_GROUPS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
 ADVANCED_KEYS: frozenset[str] = frozenset({
     # The warm guard's timing model, all derived from soak runs (#103, #180, #181). Only the kill
     # switch `warm_guard_enabled` stays on the default page: turning the guard off must not need
-    # the reader to expand anything.
+    # the reader to expand anything. Same for #334's switch below — a pre-warm is off by default, and
+    # an operator who wants to stop one should not have to open a card to find the switch, while its
+    # cadence, window and price cap are tuning, not first-week knobs.
     "warm_state_cache_s", "warm_valid_s", "warm_probe_timeout_s", "warm_probe_wait_s",
     "warm_wait_timeout_s", "warm_cooldown_s", "warm_busy_cooldown_s", "warm_instant_failure_ms",
+    "prewarm_interval_s", "prewarm_window_s", "prewarm_max_warm_ms",
     # Scoring internals: researched weights, and a wrong value quietly changes server selection.
     # Virtual profiles ignore them entirely, which is the other reason they are not first-week
     # knobs.

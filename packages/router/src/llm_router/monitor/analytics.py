@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from datetime import UTC, datetime, timedelta
+from statistics import median
 from typing import Any, cast
 
 from sqlalchemy import ColumnElement, and_, case, func, or_
@@ -21,6 +22,7 @@ from ..admin.engine_policy import disable_label, disable_note
 from ..models import (
     AUTH_SOURCE_ANONYMOUS,
     CALLER_GONE_CLASSES,
+    ROUTER_OWNED_CLASSES,
     ClientKey,
     RequestLog,
     Server,
@@ -144,7 +146,8 @@ def parse_period_bound(value: str) -> datetime:
 
 
 def _window(
-    conds: list, since: datetime, user_id: int | None, until: datetime | None = None
+    conds: list, since: datetime, user_id: int | None, until: datetime | None = None,
+    *, include_router_work: bool = False,
 ) -> list:
     """The one time-and-scope filter every analytics read shares (#351).
 
@@ -155,10 +158,18 @@ def _window(
     The end is **exclusive**, so a period is the half-open interval `[since, until)`. Two periods
     that meet at one instant therefore tile: the hour a bar covers is exactly the rows it charted,
     and clicking the bar next to it does not count the row on that boundary twice.
+
+    `include_router_work` is #334's exception, and the default is the safer direction. A pre-warm row
+    is the router loading a model for a request nobody made, so counting it among "requests" would
+    report traffic no client caused — on an idling fleet that is not a rounding error but the majority
+    of the rows in the window. Only the row listing asks for them, because telling a pre-warm apart
+    from a served cold load is the reason the row exists.
     """
     conds.append(RequestLog.ts >= since)
     if until is not None:
         conds.append(RequestLog.ts < until)
+    if not include_router_work:
+        conds.append(_NOT_ROUTER_OWNED)
     if user_id is not None:
         # A viewer sees their own requests *plus* every request that landed on a server they
         # own, so a server owner gets the full picture of their servers. Admins (user_id=None)
@@ -171,7 +182,7 @@ def _window(
     return conds
 
 
-def _failed(conds: list) -> list:
+def _failed(conds: list, *, include_router_work: bool = False) -> list:
     """Add the failed-attempt predicate (#125): any logged row that did not answer with success.
 
     Engine-attempt failures set `error_class` on a server-attributed row, which is how a
@@ -186,8 +197,20 @@ def _failed(conds: list) -> list:
     This is the *did it fail* predicate, and it stays that way: the error-class listing and the
     refusal counts are built on it, and a route gap really is a failed attempt. The columns an
     operator judges a machine by use `_faults` instead (#234 below).
+
+    The one class it does not carry is the router's own work (#334): a pre-warm row records an
+    attempt nobody requested, so calling it a failed request — success or not — would put the
+    router's housekeeping in a fleet's failure count. It is excluded here rather than in each
+    aggregate, so no view can reintroduce it.
+
+    `include_router_work` is the exception `_window`'s matching flag needs: the row listing is the
+    one place a pre-warm belongs, and a pre-warm whose load *failed* is a fault on a real engine.
+    Omitting it there would hide a 502 that an operator has to be able to see, so the flag lets the
+    listing keep those rows while every aggregate — which never passes it — still cannot.
     """
     conds.append(or_(RequestLog.status >= 400, RequestLog.error_class.is_not(None)))
+    if not include_router_work:
+        conds.append(_NOT_ROUTER_OWNED)
     return conds
 
 
@@ -209,6 +232,31 @@ _NOT_GAP = or_(RequestLog.error_class.is_(None), RequestLog.error_class.not_in(G
 _NOT_CALLER_GONE = or_(
     RequestLog.error_class.is_(None), RequestLog.error_class.not_in(CALLER_GONE_CLASSES)
 )
+# #334: the router's own attempts are a fourth thing — not a served request, not a gap, not a
+# departure. A pre-warm row is the ledger saying "this machine spent N ms loading a model for a
+# request that has not arrived yet", and every predicate that answers *how much traffic* or *is this
+# engine failing* must not see it. `_window` excludes these rows from the aggregate reads and `_failed`
+# excludes them from the failure views, so the one place they surface is the row listing itself.
+_NOT_ROUTER_OWNED = or_(
+    RequestLog.error_class.is_(None), RequestLog.error_class.not_in(ROUTER_OWNED_CLASSES)
+)
+
+
+def _is_router_owned(error_class: str | None) -> bool:
+    """Python-side twin of `_NOT_ROUTER_OWNED` (#334)."""
+    return error_class in ROUTER_OWNED_CLASSES
+
+
+def is_router_work_row(log: RequestLog) -> bool:
+    """True when a ledger row is an attempt the router asked of itself (#334's idle-time pre-warm).
+
+    Read off the class, the same way `is_anonymous_row` reads its marker: a row with no key and no
+    account is either the router's own work or an old row nobody attributed, and only the class tells
+    those apart. The listing needs the difference — a pre-warm has no identity to withhold, so
+    rendering it as "another account ran this on my server" (#206) would name a stranger who does not
+    exist.
+    """
+    return log.error_class in ROUTER_OWNED_CLASSES
 
 
 def _is_gap(error_class: str | None) -> bool:
@@ -222,19 +270,21 @@ def _is_caller_gone(error_class: str | None) -> bool:
 
 
 def _is_fault(status: int, error_class: str | None) -> bool:
-    """Python-side twin of `_faults`: #125's failed row, minus #234's gap rows and #322's."""
+    """Python-side twin of `_faults`: #125's failed row, minus #234's gap rows, #322's, and #334's."""
     return (status >= 400 or error_class is not None) and not (
-        _is_gap(error_class) or _is_caller_gone(error_class)
+        _is_gap(error_class) or _is_caller_gone(error_class) or _is_router_owned(error_class)
     )
 
 
 def _faults(conds: list) -> list:
-    """Add the *fault* predicate (#234, #322): `_failed` minus the rows that say "no such route"
-    and the rows that say "the caller hung up" — neither answers whether a machine is failing."""
+    """Add the *fault* predicate (#234, #322, #334): `_failed` minus the rows that say "no such route",
+    the rows that say "the caller hung up", and the rows that say "the router asked itself".
+    """
     conds.append(and_(
         or_(RequestLog.status >= 400, RequestLog.error_class.is_not(None)),
         _NOT_GAP,
         _NOT_CALLER_GONE,
+        _NOT_ROUTER_OWNED,
     ))
     return conds
 
@@ -989,6 +1039,75 @@ def _mean(values: list[float]) -> float | None:
     return round(sum(vals) / len(vals), 1) if vals else None
 
 
+# --------------------------------------------------------------------------- #334's pre-warm readers
+# Two reads over the ledger for a decision the router makes about itself, off the request path and
+# once per pre-warm cadence. Both deliberately count only *served* attempts (`error_class IS NULL`):
+#
+# * Demand must be what clients actually ran. A refusal or a route gap is not evidence a model is
+#   popular, and #334's whole rule is that the target is measured rather than guessed.
+# * The two readers must not see the router's own pre-warm rows. Otherwise a load the router paid for
+#   reports itself as demand and as load history, and a model nobody asks for keeps earning its next
+#   pre-warm — a feedback loop wearing a measurement.
+
+_SERVED = and_(
+    RequestLog.server_id.is_not(None),
+    RequestLog.status < 400,
+    RequestLog.error_class.is_(None),
+)
+
+
+async def most_used_models(
+    db: AsyncSession, *, since: datetime, limit: int
+) -> list[tuple[str, int]]:
+    """The engine models the fleet actually served most inside `since` → `now`, newest first by count.
+
+    #334's demand input: a router-wide count and nothing else — no session history, no per-user
+    signal, no prediction. Counted on `model_resolved` rather than `model_requested` because the
+    answer must name the engine model a machine would load, and a virtual profile or alias is not
+    one. Ties break on the model id so a cadence ranks the same list twice rather than alternating.
+    """
+    rows = (
+        await db.exec(
+            select(RequestLog.model_resolved, func.count())
+            .where(_SERVED, RequestLog.ts >= since, RequestLog.model_resolved.is_not(None))
+            .group_by(RequestLog.model_resolved)
+            .order_by(func.count().desc(), RequestLog.model_resolved)
+            .limit(limit)
+        )
+    ).all()
+    return [(str(model), int(count)) for model, count in rows if model is not None]
+
+
+async def median_warm_gate_ms(
+    db: AsyncSession, *, server_id: int, model: str, since: datetime
+) -> int | None:
+    """What this (server, model) pair's own loads have cost it, as a median of `warm_gate_ms`.
+
+    The price #334 caps a pre-warm against. Read from served rows on this pair whose gate window was
+    non-zero — a zero means the model was already resident and says nothing about what a load costs —
+    so a pair this router has never loaded on request is `None`, meaning *unpriced* rather than free
+    (#66). A median, not a mean: one outlier load on a 26 B model must not make the pair look cheap
+    on average while its typical load is over the cap, and `monitor/thrash.py` prices the same column
+    the same way.
+    """
+    values = (
+        await db.exec(
+            select(RequestLog.warm_gate_ms).where(
+                _SERVED,
+                RequestLog.server_id == server_id,
+                RequestLog.model_resolved == model,
+                RequestLog.warm_gate_ms.is_not(None),
+                RequestLog.warm_gate_ms > 0,
+                RequestLog.ts >= since,
+            )
+        )
+    ).all()
+    gates = [int(v) for v in values if v is not None]
+    if not gates:
+        return None
+    return int(median(gates))
+
+
 # #216: a generation rate only means something when the sample actually produced text.
 # A one-token reply measures scheduling, not generation — 1 token in a 40 ms decode window reads
 # as 25 tok/s — and a load-test or probe run answers with exactly such replies, so a freshly probed
@@ -1627,6 +1746,13 @@ async def recent_requests(
     server owner "another user" ran on their engine when the true answer is that no credential was
     presented.
 
+    #334 is the other row with no identity: an idle-time pre-warm is the router asking its own engine
+    to load a model for nobody. It is `router_work` True, `masked` False, and carries
+    `error_class` `prewarm_load`, which is what distinguishes it from an old row nobody attributed
+    rather than leaving a server owner to read it as a stranger's request. Every aggregate view
+    excludes those rows (`_window`'s `include_router_work`), so they appear here and nowhere else:
+    counting the router's housekeeping as traffic would invent requests no client made.
+
     #352 adds the pin-displacement shadow's three columns (`flip_verdict`, `flip_pinned_server_id`,
     `flip_cost_ms`, plus the pinned machine's `flip_pinned_server_name`). The verdict and its price
     are the router's own decision and stay on a masked row; the machine the pin pointed at is the
@@ -1641,9 +1767,12 @@ async def recent_requests(
     which is most of the ledger. They are NULL on the rows where no question was asked: the switch
     off, not a single-model host, the wanted model already resident, nothing else resident, a machine
     this router has never queued on, or a refusal that is not about a swap."""
-    conds = _window([], since, user_id, until)
+    conds = _window([], since, user_id, until, include_router_work=True)
     if errors_only:
-        conds = _failed(conds)
+        # The listing is the one view that shows the router's own attempts (#334), and a pre-warm
+        # whose load failed is a fault on a real engine: hiding it here would leave a 502 on an
+        # operator's machine that no page admits happened.
+        conds = _failed(conds, include_router_work=True)
     if server_ids is not None:
         conds.append(RequestLog.server_id.in_(server_ids))
     stmt = (
@@ -1670,7 +1799,11 @@ async def recent_requests(
             uncached = log.prompt_tokens - cached
         # #206: another account's row keeps its timings and token counts — that is the server
         # owner's load picture — while the account and key behind it stay that account's own.
-        foreign = is_foreign_row(log.user_id, user_id)
+        # #334: the router's own pre-warm row is not a stranger's request either. It has no account
+        # to mask because there was none, so it is labelled the router's work rather than reported as
+        # someone who never connected — the same exception #208 makes for keyless traffic.
+        router_work = is_router_work_row(log)
+        foreign = is_foreign_row(log.user_id, user_id) and not router_work
         anonymous = is_anonymous_row(log)
         # #352: the machine a pin pointed at is part of the routing map of whoever made this
         # request, so on another account's row it is withheld like their key is (#206). A keyless
@@ -1685,6 +1818,10 @@ async def recent_requests(
             # #208: the marker is the only way to tell "nobody had a key" apart from an older row
             # the router never attributed. Such a row is nobody's identity, so it is never masked.
             "anonymous": anonymous, "auth_source": log.auth_source,
+            # #334: true when the router wrote this row about an attempt of its own, so a reader can
+            # tell a pre-warm from an unattributed request without reading the absent identities as a
+            # claim about who made it.
+            "router_work": router_work,
             "model": log.model_requested, "model_resolved": log.model_resolved,
             "server_id": log.server_id, "server_name": server_name,
             "status": log.status, "error_class": log.error_class,

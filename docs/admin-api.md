@@ -1566,7 +1566,7 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   "rate_limit_per_ip_unauth_per_min": 30}` in one write however the keys are ordered. The Settings
   page posts the same document to `POST /settings` and behaves the same way: one refused field flashes
   and saves no field. The whitelist is `RUNTIME_SETTINGS` (`settings_runtime.py`):
-  **93 of the 116 settings fields**, and
+  **97 of the 120 settings fields**, and
   `GET /settings` returns exactly that set, so it is also how you tell a runtime-editable key from a
   boot-only one. One of them is `ui_locale` (#353), the interface language this API's **pages** default
   to; it changes nothing about this JSON surface, which stays English, and neither do the docs —
@@ -1827,6 +1827,18 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   Every `requests` row also carries `auth_source`, the ledger's own marker for how the request
   authenticated: `"key"`, `"anonymous"`, or `null` on a row written before the column existed,
   which is neither answer.
+  A fourth kind has no credential either, because there was no caller: the idle-time pre-warm
+  (#334) is the router loading a model on a machine that is doing nothing else, and it writes its
+  own row with `error_class="prewarm_load"`, `router_work: true`, `masked: false` and its identity
+  columns null. `router_work` is what tells that row apart from an old row nobody attributed rather
+  than leaving a server owner to read it as a stranger's request, and like a gap or a refusal its
+  timings are a fact about the viewer's own engine, so nothing is withheld. Every **aggregate**
+  excludes these rows — `summary`, `usage_by_model`, `errors_by_class`, the charts — because the
+  router's housekeeping is not traffic some client caused, and on a fleet that idles for an hour it
+  would otherwise be the majority of the rows in the window. The row listing is the one view that
+  keeps them, including a pre-warm whose load failed: a 502 the router caused on an operator's
+  machine has to be readable somewhere. Such a row is also neither demand nor load history for the
+  next pre-warm, so the loop cannot price or rank its own work (#66).
 - Every `requests` row reports three **consecutive** timing columns per engine attempt, so a client's
   wall time is attributable rather than partly unexplained (#211): `queue_wait_ms` (waiting for a slot),
   `warm_gate_ms` (the warm-handoff gate, #103 — milliseconds between the slot grant and dispatching to

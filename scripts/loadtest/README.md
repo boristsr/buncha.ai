@@ -1084,6 +1084,28 @@ name that merely starts with `/docs`.
 - **`secprobe`** — not load: is any path on this deployment serving a config file, or leaking a path in
   an error? Watch the `findings:` block and the `RESULT:` line, and keep `--json-out` with the run.
 
+### Measuring an idle-time pre-warm (#334) needs the run to *stop* asking
+
+`prewarm_enabled` (#334) loads the most-used model on a machine that is doing nothing else, so a load
+client cannot observe it while it is also keeping every machine busy: the pass declines a machine with
+a request in flight or anything queued, and declines a model with a waiter anywhere. The recipe is a
+**quiet window**, not a quieter rate:
+
+```bash
+uv run python -m scripts.loadtest soak --filter <family> --concurrency 2 --delay 2 \
+  --duration 600 --key-file /tmp/lr_key.txt
+```
+
+`--delay` is the rate limiter, and a two-second gap between two-worker requests leaves machines idle
+between them — that idle instant is what the pre-warm looks for. Read the result on the router's side,
+not the client's: the client's report never sees a pre-warm (it issued no such request), while the
+ledger holds one `error_class="prewarm_load"` row per engine ask, visible on the Requests page and in
+`GET /admin/api/v1/analytics/requests` (`router_work: true`), and excluded from every traffic
+aggregate. `batchsoak --pool-phase` is the opposite shape on purpose: one model resident per shared
+phase keeps the model gate open, so a pre-warm finds nothing cold to warm and writes no rows — which is
+the correct answer for a machine already doing its job. Revoke the throwaway key afterwards, and leave
+the switch off on a fleet you do not own: a pre-warm spends engine time for a request nobody made.
+
 ## Relationship to the admin API
 
 This tool exercises the **proxy** surface (`/v1/...`, client-key auth). It does **not** call the

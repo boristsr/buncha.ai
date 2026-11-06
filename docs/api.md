@@ -640,6 +640,23 @@ waited as long as the hold still has to run (read through #314's backlog reader)
 way once the machine has served nothing for a whole window. `warm_guard_enabled: false` switches this
 off with the rest of the gate — that switch means "route exactly as before #103", which is not a
 sentence that includes a new refusal class.
+The same probe runs in a fourth shape, on the **router's own initiative** (#334, `prewarm_enabled`,
+off by default): on a cadence (`prewarm_interval_s`) it looks for a single-model machine that is doing
+nothing else — nothing in flight, nothing queued, no warm-up running, no load cooling off — and asks it
+to load the model the fleet actually served most inside `prewarm_window_s`. Nothing a client waits for
+is involved: the machine is entered with a non-blocking slot grab only, so a pre-warm never queues, and
+if no slot is free at that instant it simply declines. It is declined whenever the target has a waiter
+anywhere (that is `model_warming`'s reactive path, not a pre-warm), whenever the machine's resident
+model is pinned, wanted by a waiter, or itself in this pass's demand ranking, and whenever #333's
+cooldown would refuse the same swap. The load is also **priced** before it is paid for: the median
+`warm_gate_ms` this exact server-and-model pair measured on real served loads inside the window,
+skipped when that history is empty or above `prewarm_max_warm_ms` — an unknown cost is not a cheap one.
+A pass warms at most a few machines, and never a model this router already believes is resident, so a
+fleet with many idle engines fills over several cadences instead of putting every machine into a cold
+load at once. Conversation data (#165) is not consulted, so a pre-warm cannot favour one client over
+another. The attempt writes its own ledger row (`error_class="prewarm_load"`, `router_work`), excluded
+from every traffic aggregate; `prewarm_enabled: true` and `warm_guard_enabled: false` together do
+nothing, because the load *is* the gate's probe.
 A request whose **client disconnects while it is still queued** is cancelled at once (#169):
 the queue slot frees for connected waiters and the requestlog records `499 client_cancelled`
 (null-server refusal row, no engine attempt). Since **#322** the same watch continues **over the

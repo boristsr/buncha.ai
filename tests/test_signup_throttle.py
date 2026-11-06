@@ -526,9 +526,10 @@ def test_the_documented_rules_match_the_code():
                    if line.startswith("| `LLM_ROUTER_SIGNUP_IP_LIMIT_PER_MIN`"))
     assert "`6`" in env_row and "#290" in env_row
     # The signpost sentence, restated (#290 added no field; #352's two shadow knobs moved the pair
-    # from (112, 89) to (114, 91), #353's interface language to (115, 92) and #344's eviction shadow
-    # to (116, 93), which is what `test_docs_currency.py` derives).
-    assert "Of the 116 settings fields, 93 are runtime-editable" in deployment
+    # from (112, 89) to (114, 91), #353's interface language to (115, 92), #344's eviction shadow to
+    # (116, 93) and #334's pre-warm switch with its three tuning knobs to (120, 97), which is what
+    # `test_docs_currency.py` derives).
+    assert "Of the 120 settings fields, 97 are runtime-editable" in deployment
 
     admin_api = (root / "docs" / "admin-api.md").read_text()
     assert "signup_ip_limit_per_min" in admin_api

@@ -576,6 +576,23 @@ CLIENT_CANCELLED = "client_cancelled"
 CALLER_GONE_CLASSES = frozenset({CLIENT_CANCELLED})
 
 
+# The ledger's vocabulary for a row the router wrote about **its own** attempt (#334): an idle-time
+# pre-warm asks an engine to load a model for a request that has not arrived, with no client and no
+# key behind it. `prewarm_load` is what makes that row readable as what it is — a load the router
+# paid for out of its own budget, timed like any other attempt — instead of a served request that
+# happened to have no identity.
+#
+# These rows are out of `_failed` and `_faults` (`monitor/analytics`), and out of every aggregate that
+# counts requests, for a reason distinct from the two exclusions above: a caller-gone row really was a
+# request that failed, and a gap row really was an attempt that was refused — a pre-warm row is neither.
+# It is not a request anyone made, so folding it into "requests per minute" or a server's error column
+# would report traffic that no client caused and blame an engine for a load it was asked to do. The row
+# still stays in the listing (`recent_requests`), which is the whole point of writing it: a report must
+# be able to tell a pre-warm apart from a served cold load on the same machine.
+PREWARM_LOAD = "prewarm_load"
+ROUTER_OWNED_CLASSES = frozenset({PREWARM_LOAD})
+
+
 class RequestLog(SQLModel, table=True):
     __table_args__ = (
         Index("ix_requestlog_ts", "ts"),

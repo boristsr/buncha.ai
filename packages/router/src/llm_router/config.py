@@ -499,6 +499,36 @@ class Settings(BaseSettings):
     # pathological shape and leave that run untouched. They are settings, not policy.
     model_swap_cooldown_window_s: float = 300.0
     model_swap_cooldown_max_swaps: int = 4
+    # Idle-time pre-warm (#334): while a model has waiters, its load happens because a waiter is
+    # standing there (#312's rules 2 and 3). A load paid for a model with **no** waiters is allowed
+    # only when a machine is doing nothing else, and then it targets the model the fleet actually
+    # used most inside the window below. The maintainer's answer on #313 is the whole rule —
+    # *"pre-warming should never be needed under active queue conditions, but yes you can pre warm a
+    # server based on most used model when the queue is empty"* — so the trigger is emptiness read
+    # from #314's backlog, never inferred, and the engine time is spent for a request that has not
+    # arrived. That is why this ships **off**: everywhere else this router refuses to guess
+    # (#64's "never guess", #317's tier rule, #319's trust boundary), and a pre-warm is the one place
+    # it deliberately spends someone's GPU for nobody. The first deployment that wants it is a fleet
+    # with idle machines and one stable popular model. It also needs `warm_guard_enabled` on, because
+    # the load itself is the warm gate's probe; with the guard off nothing is asked of an engine.
+    prewarm_enabled: bool = False
+    # How often the loop wakes to look for an idle machine. Deliberately not a knob that changes the
+    # decision — only how often the same decision is re-asked. Each pass may load at most a few
+    # machines (bounded in `routing/prewarm.py`), so a fleet with many idle machines warms over
+    # several passes rather than putting every engine into a cold load at once.
+    prewarm_interval_s: float = 30.0
+    # The demand window: how far back the request log is counted to decide which model is "most
+    # used". One hour matches the shape of the fleets this is for — a service whose popular model
+    # changes over a working day, not over a request. A longer window drags an old model's traffic
+    # into the ranking; a shorter one follows a burst and pre-warms whatever just happened.
+    prewarm_window_s: float = 3600.0
+    # The price cap: a pre-warm is allowed only when this machine's own history says a load of that
+    # model costs no more than this. Read as the median `warm_gate_ms` of real served loads for the
+    # exact (server, model) pair, so `2080ti`'s measured ~6 s gate passes and a 26 B model's 120 s
+    # load does not. A pair with no load history is **unpriced** and is skipped rather than tried:
+    # an unknown cost is not a cheap one (#66), which is what keeps a first run from loading whatever
+    # it happens to have advertised.
+    prewarm_max_warm_ms: int = 30_000
     # Failover backoff (#104): pause before transparently retrying the next candidate after
     # an upstream 5xx / transport failure, so a retry never hammers a mid-swap engine.
     # 0 disables the pause.

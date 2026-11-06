@@ -48,6 +48,7 @@ from .proxy.protocols import ANTHROPIC
 from .routing.log_writer import flush_logs, init_log_queue, log_writer_loop
 from .routing.metrics import metrics_snapshot_loop
 from .routing.pins import pin_table
+from .routing.prewarm import prewarm_loop
 from .schema_gate import ensure_schema
 from .security_headers import SecurityHeaders
 from .settings_runtime import load_runtime_settings
@@ -167,6 +168,9 @@ async def lifespan(app: FastAPI):
     # reports a key id this process cannot read. Its first pass runs at startup, which is what
     # decouples rows written before the split from the session secret.
     key_task = asyncio.create_task(engine_key_migration_loop())
+    # Idle-time pre-warm (#334): warms the fleet's most-used model on a machine that is doing nothing
+    # else. Off by default, and a pass asks nothing of an engine until an operator turns it on.
+    prewarm_task = asyncio.create_task(prewarm_loop())
 
     _state["ready"] = True
     log.info("startup_complete", data_dir=str(settings.data_dir))
@@ -179,7 +183,11 @@ async def lifespan(app: FastAPI):
     retention_task.cancel()
     notify_task.cancel()
     key_task.cancel()
-    for task in (health_task, metrics_task, log_task, retention_task, notify_task, key_task):
+    # Cancelled before the log writer is drained, so a load abandoned mid-window still records its
+    # `prewarm_load` row (#334 scope 7) rather than vanishing with the task.
+    prewarm_task.cancel()
+    for task in (health_task, metrics_task, log_task, retention_task, notify_task, key_task,
+                 prewarm_task):
         try:
             await task
         except asyncio.CancelledError:

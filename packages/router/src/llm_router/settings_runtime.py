@@ -128,6 +128,14 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     "model_swap_cooldown_s": (float, 0.0, 3600.0),
     "model_swap_cooldown_window_s": (float, 1.0, 3600.0),
     "model_swap_cooldown_max_swaps": (int, 1, 1000),
+    # Idle-time pre-warm (#334), read per pass of the background loop rather than per request: an edit
+    # takes effect on the next wake-up, and `prewarm_enabled` off means the loop asks nothing at all.
+    # The window's lower bound is a minute because the count below is a *window*, not a rate: a
+    # shorter span is a snapshot of the last few requests, and pre-warming on that is following noise.
+    "prewarm_enabled": (bool, None, None),  # #334 kill switch, read per pass
+    "prewarm_interval_s": (float, 1.0, 3600.0),
+    "prewarm_window_s": (float, 60.0, 86_400.0),
+    "prewarm_max_warm_ms": (int, 1_000, 600_000),
     "failover_backoff_s": (float, 0.0, 30.0),
     "request_log_retention_days": (int, 1, 3650),
     # #293: `0` disables the vault (erasure stays immediate), and the ceiling is the ticket's rule

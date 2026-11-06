@@ -525,6 +525,15 @@ async def get_requests(
     is true, ``masked`` is false, and ``auth_source`` carries the ledger's own marker — ``"key"`` or
     ``"anonymous"`` — while null means the row predates the column and says nothing about either.
 
+    A third identity-less row is the router's own work (#334): an idle-time pre-warm asks an engine to
+    load the fleet's most-used model while nothing is waiting, so no key and no account is behind it.
+    ``router_work`` is true, ``error_class`` is ``"prewarm_load"``, and ``masked`` stays false —
+    reporting that row as another user's request would name a stranger who never connected. It carries
+    the same three timing windows as a served attempt, with ``queue_wait_ms`` 0 because a pre-warm
+    never queues, and ``warm_gate_ms`` equal to ``latency_ms`` because the probe *is* the attempt
+    (#211's overlap, deliberately mirrored here). This is the only view that shows those rows: every
+    aggregate excludes them, so the router's housekeeping cannot be read as traffic no client made.
+
     A route-gap row also carries ``gap_reason`` (#234): why the router asked that server for a route it
     does not mount — ``never_tried``, ``route_answered`` (its last answer on that path was not a gap, so
     the route came and went), ``forgotten_version`` (a re-fingerprint reported a different engine family
