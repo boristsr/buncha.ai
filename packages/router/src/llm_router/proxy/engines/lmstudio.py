@@ -3,13 +3,40 @@ body carries ``max_context`` and a per-model ``capabilities`` map; #103 Tier 1 l
 the per-model ``state`` field its OpenAI ``/v1/models`` list omits).
 
 LM Studio states a route-knowledge position of *nothing shipped* (#329), and the reason is a finding
-rather than an omission: it publishes no version on any HTTP surface the router reads, so a band has
-nothing to be scoped to. Measured on 2026-11-05 against `box-anon` — ``/api/v0/models`` answers
-``{data, object}`` with no ``version`` key, ``/api/v1/models`` answers ``{models}`` with no version at
-the top level or on the model objects, and ``/api/v0/servers``, ``/api/v0/tags`` and ``/`` all answer
-its own ``Unexpected endpoint or method`` sentence. ``Server.engine_version`` is therefore NULL for
-every LM Studio on this machine, and #330's authority rule means an unscoped family claim must not
-cost a machine its traffic. LM Studio keeps paying #197's battery until #358 finds a version source."""
+rather than an omission: it publishes no version on any HTTP surface, so a band has nothing to be
+scoped to. Measured on 2026-11-05 against `box-anon` and re-measured on 2026-11-07 against both
+LM Studio machines still in the fleet (`7600` on box-anon, `box-anon` on box-anon) —
+``/api/v0/models`` answers ``{data, object}`` with no ``version`` key and its model objects carry
+``arch / compatibility_type / id / max_context_length / object / publisher / quantization / state /
+type`` and nothing version-shaped; ``/v1/models`` answers the OpenAI shape with
+``owned_by: organization_owner``; ``/api/v1/models`` — LM Studio's native REST surface, released in
+0.4.0, which both machines answer, so both are at least that build — carries only ``{models}`` with
+per-model ``architecture / capabilities / format / key / loaded_instances / params_string /
+publisher / quantization / size_bytes / type`` and no version at the top level or on the objects;
+fifteen plausible paths (``/api/v0/servers``, ``/api/v0/tags``, ``/api/v0/params``, ``/api/v1/info``,
+``/api/v1/version``, ``/api/v1/system``, ``/api/version``, ``/version``, ``/health``, ``/`` and the
+rest) all answer its own ``Unexpected endpoint or method`` sentence; and the response headers carry
+nothing version-shaped either (``X-Powered-By: Express``, no ``Server`` version, no custom header).
+LM Studio's own API changelog up to 0.4.1 adds no version endpoint, so this is the vendor's story and
+not a stale build.
+
+The one version-shaped field LM Studio's API documentation publishes anywhere is a ``runtime`` block on
+a native ``POST /api/v0/chat/completions`` reply — and that is the llama.cpp runtime's version, not the
+app's, so it could not scope a band even if it were readable. #87's fingerprint reads inference-free GETs
+only, and an inference reply is exactly what it must not buy. Measured on 2026-11-07, the native
+``/api/v0/embeddings`` reply carries no such block (``{data, model, object, usage}``), so nothing the
+router can ask for without spending engine work names a version.
+
+``Server.engine_version`` is therefore NULL for every LM Studio here, and #330's authority rule means
+an unscoped family claim must not cost a machine its traffic. LM Studio keeps paying #197's battery
+until a release publishes a version, or #376 — this ticket's steering half — decides whether measured
+evidence may be carried without one.
+
+``detect`` keeps reading ``data.get("version")`` even though today it is always absent: it is the hook
+this finding waits on, and the day a release puts a version in that body the fingerprint stores it
+with no code change (#87 asks for a stable string, not a build hash). Nothing else in this adapter
+guesses: a version-less LM Studio is still claimed by its rich objects, and #330's fail-open answer
+for an unknown version is a full battery."""
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable

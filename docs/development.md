@@ -539,10 +539,17 @@ gate that refuses a tag nobody has yet produced would be written against a versi
    not only a card entry — it takes that host out of candidacy for the surface, so widening a band's
    *content* moves traffic and is the maintainer's call, which is why Strata 0.1.45's seven unkeyed
    negatives are still waiting on #359 rather than being folded into the next release. A family whose
-   version the router cannot read (LM Studio today, #358) keeps its `RouteKnowledge(reason=…)` and pays the
-   battery until it has a version to scope a band to. `tests/test_route_knowledge.py` holds these rules,
-   including that every family states a position and that no band rules a host out for a build it has not
-   measured.
+   version the router cannot read keeps its `RouteKnowledge(reason=…)` and pays the battery until it has
+   a version to scope a band to. That is LM Studio, and **#358** settled that it is not a parser gap: on
+   2026-11-05 and again on 2026-11-07, against both LM Studio machines still in the fleet,
+   `/api/v0/models`, LM Studio's native `/api/v1/models` and the OpenAI `/v1/models` publish no version
+   at the top level or on the model objects, the response headers carry none, and every other plausible
+   path answers LM Studio's own "Unexpected endpoint or method" sentence — while the vendor's API
+   changelog up to 0.4.1 adds no version endpoint either. The finding is written where the adapter lives
+   (`proxy/engines/lmstudio.py`) so nobody re-derives it; whether a family's measured evidence may be
+   carried *without* a version is the steering half, and it waits on **#376**.
+   `tests/test_route_knowledge.py` holds these rules, including that every family states a position and
+   that no band rules a host out for a build it has not measured.
 4. **Run the gate on the release commit.** `make check` — lint, mypy, ty, then the full suite. The
    suite carries a live-pass exception: several tickets stay open with `needs-more-testing` because
    their check needs real hardware (a loaded model on a single-model machine, `secprobe` against a
