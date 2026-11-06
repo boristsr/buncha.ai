@@ -502,7 +502,9 @@ Analytics reads those groups as three exclusions, each for a different reason:
 The routing readers worth naming: `queue_backlog` (live, per model, with #333's swap counters per
 machine), `errors_by_class`, `refusals_by_model` (grouped by class **and** `admission_note`, #341),
 `_routing_metrics`' pin and model-status buckets and its mean queue-wait / TTFT / decode / prefill
-rates, `flip_report` (#352's verdict counts and cost-vs-wait comparison), `speed_report`, and
+rates, `flip_report` (#352's verdict counts and cost-vs-wait comparison), `evict_report` (#344's
+verdict histogram, the priced swap against the waiting it removes, and how far past the 2× floor the
+weighed swaps came), `speed_report`, and
 `monitor/thrash.py`'s cold-versus-warm turn economics. Route verdicts are readable on the server card,
 REST and MCP (`docs/admin-api.md` §4.4e).
 

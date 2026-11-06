@@ -1120,7 +1120,7 @@ answers `restore_skipped` — see §6a)
 `GET /admin/api/v1/analytics/users`, `GET /admin/api/v1/analytics/keys`,
 `GET /admin/api/v1/analytics/requests`, `GET /admin/api/v1/analytics/refusals`,
 `GET /admin/api/v1/analytics/speed`, `GET /admin/api/v1/analytics/thrash`,
-`GET /admin/api/v1/analytics/flips`,
+`GET /admin/api/v1/analytics/flips`, `GET /admin/api/v1/analytics/evictions`,
 `GET /admin/api/v1/analytics/routing`, `GET /admin/api/v1/analytics/routing/servers`,
 `GET /admin/api/v1/analytics/routing/models`
 
@@ -1723,7 +1723,7 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   `GET /admin/api/v1/analytics/users`, `GET /admin/api/v1/analytics/keys`,
   `GET /admin/api/v1/analytics/live`, `GET /admin/api/v1/analytics/routing`,
   `GET /admin/api/v1/analytics/routing/servers`, `GET /admin/api/v1/analytics/routing/models`,
-  `GET /admin/api/v1/analytics/flips`,
+  `GET /admin/api/v1/analytics/flips`, `GET /admin/api/v1/analytics/evictions`,
   `GET /admin/api/v1/analytics/requests`. Non-admins see only their own
   scope; admins see everything. `summary` reports `refusals` separately from `errors` (#133), and
   `refusals_streamed` splits that half by transport (#215): how many refusals arrived on a streaming
@@ -2009,9 +2009,37 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   else resident, a machine never queued on, or a refusal that is not about a swap.
   `GET /analytics/requests` lists the five per row — they describe the machine the request landed on,
   which is what a server owner may see about their own engine, so #206's masking leaves them alone.
-  No aggregate report mines them yet and no page shows them, and no swap is made from them:
-  `model_evict_shadow_enabled` is on by default so the evidence accrues on a live fleet, and the
-  commit that acts on it is a later one, gated on these rows.
+- `GET /analytics/evictions?window=24h&limit=20` — #344's shadow read fleet-wide (#368). Answering the
+  question that shadow exists to answer — *is spending this machine's cache ever worth it here* — used
+  to mean SQL over the ledger, because #352's flip shadow got an aggregate route and this one did not.
+  It mirrors `/analytics/flips` over the same window and scope, grouped per **machine**: a flip moves a
+  client between machines while an eviction spends one machine's residency, and the economics of that
+  residency belong to the machine's operator. `evaluated` counts the rows the shadow judged and
+  `verdicts` is the eight-verdict histogram; a window with `model_evict_shadow_enabled` off, or where no
+  single-model host was ever warm on a rival model, reports `evaluated: 0`, which means *not measured*,
+  never *nothing worth evicting* (#66). Only the two priced verdicts carry the trade, and they are
+  reported apart because they mean opposite things: `evict_*` is the queueing a swap removes
+  (`evict_saved_ms`, `evict_waiters`, `evict_max_waiters`) beating the rebuild the pushed-out
+  conversation pays (`evict_cost_ms`, `evict_avg_cost_ms`, `evict_avg_ratio`), and `costly_*` is the
+  same two numbers failing to reach the floor. Every mean is over the rows that carry a price only: a
+  verdict stopped by a condition has none to average (#66), so `priced_rows` is smaller than
+  `evaluated` and says how much the ratio figures are worth. `enforce_ratio` (2.0) is that floor — the
+  same ratio the thrash report enforces a residency hold by — and `worth_it_rate` is its utilisation,
+  the share of *weighed* swaps that cleared it: the number #344's acting commit re-chooses its threshold
+  from, exactly as `suppressed_rate` is the number `pin_flip_cooldown_s` is chosen from. The bands
+  `below_1x`, `from_1x`, `from_enforce_ratio` and `from_2x_enforce_ratio` are anchored on that ratio
+  rather than on round milliseconds and cover every priced row exactly once; `from_1x` — pays for
+  itself, but not twice over — is the difference between a fleet where eviction is never wanted and one
+  where it is nearly wanted. `buckets` gives the same figures per server, and there masking follows the
+  **machine's owner** rather than the caller: a machine the viewer owns is named even on another
+  account's rows, because the waiting and the rebuild are facts about that owner's engine, while a
+  machine they do not own becomes `another server` with `server_id: null`, `server_masked: true` and
+  `server_count` saying how many machines the label stands for (#206). Verdicts carried by out-of-queue
+  refusals (#133) have no machine to name, so they stay in the totals and `unattributed_rows` says how
+  many, keeping buckets and totals reconcilable. Nothing acts on any of it: `model_evict_shadow_enabled`
+  is on by default so the evidence accrues on a live fleet, and the commit that spends a cache on
+  purpose is a later one, gated on these figures. No page card shows them yet — the route and the row
+  listing are the surface today.
 - Shared backlog (#315) is recorded the same way and **dispatches nothing**. Today every queue is
   per-server, so a waiter can only ever be served by the machine it happened to ask first. At each
   freed slot the router therefore also works out what **one fleet-wide queue** would have handed that

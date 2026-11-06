@@ -492,6 +492,45 @@ async def get_flips(
                                        user_id=_scope(user), limit=limit)
 
 
+@router.get("/evictions")
+async def get_evictions(
+    window: str = Query(default="24h"),
+    frm: str | None = Query(default=None, alias="from", description=_FROM_DOC),
+    to: str | None = Query(default=None, description=_TO_DOC),
+    limit: int = Query(default=20, ge=1, le=200),
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(session_scope),
+) -> dict:
+    """Residency-eviction shadow (#344): what pushing a resident model out to load another would cost.
+
+    `verdicts` counts the eight answers `routing/residency.EVICT_VERDICTS` defines, over the rows the
+    shadow weighed only; `evaluated: 0` means "not measured", not "no swap was ever worth it" (#66) —
+    the switch being off, the host not being single-model, the wanted model already resident and
+    nothing else resident all leave no row at all rather than a verdict.
+
+    The trade is priced on the two verdicts that reached the weighing. `evict` is the queueing a swap
+    removes beating the rebuild the pushed-out conversation pays; `costly` is the same two numbers
+    failing to reach `enforce_ratio` (2.0). Each side reports `saved_ms`, `cost_ms`, `avg_cost_ms`,
+    `waiters` and `max_waiters`, so the question the shadow exists to answer — is eviction ever worth
+    it here — is answerable without reading the ledger by hand. `worth_it_rate` is the share of
+    weighed swaps that cleared the floor, the number #344's acting commit picks its threshold from, and
+    the ratio bands (`below_1x`, `from_1x`, `from_enforce_ratio`, `from_2x_enforce_ratio`) say how far
+    past or short of that floor the weighed swaps came: `from_1x` is the population that pays for
+    itself but not twice over, which is the difference between a fleet where eviction is never wanted
+    and one where it is nearly wanted.
+
+    Grouped per machine, because the eviction trade is per machine. Scoped like the other views, with
+    one difference that follows from what is grouped: a machine the viewer owns is named, while a
+    machine they do not becomes "another server" with its figures kept (#206) — a flip's pinned machine
+    is the caller's routing map, whereas which model sits resident is the machine operator's fact.
+    `unattributed_rows` counts the verdicts carried by out-of-queue refusals (#133), which belong to
+    the totals and to no machine.
+    """
+    since, until = _range(window, frm, to)
+    return await analytics.evict_report(db, since=since, until=until,
+                                        user_id=_scope(user), limit=limit)
+
+
 @router.get("/requests")
 async def get_requests(
     window: str = Query(default="24h"),

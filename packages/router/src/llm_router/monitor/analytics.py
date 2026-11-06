@@ -39,6 +39,7 @@ from ..routing.displacement import (
     VERDICTS,
 )
 from ..routing.metrics import metrics_registry
+from ..routing.residency import _EVICT_ENFORCE_RATIO, EVICT_VERDICTS, VERDICT_COSTLY, VERDICT_EVICT
 from ..routing.scheduler import scheduler_registry
 from ..routing.warmth import swap_counters as _swap_counters
 
@@ -1475,6 +1476,213 @@ async def flip_report(
             "avg_wait_ms": (round(row[base + len(VERDICTS) + 1], 1)
                             if row[base + len(VERDICTS) + 1] is not None else None),
         })
+    out["buckets"] = buckets
+    return out
+
+
+# --------------------------------------------------------------------------- eviction shadow (#344)
+#
+# #344's five `shadow_evict_*` columns answer one question per candidate — *would pushing the resident
+# model out to load this one be worth the swap?* — and until now the only way to read the answer was
+# row by row or with SQL over the ledger, which is not what an operator does when deciding whether
+# cache is worth spending. `evict_report` is the fleet-wide mirror of `flip_report` above, over the
+# same window and the same scope, grouped by machine because the eviction trade is per machine.
+
+
+def _evict_cond(verdict: str) -> ColumnElement[Any]:
+    """The predicate "this row carries #344's `verdict`", spelled once for every aggregate below.
+
+    The cast is SQLModel's typing, not a lie: a column's `__eq__` is a SQL comparison at runtime and
+    only reads as `bool` to the type checker, which is why `case(...)` call sites elsewhere in this
+    module build the same predicate inline.
+    """
+    return cast("ColumnElement[Any]", RequestLog.shadow_evict_verdict == verdict)
+
+
+def _evict_flag(verdict: str) -> ColumnElement[Any]:
+    """One #344 verdict as a 1/0 `case`, so a grouped report sums a column per verdict."""
+    return case((_evict_cond(verdict), 1), else_=0)
+
+
+def _evict_only(verdict: str, column: Any) -> ColumnElement[Any]:
+    """One #344 figure, kept only on rows carrying `verdict` and NULL everywhere else.
+
+    NULL rather than 0 is the point: `avg` and `max` then read only the rows this verdict answered, so
+    `evict_avg_cost_ms` is the mean rebuild price of the swaps the shadow *approved* rather than the
+    mean over a window whose other rows carry no price at all (#66; `_wait_expr` is the same trick on
+    the wait side of `flip_report`).
+    """
+    return case((_evict_cond(verdict), column))
+
+
+def _evict_band(lo: float | None, hi: float | None) -> ColumnElement[Any]:
+    """One band of the saving-to-cost ratio as a 1/0 `case`, stated without a division.
+
+    Multiplying the cost by the band bound rather than dividing the saving by it keeps the arithmetic
+    integer and exact, and a cost of zero — a resident whose chain is measured but tiny — therefore
+    lands in the highest band instead of raising or vanishing from the distribution. A NULL cost is not
+    a zero cost: it means the question was never weighed, so it belongs to no band (#66).
+    """
+    cost = RequestLog.shadow_evict_cost_ms
+    saved = RequestLog.shadow_evict_saved_ms
+    conds = [cost.is_not(None)]
+    if lo is not None:
+        conds.append(saved >= lo * cost)
+    if hi is not None:
+        conds.append(saved < hi * cost)
+    return case((and_(*conds), 1), else_=0)
+
+
+_EVICT_RATIO_BANDS: tuple[tuple[str, float | None, float | None], ...] = (
+    ("below_1x", None, 1.0),
+    ("from_1x", 1.0, _EVICT_ENFORCE_RATIO),
+    ("from_enforce_ratio", _EVICT_ENFORCE_RATIO, 2.0 * _EVICT_ENFORCE_RATIO),
+    ("from_2x_enforce_ratio", 2.0 * _EVICT_ENFORCE_RATIO, None),
+)
+"""How far past — or short of — the enforcing floor each weighed swap came, in multiples of its cost.
+
+The bands are anchored on `_EVICT_ENFORCE_RATIO` (2.0) rather than on round milliseconds, because that
+ratio is the number #344's acting commit takes its threshold from. `from_1x` is the population that
+pays for itself but not twice over — the difference between a fleet where eviction is never wanted and
+one where it is nearly wanted — and the top band says how much margin the floor is leaving.
+"""
+
+
+async def evict_report(
+    db: AsyncSession, *, since: datetime, until: datetime | None = None, user_id: int | None = None,
+    limit: int = 20,
+) -> dict:
+    """What the #344 eviction shadow saw in one window, and what a swap would have paid for.
+
+    Two sides, like `flip_report`: the eight verdicts of `routing/residency.EVICT_VERDICTS`, and the
+    price of the two verdicts that were actually weighed. `evaluated` counts only rows the shadow
+    judged — an absent row means the question was never asked (the switch off, a host that really
+    holds several models, the wanted model already resident, nothing resident, a machine this router
+    has never queued on), which #66 reads as "not measured" and never as zero.
+
+    The two sides of the trade are reported per verdict rather than summed together, because they mean
+    opposite things: `evict` is the queueing a swap removes (`saved_ms`) beating the rebuild the pushed
+    out conversation pays (`cost_ms`), and `costly` is the same two numbers failing to reach the floor.
+    `worth_it_rate` is that floor's own utilisation — the share of *weighed* swaps that cleared it — and
+    the number #344's acting commit chooses its threshold from, exactly as `suppressed_rate` is the
+    number `pin_flip_cooldown_s` is chosen from. The ratio bands say how far past or short of the floor
+    the weighed swaps came; the verdicts that stopped the question before the weighing (a resident in
+    flight, a pinned resident, #333's timer) are not evidence about a threshold and are counted in
+    `verdicts` but in no band.
+
+    Scope and masking follow every other read (#133's scope, #206's identities), with one difference
+    that follows from what this report groups on: a flip's *pinned* machine belongs to the caller's
+    routing map, while what a machine holds resident belongs to that machine's operator. So a machine
+    the viewer owns is named, and a machine they do not own — which their scope can only ever contain
+    their own traffic on — becomes `OTHER_SERVER` with its figures kept, and the bucket says how many
+    machines it stands for. Out-of-queue refusals (#133) carry verdicts with no machine to name; they
+    stay in the totals and `unattributed_rows` says how many, so buckets and totals reconcile.
+    """
+    conds = _window([], since, user_id, until)
+    conds.append(RequestLog.shadow_evict_verdict.is_not(None))
+    cost, saved = RequestLog.shadow_evict_cost_ms, RequestLog.shadow_evict_saved_ms
+    ratio = saved * 1.0 / cost
+    # Named aggregates rather than positional columns: this report reads twenty-odd figures per window,
+    # and a fixed index per column is exactly how such a select drifts when a verdict is added.
+    aggregates: list[tuple[str, ColumnElement[Any]]] = [("evaluated", func.count())]
+    aggregates += [(v, func.sum(_evict_flag(v))) for v in EVICT_VERDICTS]
+    for verdict in (VERDICT_EVICT, VERDICT_COSTLY):
+        aggregates += [
+            (f"{verdict}_rows", func.sum(_evict_flag(verdict))),
+            (f"{verdict}_saved_ms", func.coalesce(func.sum(_evict_only(verdict, saved)), 0)),
+            (f"{verdict}_cost_ms", func.coalesce(func.sum(_evict_only(verdict, cost)), 0)),
+            (f"{verdict}_waiters", func.coalesce(
+                func.sum(_evict_only(verdict, RequestLog.shadow_evict_waiters)), 0)),
+            (f"{verdict}_max_waiters", func.max(_evict_only(verdict,
+                                                           RequestLog.shadow_evict_waiters))),
+            (f"{verdict}_avg_cost_ms", func.avg(_evict_only(verdict, cost))),
+            (f"{verdict}_avg_saved_ms", func.avg(_evict_only(verdict, saved))),
+            (f"{verdict}_max_saved_ms", func.max(_evict_only(verdict, saved))),
+            (f"{verdict}_avg_ratio", func.avg(_evict_only(verdict, ratio))),
+        ]
+    aggregates.append(("priced_rows", func.count(cost)))
+    aggregates += [(name, func.sum(_evict_band(lo, hi))) for name, lo, hi in _EVICT_RATIO_BANDS]
+    totals = (await db.exec(select(*[expr for _name, expr in aggregates]).where(*conds))).one()
+    out: dict[str, Any] = {name: totals[i] for i, (name, _expr) in enumerate(aggregates)}
+    out["verdicts"] = {v: int(out.pop(v) or 0) for v in EVICT_VERDICTS}
+    out["evaluated"] = int(out["evaluated"] or 0)
+    out["priced_rows"] = int(out["priced_rows"] or 0)
+    out["enforce_ratio"] = _EVICT_ENFORCE_RATIO
+    for name, _lo, _hi in _EVICT_RATIO_BANDS:
+        out[name] = int(out[name] or 0)
+    # Out-of-queue refusals are verdicts with no machine attached (#133), so they are in the totals and
+    # in no bucket; without this figure the two would simply disagree.
+    out["unattributed_rows"] = int((await db.exec(
+        select(func.count()).where(*conds, RequestLog.server_id.is_(None))
+    )).one() or 0)
+
+    for verdict in (VERDICT_EVICT, VERDICT_COSTLY):
+        out[f"{verdict}_rows"] = int(out[f"{verdict}_rows"] or 0)
+        for key in (f"{verdict}_saved_ms", f"{verdict}_cost_ms", f"{verdict}_waiters"):
+            out[key] = int(out[key] or 0)
+        for key in (f"{verdict}_avg_cost_ms", f"{verdict}_avg_saved_ms", f"{verdict}_avg_ratio",
+                    f"{verdict}_max_saved_ms", f"{verdict}_max_waiters"):
+            value = out[key]
+            out[key] = round(value, 1) if value is not None else None
+    # The floor's utilisation, over the weighed swaps only: a verdict that stopped the question before
+    # the weighing says nothing about whether the price was worth paying.
+    weighed = out["evict_rows"] + out["costly_rows"]
+    out["worth_it_rate"] = round(out["evict_rows"] / weighed, 3) if weighed else None
+
+    if out["evaluated"] == 0:
+        out["buckets"] = []
+        return out
+
+    server_expr: ColumnElement[Any]
+    name_expr: ColumnElement[Any]
+    if user_id is None:
+        server_expr, name_expr = (cast("ColumnElement[Any]", RequestLog.server_id),
+                                  cast("ColumnElement[Any]", Server.name))
+    else:
+        mine = RequestLog.server_id.in_(_owned_server_ids(user_id))
+        server_expr = case((mine, RequestLog.server_id), else_=_OTHER_BUCKET)
+        name_expr = case((mine, Server.name), else_=OTHER_SERVER)
+    bucket_aggregates: list[tuple[str, ColumnElement[Any]]] = [("evaluated", func.count())]
+    bucket_aggregates += [(v, func.sum(_evict_flag(v))) for v in EVICT_VERDICTS]
+    bucket_aggregates += [
+        ("evict_saved_ms", func.coalesce(func.sum(_evict_only(VERDICT_EVICT, saved)), 0)),
+        ("evict_cost_ms", func.coalesce(func.sum(_evict_only(VERDICT_EVICT, cost)), 0)),
+        ("costly_saved_ms", func.coalesce(func.sum(_evict_only(VERDICT_COSTLY, saved)), 0)),
+        ("costly_cost_ms", func.coalesce(func.sum(_evict_only(VERDICT_COSTLY, cost)), 0)),
+        ("max_waiters", func.max(RequestLog.shadow_evict_waiters)),
+        # How many machines a masked bucket stands for — #206's promise that a masked row keeps the
+        # scale of what it hides without naming any of them.
+        ("server_count", func.count(func.distinct(RequestLog.server_id))),
+    ]
+    rows = (
+        await db.exec(
+            select(server_expr, name_expr, *[expr for _name, expr in bucket_aggregates])
+            .outerjoin(Server, RequestLog.server_id == Server.id)
+            .where(*conds, RequestLog.server_id.is_not(None))
+            .group_by(server_expr, name_expr)
+            .order_by(func.count().desc())
+            .limit(limit)
+        )
+    ).all()
+    buckets: list[dict[str, Any]] = []
+    for row in rows:
+        bucket = {name: row[2 + i] for i, (name, _expr) in enumerate(bucket_aggregates)}
+        server_id, server_name = row[0], row[1]
+        masked = server_id == _OTHER_BUCKET
+        bucket["server_id"] = None if masked else server_id
+        bucket["server_name"] = server_name
+        bucket["server_masked"] = masked
+        bucket["server_count"] = int(bucket["server_count"] or 0)
+        bucket["evaluated"] = int(bucket["evaluated"] or 0)
+        bucket.update({v: int(bucket.pop(v) or 0) for v in EVICT_VERDICTS})
+        for key in ("evict_saved_ms", "evict_cost_ms", "costly_saved_ms", "costly_cost_ms"):
+            bucket[key] = int(bucket[key] or 0)
+        bucket["max_waiters"] = (int(bucket["max_waiters"])
+                                 if bucket["max_waiters"] is not None else None)
+        priced_here = bucket["evict"] + bucket["costly"]
+        bucket["worth_it_rate"] = (round(bucket["evict"] / priced_here, 3)
+                                   if priced_here else None)
+        buckets.append(bucket)
     out["buckets"] = buckets
     return out
 
