@@ -1,0 +1,186 @@
+"""Shared-backlog shadow (#315): what one fleet-wide queue would have dispatched.
+
+The maintainer's target design, recorded on #315 on 2026-11-02: **one queue of waiting requests,
+dispatched to servers as they become available** — a machine coming online, finishing a request,
+changing model, gaining a slot — and a freed slot goes to the best-ranked waiter that machine can
+actually serve. Today the router has the opposite shape: one heap per server (§6.2), so a waiter is
+bound to the machine it happened to ask first, and the four mechanisms that decide "which waiters may
+take this slot" are all special cases of that binding — the per-server heap, the owner pass (§6.2),
+#98's same-model gate, and #154's same-family preference at the drain point.
+
+This module computes the counterfactual and decides nothing. It runs inside the dispatcher at each
+freed slot, beside the waiter the per-server queue actually chose, and the difference rides the
+request-log row. Nothing sleeps, reorders, or moves a client, so a deployment with the shadow on
+routes byte-identically to the same deployment with it off — the same phase discipline #165's
+Phase-2b residency shadow (#165), #352's displacement shadow, and #344's eviction shadow use, and for
+the same reason: #315 is the highest-risk refactor in the router, 21 test files assert today's queue
+behaviour, and the acceptance bar is *"no rank's wait grows past today's equivalent"* — a claim that
+can only be made from rows a live fleet produced.
+
+What the counterfactual keeps, and what it drops
+------------------------------------------------
+The shared backlog keeps everything today's dispatcher knows about the **machine**, because that part
+of #315's design does not change: #98's model gate (a single-model host busy on X can only take a
+waiter for X) and #103's probe window (a model mid-load admits nothing). Those are capability facts —
+"can this machine serve this waiter's model right now" — so the shadow applies them too, and which
+models are admissible at all can never show up as a difference between the two picks.
+
+It drops the four things that are queue-shape rather than capability, which is exactly what #315
+reverses:
+
+* **per-server heap locality** — a waiter may be served by any machine its allowed-server rule permits,
+  not only the one it queued on;
+* **§6.2's owner pass**, which is absolute on one's own server today and becomes a rank adjustment;
+* **#98's batch order** between the models already in flight on a busy host (`current_model` first);
+* **#154's same-family preference**, a preference rather than a capability.
+
+The order is therefore plain global `(rank, enqueue_time, seq)` (§6.1, with #208's keyless tier below
+it) with no owner pass, no batch order, and no family preference. Every verdict below names *which* of
+those four removals made the two picks differ, so the evidence separates the four policy questions
+instead of blending them into one "the queue disagrees" count.
+
+One limit, stated rather than assumed
+------------------------------------
+"Can serve right now" has three axes (#305): the origin mounts the route (#197, #233), the model can
+do the request shape (#64), and the model is resident or loadable (#103's load state). The dispatcher
+knows the first two because eligibility already ruled them out before anything queued, and it knows
+#98/#103's admission constraints. It has **no engine-side load-state column** — that lives in
+`routing/warmth`, which the scheduler must not reach into. So a verdict here measures **queue order**,
+not startability: a `cross_server` verdict says a better-ranked waiter was reachable on this machine by
+rule, not that this machine's engine could have begun it without a load. #345's replication rule is the
+half that answers the load question, and it is sequenced behind #315's act for that reason.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+# The six answers this planner gives, stored as `RequestLog.backlog_verdict`. Each names the rule
+# whose removal made the two picks differ, so a row says *why* the shared backlog disagrees with the
+# per-server queue rather than only that it does. NULL means this planner asked no question: the
+# switch is off, nobody was waiting anywhere in the fleet when the slot freed, a waiter enqueued with
+# no allowed-server rule (an unknown rule is not a rule that excludes — #66), or the request took a
+# slot without ever queueing.
+VERDICT_SAME = "same"
+"""The shared backlog would have handed the slot to this very request: today's queue and one global
+queue agree. This is the baseline case, and the row that makes "no regression" measurable at all —
+without it a report cannot tell "the shadow ran and found nothing" from "the shadow never ran"."""
+VERDICT_OWNER_PASS = "owner_pass"
+"""Today's winner holds the account that owns this machine, so §6.2's owner pass put it ahead of a
+waiter that a global queue would have ranked or timed first. This is the reversal #315's body records
+as approved — owner priority becomes a rank adjustment — and `backlog_alt_rank` on the row says whether
+the other waiter beat it on rank or only on arrival."""
+VERDICT_BATCH = "batch"
+"""#98's same-model batch: the host was busy on a model and handed the freed slot to a waiter for that
+model, ahead of a better-ranked waiter for another model it also holds in flight. Removing the batch
+would let two models interleave on an engine that churns — and can kill in-flight requests — when they
+do, so this verdict is the price of that generalisation, counted apart from #154's family preference."""
+VERDICT_AFFINITY = "affinity"
+"""#154's same-family preference at the drain point deferred the shared backlog's pick. This is the
+churn-vs-fairness trade: a JIT engine reloads per family switch, so removing the preference would
+stop starving a family and start paying a reload on every alternation."""
+VERDICT_CROSS_SERVER = "cross_server"
+"""Neither of the above: the shared backlog preferred a waiter that is sitting in **another machine's**
+queue, purely because it ranks better or arrived earlier. Today's dispatcher cannot see it, because it
+only ever looks at its own heap. This is the queue-locality cost #315 exists to remove, and the case
+#345 (dispatching a backlog waiter to a machine that must load its model) turns into an act."""
+VERDICT_IDLE_FILL = "idle_fill"
+"""The machine freed a slot that its own queue could not fill, while the shared backlog held a waiter
+allowed on this machine that could have taken it. Recorded on the *missed* waiter's row, because there
+is no winner row to carry it: a slot went unused while someone waiting elsewhere was entitled to it.
+This is the under-utilisation #315 fixes, and on a `queue_timeout` row it is also #315's reversal of
+§4.5's "a queue-timeout waiter is not retried on another server" — the wait ran out on a machine that
+had room for it somewhere else."""
+
+VERDICTS: tuple[str, ...] = (
+    VERDICT_SAME, VERDICT_OWNER_PASS, VERDICT_BATCH, VERDICT_AFFINITY,
+    VERDICT_CROSS_SERVER, VERDICT_IDLE_FILL,
+)
+
+# Why today's dispatcher chose the waiter it chose. The dispatcher knows this — it is the branch it
+# took — so the reason is reported rather than guessed from the queue afterwards.
+REASON_ORDER = "order"
+"""Plain queue order: the owner pass had already drained, or this waiter is not the owner's."""
+REASON_OWNER = "owner"
+"""§6.2's owner pass: the account that owns the server takes its server's drain first."""
+REASON_MODEL_BATCH = "model_batch"
+"""#98: a single-model host busy on some model handed the slot to a waiter for the model it is
+batching — `current_model` first among the models in flight. The counterfactual applies the same gate
+(only an in-flight model can start on that engine), so what it drops is this *order* between the
+models already in flight, and a differing pick here is that order being removed."""
+REASON_FAMILY = "family"
+"""#154: the drained host preferred the family it just served, deferring a better-ranked waiter."""
+
+
+@dataclass(frozen=True)
+class BacklogPick:
+    """One waiter, in plain facts — the shape this planner reads and the scheduler builds.
+
+    `seq` is what identifies the waiter: two picks are the same request when their seq matches, which
+    is how `same` is recognised without passing the scheduler's own object type across the boundary.
+    `waited_s` is the wait accrued at the instant the slot freed, read by the caller from the monotonic
+    clock the queue already orders on.
+    """
+
+    seq: int
+    rank: int
+    waited_s: float
+    model: str
+
+
+@dataclass(frozen=True)
+class BacklogShadow:
+    """The counterfactual for one freed slot.
+
+    `alt_*` describe the waiter the shared backlog preferred **over this row's request**: its rank
+    (§6.1), how long it had already waited, and the model it targets. On `idle_fill` the row is the
+    missed waiter and those facts describe the row's own request — the slot it was entitled to.
+    `alt_count` is how many *other* live waiters this machine could have served at that instant, so a
+    verdict that says "someone else should have had this slot" also says how much choice there was.
+    All four are None on `same`: nothing was preferred over this request, and inventing a value for
+    "no alternative" is the mistake #66 refuses.
+    """
+
+    verdict: str
+    alt_rank: int | None
+    alt_wait_ms: int | None
+    alt_model: str | None
+    alt_count: int | None
+
+
+def decide(*, actual: BacklogPick | None, alt: BacklogPick | None,
+           alt_count: int, reason: str) -> BacklogShadow | None:
+    """Compare what today's queue chose with what one shared backlog would have chosen.
+
+    Pure read, the same split as `displacement.decide` and the residency planner: every argument is a
+    fact the dispatcher read synchronously at the dispatch boundary (#227 rule 4 — no engine call,
+    nothing awaited), and this module touches neither the scheduler nor the candidate list, which is
+    what keeps it importable from `routing/` without reaching into `proxy/`.
+
+    `actual` is the waiter today's queue handed the slot to, or None when the machine freed a slot
+    nothing in its own queue could take. `alt` is the best-ranked waiter the shared backlog had for
+    this machine, or None when it had none — that is the case with no question to answer, and it is
+    *not* a verdict: an empty fleet-wide backlog means nothing was being held up (#66).
+
+    `reason` is the dispatcher's own account of which branch let its pick win (`REASON_*` above), so
+    the verdict names the rule that was removed rather than a blended "the queue disagrees". The
+    precedence is the dispatcher's real order of decision — owner pass, then the busy-model batch, then
+    the family preference, then plain order — reported from the branch it took instead of guessed from
+    the queue afterwards. `backlog_alt_rank` still carries the rank difference either way.
+    """
+    if alt is None:
+        return None  # nothing in the fleet could have taken this slot: no counterfactual to record
+    if actual is not None and actual.seq == alt.seq:
+        return BacklogShadow(VERDICT_SAME, None, None, None, None)
+    wait_ms = int(max(0.0, alt.waited_s) * 1000)
+    model = alt.model or None
+    if actual is None:
+        return BacklogShadow(VERDICT_IDLE_FILL, alt.rank, wait_ms, model, alt_count)
+    if reason == REASON_OWNER:
+        verdict = VERDICT_OWNER_PASS
+    elif reason == REASON_MODEL_BATCH:
+        verdict = VERDICT_BATCH
+    elif reason == REASON_FAMILY:
+        verdict = VERDICT_AFFINITY
+    else:
+        verdict = VERDICT_CROSS_SERVER
+    return BacklogShadow(verdict, alt.rank, wait_ms, model, alt_count)

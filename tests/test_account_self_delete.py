@@ -679,10 +679,11 @@ def test_the_ticket_adds_no_setting_and_no_notification_switch():
     fields, runtime = len(Settings.model_fields), len(RUNTIME_SETTINGS)
     # (112, 89) since #293 added the vault's window and its secret, #322 added the dispatched
     # cancel switch, and #325 made Gotify's URL and token runtime rows; #352's two shadow knobs took
-    # it to (114, 91), #353's `ui_locale` to (115, 92), #344's eviction shadow to (116, 93), and #334's
-    # idle-time pre-warm plus its three tuning knobs to (120, 97).
+    # it to (114, 91), #353's `ui_locale` to (115, 92), #344's eviction shadow to (116, 93), #334's
+    # idle-time pre-warm plus its three tuning knobs to (120, 97), and #315's shared-backlog kill
+    # switch to (121, 98).
     # #294 still adds nothing here.
-    assert (fields, runtime) == (120, 97)
+    assert (fields, runtime) == (121, 98)
     assert "account_deleted" not in _EVENT_FLAGS
 
 

@@ -1766,7 +1766,19 @@ async def recent_requests(
     engine (#206), so none of them is masked; they are NULL on the rows where no question was asked,
     which is most of the ledger. They are NULL on the rows where no question was asked: the switch
     off, not a single-model host, the wanted model already resident, nothing else resident, a machine
-    this router has never queued on, or a refusal that is not about a swap."""
+    this router has never queued on, or a refusal that is not about a swap.
+
+    #315 adds the shared-backlog shadow's five (`backlog_verdict`, `backlog_alt_rank`,
+    `backlog_alt_wait_ms`, `backlog_alt_model`, `backlog_alt_count`): what one fleet-wide queue would
+    have handed this machine's freed slot, who it preferred over this request, how long that waiter had
+    waited, the model it wanted, and how many other waiters this machine could have served at that
+    instant. They describe the router's own queue decision, like `error_class` and `admission_note`, so
+    they survive masking; `backlog_alt_model` names a model rather than a machine, and model ids are
+    already public on this listing. `idle_fill` rides the passed-over waiter's row, which on a refusal
+    is the row whose wait ran out — the `server_id` there stays NULL (#133) and the verdict is what
+    makes that silence readable. Null on every row where no question was asked (#66): the switch off,
+    nothing waiting anywhere in the fleet at that instant, the request taking a slot without queueing,
+    or a waiter that recorded no allowed-server rule."""
     conds = _window([], since, user_id, until, include_router_work=True)
     if errors_only:
         # The listing is the one view that shows the router's own attempts (#334), and a pre-warm
@@ -1857,6 +1869,18 @@ async def recent_requests(
             "shadow_evict_cost_ms": log.shadow_evict_cost_ms,
             "shadow_evict_saved_ms": log.shadow_evict_saved_ms,
             "shadow_evict_waiters": log.shadow_evict_waiters,
+            # #315: the shared-backlog counterfactual for this row's dispatch — who one global queue
+            # would have put in this machine's slot instead, and how long that waiter had already been
+            # waiting. The verdict and its rank are the router's own queue decision, so they survive
+            # masking like `error_class`; `backlog_alt_model` names a model, which this listing already
+            # shows unmasked for every row. Read `backlog_alt_wait_ms` against `queue_wait_ms`: the two
+            # are the waits of the two candidates for the same slot. Null where no question was asked
+            # (#66), and on every row written before #315.
+            "backlog_verdict": log.backlog_verdict,
+            "backlog_alt_rank": log.backlog_alt_rank,
+            "backlog_alt_wait_ms": log.backlog_alt_wait_ms,
+            "backlog_alt_model": log.backlog_alt_model,
+            "backlog_alt_count": log.backlog_alt_count,
             "queue_wait_ms": log.queue_wait_ms, "ttft_ms": log.ttft_ms,
             # #211: the warm-handoff load window on this attempt. Read beside the queue wait and the
             # latency: the three are consecutive, so a JIT host's load seconds stop being unattributed.

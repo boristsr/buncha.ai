@@ -227,6 +227,41 @@ Who is waiting, for which model, and for how long is readable live at
 needs, not a queue depth per machine. It is read by the queue view, by #333's starvation floor, and by
 #334's pre-warm; it is deliberately not on the request path.
 
+**#315's shadow measures the alternative queue and dispatches nothing** (`backlog_shadow_enabled`,
+`true`). At each freed slot `SchedulerRegistry.shared_backlog_pick` reads **every** server's heaps for
+the best-ranked live waiter whose allowed-server rule permits this machine and whose model this machine
+may take now, in plain `(rank, enqueue_time, seq)` order with no owner pass — #315's one shared backlog,
+built from the queues the router already holds rather than from a parallel copy that would measure its
+own bookkeeping. The allowed-server rule is recorded on the waiter at enqueue (`QueueEntry.allowed`, the
+candidate list §4 built for it); a hard route is already inside it, a `<server>/` prefix or a
+`previous_response_id` turn each yielding one machine, while a pin is deliberately not subtracted,
+because §6.4's pin is a preference. A waiter with no recorded rule is not a candidate at all: an unknown
+rule is neither an exclusion nor a guess (#66).
+
+`routing/shared_backlog` then compares that pick with the waiter this server's heap chose and books the
+difference on the waiter's log row (§10). Each verdict names the rule whose removal made the two picks
+differ, so the evidence separates the design's four policy questions instead of counting them as one
+disagreement:
+
+| Verdict | What it says |
+| --- | --- |
+| `same` | One global queue would have handed the slot to this very request — the baseline, and the only row that makes "the shadow ran and found nothing" distinguishable from "the shadow never ran". |
+| `owner_pass` | §6.2's owner pass put this machine's owner ahead of a waiter a global queue would rank or time first — the reversal #315's body records as approved. `backlog_alt_rank` says whether the other waiter beat it on rank or only on arrival. |
+| `batch` | #98 handed the freed slot to the model this engine is batching, ahead of a better-ranked waiter for another model already in flight on it. Removing the batch is what lets two models interleave on an engine that churns when they do. |
+| `affinity` | #154's same-family preference deferred the global queue's pick: the churn-versus-starvation trade, priced by nothing here and readable as a rank difference. |
+| `cross_server` | The global queue preferred a waiter sitting in **another machine's** queue, purely on rank or arrival. Today's dispatcher cannot see it because it only ever looks at its own heap — the locality cost #315 exists to remove, and what #345 turns into an act. |
+| `idle_fill` | This machine freed a slot its own queue could not fill while the global backlog held a waiter entitled to it. Booked on the **passed-over** waiter's row, because there is no winner row to carry it; on a `queue_timeout` row it is §6's terminal-wait rule failing in the concrete. |
+
+What the shadow keeps is what today's dispatcher knows about the **machine** — #98's model gate and
+#103's probe window, so which models are admissible at all never shows up as a difference — and what it
+drops is queue shape: heap locality, the owner pass, the batch order, and the family preference. What it
+**cannot** say is whether this machine's engine could have *begun* the preferred waiter's model: the
+scheduler holds no load-state column, since #305's third axis lives in `routing/warmth` and the
+scheduler must not reach into it. A verdict therefore measures **queue order, not startability**, and
+#345's replication act is sequenced behind #315's for that reason rather than being folded in here.
+Realtime turns stay out of the counterfactual (#270): they record no allowed-server rule, so a shared
+backlog is not claimed to dispatch them.
+
 Realtime sockets and the turn backlog hold slots without being requests (#270:
 `realtime_max_sessions_per_key` `8`, `realtime_max_sessions_per_ip` `0` = off,
 `realtime_max_queued_events` `32`). A realtime turn takes a slot the same way and releases it on every
@@ -402,6 +437,7 @@ no client asked for (#66).
 | `shadow_conv_*` | #165 Phase 2b's residency counterfactual, written only when `conv_shadow_enabled` (`false`) is on. |
 | `flip_verdict`, `flip_pinned_server_id`, `flip_cost_ms` | #352's pin-displacement shadow (`pin_flip_shadow_enabled`, `true`): whether this client is waiting behind traffic that outranks it on the machine its pin names, while another machine it may use could start it now. Records only. |
 | `shadow_evict_*` | #344's eviction shadow (`model_evict_shadow_enabled`, `true`): what evicting this machine's resident model would have cost and what waiting it would have removed, asked at the moment #333's guard decides. Records only. |
+| `backlog_verdict`, `backlog_alt_rank`, `backlog_alt_wait_ms`, `backlog_alt_model`, `backlog_alt_count` | #315's shared-backlog shadow (`backlog_shadow_enabled`, `true`): what one fleet-wide queue would have handed this machine's freed slot, and who it preferred over this request. `idle_fill` rides the passed-over waiter's row, including a refusal row whose wait ran out. Records only. |
 | `server_id` | **Null on a refusal row** (#133): a refusal is the router's decision, not a server's failure. |
 
 `error_class` values a report must classify, grouped by what they mean:
@@ -502,9 +538,13 @@ Nothing in this section is behaviour. It exists so a reader cannot infer a mecha
 * **#315 — one shared backlog of waiters**, each carrying an allowed-server rule, dispatched to
   machines as they become available and only when that machine can serve the waiter now (maintainer,
   2026-11-02). It supersedes §6's "a queue-timeout waiter is not retried on another server" and would
-  re-derive `queue_per_server_factor` and `queue_wait_timeout_s`. **Not built**: §6 describes per-server
-  queues, and #314's part of that direction — never queue when another candidate can start now,
-  `queue_full` falls through — is built and is described in §5 and §6.
+  re-derive `queue_per_server_factor` and `queue_wait_timeout_s`. **The act is not built**: §6 describes
+  per-server queues, and #314's part of that direction — never queue when another candidate can start
+  now, `queue_full` falls through — is built and is described in §5 and §6. What *is* built is the
+  measurement half, §6's shadow: the counterfactual queue is computed against live traffic and decides
+  nothing, because the ticket's acceptance bar — no rank's wait grows past today's equivalent — can only
+  be read from rows a fleet produced, and because two written rules (§6's terminal wait, §6.2's absolute
+  owner pass) are reversed by the act rather than by the shadow.
 * **#312/#313's replication** — a second resident copy of a model on a second machine when the first is
   saturated. Approved as *react* (pay the load when a compatible server and a queued request exist, no
   predictor while traffic is present); the idle-time half is built as #334 (§7). Two resident copies
@@ -547,6 +587,7 @@ reference — environment variable, bounds, and meaning — and the Settings pag
 | `cancel_queued_on_disconnect` | `true` | §8 — #169's queue watch |
 | `cancel_inflight_on_disconnect` | `true` | §8 — #322's attempt watch |
 | `client_disconnect_poll_s` | `0.25` | §8 — the one cadence both watches share |
+| `backlog_shadow_enabled` | `true` | §6 — #315's shared-backlog counterfactual, record-only |
 | `score_w_tps` | `0.35` | §5 |
 | `score_w_lat` | `0.2` | §5 |
 | `score_w_err` | `0.15` | §5 |

@@ -77,6 +77,11 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     # shadows above. Off means the eviction question is never asked and the five `shadow_evict_*`
     # columns stay NULL. It shares #165's prefill rate above rather than carrying its own price.
     "model_evict_shadow_enabled": (bool, None, None),  # #344 shadow kill switch, read per candidate
+    # Shared-backlog shadow (#315): read per freed slot, records-only like the three shadows above.
+    # Off means the fleet-wide comparison is never made and the five `backlog_*` columns stay NULL.
+    # There is no tuning knob beside it: unlike #352's flip window it has nothing to limit, because it
+    # moves no client and dispatches nothing — the acting half is #315 itself.
+    "backlog_shadow_enabled": (bool, None, None),  # #315 shadow kill switch, read per dispatch
     # Pin displacement shadow (#352): also read per dispatch, and also records-only. The switch off
     # means the planner asks nothing and the three flip columns stay NULL; the window is the
     # flip-rate limit the verdicts are measured against, and 0 turns the limit off without turning

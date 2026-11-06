@@ -26,6 +26,13 @@ preference can never starve a family.
 
 All state is in-memory (single-process v1 target — §2.3); the small interfaces here
 are the swap point for a shared backend later.
+
+#315 is that swap point being measured before it is moved: at every freed slot the dispatcher also
+computes what **one fleet-wide backlog** would have handed this machine — a waiter from any machine's
+queue whose allowed-server rule permits this one, in plain global order, with no owner pass and no
+family preference — and records how that differs from the waiter this server's heap actually chose.
+`routing/shared_backlog` decides, `backlog_shadow_enabled` gates it, and the verdict rides the log row
+of the request involved. Nothing here dispatches differently with the switch on and off.
 """
 from __future__ import annotations
 
@@ -38,9 +45,22 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
 from ..config import get_settings
+from ..logging_config import get_logger
 from ..models import CLIENT_CANCELLED, Server
 from ..proxy.errors import OpenAIAPIError
 from .metrics import metrics_registry
+from .shared_backlog import (
+    REASON_FAMILY,
+    REASON_MODEL_BATCH,
+    REASON_ORDER,
+    REASON_OWNER,
+    VERDICT_SAME,
+    BacklogPick,
+    BacklogShadow,
+    decide,
+)
+
+log = get_logger("scheduler")
 
 _seq = itertools.count()
 
@@ -63,6 +83,18 @@ class QueueEntry:
     # Model family of the target ("chat"/"embed"/"image"/...; "" = unclassified). #154:
     # a drained single-model server prefers waiters of the family it just served.
     family: str = field(compare=False, default="")
+    # #315: the machines this waiter may be served on — the candidate list §4 eligibility built for
+    # the request, recorded at enqueue because nothing in the queue carries it today. A hard route is
+    # already encoded in it (a `previous_response_id` turn or a `<server>/` prefix yields one machine),
+    # and a pin is deliberately not: a preference does not restrict which machines *may* serve it.
+    # Empty means the caller recorded no rule — an unknown rule, which the shared-backlog shadow treats
+    # as "not eligible for the counterfactual" rather than as an exclusion or a guess (#66).
+    allowed: frozenset[int] = field(compare=False, default=frozenset())
+    # #315's shadow verdict for this waiter, set at the dispatch boundary by `_note_backlog_shadow`
+    # and read back by `acquire_slot` onto the caller's context, so it reaches the ledger row of the
+    # request it describes — including a row written by a refusal that ended its wait. First verdict
+    # wins: the slot a waiter missed outranks the one it later took.
+    shadow: BacklogShadow | None = field(compare=False, default=None)
 
 
 class ServerScheduler:
@@ -111,6 +143,20 @@ class ServerScheduler:
     def _model_gate_closed(self, model: str) -> bool:
         """#98: a single-model server busy on some model admits only that model's requests."""
         return bool(self.active_by_model) and model not in self.active_by_model
+
+    def _may_take(self, model: str) -> bool:
+        """Could this machine admit a waiter for `model` right now, on its own admission rules?
+
+        #98's model gate and #103's probe window — the *capability* half of #315's "can this machine
+        serve this waiter right now". Capacity is deliberately not asked: the only caller is
+        `SchedulerRegistry.shared_backlog_pick`, reached from inside `_dispatch_next`, which has a free
+        slot by construction. Engine-side load state (#305's third axis) is not here either — that
+        lives in `routing/warmth`, and the scheduler must not reach into it, which is why a shared-
+        backlog verdict measures queue order rather than startability.
+        """
+        if model in self.probing:
+            return False
+        return not (self.single_model_mode and self._model_gate_closed(model))
 
     def _occupy(self, model: str, family: str | None = None) -> None:
         self.active += 1
@@ -307,6 +353,21 @@ class ServerScheduler:
             heapq.heappush(heap, entry)
         return found
 
+    def _prefers_family(self, head: QueueEntry | None) -> bool:
+        """#154's drain-point preference condition, stated once.
+
+        Shared by `_pop_affine`, which acts on it, and by #315's shadow, which needs to say *why* a
+        pick won. Keeping it in one place is what stops the shadow's reason drifting away from the
+        branch the dispatcher really took — the same reason #352's `outranking_waiters` mirrors
+        `_pop_next` rather than approximating it from counters.
+        """
+        return bool(
+            self.single_model_mode and self.last_family and head is not None
+            and head.family != self.last_family
+            and (time.monotonic() - head.enqueue_time)
+            < get_settings().family_affinity_max_wait_s
+        )
+
     def _pop_affine(self) -> QueueEntry | None:
         """Idle/drain-point admission, #98 base + #154 family affinity.
 
@@ -322,13 +383,8 @@ class ServerScheduler:
         head = self._peek_head()
         if head is None:
             return None
-        if (
-            self.single_model_mode and self.last_family
-            and head.family != self.last_family
-            and (time.monotonic() - head.enqueue_time)
-            < get_settings().family_affinity_max_wait_s
-        ):
-            entry = self._pop_for_family(self.last_family)
+        if self._prefers_family(head):
+            entry = self._pop_for_family(self.last_family or "")
             if entry is not None:
                 return entry
         return self._pop_next(exclude=self.probing or None)
@@ -345,9 +401,18 @@ class ServerScheduler:
     def _dispatch_next(self) -> None:
         if self.closed:
             return
+        # #315: the shadow reads the fleet-wide alternative *before* this machine's heap is popped, so
+        # the two picks are candidates for the same slot rather than today's winner and whatever is
+        # left after it. `head` is read beside it: the affinity branch needs the same peek the branch
+        # itself made, and a reason guessed afterwards from the queue would describe a queue the
+        # dispatcher had already changed.
+        shadow_on = get_settings().backlog_shadow_enabled
         while self.active < self.max_concurrent:
+            head = self._peek_head() if shadow_on else None
+            alt = scheduler_registry.shared_backlog_pick(self.server_id) if shadow_on else None
             entry: QueueEntry | None = None
-            if self.single_model_mode and self.active_by_model:
+            busy = self.single_model_mode and bool(self.active_by_model)
+            if busy:
                 # Busy: freed slots go only to waiters for an in-flight model. Other-model
                 # waiters stay queued until that model has fully drained (#98). A model with
                 # a warm probe in flight is skipped too — the engine is mid-load (#103).
@@ -362,7 +427,15 @@ class ServerScheduler:
                 # same-family preference on single-model servers.
                 entry = self._pop_affine()
             if entry is None:
+                # Nothing this machine's own queue could put in the freed slot. If the shared backlog
+                # had a waiter entitled to this machine, that is `idle_fill` — a slot unused while
+                # somebody waiting elsewhere was allowed here — and it is booked on the *missed*
+                # waiter's row, because there is no winner row to carry it.
+                if alt is not None:
+                    self._note_backlog_shadow(None, alt)
                 break
+            if alt is not None:
+                self._note_backlog_shadow(entry, alt, self._pick_reason(entry, head, busy=busy))
             self._occupy(entry.model, entry.family)
             self.queued -= 1
             if not entry.future.done():
@@ -370,6 +443,56 @@ class ServerScheduler:
             # One release normally frees exactly one slot, so the loop guard ends the
             # dispatch there. A single-model server that just drained can grant several
             # same-model waiters at once — they must run concurrently, not one per release.
+
+    def _pick_reason(self, entry: QueueEntry, head: QueueEntry | None, *, busy: bool) -> str:
+        """Which of today's mechanisms handed the slot to `entry`, reported from the branch it came
+        through rather than inferred from the queue afterwards.
+
+        The order is the dispatcher's real order of decision (§6.2's owner pass drains before the
+        shared heap; on a busy single-model host #98 puts the batched model first; then #154's family
+        preference; then plain order). #98's batch is only a *preference* between models already in
+        flight, so a pick for a non-current in-flight model is reported as plain order — the shared
+        backlog applies the same gate there and the only difference left is which machine held it.
+        """
+        if entry.user_id == self.owner_id:
+            return REASON_OWNER
+        if busy and entry.model == self.current_model:
+            return REASON_MODEL_BATCH
+        if self._prefers_family(head) and entry.family == self.last_family:
+            return REASON_FAMILY
+        return REASON_ORDER
+
+    def _note_backlog_shadow(self, actual: QueueEntry | None, alt: tuple[QueueEntry, int],
+                             reason: str = REASON_ORDER) -> None:
+        """#315: record what one shared backlog would have handed this slot, deciding nothing.
+
+        The verdict is booked on the request it describes — the waiter that took the slot when the
+        shared backlog preferred someone else, or the waiter it passed over when this machine's own
+        queue could not fill the slot. `acquire_slot` reads it off the entry when the wait ends, so it
+        reaches the ledger row whether the request was served or refused.
+
+        First verdict wins: a waiter that already carries one keeps it, because the first thing the
+        shared backlog would have done differently about a request is the fact worth reading, and
+        re-marking it on every later freed slot would report the last miss instead of the first.
+        """
+        entry, others = alt
+        target = entry if actual is None else actual
+        if target.shadow is not None:
+            return
+        now = time.monotonic()
+        decision = decide(
+            actual=_backlog_pick(actual, now) if actual is not None else None,
+            alt=_backlog_pick(entry, now), alt_count=others, reason=reason)
+        if decision is None:
+            return
+        target.shadow = decision
+        if decision.verdict != VERDICT_SAME:
+            # Same discipline as #352's `pin_flip_shadow` and #344's eviction line: the interesting
+            # verdicts are the ones worth a line, and `same` is the fleet's steady state.
+            log.info("shared_backlog_shadow", server_id=self.server_id, verdict=decision.verdict,
+                     reason=reason, alt_rank=decision.alt_rank, alt_wait_ms=decision.alt_wait_ms,
+                     alt_model=decision.alt_model, alt_others=decision.alt_count,
+                     filled=actual is not None)
 
     def cancel_waiter(self, entry: QueueEntry) -> None:
         """A waiter timed out / disconnected: drop it from the queue accounting."""
@@ -489,6 +612,56 @@ class SchedulerRegistry:
         rows.sort(key=lambda b: (-b.oldest_wait_s, -b.waiting, b.model))
         return rows
 
+    def shared_backlog_pick(self, server_id: int) -> tuple[QueueEntry, int] | None:
+        """#315 shadow: the waiter one fleet-wide queue would hand this machine's next free slot.
+
+        This is the counterfactual of the design #315's body records — one queue of waiters, each with
+        an allowed-server rule, a freed slot going to the best-ranked waiter whose rule matches the
+        machine and whose model that machine can serve now. It is built from the heaps the router
+        already holds rather than from a second queue, because a shadow that ranked a parallel copy
+        of the truth would measure its own bookkeeping.
+
+        What it keeps is what today's dispatcher knows about the *machine*: #98's model gate and #103's
+        probe window, through `ServerScheduler._may_take`. What it drops is queue shape — per-server
+        heap locality, §6.2's owner pass, #98's batch order, #154's family preference — so the order is
+        plain `(rank, enqueue_time, seq)` across every server, exactly §6.1's priority with #208's
+        keyless tier below it.
+
+        A waiter with no recorded allowed rule is not a candidate: an unknown rule is neither an
+        exclusion nor a guess (#66), and inventing eligibility for it would put a machine in the
+        counterfactual that eligibility had actually ruled out for that request.
+
+        Returns the pick and how many *other* live waiters this machine could have served at this
+        instant, or None when the fleet-wide backlog holds nothing it could take — that is "nothing was
+        held up", not a verdict. Bounded by the queue limits themselves (`queue_per_server_factor ×
+        max_concurrent` per server, `queue_global_depth` fleet-wide), the same as `backlog_by_model`;
+        it runs on the dispatch path only while `backlog_shadow_enabled` is on.
+        """
+        target = self._by_server.get(server_id)
+        if target is None or target.closed:
+            return None
+        best: QueueEntry | None = None
+        eligible = 0
+        for sched in self._by_server.values():
+            for heap in (sched.owner_heap, sched.shared_heap):
+                for entry in heap:
+                    # Same two exclusions `backlog_by_model` makes: a departed caller still sitting in
+                    # the heap, and a waiter whose slot has already been granted.
+                    if entry.cancelled or entry.future.done() or not entry.allowed:
+                        continue
+                    if server_id not in entry.allowed or not target._may_take(entry.model):
+                        continue
+                    eligible += 1
+                    if best is None or (entry.rank, entry.enqueue_time, entry.seq) < (
+                            best.rank, best.enqueue_time, best.seq):
+                        best = entry
+        if best is None:
+            return None
+        # `best` is counted too, and on the row of the request it describes the interesting number is
+        # how much *else* was available: 0 means the shared backlog had exactly one candidate for this
+        # machine, which is the case where the two queues can only agree.
+        return best, eligible - 1
+
     def fail_server(self, server_id: int, exc: BaseException) -> None:
         sched = self._by_server.get(server_id)
         if sched is not None:
@@ -533,16 +706,50 @@ def queue_full_retry_after(sched: ServerScheduler) -> int:
     return max(1, min(math.ceil(depth * mean_ms / 1000.0), ceiling))
 
 
+class QueueRefusal(OpenAIAPIError):
+    """A queue refusal that carries #315's shadow verdict for the waiter it ended.
+
+    `queue_timeout` is the refusal #315's body reverses: today it is terminal because the caller paid
+    the wait on the machine it chose, and in a shared backlog the wait is against the backlog, so the
+    refusal could have been a dispatch elsewhere. The verdict says whether that is true of *this*
+    refusal — a machine allowed to serve this waiter had a free slot while it waited — which is the
+    evidence the acting half needs, and it is also why the class exists: the row that records the
+    refusal has to carry it, so it rides the error the walk already catches rather than a second
+    channel. Everything else about the refusal is unchanged, including the client-facing response
+    (`to_response` renders the inherited status, message, type, code and headers).
+    """
+
+    def __init__(self, status: int, message: str, err_type: str,
+                 code: str | None = None, param: str | None = None,
+                 headers: dict[str, str] | None = None,
+                 shadow: BacklogShadow | None = None) -> None:
+        super().__init__(status, message, err_type, code, param, headers)
+        self.shadow = shadow
+
+
+def _backlog_pick(entry: QueueEntry, now: float) -> BacklogPick:
+    """A waiter in the plain facts `shared_backlog.decide` reads — counters only, nothing awaited."""
+    return BacklogPick(seq=entry.seq, rank=entry.rank,
+                       waited_s=max(0.0, now - entry.enqueue_time), model=entry.model)
+
+
 class Slot:
     """A held slot that must be released exactly once (idempotent). Carries the model
-    it was granted for so the scheduler can update its per-model accounting (#98)."""
+    it was granted for so the scheduler can update its per-model accounting (#98).
 
-    __slots__ = ("_model", "_released", "_sched")
+    `shadow` is #315's verdict for the wait this slot ended, or None when nothing was weighed: the
+    grab was non-blocking (nothing was held up), the shadow is off, or the waiter carried no allowed-
+    server rule. It changes nothing about the slot — the caller records it and dispatches identically.
+    """
 
-    def __init__(self, sched: ServerScheduler, model: str = "") -> None:
+    __slots__ = ("_model", "_released", "_sched", "shadow")
+
+    def __init__(self, sched: ServerScheduler, model: str = "",
+                 shadow: BacklogShadow | None = None) -> None:
         self._sched = sched
         self._model = model
         self._released = False
+        self.shadow = shadow
 
     def release(self) -> None:
         if not self._released:
@@ -577,6 +784,7 @@ async def watch_client_disconnect(
 async def acquire_slot(
     server: Server, user_id: int | None, rank: int, model: str = "", family: str = "",
     disconnect_check: Callable[[], Awaitable[bool]] | None = None,
+    allowed: frozenset[int] = frozenset(),
 ) -> Slot:
     """Acquire a slot on `server`, queueing (priority-ordered) if it is saturated.
 
@@ -594,9 +802,15 @@ async def acquire_slot(
     A slot granted before the poll fires outranks it here — the dispatch itself is watched
     by the caller instead, since #322 extended cancel-on-disconnect past the queue. The
     check is transport code, so the caller injects it.
+    `allowed` (#315) is the set of machines this request may be served on — the candidate list §4
+    eligibility built, recorded on the waiter so the shared-backlog shadow knows what a single queue
+    could have dispatched to this machine. Empty means the caller recorded no rule, and then the
+    shadow asks nothing about this waiter rather than guessing its eligibility (#66). It changes no
+    admission decision: the waiter still queues on the machine it asked, exactly as before.
 
     Raises OpenAI-format 503 (queue full), 504 (queue timeout), or 499 (client
-    disconnected while queued) per §6.2.
+    disconnected while queued) per §6.2. A refusal that ended a wait carries #315's verdict as a
+    `QueueRefusal`, so the caller's refusal row can say what a shared backlog would have done with it.
     """
     settings = get_settings()
     sched = scheduler_registry.get(server)
@@ -617,9 +831,26 @@ async def acquire_slot(
     entry = QueueEntry(
         rank=rank, enqueue_time=time.monotonic(), seq=next(_seq),
         future=loop.create_future(), user_id=user_id, model=model, family=family,
+        allowed=allowed,
     )
     sched.enqueue(entry)
     poller: asyncio.Task[bool] | None = None
+
+    def refused(exc: OpenAIAPIError) -> OpenAIAPIError:
+        """#315: hand the refusal this waiter ended the verdict that was recorded about it.
+
+        Only the refusals that **waited** reach here, which is the set that can carry a verdict: a
+        waiter holding `shadow` was either passed over for a slot it was entitled to (`idle_fill`) or
+        reached a dispatch whose shared backlog preferred another waiter. A waiter with nothing
+        recorded gets the error unchanged, so a row written by a deployment with the shadow off, or a
+        waiter that recorded no allowed-server rule, stays NULL rather than gaining a verdict nobody
+        weighed (#66).
+        """
+        if entry.shadow is None:
+            return exc
+        return QueueRefusal(exc.status, exc.message, exc.err_type, exc.code, exc.param,
+                            exc.headers, shadow=entry.shadow)
+
     try:
         try:
             if disconnect_check is None:
@@ -639,17 +870,17 @@ async def acquire_slot(
                     # last-used side effect: those follow a dispatch, never a cancellation.
                     sched.cancel_waiter(entry)
                     entry.future.cancel()
-                    raise OpenAIAPIError(
+                    raise refused(OpenAIAPIError(
                         499, "Client disconnected while queued", "server_error",
                         code=CLIENT_CANCELLED,
-                    )
+                    ))
                 if entry.future not in done:
                     sched.cancel_waiter(entry)
                     entry.future.cancel()
-                    raise OpenAIAPIError(
+                    raise refused(OpenAIAPIError(
                         504, "Timed out waiting for a free slot", "server_error",
                         code="queue_timeout",
-                    )
+                    ))
                 # Slot granted first — it outranks a simultaneous disconnect by the rule in
                 # the docstring. .result() propagates fail_all's ConnectionError (or an
                 # external cancellation) exactly as the plain wait_for path below does.
@@ -657,17 +888,18 @@ async def acquire_slot(
         except TimeoutError as exc:
             sched.cancel_waiter(entry)
             entry.future.cancel()
-            raise OpenAIAPIError(
+            raise refused(OpenAIAPIError(
                 504, "Timed out waiting for a free slot", "server_error", code="queue_timeout"
-            ) from exc
+            )) from exc
         except asyncio.CancelledError:
             sched.cancel_waiter(entry)
             raise
         except ConnectionError as exc:
-            raise OpenAIAPIError(
-                503, "Server became unavailable while queued", "server_error", code="server_offline"
-            ) from exc
-        return Slot(sched, model)
+            raise refused(OpenAIAPIError(
+                503, "Server became unavailable while queued", "server_error",
+                code="server_offline",
+            )) from exc
+        return Slot(sched, model, entry.shadow)
     finally:
         if poller is not None:
             poller.cancel()

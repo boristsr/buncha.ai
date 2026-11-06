@@ -52,6 +52,9 @@ SETTING_LABELS: dict[str, str] = {
     "cancel_queued_on_disconnect": "Cancel queued on disconnect",
     "cancel_inflight_on_disconnect": "Cancel dispatched on disconnect",
     "client_disconnect_poll_s": "Disconnect poll interval",
+    # #315: the shared-backlog shadow sits on this card because its subject is the queue itself — it
+    # measures what one fleet-wide queue would have dispatched, and moves nothing.
+    "backlog_shadow_enabled": "Shared-backlog shadow",
     "pin_ttl_s": "Conversation pin TTL",
     "conv_telemetry_enabled": "Conversation telemetry",
     "conv_block_chars": "Fingerprint block size",
@@ -219,6 +222,7 @@ ROUTING_HELP: dict[str, str] = {
     "cancel_queued_on_disconnect": "Drop a request from a server's queue as soon as its client disconnects, so the queue slot and any warm-up effort go to clients still waiting. Such a request is logged as 499 client_cancelled and no engine is ever asked to answer it. The dispatched phase has its own switch since #322, `cancel_inflight_on_disconnect`; turning this off restores exactly the pre-#169 behaviour for the waiting phase.",
     "cancel_inflight_on_disconnect": "Stop a request that already holds a slot as soon as its client disconnects: the router closes the connection to the engine, gives the slot back at once and logs the request as 499 client_cancelled without counting it against the server or trying another machine. Closing is the whole obligation — a tunnel server's agent receives the cancel with that close and the engine decides what to do about its own generation. This is what stops a caller who timed out from holding a slot until the engine's own read timeout runs out; #321 measured a machine spending most of its engine time on requests nobody was waiting for. A streaming response needs no switch here, because the web server already ends that task when its client goes. Turn off to let a dispatched request run to the end exactly as before #322.",
     "client_disconnect_poll_s": "How often, in seconds, a request checks whether its client is still connected — while it is queued (#169) and, since #322, while its engine is still answering. It polls because ASGI delivers the disconnect message only to the code reading that connection, and nobody is reading it while the request waits. A change here applies to requests already waiting.",
+    "backlog_shadow_enabled": "Shared-backlog shadow (#315): on, at every freed slot the router also works out what one fleet-wide queue would have handed this machine — the best-ranked waiting request that is allowed on this machine and whose model this machine may take now — and records in the request log how that differs from the request this machine's own queue chose. The verdict names the rule whose removal made the difference: the owner's priority on its own server, a busy engine's same-model batch, the same-family preference at a drain, the fact that each machine only ever looks at its own queue, or a slot that went unused while a request waiting elsewhere was entitled to it. Nothing is dispatched differently either way: no request moves, waits longer, or changes machine. This is how #315's redesign is measured before it is adopted, because it changes two written rules — a request whose wait ran out is not retried elsewhere, and an owner's requests take their own server's drain first — and the evidence that no request's wait gets worse can only come from a fleet that is really running. Off asks nothing and those five request-log columns stay empty, which reads \"not evaluated\" rather than \"no difference found\".",
     "pin_ttl_s": "How long a client key's requests for one model id keep going back to the server that served them, so that server's cache stays warm. Each request restarts the countdown; a pin survives a restart and is dropped at once if the server goes offline. It is a preference, not a guarantee: a pinned server whose model is no longer ready, that is out of free slots, or that already has others queued, is not jumped ahead of an idle one.",
     "conv_telemetry_enabled": "Conversation identity telemetry (#165): the router fingerprints each chat request's message chain and records in the request log which conversation it continues, its turn number and its size. This is measurement for conversation-aware scheduling, and nothing in routing reads it. Off means nothing is hashed and those request-log columns stay empty rather than showing a zero.",
     "conv_block_chars": "Conversation telemetry (#165): roughly how many message characters make one fingerprint block. Blocks are cut at message boundaries and stand in for the cached prefix a later request could reuse, so a smaller value spots shared prefixes more finely and a larger one keeps the recorded tree smaller.",
@@ -473,7 +477,7 @@ ROUTING_GROUPS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
         "Who may be admitted without a credential (#208) and what such a request may send, how many "
         "requests the router holds, where they wait, and when it refuses instead of queueing — plus "
         "the realtime sockets and the turn backlog that hold a server slot without ever being a "
-        "request (#270).",
+        "request (#270), and #315's shadow of what one queue for the whole fleet would have dispatched.",
         (
             "queue_global_depth", "queue_per_server_factor", "queue_wait_timeout_s",
             "allow_anonymous_access",
@@ -481,7 +485,7 @@ ROUTING_GROUPS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
             "anonymous_max_request_body_bytes",
             "rate_limit_per_ip_per_min", "family_affinity_max_wait_s",
             "cancel_queued_on_disconnect", "cancel_inflight_on_disconnect",
-            "client_disconnect_poll_s",
+            "client_disconnect_poll_s", "backlog_shadow_enabled",
             "realtime_max_sessions_per_key", "realtime_max_sessions_per_ip",
             "realtime_max_queued_events",
         ),
@@ -601,6 +605,11 @@ ADVANCED_KEYS: frozenset[str] = frozenset({
     # dispatch boundary and acts on none of it, so its switch and its window are internals rather
     # than first-week knobs. Its card moves wholesale, blurb included, for the same reason as above.
     "pin_flip_shadow_enabled", "pin_flip_cooldown_s",
+    # #315's shared-backlog shadow is the same instrument on the queueing card: it computes what one
+    # fleet-wide queue would have dispatched and dispatches nothing, so its kill switch is an internal
+    # for a measurement, not a knob an operator needs in their first week. The card keeps its place on
+    # the default page — unlike the residency and flip cards, only this one key demotes.
+    "backlog_shadow_enabled",
     # Conversation identity internals: the canonical-block size and the idle expiry of an
     # instrumented chain. `pin_ttl_s` and `conv_telemetry_enabled` stay visible.
     "conv_block_chars", "conv_ttl_s",

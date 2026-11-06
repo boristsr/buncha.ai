@@ -100,7 +100,13 @@ USER_LOCALE_REVISION = "e1c7a9f4b2d8"
 # this machine may no longer even list, and the row is evidence about a cache rather than a reference to
 # a row that has to exist.
 EVICTION_SHADOW_REVISION = "a3f8d2c6b9e1"
-HEAD_REVISION = EVICTION_SHADOW_REVISION
+# #315: the five `requestlog` columns the shared-backlog shadow writes — `backlog_verdict`,
+# `backlog_alt_rank`, `backlog_alt_wait_ms`, `backlog_alt_model`, `backlog_alt_count`. Like #344's
+# `shadow_evict_model`, the model and the rank are plain values with no foreign key: they describe a
+# candidate for one slot at one instant, and the row is evidence about a dispatch rather than a
+# reference to a key or a server that has to keep existing.
+SHARED_BACKLOG_REVISION = "b4d7e1c9a2f6"
+HEAD_REVISION = SHARED_BACKLOG_REVISION
 
 
 def _login(client: TestClient) -> None:
@@ -239,6 +245,8 @@ def test_the_migration_is_the_single_head_of_the_chain():
         "#353 did not extend #352's revision"
     assert revisions[EVICTION_SHADOW_REVISION] == USER_LOCALE_REVISION, \
         "#344 did not extend #353's revision"
+    assert revisions[SHARED_BACKLOG_REVISION] == EVICTION_SHADOW_REVISION, \
+        "#315 did not extend #344's revision"
 
 
 def test_a_database_written_before_the_column_upgrades_to_rows_that_read_null(tmp_path):

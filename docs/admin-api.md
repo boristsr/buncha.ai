@@ -1566,7 +1566,7 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   "rate_limit_per_ip_unauth_per_min": 30}` in one write however the keys are ordered. The Settings
   page posts the same document to `POST /settings` and behaves the same way: one refused field flashes
   and saves no field. The whitelist is `RUNTIME_SETTINGS` (`settings_runtime.py`):
-  **97 of the 120 settings fields**, and
+  **98 of the 121 settings fields**, and
   `GET /settings` returns exactly that set, so it is also how you tell a runtime-editable key from a
   boot-only one. One of them is `ui_locale` (#353), the interface language this API's **pages** default
   to; it changes nothing about this JSON surface, which stays English, and neither do the docs —
@@ -2002,6 +2002,37 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   No aggregate report mines them yet and no page shows them, and no swap is made from them:
   `model_evict_shadow_enabled` is on by default so the evidence accrues on a live fleet, and the
   commit that acts on it is a later one, gated on these rows.
+- Shared backlog (#315) is recorded the same way and **dispatches nothing**. Today every queue is
+  per-server, so a waiter can only ever be served by the machine it happened to ask first. At each
+  freed slot the router therefore also works out what **one fleet-wide queue** would have handed that
+  machine — the best-ranked waiting request, from any machine's queue, whose allowed-server rule permits
+  this machine and whose model this machine may take now, in plain `(rank, enqueue_time, seq)` order with
+  no owner pass, no busy-engine batch order and no same-family preference — and records how that differs
+  from the waiter the machine's own queue chose. Five columns carry the answer: `backlog_verdict`,
+  `backlog_alt_rank` / `backlog_alt_wait_ms` / `backlog_alt_model` (who the shared backlog preferred over
+  this request, its priority, how long it had already waited, the model it wanted) and
+  `backlog_alt_count` (how many *other* live waiters this machine could have served at that instant — the
+  same verdict means something different with one candidate and with twenty). The verdict names the rule
+  whose removal made the two picks differ, so the evidence separates the design's four policy questions
+  instead of counting one disagreement: `same` (the two queues agree — the baseline, and the only row that
+  distinguishes *"measured, found nothing"* from *"not measured"*), `owner_pass` (§6.2's owner priority on
+  its own server), `batch` (#98 handing the slot to the model an engine is batching), `affinity` (#154's
+  same-family preference at a drain), `cross_server` (a better-ranked waiter sitting in another machine's
+  queue, invisible to today's dispatcher), and `idle_fill` (a slot went unused while a request waiting
+  elsewhere was entitled to it — booked on the **passed-over** waiter's row, including its refusal row,
+  because there is no winner row to carry it). They are the router's own queue decision, like
+  `error_class` and `admission_note`, so they survive masking; `backlog_alt_model` names a model, which
+  this listing already shows unmasked. Read `backlog_alt_wait_ms` against `queue_wait_ms` — those are the
+  waits of the two candidates for the same slot, which is how the ticket's acceptance bar (*no rank's wait
+  grows past today's equivalent*) is measured. Null where no question was asked (#66), and on every row
+  written before #315: the switch off, nothing waiting anywhere in the fleet at that instant, the request
+  taking a slot without queueing, or a waiter that recorded no allowed-server rule. Realtime turns (#270)
+  record no such rule, so they are never part of the counterfactual. A verdict measures **queue order**,
+  not startability: the scheduler holds no engine load-state column, so whether this machine could have
+  *begun* the preferred waiter's model is #345's question, not this one. Nothing is dispatched differently
+  either way — `backlog_shadow_enabled` is on by default so the comparison accrues against live traffic,
+  and the commit that dispatches from a shared backlog is a separate one, sequenced behind a measured
+  window.
 
 ---
 

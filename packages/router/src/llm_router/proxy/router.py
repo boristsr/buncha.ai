@@ -81,6 +81,7 @@ from ..routing.pins import pin_table
 from ..routing.priority import parse_request_priority, priority_rank
 from ..routing.residency import EvictionDecision, residency_planner
 from ..routing.scheduler import (
+    QueueRefusal,
     Slot,
     acquire_slot,
     queue_full_retry_after,
@@ -88,6 +89,7 @@ from ..routing.scheduler import (
     watch_client_disconnect,
 )
 from ..routing.scoring import rank_candidates
+from ..routing.shared_backlog import BacklogShadow
 from ..routing.virtual import order_pool
 from . import multipart
 from .admission import (
@@ -440,6 +442,15 @@ class _Ctx:
     shadow_evict_cost_ms: int | None = None
     shadow_evict_saved_ms: int | None = None
     shadow_evict_waiters: int | None = None
+    # #315's shared-backlog shadow for **this attempt**, carried out of the scheduler on the slot the
+    # wait ended (or on the refusal that ended it). It is the dispatcher's verdict about the queue, not
+    # about a cache or a machine, so it arrives from `routing/scheduler` rather than being computed
+    # here — and it is reset per candidate below for the same reason #344's verdict is: a verdict
+    # describes one machine's freed slot, and a skipped candidate must not lend its answer to the next
+    # server's row (#66). None when no question was asked — switch off, the request took a slot without
+    # queueing, nothing was waiting anywhere in the fleet at that instant, or the waiter recorded no
+    # allowed-server rule — which reads "not evaluated", never "the two queues agree".
+    backlog_shadow: BacklogShadow | None = None
     # #341: why nothing could serve this request, collected while eligibility was choosing its
     # candidates. None until the walk has resolved candidates (a refusal raised before that has
     # nothing to report); rendered only onto a refusal row, because a request that reached an engine
@@ -583,6 +594,12 @@ def _log_row(ctx: _Ctx, ch: Choice, resolved: str | None, *, status: int, error_
         "shadow_evict_verdict": ctx.shadow_evict_verdict, "shadow_evict_model": ctx.shadow_evict_model,
         "shadow_evict_cost_ms": ctx.shadow_evict_cost_ms, "shadow_evict_saved_ms": ctx.shadow_evict_saved_ms,
         "shadow_evict_waiters": ctx.shadow_evict_waiters,
+        # #315: what one fleet-wide queue would have handed this machine's slot, recorded beside the
+        # wait this row actually paid. On a served row it says who was preferred over this request and
+        # how long that one had waited; on `idle_fill` the row is the waiter that was preferred and
+        # dispatched elsewhere. NULL unless the shadow asked this dispatch (#66), and no verdict here
+        # moved, delayed, or reordered anything.
+        **_backlog_fields(ctx.backlog_shadow),
     })
     # The turn just ended on this (server, model) pair: tell the shadow planner, so its horizon
     # runs from a real completion and its turn-cost EMA comes from real served turns. Off is a
@@ -614,6 +631,21 @@ def _admission_note_of(trace: AdmissionTrace | None) -> str | None:
     return trace.render() if trace is not None else None
 
 
+def _backlog_fields(shadow: BacklogShadow | None) -> dict[str, object]:
+    """#315's five ledger fields for one shared-backlog verdict, in one place.
+
+    Both recorders need them — the served row a dispatch wrote and the refusal row a wait ran out on —
+    and the column names are defined here once so the two cannot drift apart. No verdict is all five
+    NULL: an unasked question is not a verdict that the two queues agree (#66).
+    """
+    if shadow is None:
+        return {"backlog_verdict": None, "backlog_alt_rank": None, "backlog_alt_wait_ms": None,
+                "backlog_alt_model": None, "backlog_alt_count": None}
+    return {"backlog_verdict": shadow.verdict, "backlog_alt_rank": shadow.alt_rank,
+            "backlog_alt_wait_ms": shadow.alt_wait_ms, "backlog_alt_model": shadow.alt_model,
+            "backlog_alt_count": shadow.alt_count}
+
+
 def _record_refusal(
     principal: KeyPrincipal, requested: str, virtual_profile: str | None,
     *, status: int, error_class: str, model_resolved: str | None = None,
@@ -624,6 +656,7 @@ def _record_refusal(
     shadow_evict_verdict: str | None = None, shadow_evict_model: str | None = None,
     shadow_evict_cost_ms: int | None = None, shadow_evict_saved_ms: int | None = None,
     shadow_evict_waiters: int | None = None,
+    backlog_shadow: BacklogShadow | None = None,
 ) -> None:
     """One RequestLog row for an out-of-queue refusal (#133).
 
@@ -671,6 +704,15 @@ def _record_refusal(
     in the walk — `model_load_failed` rules a machine out before the shadow is asked, `model_warming`
     means a load is already running, and `queue_full` is a slot problem an eviction cannot fix, so a
     verdict on those rows would describe an act the refusal is not about (#66).
+
+    `backlog_shadow` (#315) is the shared-backlog verdict the **waiter itself** carried. It arrives on
+    the error that ended the wait rather than from the walk's context, because the verdict is about this
+    request's place in a queue and not about any machine's cache: `idle_fill` means the waiter was
+    entitled to a slot that freed on another machine while it stayed queued here, and that is the fact
+    worth reading on a `queue_timeout` row — the wait ran out on a machine while a machine this request
+    was allowed to use had room for it, which is exactly the rule §4.5 writes down today and #315's body
+    records as reversed. Only the refusals that waited can carry it, and a refusal that never queued
+    passes None: nothing was held up, so nothing was weighed (#66).
     """
     enqueue_log({
         "ts": utcnow(),
@@ -702,6 +744,9 @@ def _record_refusal(
         "shadow_evict_verdict": shadow_evict_verdict, "shadow_evict_model": shadow_evict_model,
         "shadow_evict_cost_ms": shadow_evict_cost_ms, "shadow_evict_saved_ms": shadow_evict_saved_ms,
         "shadow_evict_waiters": shadow_evict_waiters,
+        # #315: what the shared backlog would have done with this waiter, riding the refusal that ended
+        # its wait. NULL on every refusal that never queued, where nothing was held up (#66).
+        **_backlog_fields(backlog_shadow),
     })
 
 
@@ -1855,6 +1900,15 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
     # the verdict onto the context the recorders already read.
     _shadow_displacement(ctx, choices, engine_path, rank)
 
+    # #315: the machines this request may be served on, read once from the candidate list §4 built and
+    # recorded on the waiter when it queues. Eligibility has already applied the hard rules — a
+    # `previous_response_id` turn and a `<server>/` prefix each yield one candidate — so the set *is*
+    # the waiter's allowed-server rule, and a pin is deliberately not subtracted from it: §6.4's pin is
+    # a preference, and a shared backlog that treated a preference as an exclusion would measure a queue
+    # the router does not have. Recorded per request rather than re-derived per candidate because the
+    # walk may hop (#314) while the request's own eligibility does not change.
+    allowed_ids = frozenset(c.server.id for c in choices)
+
     attempts = 0  # expensive attempts only — a route-absent answer never spends this (#233)
     last_error: httpx.HTTPError | None = None
     last_failure: tuple[int, dict[str, str], bytes, str] | None = None
@@ -1938,6 +1992,10 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
         ctx.shadow_evict_cost_ms = None
         ctx.shadow_evict_saved_ms = None
         ctx.shadow_evict_waiters = None
+        # #315: the shared-backlog verdict belongs to the slot this candidate waited on, so a previous
+        # candidate's answer is cleared here too — a hop (#314) or a skip must not carry one machine's
+        # queue verdict onto the next machine's row (#66).
+        ctx.backlog_shadow = None
         if route_gaps.has(ch.server.id, engine_path):
             # #233: this engine has already answered "no such route" for this path, and the answer is
             # remembered in memory. Skipping it before the slot is grabbed costs no queue time, no
@@ -2064,9 +2122,17 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 # transport code, so it is injected here rather than known to the scheduler.
                 disconnect_check=(request.is_disconnected
                                   if get_settings().cancel_queued_on_disconnect else None),
+                # #315: the waiter's allowed-server rule, so the shared-backlog shadow can say what a
+                # single queue would have dispatched to this machine. Read-only: the waiter still queues
+                # here exactly as it did before.
+                allowed=allowed_ids,
             )
             # Time waiting for a slot (0 on a non-blocking grab, >0 when queued) (§11).
             ctx.queue_wait_ms = int((time.monotonic() - enqueue_at) * 1000)
+            # #315: the verdict the dispatcher booked on this waiter while it waited — `same` when one
+            # shared backlog would have chosen this request too, otherwise the rule whose removal made
+            # the two queues differ. A non-blocking grab carries none: nothing was held up.
+            ctx.backlog_shadow = slot.shadow
             # #165 Phase 2b: this request now owns the pair's cache — the next arrival on the
             # pair decides against *it*. Nothing about the grab itself changed.
             if conv is not None and ch.model is not None:
@@ -2132,6 +2198,11 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 shadow_evict_cost_ms=ctx.shadow_evict_cost_ms,
                 shadow_evict_saved_ms=ctx.shadow_evict_saved_ms,
                 shadow_evict_waiters=ctx.shadow_evict_waiters,
+                # #315: the verdict rode the error, not the context — this waiter's own place in the
+                # queue is a fact the scheduler knows and the walk does not. An ordinary refusal raised
+                # before anything was queued (`queue_full`, nothing advertised the model) carries none,
+                # which is why the read is on the error rather than on `ctx`.
+                backlog_shadow=exc.shadow if isinstance(exc, QueueRefusal) else None,
             )
             raise
 

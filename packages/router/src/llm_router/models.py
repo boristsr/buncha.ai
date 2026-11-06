@@ -730,6 +730,29 @@ class RequestLog(SQLModel, table=True):
     shadow_evict_cost_ms: int | None = None
     shadow_evict_saved_ms: int | None = None
     shadow_evict_waiters: int | None = None
+    # Shared-backlog shadow (#315), computed at each freed slot and acted on by nothing: what one
+    # fleet-wide queue would have handed this machine's slot, beside what the machine's own queue
+    # actually chose. `backlog_verdict` is the vocabulary `routing/shared_backlog` defines
+    # (`same` / `owner_pass` / `batch` / `affinity` / `cross_server` / `idle_fill`) and each name says
+    # which rule's removal made the two picks differ — §6.2's owner pass, #98's same-model batch,
+    # #154's family preference, the per-server heap's locality, or a slot that went unused while a
+    # waiter elsewhere was entitled to it. `backlog_alt_rank`, `backlog_alt_wait_ms` and
+    # `backlog_alt_model` describe the waiter the shared backlog preferred over this request, which is
+    # how the ticket's acceptance bar is read: no rank's wait may grow past today's equivalent, so a
+    # row has to say who was preferred and how long that one had already waited. On `idle_fill` the row
+    # is the waiter that was passed over and those three describe the row's own request.
+    # `backlog_alt_count` is how many *other* live waiters this machine could have served at that
+    # instant — the same verdict means something different with one candidate and with twenty. All five
+    # are NULL when no question was asked: the switch off, nothing waiting anywhere in the fleet when
+    # the slot freed, the request taking a slot without queueing, or a waiter that recorded no
+    # allowed-server rule (#66 — absent is not "the queues agree"). Nothing here moved, delayed, or
+    # reordered a request: #315's acting commit is a separate change, sequenced behind a measured
+    # shadow period.
+    backlog_verdict: str | None = None
+    backlog_alt_rank: int | None = None
+    backlog_alt_wait_ms: int | None = None
+    backlog_alt_model: str | None = None
+    backlog_alt_count: int | None = None
 
 
 class ServerMetrics(SQLModel, table=True):

@@ -380,6 +380,19 @@ class Settings(BaseSettings):
     # only be made from rows a live fleet produced. Off means the planner asks nothing and the five
     # `shadow_evict_*` columns stay NULL, which reads "not evaluated" (#66), and costs nothing.
     model_evict_shadow_enabled: bool = True
+    # Shared-backlog shadow (#315): at each freed slot the dispatcher also works out what **one
+    # fleet-wide queue** would have handed this machine — the best-ranked waiter anywhere in the fleet
+    # whose allowed-server rule permits this machine and whose model this machine may take now — and
+    # records how that differs from the waiter this server's own heap chose, in the vocabulary
+    # `routing/shared_backlog` defines (`same` / `owner_pass` / `batch` / `affinity` / `cross_server` /
+    # `idle_fill`). Nothing is dispatched differently: the verdict rides the log row of the request it
+    # describes and no queue, wait, or machine moves. On by default for the same reason as #352's and
+    # #344's shadows — #315 reverses two recorded rules (§4.5's terminal queue-timeout, and owner
+    # priority being absolute on one's own server) and its acceptance bar is that no rank's wait grows
+    # past today's equivalent, which only rows from a live fleet can show. The scan is bounded by the
+    # queue limits themselves and costs a read of heaps the dispatcher already holds. Off leaves the
+    # five `backlog_*` columns NULL, which reads "not evaluated" (#66), and asks nothing.
+    backlog_shadow_enabled: bool = True
     keepalive_interval_s: float = 15.0
     # Optional per-client-key request-rate cap (§11). Token-bucket capacity per minute;
     # 0 disables. Enforced in the /v1 auth dependency; excess → 429 + Retry-After.
