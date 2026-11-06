@@ -131,6 +131,28 @@ def _reset_all() -> None:
     asyncio.run(reset_runtime_settings())
 
 
+def _log_lines(capfd) -> list[dict]:
+    """Structured log lines written since the last read (a `capfd` read drains the buffer).
+
+    Read from the captured file descriptor rather than `structlog.testing.capture_logs()`, for the
+    reason #247's own test file spells out: `configure_logging()` sets `cache_logger_on_first_use`
+    and the app's lifespan re-runs it on every start, so a logger can already be bound to the JSON
+    writer before a capture window opens and `capture_logs()` cannot intercept it then. Whether that
+    happened is decided by which test file ran first, which is exactly the order dependence #377
+    found here — and the JSON lines are what an operator actually greps, so asserting them is the
+    honest check either way.
+    """
+    entries = []
+    for line in capfd.readouterr().out.splitlines():
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(entry, dict):
+            entries.append(entry)
+    return entries
+
+
 # --------------------------------------------------------------------------- the stored shape
 def test_a_written_token_is_stored_as_an_envelope_and_never_reads_back():
     """The write encrypts, the row and the live field hold ciphertext, and no surface prints it."""
@@ -327,9 +349,9 @@ def test_a_credential_on_a_retired_key_stops_delivery_and_names_it(capfd):
     auth off, deliver alerts with no credential at all — and #247's remedy has to be in the log,
     because the operator is the only one who can put the old secret back.
 
-    The remedy line is read off the log stream rather than `capture_logs()`: `engine_keys` binds its
-    logger at import, so structlog's test capture does not see that event at all — which is exactly
-    why the line the operator reads has to be asserted where it is actually written.
+    Both lines are read off the log stream with `_log_lines` (#377): the skip line and the remedy
+    line are the two things the operator greps for, and reading them where they are actually written
+    is the only version of this assertion that holds whatever order the suite ran in.
     """
     _ensure_admin()
     _reset_all()
@@ -343,20 +365,21 @@ def test_a_credential_on_a_retired_key_stops_delivery_and_names_it(capfd):
     # test that asserts the remedy is written has to start from a quiet window rather than hope an
     # earlier test file never spoke about this credential.
     reset_decrypt_failure_log()
+    capfd.readouterr()  # start from this test's own lines, not the startup record above
     with _settings(engine_secret="a-secret-nobody-still-holds", engine_secret_previous=[]):
-        with capture_logs() as events:
-            asyncio.run(provider.send(models_event()))
-        written = capfd.readouterr().out
+        asyncio.run(provider.send(models_event()))
+    lines = _log_lines(capfd)
 
     assert seen == {}, "nothing was posted"
-    skips = [e for e in events if e.get("event") == "gotify_not_configured"]
+    skips = [e for e in lines if e.get("event") == "gotify_not_configured"]
     assert [e["reason"] for e in skips] == ["the stored token cannot be decrypted with any accepted key"]
 
-    lines = [line for line in written.splitlines() if '"credential_decrypt_failed"' in line]
-    assert len(lines) == 1, written
-    assert "the stored Gotify app token" in lines[0], lines[0]
-    assert "ENGINE_SECRET_PREVIOUS" in lines[0], "the remedy has to be readable"
-    assert TOKEN not in lines[0] and "a-secret-nobody-still-holds" not in lines[0], lines[0]
+    remedy = [e for e in lines if e.get("event") == "credential_decrypt_failed"]
+    assert len(remedy) == 1, lines
+    written = json.dumps(remedy[0])
+    assert remedy[0]["subject"] == "the stored Gotify app token", written
+    assert "ENGINE_SECRET_PREVIOUS" in remedy[0]["note"], "the remedy has to be readable"
+    assert TOKEN not in written and "a-secret-nobody-still-holds" not in written, written
     _reset_all()
 
 
