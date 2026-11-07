@@ -169,6 +169,14 @@ Pick the mode by the question being asked, not by how hard you want to push:
   — `lsof -ti:8000 -sTCP:LISTEN | xargs -r kill` — or target the process by name
   (`pkill -f 'llm-router'`) / PID instead. Same discipline applies to any port OpenCode is
   testing in this machine.
+- **A live instance serves the templates on disk, not the ones it started with.** Jinja re-reads a
+  template whose file changed (`admin/web.py:182`, `FileSystemLoader` with `follow_changes`), so editing
+  `templates/*.html` while a router is running makes that process render new markup with the globals its
+  own older `render()` supplies — `UndefinedError` on every page that extends `base.html`, while `/v1`
+  and the admin REST API keep answering, so a quick `curl` to either looks healthy. Restart the listener
+  (kill the `-sTCP:LISTEN` socket, start it again the way it was started) when you move code or
+  templates the instance is serving, and say so rather than leaving someone's panel on `500`: this took
+  the live instance's UI down for 3 h 43 m during #353 (#380).
 
 ### Triage: what may be scheduled without approval (#295)
 

@@ -59,6 +59,16 @@ signpost.) One runtime key carries a **credential** rather than a preference:
 `notify_gotify_token` (#325), stored encrypted under `ENGINE_SECRET`, masked wherever the settings
 surface reads it out, and never exported.
 
+**Deploying code is a restart as well, including a template edit.** The admin UI's Jinja environment is
+a `FileSystemLoader` with `auto_reload` left unset (`admin/web.py:182`), so Jinja's `follow_changes`
+applies and a template whose file changed is re-read on the next render. A process left running across a
+template change therefore renders the *new* markup with the globals and context its own older `render()`
+supplies, and the result is `jinja2.exceptions.UndefinedError` on every page that extends `base.html`
+while `/v1` and the admin REST API keep answering — the panel reads as an internal server error, not an
+outage. That is how this machine's panel went to `500` for 3 h 43 m on 2026-11-07 (#380). Restart the
+process when the code or templates move; leaving `auto_reload` on is deliberate, since it is what makes a
+template edit visible without a restart during development.
+
 The Settings page shows all 98 in cards grouped by what they govern (#205), with the rarely-tuned
 ones — warm-guard timings, score weights, the residency planner and #344's eviction shadow, the
 pin-displacement shadow (#352), #315's shared-backlog shadow, upstream timeouts, retention cadence,
