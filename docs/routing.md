@@ -270,8 +270,9 @@ arm; the queue's refusals are terminal for the turn exactly as they are for HTTP
 ## 7. Warm handoff on a single-model engine
 
 `routing/warmth.py`. `warm_guard_enabled` (`true`) holds traffic out of the model-swap window, where a
-single-model engine rejects everything in milliseconds (the 2026-10-20 soak: 951 × 500 at ~11 ms on
-`2080ti`). Turning it off means "route exactly as before #103": the gate, its cooldowns, its swap
+single-model engine rejects everything in milliseconds — the 2026-10-20 soak measured 951 × 500 at ~11 ms
+on a single-model LM Studio host. Turning it off means "route exactly as before #103": the gate, its
+cooldowns, its swap
 memories, its counters and its log lines all stop — nothing keeps a bookkeeping trail behind a guard
 that is not reading it.
 
@@ -352,7 +353,7 @@ visible per attempt. The attempt clock is reset after the gate, so a load never 
 metrics, or the instant-failure signature.
 
 **A caller that hangs up during that window is its own class (#361).** #322's attempt watch wraps the
-two awaits of the dispatched engine call, so the gate's wait has no watcher: on a 2-slot `2080ti` a
+two awaits of the dispatched engine call, so the gate's wait has no watcher: on a 2-slot single-model host a
 request whose client gave up at 120 s ran the gate to 180 s and left a `502 warm_probe_failed` charged
 to a machine that had only been warming (`warm_gate_ms` 180 052, sixty seconds after nobody was
 listening). When the wait ends, the router reads the client's disconnect once and records

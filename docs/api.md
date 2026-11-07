@@ -67,7 +67,7 @@ own — turn-based, text-first, mapped onto the streaming chat surface — as §
 ## 3. Bodies
 
 **JSON** bodies are forwarded with two edits. The `model` field is rewritten from the public
-namespaced id (`apoc/qwen3.8-next`) to the engine's own bare id (`qwen3.8-next`); an engine never
+namespaced id (`gpu-box/llama-3-8b`) to the engine's own bare id (`llama-3-8b`); an engine never
 sees the router's namespace. And a **streamed** request on chat completions or completions to a
 live-verified engine family (`lmstudio`, `omlx`) that did not send `stream_options` gets
 `stream_options: {"include_usage": true}` added (#159), so the requestlog records real token counts
@@ -287,7 +287,7 @@ classifies the engine's answer before it reaches the client.
 | The request needs a capability every authorized candidate answers **`false`** | **The router's own refusal** (§4): **400** `capability_not_supported`, raised *before* any candidate is contacted — no engine is asked, no server's error rate moves, no pin is created, and the log row has no `server_id`. Distinct from the row below it: an engine's 4xx is its answer to a request it accepted, this is the router declining a request it can already see will fail (#64). |
 | Any other `4xx` (`400`, `409`, `413`, `422`, `429`, …) | The engine's real answer to this request. Forwarded verbatim. Latency is sampled, but **no success or failure verdict** is recorded and **no pin** is created: a rejected request says nothing about the server's health, and counting it as a success would make a server that refuses half its traffic look healthier than one that serves it. |
 | `5xx` (other than cold) or a transport failure | Fail over to the next candidate, counted as an error. At most one retry per §7. |
-| `200` whose JSON body is a top-level `error` object | **The engine lied about having the route** — LM Studio's shim answers this way, measured live on server 12 (#231) and on `2080ti/qwen3.5-0.8b` in #323. Two behaviours, and the difference is what the router can do about it. On `POST /v1/messages/count_tokens` it means what `404` means on the row above: the walk moves on, the attempt row keeps the engine's real `200` under `unsupported_error_body`, and §10's estimate answers if nobody can count — relaying that body would hand the client an object with no `input_tokens` to read. On **any other route** the body still rides out (§7), but when the caller **named the machine** (`<server>/<model>`, the one case prevention cannot cover because that caller chose the host rather than asking for whatever can serve it) the row is also written as `unsupported_error_body` with `count_error=False` and the gap is remembered (#233), so neither this caller nor any other is offered that route on that machine again until a re-probe drops the memory (#340, the maintainer's option 3 on #323). A caller who named **no** machine is still booked as served and nothing is remembered: a transient error body in a 200 must not take a working route away from every caller, and excluding a host whose route is *proven* absent is eligibility's job (#327/#330, later in this section). Neither row counts in `errors` or the error rate — analytics counts it as that server's `unsupported` figure (#234). A streamed answer is never read this way: the bytes are already on their way to the client, and buffering them to look for a shape is what the router's response-size rule (#266) exists to prevent. |
+| `200` whose JSON body is a top-level `error` object | **The engine lied about having the route** — LM Studio's shim answers this way, measured live on an LM Studio engine (#231) and on a `gpu-box/llama-3-8b` request in #323. Two behaviours, and the difference is what the router can do about it. On `POST /v1/messages/count_tokens` it means what `404` means on the row above: the walk moves on, the attempt row keeps the engine's real `200` under `unsupported_error_body`, and §10's estimate answers if nobody can count — relaying that body would hand the client an object with no `input_tokens` to read. On **any other route** the body still rides out (§7), but when the caller **named the machine** (`<server>/<model>`, the one case prevention cannot cover because that caller chose the host rather than asking for whatever can serve it) the row is also written as `unsupported_error_body` with `count_error=False` and the gap is remembered (#233), so neither this caller nor any other is offered that route on that machine again until a re-probe drops the memory (#340, the maintainer's option 3 on #323). A caller who named **no** machine is still booked as served and nothing is remembered: a transient error body in a 200 must not take a working route away from every caller, and excluding a host whose route is *proven* absent is eligibility's job (#327/#330, later in this section). Neither row counts in `errors` or the error rate — analytics counts it as that server's `unsupported` figure (#234). A streamed answer is never read this way: the bytes are already on their way to the client, and buffering them to look for a shape is what the router's response-size rule (#266) exists to prevent. |
 | `2xx` / `3xx` | Success: metrics, request log, pin refresh. The one exception is the row above. |
 
 ### What the router forwards from an upstream response
@@ -312,7 +312,7 @@ a deny-list of names could not.
 If every candidate reports a capability gap, the client gets:
 
 ```json
-{"error": {"message": "No authorized server implements /v1/audio/speech for model 'apoc/tts'",
+{"error": {"message": "No authorized server implements /v1/audio/speech for model 'gpu-box/tts'",
            "type": "invalid_request_error", "param": null, "code": "endpoint_not_supported"}}
 ```
 
@@ -322,7 +322,7 @@ re-ask the engine — the verdict is stored on those servers, and a machine that
 with no explanation reads as a bug rather than as a probe finding:
 
 ```json
-{"error": {"message": "No authorized server implements /v1/embeddings for model 'apoc/bge'. The route probe found no such route on box-anon; press Refresh models on a server to ask its engine again (#197).",
+{"error": {"message": "No authorized server implements /v1/embeddings for model 'gpu-box/bge'. The route probe found no such route on gpu-box; press Refresh models on a server to ask its engine again (#197).",
            "type": "invalid_request_error", "param": null, "code": "endpoint_not_supported"}}
 ```
 
@@ -332,7 +332,7 @@ was rather than implying the engine refused. The remedy is identical — *Refres
 and asks — which is why both clauses end on that action:
 
 ```json
-{"error": {"message": "No authorized server implements /v1/embeddings. the shipped support matrix (#329) says no such route for box-anon, which is this router's knowledge of those engines' family and version rather than an answer from them; press Refresh models on a server to ask its engine again (#197).",
+{"error": {"message": "No authorized server implements /v1/embeddings. the shipped support matrix (#329) says no such route for strata-host, which is this router's knowledge of those engines' family and version rather than an answer from them; press Refresh models on a server to ask its engine again (#197).",
            "type": "invalid_request_error", "param": null, "code": "endpoint_not_supported"}}
 ```
 
@@ -363,7 +363,7 @@ keyed one. `route_matrix_authenticated` still reports which battery asked, since
 hidden behind an auth layer diagnosable. A shipped claim's equivalent discipline is its band: exact
 version, measured host, quoted date, and nothing settled for a build the fleet has not seen (#329).
 
-The one exemption is a caller that **names the machine**: `2080ti/qwen3.5-0.8b` asks for that host, not for
+The one exemption is a caller that **names the machine**: `gpu-box/llama-3-8b` asks for that host, not for
 a host that supports the surface, so the request is sent there and the engine answers the client itself —
 byte-for-byte the exchange #327 replaced. A bare id is not a named machine, and neither is the router's own
 sticky pin (`pin_ttl_s`) or a virtual profile's pool pin: those are this router's bookkeeping and its
@@ -377,7 +377,7 @@ implement, because the two facts come from different places and the second is di
 trying (§4, #64):
 
 ```json
-{"error": {"message": "The model 'apoc/tts' cannot serve this request: no authorized server supports tools (the request sends tool definitions)",
+{"error": {"message": "The model 'gpu-box/tts' cannot serve this request: no authorized server supports tools (the request sends tool definitions)",
            "type": "invalid_request_error", "param": "model", "code": "capability_not_supported"}}
 ```
 
@@ -681,7 +681,7 @@ should end early is #360.
 
 What sustained saturation actually looks like on **servers shared with nobody but their owner**
 (live read for #135,
-soak B4 on the maintainer's 5700xt + box-anon): waiter queues pin near capacity and queued
+soak B4 across two owner-only single-model machines): waiter queues pin near capacity and queued
 requests **wait rather than error** — across the overload phase queues held at ~20/~10 slots with
 **zero 504s** while family-affinity waits ran 21–30.5 s under `family_affinity_max_wait_s = 30` — and
 a server shared only with its owner, under load, stays listed and routable to that owner

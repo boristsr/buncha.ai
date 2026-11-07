@@ -829,6 +829,13 @@ The same flags measure two different things, and the difference is `--pool-phase
 advertised models, all starting unloaded) is the worked example of why it matters: the first run was
 built to reach the 10–60 req/min band and could not, the second reached it.
 
+**Two runs of this recipe are only comparable if they are on the same side of 2026-11-06.** Server id 9
+ran a 2080ti until that morning and an AMD RX 7600 after it — same host, same server row, different
+silicon, and the request log dates the change precisely (last row naming `2080ti/…` at 05:35:11, first
+naming `7600/…` at 07:49:19). So a `2080ti` figure and a `7600` figure are two machines, not one machine
+before and after a config change, and a swap-rate number re-taken across that date is a re-measurement
+rather than a confirmation (#385).
+
 ```bash
 # per-worker stickiness (today's default): 5 workers → 5 models offered at every instant
 uv run python -m scripts.loadtest batchsoak --key-file /tmp/lr_key.txt --admin-token "$ADMIN_TOKEN" \

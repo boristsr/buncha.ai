@@ -509,14 +509,14 @@ Gitea container registry so inference hosts can pull it:
 # Build + push to the Gitea container registry (owner boristsr).
 docker build -f Dockerfile.agent -t llm-router-agent:latest .
 docker tag  llm-router-agent:latest \
-  gitea.local.example.com/boristsr/llm-router-agent:latest
-docker push gitea.local.example.com/boristsr/llm-router-agent:latest
+  registry.example.com/your-org/llm-router-agent:latest
+docker push registry.example.com/your-org/llm-router-agent:latest
 ```
 
 Then set `LLM_ROUTER_AGENT_IMAGE` on the router to the pushed reference, e.g.
 
 ```
-LLM_ROUTER_AGENT_IMAGE=gitea.local.example.com/boristsr/llm-router-agent:latest
+LLM_ROUTER_AGENT_IMAGE=registry.example.com/your-org/llm-router-agent:latest
 ```
 
 so the **generated** command (Servers page → *Register a server* → tunnel mode) pulls from
@@ -528,12 +528,12 @@ docker run -d --name llm-router-agent --restart unless-stopped \
   -e ROUTER_URL="wss://router.example.com/tunnel" \
   -e TUNNEL_TOKEN="<shown once at registration>" \
   -e ENGINE_URL="http://127.0.0.1:8000" \
-  gitea.local.example.com/boristsr/llm-router-agent:latest
+  registry.example.com/your-org/llm-router-agent:latest
 ```
 
 Run that on the inference host. `--network host` lets the agent reach the local engine at
 `ENGINE_URL` (default `http://127.0.0.1:8000`). If the inference host cannot pull from the
-registry, log in first (`docker login gitea.local.example.com`) or build the image locally
+registry, log in first (`docker login registry.example.com`) or build the image locally
 with `Dockerfile.agent`.
 
 **Direct-mode servers** (publicly reachable engines) need no agent: register them with

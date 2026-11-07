@@ -232,7 +232,7 @@ config export, or MCP work the same):
 curl -s -X POST "${AUTH[@]}" -H "Content-Type: application/json" \
   "$BASE/admin/api/v1/virtual" \
   -d '{"name": "claude-sonnet-4-5-20250929", "strategy": "any",
-       "entries": ["box-anon/claude-3-5-sonnet-latest", "gpu1/llama-3.1-70b"]}'
+       "entries": ["gpu-box/claude-3-5-sonnet-latest", "gpu1/llama-3.1-70b"]}'
 ```
 
 Claude Code then works with **zero client-side renaming**: it asks for `claude-sonnet-4-5-20250929`,
@@ -356,21 +356,21 @@ What that means in practice, from this door:
    incl. the paired OpenAI-door rendering-stays-shipped assert.
 8. **Snippets + docs:** `snippets.py` Claude Code text switches to the router-direct native path (the
    shim text is removed outright — this is *why* the ticket exists); `docs/api.md` gains the Anthropic
-   surface; live validation on the maintainer fleet (5700xt LM Studio ≥0.4.1 — engine restart tracked in
-   #190 — and box-anon oMLX after its native-Anthropic check). No load on non-owned servers.
+   surface; live validation on real engines (an LM Studio host ≥0.4.1, whose restart was tracked in #190,
+   and an oMLX host after its native-Anthropic check). No load on non-owned servers.
    ✅ snippets rewritten (env-var pins, no install step; `litellm` now appears nowhere in the
    repo outside the pinning test), `docs/api.md` §10 added — door, protocol visibility,
    credentials, alias echo, dual listing incl. the deliberate retrieve-shape gap,
    `count_tokens`, per-door envelopes — with §1 table rows and a §7 pointer.
-   ✅ live validation on the maintainer fleet, own servers only. `box-anon` (server 12, LM Studio) is
+   ✅ live validation on real engines, own servers only. An LM Studio host is
    protocol-discovered as `[anthropic, openai]` and the mounted door relays it: a non-streaming
    `POST /v1/messages` answered 200 with a proper Anthropic envelope (`stop_reason: "max_tokens"`,
    `usage.input_tokens` 7 / `output_tokens` 16 / `cache_read_input_tokens` 0) and echoed the qualified name
-   the client asked for. The requestlog row carries prompt 7 / completion 16 / cached 0 on server 12, so
-   §8's usage fold is confirmed against a real engine rather than only the mock. `box-anon` (server 11,
-   oMLX 0.7.2) is likewise discovered as `[anthropic, openai]`; no round-trip was run there because the
+   the client asked for. The requestlog row carries prompt 7 / completion 16 / cached 0 on that host, so
+   §8's usage fold is confirmed against a real engine rather than only the mock. An oMLX 0.7.2 host is
+   likewise discovered as `[anthropic, openai]`; no round-trip was run there because the
    host is single-model and the request would have loaded a 26B model — the protocol verdict is the
-   evidence. ⏳ still open: the 5700xt LM Studio engine remains down pending the #190 restart.
+   evidence. ⏳ still open: the third engine leg was never run — that host has since been retired (#190).
    ⚠️ one gap the validation exposed, filed as **#231** for a policy call rather than fixed here: LM
    Studio's shim answers `POST /v1/messages/count_tokens` with **HTTP 200 and an error body**
    (`{"error": "Unexpected endpoint or method. (POST /v1/messages/count_tokens)"}`), so §9's

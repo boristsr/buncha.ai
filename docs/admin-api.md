@@ -678,7 +678,7 @@ The body names **one model this origin has already loaded** and nothing else (#3
 an empty body by complaining about the model — `Missing required parameter: 'model'`, `No models
 loaded` — which says nothing about the route and left every LM Studio surface `unmeasured`; naming a
 model makes the route's own schema answer instead. **Only an already-loaded one:** LM Studio loads a
-model when a request names a cold id, measured on `box-anon` on 2026-11-04 where the first
+model when a request names a cold id, measured on an LM Studio host on 2026-11-04 where the first
 advertised id went `not loaded` → `loaded` during the battery. A probe must never spend a load, so
 discovery picks from the engine's own load-state read and posts an empty body when nothing is resident
 (or the family publishes no load state). No `messages`, `input`, `prompt` or `file` is ever sent, so
@@ -722,8 +722,8 @@ path, plus one control `POST` per door). Four rules keep that from becoming a gu
   nothing and keep their full battery. That is the only direction safe to get wrong: an extra probe costs
   a request, a stale refusal costs a working host its traffic;
 * **what ships is only what a battery has actually answered on a real machine**, with the host, version,
-  date and key state quoted in the verdict's evidence — today that is oMLX 0.7.2 (all nine, keyed,
-  `box-anon`, 2026-11-03) and Strata 0.1.45 (`responses` and `count_tokens` only: its battery ran
+  date and key state quoted in the verdict's evidence — today that is oMLX 0.7.2 (all nine, keyed, on
+  one oMLX host, 2026-11-03) and Strata 0.1.45 (`responses` and `count_tokens` only: its battery ran
   without an engine key, so the seven negatives it produced are one machine's agreeing `404` pair rather
   than something this router claims about every deployment of the family). Whether those seven belong in
   the band is **#359**'s open question, and it is a decision rather than a detail precisely because a
@@ -830,7 +830,7 @@ authority: a durable answer must never contradict the engine's live behaviour), 
 agreement is still what turns a `404` into a verdict. A shipped claim's equivalent discipline is its band:
 `since == until`, measured on a named host on a quoted date, so a build this fleet has not seen settles
 nothing and a wrong claim is one *Refresh models* away (#329). The exception is a caller that **names the machine**
-(`2080ti/qwen3.5-0.8b`): that request is sent there, and the engine answers it in its own words. A bare id
+(`gpu-box/llama-3-8b`): that request is sent there, and the engine answers it in its own words. A bare id
 is not that exception, and neither is the router's sticky pin (`pin_ttl_s`) or a virtual profile's pool pin
 — those are this router's bookkeeping and its owner's choice, not the caller's request. When every
 candidate is ruled out this way the client gets the `endpoint_not_supported` 404 **naming those servers**
@@ -1855,7 +1855,8 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   the engine on a single-model server) and `latency_ms` (the engine's own time). The gate runs after the
   grant and the engine clock restarts after it, so the three windows do not overlap and
   `queue_wait_ms + warm_gate_ms + latency_ms` is what the client waited. On a JIT one-model host
-  `warm_gate_ms` is where the engine's load seconds live: B13 measured ~5.8 s at p50 on `2080ti` that
+  `warm_gate_ms` is where the engine's load seconds live: the B13 pass measured ~5.8 s at p50 on a
+  one-slot JIT host that
   neither of the other two columns accounted for. The slot is held for the whole window, so that number
   is also time the server's concurrency cap was occupied — the reason a swap costs the requests waiting
   behind it and not only the one that triggered it. `warm_gate_ms` is `null` when no gate ran on the
@@ -1942,14 +1943,13 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   reply carried — `prompt_tokens_details.cached_tokens` on Chat Completions,
   `input_tokens_details.cached_tokens` on the Responses door, `cache_read_input_tokens` on the Messages
   door (`proxy/wire.py`) — so an engine that omits it on one door yields rows the bands cannot read
-  while answering on another. Measured on the maintainer's fleet in #210 and re-measured on the same
-  database now: **oMLX** reports a cached count on its Chat Completions replies
-  (`box-anon`: 72,885 of 132,534 rows), so its regime comes from its own cached ratio; the
-  **llama.cpp / LM Studio** family answers Chat Completions with no cache field at all
-  (`box-anon`: 8 cached rows in 79,611, `2080ti`: 0 in 17,830, `5700xt`: 0 in 28,744) while
+  while answering on another. Measured in #210 and re-measured since: **oMLX** reports a cached count on
+  its Chat Completions replies (72,885 of 132,534 rows on one oMLX host), so its regime comes from its own
+  cached ratio; the **llama.cpp / LM Studio** family answers Chat Completions with no cache field at all
+  (8 cached rows in 79,611 on one host, 0 in 17,830 on a second, 0 in 28,744 on a third) while
   reporting `cache_read_input_tokens` on Messages and `input_tokens_details.cached_tokens` on
   Responses, so nearly all of that family's traffic is read from `prefix_growth`. **Strata** hosts
-  report a cached count on the doors tested here (`apoc`: 656 of 660 rows). A server whose window holds
+  report a cached count on the doors tested here (656 of 660 rows on one Strata host). A server whose window holds
   neither a readable band nor five continuation turns is `unmeasured` with `evidence: null`, and
   reading that as a healthy cache is the mistake #210 exists to stop.
 - Shadow residency (#165 Phase 2b) rides on the same endpoint: each server entry and the report
