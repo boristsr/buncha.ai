@@ -452,27 +452,82 @@ def test_the_sign_in_response_time_says_nothing_about_existence() -> None:
 
     Before the fix: 2.4 ms for an absent username against 33.7 ms for a present one on the dev router,
     3.2 ms against 47.7 ms in-process — distributions that did not overlap, so one request per name was
-    enough to classify it. Alternated per round so drift cannot favour one side; five rounds each;
-    medians compared with a generous band, because this asserts the absence of a 14x gap and not a
-    precise equality.
-    """
-    def _round(client: TestClient) -> tuple[float, float]:
-        csrf = _csrf(client)
-        start = time.perf_counter()
-        client.post("/login", data={"username": ADMIN_USER, "password": "wrong", "csrf_token": csrf},
-                    follow_redirects=False)
-        present = time.perf_counter() - start
-        start = time.perf_counter()
-        client.post("/login", data={"username": "ghost.user", "password": "wrong", "csrf_token": csrf},
-                    follow_redirects=False)
-        return present, time.perf_counter() - start
+    enough to classify it. Medians compared with a generous band, because this asserts the absence of
+    a 14x gap and not a precise equality.
 
-    with TestClient(app) as c:
-        samples = [_round(c) for _ in range(5)]
+    Two things this must not accidentally measure, both of which it did before #379:
+
+    * **The guard's own backoff.** With the shipped threshold of 3, the fourth and fifth rounds of a
+      five-round run are already inside a 1 s and a 2 s `asyncio.sleep`, so part of every median was
+      the penalty rather than the credential check. The threshold is pinned above the round count, and
+      the test asserts afterwards that neither name owes a wait — if that pin ever slips, the medians
+      are measuring the guard and this fails loudly instead of quietly. What the penalty *owes* each
+      name is asserted directly, without wall-clock, by the test below.
+    * **Which name happens to go first.** argon2 asks for 64 MiB per verify, so on a busy machine the
+      request that opens a round absorbs whatever the machine has not warmed or scheduled yet, and the
+      one right after it runs on the state the first just touched. A fixed order — present, then
+      absent — therefore compared one name's cold cost against the other's warm cost and reported that
+      difference as if the code produced it: `absent 61.3 ms vs present 725.0 ms` on a loaded full-suite
+      run, a 12x gap that #261 had already removed from the route. Which name opens the round now
+      alternates, so an effect of that kind lands on both medians. That is what "alternated so drift
+      cannot favour one side" was supposed to mean.
+    """
+    rounds = 5
+
+    def _timed(client: TestClient, username: str, csrf: str) -> float:
+        start = time.perf_counter()
+        client.post("/login", data={"username": username, "password": "wrong", "csrf_token": csrf},
+                    follow_redirects=False)
+        return time.perf_counter() - start
+
+    # Above the round count: no penalty sleep can enter the measurement (see the docstring).
+    with _settings(login_fail_threshold=rounds + 1, login_fail_window_s=900, login_backoff_max_s=1):
+        with TestClient(app) as c:
+            assert guard.sign_in_penalty(ADMIN_USER).delay_s == 0.0
+            assert guard.sign_in_penalty("ghost.user").delay_s == 0.0
+            samples: list[tuple[float, float]] = []
+            for round_no in range(rounds):
+                csrf = _csrf(c)          # the page fetch is outside both measurements
+                present_first = round_no % 2 == 0
+                names = (ADMIN_USER, "ghost.user") if present_first else ("ghost.user", ADMIN_USER)
+                first = _timed(c, names[0], csrf)
+                second = _timed(c, names[1], csrf)
+                samples.append((first, second) if present_first else (second, first))
+            owed = (guard.sign_in_penalty(ADMIN_USER), guard.sign_in_penalty("ghost.user"))
+
     present = statistics.median(p for p, _ in samples)
     absent = statistics.median(a for _, a in samples)
     assert absent > present * 0.5, f"absent {absent * 1e3:.1f} ms vs present {present * 1e3:.1f} ms"
     assert absent < present * 2, f"absent {absent * 1e3:.1f} ms vs present {present * 1e3:.1f} ms"
+    # Each name failed `rounds` times and neither owes anything, so the medians above are the
+    # credential check's cost and not a penalty sleep.
+    assert owed[0].failures == owed[1].failures == rounds
+    assert owed[0].delay_s == owed[1].delay_s == 0.0
+
+
+def test_the_backoff_answers_the_same_for_a_name_with_a_row_and_one_without() -> None:
+    """The guard's delay must not become the enumeration oracle #261 closed on the credential path.
+
+    Asserted on the penalty rather than on route medians: the delay is what the route sleeps, so a
+    wait that applied only to a username that exists would answer "is this a real account" by how long
+    `POST /login` took. `test_a_penalised_attempt_is_answered_only_after_the_delay` proves a penalised
+    attempt waits at all, and `test_guessing_names_that_are_not_accounts_is_counted_too` proves a
+    guessed name is counted; nothing asserted the two wait the same amount. Measured on a live instance
+    on 2026-11-07 the two names cost 1.05 s / 1.05 s and 2.05 s / 2.05 s in the rounds past the
+    threshold, which is the behaviour this pins.
+
+    The cap is kept tiny so the attempts cost milliseconds: what is being compared is that both names
+    owe the same figure, not how long a real attacker waits.
+    """
+    with _settings(login_fail_threshold=2, login_fail_window_s=900, login_backoff_max_s=0.05):
+        with TestClient(app) as c:
+            for _ in range(4):
+                _attempt(c, ADMIN_USER, "wrong-password")
+                _attempt(c, "ghost.user", "wrong-password")
+            owed = guard.sign_in_penalty(ADMIN_USER)
+            guessed = guard.sign_in_penalty("ghost.user")
+    assert owed.failures == guessed.failures == 4
+    assert owed.delay_s == guessed.delay_s == 0.05
 
 
 def test_the_login_page_never_shows_the_guard():
