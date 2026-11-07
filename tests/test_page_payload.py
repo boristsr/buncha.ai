@@ -126,6 +126,9 @@ REVIEW_BUDGETS: dict[str, int] = {
     # tooltip that says what it does — the growth is the knob and its copy, and nothing was shortened to
     # fit. #346 adds one more control to that card: the 🎲 beside the instance name, the only Branding
     # field that is a label rather than a language code — 194,089 bytes before it, 194,440 after (+351).
+    # #378 turns the `ui_locale` text box into the select this comment already described, and states the
+    # whole chain the default sits at the end of: 195,947 bytes before that, 196,323 after (+376). The
+    # budget stands, so the guard is now 0.1 % from its ceiling — the next control on this page raises it.
     "/tokens": 12 * KB,  # #347: a new page. Two tables and one mint card, and most of its weight is
     # the six column explanations #219 requires plus the shown-once advice — the budget is here to catch
     # tooltips growing, not rows: three tokens cost 9.1 KB on the fixture fleet, and a row adds about

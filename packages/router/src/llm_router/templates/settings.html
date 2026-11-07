@@ -172,8 +172,10 @@
         How this instance presents itself. The name you set here appears before the project name in the page
         header and on the public landing page. The landing page's repository link is not a setting: it is a
         fixed constant in the source, so a fork changes it there. The language is the default for anyone who
-        has not chosen one of their own — an account's own choice on its Profile page outranks this, and
-        `?lang=` on a URL outranks both (#353).
+        has not chosen one of their own, and four things outrank it, in order: a <code>?lang=</code> on the
+        URL, the visitor's own choice on their Profile page, the language they last switched to from the top
+        bar, and what their browser advertises. This one decides for the visitor who does none of those, and
+        only from the languages this build ships catalogs for (#353, #378).
       </p>
       <div class="deployment-grid">
         {% for f in branding %}
@@ -185,8 +187,25 @@
               </label>
               {{ tip(f) }}
             </div>
-            <input id="{{ f.key }}" name="{{ f.key }}"
-                   value="{{ f.value if f.value is not none else '' }}">
+            {% if f.key == 'ui_locale' %}
+              {# #378: a language is a choice from a list, not free text. #353's write path already refuses
+                 any value with no catalog, so the old text box had exactly one outcome for a typed `fr`: a
+                 failed save naming the list the router does speak. The options come from the same
+                 `LOCALE_OPTIONS` global the header switch in `base.html` reads, so the three controls —
+                 here, the Profile page and the top bar — cannot disagree about what languages exist. Unlike
+                 those two, this control has no "deployment default" rung, because it *is* that default.
+                 Only values passing `validate_locale` can be stored, so exactly one option is the current
+                 value and exactly one carries `selected` — the rule #353's chrome control follows, since a
+                 `<select>` with two selected options renders an arbitrary one. #}
+              <select id="{{ f.key }}" name="{{ f.key }}">
+                {% for tag, label in LOCALE_OPTIONS %}
+                  <option value="{{ tag }}" {% if f.value == tag %}selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+              </select>
+            {% else %}
+              <input id="{{ f.key }}" name="{{ f.key }}"
+                     value="{{ f.value if f.value is not none else '' }}">
+            {% endif %}
             {% if f.key == 'server_name' %}
               {# #346: the instance name had no dice. It is the one field on this page whose value is a
                  label rather than a number, a flag or a URL, so it is the one that wants a generator —

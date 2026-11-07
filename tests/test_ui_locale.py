@@ -839,6 +839,72 @@ def test_the_settings_page_offers_the_locale_and_the_reference_stays_english():
         assert "Global queue depth" in translated.text
 
 
+def _branding_card(page: str) -> str:
+    """The Branding card's markup, so a page-wide assertion cannot pass on another card's control."""
+    start = page.index("<h2>Branding</h2>")
+    return page[start:page.index("<h2>Tunnel command", start)]
+
+
+def test_the_default_language_is_a_choice_from_the_languages_this_build_ships():
+    """#378: the maintainer's answer to "what is `ui_locale` for" was "keep it, as a dropdown".
+
+    The control used to be the generic text box every Branding field gets, which made the operator
+    type a language code the write path had already decided whether to accept: `fr` could only ever
+    fail the save. A select over `LOCALE_OPTIONS` offers exactly the vocabulary `validate_locale`
+    accepts, which is the same list the header switch and the Profile page read.
+
+    Exactly one option carries `selected`. #353's chrome control established the rule, and it is not
+    pedantry: a `<select>` with two selected options renders whichever the browser likes, and a
+    `<select>` with none shows the first entry while the stored value is something else — both say
+    the deployment defaults to a language it does not.
+    """
+    with TestClient(app) as client:
+        _login(client)
+        branding = _branding_card(client.get("/settings").text)
+        assert '<select id="ui_locale" name="ui_locale">' in branding
+        assert '<input id="ui_locale"' not in branding, "the default language must not be free text"
+
+        control = branding[branding.index('<select id="ui_locale"'):branding.index("</select>")]
+        offered = re.findall(r'<option value="([^"]+)"', control)
+        assert offered == [tag for tag, _ in i18n.locale_options()], (
+            "the Settings page, the header switch and the Profile page offer one vocabulary"
+        )
+        assert control.count("selected") == 1
+        for _tag, label in i18n.locale_options():
+            assert label in control
+        assert '"fr"' not in control, "a language with no catalog cannot be offered, only refused"
+
+
+def test_saving_the_default_language_from_the_dropdown_changes_every_page():
+    """The dropdown is not decoration: its value is what the chain's last rung reads.
+
+    Posted on its own, which is allowed — `POST /settings` takes the whitelist intersected with the
+    form, so this moves `ui_locale` and nothing else. The admin account carries no language of its
+    own here, so the deployment default is what the page resolves to.
+    """
+    _set_locale(None)
+    asyncio.run(set_runtime_setting("ui_locale", "en"))
+    try:
+        with TestClient(app) as client:
+            _login(client)
+            branding = _branding_card(client.get("/settings").text)
+            english = branding[branding.index('<select id="ui_locale"'):branding.index("</select>")]
+            assert '<option value="en" selected>English</option>' in english
+
+            r = client.post("/settings",
+                            data={"ui_locale": "pir", "csrf_token": client.cookies.get("lr_csrf")},
+                            follow_redirects=False)
+            assert r.status_code == 303
+            assert '<html lang="pir">' in client.get("/settings").text
+
+            saved = _branding_card(client.get("/settings").text)
+            control = saved[saved.index('<select id="ui_locale"'):saved.index("</select>")]
+            assert '<option value="pir" selected>' in control
+            assert control.count("selected") == 1
+    finally:
+        asyncio.run(set_runtime_setting("ui_locale", "en"))
+
+
 def generated_by(catalog: Catalog) -> dict[str, str]:
     """A catalog's `msgid → msgstr` pairs, singular form only, header excluded."""
     out: dict[str, str] = {}
