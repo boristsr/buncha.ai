@@ -29,7 +29,7 @@ Run the pieces you need from the repo root:
 cp .env.example .env                                          # set LLM_ROUTER_SESSION_SECRET and
                                                               # LLM_ROUTER_ENGINE_SECRET (#247)
 uv run alembic -c packages/router/alembic.ini upgrade head    # create/upgrade the schema
-uv run llm-router                                             # dev router → http://0.0.0.0:8000
+uv run llm-router                                             # dev router → http://:8000, IPv4 + IPv6
 uv run pytest                                                 # the whole suite (~9.5 min) — the gate
 uv run pytest -q -m "not slow"                                # quick set (#354), ~3.8 min
 uv run pytest -q -m slow                                      # long set (#354), ~5.7 min

@@ -108,7 +108,12 @@ class Settings(BaseSettings):
     data_dir: Path = Path("./data")
 
     # Server
-    host: str = "0.0.0.0"
+    # Empty binds both address families — IPv4 and IPv6 — on two sockets (#365). The two non-empty
+    # wildcards are single-family: `0.0.0.0` answers IPv4 only, and `::` answers IPv6 only, because
+    # asyncio sets `IPV6_V6ONLY` on every IPv6 server socket it creates whatever the kernel default is.
+    # uvicorn therefore prints `Uvicorn running on http://:8000` for the default, which is the
+    # wildcard rather than a typo. Measured table: `docs/deployment.md` §2.
+    host: str = ""
     port: int = 8000
     # Public base URL used to build the generated agent command (wss://…/tunnel).
     # e.g. https://router.example.com  →  wss://router.example.com/tunnel

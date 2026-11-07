@@ -123,7 +123,7 @@ uv sync                                             # install the workspace
 cp .env.example .env                                # then set both secrets: LLM_ROUTER_SESSION_SECRET,
                                                     # LLM_ROUTER_ENGINE_SECRET (#247 — two jobs, two secrets)
 uv run alembic -c packages/router/alembic.ini upgrade head   # create the schema
-uv run llm-router                                   # http://0.0.0.0:8000
+uv run llm-router                                   # http://:8000 — answers IPv4 and IPv6 (#365)
 uv run pytest                                       # tests
 ```
 

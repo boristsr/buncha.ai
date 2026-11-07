@@ -107,8 +107,13 @@ async def _answers(port: int, *, family: int) -> bool:
 
 # --------------------------------------------------------------------------- the bind, measured
 @pytest.mark.skipif(not HAS_V6, reason=V6_UNAVAILABLE)
-async def test_default_host_answers_ipv4_only() -> None:
-    """`0.0.0.0` is the IPv4 wildcard: the v6 loopback gets nothing. The shipped default (#349)."""
+async def test_the_ipv4_wildcard_host_answers_ipv4_only() -> None:
+    """`0.0.0.0` is the IPv4 wildcard: the v6 loopback gets nothing. The bind #365 replaced.
+
+    Kept because it is the value an operator sets when they want the old single-family behaviour, and
+    because the guide's table claims it. `tests/test_ipv6_posture.py` measures all three binds by
+    binding them, which is what keeps the table in `docs/deployment.md` §2 honest.
+    """
     async with _bound("0.0.0.0") as (port, families):
         assert families == [socket.AF_INET], "a 0.0.0.0 bind stopped being one IPv4 socket"
         assert await _answers(port, family=socket.AF_INET)
@@ -145,14 +150,20 @@ async def test_empty_host_serves_both_families_on_two_sockets() -> None:
         assert await _answers(port, family=socket.AF_INET6)
 
 
-def test_the_default_bind_is_unchanged_and_passed_through() -> None:
-    """The default stays `0.0.0.0` (#349's step 4): whether to widen it is #365's decision.
+def test_the_default_bind_is_the_empty_dual_stack_value_and_passed_through() -> None:
+    """#365 answered: the default is the empty bind, so IPv6 answers out of the box.
 
-    Two halves, both cheap to break and both load-bearing for the guide: the field's default, and
-    `serve()` handing it to uvicorn rather than inventing a bind of its own.
+    Four halves, each one a way the default could silently revert. The field's default and
+    `get_settings()` reading it, because the guide's table and `.env.example` both say what the
+    default does. `serve()` handing it to uvicorn rather than inventing a bind of its own, because an
+    empty value is exactly the kind a helper would be tempted to substitute. And the guide marking the
+    empty row as the default, because that sentence is the one an operator acts on.
+
+    The bind itself is measured above by `test_empty_host_serves_both_families_on_two_sockets`, which
+    binds the value for real rather than asserting a string.
     """
-    assert Settings.model_fields["host"].default == "0.0.0.0"
-    assert get_settings().host == "0.0.0.0"
+    assert Settings.model_fields["host"].default == ""
+    assert get_settings().host == ""
 
     seen: dict[str, object] = {}
 
@@ -167,7 +178,12 @@ def test_the_default_bind_is_unchanged_and_passed_through() -> None:
         main.serve()
     finally:
         main.uvicorn.run = original  # type: ignore[assignment]
-    assert seen["host"] == "0.0.0.0"
+    assert seen["host"] == "", "serve() stopped passing the default bind through unchanged"
+
+    guide = _families_section()
+    assert "| empty **(default)** |" in guide, (
+        "the guide's table no longer marks the dual-stack bind as the default (#365)"
+    )
 
 
 # --------------------------------------------------------------------------- the address guards
@@ -283,6 +299,7 @@ def test_the_catalog_says_what_each_bind_value_answers() -> None:
     """`host` is boot-only, so its catalogue line is the only place the page can say this (#205)."""
     meaning = settings_catalog.SETTING_MEANINGS["host"]
     assert "`0.0.0.0`" in meaning and "`::`" in meaning
-    assert "empty value binds both families" in meaning
+    assert "empty value is the dual-stack answer" in meaning
+    assert "#365" in meaning, "the catalogue lost the ticket that made the dual-stack bind the default"
     assert "IPV6_V6ONLY" in meaning, "the catalogue lost the reason `::` answers one family"
     assert "#284" in meaning, "the plain-HTTP posture (#284) was dropped from the field's own words"

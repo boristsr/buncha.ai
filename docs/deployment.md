@@ -115,7 +115,7 @@ Key variables:
 | `LLM_ROUTER_ENGINE_KEY_MIGRATE_INTERVAL_S` | `30` | Boot-only cadence of the background pass that moves stored upstream keys onto the current engine key (#247). One pass also runs at startup, which is what decouples keys written before the split from the session secret. The Settings page's re-encrypt action does not wait for it. |
 | `LLM_ROUTER_SECRET_KEY` | — | **Retired name of `LLM_ROUTER_SESSION_SECRET`** (#247). Still read, so an upgrade that has not renamed its variable does not silently boot with a fresh random secret — `get_settings()` folds it into `session_secret` and startup logs `session_secret_name_retired`. Rename it at your next deploy. |
 | `LLM_ROUTER_DATA_DIR` | `./data` | SQLite + `config.yaml` live here. Compose maps it to `/data`. |
-| `LLM_ROUTER_HOST` / `LLM_ROUTER_PORT` | `0.0.0.0` / `8000` | The app always serves plain HTTP; TLS is terminated in front of it. The address also decides which protocol families answer: `0.0.0.0` is the IPv4 wildcard and serves IPv4 only, `::` serves IPv6 only, and an empty value binds both — see "Which families the listener answers on" below (#349). |
+| `LLM_ROUTER_HOST` / `LLM_ROUTER_PORT` | empty (both families) / `8000` | The app always serves plain HTTP; TLS is terminated in front of it. The address also decides which protocol families answer: an empty value — the default — binds IPv4 **and** IPv6 on two sockets, `0.0.0.0` is the IPv4 wildcard and answers IPv4 only, and `::` answers IPv6 only — see "Which families the listener answers on" below (#349, #365). |
 | `LLM_ROUTER_PUBLIC_URL` | (derived from request) | **Set this behind TLS** so generated agent commands advertise `wss://…/tunnel` instead of `ws://`. |
 | `LLM_ROUTER_COOKIE_SECURE` | `false` | Set `true` behind TLS so session/CSRF cookies carry the `Secure` flag. |
 | `LLM_ROUTER_AGENT_IMAGE` | `boristsr/llm-router-agent:latest` | Image reference used in the generated agent `docker run` command. Point it at your registry (see §5). |
@@ -152,9 +152,9 @@ Measured on this machine with three throwaway instances, each with its own data 
 
 | `LLM_ROUTER_HOST` | What the process binds | Who gets an answer | `requestlog.client_ip` |
 | --- | --- | --- | --- |
-| `0.0.0.0` (default) | one IPv4 socket | IPv4 only — `http://[::1]:PORT/healthz` is refused | `127.0.0.1` |
+| empty **(default)** | two sockets, one per family | both — 200 from `127.0.0.1` and from `[::1]` | `127.0.0.1` from a v4 caller, `::1` from a v6 one |
+| `0.0.0.0` | one IPv4 socket | IPv4 only — `http://[::1]:PORT/healthz` is refused | `127.0.0.1` |
 | `::` | one IPv6 socket | IPv6 only — `http://127.0.0.1:PORT/healthz` is refused | `::1` |
-| empty | two sockets, one per family | both — 200 from `127.0.0.1` and from `[::1]` | `127.0.0.1` from a v4 caller, `::1` from a v6 one |
 
 Two things in that table are the opposite of what you would expect:
 
@@ -170,16 +170,22 @@ Two things in that table are the opposite of what you would expect:
   `trust_forwarded_for` on and the allow list on `["127.0.0.1/32"]`, a forwarded `::ffff:127.0.0.1`
   was admitted and a forwarded `::ffff:8.8.8.8` refused.
 
-The default stays `0.0.0.0`. An empty bind widens what every existing deployment exposes, on hosts
-whose operator may not want an IPv6 address reachable at all, and #281 and #284's posture is written
-around the documented default. Whether to ship the dual-stack default is **#365**, a question for the
-maintainer; nothing here depends on the answer.
+**The default is the empty bind: IPv6 answers out of the box (#365).** It shipped as `0.0.0.0`, which
+answered IPv4 only, and the case for widening it was weighed on 2026-11-07 and decided by the
+maintainer: "i want ipv6 to be supported out of the box. there is no existing live deployments, so it's
+a safe change to make now." The counter-argument that held it for a day was that an empty bind silently
+widens what every existing deployment exposes on hosts whose operator may not want an IPv6 address
+reachable at all (#281, #284's posture is written around the default) — true, and outweighed by there
+being no deployment to widen. So the trade is recorded rather than hidden: **an operator who wants the
+old behaviour sets `LLM_ROUTER_HOST=0.0.0.0`, and an operator who had `.env` carrying that value keeps
+being IPv4-only after an upgrade**, because a value in the file outranks the default. `tests/test_ipv6_posture.py`
+measures all three binds by actually binding them, so the table above cannot rot.
 
 Where IPv6 actually arrives depends on what sits in front of the process:
 
 * **A container needs no change.** Docker publishes a bare `-p 8017:8000` on both families and
-  forwards to the container's IPv4 address: measured on Docker 29 with a container left on the
-  `0.0.0.0` default, `http://[::1]:8017/healthz` answered `200` and `docker ps` listed both
+  forwards to the container's IPv4 address: measured on Docker 29 with a container left on the then-default
+  `0.0.0.0`, `http://[::1]:8017/healthz` answered `200` and `docker ps` listed both
   `0.0.0.0:8017->8000/tcp` and `[::]:8017->8000/tcp`. So the compose default already serves v6
   clients, and the `tls` profile's nginx template listens on both families (`listen 80;` and
   `listen [::]:80;`, and the same pair on 443) while proxying to `http://router:8000`. Keep that
@@ -794,7 +800,7 @@ safe to take while the router runs, and it is the only way back from a restore y
 uv sync
 cp .env.example .env          # set LLM_ROUTER_SESSION_SECRET and LLM_ROUTER_ENGINE_SECRET
 uv run alembic -c packages/router/alembic.ini upgrade head
-uv run llm-router             # serves http://0.0.0.0:8000 — IPv4 only, see §2's families note
+uv run llm-router             # serves http://:8000 — the default empty bind answers IPv4 and IPv6 (§2)
 ```
 
 Run it behind your own nginx/caddy/Traefik for TLS, and set `LLM_ROUTER_PUBLIC_URL` /
