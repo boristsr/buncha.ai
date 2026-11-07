@@ -195,8 +195,10 @@ BRANDING_HELP: dict[str, str] = {
     # #353: the app's default language, beside the instance name because both are how this deployment
     # presents itself. The order is stated here rather than only in the code because the default is
     # the last thing consulted, and an operator who changes it and sees no change needs to learn that
-    # an account's own choice and `?lang=` outrank it.
-    "ui_locale": "Which language this router's pages speak for anyone who has not chosen one. An account's own choice on the Profile page wins over this default, and `?lang=` on a URL wins over both; anything unknown renders English rather than failing the request. Only the languages this build ships a message catalog for are accepted — `en`, and `pir`, the pseudo-locale #353 uses to prove the extract → catalog → coverage pipeline end to end. A message that language has not translated renders in English instead of blank, so a partly translated language is a working page plus a coverage number. Number and date formats are not localized (#112, #40).",
+    # four things outrank it — a `?lang=` on the URL, an account's own choice on the Profile page, the
+    # language a browser was switched to from the top bar (#353's follow-up, comment 10979), and what
+    # that browser's `Accept-Language` advertises.
+    "ui_locale": "Which language this router's pages speak for anyone who has not chosen one. Anything chosen outranks this default, in one order: `?lang=` on the URL, then the account's own choice on the Profile page, then the language this browser was switched to from the top bar, then what the browser's `Accept-Language` advertises — a language the router has no catalog for is skipped, so detection can only ever name one this build ships. Anything unknown renders English rather than failing the request. Only the languages this build ships a message catalog for are accepted — `en`, and `pir`, the pseudo-locale #353 uses to prove the extract → catalog → coverage pipeline end to end. A message that language has not translated renders in English instead of blank, so a partly translated language is a working page plus a coverage number. Number and date formats are not localized (#112, #40).",
 }
 
 # Vulnerability disclosure (#281), its own card for the same reason branding has one: the field is a

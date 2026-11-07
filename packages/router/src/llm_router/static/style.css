@@ -106,6 +106,32 @@ body {
 }
 html.js .theme-toggle { display: inline-block; }
 
+/* Language switch in the top bar (#353's follow-up, comment 10979): chrome for every visitor, not a
+   page a signed-in account has to reach first, so it sits beside the theme control and the pair is
+   pushed to the right edge as one group. `<details>` is what makes it work with no JavaScript — the
+   same reason the sign-out button beside it is a form post. The panel leaves the flow so opening it
+   cannot shove the page down under a sticky header, and it is anchored to the right so it stays
+   inside the viewport on a narrow screen. */
+.topbar-controls { display: flex; align-items: center; gap: 0.5rem; margin-left: auto; }
+.locale-switch { position: relative; }
+.locale-switch summary {
+  display: inline-flex; align-items: center; gap: 0.45rem; cursor: pointer; list-style: none;
+  font-size: 0.85rem; padding: 0.3rem 0.7rem;
+  border: 1px solid var(--border); border-radius: 8px;
+  background: rgba(var(--overlay-rgb), 0.04); color: var(--muted);
+}
+.locale-switch summary::-webkit-details-marker { display: none; }
+.locale-switch summary .locale-current { color: var(--fg); font-weight: 600; }
+.locale-panel {
+  position: absolute; right: 0; top: calc(100% + 6px); z-index: 40;
+  display: grid; gap: 0.5rem; min-width: 15rem; max-width: calc(100vw - 1.5rem); padding: 0.7rem;
+  background: var(--card); color: var(--fg);
+  border: 1px solid var(--border); border-radius: 10px;
+  box-shadow: 0 8px 22px var(--sh-pop); text-align: left;
+}
+.locale-panel label { display: grid; gap: 0.3rem; font-size: 0.85rem; color: var(--muted); }
+.locale-panel button { justify-self: start; }
+
 /* Hidden checkbox drives the drawer so it works without JavaScript. */
 .nav-toggle { position: absolute; opacity: 0; width: 1px; height: 1px; }
 

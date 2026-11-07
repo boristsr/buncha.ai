@@ -69,6 +69,13 @@ PHRASES: tuple[tuple[str, str], ...] = (
     # "An administrator" → "A quartermaster": the article has to move with the noun, or the sentence
     # reads as a typo rather than as Pirate (`_match_case` cannot know that the vowel is gone).
     ("An administrator", "A quartermaster"),
+    # The language switch added by #353's follow-up (comment 10979). The two-word phrase has to come
+    # before the single word it contains, or the button's label becomes "Save Tongue" — the noun
+    # translated while the verb is left to a rule that never fires. Rules match case-insensitively, so
+    # this one also covers "language" lowercased inside a sentence, which is why no word entry is
+    # needed for it; "languages" is left alone, because a boundary cannot match mid-word.
+    ("Save language", "Save yer tongue"),
+    ("Language", "Tongue"),
 )
 
 # Function words: the part of a sentence that carries no meaning a navigator needs. Word-boundary
@@ -128,7 +135,12 @@ MEASURE_LABELS: frozenset[str] = frozenset({
 STATE_WORDS: frozenset[str] = frozenset({
     "All", "Active", "Revoked", "Revoke", "Config",
 })
-KEEP_ENGLISH: frozenset[str] = NAV_NOUNS | MEASURE_LABELS | STATE_WORDS
+# The language selector's own mode name (#353's follow-up): it is the name of an option, not copy the
+# page is speaking. Rendering it as pirate noise would make "no choice of mine" read as a language
+# nobody can pick, and a locale label needs no rule here at all because option labels come from
+# `i18n.LOCALE_LABELS` — they never reach a catalog.
+LANGUAGE_MODES: frozenset[str] = frozenset({"Automatic"})
+KEEP_ENGLISH: frozenset[str] = NAV_NOUNS | MEASURE_LABELS | STATE_WORDS | LANGUAGE_MODES
 
 # The two things in a message id that must come back byte-identical: gettext interpolation and HTML.
 # The pattern is a capturing group so `split` hands the tokens back to us instead of discarding them:

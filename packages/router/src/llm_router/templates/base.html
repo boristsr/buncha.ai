@@ -30,7 +30,48 @@
     {# The theme control's label is written by `static/base.js` (#153), which cycles Auto → Light →
        Dark. #353 translates catalogs that extraction can find, and a string only a script ever
        prints is not in any template — so this stays English until the scripts get their own catalog. #}
-    <button id="theme-toggle" class="theme-toggle" type="button">◐ Auto</button>
+    {# #353's follow-up (comment 10979): the language switch is chrome, not a page. The Profile page's
+       form needs an account to write its preference to, and the visitor this control exists for is the
+       one who cannot read this deployment's default and has not signed in yet — so it belongs in the
+       top bar, on the landing, sign-in and sign-up pages as much as the signed-in ones. `<details>`
+       with a plain form post rather than a scripted dropdown: the top bar has no JavaScript it can
+       assume (#153 hides the theme button when scripts never ran), and the sign-out button beside it
+       is already the same no-JS shape. The panel is positioned by CSS so opening it does not push the
+       page down. #}
+    <div class="topbar-controls">
+      <button id="theme-toggle" class="theme-toggle" type="button">◐ Auto</button>
+      <details class="locale-switch">
+        <summary>
+          <span>{% trans %}Language{% endtrans %}</span>
+          {# The locale's own name comes from `i18n.LOCALE_LABELS`, not from a catalog: a language's
+             name is what it is called in the language you are reading the selector in, and translating
+             "Pirate English" would make the control claim a language its catalog is not (#353). #}
+          <span class="locale-current">{{ LOCALE_LABELS.get(locale, locale) }}</span>
+        </summary>
+        <form method="post" action="/locale" class="locale-panel">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="return_to" value="{{ request.path }}">
+          <label for="lr-locale">{% trans %}Language{% endtrans %}
+            <select id="lr-locale" name="locale">
+              {# The blank option is the viewer saying "none of mine". It reads as selected whenever
+                 nothing was chosen — the language on screen then came from the browser's header or the
+                 operator's default, and marking English as selected would credit the viewer with a
+                 pick nobody made (`render()` passes `locale_explicit` from the same chain). Exactly one
+                 option carries the attribute: a `<select>` with two `selected` options renders
+                 whichever the browser picks last, which would be the named language rather than the
+                 Automatic that is actually in force. #}
+              <option value=""{% if not locale_explicit %} selected{% endif %}>{% trans %}Automatic{% endtrans %}</option>
+              {% for tag, label in LOCALE_OPTIONS %}
+                <option value="{{ tag }}"{% if locale_explicit and locale == tag %} selected{% endif %}>{{ label }}</option>
+              {% endfor %}
+            </select>
+          </label>
+          <button type="submit">{% trans %}Save language{% endtrans %}</button>
+          <small class="hint">{% trans trimmed %}Only the languages this router has a message catalog
+            for are offered. A message that language has not translated is shown in English.{% endtrans %}</small>
+        </form>
+      </details>
+    </div>
   </header>
 
   <label for="nav-toggle" class="nav-overlay" aria-hidden="true"></label>

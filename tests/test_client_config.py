@@ -94,6 +94,19 @@ def _pre_snippet(html: str, tool_id: str) -> str:
     return html_unescape(block.group(1))
 
 
+def _model_select(html: str) -> str:
+    """The config page's own model dropdown, isolated from every other `<select>` on the page.
+
+    #353's follow-up added a language control to the page chrome, so the document now holds a select
+    per language it ships alongside this one. Counting `<option>`s across the whole page would then
+    measure the locales this build has catalogs for rather than the models this key can route, which
+    is exactly what the assertion below is about.
+    """
+    block = re.search(r'<select name="model">.*?</select>', html, re.S)
+    assert block, "the config page renders no model select"
+    return block.group(0)
+
+
 def _seed_fixture(
     tag: str,
     pinned: str | None = None,
@@ -638,7 +651,11 @@ def test_key_config_page_offers_the_models_this_key_can_address():
         # The admin's own key reaches its server but not the other account's profile, so its page
         # offers one id; the normal user's key offers both, because that credential can route both.
         mine = c.get(f"/keys/{fx['admin_key_id']}/config").text
-        assert mine.count("<option value=") == 1
+        # Counted inside the model select, not across the page: the top bar's language control
+        # (#353's follow-up) contributes one option per language this build ships, so a page-wide
+        # count would measure the locales rather than this key's catalog.
+        model_select = _model_select(mine)
+        assert model_select.count("<option value=") == 1, model_select
         assert f'<option value="{model}" selected>' in mine
         assert "8192 context" in mine  # the window is shown for the operator, never written to the config
 

@@ -164,8 +164,8 @@ docs/                          # api.md, admin-api.md, anthropic.md, extensibili
 | Routing decisions | `routing/{scheduler,priority,scoring,pins,sticky,virtual,metrics,log_writer,conversation,residency,warmth,prewarm,last_used}.py` | Queues, priority ranking, server scoring, model pins, virtual pools, conversation identity and residency (#165), the warm-handoff gate (#103) and its four cooldowns — probe/load failure (`warm_cooldown_s` #312), mid-swap re-check (`warm_busy_cooldown_s` #181), model-thrash hold and swap-rate cap (`model_swap_cooldown_*` #333), plus the health cool-off for a machine that is failing — the idle-time pre-warm that spends a load on a machine doing nothing else (`prewarm_*`, #334) — last-used-model stickiness (#34), EWMA metrics, background log writer |
 | Tunnel | `tunnel/{endpoint,protocol,registry,transport}.py` | WebSocket protocol (`hello`, `ping`/`pong`, `req`/`res`), connection registry |
 | Admin REST API | `admin/{api,servers,keys,users,virtual,models_catalog,model_costs,model_params,model_capabilities,model_capacity,sharing,name_checks,snippets,engine_policy,analytics,cascade,config_io}.py` | `/admin/api/v1/...` JSON endpoints (bearer token): model params and capability declarations, per-model capacity, share grants and the admin-narrowing rule (#141), slug/name checks (#200), shared code snippets, the engine-URL guard's markers and the `disabled` / `guard off` / `address off` badge wording every page reads (#277, #289, #348) |
-| Admin UI (SSR) | `admin/web.py` + `templates/*.html` + `static/` | Server-rendered pages under `/`, Jinja2 templates, `style.css` + `share-picker.js`. One Jinja environment, with gettext installed into it at import; `render()` resolves the request's locale (`i18n.resolve_locale`) into a context var the template callables read |
-| UI localization | `i18n.py` + `locale/` + `babel.cfg` + `scripts/locale/` | The locale chain (`?lang=` → `User.locale` → `ui_locale` → `en`), catalog loading and coverage, the two shipped catalogs, and the extract/fill pipeline that keeps them current (#353). English is the source language: `gettext` for `en` is the identity, so a catalog cannot re-word the product |
+| Admin UI (SSR) | `admin/web.py` + `templates/*.html` + `static/` | Server-rendered pages under `/`, Jinja2 templates, `style.css` + `share-picker.js`. One Jinja environment, with gettext installed into it at import; `render()` resolves the request's locale (`i18n.locale_source`, the chain `?lang=` → `User.locale` → `lr_locale` cookie → `Accept-Language` → `ui_locale` → `en`) into a context var the template callables read, and also passes the language and whether anybody chose it so the top bar's language control can show what is in force |
+| UI localization | `i18n.py` + `locale/` + `babel.cfg` + `scripts/locale/` | The locale chain (`?lang=` → `User.locale` → `lr_locale` cookie → `Accept-Language` → `ui_locale` → `en`), catalog loading and coverage, the two shipped catalogs, and the extract/fill pipeline that keeps them current (#353, widened by its follow-up comment 10979). English is the source language: `gettext` for `en` is the identity, so a catalog cannot re-word the product |
 | Monitoring | `monitor/{analytics,health,retention,slow_log,thrash}.py` + `notify/{manager,providers,events,detector}.py` | Dashboard/analytics queries, health checks, log retention, slow-response guard (#221), model-churn thrash report (#190), notification bus with Gotify provider and spike detection (#110/#111) |
 | Auth | `auth/{deps,sessions,keys,csrf,tokens,serializers,flash}.py` | Session + bearer auth, client keys, CSRF, token hashing, flash messages |
 | Cross-cutting | `logging_config.py`, `names.py`, `net.py`, `security.py`, `settings_runtime.py`, `capabilities.py`, `genparams.py`, `command.py`, `email_validation.py` | structlog, slug/name rules, IP/CIDR helpers, password hashing + Fernet encryption of upstream keys, runtime settings overrides, capability precedence (declared > observed door > engine floor, #64), generation-parameter plumbing, the generated agent `docker run` command, signup email deliverability checks |
@@ -441,6 +441,7 @@ measured number rather than a claim.
 | `packages/router/src/llm_router/locale/` | `messages.pot` plus one `messages.po` per language — committed, because a catalog is authored work |
 | `babel.cfg` (repo root) | What extraction reads: the wrapped templates only |
 | `scripts/locale/` | `extract.py` (the corpus walk), `sync.py` (merge, fill, coverage), and the Pirate catalog author `gen_pirate.py` |
+| `templates/base.html` + `admin/web.py:switch_locale` | Where the language switch lives: the top bar, on every page including the ones a stranger sees. It writes this browser's `lr_locale` cookie and, for a signed-in visitor, `User.locale` too; the Profile page's form writes the same pair (#353's follow-up, comment 10979) |
 
 The one command is `uv run python -m scripts.locale.sync` — extract, merge into every supported
 locale, run that locale's filler, print coverage. `--check` reports coverage and catalog drift without
@@ -463,10 +464,19 @@ Three rules that are the design, not details:
 * **A missing entry falls back to the English id, never to a blank label**, so a partly translated
   language ships as a working page plus a coverage number. `fuzzy` entries are not rendered: that flag
   means a person has to confirm the guess.
-* **The chain is `?lang=` → `User.locale` → `ui_locale` → `en`, and it never refuses.** An unknown
-  language is an English page, not a 400, because a browser extension appending `?lang=fr` must not
-  break the admin UI. There is deliberately no cookie and no `Accept-Language` reading: a translated
-  page a visitor cannot get out of is worse than a default they can change in one click.
+* **The chain is `?lang=` → `User.locale` → `lr_locale` cookie → `Accept-Language` → `ui_locale` →
+  `en`, and it never refuses.** An unknown language is an English page, not a 400, because a browser
+  extension appending `?lang=fr` must not break the admin UI. The two middle rungs came from #353's
+  follow-up (comment 10979), which asked for a per-session switch and *"try and autodetect the best
+  language, defaulting to english, when one is not manually selected"*. #353's original refusal of a
+  cookie was about the **account's** preference — two machines would read two languages, and clearing
+  the cookie would undo a choice — and this cookie does not touch that: it covers the visitor who has
+  no account to hold a choice on, and both write paths (the top-bar control and the Profile page) move
+  the cookie and, when there is an account to hold it, `User.locale`, together so the two cannot
+  disagree. Detection only ever names a locale
+  this build ships a catalog for, so a browser full of untranslated languages changes nothing, and it
+  sits below every explicit choice and above `ui_locale`: a pick must not be undone by a header, and
+  the default is the thing autodetect replaces for people who never picked.
 
 Out of scope in #353, and each its own follow-up: the remaining templates, `settings_catalog`'s labels
 (the reference stays English, being operator-facing documentation), the public landing page, flash

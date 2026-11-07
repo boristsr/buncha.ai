@@ -6,10 +6,10 @@ import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, NamedTuple
-from urllib.parse import quote, urlencode
+from urllib.parse import quote, urlencode, urlsplit
 
 import jinja2
-from fastapi import APIRouter, Depends, Form, Query, Request
+from fastapi import APIRouter, Depends, Form, Query, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import case, delete, func, or_
@@ -396,6 +396,75 @@ templates.env.globals["MIN_PASSWORD_LEN"] = MIN_PASSWORD_LEN
 
 router = APIRouter()
 
+# #353's follow-up (comment 10979): the language switch lives in the page chrome, so the control is
+# rendered by `base.html` on every page rather than by one handler. The options and their names come
+# from `i18n`, which is the single vocabulary — a locale with no catalog cannot be offered here any
+# more than it can be stored on `ui_locale` or the Profile page.
+templates.env.globals["LOCALE_OPTIONS"] = i18n.locale_options()
+templates.env.globals["LOCALE_LABELS"] = i18n.LOCALE_LABELS
+
+
+def set_locale_cookie(response: Response, locale: str) -> None:
+    """Remember this browser's language choice (#353's follow-up, comment 10979).
+
+    Same shape as the session and CSRF cookies — `Lax`, `path=/`, `secure` following
+    `cookie_secure` — but not `HttpOnly`: nothing here reads it from a script, and a locale tag is not
+    a secret. It is the *session* half of the switch; the account's own `User.locale` is the half that
+    follows the person onto another machine, and it wins over this one in `i18n.resolve_locale`.
+    """
+    settings = get_settings()
+    response.set_cookie(
+        i18n.LOCALE_COOKIE,
+        locale,
+        max_age=i18n.LOCALE_COOKIE_MAX_AGE,
+        httponly=False,
+        samesite="lax",
+        secure=settings.cookie_secure,
+        path="/",
+    )
+
+
+def clear_locale_cookie(response: Response) -> None:
+    """Forget this browser's language choice, so the browser's header and the default speak again."""
+    response.delete_cookie(i18n.LOCALE_COOKIE, path="/")
+
+
+def _locale_choice_notice(stored: str | None) -> tuple[str, str]:
+    """The flash both language write paths send, so one action reads the same from either control.
+
+    The two surfaces — the control in the page chrome and the Profile page's own form — do the same
+    thing to the same two records, so they have to describe it with one sentence. Clearing says what
+    takes over afterwards, which #353's follow-up changed: after an explicit choice is removed the
+    browser's own header is consulted before the deployment default, so promising only "the deployment
+    default" would be wrong for a visitor whose browser says German on a build that ships German.
+    """
+    if stored is None:
+        message = ("Language choice cleared: this page now follows your browser's language, "
+                   "then the deployment default.")
+        return ("info", message)
+    return ("success", f"Language set to {i18n.locale_label(stored)}.")
+
+
+def _locale_return_path(request: Request, candidate: str) -> str:
+    """Where the language switch sends the viewer back, restricted to a path on this origin.
+
+    The form carries the page it was pressed on, because switching language should not navigate
+    anyone away from what they were reading. That makes the value caller-supplied, so it is checked
+    rather than trusted: a leading slash, not a protocol-relative `//host`, and no scheme or host —
+    an attacker who could get a viewer to post this form must not be able to send their browser
+    somewhere else with it. With no usable value, the referer's own path is the answer, and `/` is
+    the last resort.
+    """
+    path = candidate.strip()
+    if path.startswith("/") and not path.startswith("//"):
+        return path
+    referer = request.headers.get("referer", "")
+    if referer:
+        path = urlsplit(referer).path
+        if path.startswith("/") and not path.startswith("//"):
+            return path
+    return "/"
+
 
 def render(request: Request, name: str, *, user: User | None = None,
            status_code: int = 200, **extra):
@@ -407,7 +476,11 @@ def render(request: Request, name: str, *, user: User | None = None,
     # environment read while this template renders — per-request because each ASGI request runs in its
     # own context copy — and `locale` is what `base.html` writes into `<html lang>`, so the document
     # says what it actually speaks instead of claiming English for a translated page.
-    locale = i18n.resolve_locale(request, user, settings.ui_locale)
+    # `locale_explicit` is the same walk's other half: whether a named language is the viewer's own
+    # choice or a guess about their browser or the operator's default. The language control needs that
+    # to mark what is really in force, and only the chain can say it — a template reading the cookie
+    # and `user.locale` itself would be a second copy of the order that can drift.
+    locale, source = i18n.locale_source(request, user, settings.ui_locale)
     i18n.current_locale.set(locale)
     # Branding (#45) is injected into every page so base.html can show the instance name
     # before the project name and the landing page can link the repo, without each handler
@@ -417,12 +490,22 @@ def render(request: Request, name: str, *, user: User | None = None,
         "user": user,
         "flash": flash,
         "locale": locale,
+        "locale_explicit": source in i18n.EXPLICIT_LOCALE_SOURCES,
         "server_name": settings.server_name,
         "repo_url": REPO_URL,  # fixed constant, not a per-instance setting (#73)
         **extra,
     }
     response = templates.TemplateResponse(request, name, context, status_code=status_code)
     set_csrf_cookie(response, token)
+    # #353's follow-up (comment 10979): a `?lang=` on the URL a viewer clicked is their choice, and a
+    # choice that survives one page load is not a choice — so a URL that named a language this build
+    # ships also becomes this browser's session choice. Only when the query *named* one: a page
+    # rendered from the cookie, the account, the browser header or `ui_locale` must not stamp that
+    # resolved value onto every visit, which would turn a deployment default into a per-browser
+    # permanent choice and make the Profile page's "clear my choice" unable to clear it.
+    asked = i18n.normalize_locale(request.query_params.get("lang"))
+    if asked is not None:
+        set_locale_cookie(response, asked)
     if flash:
         clear_flash(response)
     return response
@@ -547,6 +630,63 @@ async def logout_submit(request: Request, csrf_token: str = Form(...)):
     validate_csrf(request, csrf_token)
     response = await _redirect(request, "/login", category="info", message="Signed out.")
     clear_session_cookie(response)
+    return response
+
+
+# --------------------------------------------------------------------------- language (#353 follow-up)
+@router.post("/locale")
+async def switch_locale(
+    request: Request,
+    # Empty is the viewer saying "none of mine": it clears this browser's cookie and, for a signed-in
+    # account, its stored preference too, so the browser's header and the deployment default speak
+    # again rather than a choice nobody can undo.
+    locale: str = Form(default=""),
+    # The page the control was pressed on, so changing the words does not move anyone elsewhere.
+    return_to: str = Form(default=""),
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    """Set the language of this browser, and of the signed-in account, from the page chrome (#353).
+
+    #353's follow-up (comment 10979) asked for the switch to be reachable without an account, which is
+    why this route is not under `/profile`: a visitor who cannot read the deployment's default has to
+    be able to change it before they can sign in, so the control is chrome and this is its endpoint.
+    It is also the reason the two halves are written together. One control that only set the cookie
+    would leave a signed-in viewer's page unchanged — the account outranks the cookie — which reads as
+    a broken switch; one that only set the account would follow them to another machine but leave this
+    browser's next anonymous visit answering in the old language. Writing both keeps the control's
+    promise honest: what you picked is what this page shows, here and anywhere you sign in again.
+
+    The value is validated rather than trusted, because the vocabulary is the catalogs this build
+    ships: storing `de` would make every page fall back to English while the account claimed German.
+    """
+    validate_csrf(request, csrf_token)
+    back = _locale_return_path(request, return_to)
+    wanted = locale.strip()
+    if wanted:
+        try:
+            stored = i18n.validate_locale(wanted)
+        except ValueError as exc:
+            return await _redirect(request, back, category="error", message=str(exc))
+    else:
+        stored = None
+
+    category, message = _locale_choice_notice(stored)
+    response = await _redirect(request, back, category=category, message=message)
+    if stored is None:
+        clear_locale_cookie(response)
+    else:
+        set_locale_cookie(response, stored)
+
+    # A visitor with no account has only the cookie to hold their choice; an account's preference is
+    # the half that follows the person, so the chrome control moves it with the cookie. Only when it
+    # actually differs — a form post that repeats the stored value must not rewrite the row, and a
+    # page navigation is not a reason to touch somebody's account record.
+    if user is not None and user.locale != stored:
+        user.locale = stored
+        db.add(user)
+        await db.commit()
     return response
 
 
@@ -771,11 +911,18 @@ async def profile_locale(
     user.locale = stored
     db.add(user)
     await db.commit()
+    # #353's follow-up (comment 10979): the account and this browser are kept in step. A saved
+    # language that left an older cookie behind would decide nothing today — the account outranks the
+    # cookie — and the wrong thing on this machine's next anonymous visit; a cleared preference with a
+    # surviving cookie would keep the page in the old language while the flash promised it would
+    # follow the default. The chrome control writes both halves, so this form has to as well.
+    category, message = _locale_choice_notice(stored)
+    response = await _redirect(request, "/profile", category=category, message=message)
     if stored is None:
-        message = f"Language preference cleared: this account follows the deployment default ({get_settings().ui_locale})."
+        clear_locale_cookie(response)
     else:
-        message = f"Language set to {i18n.locale_label(stored)}."
-    return await _redirect(request, "/profile", category="success", message=message)
+        set_locale_cookie(response, stored)
+    return response
 
 
 @router.post("/profile/password")

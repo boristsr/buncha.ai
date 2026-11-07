@@ -20,11 +20,16 @@ Four rules this module is built around:
   An incomplete locale is an English UI plus a coverage report saying how far short it is (`coverage`),
   and that is what lets a partly translated language ship.
 * **The locale is resolved per request**, in one order: `?lang=` → the account's stored preference
-  (`user.locale`, edited on the Profile page) → the `ui_locale` runtime setting → `en`. An unknown
-  locale falls back rather than 400, because a browser extension appending `?lang=fr` to a link must
-  not break the page. The browser's `Accept-Language` is deliberately *not* read: an account's
-  explicit choice and the operator's default are the only things that decide, so nothing about the
-  viewer's machine overrides them silently.
+  (`user.locale`, edited on the Profile page) → the browser-session cookie → the browser's
+  `Accept-Language` → the `ui_locale` runtime setting → `en`. An unknown locale falls back rather
+  than 400, because a browser extension appending `?lang=fr` to a link must not break the page.
+  The three candidates that are somebody's *choice* come first — the query for this page, the cookie
+  for this browser, the account for this person everywhere — and only then the two things that were
+  never asked: what the browser advertises and what the deployment defaults to. #353's follow-up
+  (comment 10979) is what put `Accept-Language` in the chain and asked for a session cookie: the
+  maintainer's words were *"try and autodetect the best language, defaulting to english, when one is
+  not manually selected"*. Detection can only ever name a locale this build ships a catalog for, so
+  a browser full of languages the router has not translated changes nothing.
 * **Formatting is out of scope.** #112's thousands separators and #40's local-time rendering are
   unchanged here: numbers and dates are a second feature with its own decisions, so a translated page
   still shows `$1,234.56` and UTC timestamps.
@@ -71,6 +76,20 @@ def locale_label(locale: str) -> str:
 def locale_options() -> tuple[tuple[str, str], ...]:
     """The selector's choices in supported order, as `(tag, label)` pairs."""
     return tuple((tag, locale_label(tag)) for tag in SUPPORTED_LOCALES)
+
+
+# The browser-session choice (#353's follow-up, comment 10979): the language a visitor picked from the
+# control in the page chrome, remembered for this browser only. It is deliberately *not* the account
+# preference — that is `User.locale`, and it follows the person onto any machine — and it is not a
+# signed value: a locale tag is a display choice, not a claim about who the caller is, and a plain tag
+# is what lets the Profile page, the `?lang=` query and this cookie all speak the same vocabulary.
+# #353's original design refused a cookie for the *account's* preference (two machines would read two
+# languages, and clearing it would undo their choice); this cookie does not replace that, it covers the
+# visitor who has no account to hold a choice on.
+LOCALE_COOKIE = "lr_locale"
+# A year, not a session: the choice is a preference, and a visitor who picks a language expects it to
+# still be there tomorrow. It is also how an anonymous visitor's choice survives at all.
+LOCALE_COOKIE_MAX_AGE = 365 * 24 * 60 * 60
 
 # The plural rule every catalog in this build declares. Plural *forms* beyond two are not supported
 # yet: `ngettext` below selects by "one or not", and `scripts/locale/sync.py` refuses to write a
@@ -239,28 +258,110 @@ def normalize_locale(value: Any) -> str | None:
     return base if base in SUPPORTED_LOCALES else None
 
 
-def resolve_locale(request: Any = None, user: Any = None, default: Any = None) -> str:
-    """The locale this request should render, checked in one order (#353 §3).
+def detect_locale(header: Any) -> str | None:
+    """The best language the browser advertises that this build can actually speak (#353 follow-up).
 
-    `?lang=` wins because it is the viewer asking *this page* right now; then the account's stored
-    preference, which is what they set on the Profile page; then `ui_locale`, the operator's default
-    for everyone; then the source locale. Each candidate is normalized, so an unknown value moves to
-    the next one instead of ending the chain — an unknown locale falls back to English rather than
-    failing the request.
+    `Accept-Language` arrives as an ordered, weighted list (`de-DE,de;q=0.9,en-US;q=0.8`), and the
+    honest question is not "what does the browser want" but "what does the browser want *that we
+    have*". Matching is therefore against `SUPPORTED_LOCALES` — the same vocabulary `ui_locale`
+    validates against and `sync.py` reports coverage for — so a browser asking only for Chinese on a
+    build with no Chinese catalog contributes nothing rather than producing a page that is secretly
+    English with a `lang` attribute to match.
 
-    `user` and `request` are deliberately untyped-ish (`Any`): this is called from the render seam
-    with whatever the route has, and an anonymous visitor simply has `user=None`.
+    Weights are respected: a `q=0.5` Pirate request beats a bare `en` only if nothing with a higher
+    weight is one we ship. A missing, empty or malformed header is `None`, which the caller reads as
+    "the browser said nothing", and `*` is skipped for the same reason — a wildcard is the absence of
+    a preference, not a preference for English.
     """
-    candidates: list[Any] = []
+    if not isinstance(header, str) or not header.strip():
+        return None
+    best: str | None = None
+    best_weight = -1.0
+    for part in header.split(","):
+        tag, _, parameters = part.strip().partition(";")
+        weight = 1.0
+        if parameters:
+            quality = parameters.partition("q=")[2].strip()
+            try:
+                weight = float(quality)
+            except ValueError:
+                continue  # a malformed weight is this entry saying nothing, not the whole header
+        if weight <= 0 or tag.strip().lower() == "*":
+            continue
+        locale = normalize_locale(tag)
+        if locale is not None and weight > best_weight:
+            best, best_weight = locale, weight
+    return best
+
+
+# The chain's rungs, named. A page that resolved a language without anybody asking should say so —
+# the chrome control uses this to show "Automatic" as the current setting rather than pretending the
+# viewer picked English.
+LOCALE_SOURCES: tuple[str, ...] = ("query", "account", "cookie", "browser", "default", "fallback")
+# The rungs that are a person's own decision, so the language control can mark a named language as
+# their choice and "Automatic" as not. `browser` and `default` are deliberately absent: a header the
+# visitor never set and an operator's default are not choices the viewer can be shown as having made.
+EXPLICIT_LOCALE_SOURCES: tuple[str, ...] = ("query", "account", "cookie")
+
+
+def _locale_candidates(request: Any = None, user: Any = None,
+                       default: Any = None) -> list[tuple[str, Any]]:
+    """The chain in order, as `(rung, value)` pairs, before any of it is normalized.
+
+    One list is what keeps `resolve_locale` and `locale_source` from drifting: the order is stated
+    once, here, and both of them read it. Values are passed through un-normalized because the caller
+    has to say *which* candidate answered, not only that one did.
+    """
+    candidates: list[tuple[str, Any]] = []
     if request is not None:
-        candidates.append(request.query_params.get("lang"))
-    candidates.append(getattr(user, "locale", None))
-    candidates.append(default)
-    for candidate in candidates:
+        candidates.append(("query", request.query_params.get("lang")))
+    candidates.append(("account", getattr(user, "locale", None)))
+    if request is not None:
+        candidates.append(("cookie", request.cookies.get(LOCALE_COOKIE)))
+        candidates.append(("browser", detect_locale(request.headers.get("accept-language"))))
+    candidates.append(("default", default))
+    return candidates
+
+
+def locale_source(request: Any = None, user: Any = None,
+                  default: Any = None) -> tuple[str, str]:
+    """The locale to render *and* the rung of the chain that decided it.
+
+    The second half exists for the language control in the page chrome (#353's follow-up): a page
+    whose language came from a browser header or a deployment default has to offer "Automatic" as
+    what is currently in force, because marking English as selected would tell the viewer they had
+    chosen English when nobody had. `resolve_locale` is the same walk with that detail discarded.
+    """
+    for name, candidate in _locale_candidates(request, user, default):
         locale = normalize_locale(candidate)
         if locale is not None:
-            return locale
-    return SOURCE_LOCALE
+            return locale, name
+    return SOURCE_LOCALE, "fallback"
+
+
+def resolve_locale(request: Any = None, user: Any = None, default: Any = None) -> str:
+    """The locale this request should render, checked in one order (#353 §3, widened by comment 10979).
+
+    `?lang=` wins because it is the viewer asking *this page* right now; then the account's stored
+    preference, which is what they set on the Profile page and follows them onto any machine; then the
+    session cookie, which is the same person asking *this browser* and is how a visitor with no
+    account keeps their choice; then what the browser advertises, which is a guess nobody made; then
+    `ui_locale`, the operator's default for everyone; then the source locale. Each candidate is
+    normalized, so an unknown value moves to the next one instead of ending the chain — an unknown
+    locale falls back to English rather than failing the request.
+
+    The order is a rule, not a detail: a choice somebody made outranks a fact about the machine they
+    are sitting at, and an account's preference outranks a cookie because a cookie left by an earlier
+    anonymous visit in this browser must not silence the preference the person later set on their
+    account. Detection sits above the deployment default because that default is the thing an
+    autodetect was asked to replace for people who never chose, and below both explicit choices
+    because a pick should not be undone by a browser header.
+
+    `user` and `request` are deliberately untyped-ish (`Any`): this is called from the render seam
+    with whatever the route has, and an anonymous visitor simply has `user=None` and no cookie.
+    """
+    return locale_source(request, user, default)[0]
+
 
 
 def validate_locale(value: Any) -> str:

@@ -100,9 +100,13 @@ def test_register_form_collapsed_by_default():
         page = c.get("/servers").text
         assert '<details class="register-server">' in page
         assert '<details class="register-server" open' not in page
-        # The form fields live inside the collapsed details (contract unchanged).
-        assert page.index('<details class="register-server">') < page.index('name="connect_mode"')
-        assert page.index('name="connect_mode"') < page.index("</details>")
+        # The form fields live inside the collapsed details (contract unchanged). Measured against
+        # *this* section's own closing tag: the top bar's language switch (#353's follow-up) is a
+        # `<details>` as well and renders before any page content, so a page-wide `</details>` now
+        # belongs to the chrome and would make this assertion false without the section moving.
+        start = page.index('<details class="register-server">')
+        end = page.index("</details>", start)
+        assert start < page.index('name="connect_mode"') < end
 
 
 def test_deleted_servers_collapsed_by_default():

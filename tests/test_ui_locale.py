@@ -12,8 +12,10 @@ What this file guards, and why each one is a real failure rather than a nit:
   refactor of the source locale's own copy, so a page must not gain or lose a word. The visible copy
   is asserted here; `tests/test_page_payload.py` and the rest of the suite hold the markup.
 * **The locale chain resolves in one order and never refuses.** `?lang=` → the account's stored
-  preference → `ui_locale` → `en`. A browser extension that appends `?lang=fr` must get a working
-  English page, not a 400.
+  preference → this browser's session cookie → what the browser advertises → `ui_locale` → `en`
+  (#353's follow-up, comment 10979, widened the two middle rungs). A browser extension that appends
+  `?lang=fr` must get a working English page, not a 400, and a browser that advertises only languages
+  this build has no catalog for must not get a page that claims a language it cannot speak.
 * **A missing entry falls back to the message id, and never to a blank label.** That is what lets a
   partly translated language ship as a working page plus a coverage number.
 * **Coverage and drift are measured, not asserted blindly.** `pir` is pinned at 100 %, the catalogs
@@ -27,6 +29,7 @@ import asyncio
 import os
 import re
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from babel.messages.catalog import Catalog
@@ -212,12 +215,304 @@ def test_an_unknown_language_falls_back_rather_than_failing():
 
 
 def test_the_locale_is_per_request_not_per_process():
-    """The context var is per-request state; a leaked locale would translate the next visitor."""
+    """The context var is per-request state; a leaked locale would translate the next visitor.
+
+    Two clients rather than one: `?lang=` now also becomes the browser's session choice (#353's
+    follow-up), so a single jar would carry the pirate cookie into the second request and the test
+    would be measuring its own cookie instead of the context var.
+    """
+    with TestClient(app) as pirate, TestClient(app) as plain:
+        _login(pirate)
+        _login(plain)
+        assert "Yer keys" in pirate.get("/keys?lang=pir").text
+        assert "Your keys" in plain.get("/keys").text
+        assert i18n.current_locale.get() == i18n.SOURCE_LOCALE
+
+
+# --- the browser-session choice and autodetect (#353's follow-up, comment 10979) ----------------
+
+def _post_locale(client: TestClient, locale: str, *, return_to: str = "",
+                 headers: dict[str, str] | None = None):
+    """Post the top bar's language form the way a browser does — page first, for the CSRF cookie."""
+    if "lr_csrf" not in client.cookies:
+        client.get("/login")
+    return client.post("/locale",
+                       data={"locale": locale, "return_to": return_to,
+                             "csrf_token": client.cookies.get("lr_csrf")},
+                       follow_redirects=False, headers=headers or {})
+
+
+def _chrome_select(html: str) -> str:
+    """The language control's own `<select>`, so an assertion cannot be satisfied by another select
+    on the page — the keys form has a priority one, and the Profile page has the account's."""
+    match = re.search(r'<select id="lr-locale".*?</select>', html, re.S)
+    assert match, "the language control's select is not on the page"
+    return match.group(0)
+
+
+def _selected_option(html: str) -> str:
+    """The single option the control marks as selected.
+
+    Exactly one is itself the assertion: a `<select>` with two `selected` options renders whichever
+    the browser picks last, so a page that marks both `Automatic` and `English` shows English and
+    tells the viewer they chose it.
+    """
+    block = _chrome_select(html)
+    chosen = re.findall(r"<option[^>]*selected[^>]*>(.*?)</option>", block, re.S)
+    assert len(chosen) == 1, f"{len(chosen)} selected options in {block!r}"
+    return chosen[0].strip()
+
+
+class _StubRequest:
+    """Just the three read-only views `i18n` reads off a request, for the chain's unit tests."""
+
+    def __init__(self, *, query: dict[str, str] | None = None,
+                 cookies: dict[str, str] | None = None,
+                 headers: dict[str, str] | None = None):
+        self.query_params = query or {}
+        self.cookies = cookies or {}
+        self.headers = headers or {}
+
+
+def test_detection_names_only_a_language_this_build_ships():
+    """The question is not what the browser wants but what the browser wants *that we have*.
+
+    A browser asking only for German on a build with no German catalog must contribute nothing: the
+    alternative is a page that is secretly English with a `lang` attribute claiming otherwise.
+    """
+    assert i18n.detect_locale("pir-GB,pir;q=0.8") == "pir"
+    assert i18n.detect_locale("de-DE,de;q=0.9") is None          # no German catalog here
+    assert i18n.detect_locale("de-DE,pir;q=0.5") == "pir"        # the only shippable one wins
+    assert i18n.detect_locale("pir;q=0.4,en-US;q=0.9") == "en"   # the higher weight wins
+    assert i18n.detect_locale("en-US,pir;q=0.9") == "en"          # a bare tag is weight 1.0
+    assert i18n.detect_locale("de-DE,en;q=0.3,pir;q=0.9") == "pir"
+    assert i18n.detect_locale("*") is None                       # a wildcard is no preference
+    assert i18n.detect_locale("pir;q=0") is None
+    assert i18n.detect_locale("pir;q=nonsense") is None          # a broken weight says nothing
+    assert i18n.detect_locale("") is None
+    assert i18n.detect_locale(None) is None
+
+
+def test_the_chain_says_which_rung_decided():
+    """`locale_source` is the chain's second half: the language *and* who chose it.
+
+    The chrome control needs the second half to mark "Automatic" as what is in force. A template that
+    worked it out by reading the cookie and `user.locale` itself would be a second copy of the order
+    that can drift, so this is the one place the order is stated.
+    """
+    assert i18n.locale_source() == ("en", "fallback")
+    assert i18n.locale_source(default="pir") == ("pir", "default")
+    assert i18n.locale_source(None, SimpleNamespace(locale="pir")) == ("pir", "account")
+    assert i18n.locale_source(_StubRequest(query={"lang": "pir"})) == ("pir", "query")
+    assert i18n.locale_source(_StubRequest(cookies={i18n.LOCALE_COOKIE: "pir"})) == ("pir", "cookie")
+    assert i18n.locale_source(_StubRequest(headers={"accept-language": "pir"})) == ("pir", "browser")
+    # A rung that names no catalog moves on instead of answering with a tag nobody ships, and it
+    # hands the answer to the rung that does — so the source reported is the one that actually spoke.
+    assert i18n.locale_source(_StubRequest(
+        query={"lang": "de"}, cookies={i18n.LOCALE_COOKIE: "pir"})) == ("pir", "cookie")
+    assert i18n.locale_source(_StubRequest(
+        cookies={i18n.LOCALE_COOKIE: "de"}, headers={"accept-language": "pir"})) == ("pir", "browser")
+    # Only the three rungs that are a person's own decision count as one; a browser header and an
+    # operator's default are facts about the machine, not choices to credit the viewer with.
+    assert i18n.EXPLICIT_LOCALE_SOURCES == ("query", "account", "cookie")
+    # The rung names are a closed vocabulary, and the order the walk visits them in is the order the
+    # module documents. A rung added to `_locale_candidates` without joining `LOCALE_SOURCES` — or
+    # inserted in a different place than the documented chain — fails here rather than leaving the
+    # control guessing what an unlisted source means. `fallback` is not a candidate: it is what the
+    # walk returns when every rung said nothing.
+    candidates = i18n._locale_candidates(_StubRequest(), SimpleNamespace(locale=None), "en")
+    assert [name for name, _ in candidates] == [
+        rung for rung in i18n.LOCALE_SOURCES if rung != "fallback"]
+    assert set(i18n.LOCALE_SOURCES) - set(i18n.EXPLICIT_LOCALE_SOURCES) == {
+        "browser", "default", "fallback"}
+
+
+def test_the_browser_header_decides_for_a_visitor_who_never_chose():
+    """Autodetect is what the follow-up asked for; `pir` stands in for the visitor's real language."""
+    with TestClient(app) as client:
+        page = client.get("/login", headers={"Accept-Language": "de-DE,pir;q=0.8"})
+        assert '<html lang="pir">' in page.text
+        assert "Board the ship" in page.text
+
+
+def test_a_browser_header_naming_nothing_we_ship_changes_nothing():
+    with TestClient(app) as client:
+        page = client.get("/login", headers={"Accept-Language": "de-DE,de;q=0.9"})
+        assert '<html lang="en">' in page.text
+        assert "Sign in" in page.text
+
+
+def test_a_choice_beats_the_browser_header_that_follows_it():
+    """The cookie is a pick; the header arrives on every later request and must not undo it."""
+    with TestClient(app) as client:
+        assert _post_locale(client, "pir").status_code == 303
+        assert client.cookies.get("lr_locale") == "pir"
+        page = client.get("/keys", headers={"Accept-Language": "en-US,en;q=0.9"})
+        assert '<html lang="pir">' in page.text
+
+
+def test_the_query_string_also_becomes_this_browsers_choice():
+    """A language named on a link a viewer clicked is a choice; one page load is not a choice."""
     with TestClient(app) as client:
         _login(client)
         assert "Yer keys" in client.get("/keys?lang=pir").text
-        assert "Your keys" in client.get("/keys").text
-        assert i18n.current_locale.get() == i18n.SOURCE_LOCALE
+        assert client.cookies.get("lr_locale") == "pir"
+        assert "Yer keys" in client.get("/keys").text
+
+
+def test_a_page_that_inherited_its_language_stamps_no_choice():
+    """`ui_locale` must not become a per-browser permanent choice on the way past.
+
+    Stamping the resolved value would make the deployment default un-clearable: the Profile page's
+    "no choice of mine" would leave a cookie holding the default it just released. Only a URL that
+    *named* a language writes one.
+    """
+    asyncio.run(set_runtime_setting("ui_locale", "pir"))
+    try:
+        with TestClient(app) as client:
+            _login(client)
+            assert "Yer keys" in client.get("/keys").text
+            assert client.cookies.get("lr_locale") is None
+            client.get("/keys?lang=fr")      # named nothing we ship: still no cookie
+            assert client.cookies.get("lr_locale") is None
+    finally:
+        asyncio.run(reset_runtime_settings())
+
+
+def test_the_accounts_choice_outranks_a_cookie_left_by_an_anonymous_visit():
+    """The recorded ordering: a stale anonymous cookie must not silence a later account preference."""
+    _set_locale("en")
+    try:
+        with TestClient(app) as client:
+            assert _post_locale(client, "pir").status_code == 303   # anonymous: cookie only
+            assert _stored_locale() == "en"                          # the account never moved
+            _login(client)
+            page = client.get("/keys")
+            assert '<html lang="en">' in page.text
+            assert "Your keys" in page.text
+    finally:
+        _set_locale(None)
+
+
+def test_the_chrome_switch_moves_the_account_as_well_as_the_cookie():
+    """One control, both halves: cookie-only would read as a broken switch to a signed-in viewer."""
+    _set_locale(None)
+    try:
+        with TestClient(app) as client:
+            _login(client)
+            r = _post_locale(client, "pir", return_to="/keys")
+            assert r.status_code == 303
+            assert r.headers["location"] == "/keys"
+            assert client.cookies.get("lr_locale") == "pir"
+            assert _stored_locale() == "pir"
+            assert "Yer keys" in client.get("/keys").text
+    finally:
+        _set_locale(None)
+
+
+def test_the_chrome_switch_works_with_no_account_at_all():
+    """The visitor this control exists for has not signed in — there is nothing to write to."""
+    with TestClient(app) as client:
+        assert _post_locale(client, "pir", return_to="/login").headers["location"] == "/login"
+        assert client.cookies.get("lr_locale") == "pir"
+        assert "Board the ship" in client.get("/login").text
+        assert _stored_locale() is None
+
+
+def test_the_chrome_switch_clears_both_halves_and_frees_the_browser_header():
+    _set_locale("pir")
+    with TestClient(app) as client:
+        _login(client)
+        assert _post_locale(client, "pir").status_code == 303
+        assert _post_locale(client, "").status_code == 303
+        assert _stored_locale() is None
+        assert client.cookies.get("lr_locale") in (None, "")
+        # Nothing chosen now: what the browser advertises is what decides, and with that gone the
+        # deployment default.
+        assert '<html lang="pir">' in client.get("/keys",
+                                                 headers={"Accept-Language": "pir"}).text
+        assert '<html lang="en">' in client.get("/keys").text
+
+
+def test_the_profile_form_keeps_this_browser_in_step_with_the_account():
+    """Saving on the Profile page must not leave the browser on the old language for the next stranger."""
+    _set_locale(None)
+    try:
+        with TestClient(app) as client:
+            _login(client)
+            r = client.post("/profile/locale",
+                            data={"locale": "pir", "csrf_token": client.cookies.get("lr_csrf")},
+                            follow_redirects=False)
+            assert r.status_code == 303
+            assert _stored_locale() == "pir"
+            assert client.cookies.get("lr_locale") == "pir"
+            r = client.post("/profile/locale",
+                            data={"locale": "", "csrf_token": client.cookies.get("lr_csrf")},
+                            follow_redirects=False)
+            assert r.status_code == 303
+            assert _stored_locale() is None
+            assert client.cookies.get("lr_locale") in (None, "")
+    finally:
+        _set_locale(None)
+
+
+def test_the_chrome_switch_refuses_a_forged_post_and_a_language_it_has_no_catalog_for():
+    """CSRF because the route writes a preference; refusal because a bad tag renders English anyway."""
+    _set_locale(None)
+    try:
+        with TestClient(app) as client:
+            _login(client)
+            r = client.post("/locale", data={"locale": "pir", "csrf_token": "forged"},
+                            follow_redirects=False)
+            assert r.status_code == 403
+            assert _stored_locale() is None
+            assert client.cookies.get("lr_locale") is None
+
+            r = _post_locale(client, "de", return_to="/keys")
+            assert r.status_code == 303
+            assert r.headers["location"] == "/keys"
+            assert _stored_locale() is None
+            assert client.cookies.get("lr_locale") is None
+            assert "ui_locale must be one of" in client.get("/keys").text
+    finally:
+        _set_locale(None)
+
+
+def test_the_chrome_switch_stays_on_the_page_and_never_leaves_the_origin():
+    with TestClient(app) as client:
+        _login(client)
+        r = _post_locale(client, "pir", return_to="//evil.example/x",
+                         headers={"referer": "http://testserver/keys"})
+        assert r.headers["location"] == "/keys", "a protocol-relative target is not a path"
+        r = _post_locale(client, "pir", return_to="https://evil.example/x")
+        assert r.headers["location"] == "/"
+
+
+def test_the_language_control_is_chrome_not_a_signed_in_page():
+    """Before the sign-in form: a visitor who cannot read the default cannot reach the Profile page."""
+    with TestClient(app) as client:
+        for path in ["/", "/login", "/signup"]:
+            page = client.get(path)
+            assert page.status_code == 200, path
+            assert 'action="/locale"' in page.text, path
+            assert 'name="locale"' in page.text, path
+            assert "Automatic" in page.text, path
+
+
+def test_the_language_control_marks_what_is_actually_in_force():
+    """`Automatic` while nobody has picked one; the picked language once somebody has."""
+    _set_locale(None)
+    try:
+        with TestClient(app) as client:
+            _login(client)
+            assert _selected_option(client.get("/keys").text) == "Automatic"
+            client.get("/keys?lang=pir")
+            assert _selected_option(client.get("/keys").text) == "Pirate English"
+            assert "Tongue" in client.get("/keys").text       # the chrome label in Pirate
+            _set_locale("en")
+            assert _selected_option(client.get("/keys").text) == "English"
+    finally:
+        _set_locale(None)
 
 
 # --- the catalog is the fallback, never a blank --------------------------------------------------

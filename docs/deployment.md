@@ -74,8 +74,11 @@ plus the app token, which renders as its own masked control — #325) and loses 
 A field that is *not* runtime-editable is env-only and appears nowhere on
 that page. One of the runtime keys decides what language the pages themselves speak: `ui_locale`
 (#353), on the Branding card, is the default for anyone who has not chosen a language of their own —
-an account's own choice on its Profile page wins, and `?lang=` on a URL wins over both. Only the
-languages this build ships a message catalog for are accepted, and a language nothing ships renders
+a `?lang=` on the URL wins, then an account's own choice on its Profile page, then the language this
+browser was switched to from the top bar (#353's follow-up), then what the browser's `Accept-Language`
+advertises. Only the
+languages this build ships a message catalog for are accepted, so a browser asking only for a language
+nothing ships changes nothing, and a language nothing ships renders
 English rather than failing; `docs/development.md` § *Translating UI copy* is the pipeline that keeps
 those catalogs current.
 
