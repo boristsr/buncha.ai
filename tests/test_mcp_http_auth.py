@@ -10,6 +10,11 @@ Both halves are exercised against the real transport apps, on loopback ports onl
 inside the loopback range but outside the SDK's three names, so it is the same class of bind as the
 documented `0.0.0.0` without reaching a public interface. stdio keeps its trust model — the local
 harness that spawned the process — and is asserted to need no inbound credential.
+
+#383 adds the third shape: a bind that names *nothing*. `--host ""` binds `0.0.0.0` like the wildcard
+the guard already refused, and used to get away with it while interpolating its way into the `:*`
+pattern that switches the Host check off, so it is refused at startup and cannot reach that pattern
+by any route.
 """
 from __future__ import annotations
 
@@ -26,8 +31,11 @@ from llm_router_mcp.client import RouterClient
 from llm_router_mcp.http_guard import (
     ALLOWED_HOSTS_ENV,
     AUTH_TOKEN_ENV,
+    WILDCARD_HOSTS,
     BearerAuthMiddleware,
+    _default_hosts,
     allowed_hosts_from_env,
+    binds_every_interface,
     build_http_app,
     caller_token,
     transport_security,
@@ -207,6 +215,54 @@ def test_a_wildcard_bind_demands_the_host_allow_list(monkeypatch) -> None:
     assert settings.enable_dns_rebinding_protection is True
     assert settings.allowed_hosts == ["router.example:8081", "gpu.internal:8081"]
     assert "http://router.example:8081" in settings.allowed_origins
+
+
+def test_the_empty_bind_is_a_wildcard_and_is_refused_at_startup(monkeypatch) -> None:
+    """#383: uvicorn binds an empty `--host` to `0.0.0.0` (checked with `ss -ltn`), so it is the same
+    wildcard as `--host 0.0.0.0` in a spelling the guard did not know. #365 made the empty value the
+    router's documented default bind, so carrying that habit across to the MCP server is the easy way
+    to reach this, and the MCP default (`127.0.0.1`) means it is never an accident.
+    """
+    monkeypatch.setenv(AUTH_TOKEN_ENV, CALLER_TOKEN)
+    monkeypatch.delenv(ALLOWED_HOSTS_ENV, raising=False)
+    assert "" in WILDCARD_HOSTS
+    for wildcard in ("", "   ", "0.0.0.0", "::"):
+        assert binds_every_interface(wildcard), wildcard
+        try:
+            caller_token(wildcard)
+        except RuntimeError as exc:
+            assert ALLOWED_HOSTS_ENV in str(exc)
+        else:  # pragma: no cover
+            raise AssertionError(f"expected RuntimeError for the wildcard bind {wildcard!r}")
+    # an operator who did write the names down gets the server they asked for
+    monkeypatch.setenv(ALLOWED_HOSTS_ENV, "router.example:8081")
+    assert caller_token("") == CALLER_TOKEN
+    settings = transport_security("", allowed_hosts_from_env())
+    assert settings.enable_dns_rebinding_protection is True
+    assert settings.allowed_hosts == ["router.example:8081"]
+
+
+def test_no_bind_ever_produces_the_open_host_pattern() -> None:
+    """The other half of #383, and the one that keeps it from coming back. The wildcard refusal is one
+    tuple entry and could be undone by anyone; interpolating the bind into `:*` is what made the empty
+    value dangerous, because that is the pattern this module calls the opt-out. So: no input that has a
+    default answer yields a pattern with an empty host part, and the wildcards get no answer at all.
+    """
+    named = ["127.0.0.1", "localhost", "::1", "127.0.0.2", "10.0.0.5", "router.example"]
+    wildcards = ["", "   ", "0.0.0.0", "::"]
+    for host in named + wildcards:
+        try:
+            hosts = _default_hosts(host)
+        except ValueError as exc:
+            assert binds_every_interface(host), f"{host!r} was refused but names one interface"
+            assert ALLOWED_HOSTS_ENV in str(exc)
+            continue
+        assert not binds_every_interface(host), f"{host!r} has a default but binds everything"
+        assert ":*" not in hosts, f"{host!r} yielded the opt-out pattern"
+        for pattern in hosts:
+            assert pattern.split(":")[0].strip(), f"{host!r} yielded a pattern with no host: {pattern}"
+    assert _default_hosts("10.0.0.5") == ["10.0.0.5:*", "127.0.0.1:*", "localhost:*", "[::1]:*"]
+    assert _default_hosts("127.0.0.1") == ["127.0.0.1:*", "localhost:*", "[::1]:*"]
 
 
 def test_a_named_non_loopback_bind_allows_that_address_only() -> None:

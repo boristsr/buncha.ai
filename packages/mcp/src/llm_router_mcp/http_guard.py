@@ -33,7 +33,25 @@ AUTH_TOKEN_ENV = "LLM_ROUTER_MCP_AUTH_TOKEN"
 ALLOWED_HOSTS_ENV = "LLM_ROUTER_MCP_ALLOWED_HOSTS"
 
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
-WILDCARD_HOSTS = ("0.0.0.0", "::")
+# #383: the empty string belongs in this tuple, not beside it. uvicorn binds an empty host to
+# `0.0.0.0` — measured with `ss -ltn`, which shows `0.0.0.0:<port>` for `host=""` — so `--host ""` and
+# `--host 0.0.0.0` are one wildcard in two spellings, and #365 made the empty value the *router's*
+# documented default bind, which is how an operator comes to write it here. The MCP server's own
+# default is `127.0.0.1` (`server.py:370`), so reaching for this value is always deliberate. It is
+# also the spelling that used to slip past both halves of this module's guard: it is not a loopback
+# name, and `_default_hosts` interpolated it into the literal `:*` that `transport_security` treats as
+# the opt-out.
+WILDCARD_HOSTS = ("0.0.0.0", "::", "")
+
+
+def binds_every_interface(host: str) -> bool:
+    """Whether `host` names no interface at all, so the bind answers every address on the box.
+
+    Trimmed: a whitespace-only value is the same thing to the socket layer as the empty string, and
+    both mean `0.0.0.0`. Both guards below ask this instead of testing the tuple, so a wildcard cannot
+    get past one by being spelled a third way.
+    """
+    return host.strip() in WILDCARD_HOSTS
 
 # One shared response: `Response.__call__` renders per call and mutates nothing, so a single
 # instance is safe to hand to concurrent requests.
@@ -89,12 +107,15 @@ def caller_token(host: str) -> str:
             "unauthenticated MCP port hands out the operator's powers. stdio does not need this "
             "variable: its caller is the local harness that spawned the process."
         )
-    if host in WILDCARD_HOSTS and allowed_hosts_from_env() is None:
+    if binds_every_interface(host) and allowed_hosts_from_env() is None:
         raise RuntimeError(
-            f"--host {host} binds every interface, and the Host header cannot be checked without "
+            f"--host {host!r} binds every interface, and the Host header cannot be checked without "
             f"knowing which names actually serve this port: set {ALLOWED_HOSTS_ENV} to a "
-            "comma-separated list such as 'router.example:8081'. Write ':*' to accept any host and "
-            "rely on the bearer token alone — that re-opens the check this variable exists to keep."
+            "comma-separated list such as 'router.example:8081'. An empty --host is not a shorter way "
+            "of writing the loopback default — uvicorn binds it to 0.0.0.0. And ':*' is not the "
+            "escape hatch: this SDK matches a wildcard-port pattern by prefix, so ':*' accepts a Host "
+            "whose value starts with a colon and refuses every real name a client sends. Writing the "
+            "names down is the only answer that works."
         )
     return token
 
@@ -105,11 +126,15 @@ def transport_security(host: str, allowed_hosts: list[str] | None = None) -> Tra
     A loopback bind gets the SDK's own loopback patterns (kept in parity so a local client is not
     broken by this change). A bind to one named address allows that address plus loopback — a same-box
     reverse proxy keeps working, a foreign `Host` is 421. A wildcard bind allows exactly what
-    `LLM_ROUTER_MCP_ALLOWED_HOSTS` lists.
+    `LLM_ROUTER_MCP_ALLOWED_HOSTS` lists; it gets no patterns of its own (`_default_hosts` refuses).
 
-    Origins are derived from the host patterns. `':*'` opens the **Host** check only: a pattern
-    `':*'` has no origin form the SDK can match, so any browser-sent `Origin` is still refused while a
-    non-browser MCP client — which sends no `Origin` at all — is unaffected.
+    Origins are derived from the host patterns. A pattern ending `:*` is matched by *prefix*: the SDK
+    takes everything before the `:` and tests `Host` for `startswith(base + ":")`, so `':*'` accepts
+    only a Host header whose value begins with a colon, and refuses `evil.com:8081` (#383 measured
+    this against the installed SDK, because this docstring used to call `':*'` the Host opt-out). It
+    stays skipped from the origin list for a related reason: `http://:*` is not a form the SDK can
+    match, so any browser-sent `Origin` is still refused while a non-browser MCP client — which sends
+    no `Origin` at all — is unaffected.
     """
     hosts = allowed_hosts if allowed_hosts is not None else _default_hosts(host)
     origins: list[str] = []
@@ -126,8 +151,24 @@ def transport_security(host: str, allowed_hosts: list[str] | None = None) -> Tra
 
 
 def _default_hosts(host: str) -> list[str]:
+    """The Host patterns a *named* bind may allow on its own, derived from that bind.
+
+    Never reached for a wildcard on the normal path: `server.py:386` runs `caller_token` first, which
+    refuses a wildcard bind until the operator writes the names into `LLM_ROUTER_MCP_ALLOWED_HOSTS`.
+    This function refuses them too, because the interpolation *was* the second half of #383 — an empty
+    `--host` became the pattern `:*`, so that bind started with the one entry nobody had asked for
+    while `--host 0.0.0.0` on the same machine refused to start. A function answering "which names may
+    serve this port" cannot invent the answer for a bind that answers every address on the box, so it
+    raises instead of guessing, whatever the startup check above may or may not have caught.
+    """
     if host in LOOPBACK_HOSTS:
         return ["127.0.0.1:*", "localhost:*", "[::1]:*"]
+    if binds_every_interface(host):
+        raise ValueError(
+            f"no default Host patterns for a wildcard bind ({host!r}): the names that serve this port "
+            f"have to be written down in {ALLOWED_HOSTS_ENV}, because interpolating the bind yields a "
+            "pattern that stops the Host check working"
+        )
     return [f"{host}:*", "127.0.0.1:*", "localhost:*", "[::1]:*"]
 
 

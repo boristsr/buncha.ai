@@ -33,7 +33,7 @@ one more to guard itself:
 | `LLM_ROUTER_BASE_URL` | Router instance to talk to | `http://localhost:8000` |
 | `LLM_ROUTER_ADMIN_TOKEN` | An admin API token (see [admin-api.md](admin-api.md#2-authentication)) | — (required) |
 | `LLM_ROUTER_MCP_AUTH_TOKEN` | **Inbound** credential: the bearer token every HTTP client must present (#272) | — (required for `streamable-http` / `sse`, unused for stdio) |
-| `LLM_ROUTER_MCP_ALLOWED_HOSTS` | Host/Origin allow-list — comma-separated, e.g. `router.example:8081`. Required when `--host` is `0.0.0.0` or `::`, because a wildcard bind cannot be Host-checked without knowing which names serve the port | loopback names, or the bound address |
+| `LLM_ROUTER_MCP_ALLOWED_HOSTS` | Host/Origin allow-list — comma-separated, e.g. `router.example:8081`. Required when `--host` is `0.0.0.0`, `::` **or empty**, because a wildcard bind cannot be Host-checked without knowing which names serve the port. An empty `--host` is a wildcard, not a shortcut for the loopback default: uvicorn binds it to `0.0.0.0` (#383) | loopback names, or the bound address |
 
 **The trust model in one sentence: stdio trusts the local harness that spawned the process (it can
 already read the environment, so the admin token is in the same place); the HTTP transports
@@ -60,8 +60,11 @@ bind string is literally `127.0.0.1`, `localhost` or `::1` — every other bind,
 used to answer any `Host` and any `Origin`. `http_guard.py` therefore passes `transport_security`
 explicitly, so a foreign `Host` is 421 whatever was bound, and wraps the app in the bearer check.
 A remote bind prints one line naming that the endpoint is reachable from the network and which hosts
-are accepted. `:*` in `LLM_ROUTER_MCP_ALLOWED_HOSTS` accepts any `Host` and leaves the bearer token as
-the only guard — a browser caller is still refused, because that pattern has no matchable origin form.
+are accepted. `:*` in `LLM_ROUTER_MCP_ALLOWED_HOSTS` is not the way to operate one: the SDK matches a
+wildcard-port pattern by *prefix* (`transport_security.py:60-67`), so `:*` accepts only a `Host` whose
+value starts with a colon and answers 421 to every real name a client sends — useless, rather than the
+permissive opt-out this page used to call it (#383 measured it against the installed SDK). Write the
+names.
 
 > **Least privilege.** Mint the token for a dedicated **operator** account
 > (`POST /admin/api/v1/tokens` with `user_id` + `expires_in_days`, admin-only — see

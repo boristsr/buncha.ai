@@ -817,10 +817,11 @@ transports now refuse to start without `LLM_ROUTER_MCP_AUTH_TOKEN`, answer `401`
 `WWW-Authenticate: Bearer` to a caller whose header is not exactly that token, and pass
 `transport_security` to the SDK explicitly: the SDK enables its Host/Origin checks only when the bind
 string is literally `127.0.0.1`, `localhost` or `::1`, so every other bind — `0.0.0.0`, `127.0.0.2` —
-used to answer any `Host` and any `Origin`. A wildcard bind additionally requires
-`LLM_ROUTER_MCP_ALLOWED_HOSTS`, because a Host check over `0.0.0.0` cannot be written without knowing
-which names serve the port. stdio keeps its trust model: its caller is the harness that spawned the
-process and can already read the environment.
+used to answer any `Host` and any `Origin`. A wildcard bind — `0.0.0.0`, `::`, or an empty `--host`,
+which uvicorn binds to `0.0.0.0` (#383) — additionally requires `LLM_ROUTER_MCP_ALLOWED_HOSTS`, because
+a Host check over `0.0.0.0` cannot be written without knowing which names serve the port. stdio keeps
+its trust model: its caller is the harness that spawned the process and can already read the
+environment.
 
 ---
 
