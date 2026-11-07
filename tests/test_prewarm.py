@@ -572,6 +572,37 @@ async def test_the_swap_cooldown_declines_a_swap_shaped_pre_warm():
 
 
 @pytest.mark.asyncio
+async def test_the_swap_rate_cap_declines_a_pre_warm_too_not_only_the_ping_pong_hold():
+    """#367: the maintainer's answer to "may a pre-warm exceed the cap" — "the budget is per engine".
+
+    `swap_guard_holds` is called on the pre-warm path with nothing caller-specific in it, so one
+    budget per engine was already the code's shape; what was missing was the assertion. The
+    measurement that opened the question booked a **5th swap inside a window capped at 4**, and it
+    got there because residency said the machine held nothing: no rival, so #333 scope 4 concluded
+    there was no swap to bound and both arms of the guard stood aside. #366 fixed that blindness;
+    this pins the half that follows it, which is the answer this ticket asked for.
+
+    The ping-pong hold is deliberately disarmed (`model_swap_cooldown_s=0.0`) so the count is the
+    only thing that can refuse: if a refactor ever exempts the router's own work from the rate axis,
+    this fails rather than quietly letting a pre-warm spend a swap a caller would have been refused.
+    """
+    await _fresh_ledger()
+    sid = await _machine(["popular", "other"])
+    await _served(sid, "popular", count=4, warm_gate_ms=600)
+    with _settings(model_swap_cooldown_s=0.0, model_swap_cooldown_max_swaps=1):
+        # One router-caused swap, booked against the window: loading `other` pushed `popular` out.
+        warmth.confirm(sid, "popular", True)
+        warmth.confirm(sid, "other", True)
+        assert warmth.resident_rivals(sid, "popular") == ["other"]
+        reason, retry_after = warmth.swap_guard_holds(await _server_of(sid), "popular")
+        assert reason == "rate", "the rate axis is what's under test, not the ping-pong hold"
+        assert retry_after >= 1, "a refusal with no honest wait is the #362 mistake"
+        with _engine() as calls:
+            assert await prewarm.prewarm_once() == 0
+        assert calls == [], "the declined swap is not offered to the engine either"
+
+
+@pytest.mark.asyncio
 async def test_a_resident_that_is_genuinely_unused_may_be_replaced():
     """The other half of scope 4: with nothing pinned, wanted or in flight, #333 alone decides."""
     await _fresh_ledger()
