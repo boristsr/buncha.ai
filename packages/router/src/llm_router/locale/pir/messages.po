@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: llm-router 0.1.0\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-11-08 23:15+1100\n"
+"POT-Creation-Date: 2026-11-08 23:24+1100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: pir\n"
@@ -28,6 +28,8 @@ msgstr "Open the riggin'"
 
 #: packages/router/src/llm_router/templates/base.html:45
 #: packages/router/src/llm_router/templates/base.html:54
+#: packages/router/src/llm_router/templates/profile.html:18
+#: packages/router/src/llm_router/templates/profile.html:25
 msgid "Language"
 msgstr "Tongue"
 
@@ -36,6 +38,7 @@ msgid "Automatic"
 msgstr "Automatic, aye"
 
 #: packages/router/src/llm_router/templates/base.html:69
+#: packages/router/src/llm_router/templates/profile.html:36
 msgid "Save language"
 msgstr "Save yer tongue"
 
@@ -664,6 +667,231 @@ msgstr ""
 "No ship? <a href=\"/signup\">Join the crew wi' an invite code</a> from an "
 "admin, arrr."
 
+#: packages/router/src/llm_router/templates/profile.html:2
+#: packages/router/src/llm_router/templates/profile.html:4
+msgid "Profile"
+msgstr "Ye Olde Profile"
+
+#: packages/router/src/llm_router/templates/profile.html:9
+#, python-format
+msgid "Signed in as <strong>%(name)s</strong> <span class=\"tag\">admin</span>."
+msgstr ""
+"Signed in as <strong>%(name)s</strong> <span class=\"tag\">admin</span>, "
+"arrr."
+
+#: packages/router/src/llm_router/templates/profile.html:11
+#, python-format
+msgid "Signed in as <strong>%(name)s</strong>."
+msgstr "Signed in as <strong>%(name)s</strong>, arrr."
+
+#: packages/router/src/llm_router/templates/profile.html:27
+#, python-format
+msgid "Deployment default (%(locale)s)"
+msgstr "Deployment default (%(locale)s), arrr"
+
+#: packages/router/src/llm_router/templates/profile.html:33
+msgid ""
+"Only the languages this router has a message catalog for are offered. A "
+"message that language has not translated is shown in English, so a partly "
+"translated language is a working page rather than a blank one (#353)."
+msgstr ""
+"On'y the languages this router has a message catalog fer be offered. A "
+"message dat tongue has nay translated be shown in English, so a partly "
+"translated tongue be a working page rather than a blank one (#353), arrr."
+
+#: packages/router/src/llm_router/templates/profile.html:37
+msgid ""
+"Numbers and times keep their current formatting: this changes the words, "
+"not the number separators or the local-time rewriting (#112, #40)."
+msgstr ""
+"Numbers and times keep their current formatting: this changes the words, "
+"nay the number separators or the local-time rewriting (#112, #40), arrr."
+
+#: packages/router/src/llm_router/templates/profile.html:40
+msgid "Change password"
+msgstr "Change yer password"
+
+#: packages/router/src/llm_router/templates/profile.html:61
+#, python-format
+msgid ""
+"<strong>%(actor)s</strong> (an administrator) invalidated this account's "
+"credentials on <time class=\"ts\" "
+"datetime=\"%(at_iso)s\">%(at_local)s</time>: %(changes)s. Mint a new client"
+" key on the Keys page and a new agent token on the Tokens page (#347), then"
+" hand the new values back out. From a script, that mint is <code>POST "
+"/admin/api/v1/tokens</code>."
+msgstr ""
+"<strong>%(actor)s</strong> (a quartermaster) invalidated this ship's "
+"credentials on <time class=\"ts\" "
+"datetime=\"%(at_iso)s\">%(at_local)s</time>: %(changes)s. Mint a new client"
+" key on the Keys page and a new agent token on the Tokens page (#347), then"
+" hand the new values back out. From a script, dat mint be <code>POST "
+"/admin/api/v1/tokens</code>, arrr."
+
+#: packages/router/src/llm_router/templates/profile.html:63
+#, python-format
+msgid ""
+"<strong>%(actor)s</strong> (an administrator) deactivated this account on "
+"<time class=\"ts\" datetime=\"%(at_iso)s\">%(at_local)s</time>: "
+"%(changes)s. You can still sign in and manage what you own; nothing you own"
+" routes, and only an administrator can reactivate the account. Nothing was "
+"written to your servers, so the ones you had enabled route again by "
+"themselves (#292)."
+msgstr ""
+"<strong>%(actor)s</strong> (a quartermaster) deactivated this ship on <time"
+" class=\"ts\" datetime=\"%(at_iso)s\">%(at_local)s</time>: %(changes)s. Ye "
+"can still board the ship and manage what ye own; nothing ye own routes, and"
+" on'y a quartermaster can reactivate the ship. Nothing was written to yer "
+"servers, so the ones ye had enabled route again by themselves (#292), arrr."
+
+#: packages/router/src/llm_router/templates/profile.html:65
+#, python-format
+msgid ""
+"<strong>%(actor)s</strong> (an administrator) reactivated this account on "
+"<time class=\"ts\" datetime=\"%(at_iso)s\">%(at_local)s</time>: "
+"%(changes)s. Your enabled servers and client keys work again. Servers you "
+"switched off stay off — those are yours to put back (#194)."
+msgstr ""
+"<strong>%(actor)s</strong> (a quartermaster) reactivated this ship on <time"
+" class=\"ts\" datetime=\"%(at_iso)s\">%(at_local)s</time>: %(changes)s. Yer"
+" enabled servers and client keys work again. Servers ye switched off stay "
+"off — those be yers to put back (#194), arrr."
+
+#: packages/router/src/llm_router/templates/profile.html:67
+#, python-format
+msgid ""
+"<strong>%(actor)s</strong> (an administrator) recorded an act on this "
+"account, on <time class=\"ts\" datetime=\"%(at_iso)s\">%(at_local)s</time>:"
+" %(changes)s."
+msgstr ""
+"<strong>%(actor)s</strong> (a quartermaster) recorded an act on this ship, "
+"on <time class=\"ts\" datetime=\"%(at_iso)s\">%(at_local)s</time>: "
+"%(changes)s, arrr."
+
+#: packages/router/src/llm_router/templates/profile.html:73
+msgid "Current password"
+msgstr "Yer Current password"
+
+#: packages/router/src/llm_router/templates/profile.html:76
+msgid "New password"
+msgstr "Yer New password"
+
+#: packages/router/src/llm_router/templates/profile.html:78
+#: packages/router/src/llm_router/templates/profile.html:83
+#, python-format
+msgid "At least %(n)s characters"
+msgstr "At least %(n)s characters, arrr"
+
+#: packages/router/src/llm_router/templates/profile.html:79
+#: packages/router/src/llm_router/templates/signup.html:43
+#: packages/router/src/llm_router/templates/signup.html:58
+#, python-format
+msgid "At least %(n)s characters."
+msgstr "At least %(n)s characters, arrr."
+
+#: packages/router/src/llm_router/templates/profile.html:81
+msgid "Confirm new password"
+msgstr "Yer Confirm new password"
+
+#: packages/router/src/llm_router/templates/profile.html:84
+msgid "Re-enter the new password to check for typos."
+msgstr "Re-enter the new password to check fer typos, arrr."
+
+#: packages/router/src/llm_router/templates/profile.html:91
+msgid "Require all clients to log in again"
+msgstr "Require all clients to board the ship again"
+
+#: packages/router/src/llm_router/templates/profile.html:93
+msgid ""
+"Also invalidates every admin API token and client key issued before this "
+"change. Scripts and inference clients stop with 401 until you mint new "
+"credentials and hand them out. Browsers are signed out either way, and a "
+"key the router has already cached can keep working for up to 60 seconds "
+"after the change."
+msgstr ""
+"Also invalidates every admin API token and client key issued before this "
+"change. Scripts and inference clients stop wi' 401 until ye mint new "
+"credentials and hand them out. Browsers be signed out either way, and a key"
+" the router has already cached can keep working fer up to 60 seconds after "
+"the change, arrr."
+
+#: packages/router/src/llm_router/templates/profile.html:97
+msgid "Update password"
+msgstr "Update yer password"
+
+#: packages/router/src/llm_router/templates/profile.html:98
+msgid ""
+"Changing the password signs this browser out as well, and refuses every "
+"browser session issued before the change — that is what makes it the step "
+"to take when an account has been reached by somebody else. Admin API tokens"
+" and client keys keep working unless you tick the box above."
+msgstr ""
+"Changing the password signs this browser out as well, and refuses every "
+"browser session issued before the change — dat be what makes it the step to"
+" take when a ship has been reached by somebody else. Admin API tokens and "
+"client keys keep working unless ye tick the box above, arrr."
+
+#: packages/router/src/llm_router/templates/profile.html:103
+msgid "Agent tokens"
+msgstr "Agent tokens, arrr"
+
+#: packages/router/src/llm_router/templates/profile.html:108
+msgid ""
+"<a href=\"/tokens\">Agent tokens</a> are what a program uses to drive this "
+"router — <code>Authorization: Bearer &lt;token&gt;</code> against "
+"<code>/admin/api/v1</code>, to register servers or mint client keys. Not "
+"the <code>sk-lr-…</code> values on the <a href=\"/keys\">Keys</a> page, "
+"which authenticate inference requests to <code>/v1</code>. A token is shown"
+" once and cannot be read back (#247); it expires when #60's expiry passes, "
+"or when you revoke it."
+msgstr ""
+"<a href=\"/tokens\">Agent tokens</a> be what a program uses to drive this "
+"router — <code>Authorization: Bearer &lt;token&gt;</code> against "
+"<code>/admin/api/v1</code>, to register servers or mint client keys. Nay "
+"the <code>sk-lr-…</code> values on the <a href=\"/keys\">Keys</a> page, "
+"which authenticate inference requests to <code>/v1</code>. A token be shown"
+" once and cannot be read back (#247); it expires when #60's expiry passes, "
+"or when ye revoke it, arrr."
+
+#: packages/router/src/llm_router/templates/profile.html:114
+#: packages/router/src/llm_router/templates/profile.html:138
+msgid "Delete my account"
+msgstr "Delete me ship"
+
+#: packages/router/src/llm_router/templates/profile.html:125
+msgid "Delete this account? It cannot be restored (#294)."
+msgstr "Delete this ship? It cannot be restored (#294), arrr."
+
+#: packages/router/src/llm_router/templates/profile.html:128
+msgid ""
+"A <strong>deactivated</strong> account can do this too, and this is how it "
+"removes its own records: a suspension stops its fleet and leaves its rows "
+"in place, and only an administrator can lift it (#292)."
+msgstr ""
+"A <strong>deactivated</strong> ship can do this too, and this be how it "
+"removes its own records: a suspension stops its fleet and leaves its rows "
+"in place, and on'y a quartermaster can lift it (#292), arrr."
+
+#: packages/router/src/llm_router/templates/profile.html:131
+msgid ""
+"Your password (required, to confirm this is you and not a borrowed "
+"credential)"
+msgstr "Yer password (required, to confirm this be ye and nay a borrowed credential)"
+
+#: packages/router/src/llm_router/templates/profile.html:136
+msgid "I understand this cannot be undone"
+msgstr "I understand this cannot be undone, arrr"
+
+#: packages/router/src/llm_router/templates/profile.html:139
+msgid ""
+"Your browsers are signed out by this request, and every credential of this "
+"account stops authenticating: admin API tokens, client keys, and your "
+"tunnel agents' connections (#168)."
+msgstr ""
+"Yer browsers be signed out by this request, and every credential of this "
+"ship stops authenticating: admin API tokens, client keys, and yer tunnel "
+"agents' connections (#168), arrr."
+
 #: packages/router/src/llm_router/templates/signup.html:7
 msgid "Sign up with an invite code"
 msgstr "Join the crew wi' an invite code"
@@ -700,12 +928,6 @@ msgstr ""
 "board the ship once an admin approves it on the Users page — a denied "
 "request leaves no ship. Wi' an invite code, enter it here and yer ship be "
 "created immediately, wi' nothing to wait fer, arrr."
-
-#: packages/router/src/llm_router/templates/signup.html:43
-#: packages/router/src/llm_router/templates/signup.html:58
-#, python-format
-msgid "At least %(n)s characters."
-msgstr "At least %(n)s characters, arrr."
 
 #: packages/router/src/llm_router/templates/signup.html:46
 msgid "Email"

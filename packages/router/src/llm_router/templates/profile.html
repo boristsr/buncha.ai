@@ -1,36 +1,43 @@
 {% extends "base.html" %}
-{% block title %}Profile — LLM Router{% endblock %}
+{% block title %}{% trans %}Profile{% endtrans %} — LLM Router{% endblock %}
 {% block content %}
-  <h1>Profile</h1>
-  <p>Signed in as <strong>{{ user.username }}</strong>{% if user.is_admin %} <span class="tag">admin</span>{% endif %}.</p>
+  <h1>{% trans %}Profile{% endtrans %}</h1>
+  {# #391: two messages rather than one with the admin tag interpolated, because the tag is a `<span>`
+     the template owns and a translator must not have to keep. The space before it is inside the admin
+     branch, which is where it was, so both branches render the bytes they rendered before. #}
+  {% if user.is_admin %}
+    <p>{% trans name=user.username %}Signed in as <strong>{{ name }}</strong> <span class="tag">admin</span>.{% endtrans %}</p>
+  {% else %}
+    <p>{% trans name=user.username %}Signed in as <strong>{{ name }}</strong>.{% endtrans %}</p>
+  {% endif %}
   {% if errors %}
     <ul class="flash flash-error">
       {% for e in errors %}<li>{{ e }}</li>{% endfor %}
     </ul>
   {% endif %}
-  <h2>Language</h2>
+  <h2>{% trans %}Language{% endtrans %}</h2>
   {# #353: the account's own UI language, and why the "no choice" option names the deployment default:
      clearing this follows the operator's `ui_locale` rather than freezing the account on whatever the
      default was when they last visited. A cookie would have been cheaper and wrong — an account on two
      machines would read two languages, and clearing it would silently undo their choice. #}
   <form method="post" action="/profile/locale" class="card">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <label for="locale">Language
+    <label for="locale">{% trans %}Language{% endtrans %}
       <select id="locale" name="locale">
-        <option value="" {% if not user.locale %}selected{% endif %}>Deployment default ({{ default_locale }})</option>
+        <option value="" {% if not user.locale %}selected{% endif %}>{% trans locale=default_locale %}Deployment default ({{ locale }}){% endtrans %}</option>
         {% for tag, label in locale_options %}
           <option value="{{ tag }}" {% if user.locale == tag %}selected{% endif %}>{{ label }}</option>
         {% endfor %}
       </select>
     </label>
-    <small class="hint">Only the languages this router has a message catalog for are offered. A message
-      that language has not translated is shown in English, so a partly translated language is a working
-      page rather than a blank one (#353).</small>
-    <button type="submit">Save language</button>
-    <p class="hint">Numbers and times keep their current formatting: this changes the words, not the
-      number separators or the local-time rewriting (#112, #40).</p>
+    <small class="hint">{% trans trimmed %}Only the languages this router has a message catalog for are
+      offered. A message that language has not translated is shown in English, so a partly translated
+      language is a working page rather than a blank one (#353).{% endtrans %}</small>
+    <button type="submit">{% trans %}Save language{% endtrans %}</button>
+    <p class="hint">{% trans trimmed %}Numbers and times keep their current formatting: this changes the
+      words, not the number separators or the local-time rewriting (#112, #40).{% endtrans %}</p>
   </form>
-  <h2>Change password</h2>
+  <h2>{% trans %}Change password{% endtrans %}</h2>
   {% if revoked %}
     {# #288: an administrator can stop this account's bearer credentials without its owner doing
        anything, and the sign-out that follows lands on this page — so the fact belongs here, not
@@ -45,71 +52,66 @@
       'account_enabled': 'flash-success'
     }.get(revoked.kind) or 'flash-error' %}
     <p class="flash {{ tone }}">
-      <strong>{{ revoked.actor_name }}</strong> (an administrator)
-      {% if revoked.kind == 'credential_revocation' %}invalidated this account's credentials on
-      {% elif revoked.kind == 'account_disabled' %}deactivated this account on
-      {% elif revoked.kind == 'account_enabled' %}reactivated this account on
-      {% else %}recorded an act on this account, on{% endif %}
-      <time class="ts" datetime="{{ revoked.at | iso_utc }}">{{ revoked.at.strftime('%Y-%m-%d %H:%M') }}</time>:
-      {{ revoked.changes | join('; ') }}.
+      {# #391: each kind is one message carrying the actor, the timestamp and the change list. The
+         verb used to sit in a `{% if %}` between two other fragments, which is exactly where
+         `trim_blocks` eats the whitespace between them — a translator could not reorder it and a
+         reword could not be checked against the page. `iso_utc` and the `strftime` stay calls in the
+         variable list rather than in the body, so the `<time>` element still renders the same bytes. #}
       {% if revoked.kind == 'credential_revocation' %}
-        Mint a new client key on the Keys page and a new agent token on the Tokens page (#347), then
-        hand the new values back out. From a script, that mint is
-        <code>POST /admin/api/v1/tokens</code>.
+        {% trans actor=revoked.actor_name, at_iso=revoked.at | iso_utc, at_local=revoked.at.strftime('%Y-%m-%d %H:%M'), changes=revoked.changes | join('; ') %}<strong>{{ actor }}</strong> (an administrator) invalidated this account's credentials on <time class="ts" datetime="{{ at_iso }}">{{ at_local }}</time>: {{ changes }}. Mint a new client key on the Keys page and a new agent token on the Tokens page (#347), then hand the new values back out. From a script, that mint is <code>POST /admin/api/v1/tokens</code>.{% endtrans %}
       {% elif revoked.kind == 'account_disabled' %}
-        You can still sign in and manage what you own; nothing you own routes, and only an
-        administrator can reactivate the account. Nothing was written to your servers, so the ones you
-        had enabled route again by themselves (#292).
+        {% trans actor=revoked.actor_name, at_iso=revoked.at | iso_utc, at_local=revoked.at.strftime('%Y-%m-%d %H:%M'), changes=revoked.changes | join('; ') %}<strong>{{ actor }}</strong> (an administrator) deactivated this account on <time class="ts" datetime="{{ at_iso }}">{{ at_local }}</time>: {{ changes }}. You can still sign in and manage what you own; nothing you own routes, and only an administrator can reactivate the account. Nothing was written to your servers, so the ones you had enabled route again by themselves (#292).{% endtrans %}
       {% elif revoked.kind == 'account_enabled' %}
-        Your enabled servers and client keys work again. Servers you switched off stay off — those are
-        yours to put back (#194).
+        {% trans actor=revoked.actor_name, at_iso=revoked.at | iso_utc, at_local=revoked.at.strftime('%Y-%m-%d %H:%M'), changes=revoked.changes | join('; ') %}<strong>{{ actor }}</strong> (an administrator) reactivated this account on <time class="ts" datetime="{{ at_iso }}">{{ at_local }}</time>: {{ changes }}. Your enabled servers and client keys work again. Servers you switched off stay off — those are yours to put back (#194).{% endtrans %}
+      {% else %}
+        {% trans actor=revoked.actor_name, at_iso=revoked.at | iso_utc, at_local=revoked.at.strftime('%Y-%m-%d %H:%M'), changes=revoked.changes | join('; ') %}<strong>{{ actor }}</strong> (an administrator) recorded an act on this account, on <time class="ts" datetime="{{ at_iso }}">{{ at_local }}</time>: {{ changes }}.{% endtrans %}
       {% endif %}
     </p>
   {% endif %}
   <form method="post" action="/profile/password" class="card">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <label>Current password
+    <label>{% trans %}Current password{% endtrans %}
       <input type="password" name="current_password" autocomplete="current-password" required>
     </label>
-    <label>New password
+    <label>{% trans %}New password{% endtrans %}
       <input type="password" name="new_password" autocomplete="new-password" required
-             minlength="{{ MIN_PASSWORD_LEN }}" title="At least {{ MIN_PASSWORD_LEN }} characters">
-      <small class="hint">At least {{ MIN_PASSWORD_LEN }} characters.</small>
+             minlength="{{ MIN_PASSWORD_LEN }}" title="{% trans n=MIN_PASSWORD_LEN %}At least {{ n }} characters{% endtrans %}">
+      <small class="hint">{% trans n=MIN_PASSWORD_LEN %}At least {{ n }} characters.{% endtrans %}</small>
     </label>
-    <label>Confirm new password
+    <label>{% trans %}Confirm new password{% endtrans %}
       <input type="password" name="confirm_password" autocomplete="new-password" required
-             minlength="{{ MIN_PASSWORD_LEN }}" title="At least {{ MIN_PASSWORD_LEN }} characters">
-      <small class="hint">Re-enter the new password to check for typos.</small>
+             minlength="{{ MIN_PASSWORD_LEN }}" title="{% trans n=MIN_PASSWORD_LEN %}At least {{ n }} characters{% endtrans %}">
+      <small class="hint">{% trans %}Re-enter the new password to check for typos.{% endtrans %}</small>
     </label>
     {# #288: opt-in, and worded for what it does rather than for "log in again" — a client key is not
        a login, and nobody can re-login a script. Off by default, so ordinary password hygiene cannot
        quietly break inference clients that were handed a key months ago. #}
     <label class="checkbox">
       <input type="checkbox" name="require_reauthentication">
-      Require all clients to log in again
+      {% trans %}Require all clients to log in again{% endtrans %}
     </label>
-    <small class="hint">Also invalidates every admin API token and client key issued before this
-      change. Scripts and inference clients stop with 401 until you mint new credentials and hand them
-      out. Browsers are signed out either way, and a key the router has already cached can keep working
-      for up to 60 seconds after the change.</small>
-    <button type="submit">Update password</button>
-    <p class="hint">Changing the password signs this browser out as well, and refuses every browser
-      session issued before the change — that is what makes it the step to take when an account has
-      been reached by somebody else. Admin API tokens and client keys keep working unless you tick the
-      box above.</p>
+    <small class="hint">{% trans trimmed %}Also invalidates every admin API token and client key issued
+      before this change. Scripts and inference clients stop with 401 until you mint new credentials and
+      hand them out. Browsers are signed out either way, and a key the router has already cached can keep
+      working for up to 60 seconds after the change.{% endtrans %}</small>
+    <button type="submit">{% trans %}Update password{% endtrans %}</button>
+    <p class="hint">{% trans trimmed %}Changing the password signs this browser out as well, and refuses
+      every browser session issued before the change — that is what makes it the step to take when an
+      account has been reached by somebody else. Admin API tokens and client keys keep working unless you
+      tick the box above.{% endtrans %}</p>
   </form>
-  <h2>Agent tokens</h2>
+  <h2>{% trans %}Agent tokens{% endtrans %}</h2>
   {# #347: Profile is where an account reads its own credential hygiene, and the credential an account
      most often has to produce for a program is not a client key. One line, pointing at the page that
      mints it, is what makes the distinction findable from here. #}
   <p class="hint">
-    <a href="/tokens">Agent tokens</a> are what a program uses to drive this router —
+    {% trans trimmed %}<a href="/tokens">Agent tokens</a> are what a program uses to drive this router —
     <code>Authorization: Bearer &lt;token&gt;</code> against <code>/admin/api/v1</code>, to register
-    servers or mint client keys. Not the <code>sk-lr-…</code> values on the <a href="/keys">Keys</a>
-    page, which authenticate inference requests to <code>/v1</code>. A token is shown once and cannot be
-    read back (#247); it expires when #60's expiry passes, or when you revoke it.
+    servers or mint client keys. Not the <code>sk-lr-…</code> values on the <a href="/keys">Keys</a> page,
+    which authenticate inference requests to <code>/v1</code>. A token is shown once and cannot be read
+    back (#247); it expires when #60's expiry passes, or when you revoke it.{% endtrans %}
   </p>
-  <h2>Delete my account</h2>
+  <h2>{% trans %}Delete my account{% endtrans %}</h2>
   {# #294: the privacy path, and the reason #292 keeps a deactivated account able to sign in. A
      suspension stops an account's work and leaves its rows; only erasure removes the identity the
      router keeps about it, and the router must not be the only place that can decide that. The
@@ -120,23 +122,23 @@
      learning it from a disabled control is better than learning it from a 400. #}
   {% if can_erase %}
     <form method="post" action="/profile/delete" class="card"
-          data-confirm="Delete this account? It cannot be restored (#294).">
+          data-confirm="{{ _('Delete this account? It cannot be restored (#294).') }}">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <p class="hint">{{ erase_consequence }}</p>
-      <p class="hint">A <strong>deactivated</strong> account can do this too, and this is how it removes
-        its own records: a suspension stops its fleet and leaves its rows in place, and only an
-        administrator can lift it (#292).</p>
-      <label>Your password (required, to confirm this is you and not a borrowed credential)
+      <p class="hint">{% trans trimmed %}A <strong>deactivated</strong> account can do this too, and this
+        is how it removes its own records: a suspension stops its fleet and leaves its rows in place, and
+        only an administrator can lift it (#292).{% endtrans %}</p>
+      <label>{% trans %}Your password (required, to confirm this is you and not a borrowed credential){% endtrans %}
         <input type="password" name="password" autocomplete="current-password" required>
       </label>
       <label class="checkbox">
         <input type="checkbox" name="confirm">
-        I understand this cannot be undone
+        {% trans %}I understand this cannot be undone{% endtrans %}
       </label>
-      <button type="submit" class="btn-danger">Delete my account</button>
-      <p class="hint">Your browsers are signed out by this request, and every credential of this
-        account stops authenticating: admin API tokens, client keys, and your tunnel agents'
-        connections (#168).</p>
+      <button type="submit" class="btn-danger">{% trans %}Delete my account{% endtrans %}</button>
+      <p class="hint">{% trans trimmed %}Your browsers are signed out by this request, and every
+        credential of this account stops authenticating: admin API tokens, client keys, and your tunnel
+        agents' connections (#168).{% endtrans %}</p>
     </form>
   {% else %}
     <p class="flash flash-warn">{{ erase_refusal }}</p>

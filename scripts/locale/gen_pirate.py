@@ -88,6 +88,12 @@ PHRASES: tuple[tuple[str, str], ...] = (
     # names, and a phrase rather than a word rule, so the button keeps a verb a person can act on
     # instead of "Log in, arrr" — a flourish on a button is noise where a renaming is information.
     ("Log in", "Board the ship"),
+    # The password form's heading and submit button, both from `profile.html` (#391). Same reason as
+    # `Log in` above, and the reason `AUTH_FIELDS` could not carry them: a heading and a button are
+    # labels you *act on*, not fields you type into, so they want the verb kept and the article moved,
+    # not a prefix. Left to the prose fallback these came out "Update password, arrr".
+    ("Change password", "Change yer password"),
+    ("Update password", "Update yer password"),
     # "An administrator" → "A quartermaster": the article has to move with the noun, or the sentence
     # reads as a typo rather than as Pirate (`_match_case` cannot know that the vowel is gone).
     ("An administrator", "A quartermaster"),
@@ -139,7 +145,7 @@ WORDS: tuple[tuple[str, str], ...] = (
 # that check harder to do — which is why the word stays and `Ye Olde` is bolted on in front of it.
 NAV_NOUNS: frozenset[str] = frozenset({
     "Dashboard", "Servers", "Keys", "Tokens", "Models", "Params", "Virtual", "Analytics",
-    "Requests", "Users", "Settings", "Home", "Client Keys",
+    "Requests", "Users", "Settings", "Home", "Client Keys", "Profile",
 })
 # Table headings, stat labels and units: the page is quoting a measurement, not speaking. These are
 # the thirteen tiles the maintainer screenshotted on #388, and the reason the old exemption was the
@@ -167,7 +173,16 @@ LANGUAGE_MODES: frozenset[str] = frozenset({"Automatic"})
 # it, so the word survives and the pirate goes round it. They have their own group rather than riding
 # `NAV_NOUNS` because they are not clickable, and their own decoration so a form label does not read
 # like a page title in a language the reader is only half following.
-AUTH_FIELDS: frozenset[str] = frozenset({"Username", "Password", "Email", "Invite code"})
+#
+# `Current password` and its siblings arrived from `profile.html`, and the way they got there is the
+# point to keep: they first came out as "Current password, arrr", because the prose flourish below is
+# gated on *multi-word*, and a three-word field label is multi-word. A flourish on a field you are
+# about to type into is the noise #388 was written to prevent, so a wrapped page needs its field
+# labels named here, not left to the fallback.
+AUTH_FIELDS: frozenset[str] = frozenset({
+    "Username", "Password", "Email", "Invite code", "Current password", "New password",
+    "Confirm new password",
+})
 
 # Each group's decoration, as (prefix, suffix), and deliberately different per group: a nav item, a
 # column header and a filter chip stay distinguishable from one another *in Pirate too*, so a reader
