@@ -393,7 +393,11 @@ def test_every_confirmation_that_was_inline_is_now_attribute_markup() -> None:
         "virtual.html": ["Delete profile {{ public }}?"],
         # #294 added the tenth: an account erasing itself asks in the attribute and explains on the
         # page, so the question here is short and the consequence is the paragraph above it.
-        "profile.html": ["Delete this account? It cannot be restored (#294)."],
+        # #391 wrapped it with `{{ _(...) }}` rather than `{% trans %}` — a one-line sentence with no
+        # interpolation reads clearer that way — so the attribute carries the call, exactly as
+        # `keys.html` above carries its trans block. The sentence is unchanged either way, which is
+        # all this guard has ever asked.
+        "profile.html": ["{{ _('Delete this account? It cannot be restored (#294).') }}"],
     }
     for template, sentences in expected.items():
         found = _template_confirms(template)
