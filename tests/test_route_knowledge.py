@@ -624,7 +624,12 @@ def test_the_guides_say_what_ships_where_it_came_from_and_what_it_decides():
     assert "measured at" in _flat("admin-api.md"), "the guide does not say a band is scoped to its build"
     assert "Routing acts on a shipped verdict" in _guide("admin-api.md"), \
         "#330 answered this, and a guide that still promises the old boundary hides what moves traffic"
-    assert "box-anon" in _flat("admin-api.md"), "the guide hides where the claim came from"
+    # Named by its family and date, not by a hostname: #385's rule is that user docs speak in example
+    # machine names, and this sentence quotes a measurement rather than pointing at somebody's box. What
+    # the guard is for has not moved — an operator reading a badge has to learn the claim was answered on
+    # a real machine, so a guide that drops the provenance entirely is what fails here.
+    assert "one oMLX host, 2026-11-03" in _flat("admin-api.md"), \
+        "the guide hides where the claim came from"
     assert "#359" in _flat("admin-api.md"), \
         "the band's open content question needs pointing at the ticket that holds it, not at #330"
 
