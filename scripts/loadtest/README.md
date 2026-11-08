@@ -53,6 +53,17 @@ LLM_ROUTER_API_KEY=...        # environment variable
 The base URL defaults to `http://127.0.0.1:8000` and is overridable with `--base-url` or
 `LLM_ROUTER_BASE_URL`.
 
+**Driving the anonymous tier.** Any inference mode also runs with `--no-key` (#208), which sends no
+credential at all, so the request lands on the router's anonymous tier — the only way to load-measure
+`allow_anonymous_access`. It needs that switch on and at least one `share_scope == all` server, or every
+request answers `401 missing_key`. What it measures is *not* the same subject as a credentialed run of
+the same shape: keyless traffic queues at rank 10, below every credentialed combination, reaches only
+servers shared with everyone, is capped per source address by `rate_limit_per_ip_unauth_per_min` and by
+`anonymous_max_request_body_bytes`, and leaves `key_id`/`user_id` NULL in the ledger. The report header
+names which tier ran, so a keyless report cannot be misread as a credentialed one. `--no-key` cannot ride
+along with `--api-key` or `--key-file` — that combination measures nothing — but it does override an
+`LLM_ROUTER_API_KEY` left in the shell, since the flag states the intent and the environment does not.
+
 A key is shown once and stored only as SHA-256, so it cannot be re-read. To mint a throwaway demo
 key (attached to an admin, which routes to every live server) and revoke it afterwards:
 
@@ -122,6 +133,8 @@ never-flip set). Transport failures are terminal too: the request never reached 
 ```text
 --base-url URL          proxy base URL            (default http://127.0.0.1:8000)
 --api-key / --key-file  client key (sk-lr-…)
+--no-key                send no credential: drive the router's anonymous tier (#208) — see
+                        "Authentication" above for what that tier is and what it can reach
 --filter SUBSTR         restrict the model surface to ids/servers containing SUBSTR
                         (e.g. --filter apoc, --filter 0.8b) — see "Choosing load shape" below
 --prompt TEXT           chat prompt (default "Reply with exactly one word.")

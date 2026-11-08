@@ -3,9 +3,11 @@
 Modes: list / probe / random / stress / soak / batchsoak / features / reasoning / realtime / secprobe.
 Auth + connection settings are shared by every subcommand. The base URL and client key come from CLI
 flags or the ``LLM_ROUTER_BASE_URL`` / ``LLM_ROUTER_API_KEY`` environment variables; a key can also be
-read from a file (``--key-file``) so it never lands in shell history. One mode needs no key:
-``secprobe`` (#195) sends only GETs and HEADs to prove no HTTP path serves a config file, so it runs
-against any instance the operator administers without minting a credential.
+read from a file (``--key-file``) so it never lands in shell history. Two ways to ask for no key:
+``secprobe`` (#195) needs none by nature — it sends only GETs and HEADs to prove no HTTP path serves a
+config file, so a security pass never depends on minting a credential against the instance under test;
+and any inference mode with ``--no-key`` (#208) asks the router's **anonymous tier** — a request with no
+credential at all, which is the only way to load-measure ``allow_anonymous_access``.
 """
 from __future__ import annotations
 
@@ -63,8 +65,17 @@ def _add_seed(parser: argparse.ArgumentParser) -> None:
 def _build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--base-url", default=os.environ.get("LLM_ROUTER_BASE_URL", DEFAULT_BASE_URL))
-    common.add_argument("--api-key", default=os.environ.get("LLM_ROUTER_API_KEY"))
+    common.add_argument("--api-key", help="client key (sk-lr-…); falls back to LLM_ROUTER_API_KEY")
     common.add_argument("--key-file", help="read the client key from this file (avoids shell history)")
+    # #208: a run whose credential status is unknown measures nothing, so `--no-key` cannot ride along
+    # with a flag that names one. An `LLM_ROUTER_API_KEY` left in the operator's shell is *not* such a
+    # flag — `--no-key` overrides it, and the report header names whichever mode actually ran.
+    common.add_argument(
+        "--no-key", dest="no_key", action="store_true",
+        help="send no credential at all, so the request lands on the router's anonymous tier (#208): "
+             "needs `allow_anonymous_access` on and at least one `share_scope == all` server, or every "
+             "request answers 401 missing_key",
+    )
     common.add_argument("--timeout", type=float, default=120.0, help="per-request timeout, seconds")
     common.add_argument("--insecure", action="store_true", help="skip TLS verification (https servers)")
     common.add_argument("--prompt", default=CHAT_PROMPT)
@@ -348,11 +359,22 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def _resolve_api_key(args: argparse.Namespace) -> str | None:
+    """The credential to send, or the empty string for the anonymous tier.
+
+    Order is explicit flag, key file, then ``LLM_ROUTER_API_KEY``. `--no-key` (#208) returns the empty
+    string ahead of all three: an env var left in the operator's shell must not silently turn a run
+    they asked to be keyless back into a credentialed one — the tier being measured is the whole point.
+    """
+    if getattr(args, "no_key", False):
+        return ""
     if args.key_file:
         with open(args.key_file, encoding="utf-8") as fh:
             return fh.read().strip()
     if args.api_key:
         return args.api_key.strip()
+    env_key = os.environ.get("LLM_ROUTER_API_KEY")
+    if env_key:
+        return env_key.strip()
     return None
 
 
@@ -423,7 +445,22 @@ async def _dispatch(client: RouterClient, args: argparse.Namespace, json_file: A
 _LANE_CEILING = 16
 
 
+def _auth_note(api_key: str) -> str:
+    """The report line that names the credential tier this run actually drove (#208).
+
+    The anonymous tier is a different routing subject: it queues at rank 10, below every credentialed
+    combination, reaches only `share_scope == all` servers, and carries no key or user in the request
+    log. So a keyless soak and a credentialed one of the same shape measure different things, and a
+    reader must be able to tell them apart from the report alone — the same reason the seed is echoed.
+    """
+    if api_key:
+        return "auth: client key — the credentialed tiers (queue ranks 1..9)"
+    return ("auth: KEYLESS — the router's anonymous tier (rank 10, share_scope==all servers only, "
+            "no key_id/user_id in the ledger; #208)")
+
+
 async def _run(args: argparse.Namespace, api_key: str, json_file: Any = None) -> int:
+    print(_auth_note(api_key))
     # burstsoak bursts ride on top of the steady workers, so the pool must cover both at once.
     steady = getattr(args, "concurrency", 8)
     fairness = getattr(args, "per_server_concurrency", 0)
@@ -497,10 +534,14 @@ def main(argv: list[str] | None = None) -> int:
     # #126: --stream is the all-or-nothing legacy knob; --stream-pct is the mixed one — pick one.
     if getattr(args, "stream_pct", None) is not None and args.stream:
         parser.error("--stream and --stream-pct are mutually exclusive: choose one transport policy")
+    if getattr(args, "no_key", False) and (args.api_key or args.key_file):
+        parser.error("--no-key sends no credential and --api-key/--key-file send one: pick the tier to "
+                     "measure (#208)")
     api_key = _resolve_api_key(args)
     if api_key is None and args.command not in KEYLESS_MODES:
-        parser.error("no client key: pass --api-key, --key-file, or set LLM_ROUTER_API_KEY "
-                     "(secprobe is the one mode that needs none — it asks for no inference, #195)")
+        parser.error("no client key: pass --api-key, --key-file, or set LLM_ROUTER_API_KEY, or pass "
+                     "--no-key to drive the router's anonymous tier (#208). secprobe needs none either "
+                     "way — it asks for no inference (#195)")
     json_path = getattr(args, "json_out", None)
     if not args.out and not json_path:
         return _execute(args, api_key)
