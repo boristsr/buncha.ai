@@ -379,9 +379,16 @@ def test_every_confirmation_that_was_inline_is_now_attribute_markup() -> None:
         "servers.html": ["Rename {{ s.name }} to a new generated name? Clients that address "
                          "{{ s.name }}/<model> must change it.",
                          "Delete server {{ s.name }}? Its metrics and history are kept."],
-        "settings.html": ["Reset all settings to their environment defaults?",
-                          "Sign every browser session out? Your own session ends too. Client keys, "
-                          "admin API tokens and tunnel agent connections keep working."],
+        # #391 wrapped both, so the attributes carry their trans blocks rather than the bare sentences —
+        # the same shape `keys.html` above and `users.html` / `virtual.html` below. What the guard asks
+        # is unchanged and still holds: the sign-out question names what it does *not* touch, which is
+        # the judgement an operator mid-rotation needs to see before pressing it. The `trimmed` flag on
+        # the long one is what lets the sentence span source lines inside an attribute without carrying
+        # the line breaks into the message id.
+        "settings.html": ["{% trans %}Reset all settings to their environment defaults?{% endtrans %}",
+                          "{% trans trimmed %}Sign every browser session out? Your own session ends too. "
+                          "Client keys, admin API tokens and tunnel agent connections keep working."
+                          "{% endtrans %}"],
         # #391 wrapped all three, so each attribute carries its trans block rather than the bare
         # sentence — the same shape `keys.html` above. What the guard asks is unchanged and still
         # holds: the name of the thing being acted on travels inside the question, so a locale that

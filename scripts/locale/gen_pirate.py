@@ -201,6 +201,22 @@ NAV_NOUNS: frozenset[str] = frozenset({
     # as "Accounts, arrr" — the prose flourish bolted to a heading, the same noise `Profiles` above
     # was named against, in the same page family.
     "Accounts",
+    # `settings.html`'s four single-word card headings (#391): `Branding`, `Notifications`, `Advanced`
+    # and `Other`, each the `<h2>` over a card of settings. They join this group for the same reason
+    # `Accounts` above did — the page uses the word as the name of the region a person is looking at,
+    # and a heading is steerable by the word above it, so the word survives and the pirate goes round
+    # it. The adjacency argument is the same one as always: their siblings in the same column of cards
+    # were *already* arriving flavoured through the prose fallback — `Security posture, arrr`,
+    # `Browser sessions, arrr`, `Client IP allow list, arrr` — and four bare words among them is a
+    # hole the operator sees as one.
+    #
+    # `Account signup` is here for a different and worse reason: the word rules did not miss it, they
+    # **renamed it**. It arrived as `Ship signup`, because the rules trade "account" for "ship"
+    # somewhere else in the corpus and a heading is not exempt from that. A card called `Ship signup`
+    # that contains the signup gates for *accounts* is not a translation, and it is the same defect the
+    # analytics headers were named against (`Rebuild plunder (ms avg)`) — the words of a name that
+    # names a thing must survive; only the pirate around them may move.
+    "Branding", "Notifications", "Advanced", "Other", "Account signup",
 })
 # Table headings, stat labels and units: the page is quoting a measurement, not speaking. These are
 # the thirteen tiles the maintainer screenshotted on #388, and the reason the old exemption was the
@@ -372,6 +388,27 @@ MEASURE_LABELS: frozenset[str] = frozenset({
     # round them; the prose on the same page that *speaks* of the rebuild cost keeps going through the
     # word rules, which is the accepted inversion already documented beside `Tok/s avg` and `cold`.
     "Rebuild cost (ms avg)", "Not idle",
+    # The shared settings table's four remaining headers, `Setting`, `Value`, `Type` and `Range` (#391).
+    # They are named as a set with `Env default` already arriving flavoured beside them: the header row
+    # read `Setting · Value · Type · Range · Env default, arrr` — four bare words and one flourish, from
+    # one `<thead>`. The same table renders every group card and every Advanced sub-section, so this is
+    # the widest-reaching header set the sweep has named: leaving it unnamed would leave the same hole
+    # in about forty tables on one page.
+    #
+    # `Type` is the entry most likely to look like overreach, so the guard is worth naming: whole-id
+    # matching means this reaches an id that is *nothing but* the word. The `Type` column's own contents
+    # (`bool`, `str`, `list`) stay literal on purpose — they are the strings the router accepts and
+    # stores, and decorating them would tell a reader to submit a value the form will refuse.
+    "Setting", "Value", "Type", "Range",
+    # The credential row's two state readouts (#391). `set, hidden` and `not set` are the two answers the
+    # same control gives — whether a secret is stored — and the word rules reached only one of them:
+    # `set, hidden` came through the prose fallback as `set, hidden, arrr` while `not set` arrived as
+    # `nay set`. Naming both here puts them in one voice, which matters more than usual because they are
+    # mutually exclusive states of a single field: the operator sees exactly one at a time, and choosing
+    # a fix for a secret depends on reading it correctly. `not set` is named rather than kept as `nay
+    # set` for the same reason `Rebuild cost` was: a substitution *inside* a readout is harder to trust
+    # than a flourish bolted round words the reader can still check against the env variable.
+    "set, hidden", "not set",
 })
 # The verbs on the page's own controls: what a person presses. `#388`'s lesson is that a flourish on a
 # control is noise — "Apply to all on server, arrr" makes the button harder to read, not easier — so
@@ -441,6 +478,16 @@ CONTROL_VERBS: frozenset[str] = frozenset({
     # "Revoke %(name)s?" on the keys page is a sentence with its own flourish — neither is reached
     # by a group entry, which only ever matches a whole id.
     "revoke admin", "make admin", "expire now",
+    # The settings table's per-row `Reset` button (#391), named against its own card-level siblings: the
+    # field-foots on this page read `Reset to env, arrr` and the action bar `Reset all to defaults, arrr`,
+    # while the macro's cell printed a bare `Reset`. One page offering three spellings of the same act in
+    # two voices is the disagreement this group exists to prevent, and the table cell is the one an
+    # operator hunts for when a single key is wrong.
+    #
+    # Whole-id matching is what makes naming it safe: `Reset to env` and `Reset all to defaults` are their
+    # own ids and keep their own flourish, and the group's entry reaches only an id that is nothing but
+    # the word.
+    "Reset",
 })
 # Filter chips and verbs that name a wire state (`active` / `revoked` are the ledger's own words, and
 # #353's follow-up gives them a message context before either of them is translated).
@@ -524,6 +571,18 @@ STATE_WORDS: frozenset[str] = frozenset({
     # `<code>` text the word rules do not pass through either. The two spellings look alike and live
     # in three different places, which is worth writing down before anyone "fixes" one to match.
     "Deleted", "used", "disabled",
+    # `settings.html`'s three status chips (#391). `overridden` is the page's most repeated word — seven
+    # chips, one per row that carries a stored override — and `unreadable` / `protection off` are the two
+    # danger chips that name a broken state. They go here rather than `MEASURE_LABELS` for the group's
+    # standing reason: a tile says how much, a chip says what condition the row is in, and these three
+    # sit beside `active, aye` in the same Status column.
+    #
+    # `protection off` was forced by adjacency rather than chosen: on the Security posture card it is
+    # printed in the *same `<label>`* as `overridden`, one after the other. Naming only `overridden` as a
+    # state would have given one label two different addresses — `overridden, aye` beside `protection off,
+    # arrr` — which is a worse disagreement than the two bare words it replaced, because the reader can
+    # no longer tell whether the two chips are the same kind of tag. Two chips in one label speak alike.
+    "overridden", "unreadable", "protection off",
 })
 # The language selector's own mode name (#353's follow-up): it is the name of an option, not copy the
 # page is speaking, and rendering it as pirate noise would make "no choice of mine" read as a language

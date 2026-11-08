@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}Settings — LLM Router{% endblock %}
+{% block title %}{% trans %}Settings{% endtrans %} — LLM Router{% endblock %}
 
 {# #205: every setting renders its display name (settings_catalog.SETTING_LABELS), never the raw
    key. The key and its env variable move into the "?" tooltip's first line, so a control can still
@@ -8,7 +8,7 @@
    settings reference read the same sentence for a key rather than each keeping its own copy. #}
 {% macro tip(f) %}
   <button type="button" class="tip" data-id="{{ f.tip_id }}" data-tip="{{ f.help or '' }}"
-          title="{{ f.title }}" aria-label="More about {{ f.label }} ({{ f.key }})">?</button>
+          title="{{ f.title }}" aria-label="{% trans label=f.label, key=f.key %}More about {{ label }} ({{ key }}){% endtrans %}">?</button>
 {% endmacro %}
 
 {% macro settings_table(fields) %}
@@ -17,11 +17,11 @@
     <table class="data settings-table">
       <thead>
         <tr>
-          <th title="The setting's display name, with an `overridden` chip when a stored value has replaced the environment default. Its `?` badge carries the settings key, the environment variable it falls back to, and what changing it does (#205).">Setting</th>
-          <th title="What the router is using for this key right now: the stored override if one has been saved, otherwise the environment default in the column beside it. Saving writes an override; Reset removes it and falls back. A credential is never shown as its value: the box stays empty, an empty submission keeps the stored one, and the line under it says whether one is set (#325).">Value</th>
-          <th title="What the control accepts — `bool`, an integer, a float, a string, or a comma-separated list. The type is what the value is parsed as before anything else reads it (§10).">Type</th>
-          <th title="The bounds this key accepts. A submitted value outside them is refused outright: the save comes back naming the key as `Invalid value for` it and nothing is written, so a mistyped number cannot quietly widen a guard. A character cap is stated in words; an em dash means the key declares no bounds.">Range</th>
-          <th title="The value this key takes when nothing is stored: what the process read from its environment at startup, or the built-in default if the variable was never set. Reset returns the key to exactly this (§10). For a credential the column only says a value is set in the environment, never what it is (#325).">Env default</th>
+          <th title="{% trans trimmed %}The setting's display name, with an `overridden` chip when a stored value has replaced the environment default. Its `?` badge carries the settings key, the environment variable it falls back to, and what changing it does (#205).{% endtrans %}">{% trans %}Setting{% endtrans %}</th>
+          <th title="{% trans trimmed %}What the router is using for this key right now: the stored override if one has been saved, otherwise the environment default in the column beside it. Saving writes an override; Reset removes it and falls back. A credential is never shown as its value: the box stays empty, an empty submission keeps the stored one, and the line under it says whether one is set (#325).{% endtrans %}">{% trans %}Value{% endtrans %}</th>
+          <th title="{% trans trimmed %}What the control accepts — `bool`, an integer, a float, a string, or a comma-separated list. The type is what the value is parsed as before anything else reads it (§10).{% endtrans %}">{% trans %}Type{% endtrans %}</th>
+          <th title="{% trans trimmed %}The bounds this key accepts. A submitted value outside them is refused outright: the save comes back naming the key as `Invalid value for` it and nothing is written, so a mistyped number cannot quietly widen a guard. A character cap is stated in words; an em dash means the key declares no bounds.{% endtrans %}">{% trans %}Range{% endtrans %}</th>
+          <th title="{% trans trimmed %}The value this key takes when nothing is stored: what the process read from its environment at startup, or the built-in default if the variable was never set. Reset returns the key to exactly this (§10). For a credential the column only says a value is set in the environment, never what it is (#325).{% endtrans %}">{% trans %}Env default{% endtrans %}</th>
           <th></th>
         </tr>
       </thead>
@@ -30,7 +30,7 @@
           <tr>
             <td>
               {{ f.label }}
-              {% if f.overridden %}<span class="tag">overridden</span>{% endif %}
+              {% if f.overridden %}<span class="tag">{% trans %}overridden{% endtrans %}</span>{% endif %}
               {{ tip(f) }}
             </td>
             <td>
@@ -47,7 +47,7 @@
                      conditions the row is in, because "set" and "set but unreadable" need
                      opposite fixes. #}
                   <input type="password" name="{{ f.key }}" value="" autocomplete="new-password"
-                         placeholder="{{ 'stored — type a new value to replace' if f.configured else 'not set' }}">
+                         placeholder="{{ _('stored — type a new value to replace') if f.configured else _('not set') }}">
                   <div class="muted small">
                     {% if not f.configured %}
                       Not set: nothing is sent to Gotify.
@@ -63,17 +63,17 @@
                   <input name="{{ f.key }}" value="{{ f.value if f.value is not none else '' }}">
                 {% endif %}
               {% elif f.type == 'list' %}
-                <input name="{{ f.key }}" value="{{ f.value | join(', ') }}" placeholder="comma-separated names">
+                <input name="{{ f.key }}" value="{{ f.value | join(', ') }}" placeholder="{% trans %}comma-separated names{% endtrans %}">
               {% else %}
                 <input type="number" step="any" name="{{ f.key }}" value="{{ f.value }}">
               {% endif %}
             </td>
             <td>{{ f.type }}</td>
             <td class="muted">{{ f.range_text if f.range_text else (f.lo if f.lo is not none else '—') ~ ' .. ' ~ (f.hi if f.hi is not none else '—') }}</td>
-            <td class="muted"><code>{{ 'set, hidden' if f.default_hidden else (f.default if f.default is not none else '—') }}</code></td>
+            <td class="muted"><code>{{ _('set, hidden') if f.default_hidden else (f.default if f.default is not none else '—') }}</code></td>
             <td>
               {% if f.overridden %}
-                <button type="button" class="link" data-reset-setting="{{ f.key }}">Reset</button>
+                <button type="button" class="link" data-reset-setting="{{ f.key }}">{% trans %}Reset{% endtrans %}</button>
               {% endif %}
             </td>
           </tr>
@@ -84,31 +84,31 @@
 {% endmacro %}
 
 {% block content %}
-  <h1>Settings</h1>
-  <p class="muted">
+  <h1>{% trans %}Settings{% endtrans %}</h1>
+  <p class="muted">{% trans trimmed %}
     Runtime system configuration, grouped by what the knobs govern. An edit applies immediately, without a
     restart, and is stored so it survives the next start. Each field shows its value from the environment
     file as the default; an edited field is an override and can be reset to that default individually, or
     all at once below. The <strong>?</strong> beside every setting names its settings key and the
     <code>LLM_ROUTER_*</code> variable that seeds it. Secrets and boot-only options (secret key, data dir,
     host and port, bootstrap credentials) are not editable here.
-  </p>
+  {% endtrans %}</p>
 
   <form method="post" action="/settings" class="settings-form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
 
     <section class="settings-section">
-      <h2>Client IP allow list</h2>
+      <h2>{% trans %}Client IP allow list{% endtrans %}</h2>
       <div class="field-head">
         <label for="ip_allowlist"><strong>Allowed client addresses</strong></label>
         {{ tip(ip_allowlist_field) }}
       </div>
-      <p class="muted">
+      <p class="muted">{% trans trimmed %}
         One address or CIDR range per line — e.g. <code>203.0.113.7</code>, <code>192.168.0.0/16</code>,
         <code>2001:db8::/32</code>. An empty list accepts every client address. The list gates
         <code>/v1</code> inference only: the admin panel is never checked against it, so a wrong entry cannot
         lock you out of the settings page.
-      </p>
+      {% endtrans %}</p>
       <textarea id="ip_allowlist" name="ip_allowlist" rows="4"
                 placeholder="192.168.0.0/16&#10;203.0.113.7">{{ allowlist | join('\n') }}</textarea>
     </section>
@@ -118,8 +118,8 @@
        governs them is not the rule that governs a tuning knob — and that rule is stated once here,
        rather than three times inside three tooltips. #}
     <section class="settings-section">
-      <h2>Security posture</h2>
-      <p class="muted">
+      <h2>{% trans %}Security posture{% endtrans %}</h2>
+      <p class="muted">{% trans trimmed %}
         Three settings that decide what this router accepts from a client, or agrees to dial out to,
         rather than how hard it works. Moving one on this page is your decision about
         <strong>this</strong> box, and it takes effect like any other setting.
@@ -132,21 +132,21 @@
         the document names changes nothing. To apply a loosening on purpose, acknowledge it on the
         call — <code>?acknowledge_posture=true</code> — which applies it and reports each key's old and
         new value in the response, the log, and a notification event.
-      </p>
-      <p class="muted">
+      {% endtrans %}</p>
+      <p class="muted">{% trans trimmed %}
         A key whose current value is not the protected one is tagged <em>protection off</em>. Defaults
         differ per key on purpose: private engine addresses are allowed out of the box because this
         router exists to dial your own engines, while cookies are not marked Secure until you serve
         over HTTPS.
-      </p>
+      {% endtrans %}</p>
       <div class="deployment-grid">
         {% for f in posture %}
           <div class="deployment-field">
             <div class="field-head">
               <label for="{{ f.key }}">
                 <strong>{{ f.label }}</strong>
-                {% if f.overridden %}<span class="tag">overridden</span>{% endif %}
-                {% if f.at_risk %}<span class="tag tag-danger">protection off</span>{% endif %}
+                {% if f.overridden %}<span class="tag">{% trans %}overridden{% endtrans %}</span>{% endif %}
+                {% if f.at_risk %}<span class="tag tag-danger">{% trans %}protection off{% endtrans %}</span>{% endif %}
               </label>
               {{ tip(f) }}
             </div>
@@ -155,10 +155,10 @@
               <option value="false" {% if not f.value %}selected{% endif %}>false</option>
             </select>
             <div class="field-foot">
-              <small class="muted">env default: <code>{{ 'true' if f.default else 'false' }}</code> ·
-                protected value: <code>{{ 'true' if f.hardened else 'false' }}</code></small>
+              <small class="muted">{% trans %}env default:{% endtrans %} <code>{{ 'true' if f.default else 'false' }}</code> ·
+                {% trans %}protected value:{% endtrans %} <code>{{ 'true' if f.hardened else 'false' }}</code></small>
               {% if f.overridden %}
-                <button type="button" class="link" data-reset-setting="{{ f.key }}">Reset to env</button>
+                <button type="button" class="link" data-reset-setting="{{ f.key }}">{% trans %}Reset to env{% endtrans %}</button>
               {% endif %}
             </div>
           </div>
@@ -167,8 +167,8 @@
     </section>
 
     <section class="settings-section">
-      <h2>Branding</h2>
-      <p class="muted">
+      <h2>{% trans %}Branding{% endtrans %}</h2>
+      <p class="muted">{% trans trimmed %}
         How this instance presents itself. The name you set here appears before the project name in the page
         header and on the public landing page. The landing page's repository link is not a setting: it is a
         fixed constant in the source, so a fork changes it there. The language is the default for anyone who
@@ -176,14 +176,14 @@
         URL, the visitor's own choice on their Profile page, the language they last switched to from the top
         bar, and what their browser advertises. This one decides for the visitor who does none of those, and
         only from the languages this build ships catalogs for (#353, #378).
-      </p>
+      {% endtrans %}</p>
       <div class="deployment-grid">
         {% for f in branding %}
           <div class="deployment-field">
             <div class="field-head">
               <label for="{{ f.key }}">
                 <strong>{{ f.label }}</strong>
-                {% if f.overridden %}<span class="tag">overridden</span>{% endif %}
+                {% if f.overridden %}<span class="tag">{% trans %}overridden{% endtrans %}</span>{% endif %}
               </label>
               {{ tip(f) }}
             </div>
@@ -216,12 +216,12 @@
               <button type="button" class="btn-secondary roll-name" hidden
                       data-roll-name data-target="{{ f.key }}"
                       data-endpoint="/labels/name-suggestion"
-                      title="Roll a generated instance name into this box. Nothing is saved until you press Save settings.">🎲 Regenerate name</button>
+                      title="{% trans trimmed %}Roll a generated instance name into this box. Nothing is saved until you press Save settings.{% endtrans %}">🎲 {% trans %}Regenerate name{% endtrans %}</button>
             {% endif %}
             <div class="field-foot">
-              <small class="muted">env default: <code>{{ f.default if f.default is not none else '—' }}</code></small>
+              <small class="muted">{% trans %}env default:{% endtrans %} <code>{{ f.default if f.default is not none else '—' }}</code></small>
               {% if f.overridden %}
-                <button type="button" class="link" data-reset-setting="{{ f.key }}">Reset to env</button>
+                <button type="button" class="link" data-reset-setting="{{ f.key }}">{% trans %}Reset to env{% endtrans %}</button>
               {% endif %}
             </div>
           </div>
@@ -230,22 +230,22 @@
     </section>
 
     <section class="settings-section">
-      <h2>Tunnel command &amp; deployment</h2>
-      <p class="muted">
+      <h2>{% trans %}Tunnel command &amp; deployment{% endtrans %}</h2>
+      <p class="muted">{% trans trimmed %}
         The agent image and its container-name base shape the Docker command generated for a tunnel server.
         The public URL is that command's callback address, and the base the client-config page advertises.
         Neither needs a restart: a command generated after an edit carries the new values.
         Whether an engine may point at a private or loopback address used to be asked on this card: it
         is a security question rather than a deployment detail, so it now sits on the Security posture
         card above (#279).
-      </p>
+      {% endtrans %}</p>
       <div class="deployment-grid">
         {% for f in deployment %}
           <div class="deployment-field">
             <div class="field-head">
               <label for="{{ f.key }}">
                 <strong>{{ f.label }}</strong>
-                {% if f.overridden %}<span class="tag">overridden</span>{% endif %}
+                {% if f.overridden %}<span class="tag">{% trans %}overridden{% endtrans %}</span>{% endif %}
               </label>
               {{ tip(f) }}
             </div>
@@ -259,9 +259,9 @@
                      value="{{ f.value if f.value is not none else '' }}">
             {% endif %}
             <div class="field-foot">
-              <small class="muted">env default: <code>{{ f.default if f.default is not none else '—' }}</code></small>
+              <small class="muted">{% trans %}env default:{% endtrans %} <code>{{ f.default if f.default is not none else '—' }}</code></small>
               {% if f.overridden %}
-                <button type="button" class="link" data-reset-setting="{{ f.key }}">Reset to env</button>
+                <button type="button" class="link" data-reset-setting="{{ f.key }}">{% trans %}Reset to env{% endtrans %}</button>
               {% endif %}
             </div>
           </div>
@@ -270,8 +270,8 @@
     </section>
 
     <section class="settings-section">
-      <h2>Upstream key encryption</h2>
-      <p class="muted">
+      <h2>{% trans %}Upstream key encryption{% endtrans %}</h2>
+      <p class="muted">{% trans trimmed %}
         Each server's engine API key is stored encrypted, and the table below says which key encrypted it.
         The two secrets are environment-only and are never shown or edited on this page:
         <code>LLM_ROUTER_SESSION_SECRET</code> signs browser sessions, <code>LLM_ROUTER_ENGINE_SECRET</code>
@@ -280,14 +280,14 @@
         put the new value in the environment, keep the old one in that list, restart, then re-encrypt below.
         Drop a retired key only once its row count reaches zero — a row on a dropped key cannot be read, and
         its server answers <code>server_misconfigured</code> until the key is re-entered.
-      </p>
+      {% endtrans %}</p>
       <div class="table-scroll">
         <table class="data">
           <thead>
             <tr>
-              <th title="The fingerprint of an engine-key version — not a secret. It identifies which key a server's stored engine credential was encrypted under.">Key id</th>
-              <th title="How many server engine credentials are still encrypted under that version. A version can leave the environment only once this reaches zero: a row left on a dropped key cannot be decrypted, and its server answers `server_misconfigured` until the engine key is re-entered.">Stored keys</th>
-              <th title="Whether this version can still decrypt, and whether it is the one new credentials are written under. `unreadable` means its secret is no longer in the environment — re-enter those servers' engine keys, or put the retired version back in `LLM_ROUTER_ENGINE_SECRET_PREVIOUS`.">Status</th>
+              <th title="{% trans trimmed %}The fingerprint of an engine-key version — not a secret. It identifies which key a server's stored engine credential was encrypted under.{% endtrans %}">{% trans %}Key id{% endtrans %}</th>
+              <th title="{% trans trimmed %}How many server engine credentials are still encrypted under that version. A version can leave the environment only once this reaches zero: a row left on a dropped key cannot be decrypted, and its server answers `server_misconfigured` until the engine key is re-entered.{% endtrans %}">{% trans %}Stored keys{% endtrans %}</th>
+              <th title="{% trans trimmed %}Whether this version can still decrypt, and whether it is the one new credentials are written under. `unreadable` means its secret is no longer in the environment — re-enter those servers' engine keys, or put the retired version back in `LLM_ROUTER_ENGINE_SECRET_PREVIOUS`.{% endtrans %}">{% trans %}Status{% endtrans %}</th>
             </tr>
           </thead>
           <tbody>
@@ -297,59 +297,65 @@
                 <td>{{ k.rows }}</td>
                 <td>
                   {% if not k.accepted %}
-                    <span class="tag tag-danger">unreadable</span> re-enter that server's engine key, or restore
-                    this key in <code>LLM_ROUTER_ENGINE_SECRET_PREVIOUS</code>
+                    <span class="tag tag-danger">{% trans %}unreadable{% endtrans %}</span> {% trans trimmed %}re-enter that server's engine key, or restore
+                    this key in <code>LLM_ROUTER_ENGINE_SECRET_PREVIOUS</code>{% endtrans %}
                   {% elif k.active %}
-                    <span class="tag">active</span> the key new servers are encrypted under
+                    <span class="tag">{% trans %}active{% endtrans %}</span> {% trans %}the key new servers are encrypted under{% endtrans %}
                   {% else %}
-                    due to move onto the active key
+                    {% trans %}due to move onto the active key{% endtrans %}
                   {% endif %}
                 </td>
               </tr>
             {% else %}
-              <tr><td colspan="3" class="muted">No server stores an engine API key yet.</td></tr>
+              <tr><td colspan="3" class="muted">{% trans %}No server stores an engine API key yet.{% endtrans %}</td></tr>
             {% endfor %}
           </tbody>
         </table>
       </div>
       <p class="muted">
-        Active key: <code>{{ engine_keys.active_key_id }}</code>.
-        {% if engine_keys.pending %}
-          {{ engine_keys.pending }} stored key(s) are readable but not on it.
+        {% trans key_id=engine_keys.active_key_id %}Active key: <code>{{ key_id }}</code>.{% endtrans %}
+        {# `{%+` because this branch follows the message above it on the next line: `lstrip_blocks`
+           strips the whole line of whitespace in front of a line-leading `{% if %}`, so a plain one
+           renders `Active key: 96d1. 1 stored key(s)` as `…96d1.1 stored…`. The whitespace `{%+`
+           keeps sits *outside* the branch, so it is emitted whichever way the branch goes, which is
+           what makes one marker here cover both the pending and the already-moved sentence. #}
+        {%+ if engine_keys.pending %}
+          {% trans count=engine_keys.pending %}{{ count }} stored key(s) are readable but not on it.{% endtrans %}
         {% else %}
-          Every stored key is already on the active key.
+          {% trans %}Every stored key is already on the active key.{% endtrans %}
         {% endif %}
-        A background pass moves them on its own; this button does the same thing now.
+        {%+ trans %}A background pass moves them on its own; this button does the same thing now.{% endtrans %}
       </p>
-      <button type="submit" class="btn" form="reencrypt-form">Re-encrypt stored keys now</button>
+      <button type="submit" class="btn" form="reencrypt-form">{% trans %}Re-encrypt stored keys now{% endtrans %}</button>
     </section>
 
     <section class="settings-section">
-      <h2>Browser sessions</h2>
+      <h2>{% trans %}Browser sessions{% endtrans %}</h2>
       <p class="muted">
-        Browser sessions are signed cookies carrying a <strong>session epoch</strong> — currently
-        <code>{{ session_epoch }}</code>. Signing everyone out raises that number, which refuses every
+        {% trans trimmed epoch=session_epoch %}Browser sessions are signed cookies carrying a
+        <strong>session epoch</strong> — currently
+        <code>{{ epoch }}</code>. Signing everyone out raises that number, which refuses every
         cookie browsers hold, including ones signed by a secret this router still accepts. Use it after
         rotating <code>LLM_ROUTER_SESSION_SECRET</code>, after a leaked admin password, or after
         restoring an old database. <code>LLM_ROUTER_SESSION_EPOCH</code> does the same thing at startup:
-        put a new value there and restart, and the boot applies it once.
+        put a new value there and restart, and the boot applies it once.{% endtrans %}
       </p>
-      <p class="muted">
+      <p class="muted">{% trans trimmed %}
         This signs out <strong>browsers only</strong>. Client keys, admin API tokens and tunnel agent
         connections are separate credentials and keep working. It includes your own session.
-      </p>
-      <button type="submit" class="btn" form="signout-form">Sign every browser out now</button>
+      {% endtrans %}</p>
+      <button type="submit" class="btn" form="signout-form">{% trans %}Sign every browser out now{% endtrans %}</button>
     </section>
 
     <section class="settings-section">
-      <h2>Account signup</h2>
+      <h2>{% trans %}Account signup{% endtrans %}</h2>
       <div class="deployment-grid">
         {% for f in account %}
           <div class="deployment-field">
             <div class="field-head">
               <label for="{{ f.key }}">
                 <strong>{{ f.label }}</strong>
-                {% if f.overridden %}<span class="tag">overridden</span>{% endif %}
+                {% if f.overridden %}<span class="tag">{% trans %}overridden{% endtrans %}</span>{% endif %}
               </label>
               {{ tip(f) }}
             </div>
@@ -358,9 +364,9 @@
               <option value="false" {% if not f.value %}selected{% endif %}>false</option>
             </select>
             <div class="field-foot">
-              <small class="muted">env default: <code>{{ 'true' if f.default else 'false' }}</code></small>
+              <small class="muted">{% trans %}env default:{% endtrans %} <code>{{ 'true' if f.default else 'false' }}</code></small>
               {% if f.overridden %}
-                <button type="button" class="link" data-reset-setting="{{ f.key }}">Reset to env</button>
+                <button type="button" class="link" data-reset-setting="{{ f.key }}">{% trans %}Reset to env{% endtrans %}</button>
               {% endif %}
             </div>
           </div>
@@ -369,8 +375,8 @@
     </section>
 
     <section class="settings-section">
-      <h2>Notifications</h2>
-      <p class="muted">
+      <h2>{% trans %}Notifications{% endtrans %}</h2>
+      <p class="muted">{% trans trimmed %}
         The notification bus delivers events to whichever providers are configured: the built-in
         <code>log</code> one, and Gotify once its URL and app token are filled in on this card — the
         next event uses whatever you save (#325). The token is write-only: this page only says that
@@ -381,7 +387,7 @@
         name, the servers that receive server-scoped events, and where Gotify is dialled. How often
         the bus runs, the storm guard and the spike thresholds are tuning constants and sit under
         <em>Advanced</em> at the bottom of this page (#251).
-      </p>
+      {% endtrans %}</p>
       <div class="settings-group">
         {% for f in notify_toggles %}
           <div class="subcheck-row">
@@ -392,10 +398,10 @@
               <strong>{{ f.label }}</strong>
             </label>
             {{ tip(f) }}
-            {% if f.overridden %}<span class="tag">overridden</span>{% endif %}
-            <small class="muted">env default: <code>{{ 'true' if f.default else 'false' }}</code></small>
+            {% if f.overridden %}<span class="tag">{% trans %}overridden{% endtrans %}</span>{% endif %}
+            <small class="muted">{% trans %}env default:{% endtrans %} <code>{{ 'true' if f.default else 'false' }}</code></small>
             {% if f.overridden %}
-              <button type="button" class="link" data-reset-setting="{{ f.key }}">Reset to env</button>
+              <button type="button" class="link" data-reset-setting="{{ f.key }}">{% trans %}Reset to env{% endtrans %}</button>
             {% endif %}
           </div>
         {% endfor %}
@@ -416,7 +422,7 @@
          the flash is gone on the next page load and the URL is still wrong. #}
       {% if notify_gotify_problems %}
         <p class="flash flash-warn" role="status">
-          <strong>Alerts are not reaching this address.</strong>
+          <strong>{% trans %}Alerts are not reaching this address.{% endtrans %}</strong>
           {{ notify_gotify_problems | join(' ') }}
         </p>
       {% endif %}
@@ -426,8 +432,8 @@
          is testing live. Deliberately a POST of nothing but the CSRF token: the probe reads the
          saved configuration, so pressing it cannot change anything, which is what makes it safe to
          press while someone's alerts are mid-flight. #}
-      <button type="submit" class="btn" form="notify-test-form">Send a test notification</button>
-      <p class="muted">
+      <button type="submit" class="btn" form="notify-test-form">{% trans %}Send a test notification{% endtrans %}</button>
+      <p class="muted">{% trans trimmed %}
         Asks every provider — <code>log</code> and Gotify — to take one probe event now, and reports
         each one back: <em>sent</em>, <em>skipped</em> with the reason it would not have reached
         anyone (no URL, no app token), <em>disabled</em> by the master switch or by name, or
@@ -436,7 +442,7 @@
         means it is not a rehearsal of a real alert: it does not wait for an event, and it does not
         check the per-event switches, only that the channel itself carries traffic. Press it after
         every change to the URL or the token.
-      </p>
+      {% endtrans %}</p>
     </section>
 
     {# #205: the routing/system knobs are grouped by what they govern. The old single
@@ -457,40 +463,40 @@
        everything above it is operational. Its prose is unchanged, and `tests/test_settings_page_labels.py`
        now pins this position so a later refactor cannot creep it back up. #}
     <section class="settings-section">
-      <h2>Vulnerability disclosure</h2>
-      <p class="muted">
+      <h2>{% trans %}Vulnerability disclosure{% endtrans %}</h2>
+      <p class="muted">{% trans trimmed %}
         Where people tell you about a vulnerability. Whatever you set here is published at
         <code>/.well-known/security.txt</code> (#281), a path anyone can ask for with no credential, so
         this value is public — and leaving it blank publishes nothing: that path answers 404, which is the
         honest answer for a deployment with no stated channel.
-      </p>
-      <p class="muted">
+      {% endtrans %}</p>
+      <p class="muted">{% trans trimmed %}
         A <code>mailto:</code> address is the safer value: it is only an address. An <code>https://</code>
         URL advertises an endpoint on your own infrastructure that any stranger can reach without signing
         in, which is worth deciding on purpose rather than by default. <code>http://</code> is refused
         outright — a disclosure report usually carries a working proof of an unpatched flaw, and plain HTTP
         sends it unencrypted, the same transport the Servers page warns about (#284).
-      </p>
-      <p class="muted">
+      {% endtrans %}</p>
+      <p class="muted">{% trans trimmed %}
         The file also carries an <code>Expires:</code> stamp one year out, recomputed on every response, so
         it cannot go quietly stale; setting this back to blank is how you retire a contact.
-      </p>
+      {% endtrans %}</p>
       <div class="deployment-grid">
         {% for f in disclosure %}
           <div class="deployment-field">
             <div class="field-head">
               <label for="{{ f.key }}">
                 <strong>{{ f.label }}</strong>
-                {% if f.overridden %}<span class="tag">overridden</span>{% endif %}
+                {% if f.overridden %}<span class="tag">{% trans %}overridden{% endtrans %}</span>{% endif %}
               </label>
               {{ tip(f) }}
             </div>
             <input id="{{ f.key }}" name="{{ f.key }}"
                    value="{{ f.value if f.value is not none else '' }}">
             <div class="field-foot">
-              <small class="muted">env default: <code>{{ f.default if f.default is not none else '—' }}</code></small>
+              <small class="muted">{% trans %}env default:{% endtrans %} <code>{{ f.default if f.default is not none else '—' }}</code></small>
               {% if f.overridden %}
-                <button type="button" class="link" data-reset-setting="{{ f.key }}">Reset to env</button>
+                <button type="button" class="link" data-reset-setting="{{ f.key }}">{% trans %}Reset to env{% endtrans %}</button>
               {% endif %}
             </div>
           </div>
@@ -504,15 +510,15 @@
        <details> still submits its inputs. State is remembered per browser on the #144 contract. #}
     {% if advanced %}
       <section class="settings-section">
-        <h2>Advanced</h2>
-        <p class="muted">
+        <h2>{% trans %}Advanced{% endtrans %}</h2>
+        <p class="muted">{% trans trimmed %}
           Tuning constants with researched defaults — the knobs you change to fix one measured
           problem, not to improve the router generally. Nothing here is switched off or made
           env-only: each control edits and takes effect immediately, exactly like the cards above.
-        </p>
+        {% endtrans %}</p>
         <details class="settings-subsection" data-section="settings-advanced">
-          <summary>Show advanced settings
-            <span class="muted substate">({{ advanced_count }} tuning constants ·
+          <summary>{% trans %}Show advanced settings{% endtrans %}
+            <span class="muted substate">({{ advanced_count }} {% trans %}tuning constants{% endtrans %} ·
               {{ advanced | map(attribute="title") | join(" · ") }})</span>
           </summary>
           <div class="settings-advanced-body">
@@ -529,27 +535,27 @@
     {# Fail-safe: a registry key that no card or group claims still has to be editable. #}
     {% if ungrouped %}
       <section class="settings-section">
-        <h2>Other</h2>
-        <p class="muted">
+        <h2>{% trans %}Other{% endtrans %}</h2>
+        <p class="muted">{% trans trimmed %}
           Runtime settings no card claims yet — a knob added to the registry without a group lands here rather
           than vanishing from the page. They are edited like any other setting; giving each one its own card is
           what removes this card from the page.
-        </p>
+        {% endtrans %}</p>
         {{ settings_table(ungrouped) }}
       </section>
     {% endif %}
 
     <div class="settings-actions">
-      <button type="submit" class="btn btn-primary">Save settings</button>
+      <button type="submit" class="btn btn-primary">{% trans %}Save settings{% endtrans %}</button>
       <button type="submit" class="link danger settings-reset-all"
-              form="reset-all-form">Reset all to defaults</button>
+              form="reset-all-form">{% trans %}Reset all to defaults{% endtrans %}</button>
     </div>
 
     {# #74: floating Save bar, revealed by JS only after a setting changes. Hidden by default,
        and without JS the inline Save button above is the only path. #}
     <div class="save-bar" id="save-bar" hidden>
-      <span class="save-bar-msg">Unsaved changes</span>
-      <button type="submit" class="btn btn-primary">Save settings</button>
+      <span class="save-bar-msg">{% trans %}Unsaved changes{% endtrans %}</span>
+      <button type="submit" class="btn btn-primary">{% trans %}Save settings{% endtrans %}</button>
     </div>
   </form>
 
@@ -558,7 +564,7 @@
      /static/ui.js. The prose stays in the markup — a reviewer and a test can still read what a
      button asks — and an inline event handler is the thing a strict `script-src 'self'` refuses. #}
   <form method="post" id="reset-all-form" action="/settings/reset" class="inline"
-        data-confirm="Reset all settings to their environment defaults?">
+        data-confirm="{% trans %}Reset all settings to their environment defaults?{% endtrans %}">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   </form>
 
@@ -571,7 +577,7 @@
   {# #247: global sign-out. The confirm names what it does not touch, because an operator who
      reaches for this button mid-rotation needs to know inference keeps running. #}
   <form method="post" id="signout-form" action="/settings/session-epoch" class="inline"
-        data-confirm="Sign every browser session out? Your own session ends too. Client keys, admin API tokens and tunnel agent connections keep working.">
+        data-confirm="{% trans trimmed %}Sign every browser session out? Your own session ends too. Client keys, admin API tokens and tunnel agent connections keep working.{% endtrans %}">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   </form>
 
