@@ -259,6 +259,24 @@ drops is queue shape: heap locality, the owner pass, the batch order, and the fa
 scheduler holds no load-state column, since #305's third axis lives in `routing/warmth` and the
 scheduler must not reach into it. A verdict therefore measures **queue order, not startability**, and
 #345's replication act is sequenced behind #315's for that reason rather than being folded in here.
+Three of these verdicts are gated on the fleet's **shape**, not on its load, so a zero against them is a
+statement about the deployment before it is one about the queue. Measured on the #370 `sim_engine` rig
+while gathering #393's evidence, where the first two passes booked *nothing* but `same` at high load and
+the rows only appeared once the rig changed:
+
+* `cross_server` and `idle_fill` both need a waiter parked in one machine's queue that is **allowed** on
+  another. A `<server>/model` id is a hard route, so §4 yields one candidate, so the allowed-server rule
+  recorded at enqueue (`QueueEntry.allowed`) is a singleton — and at any load level neither row can appear.
+  Only a bare model id that §4 resolves to two or more machines can produce them.
+* `batch` and `affinity` both need `single_model_mode` on: #98's busy branch requires a model already in
+  flight on the machine, and `_prefers_family` asks the flag directly. A fleet that is entirely
+  multi-model cannot show these two, just as a fleet that is entirely single-model cannot show the two
+  above it. No one fleet shape shows all four.
+* `owner_pass` needs more than one account owning machines. `_pick_reason`'s first branch is
+  `entry.user_id == self.owner_id`, so on a fleet where one account owns every machine every pick is an
+  owner pick, every disagreement is booked `owner_pass`, and the `cross_server` branch below it is
+  unreachable whatever actually caused the difference.
+
 Realtime turns stay out of the counterfactual (#270): they record no allowed-server rule, so a shared
 backlog is not claimed to dispatch them.
 
