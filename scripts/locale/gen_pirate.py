@@ -94,6 +94,12 @@ PHRASES: tuple[tuple[str, str], ...] = (
     # not a prefix. Left to the prose fallback these came out "Update password, arrr".
     ("Change password", "Change yer password"),
     ("Update password", "Update yer password"),
+    # `tokens.html` (#391): the mint form's summary and submit button. `Mint` is the router's own verb
+    # for producing a credential — the admin API calls it `POST /admin/api/v1/tokens`, the handler is
+    # `mint`, and the page says "mint a replacement" — so a renaming would take away the word that
+    # matches every other place the operator reads it. "Mint a doubloon" would be the joke and the bug.
+    ("Mint a token", "Mint a token, matey"),
+    ("Mint token", "Mint it, matey"),
     # "An administrator" → "A quartermaster": the article has to move with the noun, or the sentence
     # reads as a typo rather than as Pirate (`_match_case` cannot know that the vowel is gone).
     ("An administrator", "A quartermaster"),
@@ -145,7 +151,7 @@ WORDS: tuple[tuple[str, str], ...] = (
 # that check harder to do — which is why the word stays and `Ye Olde` is bolted on in front of it.
 NAV_NOUNS: frozenset[str] = frozenset({
     "Dashboard", "Servers", "Keys", "Tokens", "Models", "Params", "Virtual", "Analytics",
-    "Requests", "Users", "Settings", "Home", "Client Keys", "Profile",
+    "Requests", "Users", "Settings", "Home", "Client Keys", "Profile", "Agent Tokens", "Agent tokens",
 })
 # Table headings, stat labels and units: the page is quoting a measurement, not speaking. These are
 # the thirteen tiles the maintainer screenshotted on #388, and the reason the old exemption was the
@@ -158,11 +164,25 @@ MEASURE_LABELS: frozenset[str] = frozenset({
     "Unsupported routes (24h)", "Error rate", "Avg latency (ms)", "Avg TTFT (ms)", "Input (24h)",
     "Cached input (24h)", "Uncached input (24h)", "Output (24h)", "Total tokens (24h)",
     "Last hour", "Model speeds",
+    # The agent-token table's two expiry columns (#391, `tokens.html`). Both name a *when*, like every
+    # other entry here, and both keep the English word because a column header is how a person finds
+    # the row they are about to revoke.
+    "Expires", "Expired",
+    # `Minted by` is a column header, and `Expired tokens` is the caption over the table of them — both
+    # name a thing a person reads a table by, so both keep the word and take this group's flourish
+    # rather than reaching the prose fallback by accident. Same output, different reason: the first is
+    # a decision, the second was luck, and luck does not survive the next page.
+    "Minted by", "Expired tokens",
 })
 # Filter chips and verbs that name a wire state (`active` / `revoked` are the ledger's own words, and
 # #353's follow-up gives them a message context before either of them is translated).
+#
+# `active` / `retired` / `expired` came from `tokens.html` (#391), where they are what a status `<span>`
+# prints — the lowercase spelling is deliberate, because it is the state the database stores, not a
+# label the page invented. They go here rather than `MEASURE_LABELS` for that reason: a tile says how
+# much, a status says what condition the row is in.
 STATE_WORDS: frozenset[str] = frozenset({
-    "All", "Active", "Revoked", "Revoke", "Config",
+    "All", "Active", "Revoked", "Revoke", "Config", "active", "retired", "expired",
 })
 # The language selector's own mode name (#353's follow-up): it is the name of an option, not copy the
 # page is speaking, and rendering it as pirate noise would make "no choice of mine" read as a language
@@ -189,6 +209,16 @@ AUTH_FIELDS: frozenset[str] = frozenset({
 # never has to work out which kind of label they are looking at in a language they are only half
 # reading. `YE_OLDE` is the maintainer's own example. Groups do not overlap; if one ever did, the
 # earliest row below would win.
+#
+# Which labels go here is one rule, learned the slow way across #391: **a label that names a thing** —
+# a nav item, a page title, a column header, a table's caption — keeps its English word and wears a
+# decoration, because a person steers by that word and it has to survive being recognisable. Copy that
+# *says something* (a sentence, or a heading phrased as a clause like "What it does") takes the word
+# rules, and falls through to the prose flourish when none of them reach it. A **verb on a control**
+# belongs to neither: it gets a phrase rule that keeps the verb and moves the article, because
+# "Update password, arrr" is noise on a button where "Update yer password" is still an instruction.
+# Getting this wrong is not caught by `unhandled`, which only refuses an entry identical to English —
+# it is caught by reading the generated catalog, which is now a step of wrapping a page.
 _KEEP_STYLE: dict[frozenset[str], tuple[str, str]] = {
     NAV_NOUNS: ("Ye Olde ", ""),
     MEASURE_LABELS: ("", ", arrr"),

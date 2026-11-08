@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: llm-router 0.1.0\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-11-08 23:24+1100\n"
+"POT-Creation-Date: 2026-11-08 23:31+1100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: en\n"
@@ -319,6 +319,8 @@ msgstr "Time"
 #: packages/router/src/llm_router/templates/dashboard.html:171
 #: packages/router/src/llm_router/templates/keys.html:78
 #: packages/router/src/llm_router/templates/keys.html:127
+#: packages/router/src/llm_router/templates/tokens.html:83
+#: packages/router/src/llm_router/templates/tokens.html:141
 msgid "Status"
 msgstr "Status"
 
@@ -376,6 +378,9 @@ msgstr "Create a key"
 #: packages/router/src/llm_router/templates/keys.html:36
 #: packages/router/src/llm_router/templates/keys.html:72
 #: packages/router/src/llm_router/templates/keys.html:121
+#: packages/router/src/llm_router/templates/tokens.html:46
+#: packages/router/src/llm_router/templates/tokens.html:78
+#: packages/router/src/llm_router/templates/tokens.html:136
 msgid "Name"
 msgstr "Name"
 
@@ -436,14 +441,21 @@ msgstr "Private"
 
 #: packages/router/src/llm_router/templates/keys.html:76
 #: packages/router/src/llm_router/templates/keys.html:125
+#: packages/router/src/llm_router/templates/tokens.html:79
+#: packages/router/src/llm_router/templates/tokens.html:137
 msgid "Created"
 msgstr "Created"
 
 #: packages/router/src/llm_router/templates/keys.html:77
+#: packages/router/src/llm_router/templates/tokens.html:80
+#: packages/router/src/llm_router/templates/tokens.html:138
 msgid "Last used"
 msgstr "Last used"
 
 #: packages/router/src/llm_router/templates/keys.html:92
+#: packages/router/src/llm_router/templates/tokens.html:94
+#: packages/router/src/llm_router/templates/tokens.html:98
+#: packages/router/src/llm_router/templates/tokens.html:152
 msgid "never"
 msgstr "never"
 
@@ -457,6 +469,8 @@ msgid "Revoke %(name)s?"
 msgstr "Revoke %(name)s?"
 
 #: packages/router/src/llm_router/templates/keys.html:104
+#: packages/router/src/llm_router/templates/tokens.html:115
+#: packages/router/src/llm_router/templates/tokens.html:161
 msgid "Revoke"
 msgstr "Revoke"
 
@@ -973,6 +987,308 @@ msgid ""
 msgstr ""
 "You can delete this account yourself later, from its Profile page, and you "
 "do not have to ask an administrator: %(consequence)s"
+
+#: packages/router/src/llm_router/templates/tokens.html:2
+#: packages/router/src/llm_router/templates/tokens.html:7
+msgid "Agent Tokens"
+msgstr "Agent Tokens"
+
+#: packages/router/src/llm_router/templates/tokens.html:9
+msgid ""
+"An agent token is the bearer credential a <em>program</em> uses to drive "
+"this router: it authenticates the admin API at <code>/admin/api/v1</code>, "
+"where an agent registers servers, mints client keys and edits its own "
+"profile. It is not the <code>sk-lr-…</code> value an inference client sends"
+" to <code>/v1</code> — those are minted on the <a href=\"/keys\">Keys</a> "
+"page. Send it as <code>Authorization: Bearer &lt;token&gt;</code>."
+msgstr ""
+"An agent token is the bearer credential a <em>program</em> uses to drive "
+"this router: it authenticates the admin API at <code>/admin/api/v1</code>, "
+"where an agent registers servers, mints client keys and edits its own "
+"profile. It is not the <code>sk-lr-…</code> value an inference client sends"
+" to <code>/v1</code> — those are minted on the <a href=\"/keys\">Keys</a> "
+"page. Send it as <code>Authorization: Bearer &lt;token&gt;</code>."
+
+#: packages/router/src/llm_router/templates/tokens.html:21
+#, python-format
+msgid ""
+"New token <strong>%(name)s</strong>. Copy it now — it will not be shown "
+"again:"
+msgstr ""
+"New token <strong>%(name)s</strong>. Copy it now — it will not be shown "
+"again:"
+
+#: packages/router/src/llm_router/templates/tokens.html:26
+#, python-format
+msgid ""
+"It stops authenticating on %(when)s UTC (<code>expires_in_days</code>, #60)"
+" — an agent that keeps sending it then gets 401, and this page shows the "
+"row as expired."
+msgstr ""
+"It stops authenticating on %(when)s UTC (<code>expires_in_days</code>, #60)"
+" — an agent that keeps sending it then gets 401, and this page shows the "
+"row as expired."
+
+#: packages/router/src/llm_router/templates/tokens.html:30
+msgid ""
+"It has no expiry: it authenticates until you revoke it below. A time-boxed "
+"token is the safer thing to hand to a program, and #60's expiry is enforced"
+" at auth rather than merely reported."
+msgstr ""
+"It has no expiry: it authenticates until you revoke it below. A time-boxed "
+"token is the safer thing to hand to a program, and #60's expiry is enforced"
+" at auth rather than merely reported."
+
+#: packages/router/src/llm_router/templates/tokens.html:34
+msgid ""
+"An agent holding it acts as <strong>your</strong> account, with your rights"
+" over the servers and keys you own. It cannot reach the admin-only surfaces"
+" — settings, users, config import (#243/#336) — unless this account is an "
+"administrator."
+msgstr ""
+"An agent holding it acts as <strong>your</strong> account, with your rights"
+" over the servers and keys you own. It cannot reach the admin-only surfaces"
+" — settings, users, config import (#243/#336) — unless this account is an "
+"administrator."
+
+#: packages/router/src/llm_router/templates/tokens.html:43
+msgid "Mint a token"
+msgstr "Mint a token"
+
+#: packages/router/src/llm_router/templates/tokens.html:48
+msgid ""
+"For you to recognise the credential later. It is not part of the token and "
+"never appears in a request."
+msgstr ""
+"For you to recognise the credential later. It is not part of the token and "
+"never appears in a request."
+
+#: packages/router/src/llm_router/templates/tokens.html:56
+msgid "Valid for (days)"
+msgstr "Valid for (days)"
+
+#: packages/router/src/llm_router/templates/tokens.html:59
+#, python-format
+msgid ""
+"1 to 3650, %(days)s by default. Blank means no expiry — revoke it yourself "
+"when the agent is finished. An expired token answers 401 at auth (#60), it "
+"is not merely reported."
+msgstr ""
+"1 to 3650, %(days)s by default. Blank means no expiry — revoke it yourself "
+"when the agent is finished. An expired token answers 401 at auth (#60), it "
+"is not merely reported."
+
+#: packages/router/src/llm_router/templates/tokens.html:63
+msgid "Mint token"
+msgstr "Mint token"
+
+#: packages/router/src/llm_router/templates/tokens.html:67
+msgid "Your tokens"
+msgstr "Your tokens"
+
+#: packages/router/src/llm_router/templates/tokens.html:78
+msgid ""
+"The label you gave the token. The token itself is shown once, at mint, and "
+"cannot be read back (#247)."
+msgstr ""
+"The label you gave the token. The token itself is shown once, at mint, and "
+"cannot be read back (#247)."
+
+#: packages/router/src/llm_router/templates/tokens.html:79
+msgid ""
+"When the token was minted, in UTC; your browser shows local time once "
+"JavaScript runs (#40)."
+msgstr ""
+"When the token was minted, in UTC; your browser shows local time once "
+"JavaScript runs (#40)."
+
+#: packages/router/src/llm_router/templates/tokens.html:80
+msgid ""
+"The last admin API call that authenticated with this token (#60 "
+"bookkeeping). `never` means nothing has used it since it was minted — it is"
+" still live and still able to call."
+msgstr ""
+"The last admin API call that authenticated with this token (#60 "
+"bookkeeping). `never` means nothing has used it since it was minted — it is"
+" still live and still able to call."
+
+#: packages/router/src/llm_router/templates/tokens.html:81
+msgid ""
+"When it stops authenticating (#60). `never` means no expiry was set, so "
+"revoking here is the only way to retire it. Enforced at auth: an expired "
+"token answers 401, and it is listed below as expired rather than silently "
+"kept."
+msgstr ""
+"When it stops authenticating (#60). `never` means no expiry was set, so "
+"revoking here is the only way to retire it. Enforced at auth: an expired "
+"token answers 401, and it is listed below as expired rather than silently "
+"kept."
+
+#: packages/router/src/llm_router/templates/tokens.html:81
+msgid "Expires"
+msgstr "Expires"
+
+#: packages/router/src/llm_router/templates/tokens.html:82
+msgid ""
+"Which account minted this token (#60). `you` is the ordinary case; a "
+"username here means an administrator minted it for you, which is the "
+"dedicated-operator pattern the admin guide recommends, and the audit trail "
+"survives."
+msgstr ""
+"Which account minted this token (#60). `you` is the ordinary case; a "
+"username here means an administrator minted it for you, which is the "
+"dedicated-operator pattern the admin guide recommends, and the audit trail "
+"survives."
+
+#: packages/router/src/llm_router/templates/tokens.html:82
+#: packages/router/src/llm_router/templates/tokens.html:140
+msgid "Minted by"
+msgstr "Minted by"
+
+#: packages/router/src/llm_router/templates/tokens.html:83
+msgid ""
+"Whether the token still authenticates. `active` means its expiry has not "
+"passed. `retired` means the account changed its password with `Require all "
+"clients to log in again` (#288), which stops every credential minted before"
+" that change — the row is kept so you can see the credential that is "
+"failing rather than only reading a 401 in somebody's log. An expired token "
+"is listed below instead."
+msgstr ""
+"Whether the token still authenticates. `active` means its expiry has not "
+"passed. `retired` means the account changed its password with `Require all "
+"clients to log in again` (#288), which stops every credential minted before"
+" that change — the row is kept so you can see the credential that is "
+"failing rather than only reading a 401 in somebody's log. An expired token "
+"is listed below instead."
+
+#: packages/router/src/llm_router/templates/tokens.html:100
+#: packages/router/src/llm_router/templates/tokens.html:155
+msgid "you"
+msgstr "you"
+
+#: packages/router/src/llm_router/templates/tokens.html:106
+msgid ""
+"Stopped by a password change that ticked `Require all clients to log in "
+"again` (#288). Mint a replacement above; revoke this row when nobody needs "
+"it."
+msgstr ""
+"Stopped by a password change that ticked `Require all clients to log in "
+"again` (#288). Mint a replacement above; revoke this row when nobody needs "
+"it."
+
+#: packages/router/src/llm_router/templates/tokens.html:106
+msgid "retired"
+msgstr "retired"
+
+#: packages/router/src/llm_router/templates/tokens.html:107
+msgid "active"
+msgstr "active"
+
+#: packages/router/src/llm_router/templates/tokens.html:113
+#, python-format
+msgid ""
+"Revoke %(name)s? Every agent holding it stops with 401 on its next call, "
+"and the value cannot be read back — mint a replacement to put it right."
+msgstr ""
+"Revoke %(name)s? Every agent holding it stops with 401 on its next call, "
+"and the value cannot be read back — mint a replacement to put it right."
+
+#: packages/router/src/llm_router/templates/tokens.html:123
+msgid "No tokens. This account has not handed the router to a program yet."
+msgstr "No tokens. This account has not handed the router to a program yet."
+
+#: packages/router/src/llm_router/templates/tokens.html:127
+msgid "Expired tokens"
+msgstr "Expired tokens"
+
+#: packages/router/src/llm_router/templates/tokens.html:129
+msgid ""
+"Past their expiry (#60), so they authenticate nothing. Kept visible so a "
+"stale credential an agent is still sending is something you can see instead"
+" of a 401 in somebody's log; revoking the row here removes it."
+msgstr ""
+"Past their expiry (#60), so they authenticate nothing. Kept visible so a "
+"stale credential an agent is still sending is something you can see instead"
+" of a 401 in somebody's log; revoking the row here removes it."
+
+#: packages/router/src/llm_router/templates/tokens.html:136
+msgid "The label the token had."
+msgstr "The label the token had."
+
+#: packages/router/src/llm_router/templates/tokens.html:137
+msgid "When it was minted, in UTC."
+msgstr "When it was minted, in UTC."
+
+#: packages/router/src/llm_router/templates/tokens.html:138
+msgid ""
+"The last call that authenticated with it, in UTC. A `never` here means the "
+"token was never used at all."
+msgstr ""
+"The last call that authenticated with it, in UTC. A `never` here means the "
+"token was never used at all."
+
+#: packages/router/src/llm_router/templates/tokens.html:139
+msgid "The moment it stopped authenticating (#60)."
+msgstr "The moment it stopped authenticating (#60)."
+
+#: packages/router/src/llm_router/templates/tokens.html:139
+msgid "Expired"
+msgstr "Expired"
+
+#: packages/router/src/llm_router/templates/tokens.html:140
+msgid "Which account minted it (#60)."
+msgstr "Which account minted it (#60)."
+
+#: packages/router/src/llm_router/templates/tokens.html:141
+msgid ""
+"Expired: the token answers 401, and only revoking this row clears it from "
+"the list."
+msgstr ""
+"Expired: the token answers 401, and only revoking this row clears it from "
+"the list."
+
+#: packages/router/src/llm_router/templates/tokens.html:156
+msgid "expired"
+msgstr "expired"
+
+#: packages/router/src/llm_router/templates/tokens.html:159
+#, python-format
+msgid ""
+"Remove %(name)s? It already authenticates nothing — this only clears the "
+"row."
+msgstr ""
+"Remove %(name)s? It already authenticates nothing — this only clears the "
+"row."
+
+#: packages/router/src/llm_router/templates/tokens.html:170
+msgid "What this page cannot do"
+msgstr "What this page cannot do"
+
+#: packages/router/src/llm_router/templates/tokens.html:172
+msgid ""
+"Revoking here retires an agent token; it cannot sign this browser out, "
+"because the browser holds a session cookie and that is a different "
+"credential (#247). To evict signed-in browsers, change your password on <a "
+"href=\"/profile\">Profile</a> — that refuses every session issued before "
+"the change, and ticks <em>Require all clients to log in again</em> (#288) "
+"to retire the tokens and keys issued before it as well, which is when this "
+"page becomes the place you get the replacements."
+msgstr ""
+"Revoking here retires an agent token; it cannot sign this browser out, "
+"because the browser holds a session cookie and that is a different "
+"credential (#247). To evict signed-in browsers, change your password on <a "
+"href=\"/profile\">Profile</a> — that refuses every session issued before "
+"the change, and ticks <em>Require all clients to log in again</em> (#288) "
+"to retire the tokens and keys issued before it as well, which is when this "
+"page becomes the place you get the replacements."
+
+#: packages/router/src/llm_router/templates/tokens.html:178
+msgid ""
+"Minting a token for <em>another</em> account is an administrator's action, "
+"offered on the Users page."
+msgstr ""
+"Minting a token for <em>another</em> account is an administrator's action, "
+"offered on the Users page."
 
 #~ msgid "No account?"
 #~ msgstr "No account?"
