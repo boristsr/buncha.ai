@@ -2,22 +2,21 @@
 {# #204: the Servers page had no runtime stats at all — the dashboard had live ones, Analytics had
    windowed ones, and neither page agreed. The shared per-server component goes on this page too. #}
 {% from "_server_stats.html" import stats_table, stats_legend, disable_badge, speed_cell with context %}
-{% block title %}Servers — LLM Router{% endblock %}
+{% block title %}{% trans %}Servers{% endtrans %} — LLM Router{% endblock %}
 {# #219: this page's content is a wide table, so it opts into the wider content column — see the
    `main.wide` rules in `static/style.css` and the `main_class` block in `base.html`. #}
 {% block main_class %}wide{% endblock %}
 {% block content %}
-  <h1>Servers</h1>
+  <h1>{% trans %}Servers{% endtrans %}</h1>
 
   {% if command %}
     <div class="flash flash-success">
-      Registered “{{ created_name }}”. Run this single command on the inference host to connect it:
+      {% trans name=created_name %}Registered “{{ name }}”. Run this single command on the inference host to connect it:{% endtrans %}
     </div>
     {% if renamed_from %}
       {# #207: the suggestion in the form's name box had been claimed by someone else in the
          meantime, so the server got a fresh generated name instead of failing the submit. #}
-      <p class="muted">“{{ renamed_from }}” was already taken, so this server was registered as
-        “{{ created_name }}”.</p>
+      <p class="muted">{% trans old=renamed_from, name=created_name %}“{{ old }}” was already taken, so this server was registered as “{{ name }}”.{% endtrans %}</p>
     {% endif %}
     <pre class="cmd">{{ command }}</pre>
   {% endif %}
@@ -40,31 +39,26 @@
      missing altogether — so the summary states, in the `substate` shape #140 uses on the card's
      subsections, that a name is already suggested and re-rollable while the section is still shut. #}
   <details class="register-server">
-    <summary>Register a server
-      <span class="muted substate">(Name pre-filled · 🎲 rolls another)</span>
+    <summary>{% trans %}Register a server{% endtrans %}
+      <span class="muted substate">{% trans %}(Name pre-filled · 🎲 rolls another){% endtrans %}</span>
     </summary>
     <p class="muted">
-      Tunnel mode needs no port forwarding: an agent container on the engine's machine connects outbound
-      to <code>/tunnel</code>, and the router reaches the engine through it. Direct mode runs no agent —
-      the router calls the engine URL itself, so that address must be reachable from here.
+      {% trans trimmed %}Tunnel mode needs no port forwarding: an agent container on the engine's machine connects outbound to <code>/tunnel</code>, and the router reaches the engine through it. Direct mode runs no agent — the router calls the engine URL itself, so that address must be reachable from here.{% endtrans %}
       {# #346: the summary says a generated name is there and can be re-rolled; this says how, and it
          is the first line read above the Name box. #}
-      The Name box arrives pre-filled with a generated name; 🎲 <em>Regenerate name</em> rolls another
-      before you submit, and leaving the box blank registers with a fresh one (#207).
+      {# `{%+` because this message follows the closing tag of the message above it on the next line,
+         and `trim_blocks`/`lstrip_blocks` remove that whole line's whitespace: a plain `{% trans %}`
+         here welds the two sentences together. #}
+      {%+ trans trimmed %}The Name box arrives pre-filled with a generated name; 🎲 <em>Regenerate name</em> rolls another before you submit, and leaving the box blank registers with a fresh one (#207).{% endtrans %}
     </p>
     <form method="post" action="/servers" class="card">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <label for="register-server-name">Name
+      <label for="register-server-name">{% trans %}Name{% endtrans %}
         {# #207: pre-filled with a generated `<Verb>-<Creature>` name and optional — leaving it
            blank registers with a generated name (a fresh one if this suggestion got taken). #}
         <input id="register-server-name" name="name" value="{{ suggested_name }}"
                placeholder="{{ suggested_name }}" pattern="[A-Za-z0-9_.\-]+" title="{{ SLUG_HINT }}">
-        <small class="hint">{{ SLUG_HINT }} Leave it blank to register with a generated name. This name is the server's
-        <strong>public-id prefix</strong>: every model it serves is advertised as
-        <code>{{ suggested_name }}/&lt;model&gt;</code>, so it appears in client configs and in request-log
-        rows. You may rename it later — on this form, or with 🎲 <em>Regenerate name</em> on the server's card,
-        which rolls a fresh generated name at any time (#346) — but that prefix is what clients address, so
-        renaming changes every model id they already point at here.</small>
+        <small class="hint">{{ SLUG_HINT }} {% trans name=suggested_name %}Leave it blank to register with a generated name. This name is the server's <strong>public-id prefix</strong>: every model it serves is advertised as <code>{{ name }}/&lt;model&gt;</code>, so it appears in client configs and in request-log rows. You may rename it later — on this form, or with 🎲 <em>Regenerate name</em> on the server's card, which rolls a fresh generated name at any time (#346) — but that prefix is what clients address, so renaming changes every model id they already point at here.{% endtrans %}</small>
       </label>
       {# #220: the dice re-rolls the pre-filled suggestion before anything is committed. It starts
          `hidden` because it is a JavaScript control: without JS this box already has the #207
@@ -73,8 +67,8 @@
       <button type="button" class="btn-secondary roll-name" hidden
               data-roll-name data-target="register-server-name"
               data-endpoint="/servers/name-suggestion"
-              title="Roll a different generated name. Nothing is registered until you submit.">🎲 Regenerate name</button>
-      <label>Display name (optional)
+              title="{% trans trimmed %}Roll a different generated name. Nothing is registered until you submit.{% endtrans %}">🎲 {% trans %}Regenerate name{% endtrans %}</button>
+      <label>{% trans %}Display name (optional){% endtrans %}
         {# #207: a free-text label — spaces allowed, not unique, never an id. It changes only what
            the UI shows; the Name field above stays the public-id prefix. #346: the placeholder is the
            space-joined suggestion (`Studio Mac`-shaped, as this box's own hint says), and the box gets
@@ -82,11 +76,7 @@
            actually reads had no generator and the generator it did show was a hostname. #}
         <input id="register-display-name" name="display_name" value=""
                placeholder="{{ suggested_label }}" maxlength="120">
-        <small class="hint">A human-readable label, e.g. <code>Studio Mac</code>: spaces are fine, uniqueness is not required.
-        Roll a generated one with 🎲 below, or type your own — the suggestion is space-joined for exactly
-        this box. It is <strong>not</strong> the name clients address — models stay
-        <code>{{ suggested_name }}/&lt;model&gt;</code>, and request-log rows key on the server row rather
-        than on this text — so relabelling never breaks a client config.</small>
+        <small class="hint">{% trans name=suggested_name %}A human-readable label, e.g. <code>Studio Mac</code>: spaces are fine, uniqueness is not required. Roll a generated one with 🎲 below, or type your own — the suggestion is space-joined for exactly this box. It is <strong>not</strong> the name clients address — models stay <code>{{ name }}/&lt;model&gt;</code>, and request-log rows key on the server row rather than on this text — so relabelling never breaks a client config.{% endtrans %}</small>
       </label>
       {# #346: the label dice. No `data-warning`: changing a label moves no public id, so there is
          nothing to warn about and no confirm to raise (`ui.js` only asks for one when the box carries
@@ -94,24 +84,24 @@
       <button type="button" class="btn-secondary roll-name" hidden
               data-roll-name data-target="register-display-name"
               data-endpoint="/labels/name-suggestion"
-              title="Roll a generated label into this box. Spaces, not a slug: this label is for people, not for client configs.">🎲 Regenerate label</button>
-      <label>Engine URL
+              title="{% trans trimmed %}Roll a generated label into this box. Spaces, not a slug: this label is for people, not for client configs.{% endtrans %}">🎲 {% trans %}Regenerate label{% endtrans %}</button>
+      <label>{% trans %}Engine URL{% endtrans %}
         <input name="engine_url" value="http://127.0.0.1:8000" required>
       </label>
-      <label>Connection mode
+      <label>{% trans %}Connection mode{% endtrans %}
         <select name="connect_mode">
-          <option value="tunnel">Tunnel (agent connects out)</option>
-          <option value="direct">Direct (router calls engine)</option>
+          <option value="tunnel">{% trans %}Tunnel (agent connects out){% endtrans %}</option>
+          <option value="direct">{% trans %}Direct (router calls engine){% endtrans %}</option>
         </select>
       </label>
-      <label>Engine API key (optional)
+      <label>{% trans %}Engine API key (optional){% endtrans %}
         <input type="password" name="upstream_api_key" autocomplete="off" placeholder="sk-…">
-        <small class="hint">Stored encrypted in the router and decrypted per request, then sent to the engine as <code>Authorization: Bearer …</code>; an Anthropic-style engine gets the same key in the header that API expects too. Direct mode: the router sends it itself. Tunnel mode: it travels with the request and the agent relays it, so the agent never stores it — rotate the key here without redeploying the agent.</small>
+        <small class="hint">{% trans %}Stored encrypted in the router and decrypted per request, then sent to the engine as <code>Authorization: Bearer …</code>; an Anthropic-style engine gets the same key in the header that API expects too. Direct mode: the router sends it itself. Tunnel mode: it travels with the request and the agent relays it, so the agent never stores it — rotate the key here without redeploying the agent.{% endtrans %}</small>
       </label>
-      <label class="checkbox"><input type="checkbox" name="allow_nested_router" value="true"> Allow nested router
-        <small class="hint">Accept an engine URL that is another LLM Router (#139). Off by default, and that is the safe side: discovery recognises the nesting and refuses the server — no advertised models, no traffic — until the URL points at a real engine, and each failed check pushes the next one further back.</small>
+      <label class="checkbox"><input type="checkbox" name="allow_nested_router" value="true"> {% trans %}Allow nested router{% endtrans %}
+        <small class="hint">{% trans %}Accept an engine URL that is another LLM Router (#139). Off by default, and that is the safe side: discovery recognises the nesting and refuses the server — no advertised models, no traffic — until the URL points at a real engine, and each failed check pushes the next one further back.{% endtrans %}</small>
       </label>
-      <button type="submit">Register</button>
+      <button type="submit">{% trans %}Register{% endtrans %}</button>
     </form>
   </details>
 
@@ -132,18 +122,18 @@
     {% set live_servers = live_servers | rejectattr('enabled') | list %}
   {% endif %}
 
-  <h2>Live servers</h2>
+  <h2>{% trans %}Live servers{% endtrans %}</h2>
   {% set enq = ('&enabled=' ~ enabled) if enabled != 'all' else '' %}
   <p class="filterbar">
-    Show:
-    <a class="chip {% if status == 'all' %}chip-active{% endif %}" href="/servers?status=all{{ enq }}">All</a>
-    <a class="chip {% if status == 'online' %}chip-active{% endif %}" href="/servers?status=online{{ enq }}">Online</a>
-    <a class="chip {% if status == 'offline' %}chip-active{% endif %}" href="/servers?status=offline{{ enq }}">Offline</a>
-    · State:
-    <a class="chip {% if enabled == 'all' %}chip-active{% endif %}" href="/servers?status={{ status }}&enabled=all">All</a>
-    <a class="chip {% if enabled == 'enabled' %}chip-active{% endif %}" href="/servers?status={{ status }}&enabled=enabled">Enabled</a>
-    <a class="chip {% if enabled == 'disabled' %}chip-active{% endif %}" href="/servers?status={{ status }}&enabled=disabled">Disabled</a>
-    <span class="muted">({{ live_servers | length }} shown)</span>
+    {% trans %}Show:{% endtrans %}
+    <a class="chip {% if status == 'all' %}chip-active{% endif %}" href="/servers?status=all{{ enq }}">{% trans %}All{% endtrans %}</a>
+    <a class="chip {% if status == 'online' %}chip-active{% endif %}" href="/servers?status=online{{ enq }}">{% trans %}Online{% endtrans %}</a>
+    <a class="chip {% if status == 'offline' %}chip-active{% endif %}" href="/servers?status=offline{{ enq }}">{% trans %}Offline{% endtrans %}</a>
+    {% trans %}· State:{% endtrans %}
+    <a class="chip {% if enabled == 'all' %}chip-active{% endif %}" href="/servers?status={{ status }}&enabled=all">{% trans %}All{% endtrans %}</a>
+    <a class="chip {% if enabled == 'enabled' %}chip-active{% endif %}" href="/servers?status={{ status }}&enabled=enabled">{% trans %}Enabled{% endtrans %}</a>
+    <a class="chip {% if enabled == 'disabled' %}chip-active{% endif %}" href="/servers?status={{ status }}&enabled=disabled">{% trans %}Disabled{% endtrans %}</a>
+    <span class="muted">{% trans count=live_servers | length %}({{ count }} shown){% endtrans %}</span>
   </p>
   {# #102: no-JS user search. Page-level (never nested in a card's POST form — nested forms are
      invalid and browsers ignore the inner one), it re-renders every card's ≤5 candidate shortlist
@@ -152,17 +142,17 @@
     <form method="get" action="/servers" class="picker-noscript">
       <input type="hidden" name="status" value="{{ status }}">
       <input type="hidden" name="enabled" value="{{ enabled }}">
-      <label>Search users to share with
-        <input type="search" name="share_q" value="{{ share_q }}" placeholder="Search users…">
+      <label>{% trans %}Search users to share with{% endtrans %}
+        <input type="search" name="share_q" value="{{ share_q }}" placeholder="{% trans %}Search users…{% endtrans %}">
       </label>
-      <button type="submit">Search</button>
+      <button type="submit">{% trans %}Search{% endtrans %}</button>
       {% if share_q %}
         {% if share_q | length < MIN_SEARCH_LEN %}
           {# #241: below MIN_SEARCH_LEN the search lists nobody on purpose — one or two characters
              is a prefix drill, not a search — so say that instead of an empty result. #}
-          <span class="muted">A search needs at least {{ MIN_SEARCH_LEN }} characters.</span>
+          <span class="muted">{% trans n=MIN_SEARCH_LEN %}A search needs at least {{ n }} characters.{% endtrans %}</span>
         {% endif %}
-        <a href="/servers?status={{ status }}{{ enq }}">clear user search</a>
+        <a href="/servers?status={{ status }}{{ enq }}">{% trans %}clear user search{% endtrans %}</a>
       {% endif %}
     </form>
   </noscript>
@@ -170,7 +160,7 @@
      `only` keeps the table in step with the filters above, so the stats and the cards below
      always describe the same set of servers. #}
   {% if live_servers and server_rows %}
-    <h2>Per-server stats <span class="muted">· last {{ speed_hours }} hours</span></h2>
+    <h2>{% trans %}Per-server stats{% endtrans %} <span class="muted">{% trans hours=speed_hours %}· last {{ hours }} hours{% endtrans %}</span></h2>
     {{ stats_table(server_rows, speed_hours, speed_min_samples, speed_min_text_tokens,
                    only=live_servers | map(attribute='id') | list) }}
     {{ stats_legend(speed_hours, speed_min_samples, speed_min_text_tokens) }}
@@ -191,13 +181,13 @@
           {# #207: the label leads and the addressing slug sits beside it, so an operator reads
              "Studio Mac" while the id a client sends stays visible. A card with no label renders
              exactly what it rendered before #207. #}
-          <strong>{% if s.display_name %}{{ s.display_name }}{% else %}{{ s.name }}{% endif %}</strong>{% if s.display_name %} <span class="muted" title="Public-id prefix: clients address {{ s.name }}/&lt;model&gt;">{{ s.name }}</span>{% endif %} <span class="muted">#{{ s.id }}</span>
+          <strong>{% if s.display_name %}{{ s.display_name }}{% else %}{{ s.name }}{% endif %}</strong>{% if s.display_name %} <span class="muted" title="{% trans name=s.name %}Public-id prefix: clients address {{ name }}/&lt;model&gt;{% endtrans %}">{{ s.name }}</span>{% endif %} <span class="muted">#{{ s.id }}</span>
           {# #115: a degraded engine is an engine the health monitor cannot reach — the badge
              says "unreachable" (the title keeps the technical term + when the retry happens).
              #194: the retry time is when *their* machine gets probed again, so it stays with the
              owner and admin; a grantee still sees the state itself, which is what they need to
              know before sending a request here. #}
-          <span class="status status-{{ s.status.value }}" title="{% if s.status.value == 'degraded' %}degraded: the health monitor cannot reach this engine, so it is excluded from routing and retried automatically{% if owned and s.backoff_until %} (next probe after {{ s.backoff_until | iso_utc }}){% endif %}{% endif %}">{{ s.status.value | status_label }}</span>
+          <span class="status status-{{ s.status.value }}" title="{% if s.status.value == 'degraded' %}{% if owned and s.backoff_until %}{% trans when=s.backoff_until | iso_utc %}degraded: the health monitor cannot reach this engine, so it is excluded from routing and retried automatically (next probe after {{ when }}){% endtrans %}{% else %}{% trans %}degraded: the health monitor cannot reach this engine, so it is excluded from routing and retried automatically{% endtrans %}{% endif %}{% endif %}">{{ s.status.value | status_label }}</span>
           {# #277, #289, #348: the badge saying this row is out of rotation, and which stop left it off —
              the three have different fixes, so the label names which one (#124's switch, #277's
              private-URL switch, #289's address guard) and the tooltip says what being stopped
@@ -215,28 +205,34 @@
              the page explains the 403 a request here now answers, and the owner has nothing to tell a
              suspension apart from a broken engine. Named to its owner and to an admin only (#206's
              read rule): a grantee needs the fact that the route is parked, not somebody's username. #}
-          {% if parked_owners.get(s.id) %}<span class="status status-offline" title="the account that owns this server is deactivated (#292), so nothing routes here — this row is unchanged, its agent stays connected, and its models stay listed. A request for a model hosted only on this server answers 403 owner_disabled rather than 503, because retrying cannot fix it. Only an administrator can reactivate the account{% if mine or user.is_admin %}, and it is theirs: '{{ parked_owners.get(s.id) }}'{% endif %}.">owner deactivated</span>{% endif %}
+          {% if parked_owners.get(s.id) %}<span class="status status-offline" title="{% if mine or user.is_admin %}{% trans name=parked_owners.get(s.id) %}the account that owns this server is deactivated (#292), so nothing routes here — this row is unchanged, its agent stays connected, and its models stay listed. A request for a model hosted only on this server answers 403 owner_disabled rather than 503, because retrying cannot fix it. Only an administrator can reactivate the account, and it is theirs: '{{ name }}'.{% endtrans %}{% else %}{% trans %}the account that owns this server is deactivated (#292), so nothing routes here — this row is unchanged, its agent stays connected, and its models stay listed. A request for a model hosted only on this server answers 403 owner_disabled rather than 503, because retrying cannot fix it. Only an administrator can reactivate the account.{% endtrans %}{% endif %}">{% trans %}owner deactivated{% endtrans %}</span>{% endif %}
           {# #98: mode badge — visible without expanding the settings form. #206: it is part of how
              the owner runs the engine, so a grantee does not get it (their stats row reads
              "not shown to you" for the same reason). #}
-          {% if owned and s.single_model_mode %}<span class="tag" title="Single-model mode (#98): this server only runs concurrent requests for one model; requests for other models queue until the served model drains.">single-model</span>{% endif %}
+          {% if owned and s.single_model_mode %}<span class="tag" title="{% trans trimmed %}Single-model mode (#98): this server only runs concurrent requests for one model; requests for other models queue until the served model drains.{% endtrans %}">{% trans %}single-model{% endtrans %}</span>{% endif %}
           {# #engine: the family + version fingerprinted from the endpoint's native API. #91: the generic floor renders as "OpenAI-compatible", not "openai". #}
-          {% if s.engine_type %}<span class="tag" title="Engine family detected {{ s.engine_detected_at | iso_utc }}{% if s.engine_version %} · version {{ s.engine_version }}{% endif %}">engine: {{ s.engine_type | engine_label }}{% if s.engine_version %} {{ s.engine_version }}{% endif %}</span>{% endif %}
+          {% if s.engine_type %}<span class="tag" title="{% if s.engine_version %}{% trans when=s.engine_detected_at | iso_utc, ver=s.engine_version %}Engine family detected {{ when }} · version {{ ver }}{% endtrans %}{% else %}{% trans when=s.engine_detected_at | iso_utc %}Engine family detected {{ when }}{% endtrans %}{% endif %}">{% trans label=s.engine_type | engine_label %}engine: {{ label }}{% endtrans %}{% if s.engine_version %} {{ s.engine_version }}{% endif %}</span>{% endif %}
           {# #192: a protocol tag beyond the OpenAI floor — the server shows it once a probe has
              confirmed the engine answers Anthropic Messages here (#239: a probe is the only source,
              so the tag never means "somebody ticked it"). #}
-          {% if 'anthropic' in protocols_map.get(s.id, []) %}<span class="tag" title="Wire protocols (#192): a probe found this engine answers the Anthropic Messages API as well, on the same address, so a /v1/messages client can route here. Requests stay on the wire they arrived on — nothing is translated between the two, and nothing pins this (#239).">anthropic</span>{% endif %}
+          {% if 'anthropic' in protocols_map.get(s.id, []) %}<span class="tag" title="{% trans trimmed %}Wire protocols (#192): a probe found this engine answers the Anthropic Messages API as well, on the same address, so a /v1/messages client can route here. Requests stay on the wire they arrived on — nothing is translated between the two, and nothing pins this (#239).{% endtrans %}">{# #391: the tag's text stays literal markup, not a message id. `anthropic` names a wire
+             protocol — the thing a client picks by sending `/v1/messages` — and the check that gates
+             this tag reads the stored value in `protocols_map`, so the card is naming a stored fact,
+             exactly as `{{ s.status.value }}` names one. A locale has no pirate for a protocol name,
+             and decorating one would advertise a dialect nobody can speak: the same reason the
+             generator refuses to flavour its `Automatic` language mode. #}
+                         anthropic</span>{% endif %}
           {# #139: a nesting verdict is a state, not just a family — the tag names which way the
              gate went, so a refused server's zero models is self-explaining. #}
           {% if s.engine_type == 'llm_router' %}
-            <span class="tag" title="{% if s.allow_nested_router %}nested router: allowed (#139) — you have told the router this server's engine may be another LLM Router, so the ids that router advertises are routed as they come{% else %}nested router: refused (#139) — engine_url points at another LLM Router, so its models are pulled from the catalogue and this server takes no traffic. Point the URL at a real engine, or tick 'Allow nested router' in the Connection settings to route it anyway{% endif %}">nested router: {{ 'allowed' if s.allow_nested_router else 'refused' }}</span>
+            <span class="tag" title="{% if s.allow_nested_router %}{% trans trimmed %}nested router: allowed (#139) — you have told the router this server's engine may be another LLM Router, so the ids that router advertises are routed as they come{% endtrans %}{% else %}{% trans trimmed %}nested router: refused (#139) — engine_url points at another LLM Router, so its models are pulled from the catalogue and this server takes no traffic. Point the URL at a real engine, or tick 'Allow nested router' in the Connection settings to route it anyway{% endtrans %}{% endif %}">{% if s.allow_nested_router %}{% trans %}nested router: allowed{% endtrans %}{% else %}{% trans %}nested router: refused{% endtrans %}{% endif %}</span>
           {% endif %}
           {# #197: the route matrix, read from the stored blob once per card so the header badges and the
              settings paragraph underneath cannot disagree. #}
           {% set matrix = route_matrix_map.get(s.id) %}
           {% if owned %}
-            <span class="muted">{{ s.connect_mode.value }} · {{ model_counts.get(s.id, 0) }}{% if model_counts.get(s.id, 0) != live_models | length %}/{{ live_models | length }}{% endif %} model(s)</span>
-            {% if s.engine_api_key_enc %}<span class="tag">key set</span>{% endif %}
+            <span class="muted">{{ s.connect_mode.value }} · {% if model_counts.get(s.id, 0) != live_models | length %}{% trans shown=model_counts.get(s.id, 0), total=live_models | length %}{{ shown }}/{{ total }} model(s){% endtrans %}{% else %}{% trans shown=model_counts.get(s.id, 0) %}{{ shown }} model(s){% endtrans %}{% endif %}</span>
+            {% if s.engine_api_key_enc %}<span class="tag">{% trans %}key set{% endtrans %}</span>{% endif %}
             {# #197: which of the router's other routed surfaces this engine answers, beside the protocol
                tag above that says which wire it speaks. Owner and admin only: which routes a host mounts
                describes how somebody's engine is deployed, the same class of fact as the per-model
@@ -258,15 +254,15 @@
               {% for badge in matrix.badges %}
                 <span class="tag {{ 'tag-supported' if badge.verdict == 'supported' else 'tag-refused' }}" title="{{ badge.title }}">{{ badge.label }}</span>
               {% endfor %}
-              {% if matrix.pending %}<span class="tag tag-muted" title="{{ matrix.pending }}">not measured</span>{% endif %}
+              {% if matrix.pending %}<span class="tag tag-muted" title="{{ matrix.pending }}">{% trans %}not measured{% endtrans %}</span>{% endif %}
             {% elif matrix %}
-              <span class="tag tag-muted" title="{{ matrix.note }}">routes not probed</span>
+              <span class="tag tag-muted" title="{{ matrix.note }}">{% trans %}routes not probed{% endtrans %}</span>
             {% endif %}
             {# #284: plain HTTP to a public engine. Amber rather than red on purpose: the row routes
                normally, and an operator who terminates TLS on their own leg has chosen this. Only the
                owner and an admin see it — a grantee is not told how someone else's machine is wired
                (#194), and the exposure is the owner's to fix. #}
-            {% if s.insecure_transport %}<span class="tag tag-warn" title="Direct engine URL over plain HTTP (#284): the prompt, the answer{% if s.engine_api_key_enc %} and this server's engine API key{% endif %} travel unencrypted across the public internet to the address in its engine URL. Use https:// on the engine URL, or register this server in tunnel mode so its agent dials the engine on the engine's own machine. Nothing is refused — the row keeps routing, and an engine on your LAN or on localhost is never warned about, because this router terminates TLS for its own clients.">insecure transport</span>{% endif %}
+            {% if s.insecure_transport %}<span class="tag tag-warn" title="{% if s.engine_api_key_enc %}{% trans %}Direct engine URL over plain HTTP (#284): the prompt, the answer and this server's engine API key travel unencrypted across the public internet to the address in its engine URL. Use https:// on the engine URL, or register this server in tunnel mode so its agent dials the engine on the engine's own machine. Nothing is refused — the row keeps routing, and an engine on your LAN or on localhost is never warned about, because this router terminates TLS for its own clients.{% endtrans %}{% else %}{% trans %}Direct engine URL over plain HTTP (#284): the prompt, the answer travel unencrypted across the public internet to the address in its engine URL. Use https:// on the engine URL, or register this server in tunnel mode so its agent dials the engine on the engine's own machine. Nothing is refused — the row keeps routing, and an engine on your LAN or on localhost is never warned about, because this router terminates TLS for its own clients.{% endtrans %}{% endif %}">{% trans %}insecure transport{% endtrans %}</span>{% endif %}
           {% else %}
             {# #206: "shared", not "shared by <username>". This branch is a non-admin's view of a
                server they do not own, and pairing an identity with a server the viewer has no
@@ -275,7 +271,7 @@
                #194: it says "shared" and nothing about how the router reaches the engine —
                direct or tunnel-agent is part of how someone else's machine is wired up, and
                routing does not need it. #}
-            <span class="muted">shared</span>
+            <span class="muted">{% trans %}shared{% endtrans %}</span>
           {% endif %}
           {% if owned and (mine or s.enabled) %}
             {# #140: the operator gate is now a slider switch — state at a glance (knob right +
@@ -293,9 +289,9 @@
                  card reading online while disabled is otherwise indistinguishable from a bug. #}
               <button type="submit" role="switch" aria-checked="{{ 'true' if s.enabled else 'false' }}"
                       class="switch {{ 'switch-on' if s.enabled }}"
-                      title="{{ 'Disable: no new requests are admitted; requests already running finish, and queued ones keep their place and drain. Its tunnel agent stays connected and keeps refreshing the model list, so this card still reads online while disabled. Disconnecting or deleting the server is what cuts them.' if s.enabled else ('Enable is refused while the engine URL of this server resolves to an address that is never a legitimate engine target (#289). Re-point the engine URL at the real address of the engine, then enable this server.' if s.disabled_by_guard == 'engine_address' else ('Enable is refused while the private-engine URL switch is off (#277): the engine URL of this server aims at a private or loopback address. Turn that switch back on in Settings, and this server returns by itself.' if s.disabled_by_guard else 'Enable: routable again; its pins and discovered models are unchanged.')) }}">
+                      title="{{ _('Disable: no new requests are admitted; requests already running finish, and queued ones keep their place and drain. Its tunnel agent stays connected and keeps refreshing the model list, so this card still reads online while disabled. Disconnecting or deleting the server is what cuts them.') if s.enabled else (_('Enable is refused while the engine URL of this server resolves to an address that is never a legitimate engine target (#289). Re-point the engine URL at the real address of the engine, then enable this server.') if s.disabled_by_guard == 'engine_address' else (_('Enable is refused while the private-engine URL switch is off (#277): the engine URL of this server aims at a private or loopback address. Turn that switch back on in Settings, and this server returns by itself.') if s.disabled_by_guard else _('Enable: routable again; its pins and discovered models are unchanged.'))) }}">
                 <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
-                <span class="switch-state">{{ 'Enabled' if s.enabled else 'Disabled' }}</span>
+                <span class="switch-state">{{ _('Enabled') if s.enabled else _('Disabled') }}</span>
               </button>
             </form>
           {% endif %}
@@ -309,22 +305,25 @@
              viewer owns, so a grantee never reads another account's history (#206), and an owner's own
              edits write no rows, so a clean card carries nothing. #}
           <p class="hint admin-edit-note">
-            <strong>{{ admin_edit.actor_name }}</strong> (an administrator) changed this server
+            <strong>{{ admin_edit.actor_name }}</strong> {% trans %}(an administrator) changed this server{% endtrans %}
             {# A row predating #285 records no surface, and "source not recorded" would read as a
                broken sentence here; the trail page says it in its own column instead. #}
-            {% if admin_edit.source %}{{ admin_edit.source_label }}{% endif %}
+            {% if admin_edit.source %} {{ admin_edit.source_label }}{% endif %}
             <time class="ts" datetime="{{ admin_edit.at | iso_utc }}">{{ admin_edit.at.strftime('%Y-%m-%d %H:%M') }}</time>:
             {{ admin_edit.changes | join('; ') }}.
-            {% if mine %}You can put any of it back: only an owner re-enables a server, re-points its engine, or mints its token (#243).{% endif %}
+            {% if mine %}{% trans %}You can put any of it back: only an owner re-enables a server, re-points its engine, or mints its token (#243).{% endtrans %}{% endif %}
             {# #285: the card shows one row, so it has to point at the rest. The owner's own trail is
                theirs to read in the panel, without a script or an administrator to ask. #}
-            <a href="/servers/{{ s.id }}/edits">Full edit history</a>.
+            <a href="/servers/{{ s.id }}/edits">{% trans %}Full edit history{% endtrans %}</a>.
           </p>
         {% endif %}
         <details class="server-settings">
           {# #102: a plain & in the Jinja string — autoescape emits the single entity. The old
              '&amp;' literal inside {{ }} was escaped again and printed "&amp;" verbatim. #}
-          <summary>{{ 'Settings & models' if owned else 'Models' }}</summary>
+          {# `&amp;` inside the id, as `analytics.html` and `settings.html` already do: this repo's
+             `_()` is markup-safe, so a bare `&` would reach the page unescaped and a browser would
+             print it as text. The entity in the id is what renders the single `&` an operator reads. #}
+          <summary>{{ _('Settings &amp; models') if owned else _('Models') }}</summary>
 
           {% if owned %}
             {# #102: settings grouped into labelled fieldsets (Identity / Connection / Sharing /
@@ -334,8 +333,8 @@
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
 
               <fieldset class="settings-group">
-                <legend>Identity</legend>
-                <label for="server-name-{{ s.id }}">Name
+                <legend>{% trans %}Identity{% endtrans %}</legend>
+                <label for="server-name-{{ s.id }}">{% trans %}Name{% endtrans %}
                   <input id="server-name-{{ s.id }}" name="name" value="{{ s.name }}"
                          title="{{ SLUG_HINT }}" data-current-name="{{ s.name }}">
                 </label>
@@ -353,18 +352,11 @@
                         data-roll-name data-target="server-name-{{ s.id }}"
                         data-warning="server-name-warning-{{ s.id }}"
                         data-endpoint="/servers/name-suggestion"
-                        title="Roll a fresh generated name into this box. Nothing changes until you save. This name is the server's public-id prefix, so saving a new one changes every model id clients address.">🎲 Regenerate name</button>
+                        title="{% trans trimmed %}Roll a fresh generated name into this box. Nothing changes until you save. This name is the server's public-id prefix, so saving a new one changes every model id clients address.{% endtrans %}">🎲 {% trans %}Regenerate name{% endtrans %}</button>
                 <p class="hint span-all roll-name-warning" id="server-name-warning-{{ s.id }}" hidden>
-                  This box is the server's <strong>public-id prefix</strong>. Renaming it changes
-                  every model id clients already have: <code>{{ s.name }}/&lt;model&gt;</code>
-                  becomes <code><span data-new-name>the new name</span>/&lt;model&gt;</code>.
-                  Request-log history keeps the id each request was made with. Save to apply it.
+                  {% trans name=s.name %}This box is the server's <strong>public-id prefix</strong>. Renaming it changes every model id clients already have: <code>{{ name }}/&lt;model&gt;</code> becomes <code><span data-new-name>the new name</span>/&lt;model&gt;</code>. Request-log history keeps the id each request was made with. Save to apply it.{% endtrans %}
                 </p>
-                <small class="hint span-all">Type any slug you like, or roll a generated name with
-                  🎲 Regenerate name above and save it. Either way this box is the public-id prefix —
-                  <code>{{ s.name }}/&lt;model&gt;</code> is what clients address — so saving a new
-                  name changes every model id that points here, while the request log keeps the id
-                  each request was made with.</small>
+                <small class="hint span-all">{% trans name=s.name %}Type any slug you like, or roll a generated name with 🎲 Regenerate name above and save it. Either way this box is the public-id prefix — <code>{{ name }}/&lt;model&gt;</code> is what clients address — so saving a new name changes every model id that points here, while the request log keeps the id each request was made with.{% endtrans %}</small>
                 {# #207: the label is decoration, so it is editable without the slug rule and
                    without a uniqueness check — and changing it never re-numbers a public id. #346:
                    this box now has its own 🎲. It used to have none, which left the name clients
@@ -372,18 +364,15 @@
                    space-joined, because a label in a box that says "Shown beside the name in this UI"
                    should not look like a slug. No `data-warning` and no confirm: a label moves no
                    public id. #}
-                <label for="server-display-name-{{ s.id }}">Display name
+                <label for="server-display-name-{{ s.id }}">{% trans %}Display name{% endtrans %}
                   <input id="server-display-name-{{ s.id }}" name="display_name" value="{{ s.display_name or '' }}"
                          maxlength="120" placeholder="{{ s.name }}">
-                  <small class="hint">Shown beside the name in this UI. Clients still address this
-                    server as <code>{{ s.name }}/&lt;model&gt;</code>; blank shows the name alone.
-                    Roll a generated label with 🎲 below, or type anything — spaces are fine and this
-                    text is not an id.</small>
+                  <small class="hint">{% trans name=s.name %}Shown beside the name in this UI. Clients still address this server as <code>{{ name }}/&lt;model&gt;</code>; blank shows the name alone. Roll a generated label with 🎲 below, or type anything — spaces are fine and this text is not an id.{% endtrans %}</small>
                 </label>
                 <button type="button" class="btn-secondary roll-name" hidden
                         data-roll-name data-target="server-display-name-{{ s.id }}"
                         data-endpoint="/labels/name-suggestion"
-                        title="Roll a generated label into this box. Nothing changes until you save, and no model id moves: this label is for people, not for client configs.">🎲 Regenerate label</button>
+                        title="{% trans trimmed %}Roll a generated label into this box. Nothing changes until you save, and no model id moves: this label is for people, not for client configs.{% endtrans %}">🎲 {% trans %}Regenerate label{% endtrans %}</button>
               </fieldset>
 
               {# #140: Connection / Sharing / Model availability are collapsible subsections so
@@ -392,44 +381,37 @@
                  remembered per browser by /static/ui.js. Fields inside a closed <details> still
                  submit, so collapsing never drops a setting from the form. #}
               <details class="settings-subsection" data-section="connection">
-                <summary>Connection settings
-                  <span class="muted substate">(max {{ s.max_concurrent }} concurrent · {{ s.node_type.value }}{% if s.single_model_mode %} · single-model{% endif %}{% if s.engine_api_key_enc %} · key stored{% endif %})</span>
+                <summary>{% trans %}Connection settings{% endtrans %}
+                  <span class="muted substate">{% set tail = "" %}{% if s.single_model_mode %}{% set tail = tail + " · " + _("single-model") %}{% endif %}{% if s.engine_api_key_enc %}{% set tail = tail + " · " + _("key stored") %}{% endif %}{% trans max=s.max_concurrent, node=s.node_type.value, tail=tail %}(max {{ max }} concurrent · {{ node }}{{ tail }}){% endtrans %}</span>
                 </summary>
                 <fieldset class="settings-group">
-                  <legend>Connection</legend>
+                  <legend>{% trans %}Connection{% endtrans %}</legend>
                   {% if not mine %}
                     {# #243: an admin's authority over someone else's machine is only to reduce it.
                        The fields below that re-point or re-credential the engine are not rendered at
                        all, and anything that would ask *more* of the hardware is refused on submit. #}
                     <small class="muted picker-more">
-                      This server belongs to another user. You may reduce what the cluster asks of it —
-                      lower its concurrency, make it a less preferred node, hide its models, disable it —
-                      and rename it. Its engine URL, engine key, protocol pin and tunnel token stay
-                      theirs: to stop the server without taking it over, disable it or revoke its token.
-                      Every change you do make is recorded on this card and notified to its owner (#243).
+                      {% trans trimmed %}This server belongs to another user. You may reduce what the cluster asks of it — lower its concurrency, make it a less preferred node, hide its models, disable it — and rename it. Its engine URL, engine key, protocol pin and tunnel token stay theirs: to stop the server without taking it over, disable it or revoke its token. Every change you do make is recorded on this card and notified to its owner (#243).{% endtrans %}
                     </small>
                   {% endif %}
                   {% if mine %}
                     <input type="hidden" name="full_settings" value="1">
-                    <label>Engine URL <input name="engine_url" value="{{ s.engine_url }}"></label>
+                    <label>{% trans %}Engine URL{% endtrans %} <input name="engine_url" value="{{ s.engine_url }}"></label>
                     {# #284: the same sentence as the card's badge, where the URL is actually editable —
                        an operator who decides to move to https:// can do it from here. Amber, not an
                        error flash: plain HTTP to a public engine is a legitimate choice, so the panel
                        informs rather than refuses. Only `mine` renders this field at all (#243). #}
                     {% if s.insecure_transport %}
-                      <small class="hint"><span class="tag tag-warn">insecure transport</span>
-                        This engine URL is plain HTTP to a public address, so the prompt, the answer{% if s.engine_api_key_enc %} and this server's engine API key{% endif %}
-                        travel unencrypted to it. Set the URL to <code>https://</code>, or register the server in tunnel mode
-                        so its agent dials the engine locally (#283). An engine on <code>localhost</code> or your LAN is never
-                        warned about (#284) — this router terminates TLS for its own clients, and nothing here is refused.</small>
+                      <small class="hint"><span class="tag tag-warn">{% trans %}insecure transport{% endtrans %}</span>
+                        {% if s.engine_api_key_enc %}{% trans %}This engine URL is plain HTTP to a public address, so the prompt, the answer and this server's engine API key travel unencrypted to it. Set the URL to <code>https://</code>, or register the server in tunnel mode so its agent dials the engine locally (#283). An engine on <code>localhost</code> or your LAN is never warned about (#284) — this router terminates TLS for its own clients, and nothing here is refused.{% endtrans %}{% else %}{% trans %}This engine URL is plain HTTP to a public address, so the prompt, the answer travel unencrypted to it. Set the URL to <code>https://</code>, or register the server in tunnel mode so its agent dials the engine locally (#283). An engine on <code>localhost</code> or your LAN is never warned about (#284) — this router terminates TLS for its own clients, and nothing here is refused.{% endtrans %}{% endif %}</small>
                     {% endif %}
                   {% endif %}
-                  <label>Max concurrent
+                  <label>{% trans %}Max concurrent{% endtrans %}
                     <input type="number" name="max_concurrent" min="1"
                            max="{{ s.max_concurrent if not mine else 64 }}" value="{{ s.max_concurrent }}">
-                    {% if not mine %}<small class="hint">You may lower this, never raise it (#243).</small>{% endif %}
+                    {% if not mine %}<small class="hint">{% trans %}You may lower this, never raise it (#243).{% endtrans %}</small>{% endif %}
                   </label>
-                  <label>Node type
+                  <label>{% trans %}Node type{% endtrans %}
                     <select name="node_type">
                       {% for nt in ['auto', 'fast', 'slow'] %}
                         {# #243: a more preferred node draws more traffic, so an admin editing a
@@ -437,7 +419,7 @@
                         <option value="{{ nt }}"
                                 {% if s.node_type.value == nt %}selected{% endif %}
                                 {% if not mine and node_preference.get(nt, 0) > node_preference.get(s.node_type.value, 1) %}disabled{% endif %}>
-                          {{ nt }}{% if not mine and node_preference.get(nt, 0) > node_preference.get(s.node_type.value, 1) %} (asks more traffic — not yours to set){% endif %}
+                          {{ nt }}{% if not mine and node_preference.get(nt, 0) > node_preference.get(s.node_type.value, 1) %} {% trans %}(asks more traffic — not yours to set){% endtrans %}{% endif %}
                         </option>
                       {% endfor %}
                     </select>
@@ -454,30 +436,30 @@
                       <label class="checkbox">
                         <input type="checkbox" name="single_model_mode" value="true"
                                {% if s.single_model_mode %}checked{% endif %}>
-                        Single-model mode
+                        {% trans %}Single-model mode{% endtrans %}
                       </label>
                       <button type="button" class="tip"
-                              data-tip="Run concurrent requests only for one model at a time (llama.cpp / LM Studio / oMLX); other models queue until the served model fully drains, then admission follows the router's request-order priority (#98). Saving with the box moved makes the value yours for good (#255): the router inferred it once, when it first fingerprinted this engine, and it never touches a flag you have changed."
-                              title="Run concurrent requests only for one model at a time; other models queue until the served model fully drains (#98). Moving this box retires the router's inference for good (#255).">?</button>
+                              data-tip="{% trans trimmed %}Run concurrent requests only for one model at a time (llama.cpp / LM Studio / oMLX); other models queue until the served model fully drains, then admission follows the router's request-order priority (#98). Saving with the box moved makes the value yours for good (#255): the router inferred it once, when it first fingerprinted this engine, and it never touches a flag you have changed.{% endtrans %}"
+                              title="{% trans trimmed %}Run concurrent requests only for one model at a time; other models queue until the served model fully drains (#98). Moving this box retires the router's inference for good (#255).{% endtrans %}">?</button>
                     </div>
                     {% if s.single_model_human_set_at %}
-                      <p class="hint">Your setting — the router inferred this flag once at registration and stopped asking when you moved it (#255).</p>
+                      <p class="hint">{% trans %}Your setting — the router inferred this flag once at registration and stopped asking when you moved it (#255).{% endtrans %}</p>
                     {% elif s.single_model_evidence %}
                       <p class="hint">
                         {% if s.single_model_mode %}
-                          The router turned this on from what your engine reported{% if s.single_model_inferred_at %} at its last fingerprint{% endif %} (#255): {{ s.single_model_evidence }}.
+                          {% if s.single_model_inferred_at %}{% trans ev=s.single_model_evidence %}The router turned this on from what your engine reported at its last fingerprint (#255): {{ ev }}.{% endtrans %}{% else %}{% trans ev=s.single_model_evidence %}The router turned this on from what your engine reported (#255): {{ ev }}.{% endtrans %}{% endif %}
                         {% else %}
-                          Nothing was inferred, so the flag is off (#255): {{ s.single_model_evidence }}.
+                          {% trans ev=s.single_model_evidence %}Nothing was inferred, so the flag is off (#255): {{ ev }}.{% endtrans %}
                         {% endif %}
                       </p>
                     {% endif %}
                   {% else %}
-                    <p class="hint">Single-model mode: <strong>{{ 'on' if s.single_model_mode else 'off' }}</strong> — its owner's setting (#243).</p>
+                    <p class="hint">{% if s.single_model_mode %}{% trans %}Single-model mode: <strong>on</strong> — its owner's setting (#243).{% endtrans %}{% else %}{% trans %}Single-model mode: <strong>off</strong> — its owner's setting (#243).{% endtrans %}{% endif %}</p>
                     {% if s.single_model_evidence and not s.single_model_human_set_at %}
                       {# #255: the inference is the router's act, not the owner's, so a viewer who
                          is not the owner is told which it was — otherwise "on" reads as a choice
                          somebody made, and they go looking for who. #}
-                      <p class="hint">Not the owner's choice: the router inferred it from what the engine reported (#255), and only the owner can change it.</p>
+                      <p class="hint">{% trans %}Not the owner's choice: the router inferred it from what the engine reported (#255), and only the owner can change it.{% endtrans %}</p>
                     {% endif %}
                   {% endif %}
                   {# #139: the nesting opt-in lives where the engine URL lives — the engine badge
@@ -487,14 +469,14 @@
                       <label class="checkbox">
                         <input type="checkbox" name="allow_nested_router" value="true"
                                {% if s.allow_nested_router %}checked{% endif %}>
-                        Allow nested router
+                        {% trans %}Allow nested router{% endtrans %}
                       </label>
                       <button type="button" class="tip"
-                              data-tip="Let this server route even when discovery detects its engine URL is another LLM Router (#139). Unchecked — the default — that detection refuses the server: models tombstoned, held unreachable, retries backing off until the URL points at a real engine."
-                              title="Route this server even if its engine is another LLM Router (#139); by default that nesting is refused.">?</button>
+                              data-tip="{% trans trimmed %}Let this server route even when discovery detects its engine URL is another LLM Router (#139). Unchecked — the default — that detection refuses the server: models tombstoned, held unreachable, retries backing off until the URL points at a real engine.{% endtrans %}"
+                              title="{% trans trimmed %}Route this server even if its engine is another LLM Router (#139); by default that nesting is refused.{% endtrans %}">?</button>
                     </div>
                   {% else %}
-                    <p class="hint">Nested-router gate: <strong>{{ 'open' if s.allow_nested_router else 'closed' }}</strong> — its owner's setting (#243).</p>
+                    <p class="hint">{% if s.allow_nested_router %}{% trans %}Nested-router gate: <strong>open</strong> — its owner's setting (#243).{% endtrans %}{% else %}{% trans %}Nested-router gate: <strong>closed</strong> — its owner's setting (#243).{% endtrans %}{% endif %}</p>
                   {% endif %}
                   {# #192/#239: the wire protocols are reported here, never set. The boxes used to be
                      tickable, and that was the bug this ticket removed: a ticked dialect was a pin
@@ -503,14 +485,14 @@
                      unknown. Discovery's fingerprint cycle is the only writer now, so a server says
                      what its engine was actually observed to answer, and an engine nobody has asked
                      yet says *not probed* rather than implying it cannot speak the Anthropic door. #}
-                  <p class="hint">Wire protocols: <strong>{% if protocols_map.get(s.id) %}{{ protocols_map.get(s.id, []) | map('protocol_label') | join(', ') }}{% else %}not probed yet{% endif %}</strong> — {% if protocols_map.get(s.id) %}what the engine's own probe answered the last time it ran; 'Refresh models' asks it again. Nothing pins this (#192, #239).{% else %}the protocol probe has never run on this engine, so nothing is known about what it speaks. Routing still sends it OpenAI /v1 traffic — that floor is an assumption, not a finding — and 'Refresh models' is what asks the engine, inference-free, whether it also answers /v1/messages (#192, #239).{% endif %}</p>
+                  <p class="hint">{% if protocols_map.get(s.id) %}{% trans labels=protocols_map.get(s.id, []) | map('protocol_label') | join(', ') %}Wire protocols: <strong>{{ labels }}</strong> — what the engine's own probe answered the last time it ran; 'Refresh models' asks it again. Nothing pins this (#192, #239).{% endtrans %}{% else %}{% trans %}Wire protocols: <strong>not probed yet</strong> — the protocol probe has never run on this engine, so nothing is known about what it speaks. Routing still sends it OpenAI /v1 traffic — that floor is an assumption, not a finding — and 'Refresh models' is what asks the engine, inference-free, whether it also answers /v1/messages (#192, #239).{% endtrans %}{% endif %}</p>
                   {# #197: the route matrix, one dimension wider than the line above it and under the same
                      no-pin rule: discovery's probe is the only writer, so this paragraph reports an answer
                      and offers no control. It carries the counts, the probe stamp and whether the battery
                      ran with the engine key, which is the difference between "this engine does not mount
                      that" and "we could not ask" — the second one is fixed by storing the key, not by
                      believing the first. #}
-                  <p class="hint">Route matrix: <strong>{{ matrix.summary if matrix.probed else 'not probed yet' }}</strong> — {{ matrix.note }}</p>
+                  <p class="hint">{% trans summary=matrix.summary if matrix.probed else _('not probed yet'), note=matrix.note %}Route matrix: <strong>{{ summary }}</strong> — {{ note }}{% endtrans %}</p>
                   {# #149: the engine key is part of *how the router reaches the engine* (sent
                      to the engine URL, direct or relayed by the tunnel agent), so it lives in
                      this section as plain fields — the standalone Engine API key group is gone.
@@ -518,34 +500,38 @@
                      as stored or not, never typed or cleared. #}
                   {% if mine %}
                   <div class="engine-key-fields span-all">
-                    <label>Engine API key
+                    <label>{% trans %}Engine API key{% endtrans %}
                       <input type="password" name="upstream_api_key" autocomplete="new-password"
-                             placeholder="{{ 'unchanged' if s.engine_api_key_enc else 'none set' }}">
-                      <small class="hint">{% if s.engine_api_key_enc %}Stored — leave blank to keep, type to replace.{% else %}Optional — set if the engine requires a key.{% endif %}</small>
+                             placeholder="{{ _('unchanged') if s.engine_api_key_enc else _('none set') }}">
+                      <small class="hint">{% if s.engine_api_key_enc %}{% trans %}Stored — leave blank to keep, type to replace.{% endtrans %}{% else %}{% trans %}Optional — set if the engine requires a key.{% endtrans %}{% endif %}</small>
                     </label>
-                    <label class="checkbox"><input type="checkbox" name="clear_engine_key" value="1"> Clear stored key</label>
+                    <label class="checkbox"><input type="checkbox" name="clear_engine_key" value="1"> {% trans %}Clear stored key{% endtrans %}</label>
                   </div>
                   {% else %}
-                    <p class="hint">Engine API key: <strong>{{ 'stored' if s.engine_api_key_enc else 'none set' }}</strong> — only its owner can set or clear it (#243).</p>
+                    <p class="hint">{% if s.engine_api_key_enc %}{% trans %}Engine API key: <strong>stored</strong> — only its owner can set or clear it (#243).{% endtrans %}{% else %}{% trans %}Engine API key: <strong>none set</strong> — only its owner can set or clear it (#243).{% endtrans %}{% endif %}</p>
                   {% endif %}
                 </fieldset>
               </details>
 
               {% set grant_users = share_selected.get(s.id) or [] %}
               <details class="settings-subsection" data-section="sharing">
-                <summary>Sharing settings
-                  <span class="muted substate">({{ s.share_scope.value }}{% if grant_users %} · {{ grant_users | length }} granted{% endif %})</span>
+                <summary>{% trans %}Sharing settings{% endtrans %}
+                  {# #391: the no-grantee branch stays literal — a parenthesis around a stored value
+                     (`owner` / `all` / `specific`), the same kind of thing `{{ sc }}` prints in the
+                     cell below. An id whose whole content is `%(scope)s` gives a locale nothing to
+                     translate while asking the generator to flavour a word it cannot see. The branch
+                     that does say something, `· N granted`, keeps its message. #}
+                  <span class="muted substate">{% if grant_users %}{% trans scope=s.share_scope.value, count=grant_users | length %}({{ scope }} · {{ count }} granted){% endtrans %}{% else %}({{ s.share_scope.value }}){% endif %}</span>
                 </summary>
                 <fieldset class="settings-group">
-                  <legend>Sharing</legend>
+                  <legend>{% trans %}Sharing{% endtrans %}</legend>
                   {% if s.owner_id != user.id %}
                     {# #141: an admin editing another user's server may narrow sharing, never widen it. #}
                     <small class="muted picker-more">
-                      You are editing a server owned by another user: you may narrow sharing
-                      here (tighten the scope, drop grantees), never widen it.
+                      {% trans trimmed %}You are editing a server owned by another user: you may narrow sharing here (tighten the scope, drop grantees), never widen it.{% endtrans %}
                     </small>
                   {% endif %}
-                  <label>Share scope
+                  <label>{% trans %}Share scope{% endtrans %}
                     <select name="share_scope">
                       {% for sc in ['owner', 'all', 'specific'] %}
                         <option value="{{ sc }}" {% if s.share_scope.value == sc %}selected{% endif %}>{{ sc }}</option>
@@ -555,8 +541,7 @@
                   <div class="share-users span-all" data-share-picker data-users-endpoint="/users/search"
                        data-owner-id="{{ s.owner_id }}" data-remaining="{{ share_remaining.get(s.id) if share_remaining.get(s.id) is not none else '' }}"
                        data-more="{{ 'true' if share_more.get(s.id, false) else 'false' }}">
-                    <span class="share-users-label">Share with
-                      <span class="muted">(used when scope = <code>specific</code>)</span>
+                    <span class="share-users-label">{% trans %}Share with <span class="muted">(used when scope = <code>specific</code>)</span>{% endtrans %}
                     </span>
                     {# #140 scale fix: candidates are search-driven — with no share_q the fallback
                        renders only the grantees (always, checked — a submit must never silently
@@ -574,9 +559,9 @@
                     {% if grant_users or cand_users or cand_more or cand_any %}
                       <div class="user-picker">
                         <input type="search" class="user-search" autocomplete="off" value="{{ share_q }}"
-                               placeholder="Search users to share with…" aria-label="Search users to share with">
-                        <ul class="user-selected" aria-label="Currently shared with"></ul>
-                        <ul class="user-candidates" aria-label="Users you can add"></ul>
+                               placeholder="{% trans %}Search users to share with…{% endtrans %}" aria-label="{% trans %}Search users to share with{% endtrans %}">
+                        <ul class="user-selected" aria-label="{% trans %}Currently shared with{% endtrans %}"></ul>
+                        <ul class="user-candidates" aria-label="{% trans %}Users you can add{% endtrans %}"></ul>
                       </div>
                       <div class="chip-select user-picker-fallback">
                         {% for u in grant_users %}
@@ -584,26 +569,26 @@
                             <input type="checkbox" name="share_user_ids" value="{{ u.id }}"
                                    data-name="{{ u.username }}" data-admin="{{ '1' if u.is_admin else '0' }}"
                                    checked>
-                            {{ u.username }}{% if u.is_admin %} <span class="muted">· admin</span>{% endif %}
+                            {{ u.username }}{% if u.is_admin %} <span class="muted">{% trans %}· admin{% endtrans %}</span>{% endif %}
                           </label>
                         {% endfor %}
                         {% for u in cand_users %}
                           <label class="chip-check">
                             <input type="checkbox" name="share_user_ids" value="{{ u.id }}"
                                    data-name="{{ u.username }}" data-admin="{{ '1' if u.is_admin else '0' }}">
-                            {{ u.username }}{% if u.is_admin %} <span class="muted">· admin</span>{% endif %}
+                            {{ u.username }}{% if u.is_admin %} <span class="muted">{% trans %}· admin{% endtrans %}</span>{% endif %}
                           </label>
                         {% endfor %}
                         {% if cand_more %}
-                          <small class="muted picker-more">{% if share_q %}+{{ cand_more }} more {{ 'user' if cand_more == 1 else 'users' }} — search to list them{% else %}{{ cand_more }} other {{ 'user' if cand_more == 1 else 'users' }} available — search to list them{% endif %}</small>
+                          <small class="muted picker-more">{% if share_q %}{% trans count=cand_more %}+{{ count }} more user — search to list them{% pluralize %}+{{ count }} more users — search to list them{% endtrans %}{% else %}{% trans count=cand_more %}{{ count }} other user available — search to list them{% pluralize %}{{ count }} other users available — search to list them{% endtrans %}{% endif %}</small>
                         {% elif cand_any %}
                           {# #241: this viewer may not read the count, so the note says the
                              shortlist is not the whole answer without giving a number to count. #}
-                          <small class="muted picker-more">{% if share_q %}More matching users — keep typing to narrow{% else %}Other users available — type a username to search{% endif %}</small>
+                          <small class="muted picker-more">{% if share_q %}{% trans %}More matching users — keep typing to narrow{% endtrans %}{% else %}{% trans %}Other users available — type a username to search{% endtrans %}{% endif %}</small>
                         {% endif %}
                       </div>
                     {% else %}
-                      <small class="muted">No other users to share with.</small>
+                      <small class="muted">{% trans %}No other users to share with.{% endtrans %}</small>
                     {% endif %}
                   </div>
                 </fieldset>
@@ -611,21 +596,24 @@
 
               {% set selected_ids = model_selections.get(s.id) or [] %}
               <details class="settings-subsection" data-section="models">
-                <summary>Model availability
-                  <span class="muted substate">({{ s.model_access_mode.value }}{% if selected_ids %} · {{ selected_ids | length }} selected{% endif %})</span>
+                <summary>{% trans %}Model availability{% endtrans %}
+                  {# #391: as with the sharing substate above — the no-selection branch is a
+                     parenthesis around `blocklist` / `allowlist` / `disabled`, a stored value and not
+                     copy, so it stays literal. The branch that counts is a message. #}
+                  <span class="muted substate">{% if selected_ids %}{% trans mode=s.model_access_mode.value, count=selected_ids | length %}({{ mode }} · {{ count }} selected){% endtrans %}{% else %}({{ s.model_access_mode.value }}){% endif %}</span>
                 </summary>
                 <fieldset class="settings-group">
-                  <legend>Model availability</legend>
-                  <label>Mode
-                    <select name="model_access_mode" title="Which of this server's models the router advertises and routes (#99). The server and its models stay on the engine either way.">
-                      <option value="blocklist" {% if s.model_access_mode.value == 'blocklist' %}selected{% endif %}>all except selected (blocklist)</option>
-                      <option value="allowlist" {% if s.model_access_mode.value == 'allowlist' %}selected{% endif %}>only selected (allowlist)</option>
-                      <option value="disabled" {% if s.model_access_mode.value == 'disabled' %}selected{% endif %}>all disabled</option>
+                  <legend>{% trans %}Model availability{% endtrans %}</legend>
+                  <label>{% trans %}Mode{% endtrans %}
+                    <select name="model_access_mode" title="{% trans trimmed %}Which of this server's models the router advertises and routes (#99). The server and its models stay on the engine either way.{% endtrans %}">
+                      <option value="blocklist" {% if s.model_access_mode.value == 'blocklist' %}selected{% endif %}>{% trans %}all except selected (blocklist){% endtrans %}</option>
+                      <option value="allowlist" {% if s.model_access_mode.value == 'allowlist' %}selected{% endif %}>{% trans %}only selected (allowlist){% endtrans %}</option>
+                      <option value="disabled" {% if s.model_access_mode.value == 'disabled' %}selected{% endif %}>{% trans %}all disabled{% endtrans %}</option>
                     </select>
                   </label>
                   <div class="model-access-picker span-all">
-                    <span class="model-access-label">Selected models
-                      <span class="muted">({{ 'hidden from clients' if s.model_access_mode.value == 'blocklist' else ('the only routable ones' if s.model_access_mode.value == 'allowlist' else 'selection unused while disabled') }})</span>
+                    <span class="model-access-label">{% trans %}Selected models{% endtrans %}
+                      <span class="muted">({{ _('hidden from clients') if s.model_access_mode.value == 'blocklist' else (_('the only routable ones') if s.model_access_mode.value == 'allowlist' else _('selection unused while disabled')) }})</span>
                     </span>
                     {% if live_models %}
                       {# #140: plain checkbox rows replace the pill "checkbox buttons" (#102's
@@ -642,14 +630,14 @@
                         {% endfor %}
                       </ul>
                     {% else %}
-                      <small class="muted">No live models to select yet — selections bind to bare engine ids and take effect as models are discovered.</small>
+                      <small class="muted">{% trans %}No live models to select yet — selections bind to bare engine ids and take effect as models are discovered.{% endtrans %}</small>
                     {% endif %}
                   </div>
                 </fieldset>
               </details>
 
               <div class="form-actions">
-                <button type="submit">Save settings</button>
+                <button type="submit">{% trans %}Save settings{% endtrans %}</button>
               </div>
             </form>
 
@@ -660,7 +648,7 @@
             <div class="server-actions">
               <form method="post" action="/servers/{{ s.id }}/refresh" class="inline">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                <button type="submit" class="btn-secondary" title="Re-probe the engine now: re-detect its engine family, re-read context and capabilities for every advertised model, re-run the protocol probe — its answer replaces the wire protocols this card reports (#239) — and re-run the route probe, which replaces the route matrix badges on this card whole, including any route the engine has since mounted or dropped (#197). Each model's probed 'embeddings' observation is re-derived too, and withdrawn for a door the probe cannot decide. Your declared tags, model params and prices are left alone.">Refresh models</button>
+                <button type="submit" class="btn-secondary" title="{% trans trimmed %}Re-probe the engine now: re-detect its engine family, re-read context and capabilities for every advertised model, re-run the protocol probe — its answer replaces the wire protocols this card reports (#239) — and re-run the route probe, which replaces the route matrix badges on this card whole, including any route the engine has since mounted or dropped (#197). Each model's probed 'embeddings' observation is re-derived too, and withdrawn for a door the probe cannot decide. Your declared tags, model params and prices are left alone.{% endtrans %}">{% trans %}Refresh models{% endtrans %}</button>
               </form>
               {% if s.connect_mode.value == 'tunnel' and mine %}
                 {# #243 A: minting a token is the owner's lever — it re-credentials the machine and
@@ -669,7 +657,7 @@
                    would refuse. #}
                 <form method="post" action="/servers/{{ s.id }}/regenerate" class="inline">
                   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                  <button type="submit" class="btn-secondary">Regenerate token</button>
+                  <button type="submit" class="btn-secondary">{% trans %}Regenerate token{% endtrans %}</button>
                 </form>
               {% endif %}
               {% if is_generated_name(s.name) %}
@@ -678,42 +666,42 @@
                    rename itself and the flash says what moved. ui.js removes this form once the
                    dice can answer a click, leaving one control per card. #}
                 <form method="post" action="/servers/{{ s.id }}/roll-name" class="inline roll-name-fallback"
-                      data-confirm="Rename {{ s.name }} to a new generated name? Clients that address {{ s.name }}/<model> must change it.">
+                      data-confirm="{% trans name=s.name %}Rename {{ name }} to a new generated name? Clients that address {{ name }}/<model> must change it.{% endtrans %}">
                   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                   <button type="submit" class="btn-secondary"
-                          title="Rename this server to a fresh generated name. Its models are advertised as <name>/<model>, so clients must update their config.">New generated name</button>
+                          title="{% trans trimmed %}Rename this server to a fresh generated name. Its models are advertised as <name>/<model>, so clients must update their config.{% endtrans %}">{% trans %}New generated name{% endtrans %}</button>
                 </form>
               {% endif %}
               {# #150: params are edited on their own page, but the way there is this card's action row. #}
               <a class="btn-secondary" href="/model-params?server={{ s.id }}"
-                 title="Per-model generation defaults for this server's models: the router fills them into a request only where the request left the field unset.">Model params</a>
+                 title="{% trans trimmed %}Per-model generation defaults for this server's models: the router fills them into a request only where the request left the field unset.{% endtrans %}">{% trans %}Model params{% endtrans %}</a>
               <form method="post" action="/servers/{{ s.id }}/delete" class="inline server-delete"
-                    data-confirm="Delete server {{ s.name }}? Its metrics and history are kept.">
+                    data-confirm="{% trans name=s.name %}Delete server {{ name }}? Its metrics and history are kept.{% endtrans %}">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                <button type="submit" class="btn-danger">Delete server</button>
+                <button type="submit" class="btn-danger">{% trans %}Delete server{% endtrans %}</button>
               </form>
             </div>
           {% else %}
-            <p class="muted">Shared server — settings, sharing, and deletion are managed by its owner.</p>
+            <p class="muted">{% trans %}Shared server — settings, sharing, and deletion are managed by its owner.{% endtrans %}</p>
           {% endif %}
 
           <div class="models-head">
-            <h3>{{ 'Models' if owned else 'Models you can route to' }}</h3>
+            <h3>{{ _('Models') if owned else _('Models you can route to') }}</h3>
           </div>
           {% if owned %}
-            <p class="muted models-cadence">Auto-refreshed each health cycle; new models are enriched on first sight. Refresh forces a full re-probe, and so does saving a setting the engine can answer differently — its URL, its key, its concurrency, its model set, its nested gate, or switching it back on (#328). <em>Tok/s avg</em> is the mean of per-request rates over the last {{ speed_hours }} h (prefill / decode / output); <em>cold</em> means fewer than {{ speed_min_samples }} served requests for that model here, and <em>no text</em> means fewer than that many of them generated at least {{ speed_min_text_tokens }} tokens — a shorter reply measures scheduling rather than generation (#216). Neither is a zero.</p>
+            <p class="muted models-cadence">{% trans hours=speed_hours, samples=speed_min_samples, tokens=speed_min_text_tokens %}Auto-refreshed each health cycle; new models are enriched on first sight. Refresh forces a full re-probe, and so does saving a setting the engine can answer differently — its URL, its key, its concurrency, its model set, its nested gate, or switching it back on (#328). <em>Tok/s avg</em> is the mean of per-request rates over the last {{ hours }} h (prefill / decode / output); <em>cold</em> means fewer than {{ samples }} served requests for that model here, and <em>no text</em> means fewer than that many of them generated at least {{ tokens }} tokens — a shorter reply measures scheduling rather than generation (#216). Neither is a zero.{% endtrans %}</p>
             {% if server_models %}
               <table class="data">
                 <thead>
                   <tr>
-                    <th title="The model id as the engine advertises it; a client addresses it as this server's name, a slash, then this id. A struck-through row is one the engine stopped advertising (#88) — kept so its history stays readable, never routed to.">Model</th>
-                    <th title="How the engine reported this model's state: `ready`, `loading` or `unloaded`. That is warmth, not availability — the Routing column beside it is the second question, and a load the engine is still carrying is what the warm gate holds a slot through (#103, #211).">Load state</th>
-                    <th title="Whether the router advertises this model and dispatches to it (#99). The server's availability control can hide a model the engine has loaded and is happy to serve; hiding never removes it from the engine.">Routing</th>
-                    <th title="The context window the engine publishes for this model. An em dash means it published none, so the router cannot plan a request against a limit it does not know.">Context</th>
-                    <th title="What the engine itself says this model can do (#64). An operator's declaration in the next column overrides it, and an em dash means nothing was declared or observed yet.">Capabilities</th>
-                    <th title="How this row answers a capability question (#64): what an operator declares here beats what a wire was observed doing, and both beat the engine's own answer in the Capabilities column beside it. An explicit no removes the model from a request that needs that capability; no answer yet only ranks it below one that says yes.">Declared / observed</th>
-                    <th class="num" title="Dollars per million prompt tokens and per million completion tokens, as priced for this model on this server. Each cell's own tooltip keeps the exact stored value: rounding the printed money is a display choice, not a re-pricing. An unpriced model reads an em dash, and cost analytics then calls it unpriced rather than free.">Cost in / out ($/Mtok)</th>
-                    <th class="num" title="The mean of each served request's own rate, written prefill / decode / output. `cold` means the sample gate is not met; `no text` means too few of its replies were long enough to measure generation at all. Neither is a zero — a measured rate prints as a number (#216). The prose above this table states the gates this server used.">Tok/s avg ({{ speed_hours }} h)</th>
+                    <th title="{% trans trimmed %}The model id as the engine advertises it; a client addresses it as this server's name, a slash, then this id. A struck-through row is one the engine stopped advertising (#88) — kept so its history stays readable, never routed to.{% endtrans %}">{% trans %}Model{% endtrans %}</th>
+                    <th title="{% trans trimmed %}How the engine reported this model's state: `ready`, `loading` or `unloaded`. That is warmth, not availability — the Routing column beside it is the second question, and a load the engine is still carrying is what the warm gate holds a slot through (#103, #211).{% endtrans %}">{% trans %}Load state{% endtrans %}</th>
+                    <th title="{% trans trimmed %}Whether the router advertises this model and dispatches to it (#99). The server's availability control can hide a model the engine has loaded and is happy to serve; hiding never removes it from the engine.{% endtrans %}">{% trans %}Routing{% endtrans %}</th>
+                    <th title="{% trans trimmed %}The context window the engine publishes for this model. An em dash means it published none, so the router cannot plan a request against a limit it does not know.{% endtrans %}">{% trans %}Context{% endtrans %}</th>
+                    <th title="{% trans trimmed %}What the engine itself says this model can do (#64). An operator's declaration in the next column overrides it, and an em dash means nothing was declared or observed yet.{% endtrans %}">{% trans %}Capabilities{% endtrans %}</th>
+                    <th title="{% trans trimmed %}How this row answers a capability question (#64): what an operator declares here beats what a wire was observed doing, and both beat the engine's own answer in the Capabilities column beside it. An explicit no removes the model from a request that needs that capability; no answer yet only ranks it below one that says yes.{% endtrans %}">{% trans %}Declared / observed{% endtrans %}</th>
+                    <th class="num" title="{% trans trimmed %}Dollars per million prompt tokens and per million completion tokens, as priced for this model on this server. Each cell's own tooltip keeps the exact stored value: rounding the printed money is a display choice, not a re-pricing. An unpriced model reads an em dash, and cost analytics then calls it unpriced rather than free.{% endtrans %}">{% trans %}Cost in / out ($/Mtok){% endtrans %}</th>
+                    <th class="num" title="{% trans trimmed %}The mean of each served request's own rate, written prefill / decode / output. `cold` means the sample gate is not met; `no text` means too few of its replies were long enough to measure generation at all. Neither is a zero — a measured rate prints as a number (#216). The prose above this table states the gates this server used.{% endtrans %}">{% trans hours=speed_hours %}Tok/s avg ({{ hours }} h){% endtrans %}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -723,7 +711,7 @@
                       <td>{{ m.model_id }}</td>
                       <td>
                         {% if m.deleted_at %}
-                          <span class="status status-offline" title="The engine stopped advertising this model; it may come back.">may be available later</span>
+                          <span class="status status-offline" title="{% trans trimmed %}The engine stopped advertising this model; it may come back.{% endtrans %}">{% trans %}may be available later{% endtrans %}</span>
                         {% else %}
                           <span class="status status-{{ m.status.value }}">{{ m.status.value }}</span>
                         {% endif %}
@@ -733,9 +721,9 @@
                         {% if m.deleted_at %}
                           <span class="muted">—</span>
                         {% elif available %}
-                          <span class="status status-online">routable</span>
+                          <span class="status status-online">{% trans %}routable{% endtrans %}</span>
                         {% else %}
-                          <span class="status status-offline" title="Blocked by this server's model availability control ({{ s.model_access_mode.value }}{% if m.model_id in (model_selections.get(s.id) or []) %}; selected{% endif %}). It stays on the engine; toggle its checkbox (or the mode) to re-enable it.">blocked</span>
+                          <span class="status status-offline" title="{% if m.model_id in (model_selections.get(s.id) or []) %}{% trans mode=s.model_access_mode.value %}Blocked by this server's model availability control ({{ mode }}; selected). It stays on the engine; toggle its checkbox (or the mode) to re-enable it.{% endtrans %}{% else %}{% trans mode=s.model_access_mode.value %}Blocked by this server's model availability control ({{ mode }}). It stays on the engine; toggle its checkbox (or the mode) to re-enable it.{% endtrans %}{% endif %}">{% trans %}blocked{% endtrans %}</span>
                         {% endif %}
                       </td>
                       <td>{{ m.context_length if m.context_length else '—' }}</td>
@@ -753,7 +741,7 @@
                 </tbody>
               </table>
             {% else %}
-              <p class="muted">No models discovered yet.</p>
+              <p class="muted">{% trans %}No models discovered yet.{% endtrans %}</p>
             {% endif %}
           {% else %}
             {# #206: a foreign server's model list is reduced to what a grantee needs to send a
@@ -762,13 +750,13 @@
                and priced their engine; `GET /admin/api/v1/models` deliberately withholds them for
                a server the caller does not own (`models_catalog` scopes by `owner_id`), and the
                tombstoned rows are the owner's discovery history rather than a routing option. #}
-            <p class="muted models-cadence">The ids this server offers you, and whether the router will dispatch them. Its load state, context, capabilities, cost and speed are its owner's, and so is its error log (#206).</p>
+            <p class="muted models-cadence">{% trans %}The ids this server offers you, and whether the router will dispatch them. Its load state, context, capabilities, cost and speed are its owner's, and so is its error log (#206).{% endtrans %}</p>
             {% if live_models %}
               <table class="data">
                 <thead>
                   <tr>
-                    <th title="The model id on this engine, as the engine advertises it — not the public id a client pastes, which puts the server's name and a slash in front of it.">Model</th>
-                    <th title="Whether a request carrying this id reaches the engine: `routable`, or `hidden` by the server's own model availability control (#99). A hidden model is still loaded on the engine; only its owner can put it back.">Routing</th>
+                    <th title="{% trans trimmed %}The model id on this engine, as the engine advertises it — not the public id a client pastes, which puts the server's name and a slash in front of it.{% endtrans %}">{% trans %}Model{% endtrans %}</th>
+                    <th title="{% trans trimmed %}Whether a request carrying this id reaches the engine: `routable`, or `hidden` by the server's own model availability control (#99). A hidden model is still loaded on the engine; only its owner can put it back.{% endtrans %}">{% trans %}Routing{% endtrans %}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -778,9 +766,9 @@
                       <td>{{ m.model_id }}</td>
                       <td>
                         {% if available %}
-                          <span class="status status-online">routable</span>
+                          <span class="status status-online">{% trans %}routable{% endtrans %}</span>
                         {% else %}
-                          <span class="status status-offline" title="Hidden by this server's model availability control (#99). The model stays on the engine; only its owner can make it routable.">hidden</span>
+                          <span class="status status-offline" title="{% trans trimmed %}Hidden by this server's model availability control (#99). The model stays on the engine; only its owner can make it routable.{% endtrans %}">{% trans %}hidden{% endtrans %}</span>
                         {% endif %}
                       </td>
                     </tr>
@@ -788,7 +776,7 @@
                 </tbody>
               </table>
             {% else %}
-              <p class="muted">Nothing routable here yet.</p>
+              <p class="muted">{% trans %}Nothing routable here yet.{% endtrans %}</p>
             {% endif %}
           {% endif %}
           {# #125: the failures recently attributed to this server — the evidence behind an
@@ -799,14 +787,14 @@
              how, is their operating picture; a grantee sees the health badge above, not the log. #}
           {% set errs = (server_errors.get(s.id) or []) if owned else [] %}
           {% if errs %}
-            <h3>Recent errors (24h)</h3>
+            <h3>{% trans %}Recent errors (24h){% endtrans %}</h3>
             <table class="data server-errors">
               <thead>
                 <tr>
-                  <th title="When the attempt was logged, in UTC; your browser shows local time once JavaScript runs (#40).">Time</th>
-                  <th title="The model id this failed attempt was attributed to, on this server.">Model</th>
-                  <th title="The HTTP status the attempt ended with. A `0` means the engine never answered at all — a transport failure — rather than a status a client saw (#125).">Status</th>
-                  <th title="Why it failed, in the router's terms (#125): `upstream_5xx` the engine answered 5xx, `upstream_4xx` the engine rejected the request, `transport_error` the engine never answered, `warm_probe_failed` the warm-up probe was aborted because the model load was failing, `other` an abort before dispatch.">Error class</th>
+                  <th title="{% trans trimmed %}When the attempt was logged, in UTC; your browser shows local time once JavaScript runs (#40).{% endtrans %}">{% trans %}Time{% endtrans %}</th>
+                  <th title="{% trans trimmed %}The model id this failed attempt was attributed to, on this server.{% endtrans %}">{% trans %}Model{% endtrans %}</th>
+                  <th title="{% trans trimmed %}The HTTP status the attempt ended with. A `0` means the engine never answered at all — a transport failure — rather than a status a client saw (#125).{% endtrans %}">{% trans %}Status{% endtrans %}</th>
+                  <th title="{% trans trimmed %}Why it failed, in the router's terms (#125): `upstream_5xx` the engine answered 5xx, `upstream_4xx` the engine rejected the request, `transport_error` the engine never answered, `warm_probe_failed` the warm-up probe was aborted because the model load was failing, `other` an abort before dispatch.{% endtrans %}">{% trans %}Error class{% endtrans %}</th>
                 </tr>
               </thead>
               <tbody>
@@ -825,25 +813,25 @@
       </div>
     {% endfor %}
   {% else %}
-    <p class="muted">{{ 'No servers match these filters.' if status != 'all' or enabled != 'all' else 'No live servers.' }}</p>
+    <p class="muted">{{ _('No servers match these filters.') if status != 'all' or enabled != 'all' else _('No live servers.') }}</p>
   {% endif %}
 
   {% if deleted_servers %}
     {# #95: tombstones are collapsed by default — the list is expandable, not deleted. #}
     <details class="deleted-servers">
-      <summary>Deleted servers ({{ deleted_servers | length }})</summary>
+      <summary>{% trans count=deleted_servers | length %}Deleted servers ({{ count }}){% endtrans %}</summary>
       {% for s in deleted_servers %}
         <div class="card server-card server-deleted">
           <div class="server-head">
             {# #207: the label leads and the addressing slug sits beside it, so an operator sees
                "Studio Mac" while the id a client sends stays visible. #88: a tombstone keeps both. #}
-            <strong>{% if s.display_name %}{{ s.display_name }}{% else %}{{ s.name }}{% endif %}</strong>{% if s.display_name %} <span class="muted" title="Public-id prefix: clients address {{ s.name }}/&lt;model&gt;">{{ s.name }}</span>{% endif %} <span class="muted">#{{ s.id }}</span>
-            <span class="status status-offline">deleted</span>
+            <strong>{% if s.display_name %}{{ s.display_name }}{% else %}{{ s.name }}{% endif %}</strong>{% if s.display_name %} <span class="muted" title="{% trans name=s.name %}Public-id prefix: clients address {{ name }}/&lt;model&gt;{% endtrans %}">{{ s.name }}</span>{% endif %} <span class="muted">#{{ s.id }}</span>
+            <span class="status status-offline">{% trans %}deleted{% endtrans %}</span>
             {# #194: a tombstone is still someone's former machine — how the router reached it is
                the owner's detail, so a viewer who does not own it gets the anonymized note only. #}
-            <span class="muted">anonymized{% if user.is_admin or s.owner_id == user.id %} · {{ s.connect_mode.value }}{% endif %}</span>
+            <span class="muted">{% trans %}anonymized{% endtrans %}{% if user.is_admin or s.owner_id == user.id %} · {{ s.connect_mode.value }}{% endif %}</span>
           </div>
-          <p class="muted">Deleted server — its metrics and request history are retained for analytics.</p>
+          <p class="muted">{% trans %}Deleted server — its metrics and request history are retained for analytics.{% endtrans %}</p>
         </div>
       {% endfor %}
     </details>

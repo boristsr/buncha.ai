@@ -217,6 +217,15 @@ NAV_NOUNS: frozenset[str] = frozenset({
     # analytics headers were named against (`Rebuild plunder (ms avg)`) — the words of a name that
     # names a thing must survive; only the pirate around them may move.
     "Branding", "Notifications", "Advanced", "Other", "Account signup",
+    # `servers.html`'s three settings-form section legends (#391): `Identity`, `Connection` and
+    # `Sharing` are the `<legend>`s over the three collapsible halves of a server's settings editor —
+    # what it is called and where it lives, how the router reaches it, and who may use it. They join
+    # `Snippets`/`Options`/`Profiles`/`Accounts` above for that group's standing reason: the page
+    # navigates a long editor by these words, a person clicks the summary they want rather than
+    # reading down the card, and a heading is steerable by the word above it. Unnamed the three
+    # arrived as plain English and the run was refused — single words, which the prose fallback
+    # cannot serve by design, so this is `unhandled` doing its job rather than a judgement call.
+    "Identity", "Connection", "Sharing",
 })
 # Table headings, stat labels and units: the page is quoting a measurement, not speaking. These are
 # the thirteen tiles the maintainer screenshotted on #388, and the reason the old exemption was the
@@ -409,6 +418,15 @@ MEASURE_LABELS: frozenset[str] = frozenset({
     # set` for the same reason `Rebuild cost` was: a substitution *inside* a readout is harder to trust
     # than a flourish bolted round words the reader can still check against the env variable.
     "set, hidden", "not set",
+    # `servers.html`'s model-table column header (#391), on both the owner's table and the foreign
+    # viewer's read-only one, which is why it carries two locations. It names what the column answers
+    # — whether the router will dispatch to this model — and the person scanning a long model list
+    # finds the column by that word, so it keeps its English and wears the header flourish like every
+    # other entry here. It also has to be named rather than left to the fallback for the reason that
+    # started this group's later entries: the cells under it are `routable` / `blocked` / `hidden`,
+    # which are decorated as states, and a header arriving with no decoration at all above decorated
+    # cells is a header row that reads as two kinds of label.
+    "Routing",
 })
 # The verbs on the page's own controls: what a person presses. `#388`'s lesson is that a flourish on a
 # control is noise — "Apply to all on server, arrr" makes the button harder to read, not easier — so
@@ -488,6 +506,15 @@ CONTROL_VERBS: frozenset[str] = frozenset({
     # own ids and keep their own flourish, and the group's entry reaches only an id that is nothing but
     # the word.
     "Reset",
+    # `servers.html`'s register submit (#391): the verb on the form's primary control, joining `Save`
+    # and `Mint`. It cannot take a phrase rule for the reason every other one-word verb here cannot —
+    # `("Register", …)` would reach into the `<summary>` above the very same form, "Register a server",
+    # and into that form's own intro, "…to register with a generated name". Whole-id matching gives the
+    # button its address and leaves both sentences to the word rules and the terminal flourish.
+    #
+    # The neighbouring `("Register one", "Enlist one")` phrase rule is untouched by this: it matches a
+    # two-word phrase, this matches a one-word id, and neither reaches the other's text.
+    "Register",
 })
 # Filter chips and verbs that name a wire state (`active` / `revoked` are the ledger's own words, and
 # #353's follow-up gives them a message context before either of them is translated).
@@ -583,6 +610,52 @@ STATE_WORDS: frozenset[str] = frozenset({
     # arrr` — which is a worse disagreement than the two bare words it replaced, because the reader can
     # no longer tell whether the two chips are the same kind of tag. Two chips in one label speak alike.
     "overridden", "unreadable", "protection off",
+    # `servers.html`'s two status filter chips (#391). `Online` / `Offline` are the group's founding
+    # case — filter chips naming a wire state — and they name the same condition the card's status
+    # `<span>` prints, which is the one id serving both. Unnamed they arrived as English and the run
+    # was refused: single words, so the prose fallback cannot reach them by design.
+    "Online", "Offline",
+    # The operator gate's two chips and the switch's own state label, both from the same two words
+    # (#391): `Enabled` / `Disabled` are the chips that filter on the gate, and the `<span>` inside
+    # the switch button that says which way it currently sits. Naming the pair rather than only the
+    # chips is forced by adjacency in the strictest sense: the chip and the switch are one control
+    # seen from two ends, and a filter row offering `enabled, aye` above a card reading bare `Enabled`
+    # is the page disagreeing with itself about the state it is filtering on.
+    #
+    # These join lowercase `disabled` above rather than replacing it. That entry is the *account*
+    # badge on `users.html`; this one is a *server's* gate, and the engine badge a server table prints
+    # is still Python-side (`DISABLE_LABELS`) and out of the corpus entirely, exactly as the note
+    # beside `disabled` records. Four spellings, three surfaces — the capitalisation is the surface.
+    "Enabled", "Disabled",
+    # The model table's availability readout (#391): `routable` in the live cell, and `blocked` /
+    # `hidden` in the offline one beside it — the latter two the two reasons the same cell is dark,
+    # the server's block list and its allow list. All three are the condition the *row* is in at the
+    # door, which is what this group is for, and all three are named together for the adjacency that
+    # started this group: one column, three mutually exclusive answers, and a reader who must be able
+    # to tell them apart by the decoration alone.
+    #
+    # Naming them is safe in the direction that broke `not here` on the model browser: this page's
+    # column tooltip quotes all three words in backticks — "`routable`, or `hidden` by the server's
+    # own model availability control" — and no rule in `WORDS`/`PHRASES` touches those stems, so the
+    # tooltip keeps printing the bare word the decorated cell prints. That was checked against the
+    # rule list rather than assumed, which is the whole difference between this and `not here`.
+    "routable", "blocked", "hidden",
+    # The tombstone row's owner cell (#391): what the page prints in place of a deleted account's
+    # username. It goes beside `anonymous` above for the reason that entry was placed there — not a
+    # word the database stores, a label the page invents for an *absent subject*, and read as
+    # "what condition is this row in" rather than as prose. A locale that renamed it would break the
+    # page's own explanation of the tombstone, which names the word in the sentence above the table.
+    "anonymized",
+    # The engine-key field's two placeholders (#391): `unchanged` when a credential is stored,
+    # `none set` when it is not. Both were refusals of a kind — `unchanged` was refused outright,
+    # `none set` arrived at `", arrr"` through the prose fallback — and naming both is what puts one
+    # input's two answers in one voice. They go here rather than beside `not set` / `set, hidden`
+    # because those two are table *readouts*, while these two are placeholders, and the group
+    # already decides that shape: `Default` and `unset` are placeholders, and what a blank field
+    # reports is the condition the field is in. `none set`'s decoration therefore changes from the
+    # fallback's to this group's; the entry was never a person's work, and a placeholder pair wearing
+    # two decorations is the worse file to ship.
+    "unchanged", "none set",
 })
 # The language selector's own mode name (#353's follow-up): it is the name of an option, not copy the
 # page is speaking, and rendering it as pirate noise would make "no choice of mine" read as a language
@@ -607,7 +680,13 @@ FORM_LABELS: frozenset[str] = frozenset({
     # `keys_config.html`'s options form (#123): the label above the base-URL box, and above the model
     # `<select>` that picks which id the snippets bake. Both are picked or typed into, so both are
     # steered by like the auth labels, and left unnamed both arrive as a flourish on a field label.
-    "Base URL override for this page", "Model to bake into the snippets",
+    # `servers.html`'s model-availability `<label>` (#391): the one word sitting over the `<select>`
+    # that chooses whether the server's model list is an allow list, a block list or off. It joins
+    # `Base URL override for this page` and the model picker on the client-config page — a word you
+    # are about to pick in, so the English survives and the pirate goes round it. Left unnamed it was
+    # refused, being a single word, and `MEASURE_LABELS` would have been the wrong answer even if it
+    # had not been: the flourish there reads as a quoted figure, and this is a control's label.
+    "Mode",
 })
 
 # Each group's decoration, as (prefix, suffix), and deliberately different per group: a nav item, a

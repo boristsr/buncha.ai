@@ -376,15 +376,16 @@ def test_every_confirmation_that_was_inline_is_now_attribute_markup() -> None:
         # the bare sentence: the name still travels with the question, which is what this guard is for.
         # The other eight sit in templates Phase 1 has not wrapped yet, so they stay literal.
         "keys.html": ["{% trans name=k.name %}Revoke {{ name }}?{% endtrans %}"],
-        "servers.html": ["Rename {{ s.name }} to a new generated name? Clients that address "
-                         "{{ s.name }}/<model> must change it.",
-                         "Delete server {{ s.name }}? Its metrics and history are kept."],
         # #391 wrapped both, so the attributes carry their trans blocks rather than the bare sentences —
         # the same shape `keys.html` above and `users.html` / `virtual.html` below. What the guard asks
-        # is unchanged and still holds: the sign-out question names what it does *not* touch, which is
-        # the judgement an operator mid-rotation needs to see before pressing it. The `trimmed` flag on
-        # the long one is what lets the sentence span source lines inside an attribute without carrying
-        # the line breaks into the message id.
+        # is unchanged and still holds: the rename question names the id a client has to change, and the
+        # delete question names what is *not* destroyed, which is the judgement an operator makes while
+        # their hand is on the button. The server name now reaches each sentence as `%(name)s` rather
+        # than an inline `{{ s.name }}`, which is what lets a locale move it within the sentence at all.
+        "servers.html": ["{% trans name=s.name %}Rename {{ name }} to a new generated name? Clients "
+                         "that address {{ name }}/<model> must change it.{% endtrans %}",
+                         "{% trans name=s.name %}Delete server {{ name }}? Its metrics and history "
+                         "are kept.{% endtrans %}"],
         "settings.html": ["{% trans %}Reset all settings to their environment defaults?{% endtrans %}",
                           "{% trans trimmed %}Sign every browser session out? Your own session ends too. "
                           "Client keys, admin API tokens and tunnel agent connections keep working."

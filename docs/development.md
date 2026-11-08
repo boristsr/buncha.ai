@@ -494,10 +494,10 @@ Four rules that are the design, not details:
   sits below every explicit choice and above `ui_locale`: a pick must not be undone by a header, and
   the default is the thing autodetect replaces for people who never picked.
 
-Out of scope in #353, and each its own follow-up: the remaining templates (**#391**, measured: 17 of the
-20 hold no `{% trans %}` at all, so no catalog in any language can reach them, and the pages a signed-out
-visitor sees are among them), `settings_catalog`'s labels (the reference stays English, being
-operator-facing documentation), the public landing page, flash messages, tooltips, JS-written labels,
+Out of scope in #353, and each its own follow-up: the remaining templates (**#391**, now shipped: all
+20 carry `{% trans %}`/`_()`, measured 0 of 20 holding none — the pages a signed-out visitor sees are
+wrapped with them), `settings_catalog`'s labels (the reference stays English, being
+operator-facing documentation), the flash strings handlers redirect with, JS-written labels,
 `msgctxt`/`pgettext` for words like `active` and `revoked` that
 need a context to be translated well, and any language whose plural rule has more than two forms
 (`sync` refuses such a catalog rather than rendering wrong copy).
