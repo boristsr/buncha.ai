@@ -154,6 +154,10 @@ WORDS: tuple[tuple[str, str], ...] = (
 NAV_NOUNS: frozenset[str] = frozenset({
     "Dashboard", "Servers", "Keys", "Tokens", "Models", "Params", "Virtual", "Analytics",
     "Requests", "Users", "Settings", "Home", "Client Keys", "Profile", "Agent Tokens", "Agent tokens",
+    # The request-log page's title and `<h1>`, both from `requests.html` (#391). Both spellings,
+    # because the title block writes "Request Log" and the heading writes "Request log" — the page
+    # already disagreed with itself, and a locale is not the place to quietly fix copy.
+    "Request Log", "Request log",
 })
 # Table headings, stat labels and units: the page is quoting a measurement, not speaking. These are
 # the thirteen tiles the maintainer screenshotted on #388, and the reason the old exemption was the
@@ -175,6 +179,13 @@ MEASURE_LABELS: frozenset[str] = frozenset({
     # rather than reaching the prose fallback by accident. Same output, different reason: the first is
     # a decision, the second was luck, and luck does not survive the next page.
     "Minted by", "Expired tokens",
+    # The request log's column headers (#391, `requests.html`). Every one of these is how a person
+    # finds the row they are reading: `Pin`, `User`, `Key` are single words, so the fallback could not
+    # have reached them at all, but the multi-word ones here (`Wait (ms)`, `Decode tok/s`) *were*
+    # already coming out of the fallback as `", arrr"` — the same bytes, arrived at by luck. Naming
+    # them is what makes the next page's review a review rather than a coincidence.
+    "Client IP", "Key", "User", "Wait (ms)", "Load wait (ms)", "TTFT (ms)", "Total (ms)",
+    "Cached / Uncached in", "Prefill tok/s", "Decode tok/s", "Pin", "Pin flip", "Model state",
 })
 # Filter chips and verbs that name a wire state (`active` / `revoked` are the ledger's own words, and
 # #353's follow-up gives them a message context before either of them is translated).
@@ -185,6 +196,12 @@ MEASURE_LABELS: frozenset[str] = frozenset({
 # much, a status says what condition the row is in.
 STATE_WORDS: frozenset[str] = frozenset({
     "All", "Active", "Revoked", "Revoke", "Config", "active", "retired", "expired",
+    # `anonymous` and `router work` are what the request log's Key and User columns print when there
+    # is no credential behind the row (#208) or no client at all (#334) (#391). They are not the
+    # database's words — they are labels the page invents for an absent subject — but they behave like
+    # the states here: a person reads them as *what condition this row is in*, not as prose. `Key` and
+    # `User` name the column; these name the case.
+    "anonymous", "router work",
 })
 # The language selector's own mode name (#353's follow-up): it is the name of an option, not copy the
 # page is speaking, and rendering it as pirate noise would make "no choice of mine" read as a language
