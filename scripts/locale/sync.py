@@ -51,7 +51,7 @@ def _fill_identity(catalog: Catalog, *, reauthor: bool = False) -> int:
     """
     filled = 0
     for message in catalog:
-        if not message.id or (message.string and not message.fuzzy and not reauthor):
+        if not message.id or (i18n.is_translated(message) and not reauthor):
             continue
         message.flags.discard("fuzzy")
         message.string = message.id

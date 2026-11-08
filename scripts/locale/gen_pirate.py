@@ -53,6 +53,8 @@ from collections.abc import Iterable
 
 from babel.messages.catalog import Catalog
 
+from llm_router import i18n
+
 # What the committed catalog's header says about its own origin, so nobody hand-edits a file that the
 # next extraction will overwrite — the same "generated, edit the source" marker used elsewhere in this
 # repo (`settings_catalog.REFERENCE_MARKER` in `docs/settings.md`). Each line carries its own `#`:
@@ -413,7 +415,7 @@ def fill(catalog: Catalog, *, reauthor: bool = False) -> int:
     """
     filled = 0
     for message in catalog:
-        if not message.id or (message.string and not message.fuzzy and not reauthor):
+        if not message.id or (i18n.is_translated(message) and not reauthor):
             continue
         message.flags.discard("fuzzy")
         if isinstance(message.id, tuple):
@@ -441,7 +443,7 @@ def unhandled(catalog: Catalog) -> tuple[str, ...]:
     """
     silent: list[str] = []
     for message in catalog:
-        if not message.id or message.fuzzy or not message.string:
+        if not message.id or not i18n.is_translated(message):
             continue
         if isinstance(message.id, tuple):
             forms = message.string if isinstance(message.string, tuple) else (message.string,)

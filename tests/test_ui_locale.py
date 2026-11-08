@@ -638,6 +638,75 @@ def test_ngettext_picks_the_form_the_count_asked_for(tmp_path, monkeypatch):
         i18n.reset_catalog_cache()
 
 
+def test_a_plural_entry_nobody_translated_is_counted_blank_not_complete(tmp_path, monkeypatch):
+    """A plural form is only translated if the form the render will *pick* has text in it.
+
+    Babel hands a plural entry nobody has written yet the string `("", "")`, and a tuple of two empty
+    strings is **truthy** — so `bool(message.string)` called it settled in five places at once: the
+    generator skipped it as someone's finished work, coverage counted it, and the page got a hole in
+    the middle of a sentence (`…last  arrr.`) from a catalog printing 100 %. This is the shape the
+    corpus's first `{% pluralize %}` site (#391, `requests.html`) exposed, and the guard is written
+    against a hand-authored `.po` because that is the same file a real translator would leave behind.
+    """
+    monkeypatch.setattr(i18n, "LOCALE_DIR", tmp_path)
+    path = tmp_path / "pir" / i18n.CATALOG_FILENAME
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        'msgid ""\nmsgstr ""\n'
+        '"MIME-Version: 1.0\\n"\n'
+        '"Content-Type: text/plain; charset=utf-8\\n"\n'
+        '"Plural-Forms: nplurals=2; plural=(n != 1);\\n"\n'
+        '\nmsgid "last %(n)s hour"\n'
+        'msgid_plural "last %(n)s hours"\n'
+        'msgstr[0] ""\n'
+        'msgstr[1] ""\n'
+        '\nmsgid "Server"\nmsgstr "Ship, arrr"\n',
+        encoding="utf-8",
+    )
+    # The entry extraction just added is *not* translated, even though Babel's own object says
+    # otherwise — which is the whole bug, pinned at the level the report is generated from.
+    report = i18n.coverage("pir")
+    assert report.total == 2
+    assert report.translated == 1
+    assert report.untranslated == ("last %(n)s hour",)
+    with path.open("rb") as handle:
+        blank = read_po(handle, locale="pir").get(("last %(n)s hour", "last %(n)s hours"))
+    assert not i18n.is_translated(blank), "Babel's own object calls the blank pair translated; that is the bug"
+    # And the render falls back to English rather than serving the blank form: an incomplete locale
+    # is an English page plus a report, never a page with a hole punched in it.
+    i18n.reset_catalog_cache()
+    token = i18n.current_locale.set("pir")
+    try:
+        assert i18n.ngettext("last %(n)s hour", "last %(n)s hours", 1) == "last %(n)s hour"
+        assert i18n.ngettext("last %(n)s hour", "last %(n)s hours", 24) == "last %(n)s hours"
+        # The sibling that *was* translated still translates.
+        assert i18n.gettext("Server") == "Ship, arrr"
+    finally:
+        i18n.current_locale.reset(token)
+        i18n.reset_catalog_cache()
+
+
+def test_a_new_plural_reaches_the_generator_on_a_plain_fill():
+    """A plain fill — no `--reauthor` — must reach a plural extraction added since the last run.
+
+    `--reauthor` exists for entries a *person* settled, and an empty one is nobody's work, so the
+    generator skipping it was not the settle-protection working as designed: it was the truthy
+    `("", "")` read as finished. A new string has to be flavoured by the ordinary run, or every
+    wrapped page ships a hole until someone remembers to pass the flag.
+    """
+    pot = Catalog(locale="en")
+    pot.add(("last %(n)s hour", "last %(n)s hours"), locations=[("requests.html", 40)])
+    merged = Catalog(locale="pir")
+    merged.update(pot)
+    fresh = merged.get(("last %(n)s hour", "last %(n)s hours"))
+    assert fresh.string == ("", ""), "Babel changed the shape this guard is written against"
+    assert gen_pirate.fill(merged) == 1
+    after = merged.get(("last %(n)s hour", "last %(n)s hours"))
+    assert after.string[0] and after.string[1], after.string
+    assert all(form != source for form, source in zip(after.string, fresh.id, strict=True))
+    assert gen_pirate.unhandled(merged) == ()
+
+
 def test_the_pipeline_refuses_a_locale_whose_plural_rule_it_cannot_honour(tmp_path):
     """Three forms is Russian's or Arabic's rule, and `ngettext` here has only two to choose from.
 

@@ -146,6 +146,29 @@ class Coverage:
 _catalogs: dict[str, Strings] = {}
 
 
+def is_translated(message: Any) -> bool:
+    """Whether one catalog entry carries text in **every form the render would ask it for**.
+
+    One question, five askers: `load_catalog` and `coverage` here, and `scripts/locale/sync.py`'s
+    identity filler and `scripts/locale/gen_pirate.py`'s `fill` / `unhandled` at authoring time. They
+    each wrote their own `bool(message.string)`, and for the corpus's first plural site that shared
+    test was wrong in the one direction that hides itself: Babel hands a message id nobody has
+    translated yet the string `("", "")`, and **a tuple of two empty strings is truthy**. The entry
+    then read as translated, `fill` left it alone as someone's settled work, `coverage` counted it and
+    printed 100 %, and `ngettext` served whichever empty form the count selected — a hole punched in
+    the middle of a sentence on a page whose metrics said nothing was left to do.
+
+    So the test is on the forms, not on the container: a plural entry needs text in **both**, because
+    `ngettext` picks a form by count and has no way to notice the chosen one is blank. `fuzzy` is
+    here for the same reason the render ignores it — it is Babel's note that a person still has to
+    confirm the guess. Whitespace counts as empty: `" "` is the same hole wearing a space.
+    """
+    if message.fuzzy:
+        return False
+    forms = message.string if isinstance(message.string, tuple) else (message.string,)
+    return all(form and str(form).strip() for form in forms)
+
+
 def _msgid_text(msgid: str | tuple[str, str]) -> str:
     """A catalog key's singular text — the string `gettext` is called with.
 
@@ -189,7 +212,7 @@ def load_catalog(locale: str) -> Strings:
         for message in catalog:
             if not message.id:
                 continue
-            if message.fuzzy or not message.string:
+            if not is_translated(message):
                 untranslated.append(_msgid_text(message.id))
                 continue
             if isinstance(message.id, tuple):
@@ -401,7 +424,7 @@ def coverage(locale: str) -> Coverage:
         if not message.id:
             continue
         total += 1
-        if message.fuzzy or not message.string:
+        if not is_translated(message):
             untranslated.append(_msgid_text(message.id))
         else:
             translated += 1
