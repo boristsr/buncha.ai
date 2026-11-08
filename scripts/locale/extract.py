@@ -7,8 +7,17 @@ that renders translated text the pot does not contain is therefore a bug the tes
 directions: an id in a catalog that no template asks for, and an id a template asks for that no
 catalog holds.
 
-The `.pot` is a build artifact of this script rather than a hand-written file, and it is committed so
-that a reviewer can read the corpus of English copy in one file and diff it.
+The `.pot` this script writes is a **local build artifact**: `.gitignore` carries `*.pot`, and
+`git ls-files` confirms `locale/messages.pot` has never been tracked (#392). It is the pot only — a
+staging file `sync` merges each locale into — and nothing reads it at runtime or in the tests, where
+the drift guard re-extracts rather than trusting a written-down copy.
+
+The corpus a reviewer reads and diffs is committed, and it is `locale/en/messages.po`: English is the
+source language, so every entry there is the message id as both msgid and msgstr, with the template
+and line the id came from beside it. That is one file holding the same English copy the `.pot` holds,
+kept honest by the same both-directions guard, so a second generated file would add a way to be stale
+without adding anything to read. The two locale catalogs are committed for a different reason again —
+they are authored work.
 """
 from __future__ import annotations
 

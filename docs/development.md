@@ -142,7 +142,8 @@ pyproject.toml                 # uv workspace root (members: packages/router, pa
 packages/
   router/  src/llm_router/     # the router application (importable as llm_router)
     alembic/                   #   migrations (alembic.ini lives in packages/router/)
-    locale/                    #   message catalogs: messages.pot + <lang>/messages.po (#353)
+    locale/                    #   committed catalogs, one <lang>/messages.po each (#353); the
+                               #   messages.pot sync writes here is a local artifact, not tracked
     templates/                 #   Jinja2 templates; the translatable corpus for extraction
   agent/   src/llm_agent/      # the tunnel agent (importable as llm_agent)
   mcp/     src/llm_router_mcp/ # MCP server wrapping the admin API as agent tools
@@ -438,7 +439,7 @@ measured number rather than a claim.
 | Piece | What it is |
 |---|---|
 | `packages/router/src/llm_router/i18n.py` | The runtime half: the locale chain, catalog loading, `gettext`/`ngettext`, coverage |
-| `packages/router/src/llm_router/locale/` | `messages.pot` plus one `messages.po` per language — committed, because a catalog is authored work |
+| `packages/router/src/llm_router/locale/` | One `messages.po` per language — committed, because a catalog is authored work. The `messages.pot` `sync` writes alongside them is a local build artifact: `*.pot` is ignored and it has never been tracked, and the English catalog is the committed corpus a reviewer diffs, holding every message id as both msgid and msgstr (#392) |
 | `babel.cfg` (repo root) | What extraction reads: the wrapped templates only |
 | `scripts/locale/` | `extract.py` (the corpus walk), `sync.py` (merge, fill, coverage), and the Pirate catalog author `gen_pirate.py` |
 | `templates/base.html` + `admin/web.py:switch_locale` | Where the language switch lives: the top bar, on every page including the ones a stranger sees. It writes this browser's `lr_locale` cookie and, for a signed-in visitor, `User.locale` too; the Profile page's form writes the same pair (#353's follow-up, comment 10979) |
