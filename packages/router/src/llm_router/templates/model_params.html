@@ -1,22 +1,19 @@
 {% extends "base.html" %}
-{% block title %}Model Params — LLM Router{% endblock %}
+{% block title %}{% trans %}Model Params{% endtrans %} — LLM Router{% endblock %}
 {% block content %}
-  <h1>Model Params</h1>
+  <h1>{% trans %}Model Params{% endtrans %}</h1>
   <p class="muted">
-    Optional per-model generation defaults, one field per knob (#152). A value you type becomes that
-    model's default for requests that leave the field unset — what your client sends always wins
-    (#150). A blank field shows the grey <em>Default</em> placeholder, and the router injects
-    <em>nothing</em> for it.
+    {% trans trimmed %}Optional per-model generation defaults, one field per knob (#152). A value you type becomes that model's default for requests that leave the field unset — what your client sends always wins (#150). A blank field shows the grey <em>Default</em> placeholder, and the router injects <em>nothing</em> for it.{% endtrans %}
   </p>
   <p class="muted">
-    A health check never rewrites stored defaults, so they survive re-discovery. Extras with no field of
-    their own, such as <code>chat_template_kwargs</code>, go in <em>Custom fields</em>. The fields that
-    define the request itself (<code>model</code>, <code>messages</code>, <code>input</code>,
-    <code>prompt</code>, <code>stream</code>, <code>previous_response_id</code>) cannot carry a default.
+    {% trans trimmed %}A health check never rewrites stored defaults, so they survive re-discovery. Extras with no field of their own, such as <code>chat_template_kwargs</code>, go in <em>Custom fields</em>. The fields that define the request itself (<code>model</code>, <code>messages</code>, <code>input</code>, <code>prompt</code>, <code>stream</code>, <code>previous_response_id</code>) cannot carry a default.{% endtrans %}
   </p>
 
   {% if server_filter %}
-    <p class="muted">Filtered to one server — <a href="/model-params">show all servers</a>.</p>
+    {# #391: the anchor stays inside the message rather than being split out. Its position is part of
+       the sentence, and gen_pirate already holds `<a href>` aside byte-for-byte, so a locale gets the
+       whole thought and the link keeps its target. #}
+    <p class="muted">{% trans %}Filtered to one server — <a href="/model-params">show all servers</a>.{% endtrans %}</p>
   {% endif %}
 
   {% if groups %}
@@ -44,39 +41,39 @@
                 <label>
                   <span class="params-label">{{ f.label }}
                     <button type="button" class="tip" tabindex="-1" data-tip="{{ f.hint }}"
-                            title="{{ f.hint }}" aria-label="More about {{ f.key }}">?</button>
+                            title="{{ f.hint }}" aria-label="{% trans key=f.key %}More about {{ key }}{% endtrans %}">?</button>
                   </span>
                   <input type="text" name="f_{{ f.key }}" inputmode="{{ f.inputmode() }}"
-                         maxlength="32" autocomplete="off" placeholder="Default"
+                         maxlength="32" autocomplete="off" placeholder="{{ _('Default') }}"
                          value="{{ m['values'].get(f.key, '') }}">
                 </label>
               {% endfor %}
             </fieldset>
             <details class="settings-subsection params-advanced">
-              <summary>Custom fields <span class="muted substate">(engine extras, JSON)</span></summary>
+              <summary>{% trans %}Custom fields{% endtrans %} <span class="muted substate">({% trans %}engine extras, JSON{% endtrans %})</span></summary>
               <textarea name="params_extra" rows="3" class="params-json"
                         placeholder='{"chat_template_kwargs": {"enable_thinking": false}}'>{{ m.extra_json }}</textarea>
             </details>
             <div class="form-actions">
-              <button type="submit">Save</button>
+              <button type="submit">{% trans %}Save{% endtrans %}</button>
             </div>
           </form>
           {% if group.models | length > 1 %}
             <div class="form-actions params-actions">
               <form method="post" action="/model-params/{{ m.row.id }}/copy" class="inline-form">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                <select name="copy_from" aria-label="Copy params into {{ m.row.model_id }} from another model on {{ group.server.name }}">
+                <select name="copy_from" aria-label="{% trans model=m.row.model_id, server=group.server.name %}Copy params into {{ model }} from another model on {{ server }}{% endtrans %}">
                   {% for o in group.models if o.row.id != m.row.id %}
                     <option value="{{ o.row.id }}">{{ o.row.model_id }}</option>
                   {% endfor %}
                 </select>
                 <button type="submit" class="btn-secondary"
-                        title="Replace these fields with another model's stored params.">Copy from</button>
+                        title="{{ _('Replace these fields with another model\'s stored params.') }}">{% trans %}Copy from{% endtrans %}</button>
               </form>
               <form method="post" action="/model-params/{{ m.row.id }}/apply">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                 <button type="submit" class="btn-secondary"
-                        title="Write these saved params into every other model on {{ group.server.name }}.">Apply to all on server</button>
+                        title="{% trans server=group.server.name %}Write these saved params into every other model on {{ server }}.{% endtrans %}">{% trans %}Apply to all on server{% endtrans %}</button>
               </form>
             </div>
           {% endif %}
@@ -85,8 +82,7 @@
     {% endfor %}
   {% else %}
     <p class="muted">
-      No models yet. A model appears here once its server's first health check has listed it, and its row
-      stays editable while that server is offline.
+      {% trans trimmed %}No models yet. A model appears here once its server's first health check has listed it, and its row stays editable while that server is offline.{% endtrans %}
     </p>
   {% endif %}
 

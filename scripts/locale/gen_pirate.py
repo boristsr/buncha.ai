@@ -158,6 +158,11 @@ NAV_NOUNS: frozenset[str] = frozenset({
     # because the title block writes "Request Log" and the heading writes "Request log" — the page
     # already disagreed with itself, and a locale is not the place to quietly fix copy.
     "Request Log", "Request log", "Edit history",
+    # `Model Params` is that page's title and `<h1>` too (#391, `model_params.html`). `Custom fields`
+    # is a `<summary>` on the same page: a heading you *click* to open the engine-extras box, so it is
+    # steered by like a nav item rather than read like a sentence, and left unnamed it arrives as
+    # "Custom fields, arrr" — noise on a control.
+    "Model Params", "Custom fields",
 })
 # Table headings, stat labels and units: the page is quoting a measurement, not speaking. These are
 # the thirteen tiles the maintainer screenshotted on #388, and the reason the old exemption was the
@@ -194,6 +199,25 @@ MEASURE_LABELS: frozenset[str] = frozenset({
     # already coming out of the fallback with this decoration, and naming them here says so: the
     # decoration is what a column header gets, not an accident of where the words fell.
     "When", "Who", "How it arrived", "What changed",
+    # `engine extras, JSON` is the parenthetical over `model_params.html`'s custom-fields box (#391,
+    # #152): a caption naming what the JSON in that box is for. It was already arriving at this
+    # decoration through the prose fallback, and naming it here says the decoration is what a caption
+    # gets rather than where the words happened to fall.
+    "engine extras, JSON",
+})
+# The verbs on the page's own controls: what a person presses. `#388`'s lesson is that a flourish on a
+# control is noise — "Apply to all on server, arrr" makes the button harder to read, not easier — so
+# this group's decoration is an *address*, which keeps the instruction intact.
+#
+# These entries could not take a phrase rule, and the reason is worth keeping: the rules below are
+# substring matches applied to every stretch of plain text, so a single-word entry rewrites any longer
+# message that happens to contain it. `Save language` is already a phrase rule; adding a phrase rule for
+# `Save` produced `Save it, matey tongue` with the rule listed before it, and `Save it, matey yer tongue`
+# with it listed after — because the two-word rule's own output still contains the word the one-word
+# rule hunts for. Order cannot fix a collision like that. A `KEEP_ENGLISH` group matches the whole
+# message id, so a control verb listed here is flavoured only when it is the entire label.
+CONTROL_VERBS: frozenset[str] = frozenset({
+    "Save", "Copy from", "Apply to all on server",
 })
 # Filter chips and verbs that name a wire state (`active` / `revoked` are the ledger's own words, and
 # #353's follow-up gives them a message context before either of them is translated).
@@ -204,6 +228,14 @@ MEASURE_LABELS: frozenset[str] = frozenset({
 # much, a status says what condition the row is in.
 STATE_WORDS: frozenset[str] = frozenset({
     "All", "Active", "Revoked", "Revoke", "Config", "active", "retired", "expired",
+    # `Default` is the grey placeholder every blank field on `model_params.html` shows (#391, #152),
+    # and it belongs here rather than among the controls below for one reason: the page's own intro
+    # names the word — "A blank field shows the grey <em>Default</em> placeholder" — and that prose is
+    # one message whose `<em>` text goes through the *word* rules, not through any whole-string table.
+    # Renaming the placeholder would therefore leave the page pointing at a word its own field no
+    # longer prints. Keeping the word does not cost anything either: what the placeholder reports is
+    # exactly what this group is for — the condition the field is in.
+    "Default",
     # `anonymous` and `router work` are what the request log's Key and User columns print when there
     # is no credential behind the row (#208) or no client at all (#334) (#391). They are not the
     # database's words — they are labels the page invents for an absent subject — but they behave like
@@ -232,8 +264,8 @@ AUTH_FIELDS: frozenset[str] = frozenset({
 })
 
 # Each group's decoration, as (prefix, suffix), and deliberately different per group: a nav item, a
-# column header and a filter chip stay distinguishable from one another *in Pirate too*, so a reader
-# never has to work out which kind of label they are looking at in a language they are only half
+# column header, a filter chip and a button stay distinguishable from one another *in Pirate too*, so a
+# reader never has to work out which kind of label they are looking at in a language they are only half
 # reading. `YE_OLDE` is the maintainer's own example. Groups do not overlap; if one ever did, the
 # earliest row below would win.
 #
@@ -244,16 +276,23 @@ AUTH_FIELDS: frozenset[str] = frozenset({
 # rules, and falls through to the prose flourish when none of them reach it. A **verb on a control**
 # belongs to neither: it gets a phrase rule that keeps the verb and moves the article, because
 # "Update password, arrr" is noise on a button where "Update yer password" is still an instruction.
-# Getting this wrong is not caught by `unhandled`, which only refuses an entry identical to English —
-# it is caught by reading the generated catalog, which is now a step of wrapping a page.
+# That last half of the rule has an exception this file could only discover by trying: a verb that is a
+# **single word** cannot take a phrase rule at all, since a one-word rule rewrites every longer message
+# containing it (see `CONTROL_VERBS`). Such a verb is instead named in that group, and the group's
+# decoration is the address `", matey"` — an instruction being given, not a sentence being flavoured.
+# Getting any of this wrong is not caught by `unhandled`, which only refuses an entry identical to
+# English — it is caught by reading the generated catalog, which is now a step of wrapping a page.
 _KEEP_STYLE: dict[frozenset[str], tuple[str, str]] = {
     NAV_NOUNS: ("Ye Olde ", ""),
     MEASURE_LABELS: ("", ", arrr"),
     STATE_WORDS: ("", ", aye"),
     LANGUAGE_MODES: ("", ", aye"),
     AUTH_FIELDS: ("Yer ", ""),
+    CONTROL_VERBS: ("", ", matey"),
 }
-KEEP_ENGLISH: frozenset[str] = NAV_NOUNS | MEASURE_LABELS | STATE_WORDS | LANGUAGE_MODES | AUTH_FIELDS
+KEEP_ENGLISH: frozenset[str] = (
+    NAV_NOUNS | MEASURE_LABELS | STATE_WORDS | LANGUAGE_MODES | AUTH_FIELDS | CONTROL_VERBS
+)
 
 # The two things in a message id that must come back byte-identical: gettext interpolation and HTML.
 # The pattern is a capturing group so `split` hands the tokens back to us instead of discarding them:

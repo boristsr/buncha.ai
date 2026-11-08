@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: llm-router 0.1.0\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-11-09 00:23+1100\n"
+"POT-Creation-Date: 2026-11-09 00:43+1100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: pir\n"
@@ -686,6 +686,99 @@ msgid ""
 msgstr ""
 "No ship? <a href=\"/signup\">Join the crew wi' an invite code</a> from an "
 "admin, arrr."
+
+#: packages/router/src/llm_router/templates/model_params.html:2
+#: packages/router/src/llm_router/templates/model_params.html:4
+msgid "Model Params"
+msgstr "Ye Olde Model Params"
+
+#: packages/router/src/llm_router/templates/model_params.html:6
+msgid ""
+"Optional per-model generation defaults, one field per knob (#152). A value "
+"you type becomes that model's default for requests that leave the field "
+"unset — what your client sends always wins (#150). A blank field shows the "
+"grey <em>Default</em> placeholder, and the router injects <em>nothing</em> "
+"for it."
+msgstr ""
+"Optional per-model generation defaults, one field per knob (#152). A value "
+"ye type becomes dat model's default fer requests dat leave the field unset "
+"— what yer client sends always wins (#150). A blank field shows the grey "
+"<em>Default</em> placeholder, and the router injects <em>nothing</em> fer "
+"it, arrr."
+
+#: packages/router/src/llm_router/templates/model_params.html:9
+msgid ""
+"A health check never rewrites stored defaults, so they survive re-"
+"discovery. Extras with no field of their own, such as "
+"<code>chat_template_kwargs</code>, go in <em>Custom fields</em>. The fields"
+" that define the request itself (<code>model</code>, <code>messages</code>,"
+" <code>input</code>, <code>prompt</code>, <code>stream</code>, "
+"<code>previous_response_id</code>) cannot carry a default."
+msgstr ""
+"A health check ne'er rewrites stored defaults, so they survive re-"
+"discovery. Extras wi' no field of their own, such as "
+"<code>chat_template_kwargs</code>, go in <em>Custom fields</em>. The fields"
+" dat define the request itself (<code>model</code>, <code>messages</code>, "
+"<code>input</code>, <code>prompt</code>, <code>stream</code>, "
+"<code>previous_response_id</code>) cannot carry a default, arrr."
+
+#: packages/router/src/llm_router/templates/model_params.html:16
+msgid "Filtered to one server — <a href=\"/model-params\">show all servers</a>."
+msgstr ""
+"Filtered to one server — <a href=\"/model-params\">show all servers</a>, "
+"arrr."
+
+#: packages/router/src/llm_router/templates/model_params.html:44
+#, python-format
+msgid "More about %(key)s"
+msgstr "More about %(key)s, arrr"
+
+#: packages/router/src/llm_router/templates/model_params.html:47
+msgid "Default"
+msgstr "Default, aye"
+
+#: packages/router/src/llm_router/templates/model_params.html:53
+msgid "Custom fields"
+msgstr "Ye Olde Custom fields"
+
+#: packages/router/src/llm_router/templates/model_params.html:53
+msgid "engine extras, JSON"
+msgstr "engine extras, JSON, arrr"
+
+#: packages/router/src/llm_router/templates/model_params.html:58
+msgid "Save"
+msgstr "Save, matey"
+
+#: packages/router/src/llm_router/templates/model_params.html:65
+#, python-format
+msgid "Copy params into %(model)s from another model on %(server)s"
+msgstr "Copy params into %(model)s from another model on %(server)s, arrr"
+
+#: packages/router/src/llm_router/templates/model_params.html:71
+msgid "Replace these fields with another model's stored params."
+msgstr "Replace these fields wi' another model's stored params, arrr."
+
+#: packages/router/src/llm_router/templates/model_params.html:71
+msgid "Copy from"
+msgstr "Copy from, matey"
+
+#: packages/router/src/llm_router/templates/model_params.html:76
+#, python-format
+msgid "Write these saved params into every other model on %(server)s."
+msgstr "Write these saved params into every other model on %(server)s, arrr."
+
+#: packages/router/src/llm_router/templates/model_params.html:76
+msgid "Apply to all on server"
+msgstr "Apply to all on server, matey"
+
+#: packages/router/src/llm_router/templates/model_params.html:85
+msgid ""
+"No models yet. A model appears here once its server's first health check "
+"has listed it, and its row stays editable while that server is offline."
+msgstr ""
+"No models yet. A model appears here once its server's first health check "
+"has listed it, and its row stays editable while dat server be offline, "
+"arrr."
 
 #: packages/router/src/llm_router/templates/profile.html:2
 #: packages/router/src/llm_router/templates/profile.html:4

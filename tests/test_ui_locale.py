@@ -828,6 +828,8 @@ def test_no_pirate_entry_is_silently_english(tmp_path):
         assert pairs[entry] == f"{entry}, aye", entry
     for entry in gen_pirate.AUTH_FIELDS:
         assert pairs[entry] == f"Yer {entry}", entry
+    for entry in gen_pirate.CONTROL_VERBS:
+        assert pairs[entry] == f"{entry}, matey", entry
     # And the file in the repo is what the generator produces today: a stale or hand-tuned catalog is
     # a diff away from this assertion rather than a surprise on someone's next sync. A catalog left
     # behind by an earlier rule set needs `sync --reauthor`, since `fill` protects settled entries by
