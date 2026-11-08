@@ -117,7 +117,12 @@ REVIEW_BUDGETS: dict[str, int] = {
     # card; nothing was shortened to fit.
     "/model-params": 139 * KB,
     "/model-costs": 56 * KB,
-    "/settings": 192 * KB,  # #353: one more control on the Branding card — `ui_locale`, a select whose
+    "/settings": 200 * KB,  # #390 adds the Notifications card's *Send a test*: the button, the form it
+    # posts through, the sentence naming its four answers, the warning line a mis-pointed Gotify URL
+    # earns, and a longer tooltip on `notify_gotify_url` saying why a trailing fragment delivers
+    # nothing. 198,272 bytes with all of that on the fixture, against the 192 KB this line used to
+    # carry. The growth is the affordance and the copy that explains it, which is what the ticket asked
+    # for, and nothing was shortened to fit. #353: one more control on the Branding card — `ui_locale`, a select whose
     # options are the languages this build ships catalogs for, its tooltip, and the sentence saying what
     # outranks this default (the account's own choice, then `?lang=`). 175,104 bytes at #352, 177,204
     # after that card, 179,353 here, 182,095 after #344's `model_evict_shadow_enabled` on the residency

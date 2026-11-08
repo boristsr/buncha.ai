@@ -406,6 +406,37 @@
          numbers gone the card no longer needs its own nested collapse (#144), so they render here
          in the card's own table. #}
       {{ settings_table(notify_setup) }}
+
+      {# #390: the affordance whose absence is why this card was a channel nobody could check.
+         Gotify's own application screen displays the address of its *web page*
+         (`https://host/#/applications`). That shape saves cleanly — the write's guard (#325)
+         checks the shape that would leak the app token, not the one that would arrive — and then
+         every notification dies as a 404 in a log nobody reads. A mis-pointed channel looked
+         exactly like a configured one. The warning is here rather than only in the flash because
+         the flash is gone on the next page load and the URL is still wrong. #}
+      {% if notify_gotify_problems %}
+        <p class="flash flash-warn" role="status">
+          <strong>Alerts are not reaching this address.</strong>
+          {{ notify_gotify_problems | join(' ') }}
+        </p>
+      {% endif %}
+
+      {# #390: outside the settings form like the other action forms below — a nested <form> is
+         invalid HTML — and reached with `form=` so it still sits on this card, where the fields it
+         is testing live. Deliberately a POST of nothing but the CSRF token: the probe reads the
+         saved configuration, so pressing it cannot change anything, which is what makes it safe to
+         press while someone's alerts are mid-flight. #}
+      <button type="submit" class="btn" form="notify-test-form">Send a test notification</button>
+      <p class="muted">
+        Asks every provider — <code>log</code> and Gotify — to take one probe event now, and reports
+        each one back: <em>sent</em>, <em>skipped</em> with the reason it would not have reached
+        anyone (no URL, no app token), <em>disabled</em> by the master switch or by name, or
+        <em>failed</em> with the answer it got. It goes to the providers directly rather than through
+        the bus, so a full queue or the storm guard cannot swallow the answer (#390) — which also
+        means it is not a rehearsal of a real alert: it does not wait for an event, and it does not
+        check the per-event switches, only that the channel itself carries traffic. Press it after
+        every change to the URL or the token.
+      </p>
     </section>
 
     {# #205: the routing/system knobs are grouped by what they govern. The old single
@@ -541,6 +572,12 @@
      reaches for this button mid-rotation needs to know inference keeps running. #}
   <form method="post" id="signout-form" action="/settings/session-epoch" class="inline"
         data-confirm="Sign every browser session out? Your own session ends too. Client keys, admin API tokens and tunnel agent connections keep working.">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  </form>
+
+  {# #390: the Notifications card's *Send a test*. No confirm: nothing here writes or deletes, and
+     the one thing an operator wants to know is whether their alerts arrive. #}
+  <form method="post" id="notify-test-form" action="/settings/notify/test" class="inline">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   </form>
 

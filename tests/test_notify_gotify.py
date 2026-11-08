@@ -10,6 +10,13 @@ bus and skips an event with one named line while either half is empty, which is 
 per-type enable flags and a server-name allowlist for server-scoped events, while events
 without a server binding (spikes, signups) and future catalog entries pass by default.
 Gotify failures stay contained in the provider, like every other #110 isolation rule.
+
+#390 added the two halves an operator can act on. `gotify_url_problems` names the URL shapes that
+save cleanly and deliver nothing — above all `https://host/#/applications`, the address Gotify's own
+application screen shows, which #325's write-time guard does not refuse because that guard asks about
+the token reaching the log, not about the request arriving. `GotifyProvider.probe` states the same
+skip reasons `send` acts on, so the Settings page's *Send a test* can report `skipped` for a channel
+that would never have dialled, instead of reading `send`'s silent log-and-return as a success.
 """
 from __future__ import annotations
 
@@ -39,6 +46,8 @@ from llm_router.notify import (
 )
 from llm_router.notify.providers import (
     GotifyProvider,
+    gotify_setup,
+    gotify_url_problems,
     maybe_register_gotify,
     reset_gotify_skip_log,
 )
@@ -527,3 +536,94 @@ def test_the_token_is_never_printed_on_a_successful_send(monkeypatch):
         # Deliberately not restored to INFO/NOTSET: WARNING is the state the router runs with, and
         # leaving it here keeps a credential-shaped test value from reaching the report stream.
         logger.setLevel(logging.WARNING)
+
+
+# --------------------------------------------------------------------------- #390: the URL that saves and delivers nothing
+def test_the_address_gotify_shows_its_operator_is_named_rather_than_saved_quietly():
+    """The measurement that opened the ticket: Gotify's application screen displays the address of
+    the application's **web page**, `https://host/#/applications`, and pasting it saves cleanly.
+
+    #325's write-time guard is not in the way, because it asks a different question — whether the app
+    token could reach the request-line log — so the shape that arrives is unguarded. A fragment is
+    not a path: appending `/message` leaves the request at the web root, so every notification ends
+    as `Gotify answered 404 Not Found for https://host/`. The refusal is not the fix (the operator's
+    address is theirs to fix), so this is the reporting half, and it has to name the address that
+    *would* deliver rather than describe the problem in the abstract.
+    """
+    problems = gotify_url_problems("https://gotify.test/#/applications")
+    assert len(problems) == 1
+    assert "ends in the fragment" in problems[0] and "#/applications" in problems[0]
+    assert "https://gotify.test" in problems[0]  # the fix, not just the fault
+
+    # An address that works produces no sentence at all — including one with a path or a port, which
+    # a naive "is there anything after the host" test would wrongly flag.
+    for good in ("http://gotify.test", "https://gotify.test:8080", "https://gotify.test/base",
+                 "https://gotify.test:8080/gotify"):
+        assert gotify_url_problems(good) == (), good
+
+    # A query string is refused at the write (#325), so only an environment value can still carry
+    # one. It is reported rather than assumed safe, because the provider strips it and the operator
+    # would read a working URL out of a value that is not what gets dialled.
+    problems = gotify_url_problems("https://gotify.test/?token=abc")
+    assert any("query string" in p for p in problems)
+    assert "https://gotify.test" in problems[0]
+
+    # The two remaining shapes cannot be saved either, but an environment default is not validated at
+    # all, so a deployment can boot with them and every send go nowhere.
+    assert gotify_url_problems("gotify.test") != ()  # no scheme
+    assert gotify_url_problems("https://") != ()  # no host
+    assert gotify_url_problems("") != ()  # and blank is "not configured", not "mis-pointed"
+
+
+def test_the_provider_probes_the_same_setup_its_send_uses():
+    """`send` answers its three skip reasons by logging them; `probe` hands the same answer to the
+    Settings page's *Send a test* (#390), so the two can never disagree about a channel.
+
+    The agreement is the whole point of the seam. A button that called `send` and inferred success
+    from it not raising would report a healthy channel for a URL with no token in it — which is the
+    misreport this ticket exists to prevent — so the provider has to be able to say what it would do
+    before it is asked to do it.
+    """
+    provider, _seen = _gotify()
+
+    with _settings(notify_gotify_url="", notify_gotify_token=None):
+        assert provider.probe() == "no URL is set"
+
+    with _gotify_configured():
+        assert provider.probe() is None  # configured: `send` would really dial
+
+    with _settings(notify_gotify_url="https://gotify.test", notify_gotify_token=None):
+        assert provider.probe() == "no app token is set"
+        # Not a parallel implementation: the probe reads the very setup `send` computes, so the page
+        # and the bus cannot drift apart about whether a channel is configured.
+        assert provider.probe() == gotify_setup(get_settings()).skip
+
+    # The probe reads live settings per call, exactly as `send` does (#325): a URL saved on the page
+    # changes the answer for the next probe, with no restart and no cached state to invalidate.
+    with _settings(notify_gotify_url="", notify_gotify_token=None):
+        assert provider.probe() == "no URL is set"
+        with _gotify_configured():
+            assert provider.probe() is None
+        assert provider.probe() == "no URL is set"
+
+
+def test_a_send_that_would_skip_leaves_the_same_record_the_probe_promised(monkeypatch):
+    """The skip the page reports is the skip the log writes — one reason, named the same way in both
+    places, so an operator reading either gets the same diagnosis (#390)."""
+    provider, seen = _gotify()
+    bus = _fresh_bus(monkeypatch)
+    bus.register(provider)
+    reset_gotify_skip_log()
+
+    with _settings(notify_gotify_url="https://gotify.test", notify_gotify_token=None):
+        reason = provider.probe()
+        with capture_logs() as logs:
+            bus.emit(_status_event("alpha"))
+            asyncio.run(bus.drain())
+        reset_gotify_skip_log()
+
+    assert reason == "no app token is set"
+    skips = [e for e in logs if e["event"] == "gotify_not_configured"]
+    assert skips and skips[0]["reason"] == reason
+    assert seen == {}  # nothing left the process, in either path
+

@@ -82,7 +82,8 @@ from ..names import (
     suggested_server_name,
 )
 from ..net import client_ip
-from ..notify import UserRegistrationPending, emit
+from ..notify import ProbeNotification, UserRegistrationPending, emit, get_manager
+from ..notify.providers import gotify_url_problems
 from ..proxy.advertised import advertised_entries, servers_at_door
 from ..proxy.discovery import (
     NESTED_REFUSED,
@@ -4315,6 +4316,12 @@ async def settings_page(
     notify_setup = [_field(key) for key in settings_catalog.NOTIFY_SETUP] + [
         _field(key) for key in settings_catalog.NOTIFY_SECRET
     ]
+    # #390: the shape a Gotify URL can have that saves cleanly and delivers nothing, named on the
+    # card rather than only in the flash that follows the save. Gotify's own application screen shows
+    # the address of its *web page*, an address that trips none of #325's write-time refusals, so the
+    # panel has to say so where the operator is looking at the field.
+    saved_gotify_url = str(getattr(settings, "notify_gotify_url", "") or "")
+    notify_gotify_problems = gotify_url_problems(saved_gotify_url) if saved_gotify_url else ()
     # #251: the notification tuning constants join the same collapsed card, under their own
     # sub-heading. First in the list, because the Notifications card sits above the routing groups
     # on the page, so the tier reads in the same top-down order as the default page.
@@ -4343,6 +4350,7 @@ async def settings_page(
         advanced=advanced, advanced_count=sum(len(a["fields"]) for a in advanced),
         ungrouped=ungrouped,
         notify_toggles=notify_toggles, notify_setup=notify_setup,
+        notify_gotify_problems=notify_gotify_problems,
         ip_allowlist_field=_field("ip_allowlist"),
         allowlist=list(getattr(settings, "ip_allowlist", [])),
         engine_keys=engine_keys,
@@ -4434,7 +4442,66 @@ async def settings_update(
     notice = guard_reports[0].notice() if guard_reports else None
     if notice:
         message = f"{message} {notice}"
-    return await _redirect(request, "/settings", category="success", message=message)
+    # #390: the shape #325's write does not refuse, because that guard checks the shape that would
+    # leak the app token, not the shape that would arrive. Pasting the address off Gotify's own
+    # application screen saves cleanly and delivers nothing, and every notification dies as a 404 in
+    # a log the operator never opens. So the save that introduced it says so. Only a save that moved
+    # this key warns: the page posts every visible field on every Save, so warning on the posted
+    # value would nag on an unrelated edit, while the card itself carries the warning persistently.
+    # Nothing here rewrites the URL — a channel aimed at the wrong place is the operator's fact to
+    # fix, and silently editing a saved setting is how a router dials somewhere nobody wrote down.
+    category = "success"
+    if "notify_gotify_url" in updated:
+        problems = gotify_url_problems(str(get_settings().notify_gotify_url or ""))
+        if problems:
+            category = "warn"
+            message = f"{message} {' '.join(problems)}"
+    return await _redirect(request, "/settings", category=category, message=message)
+
+
+@router.post("/settings/notify/test")
+async def settings_notify_test(
+    request: Request,
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+):
+    """One probe event to every notification provider, reported per provider (#390).
+
+    The Notifications card had fields and no way to ask whether the channel those fields describe
+    actually carries anything. That is not a missing nicety: the measurement that opened the ticket
+    was an operator who pasted the address Gotify's own application screen shows —
+    `https://host/#/applications`, the address of the **web page** — which saves cleanly, sends
+    every notification to the web root, and fails as a `404` line in a log nobody reads. Absent a
+    way to ask, a mis-pointed channel and a working one look identical from the panel.
+
+    The probe is `manager.test_providers`, not `emit`: a button that queued an event and returned
+    would answer with whatever the bus happened to do with it later — the queue, the storm guard and
+    the per-event switches all being reasons an alert might not go out that say nothing about whether
+    the channel is wired. Here the question is only "does this provider reach its target", so the
+    providers are called directly and each one's answer is reported.
+
+    Gotify's URL is re-checked against `gotify_url_problems` even when the provider reported `sent`:
+    the provider treats only `>= 400` as failure, so a host whose web root answers `200` makes a
+    send to a fragment-shaped URL **look** successful while delivering nothing. A green tile over
+    that would be the same failure with better manners.
+    """
+    if (resp := await _require_admin_page(request, user)) is not None:
+        return resp
+    validate_csrf(request, csrf_token)
+    actor_name = user.username if user is not None else "an operator"
+    outcomes = await get_manager().test_providers(ProbeNotification(actor_name=actor_name))
+    summary = "; ".join(f"{name}: {outcome}" for name, outcome in outcomes)
+    problems = gotify_url_problems(str(get_settings().notify_gotify_url or ""))
+    if problems:
+        summary = f"{summary}. {' '.join(problems)}"
+        category = "warn" if all(outcome == "sent" for _, outcome in outcomes) else "error"
+    elif any(outcome != "sent" for _, outcome in outcomes):
+        summary = f"{summary}. Nothing was delivered — the answer above names why."
+        category = "error"
+    else:
+        summary = f"{summary}. Each provider took the probe, so the channels are wired."
+        category = "success"
+    return await _redirect(request, "/settings", category=category, message=summary)
 
 
 @router.post("/settings/reset")

@@ -27,7 +27,7 @@ stays out of ``Setting`` rows entirely.
 from __future__ import annotations
 
 import time
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, NamedTuple, Protocol
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
@@ -39,11 +39,20 @@ from ..settings_runtime import read_credential
 from .events import NotifyEvent
 
 if TYPE_CHECKING:
+    from ..config import Settings  # annotation only: `get_settings` is the runtime import above
     from .manager import NotificationManager  # typing-only: manager imports this module
 
 
 class NotificationProvider(Protocol):
-    """What the bus expects from a delivery target."""
+    """What the bus expects from a delivery target.
+
+    ``probe`` is **optional** and is not part of what the bus calls: only the Settings page's
+    *Send a test* button (#390) asks it, through ``getattr``. A provider that would refuse to send
+    and simply log the reason — which is how ``send`` has always behaved, because a bus that raised
+    per event would be worse than one that skipped — cannot be asked *afterwards* whether it sent.
+    Reporting "sent" for a channel that never dialled is the exact lie #390 is about, so a provider
+    with skip conditions declares them here and the button reports the skip instead of a success.
+    """
 
     @property
     def name(self) -> str: ...
@@ -55,6 +64,10 @@ class LogProvider:
     """Built-in provider: events land in the router's structured log (#110)."""
 
     name = "log"
+
+    def probe(self) -> str | None:
+        # Nothing to check: this provider has no configuration, so it cannot be mis-pointed.
+        return None
 
     async def send(self, event: NotifyEvent) -> None:
         # `notify_event`, not `event`: structlog's bound-logger methods already name their
@@ -70,6 +83,87 @@ def _render_body(event: NotifyEvent) -> str:
     if not payload:
         return event.headline()
     return " | ".join(f"{key}={value}" for key, value in payload.items())
+
+
+class GotifySetup(NamedTuple):
+    """What a Gotify send would dial, or the named reason it would not try (#390).
+
+    `send` has always known its three reasons for skipping — no URL, no app token, a token it cannot
+    decrypt — and has answered them by logging one line and returning without raising. That is the
+    right shape for a bus that must not raise per event, and the wrong shape for a page that has to
+    tell an operator what just happened. The Settings page's *Send a test* button (#390) asks this one
+    function the same question the provider asks itself, because two places holding those three reasons
+    is how a button ends up reporting a healthy channel for a URL that would never be dialled.
+    """
+
+    url: str  # the base `/message` is appended to; empty when nothing is configured
+    token: str | None
+    skip: str | None  # why no request would be sent; None means it would be tried
+
+
+def gotify_setup(settings: Settings) -> GotifySetup:
+    """Read the Gotify target exactly the way the provider reads it: per call, never cached (#325)."""
+    url = str(settings.notify_gotify_url or "").rstrip("/")
+    if not url:
+        return GotifySetup("", None, "no URL is set")
+    url = _strip_credential_query(url)
+    try:
+        token = read_credential("notify_gotify_token", settings.notify_gotify_token)
+    except CredentialUnreadable:
+        # `decrypt_credential` already wrote the named line with #247's remedy. Skipping is the only
+        # honest answer: sending without a credential would either be refused on every event or, on a
+        # server with app-token auth off, deliver unauthenticated.
+        return GotifySetup(url, None, "the stored token cannot be decrypted with any accepted key")
+    if not token:
+        return GotifySetup(url, None, "no app token is set")
+    return GotifySetup(url, token, None)
+
+
+def gotify_url_problems(url: str) -> tuple[str, ...]:
+    """Why a **saved** Gotify URL would not reach Gotify, in sentences the operator can act on (#390).
+
+    The measurement that opened the ticket. Gotify's own application screen displays the address of the
+    **web page** for the application — `https://host/#/applications` — and pasting that saves cleanly,
+    because the write's validation (#325) checks the shape that would leak the app token, not the shape
+    that would arrive. A fragment is not a path: appending `/message` leaves the request at the web
+    root with a fragment of `/applications/message`, so every notification dies as `Gotify answered
+    404 Not Found for https://host/`. And 404 is the lucky ending — a host whose root answers 2xx makes
+    the send look like success while delivering nothing, since the provider only treats `>= 400` as a
+    failure.
+
+    Nothing here rewrites what was typed. A channel aimed at the wrong place is the operator's fact to
+    fix, and silently editing a saved URL is how a router ends up dialling somewhere nobody wrote down.
+    The problems are reported on save and again in the outcome of a test send, so the fix can be
+    confirmed instead of assumed.
+    """
+    parts = urlsplit(str(url or "").strip())
+    host = parts.hostname or ""
+    if parts.port is not None:
+        host = f"{host}:{parts.port}"
+    base = urlunsplit((parts.scheme, host, parts.path, "", ""))
+    problems: list[str] = []
+    if parts.fragment:
+        problems.append(
+            "The saved Gotify URL ends in the fragment "
+            f"`#{parts.fragment}`, which is the address of Gotify's own web page, not of its API. "
+            f"Appending `/message` to it still puts the request at `{base or '/'}`, so nothing is "
+            f"delivered — save `{base or '/'}` instead."
+        )
+    if parts.query:
+        # Only an environment value can still carry this: a saved one is refused at the write (#325).
+        problems.append(
+            "The saved Gotify URL carries a query string, which the provider strips before sending. "
+            "The app token belongs in its own field, and the target is the address without the "
+            f"query: `{base or host}` (#325)."
+        )
+    if parts.scheme not in ("http", "https"):
+        problems.append(
+            "The saved Gotify URL has no http or https scheme "
+            f"(it reads as `{parts.scheme or 'nothing'}`), so there is nothing to dial."
+        )
+    if not parts.hostname:
+        problems.append("The saved Gotify URL names no host.")
+    return tuple(problems)
 
 
 class GotifyProvider:
@@ -105,24 +199,23 @@ class GotifyProvider:
         self._transport = transport
         self._timeout_s = timeout_s
 
+    def probe(self) -> str | None:
+        """Why a send right now would not leave this process, or None when it would be tried (#390).
+
+        Reads the same settings `send` reads, so the button and the bus cannot disagree about
+        whether a channel is configured — which is the whole point: two places holding those three
+        skip reasons is how a panel ends up reporting a healthy channel for a URL that was never
+        dialled.
+        """
+        return gotify_setup(get_settings()).skip
+
     async def send(self, event: NotifyEvent) -> None:
         settings = get_settings()
-        url = str(settings.notify_gotify_url or "").rstrip("/")
-        if not url:
-            _not_configured("no URL is set")
+        setup = gotify_setup(settings)
+        if setup.skip is not None:
+            _not_configured(setup.skip)
             return
-        url = _strip_credential_query(url)
-        try:
-            token = read_credential("notify_gotify_token", settings.notify_gotify_token)
-        except CredentialUnreadable:
-            # `decrypt_credential` already wrote the named line with #247's remedy. Skipping is the
-            # only honest answer: sending without a credential would either be refused by Gotify on
-            # every event or, on a server with app-token auth off, deliver unauthenticated.
-            _not_configured("the stored token cannot be decrypted with any accepted key")
-            return
-        if not token:
-            _not_configured("no app token is set")
-            return
+        token = setup.token or ""
         body = {
             "title": event.headline(),
             "message": _render_body(event),
@@ -134,7 +227,7 @@ class GotifyProvider:
             transport=self._transport,
             headers={"X-Gotify-Key": token},
         ) as client:
-            response = await client.post(f"{url}/message", json=body)
+            response = await client.post(f"{setup.url}/message", json=body)
         if response.status_code >= 400:
             # `raise_for_status()`'s message ends with the full request URL. That is harmless here
             # now that the token is a header, but the bus logs this text verbatim, so the message

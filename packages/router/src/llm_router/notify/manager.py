@@ -26,6 +26,10 @@ Storm guards
 Both drop paths count (`dropped_overflow`, `dropped_rate_limited`), so silent loss is
 diagnosable.
 
+Probing: ``test_providers(event)`` answers "would this channel deliver?" for the Settings page's
+*Send a test* button (#390) — each provider directly, past the queue and the storm guard, and past
+``send``'s log-and-return skips, which an outside caller cannot otherwise tell from a success.
+
 Plugging in: ``get_manager().register(provider)`` at startup (Gotify arrives via #111).
 """
 from __future__ import annotations
@@ -151,6 +155,59 @@ class NotificationManager:
             await self.dispatch(event)
             processed += 1
         return processed
+
+    async def test_providers(self, event: NotifyEvent) -> list[tuple[str, str]]:
+        """Probe every registered provider directly, for the Settings page's *Send a test* (#390).
+
+        Returns ``(provider name, outcome)`` in registration order, outcome one of:
+
+        - ``sent`` — the provider was called and did not raise;
+        - ``skipped: …`` — the provider declared, from its own configuration, that it would not
+          have reached anyone (Gotify's three reasons: no URL, no app token, an undecryptable one);
+        - ``disabled: …`` — never called, either because the master switch is off or because this
+          provider is named in `notify_disabled_providers`;
+        - ``failed: …`` — the provider raised, with its message.
+
+        Deliberately **not** `dispatch`. Three differences, each one the point of the button:
+
+        * It does not go through the queue, so a saturated bus cannot swallow the one answer an
+          operator needs, and the answer does not arrive forty seconds after the click.
+        * It bypasses the storm guard. `dispatch` counts a probe against
+          `notify_rate_limit_per_min`, so an operator testing a channel during a genuine storm —
+          the time they most want to know whether alerts are arriving — would get a silent nothing
+          back, and a button that says nothing is worse than one that says no.
+        * It asks each provider whether it *would* send before asking it to. `send` reports its
+          skip reasons by logging and returning, which is right for a bus that must not raise and
+          is unreadable from outside, so a probe built on `dispatch` alone would report `sent` for
+          a channel with no token in it. That misreport is what this ticket exists to prevent.
+
+        Every provider is probed, including the ones a real event would never reach: `notify_servers`
+        scopes *which* machines an event is about, not which channels are wired, and a button that
+        quietly skipped a provider would leave the operator testing something other than what runs.
+        """
+        settings = get_settings()
+        outcomes: list[tuple[str, str]] = []
+        for provider in self.providers():
+            if not settings.notify_enabled:
+                outcomes.append((provider.name, "disabled: notifications are off"))
+                continue
+            if provider.name in settings.notify_disabled_providers:
+                outcomes.append((provider.name, "disabled: turned off by name"))
+                continue
+            probe = getattr(provider, "probe", None)
+            if probe is not None:
+                reason = probe()
+                if reason:
+                    outcomes.append((provider.name, f"skipped: {reason}"))
+                    continue
+            try:
+                await provider.send(event)
+            except Exception as exc:  # the same isolation the bus keeps, reported instead of logged
+                self.provider_errors += 1
+                outcomes.append((provider.name, f"failed: {exc}"))
+            else:
+                outcomes.append((provider.name, "sent"))
+        return outcomes
 
 
 _MANAGER: NotificationManager | None = None

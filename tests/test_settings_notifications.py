@@ -14,6 +14,14 @@ while partial SSR posts (as other feature tests make) keep touching only the key
 event rows below it, and "(master switch)" / "here or in the environment" were implementation talk and
 a stale instruction — the switch is the bus's on/off, and Gotify is configured on this card (#325).
 The `notify_enabled` key, its env fallback and the bus check in notify/manager.py are untouched.
+
+#390 added the card's one missing affordance: *Send a test*, which probes every provider directly and
+answers per provider, and a warning line naming a saved Gotify URL that will never deliver. The URL
+half is the point of the section. Gotify's own application screen shows the address of its **web page**
+(`https://host/#/applications`), that shape passes every rule #325's write enforces — those rules are
+about the app token reaching the log, not about the request arriving — so it saves cleanly and then
+fails every notification as a 404 in a log the operator never opens. A mis-pointed channel and a
+working one looked identical from this page, which is what the card now refuses to let happen.
 """
 from __future__ import annotations
 
@@ -21,10 +29,11 @@ import asyncio
 import os
 from urllib.parse import urlencode
 
+import httpx
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
-from llm_router import models, settings_catalog
+from llm_router import models, notify, settings_catalog
 from llm_router.db import get_engine, get_session_factory
 from llm_router.main import app
 from llm_router.models import User
@@ -268,3 +277,134 @@ def test_the_switch_is_worded_as_the_bus_on_off_and_gotify_is_configured_here():
     help_text = settings_catalog.NOTIFICATION_HELP["notify_enabled"]
     assert "master switch" not in help_text.lower()  # implementation talk belongs in code comments
     assert "no provider is called at all" in help_text
+
+
+# --------------------------------------------------------------------------- #390: the channel can be asked
+# The address Gotify's own application screen displays — the *web page* for the application, not the
+# API the router dials. It is the value that started the ticket, pasted off that screen by an operator
+# with nothing wrong in their intent.
+WEB_PAGE_URL = "https://gotify.test/#/applications"
+API_URL = "https://gotify.test"
+
+
+def _save(client: TestClient, **values) -> None:
+    """The page's own write: a partial post naming just these keys, following the redirect back to
+    the page so the flash that the save produced is in the returned HTML."""
+    r = client.post("/settings", data={"csrf_token": _csrf(client), **values})
+    assert r.status_code == 200  # 303 to /settings, then the page carrying the flash
+
+
+def test_the_card_asks_whether_the_channel_delivers():
+    """A card that configures a channel has to be able to ask whether it works (#390).
+
+    The button is the whole ticket: without it, "did my alert get through" has one answer available
+    — a log line nobody opens. The answer text is asserted too, because the four outcomes are four
+    different diagnoses and an operator who is told only "no" cannot act on it.
+    """
+    _ensure_admin()
+    with TestClient(app) as c:
+        _login(c)
+        html = c.get("/settings").text
+        start = html.index("<h2>Notifications</h2>")
+        card = html[start:html.index("</section>", start)]
+        assert "Send a test notification" in card
+        assert 'action="/settings/notify/test"' in html  # the form itself, outside the settings form
+        for outcome in ("sent", "skipped", "disabled", "failed"):
+            assert outcome in card
+        # The honest caveat: this is not a rehearsal of a real alert, and the card must not imply it is.
+        assert "it is not a rehearsal of a real alert" in card
+        # A clean deployment gets no warning line — the absence is the state that proves it is clean.
+        assert "Alerts are not reaching this address" not in card
+
+
+def test_a_gotify_url_aimed_at_the_web_page_is_named_on_the_card_and_on_the_save():
+    """The shape #325's write does not refuse, because that guard asks about the token in the log,
+    not about the request arriving (#390).
+
+    `https://host/#/applications` saves cleanly on both surfaces: `validate_notify_url` refuses a
+    query string, userinfo, a missing scheme and a missing host, and says nothing about a fragment.
+    A fragment is not a path, so `{url}/message` is still the web root — every notification dies as
+    `Gotify answered 404 Not Found for https://host/`, or worse, quietly "succeeds" at a root that
+    answers 2xx. Nothing is rewritten: this is the operator's address to fix, so the page says where
+    it goes wrong and what to save instead.
+    """
+    _ensure_admin()
+    try:
+        with TestClient(app) as c:
+            _login(c)
+            # It really does save cleanly — that is what makes this a bug report and not a typo.
+            assert c.put("/admin/api/v1/settings", json={"notify_gotify_url": WEB_PAGE_URL}).status_code == 200
+            html = c.get("/settings").text
+            start = html.index("<h2>Notifications</h2>")
+            card = html[start:html.index("</section>", start)]
+            assert "Alerts are not reaching this address" in card
+            assert "#/applications" in card  # the shape, quoted back so it is recognisable
+            assert "https://gotify.test" in card  # and the address that would deliver
+            # The warning is the warn flash style, so it is the colour that means "act on this".
+            assert 'class="flash flash-warn"' in card
+
+            # Saving it through the page also says so, in the same words, on the way back.
+            _save(c, notify_gotify_url=WEB_PAGE_URL)
+            flash = c.get("/settings").text
+            assert "ends in the fragment" in flash
+            assert "nothing is delivered" in flash
+
+            # …and a later Save of something unrelated does not repeat it, because the page posts
+            # every visible field on every Save: warning on the posted value would nag on an edit
+            # that did not touch this field, while the card above carries the fact persistently. The
+            # card's own line is the one remaining mention.
+            _save(c, log_level="INFO")
+            again = c.get("/settings").text
+            assert again.count("ends in the fragment") == 1
+            assert "log_level" in again  # the unrelated save did go through, with its own flash
+    finally:
+        asyncio.run(reset_runtime_settings())
+
+
+def test_the_send_test_button_answers_for_each_provider_separately(monkeypatch):
+    """A channel that would refuse to send has to answer *skipped*, not *sent* (#390).
+
+    The provider's `send` reports "no URL", "no app token" and "an undecryptable token" by logging
+    one line and returning without raising — correct for a bus that must not raise per event, and
+    indistinguishable from success to anything watching from outside. The route therefore asks each
+    provider whether it *would* send before asking it to, and this test is the difference: with the
+    URL saved and the token left empty, a `dispatch`-based button would have reported `gotify: sent`
+    over a channel that never dialled.
+    """
+    _ensure_admin()
+    try:
+        with TestClient(app) as c:
+            _login(c)
+            _save(c, notify_gotify_url=API_URL)
+            page = c.post("/settings/notify/test", data={"csrf_token": _csrf(c)}).text
+            assert "gotify: skipped: no app token is set" in page
+            assert "log: sent" in page  # the other provider is still reached, and does answer
+            assert 'class="flash flash-error"' in page
+            assert "Nothing was delivered" in page
+
+            # The master switch is a different answer from a skip, and the operator has to be able
+            # to tell "I turned it all off" from "this channel is misconfigured".
+            _save(c, notify_enabled="false")
+            page = c.post("/settings/notify/test", data={"csrf_token": _csrf(c)}).text
+            assert "log: disabled: notifications are off" in page
+            assert "gotify: disabled: notifications are off" in page
+
+            # A channel that really is wired says so, over the same seam production uses: the
+            # provider's transport is what tests substitute, and nothing else about the send moves.
+            _save(c, notify_enabled="true", notify_gotify_token="app-token-123")
+            seen: list[str] = []
+
+            def record(request: httpx.Request) -> httpx.Response:
+                seen.append(str(request.url))
+                return httpx.Response(200, json={"id": 1})
+
+            provider = next(p for p in notify.get_manager().providers() if p.name == "gotify")
+            monkeypatch.setattr(provider, "_transport", httpx.MockTransport(record))
+            page = c.post("/settings/notify/test", data={"csrf_token": _csrf(c)}).text
+            assert "gotify: sent" in page, page
+            assert seen == ["https://gotify.test/message"]  # the real endpoint, not the web page
+            assert "channels are wired" in page
+            assert 'class="flash flash-success"' in page
+    finally:
+        asyncio.run(reset_runtime_settings())
+

@@ -1646,6 +1646,24 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   needs a restart. The provider is always on the bus and skips an event with one named line while either
   half is empty. The token is the credential described above — encrypted in, masked out, never exported,
   decrypted only for the send.
+  **Can this channel actually deliver?** (#390) The card now answers that, because the alternative was
+  an operator configuring Gotify from Gotify's own application screen and pasting the address it shows
+  them — `https://host/#/applications`, the address of the application's **web page**. That shape trips
+  none of the write-time rules above, since those ask whether the app token could reach the
+  request-line log rather than whether the request arrives, so it saves cleanly and then sends every
+  notification to the web root, failing as a `404` line in a log the operator never opens. Nothing
+  rewrites what was saved; the shape is instead **named** — persistently on the card, and in the flash
+  of the save that introduced it — and the card carries *Send a test* (`POST /settings/notify/test`,
+  the action the card's button posts). That route sends one probe event to each provider **directly**,
+  not through the bus, so neither the bounded queue nor the per-minute storm guard can swallow the one
+  answer an operator needs, and it reports each provider separately: `sent`, `skipped` with the
+  provider's own reason (no URL, no app token, an undecryptable one), `disabled` (master switch off,
+  or turned off by name), or `failed` with the answer it got. The skip half is the reason the route
+  exists at all: `send` reports those reasons by logging one line and returning, which is right for a
+  bus that must not raise per event and indistinguishable from success to anything watching from
+  outside, so the probe asks each provider whether it *would* send before asking it to. It is a check
+  of the channel, not a rehearsal of an alert: it consults none of the per-event switches, and it says
+  nothing about whether a given event type is muted.
   Several events have no switch of their own: `signup_storm` (#290) is not in `_EVENT_FLAGS`, so the master
   `notify_enabled` switch and the per-minute storm guard are what can suppress it, and
   `signup_ip_limit_per_min=0` stops it at the source — a throttle that cannot silence its own warning

@@ -46,6 +46,10 @@ delivers them:
   the settings row changed; the DNS answer did. There is deliberately no release event beside it: the
   guard does not re-enable (#194), and the switch going back on must not sweep a moved address into
   rotation either, so the stop is the whole announcement and the payload carries the fix.
+- ``test_notification``: an operator pressing *Send a test* on the Notifications card (#390), asking
+  whether the channel they just configured actually delivers. It is the only catalog entry the router
+  was not prompted by an event to send, and it never travels on the bus — the button calls each
+  provider directly so a full queue or the storm guard cannot swallow the answer.
 
 None of the three engine-guard events above has a mute setting, like ``account_deleted`` and the
 account events: they
@@ -590,3 +594,37 @@ class EngineAddressBlocked:
             f"Server '{self.server_name}' taken out of routing by {self.actor_name}: {self.reason} "
             "and it will not come back by itself (#289)"
         )
+
+
+@dataclass(frozen=True)
+class ProbeNotification:
+    """A probe from the Settings page's *Send a test* button (#390): does this channel deliver?
+
+    Not named `Test…`, though that is what the button says: pytest collects any imported class whose
+    name starts that way and reports it as an un-collectable test, so the catalog entry keeps the
+    plainer noun and the button keeps the operator's word.
+
+    Unlike every other catalog entry this one is **not** something the router noticed; an operator
+    asked whether they would hear it. That is why it exists as a catalog event rather than a hand-made
+    dict: the button has to go through the same provider path real traffic uses, or a green answer
+    proves nothing about a real alert. Gotify's provider takes the headline, the body, the priority and
+    the `extras` map from exactly these three methods, so a probe that satisfied them by construction
+    is indistinguishable from an event on the wire.
+
+    It has no mute flag, deliberately: `notify_status_enabled` and its siblings decide what the *bus*
+    emits, and this never goes near the bus — the button calls each provider directly, so the storm
+    guard and the queue cannot swallow the one answer an operator needs. The master switch still
+    applies, and the button reports it as an outcome rather than honouring it silently.
+    """
+
+    actor_name: str
+
+    @property
+    def event_name(self) -> str:
+        return "test_notification"
+
+    def payload(self) -> dict[str, object]:
+        return {"actor_name": self.actor_name, "probe": True}
+
+    def headline(self) -> str:
+        return f"Test notification from {self.actor_name}: your channel is live"

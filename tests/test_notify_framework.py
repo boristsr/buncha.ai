@@ -5,7 +5,10 @@ real change from every status-mutating site (health setter, discovery recovery, 
 link); the enable/disable semantics (master switch + per-provider disable by name);
 provider isolation; the storm guard and the bounded queue; the traffic-spike detector's
 surge/floor/cooldown rules; a pending signup queuing a user_registration_pending event;
-and the notification settings being runtime-editable and visible on the Settings page.
+the notification settings being runtime-editable and visible on the Settings page; and
+`test_providers` — the probe behind the Settings page's *Send a test* (#390), which skips
+the bus entirely and has to report a skip, a disable and a failure as three different
+answers rather than one silence.
 """
 from __future__ import annotations
 
@@ -29,6 +32,7 @@ from llm_router.main import app
 from llm_router.models import ConnectMode, RequestLog, Server, ServerStatus, User, utcnow
 from llm_router.notify import (
     LoginStorm,
+    ProbeNotification,
     ServerEditedByAdmin,
     ServerStatusChanged,
     TrafficSpike,
@@ -248,6 +252,116 @@ def test_dead_provider_is_isolated_and_counted(monkeypatch):
     asyncio.run(bus.drain())
     assert len(cap.events) == 1  # the healthy provider still received the event
     assert bus.provider_errors == 1  # the failure is counted, not swallowed
+
+
+# --------------------------------------------------------------------------- the probe (#390)
+class Misconfigured:
+    """A provider configured wrong enough that `send` would log a reason and do nothing.
+
+    That log-and-return is right for the bus — a provider that raises per event is worse than one
+    that skips — and unreadable from outside it, which is the whole reason #390's button needs
+    `probe`: ask afterwards whether it sent and the answer is silence, which a page would render as
+    a success.
+    """
+
+    name = "misconfigured"
+
+    def __init__(self, reason: str = "no app token is set") -> None:
+        self.reason = reason
+        self.sent: list = []
+
+    def probe(self) -> str | None:
+        return self.reason
+
+    async def send(self, event) -> None:
+        self.sent.append(event)
+
+
+def _probe(bus: NotificationManager) -> dict[str, str]:
+    """`provider name -> outcome`, the shape the Settings page renders."""
+    outcomes = asyncio.run(bus.test_providers(ProbeNotification(actor_name="admin")))
+    return dict(outcomes)
+
+
+def test_the_probe_reports_a_skip_rather_than_a_send_that_did_nothing(monkeypatch):
+    """A channel that would refuse to send has to answer *skipped*, because "sent" over a provider
+    that never dialled is the exact lie this button exists to prevent (#390)."""
+    bus = _fresh_bus(monkeypatch)
+    quiet = Misconfigured()
+    bus.register(quiet)
+
+    outcomes = _probe(bus)
+
+    assert outcomes["misconfigured"] == "skipped: no app token is set"
+    assert quiet.sent == []  # the probe asked first, so it never called a provider that would skip
+    assert bus.provider_errors == 0  # and a skip is a configuration fact, not a failure to count
+
+
+def test_the_probe_names_why_a_provider_was_never_called(monkeypatch):
+    """Both disable paths (#110) are answers an operator needs on the page, and neither is a lie
+    about the channel being wired: the master switch is off, or this provider is named off."""
+    bus = _fresh_bus(monkeypatch)
+    bus.register(Capture("quiet"))
+
+    with _settings(notify_enabled=False):
+        outcomes = _probe(bus)
+    assert outcomes["quiet"] == "disabled: notifications are off"
+
+    with _settings(notify_disabled_providers=["quiet"]):
+        outcomes = _probe(bus)
+    assert outcomes["quiet"] == "disabled: turned off by name"
+    assert outcomes["log"] == "sent"  # the other provider is still reached and still answers
+
+
+def test_the_probe_reaches_a_provider_the_storm_guard_would_have_swallowed(monkeypatch):
+    """The bus's guard caps *events per minute*; a probe is not an event and must not spend or be
+    spent by it (#390). The failure the bypass prevents is the worst one to hit: testing your alerts
+    during the storm that is supposed to send them, and reading nothing."""
+    bus = _fresh_bus(monkeypatch)
+    cap = Capture()
+    bus.register(cap)
+
+    with _settings(notify_rate_limit_per_min=1):
+        for _ in range(3):
+            bus.emit(_status_event("storm"))
+        assert asyncio.run(bus.drain()) == 3  # all three processed…
+        assert len(cap.events) == 1  # …and the guard swallowed two, exactly as designed
+        outcomes = _probe(bus)
+
+    assert outcomes["capture"] == "sent"  # the probe got through with the guard full
+    assert len(cap.events) == 2
+
+
+def test_a_provider_that_raises_is_reported_to_the_page_and_still_counted(monkeypatch):
+    """`dispatch` logs a provider's failure and moves on; the probe hands the same text to the
+    operator who asked, and counts it the same way (#110's isolation rule unchanged)."""
+    bus = _fresh_bus(monkeypatch)
+    bus.register(Boom())
+
+    outcomes = _probe(bus)
+
+    assert outcomes["boom"] == "failed: this provider is dead"
+    assert bus.provider_errors == 1
+
+
+def test_a_probe_event_carries_the_catalog_shape_a_real_one_would(monkeypatch):
+    """The probe is a catalog event, not a hand-made dict: Gotify's provider reads its headline,
+    body, priority and `extras` off these three methods, so an answer built on a shortcut would not
+    be an answer about the real path (#390)."""
+    bus = _fresh_bus(monkeypatch)
+    cap = Capture()
+    bus.register(cap)
+
+    outcomes = _probe(bus)
+
+    assert outcomes["capture"] == "sent"
+    event = cap.events[0]
+    assert event.event_name == "test_notification"
+    assert event.payload() == {"actor_name": "admin", "probe": True}
+    assert "admin" in event.headline()
+    # No mute flag: the per-event switches (#111) gate what the bus emits, and a probe never goes
+    # near the bus, so turning one off must not make the button report a channel as unreachable.
+    assert event.event_name not in notify.manager._EVENT_FLAGS
 
 
 # --------------------------------------------------------------------------- storm guards
