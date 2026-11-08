@@ -1,61 +1,93 @@
 {% extends "base.html" %}
-{% block title %}Users — LLM Router{% endblock %}
+{# #391: every user-visible string here is a message id, including the ones in `title`,
+   `placeholder` and the `<summary>` a person clicks to open a form. Three shapes on this page
+   decided form rather than mechanics.
+
+   - **Words the handler supplies are not this page's copy.** `SLUG_HINT` and `revoked.kind_label`
+     come from the handler — a flash-class string and a stored label — and both arrive *inside* a
+     sentence this page owns. Wrapping that sentence would put an untranslatable fragment in the
+     middle of a translated one, which is the thing the sweep exists to stop doing, so the sentence
+     stays literal where the handler owns it and becomes a message where this page does. The
+     tooltip quotes `{{ kind_label }}` by name and interpolates it; the words around it translate,
+     the stored label does not, exactly as the dashboard legend already quotes `disabled`.
+   - **`yes` / `no` / `used` / `disabled` are verdicts a cell prints**, in the same family as
+     `no discount` and `no text` on the cost page: not prose, the readout of a condition. They take
+     the measurement decoration. `disabled` here is an *account's* condition and `disabled` on the
+     server table is an *engine's*, spelled alike and named separately, because the two words mean
+     different things and only one of them is this page's copy.
+   - **`attempt(s)` stays `(s)`.** The failed-sign-in sentence pluralised by suffix, which gettext
+     cannot represent — a locale with three plural forms has nothing to choose from. Converting it
+     to `{% pluralize %}` would rewrite the English ("1 attempt" for "1 attempt(s)"), so it stays a
+     whole message carrying the `(s)` and a translator decides what to do with it. What did become a
+     pair was the *minute/second* split: that one was an `{% if %}` inside a sentence, and a locale
+     cannot move a duration out of the middle of a phrase it never received.
+
+   The `—` for "no value" is punctuation, not a message, and stays. #}
+{% block title %}{% trans %}Users{% endtrans %} — LLM Router{% endblock %}
 {% block content %}
-  <h1>Users</h1>
+  <h1>{% trans %}Users{% endtrans %}</h1>
 
   {# #347: an agent token minted here acts as somebody else's account, so the secret is shown on this
      page and nowhere else — its owner sees only the row, never the value (#247/#123). This is the same
      shown-once treatment the Keys page gives a new client key. #}
   {% if minted %}
     <div class="flash flash-success">
-      New agent token <strong>{{ minted.name }}</strong> for <strong>{{ minted.username }}</strong>.
-      Copy it now — it will not be shown again:
+      {% trans trimmed name=minted.name, account=minted.username %}New agent token <strong>{{ name }}</strong> for <strong>{{ account }}</strong>.
+      Copy it now — it will not be shown again:{% endtrans %}
     </div>
     <pre class="cmd">{{ minted.secret }}</pre>
     <p class="hint">
-      It authenticates <code>/admin/api/v1</code> as <code>Authorization: Bearer &lt;token&gt;</code>, and
-      acts as that account — with its rights over the servers and keys it owns, not yours. The row appears
-      on <em>their</em> Tokens page (#206), while <code>created_by</code> keeps recording that you minted
-      it (#60). {% if minted.expires_at %}It stops authenticating on
-      {{ minted.expires_at.strftime('%Y-%m-%d %H:%M') }} UTC (<code>expires_in_days</code>, #60), and
-      their Tokens page then lists the row as expired.{% else %}It has no expiry: it authenticates
-      until they revoke it — a time-boxed token is the safer thing to hand to a program.{% endif %} Hand
-      the value to the operator over a channel of theirs, not through this page again: nobody can read
-      it back.
+      {% if minted.expires_at %}
+        {% trans trimmed expires=minted.expires_at.strftime('%Y-%m-%d %H:%M') %}It authenticates <code>/admin/api/v1</code> as <code>Authorization: Bearer &lt;token&gt;</code>, and
+        acts as that account — with its rights over the servers and keys it owns, not yours. The row appears
+        on <em>their</em> Tokens page (#206), while <code>created_by</code> keeps recording that you minted
+        it (#60). It stops authenticating on {{ expires }} UTC (<code>expires_in_days</code>, #60), and
+        their Tokens page then lists the row as expired. Hand the value to the operator over a channel of
+        theirs, not through this page again: nobody can read it back.{% endtrans %}
+      {% else %}
+        {% trans trimmed %}It authenticates <code>/admin/api/v1</code> as <code>Authorization: Bearer &lt;token&gt;</code>, and
+        acts as that account — with its rights over the servers and keys it owns, not yours. The row appears
+        on <em>their</em> Tokens page (#206), while <code>created_by</code> keeps recording that you minted
+        it (#60). It has no expiry: it authenticates until they revoke it — a time-boxed token is the safer
+        thing to hand to a program. Hand the value to the operator over a channel of theirs, not through this
+        page again: nobody can read it back.{% endtrans %}
+      {% endif %}
     </p>
   {% endif %}
 
   {# #160: the create-user form is collapsed by default — the same click-to-reveal details
      pattern as the server page (#140). Fields and validation are unchanged. #}
   <details class="admin-create">
-    <summary>Create a user</summary>
+    <summary>{% trans %}Create a user{% endtrans %}</summary>
     <form method="post" action="/users" class="card">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <label>Username
+      <label>{% trans %}Username{% endtrans %}
+        {# `SLUG_HINT` arrives from the handler, so it is left outside the message like the identical
+           title on `signup.html`: this page cannot translate a sentence it has to interrupt. #}
         <input name="username" required minlength="{{ MIN_USERNAME_LEN }}" pattern="[A-Za-z0-9_.\-]+"
                title="At least {{ MIN_USERNAME_LEN }} characters; {{ SLUG_HINT }}">
-        <small class="hint">At least {{ MIN_USERNAME_LEN }} characters. {{ SLUG_HINT }}</small>
+        <small class="hint">{% trans n=MIN_USERNAME_LEN %}At least {{ n }} characters.{% endtrans %} {{ SLUG_HINT }}</small>
       </label>
-      <label>Password
+      <label>{% trans %}Password{% endtrans %}
         <input type="password" name="password" required minlength="{{ MIN_PASSWORD_LEN }}"
-               title="At least {{ MIN_PASSWORD_LEN }} characters">
-        <small class="hint">At least {{ MIN_PASSWORD_LEN }} characters.</small>
+               title="{% trans n=MIN_PASSWORD_LEN %}At least {{ n }} characters{% endtrans %}">
+        <small class="hint">{% trans n=MIN_PASSWORD_LEN %}At least {{ n }} characters.{% endtrans %}</small>
       </label>
-      <label>Email (optional)
-        <input type="email" name="email" placeholder="you@example.com" title="A valid email address">
-        <small class="hint">Optional here. New sign-ups require an email.</small>
+      <label>{% trans %}Email (optional){% endtrans %}
+        <input type="email" name="email" placeholder="you@example.com" title="{% trans %}A valid email address{% endtrans %}">
+        <small class="hint">{% trans %}Optional here. New sign-ups require an email.{% endtrans %}</small>
       </label>
-      <label class="checkbox"><input type="checkbox" name="is_admin"> Admin</label>
-      <button type="submit">Create user</button>
+      <label class="checkbox"><input type="checkbox" name="is_admin"> {% trans %}Admin{% endtrans %}</label>
+      <button type="submit">{% trans %}Create user{% endtrans %}</button>
     </form>
   </details>
 
-  <h2>Accounts</h2>
+  <h2>{% trans %}Accounts{% endtrans %}</h2>
   <p class="filterbar">
-    Show:
-    <a class="chip {% if deleted == 'all' %}chip-active{% endif %}" href="/users?deleted=all">All</a>
-    <a class="chip {% if deleted == 'active' %}chip-active{% endif %}" href="/users?deleted=active">Active</a>
-    <a class="chip {% if deleted == 'deleted' %}chip-active{% endif %}" href="/users?deleted=deleted">Deleted</a>
+    {% trans %}Show:{% endtrans %}
+    <a class="chip {% if deleted == 'all' %}chip-active{% endif %}" href="/users?deleted=all">{% trans %}All{% endtrans %}</a>
+    <a class="chip {% if deleted == 'active' %}chip-active{% endif %}" href="/users?deleted=active">{% trans %}Active{% endtrans %}</a>
+    <a class="chip {% if deleted == 'deleted' %}chip-active{% endif %}" href="/users?deleted=deleted">{% trans %}Deleted{% endtrans %}</a>
   </p>
   {# #80: active and deleted accounts are listed in separate sections, never mixed in one table. #}
   {% set active_users = users | rejectattr('deleted_at') | list %}
@@ -65,12 +97,12 @@
     <table class="data">
       <thead>
         <tr>
-          <th title="The account's id. It is what the API addresses this account by, and it is never reused: a deleted account keeps its id, so its request history stays attributed.">ID</th>
-          <th title="The name they sign in with, and the name other accounts see on shared servers. Names are unique among live accounts only — a deleted account's name is free again, but its old rows still read with the old account's id beside it.">Username</th>
-          <th title="Optional, and only ever what they typed themselves: the router sends no mail, so an address here proves nothing about who controls the account. An em dash means none was given.">Email</th>
-          <th title="Whether this account can see and change everything — every server, every account's settings, the Users page itself. An admin acting on somebody else's server may narrow what is shared but never widen it (#141). The last active admin cannot be demoted.">Admin</th>
-          <th title="Whether the account may produce work. A disabled account still signs in and still manages its own servers, keys and profile — what it loses is routing: its servers are out of candidacy, its client keys are refused, it cannot create or enable anything new, and its administrative authority is suspended with it (#292). Nothing is written to its servers, so reactivating the account brings back exactly the servers its owner had enabled. Its keys stop authenticating within 60 seconds on workers other than the one that acted. The last active admin cannot be disabled.">Status</th>
-          <th title="Toggle admin, and toggle active. Neither deletes anything: an account's servers, keys and request history survive a disable, and deletion is a separate action on the same row. Only an active admin holds the re-enable lever, which is why disabling can never strand the router. An account can also erase itself, from its own Profile page, where it has to re-enter its password (#294) — that is the privacy path, and a disabled account can reach it. Mint agent token hands out an admin API token that acts as this account (#347): its value prints once and nobody can read it back, and afterwards only that account sees the row (#206), while `created_by` records that you minted it (#60).">Actions</th>
+          <th title="{% trans trimmed %}The account's id. It is what the API addresses this account by, and it is never reused: a deleted account keeps its id, so its request history stays attributed.{% endtrans %}">{% trans %}ID{% endtrans %}</th>
+          <th title="{% trans trimmed %}The name they sign in with, and the name other accounts see on shared servers. Names are unique among live accounts only — a deleted account's name is free again, but its old rows still read with the old account's id beside it.{% endtrans %}">{% trans %}Username{% endtrans %}</th>
+          <th title="{% trans trimmed %}Optional, and only ever what they typed themselves: the router sends no mail, so an address here proves nothing about who controls the account. An em dash means none was given.{% endtrans %}">{% trans %}Email{% endtrans %}</th>
+          <th title="{% trans trimmed %}Whether this account can see and change everything — every server, every account's settings, the Users page itself. An admin acting on somebody else's server may narrow what is shared but never widen it (#141). The last active admin cannot be demoted.{% endtrans %}">{% trans %}Admin{% endtrans %}</th>
+          <th title="{% trans trimmed %}Whether the account may produce work. A disabled account still signs in and still manages its own servers, keys and profile — what it loses is routing: its servers are out of candidacy, its client keys are refused, it cannot create or enable anything new, and its administrative authority is suspended with it (#292). Nothing is written to its servers, so reactivating the account brings back exactly the servers its owner had enabled. Its keys stop authenticating within 60 seconds on workers other than the one that acted. The last active admin cannot be disabled.{% endtrans %}">{% trans %}Status{% endtrans %}</th>
+          <th title="{% trans trimmed %}Toggle admin, and toggle active. Neither deletes anything: an account's servers, keys and request history survive a disable, and deletion is a separate action on the same row. Only an active admin holds the re-enable lever, which is why disabling can never strand the router. An account can also erase itself, from its own Profile page, where it has to re-enter its password (#294) — that is the privacy path, and a disabled account can reach it. Mint agent token hands out an admin API token that acts as this account (#347): its value prints once and nobody can read it back, and afterwards only that account sees the row (#206), while `created_by` records that you minted it (#60).{% endtrans %}">{% trans %}Actions{% endtrans %}</th>
         </tr>
       </thead>
       <tbody>
@@ -90,30 +122,33 @@
                    (nothing is broken, somebody has to un-park it), red for retired credentials (the
                    owner has work to do). The label comes from the row's own kind, and a row that never
                    recorded one says so rather than being read as either act (#66). #}
+                {# #391: `_(...)` inside a `{% set %}` extracts like one inside `{{ }}`, which is what
+                   lets a template-local map of sentences be a map of *messages* rather than a map of
+                   English — the three strings below were copy the sweep had simply never looked at. #}
                 {% set act_note = {
-                  'credential_revocation': 'Their scripts and inference clients answer 401 until they mint new credentials. The rows are kept, so request history and per-key statistics still read.',
-                  'account_disabled': 'Their servers are out of routing and their client keys are refused (#292), and they cannot create or enable anything new. Nothing was written to their servers, so reactivating brings back exactly what their owner had enabled.',
-                  'account_enabled': 'Their enabled servers and client keys work again (#292). Servers their owner switched off stay off, which is theirs to put back.'
+                  'credential_revocation': _('Their scripts and inference clients answer 401 until they mint new credentials. The rows are kept, so request history and per-key statistics still read.'),
+                  'account_disabled': _('Their servers are out of routing and their client keys are refused (#292), and they cannot create or enable anything new. Nothing was written to their servers, so reactivating brings back exactly what their owner had enabled.'),
+                  'account_enabled': _('Their enabled servers and client keys work again (#292). Servers their owner switched off stay off, which is theirs to put back.')
                 }.get(revoked.kind) %}
-                <span class="tag {{ 'tag-warn' if revoked.kind in ('account_disabled', 'account_enabled') }}" title="{{ revoked.actor_name }} (an administrator) recorded {{ revoked.kind_label }} on {{ revoked.at.strftime('%Y-%m-%d %H:%M') }}: {{ revoked.changes | join('; ') }}.{% if act_note %} {{ act_note }}{% elif revoked.kind is none %} The router did not record which act this row was — the column arrived with #292 — so it is named as recorded rather than guessed at.{% endif %}">{{ revoked.kind_label }}</span>
+                <span class="tag {{ 'tag-warn' if revoked.kind in ('account_disabled', 'account_enabled') }}" title="{% trans actor=revoked.actor_name, kind=revoked.kind_label, at=revoked.at.strftime('%Y-%m-%d %H:%M'), changes=revoked.changes | join('; ') %}{{ actor }} (an administrator) recorded {{ kind }} on {{ at }}: {{ changes }}.{% endtrans %}{% if act_note %} {{ act_note }}{% elif revoked.kind is none %} {% trans %}The router did not record which act this row was — the column arrived with #292 — so it is named as recorded rather than guessed at.{% endtrans %}{% endif %}">{{ revoked.kind_label }}</span>
               {% endif %}
             </td>
             <td>{{ u.email if u.email else '—' }}</td>
-            <td>{{ 'yes' if u.is_admin else 'no' }}</td>
+            <td>{% if u.is_admin %}{% trans %}yes{% endtrans %}{% else %}{% trans %}no{% endtrans %}{% endif %}</td>
             <td>
-              {% if u.is_active %}<span class="status status-online">active</span>
-              {% else %}<span class="status status-offline">disabled</span>{% endif %}
+              {% if u.is_active %}<span class="status status-online">{% trans %}active{% endtrans %}</span>
+              {% else %}<span class="status status-offline">{% trans %}disabled{% endtrans %}</span>{% endif %}
             </td>
             <td class="row-actions">
               <form method="post" action="/users/{{ u.id }}/toggle-admin" class="inline">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                <button type="submit" class="link">{{ 'revoke admin' if u.is_admin else 'make admin' }}</button>
+                <button type="submit" class="link">{% if u.is_admin %}{% trans %}revoke admin{% endtrans %}{% else %}{% trans %}make admin{% endtrans %}{% endif %}</button>
               </form>
               <form method="post" action="/users/{{ u.id }}/toggle-active" class="inline"
-                    {% if u.is_active %}data-confirm="Disable {{ u.username }}? Their servers leave routing and their client keys are refused, and they cannot create or enable anything new (#292). Nothing is written to their servers, so reactivating brings back exactly what they had enabled. They still sign in and manage what they own."
+                    {% if u.is_active %}data-confirm="{% trans name=u.username %}Disable {{ name }}? Their servers leave routing and their client keys are refused, and they cannot create or enable anything new (#292). Nothing is written to their servers, so reactivating brings back exactly what they had enabled. They still sign in and manage what they own.{% endtrans %}"
                     {% endif %}>
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                <button type="submit" class="link">{{ 'disable' if u.is_active else 'enable' }}</button>
+                <button type="submit" class="link">{% if u.is_active %}{% trans %}disable{% endtrans %}{% else %}{% trans %}enable{% endtrans %}{% endif %}</button>
               </form>
               {# #347: #60's least-privilege hand-out, clickable rather than curl-only. A `<details>` in
                  the cell is the same row-level reveal the dashboard's stats table uses (`.stats-more`),
@@ -121,24 +156,24 @@
                  open. The confirm names what the click prints, since that value exists once (#247). A
                  disabled account is refused below — minting is a create, and #292 parks its creates. #}
               <details class="stats-more">
-                <summary title="Mint an admin API token for this account (#347): the token acts as them, and only they can list the row afterwards (#206). An account marked disabled is refused (#292).">agent token</summary>
+                <summary title="{% trans trimmed %}Mint an admin API token for this account (#347): the token acts as them, and only they can list the row afterwards (#206). An account marked disabled is refused (#292).{% endtrans %}">{% trans %}agent token{% endtrans %}</summary>
                 <form method="post" action="/users/{{ u.id }}/mint-token" class="inline"
-                      data-confirm="Mint an agent token for {{ u.username }}? Its value is shown once and cannot be read back. It acts as that account, with its rights over the servers and keys it owns.">
+                      data-confirm="{% trans name=u.username %}Mint an agent token for {{ name }}? Its value is shown once and cannot be read back. It acts as that account, with its rights over the servers and keys it owns.{% endtrans %}">
                   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                  <label>Name <input name="name" value="agent" maxlength="80" required></label>
-                  <label>Days
+                  <label>{% trans %}Name{% endtrans %} <input name="name" value="agent" maxlength="80" required></label>
+                  <label>{% trans %}Days{% endtrans %}
                     <input type="number" name="expires_in_days" value="{{ default_days }}" min="1"
                            max="3650" step="1"
-                           title="1 to 3650 days (#60); blank means no expiry">
+                           title="{% trans %}1 to 3650 days (#60); blank means no expiry{% endtrans %}">
                   </label>
-                  <button type="submit">Mint</button>
+                  <button type="submit">{% trans %}Mint{% endtrans %}</button>
                 </form>
               </details>
               {% if u.id != user.id %}
                 <form method="post" action="/users/{{ u.id }}/delete" class="inline"
-                      data-confirm="Delete {{ u.username }}? Their keys are revoked, their servers and virtual profiles are tombstoned, and request history is kept. It cannot be restored (#294).">
+                      data-confirm="{% trans name=u.username %}Delete {{ name }}? Their keys are revoked, their servers and virtual profiles are tombstoned, and request history is kept. It cannot be restored (#294).{% endtrans %}">
                   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                  <button type="submit" class="link danger">delete</button>
+                  <button type="submit" class="link danger">{% trans %}delete{% endtrans %}</button>
                 </form>
               {% endif %}
             </td>
@@ -147,20 +182,20 @@
       </tbody>
     </table>
   {% elif deleted != 'deleted' %}
-    <p class="muted">No active accounts.</p>
+    <p class="muted">{% trans %}No active accounts.{% endtrans %}</p>
   {% endif %}
 
   {% if deleted_users %}
-    <h2>Deleted accounts</h2>
-    <p class="muted">Deleted accounts are anonymized; their request history and server metrics are retained for analytics.</p>
+    <h2>{% trans %}Deleted accounts{% endtrans %}</h2>
+    <p class="muted">{% trans %}Deleted accounts are anonymized; their request history and server metrics are retained for analytics.{% endtrans %}</p>
     <table class="data row-deleted">
       <thead>
         <tr>
-          <th title="The account's id, unchanged by deletion — this is what makes a deleted account's old request rows traceable.">ID</th>
-          <th title="A tombstone label built from the account's id plus random text — `deleted-ID-random` — not the name they signed up with: deletion replaces it, so the name is free for someone else to take and the id column beside it is the only reliable identifier.">Username</th>
-          <th title="Always an em dash: deletion clears the stored address (#80), so nothing here can be used to contact or identify the account.">Email</th>
-          <th title="Always `no`: deletion clears admin as well, so a deleted account cannot have been an admin of anything after the fact. Kept for the same shape as the live table.">Admin</th>
-          <th title="Deleted: no sign-in, keys revoked, servers tombstoned, and its request history and server metrics retained for analytics (#80).">Status</th>
+          <th title="{% trans trimmed %}The account's id, unchanged by deletion — this is what makes a deleted account's old request rows traceable.{% endtrans %}">{% trans %}ID{% endtrans %}</th>
+          <th title="{% trans trimmed %}A tombstone label built from the account's id plus random text — `deleted-ID-random` — not the name they signed up with: deletion replaces it, so the name is free for someone else to take and the id column beside it is the only reliable identifier.{% endtrans %}">{% trans %}Username{% endtrans %}</th>
+          <th title="{% trans trimmed %}Always an em dash: deletion clears the stored address (#80), so nothing here can be used to contact or identify the account.{% endtrans %}">{% trans %}Email{% endtrans %}</th>
+          <th title="{% trans trimmed %}Always `no`: deletion clears admin as well, so a deleted account cannot have been an admin of anything after the fact. Kept for the same shape as the live table.{% endtrans %}">{% trans %}Admin{% endtrans %}</th>
+          <th title="{% trans trimmed %}Deleted: no sign-in, keys revoked, servers tombstoned, and its request history and server metrics retained for analytics (#80).{% endtrans %}">{% trans %}Status{% endtrans %}</th>
         </tr>
       </thead>
       <tbody>
@@ -177,27 +212,36 @@
                  (#66). Nothing here prints the erased username: the tombstone label beside it is the
                  only identifier, by design. #}
               {% if ended and ended.kind == 'account_deleted' %}
-                <span class="tag" title="{{ ended.actor_name }} recorded {{ ended.kind_label }} on {{ ended.at.strftime('%Y-%m-%d %H:%M') }}{% if ended.actor_name == 'self' %} — this account erased itself, from its own Profile page and with its password (#294), so there is no administrator to contact{% endif %}: {{ ended.changes | join('; ') }}. Request history stays attributed to id {{ u.id }}.">{{ ended.kind_label }}</span>
+                {# #391: the two forms are whole sentences rather than a clause interpolated into one.
+                   The clause arrived mid-sentence — `... on Tuesday — this account erased itself: changes`
+                   — so a locale could not have moved it to where its own grammar puts a parenthetical,
+                   and it could not have dropped the `: ` that follows it. Same rendered English; the
+                   pair is two messages now. #}
+                {% if ended.actor_name == 'self' %}
+                  <span class="tag" title="{% trans actor=ended.actor_name, kind=ended.kind_label, at=ended.at.strftime('%Y-%m-%d %H:%M'), changes=ended.changes | join('; '), uid=u.id %}{{ actor }} recorded {{ kind }} on {{ at }} — this account erased itself, from its own Profile page and with its password (#294), so there is no administrator to contact: {{ changes }}. Request history stays attributed to id {{ uid }}.{% endtrans %}">{{ ended.kind_label }}</span>
+                {% else %}
+                  <span class="tag" title="{% trans actor=ended.actor_name, kind=ended.kind_label, at=ended.at.strftime('%Y-%m-%d %H:%M'), changes=ended.changes | join('; '), uid=u.id %}{{ actor }} recorded {{ kind }} on {{ at }}: {{ changes }}. Request history stays attributed to id {{ uid }}.{% endtrans %}">{{ ended.kind_label }}</span>
+                {% endif %}
               {% endif %}
             </td>
             <td>{{ u.email if u.email else '—' }}</td>
-            <td>{{ 'yes' if u.is_admin else 'no' }}</td>
-            <td><span class="status status-offline">deleted</span></td>
+            <td>{% if u.is_admin %}{% trans %}yes{% endtrans %}{% else %}{% trans %}no{% endtrans %}{% endif %}</td>
+            <td><span class="status status-offline">{% trans %}deleted{% endtrans %}</span></td>
           </tr>
         {% endfor %}
       </tbody>
     </table>
   {% endif %}
 
-  <h2>Pending signup requests</h2>
+  <h2>{% trans %}Pending signup requests{% endtrans %}</h2>
   {% if pending %}
     <table class="data">
       <thead>
         <tr>
-          <th title="The name they asked for. It is not yet theirs: approving creates the account, and a name someone else took in the meantime makes approval fail rather than overwrite.">Username</th>
-          <th title="What they gave, if anything. The router sends no mail, so approving does not confirm an address — it only creates the account (#39). An em dash means none was given.">Email</th>
-          <th title="When the request arrived, in UTC; your browser shows local time once JavaScript runs (#40).">Requested</th>
-          <th title="Approve creates the account with the password they already chose — you never see it — as a non-admin. Deny drops the request; they can sign up again, and a code they were given would have skipped this queue entirely.">Actions</th>
+          <th title="{% trans trimmed %}The name they asked for. It is not yet theirs: approving creates the account, and a name someone else took in the meantime makes approval fail rather than overwrite.{% endtrans %}">{% trans %}Username{% endtrans %}</th>
+          <th title="{% trans trimmed %}What they gave, if anything. The router sends no mail, so approving does not confirm an address — it only creates the account (#39). An em dash means none was given.{% endtrans %}">{% trans %}Email{% endtrans %}</th>
+          <th title="{% trans trimmed %}When the request arrived, in UTC; your browser shows local time once JavaScript runs (#40).{% endtrans %}">{% trans %}Requested{% endtrans %}</th>
+          <th title="{% trans trimmed %}Approve creates the account with the password they already chose — you never see it — as a non-admin. Deny drops the request; they can sign up again, and a code they were given would have skipped this queue entirely.{% endtrans %}">{% trans %}Actions{% endtrans %}</th>
         </tr>
       </thead>
       <tbody>
@@ -209,11 +253,11 @@
             <td class="row-actions">
               <form method="post" action="/users/pending/{{ p.id }}/approve" class="inline">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                <button type="submit" class="link">approve</button>
+                <button type="submit" class="link">{% trans %}approve{% endtrans %}</button>
               </form>
               <form method="post" action="/users/pending/{{ p.id }}/deny" class="inline">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                <button type="submit" class="link danger">deny</button>
+                <button type="submit" class="link danger">{% trans %}deny{% endtrans %}</button>
               </form>
             </td>
           </tr>
@@ -221,29 +265,39 @@
       </tbody>
     </table>
   {% else %}
-    <p class="muted">No pending requests.</p>
+    <p class="muted">{% trans %}No pending requests.{% endtrans %}</p>
   {% endif %}
 
   {# #244: the failed-sign-in guard's state, so a guessing run is a row an admin reads and clears
      rather than a log line they grep for. This page is admin-only on purpose — the login form must
      never show it, or the panel becomes a way to learn which usernames an attempt hit. #}
-  <h2>Failed sign-ins</h2>
+  <h2>{% trans %}Failed sign-ins{% endtrans %}</h2>
   {% if guard_rows %}
     <p class="muted">
-      {{ guard_failures }} failed sign-in attempt(s) in the last
-      {% if guard_window_s >= 60 %}{{ guard_window_s // 60 }} minute(s){% else %}{{ guard_window_s }} second(s){% endif %}.
-      Past the threshold on the Settings page, each username is answered with a growing delay that
-      caps out and ages out; a correct sign-in clears it, so no account is ever locked out.
-      Clear a row to remove its penalty now.
+      {# #391: the minute/second split was an `{% if %}` inside one sentence, so it becomes the pair it
+         already was — a rolling window stated two whole ways, like the shared stats table's
+         rolling/period headers. A locale gets to put the duration where its grammar wants it. The
+         `(s)` on "attempt" is left exactly as it renders: see this page's note above. #}
+      {% if guard_window_s >= 60 %}
+        {% trans trimmed failures=guard_failures, minutes=guard_window_s // 60 %}{{ failures }} failed sign-in attempt(s) in the last {{ minutes }} minute(s).
+        Past the threshold on the Settings page, each username is answered with a growing delay that
+        caps out and ages out; a correct sign-in clears it, so no account is ever locked out.
+        Clear a row to remove its penalty now.{% endtrans %}
+      {% else %}
+        {% trans trimmed failures=guard_failures, seconds=guard_window_s %}{{ failures }} failed sign-in attempt(s) in the last {{ seconds }} second(s).
+        Past the threshold on the Settings page, each username is answered with a growing delay that
+        caps out and ages out; a correct sign-in clears it, so no account is ever locked out.
+        Clear a row to remove its penalty now.{% endtrans %}
+      {% endif %}
     </p>
     <table class="data">
       <thead>
         <tr>
-          <th title="The name the failed attempts were aimed at, including names that do not exist — a guess is still a failed attempt. The address making them is deliberately not shown, so this panel cannot become a way to learn which usernames a guesser is probing.">Username</th>
-          <th title="Failed sign-ins for this name inside the window set on the Settings page. A correct sign-in clears the row, so a genuine user who mistyped a password once is not held up afterwards.">Failed attempts</th>
-          <th title="How long this name's next attempt is held before the password is checked. The delay doubles past the threshold, caps out, and ages out on its own; an em dash means the name is still under the threshold and its next attempt is checked immediately.">Next attempt waits</th>
-          <th title="How long ago the oldest failure that still counts happened. A failure stops counting once it is older than the window, so this is how close the row is to emptying itself.">Oldest in window</th>
-          <th title="Clear this name's penalty now: its next attempt is checked immediately, with no delay. Nothing about the account itself is changed.">Actions</th>
+          <th title="{% trans trimmed %}The name the failed attempts were aimed at, including names that do not exist — a guess is still a failed attempt. The address making them is deliberately not shown, so this panel cannot become a way to learn which usernames a guesser is probing.{% endtrans %}">{% trans %}Username{% endtrans %}</th>
+          <th title="{% trans trimmed %}Failed sign-ins for this name inside the window set on the Settings page. A correct sign-in clears the row, so a genuine user who mistyped a password once is not held up afterwards.{% endtrans %}">{% trans %}Failed attempts{% endtrans %}</th>
+          <th title="{% trans trimmed %}How long this name's next attempt is held before the password is checked. The delay doubles past the threshold, caps out, and ages out on its own; an em dash means the name is still under the threshold and its next attempt is checked immediately.{% endtrans %}">{% trans %}Next attempt waits{% endtrans %}</th>
+          <th title="{% trans trimmed %}How long ago the oldest failure that still counts happened. A failure stops counting once it is older than the window, so this is how close the row is to emptying itself.{% endtrans %}">{% trans %}Oldest in window{% endtrans %}</th>
+          <th title="{% trans trimmed %}Clear this name's penalty now: its next attempt is checked immediately, with no delay. Nothing about the account itself is changed.{% endtrans %}">{% trans %}Actions{% endtrans %}</th>
         </tr>
       </thead>
       <tbody>
@@ -251,13 +305,13 @@
           <tr>
             <td>{{ g.username }}</td>
             <td>{{ g.failures }}</td>
-            <td>{% if g.delay_s %}{{ g.delay_s | round(0) | int }}s{% else %}—{% endif %}</td>
-            <td>{% if g.oldest_s < 60 %}{{ g.oldest_s | round(0) | int }}s ago{% else %}{{ (g.oldest_s / 60) | round(0) | int }} min ago{% endif %}</td>
+            <td>{% if g.delay_s %}{% trans seconds=g.delay_s | round(0) | int %}{{ seconds }}s{% endtrans %}{% else %}—{% endif %}</td>
+            <td>{% if g.oldest_s < 60 %}{% trans seconds=g.oldest_s | round(0) | int %}{{ seconds }}s ago{% endtrans %}{% else %}{% trans minutes=(g.oldest_s / 60) | round(0) | int %}{{ minutes }} min ago{% endtrans %}{% endif %}</td>
             <td class="row-actions">
               <form method="post" action="/users/sign-in-failures/clear" class="inline">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                 <input type="hidden" name="username" value="{{ g.username }}">
-                <button type="submit" class="link">clear</button>
+                <button type="submit" class="link">{% trans %}clear{% endtrans %}</button>
               </form>
             </td>
           </tr>
@@ -266,54 +320,57 @@
     </table>
     <form method="post" action="/users/sign-in-failures/clear" class="inline">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <button type="submit" class="link danger">clear all failed sign-ins</button>
+      <button type="submit" class="link danger">{% trans %}clear all failed sign-ins{% endtrans %}</button>
     </form>
   {% else %}
-    <p class="muted">No failed sign-ins recorded in the current window.</p>
+    <p class="muted">{% trans %}No failed sign-ins recorded in the current window.{% endtrans %}</p>
   {% endif %}
 
-  <h2>Invite codes</h2>
+  <h2>{% trans %}Invite codes{% endtrans %}</h2>
   <p class="muted">
-    An invite code pre-approves sign-up: whoever enters a valid one gets an account immediately, with no
+    {% trans trimmed %}An invite code pre-approves sign-up: whoever enters a valid one gets an account immediately, with no
     admin review. Each code serves its configured number of uses until its expiry date, and works whether
-    or not public sign-up is open. Used and expired codes stay listed, so a campaign's history is kept.
+    or not public sign-up is open. Used and expired codes stay listed, so a campaign's history is kept.{% endtrans %}
   </p>
   <form method="post" action="/users/invites" class="card">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <label>Name (optional)
+    <label>{% trans %}Name (optional){% endtrans %}
       <input name="name" maxlength="120" placeholder="e.g. Summer 2026 campaign">
-      <small class="hint">A friendly label for a long-running or multi-use code.</small>
+      <small class="hint">{% trans %}A friendly label for a long-running or multi-use code.{% endtrans %}</small>
     </label>
-    <label>Max uses
+    <label>{% trans %}Max uses{% endtrans %}
       <input type="number" name="max_uses" value="1" min="1" max="1000">
     </label>
-    <label>Valid for (days)
+    <label>{% trans %}Valid for (days){% endtrans %}
       <input type="number" name="expires_in_days" value="7" min="1" max="365">
     </label>
-    <button type="submit">Create invite code</button>
+    <button type="submit">{% trans %}Create invite code{% endtrans %}</button>
   </form>
   {% if invites %}
     <table class="data">
       <thead>
         <tr>
-          <th title="The code's label if it has one, and the code itself underneath — the code is what you hand to someone, so it is always shown even when a name was given.">Name / Code</th>
-          <th title="Read in that order: `used` once its uses are spent, `expired` once its date has passed, `active` otherwise. A code that ran out of uses before its date reads `used` rather than `expired` — spending the last use is what ended it.">Status</th>
-          <th title="Sign-ups taken against the code, out of how many it was allowed. The count only moves on a successful sign-up, so a rejected or duplicate attempt leaves it alone.">Uses</th>
-          <th title="The accounts that signed up with this code. An em dash means nobody has used it yet, which is not the same as it being spent or expired.">Signed up</th>
-          <th title="When the code stops working, in UTC; your browser shows local time once JavaScript runs (#40). A code past this date is refused even if it still has uses left, and even when public sign-up is closed.">Expires</th>
-          <th title="End the code now, before its date: it stops accepting sign-ups immediately and stays listed with its history. Offered only while the code is still active — a spent or expired code has nothing left to end.">Actions</th>
+          <th title="{% trans trimmed %}The code's label if it has one, and the code itself underneath — the code is what you hand to someone, so it is always shown even when a name was given.{% endtrans %}">{% trans %}Name / Code{% endtrans %}</th>
+          <th title="{% trans trimmed %}Read in that order: `used` once its uses are spent, `expired` once its date has passed, `active` otherwise. A code that ran out of uses before its date reads `used` rather than `expired` — spending the last use is what ended it.{% endtrans %}">{% trans %}Status{% endtrans %}</th>
+          <th title="{% trans trimmed %}Sign-ups taken against the code, out of how many it was allowed. The count only moves on a successful sign-up, so a rejected or duplicate attempt leaves it alone.{% endtrans %}">{% trans %}Uses{% endtrans %}</th>
+          <th title="{% trans trimmed %}The accounts that signed up with this code. An em dash means nobody has used it yet, which is not the same as it being spent or expired.{% endtrans %}">{% trans %}Signed up{% endtrans %}</th>
+          <th title="{% trans trimmed %}When the code stops working, in UTC; your browser shows local time once JavaScript runs (#40). A code past this date is refused even if it still has uses left, and even when public sign-up is closed.{% endtrans %}">{% trans %}Expires{% endtrans %}</th>
+          <th title="{% trans trimmed %}End the code now, before its date: it stops accepting sign-ups immediately and stays listed with its history. Offered only while the code is still active — a spent or expired code has nothing left to end.{% endtrans %}">{% trans %}Actions{% endtrans %}</th>
         </tr>
       </thead>
       <tbody>
         {% for inv in invites %}
           {% set status = 'used' if inv.use_count >= inv.max_uses else ('expired' if inv.expires_at < now else 'active') %}
           {% set scss = 'online' if status == 'active' else ('degraded' if status == 'used' else 'offline') %}
+          {# #391: the word is what the badge prints, and the `status` value stays the logic's — the
+             form below shows or hides on `status == 'active'`, which a translated word cannot drive. #}
+          {% set status_word = _('used') if status == 'used' else (_('expired') if status == 'expired' else _('active')) %}
           <tr>
             <td>
               {% if inv.name %}<strong>{{ inv.name }}</strong><br>{% endif %}
               <code>{{ inv.code }}</code>
             </td>
-            <td><span class="status status-{{ scss }}">{{ status }}</span></td>
+            <td><span class="status status-{{ scss }}">{{ status_word }}</span></td>
             <td>{{ inv.use_count }} / {{ inv.max_uses }}</td>
             <td>
               {% set users = invite_users.get(inv.code, []) %}
@@ -323,9 +380,9 @@
             <td class="row-actions">
               {% if status == 'active' %}
                 <form method="post" action="/users/invites/{{ inv.code }}/expire" class="inline"
-                      data-confirm="Expire invite {{ inv.name or inv.code }} now?">
+                      data-confirm="{% trans name=inv.name or inv.code %}Expire invite {{ name }} now?{% endtrans %}">
                   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                  <button type="submit" class="link danger">expire now</button>
+                  <button type="submit" class="link danger">{% trans %}expire now{% endtrans %}</button>
                 </form>
               {% else %}
                 <span class="muted">—</span>
@@ -336,6 +393,6 @@
       </tbody>
     </table>
   {% else %}
-    <p class="muted">No invite codes yet.</p>
+    <p class="muted">{% trans %}No invite codes yet.{% endtrans %}</p>
   {% endif %}
 {% endblock %}

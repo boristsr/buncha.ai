@@ -194,6 +194,13 @@ NAV_NOUNS: frozenset[str] = frozenset({
     # the nav item; naming the page's own two nouns is what stops one object being steered by two
     # different decorations on two different pages.
     "Virtual Models", "Profiles",
+    # The `<h2>` over the live-account table on `users.html` (#391), and the word the page's own
+    # filter bar is choosing between ("Show: All / Active / Deleted"). It sits here rather than among
+    # the column headers below because that is where the page uses it: as the name of the region a
+    # person is looking at, above the table and named by the chips that switch it. Unnamed it arrived
+    # as "Accounts, arrr" — the prose flourish bolted to a heading, the same noise `Profiles` above
+    # was named against, in the same page family.
+    "Accounts",
 })
 # Table headings, stat labels and units: the page is quoting a measurement, not speaking. These are
 # the thirteen tiles the maintainer screenshotted on #388, and the reason the old exemption was the
@@ -307,6 +314,26 @@ MEASURE_LABELS: frozenset[str] = frozenset({
     # `swaps %(swaps)s · refused %(refused)s` (the `&#183;` is the id as written) is the cooldown
     # chip's readout (#333): two counts, the same kind of figure-in-a-cell as the header set above.
     "of %(cap)s", "swaps %(swaps)s &#183; refused %(refused)s",
+    # `users.html`'s seven column headers and one figure (`ID`, `Admin`, `Uses`, `Requested`, `Days`,
+    # and the failed-sign-in delay cell `%(seconds)ss`) plus the two verdicts its `Admin` column
+    # prints (`yes` / `no`) (#391). They belong together for one reason: a header and the cells under
+    # it are one readout stated twice, and a locale that flavoured the header but not the cell — or
+    # the minute column but not the second one — gives a table that disagrees with itself. That is
+    # the failure the `Default` placeholder entry above was named against, seen from the other end.
+    #
+    # `Admin` is in this group and not the form-label group below because the page meets the word
+    # first as a header and only then as the label beside a checkbox, and both are the same fact
+    # about the same row; two ids of one word would let the header and its checkbox disagree.
+    # `yes` / `no` are answers to a header's question rather than conditions the row is in, which is
+    # why they are here and not among the state words beside them — `yes` is not a state.
+    #
+    # `Days` is the caption over a number field, a unit beside a figure, the same family as
+    # `%(size)s context`; the form it labels is the agent-token mint, where the adjacent captions
+    # (`Expires`, `Name`) arrive flavoured this way already.
+    #
+    # The `s` glued to the placeholder in `%(seconds)ss` is why the word rules miss it: the id has no
+    # word in it at all for a rule to reach, only an interpolation and a unit letter.
+    "ID", "Admin", "Uses", "Requested", "Days", "yes", "no", "%(seconds)ss",
 })
 # The verbs on the page's own controls: what a person presses. `#388`'s lesson is that a flourish on a
 # control is noise — "Apply to all on server, arrr" makes the button harder to read, not easier — so
@@ -350,6 +377,32 @@ CONTROL_VERBS: frozenset[str] = frozenset({
     # interfere with it, because a group entry matches the whole id, never a substring of one. That is
     # the same property `Search` above was listed for: one word, two ids, no interference.
     "Delete",
+    # `users.html`'s six row-actions and its mint button (#391): `approve` / `deny` for a signup
+    # request, `disable` / `enable` for an account, `delete` for an account, `clear` for one
+    # username's sign-in penalty, `Mint` for an agent token. These are the words a person presses,
+    # which is what this group exists for — and on this page they are pressed six times in a row per
+    # row, so a flourish on each is noise twice over: the decoration is an address, not a suffix on
+    # a question.
+    #
+    # The lowercase spellings are deliberate ids, not sloppiness: the server page's buttons say
+    # `disable` and `enable` too, and `Clear` with its capital is already named above for the cost
+    # page's filter. Whole-id matching is what keeps this safe — naming `delete` cannot touch
+    # "Delete server %(name)s? Its metrics and history are kept.", which arrives as a sentence with
+    # its own terminal flourish, so a verb and a sentence that begins with it get flavoured by
+    # different rules and neither loses anything.
+    "approve", "deny", "disable", "enable", "delete", "clear", "Mint",
+    # Three more verbs from the same page's row-actions, named for the same reason as the seven
+    # above and discovered by the same check: `revoke admin` and `make admin` are the two states of
+    # one switch, and they sit in the *same cell* as `disable, matey` and `delete, matey`. Left to
+    # the word rules they arrived as `revoke admin, arrr`, so one cell offered four controls in two
+    # different voices — which is precisely the disagreement the badge grouping above was named
+    # against, seen from the control end. `expire now` is the invite table's only action, named
+    # alongside because it is the same kind of thing as `clear, matey` one section up: a row verb.
+    #
+    # Whole-id matching keeps this from leaking: `Revoke` is a state word elsewhere, and
+    # "Revoke %(name)s?" on the keys page is a sentence with its own flourish — neither is reached
+    # by a group entry, which only ever matches a whole id.
+    "revoke admin", "make admin", "expire now",
 })
 # Filter chips and verbs that name a wire state (`active` / `revoked` are the ledger's own words, and
 # #353's follow-up gives them a message context before either of them is translated).
@@ -415,6 +468,24 @@ STATE_WORDS: frozenset[str] = frozenset({
     # only one of the two been flavoured, the section would name a state its own rows do not print.
     # Left unnamed the badge arrived as plain English and the run was refused.
     "deleted",
+    # `users.html`'s three badges and its filter chip (#391). `Deleted` is the chip, `used` the third
+    # state of an invite code beside `active` and `expired` already in this group, and `disabled` an
+    # *account's* condition next to the `active` badge in the same cell.
+    #
+    # The grouping is forced by adjacency, not taste: a `Status` column that reads `active, aye`
+    # beside `disabled` in bare English is a table disagreeing with itself, and `used` sits in exactly
+    # the same column as `expired` one section down. A badge is a condition, which is what this group
+    # is for.
+    #
+    # `disabled` needs its own sentence of explanation, because the same word is on two pages for two
+    # different machines' states, and only one of them is a message. The engine badge a server table
+    # prints comes from Python (`DISABLE_LABELS`) and `babel.cfg` is templates-only, so that word is
+    # not in the corpus at all and nothing here can reach it; the account badge is written in the
+    # template and is. Naming the template's word therefore cannot rename the engine's — and the
+    # dashboard legend that quotes `disabled` in prose is quoting the *engine's*, in a message whose
+    # `<code>` text the word rules do not pass through either. The two spellings look alike and live
+    # in three different places, which is worth writing down before anyone "fixes" one to match.
+    "Deleted", "used", "disabled",
 })
 # The language selector's own mode name (#353's follow-up): it is the name of an option, not copy the
 # page is speaking, and rendering it as pirate noise would make "no choice of mine" read as a language

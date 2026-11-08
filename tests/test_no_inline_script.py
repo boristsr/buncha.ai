@@ -382,14 +382,21 @@ def test_every_confirmation_that_was_inline_is_now_attribute_markup() -> None:
         "settings.html": ["Reset all settings to their environment defaults?",
                           "Sign every browser session out? Your own session ends too. Client keys, "
                           "admin API tokens and tunnel agent connections keep working."],
-        "users.html": ["Disable {{ u.username }}? Their servers leave routing and their client keys "
-                       "are refused, and they cannot create or enable anything new (#292). Nothing is "
-                       "written to their servers, so reactivating brings back exactly what they had "
-                       "enabled. They still sign in and manage what they own.",
-                       "Delete {{ u.username }}? Their keys are revoked, their servers and virtual "
-                       "profiles are tombstoned, and request history is kept. It cannot be restored "
-                       "(#294).",
-                       "Expire invite {{ inv.name or inv.code }} now?"],
+        # #391 wrapped all three, so each attribute carries its trans block rather than the bare
+        # sentence — the same shape `keys.html` above. What the guard asks is unchanged and still
+        # holds: the name of the thing being acted on travels inside the question, so a locale that
+        # reorders the sentence cannot separate the verb from its object. The username now reaches
+        # the sentence as `%(name)s` instead of an inline `{{ u.username }}`, which is what lets a
+        # translation move it at all.
+        "users.html": ["{% trans name=u.username %}Disable {{ name }}? Their servers leave routing "
+                       "and their client keys are refused, and they cannot create or enable "
+                       "anything new (#292). Nothing is written to their servers, so reactivating "
+                       "brings back exactly what they had enabled. They still sign in and manage "
+                       "what they own.{% endtrans %}",
+                       "{% trans name=u.username %}Delete {{ name }}? Their keys are revoked, their "
+                       "servers and virtual profiles are tombstoned, and request history is kept. "
+                       "It cannot be restored (#294).{% endtrans %}",
+                       "{% trans name=inv.name or inv.code %}Expire invite {{ name }} now?{% endtrans %}"],
         # #391 wrapped this one too, so the attribute carries the trans block rather than the bare
         # sentence — the same shape `keys.html` above. The public id still travels with the question,
         # which is what this guard is for: `Delete profile X?` names the profile being destroyed, and

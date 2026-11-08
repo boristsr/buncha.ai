@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: llm-router 0.1.0\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-11-09 03:39+1100\n"
+"POT-Creation-Date: 2026-11-09 04:09+1100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: pir\n"
@@ -225,6 +225,9 @@ msgstr ""
 #: packages/router/src/llm_router/templates/requests.html:75
 #: packages/router/src/llm_router/templates/tokens.html:83
 #: packages/router/src/llm_router/templates/tokens.html:141
+#: packages/router/src/llm_router/templates/users.html:104
+#: packages/router/src/llm_router/templates/users.html:198
+#: packages/router/src/llm_router/templates/users.html:354
 msgid "Status"
 msgstr "Status, arrr"
 
@@ -679,6 +682,8 @@ msgid "Analytics"
 msgstr "Ye Olde Analytics"
 
 #: packages/router/src/llm_router/templates/base.html:102
+#: packages/router/src/llm_router/templates/users.html:26
+#: packages/router/src/llm_router/templates/users.html:28
 msgid "Users"
 msgstr "Ye Olde Users"
 
@@ -951,6 +956,7 @@ msgstr "Make a key"
 #: packages/router/src/llm_router/templates/tokens.html:46
 #: packages/router/src/llm_router/templates/tokens.html:78
 #: packages/router/src/llm_router/templates/tokens.html:136
+#: packages/router/src/llm_router/templates/users.html:163
 #: packages/router/src/llm_router/templates/virtual.html:50
 msgid "Name"
 msgstr "Name, arrr"
@@ -986,16 +992,19 @@ msgstr "Yer keys"
 #: packages/router/src/llm_router/templates/keys.html:58
 #: packages/router/src/llm_router/templates/model_costs.html:28
 #: packages/router/src/llm_router/templates/models.html:32
+#: packages/router/src/llm_router/templates/users.html:87
 msgid "Show:"
 msgstr "Show, matey:"
 
 #: packages/router/src/llm_router/templates/keys.html:59
 #: packages/router/src/llm_router/templates/model_costs.html:29
 #: packages/router/src/llm_router/templates/model_costs.html:33
+#: packages/router/src/llm_router/templates/users.html:88
 msgid "All"
 msgstr "All, aye"
 
 #: packages/router/src/llm_router/templates/keys.html:60
+#: packages/router/src/llm_router/templates/users.html:89
 msgid "Active"
 msgstr "Active, aye"
 
@@ -1418,11 +1427,17 @@ msgstr "Analytics — usage by user, key, server, and model, arrr"
 
 #: packages/router/src/llm_router/templates/login.html:8
 #: packages/router/src/llm_router/templates/signup.html:35
+#: packages/router/src/llm_router/templates/users.html:64
+#: packages/router/src/llm_router/templates/users.html:101
+#: packages/router/src/llm_router/templates/users.html:195
+#: packages/router/src/llm_router/templates/users.html:241
+#: packages/router/src/llm_router/templates/users.html:296
 msgid "Username"
 msgstr "Yer Username"
 
 #: packages/router/src/llm_router/templates/login.html:11
 #: packages/router/src/llm_router/templates/signup.html:53
+#: packages/router/src/llm_router/templates/users.html:71
 msgid "Password"
 msgstr "Yer Password"
 
@@ -1600,6 +1615,10 @@ msgstr ""
 "cannot reprice them, arrr."
 
 #: packages/router/src/llm_router/templates/model_costs.html:95
+#: packages/router/src/llm_router/templates/users.html:105
+#: packages/router/src/llm_router/templates/users.html:244
+#: packages/router/src/llm_router/templates/users.html:300
+#: packages/router/src/llm_router/templates/users.html:358
 msgid "Actions"
 msgstr "Actions, arrr"
 
@@ -2400,6 +2419,7 @@ msgstr "Yer New password"
 
 #: packages/router/src/llm_router/templates/profile.html:78
 #: packages/router/src/llm_router/templates/profile.html:83
+#: packages/router/src/llm_router/templates/users.html:73
 #, python-format
 msgid "At least %(n)s characters"
 msgstr "At least %(n)s characters, arrr"
@@ -2407,6 +2427,8 @@ msgstr "At least %(n)s characters, arrr"
 #: packages/router/src/llm_router/templates/profile.html:79
 #: packages/router/src/llm_router/templates/signup.html:43
 #: packages/router/src/llm_router/templates/signup.html:58
+#: packages/router/src/llm_router/templates/users.html:69
+#: packages/router/src/llm_router/templates/users.html:74
 #, python-format
 msgid "At least %(n)s characters."
 msgstr "At least %(n)s characters, arrr."
@@ -3267,6 +3289,9 @@ msgstr ""
 "created immediately, wi' nothing to wait fer, arrr."
 
 #: packages/router/src/llm_router/templates/signup.html:46
+#: packages/router/src/llm_router/templates/users.html:102
+#: packages/router/src/llm_router/templates/users.html:196
+#: packages/router/src/llm_router/templates/users.html:242
 msgid "Email"
 msgstr "Yer Email"
 
@@ -3387,6 +3412,7 @@ msgstr ""
 "ne'er appears in a request, arrr."
 
 #: packages/router/src/llm_router/templates/tokens.html:56
+#: packages/router/src/llm_router/templates/users.html:344
 msgid "Valid for (days)"
 msgstr "Valid fer (days)"
 
@@ -3448,6 +3474,7 @@ msgstr ""
 "kept, arrr."
 
 #: packages/router/src/llm_router/templates/tokens.html:81
+#: packages/router/src/llm_router/templates/users.html:357
 msgid "Expires"
 msgstr "Expires, arrr"
 
@@ -3504,6 +3531,8 @@ msgid "retired"
 msgstr "retired, aye"
 
 #: packages/router/src/llm_router/templates/tokens.html:107
+#: packages/router/src/llm_router/templates/users.html:139
+#: packages/router/src/llm_router/templates/users.html:367
 msgid "active"
 msgstr "active, aye"
 
@@ -3571,6 +3600,7 @@ msgstr ""
 "the list, arrr."
 
 #: packages/router/src/llm_router/templates/tokens.html:156
+#: packages/router/src/llm_router/templates/users.html:367
 msgid "expired"
 msgstr "expired, aye"
 
@@ -3612,6 +3642,710 @@ msgid ""
 msgstr ""
 "Minting a token fer <em>another</em> ship be a quartermaster's action, "
 "offered on the Users page, arrr."
+
+#: packages/router/src/llm_router/templates/users.html:35
+#, python-format
+msgid ""
+"New agent token <strong>%(name)s</strong> for <strong>%(account)s</strong>."
+" Copy it now — it will not be shown again:"
+msgstr ""
+"New agent token <strong>%(name)s</strong> fer <strong>%(account)s</strong>."
+" Copy it now — it will nay be shown again, matey:"
+
+#: packages/router/src/llm_router/templates/users.html:41
+#, python-format
+msgid ""
+"It authenticates <code>/admin/api/v1</code> as <code>Authorization: Bearer "
+"&lt;token&gt;</code>, and acts as that account — with its rights over the "
+"servers and keys it owns, not yours. The row appears on <em>their</em> "
+"Tokens page (#206), while <code>created_by</code> keeps recording that you "
+"minted it (#60). It stops authenticating on %(expires)s UTC "
+"(<code>expires_in_days</code>, #60), and their Tokens page then lists the "
+"row as expired. Hand the value to the operator over a channel of theirs, "
+"not through this page again: nobody can read it back."
+msgstr ""
+"It authenticates <code>/admin/api/v1</code> as <code>Authorization: Bearer "
+"&lt;token&gt;</code>, and acts as dat ship — wi' its rights over the "
+"servers and keys it owns, nay yers. The row appears on <em>their</em> "
+"Tokens page (#206), while <code>created_by</code> keeps recording dat ye "
+"minted it (#60). It stops authenticating on %(expires)s UTC "
+"(<code>expires_in_days</code>, #60), and their Tokens page then lists the "
+"row as expired. Hand the value to the operator over a channel of theirs, "
+"nay through this page again: nobody can read it back, arrr."
+
+#: packages/router/src/llm_router/templates/users.html:48
+msgid ""
+"It authenticates <code>/admin/api/v1</code> as <code>Authorization: Bearer "
+"&lt;token&gt;</code>, and acts as that account — with its rights over the "
+"servers and keys it owns, not yours. The row appears on <em>their</em> "
+"Tokens page (#206), while <code>created_by</code> keeps recording that you "
+"minted it (#60). It has no expiry: it authenticates until they revoke it — "
+"a time-boxed token is the safer thing to hand to a program. Hand the value "
+"to the operator over a channel of theirs, not through this page again: "
+"nobody can read it back."
+msgstr ""
+"It authenticates <code>/admin/api/v1</code> as <code>Authorization: Bearer "
+"&lt;token&gt;</code>, and acts as dat ship — wi' its rights over the "
+"servers and keys it owns, nay yers. The row appears on <em>their</em> "
+"Tokens page (#206), while <code>created_by</code> keeps recording dat ye "
+"minted it (#60). It has no expiry: it authenticates until they revoke it — "
+"a time-boxed token be the safer thing to hand to a program. Hand the value "
+"to the operator over a channel of theirs, nay through this page again: "
+"nobody can read it back, arrr."
+
+#: packages/router/src/llm_router/templates/users.html:61
+msgid "Create a user"
+msgstr "Create a user, arrr"
+
+#: packages/router/src/llm_router/templates/users.html:76
+msgid "Email (optional)"
+msgstr "Email (optional), arrr"
+
+#: packages/router/src/llm_router/templates/users.html:77
+msgid "A valid email address"
+msgstr "A valid email address, arrr"
+
+#: packages/router/src/llm_router/templates/users.html:78
+msgid "Optional here. New sign-ups require an email."
+msgstr "Optional here. New sign-ups require an email, arrr."
+
+#: packages/router/src/llm_router/templates/users.html:80
+#: packages/router/src/llm_router/templates/users.html:103
+#: packages/router/src/llm_router/templates/users.html:197
+msgid "Admin"
+msgstr "Admin, arrr"
+
+#: packages/router/src/llm_router/templates/users.html:81
+msgid "Create user"
+msgstr "Create user, arrr"
+
+#: packages/router/src/llm_router/templates/users.html:85
+msgid "Accounts"
+msgstr "Ye Olde Accounts"
+
+#: packages/router/src/llm_router/templates/users.html:90
+msgid "Deleted"
+msgstr "Deleted, aye"
+
+#: packages/router/src/llm_router/templates/users.html:100
+msgid ""
+"The account's id. It is what the API addresses this account by, and it is "
+"never reused: a deleted account keeps its id, so its request history stays "
+"attributed."
+msgstr ""
+"The ship's id. It be what the API addresses this ship by, and it be ne'er "
+"reused: a deleted ship keeps its id, so its request history stays "
+"attributed, arrr."
+
+#: packages/router/src/llm_router/templates/users.html:100
+#: packages/router/src/llm_router/templates/users.html:194
+msgid "ID"
+msgstr "ID, arrr"
+
+#: packages/router/src/llm_router/templates/users.html:101
+msgid ""
+"The name they sign in with, and the name other accounts see on shared "
+"servers. Names are unique among live accounts only — a deleted account's "
+"name is free again, but its old rows still read with the old account's id "
+"beside it."
+msgstr ""
+"The name they board the ship wi', and the name other accounts see on shared"
+" servers. Names be unique among live accounts on'y — a deleted ship's name "
+"be free again, but its old rows still read wi' the old ship's id beside it,"
+" arrr."
+
+#: packages/router/src/llm_router/templates/users.html:102
+msgid ""
+"Optional, and only ever what they typed themselves: the router sends no "
+"mail, so an address here proves nothing about who controls the account. An "
+"em dash means none was given."
+msgstr ""
+"Optional, and on'y ever what they typed themselves: the router sends no "
+"mail, so an address here proves nothing about who controls the ship. An em "
+"dash means none was given, arrr."
+
+#: packages/router/src/llm_router/templates/users.html:103
+msgid ""
+"Whether this account can see and change everything — every server, every "
+"account's settings, the Users page itself. An admin acting on somebody "
+"else's server may narrow what is shared but never widen it (#141). The last"
+" active admin cannot be demoted."
+msgstr ""
+"Whether this ship can see and change everything — every server, every "
+"ship's settings, the Users page itself. An admin acting on somebody else's "
+"server may narrow what be shared but ne'er widen it (#141). The last active"
+" admin cannot be demoted, arrr."
+
+#: packages/router/src/llm_router/templates/users.html:104
+msgid ""
+"Whether the account may produce work. A disabled account still signs in and"
+" still manages its own servers, keys and profile — what it loses is "
+"routing: its servers are out of candidacy, its client keys are refused, it "
+"cannot create or enable anything new, and its administrative authority is "
+"suspended with it (#292). Nothing is written to its servers, so "
+"reactivating the account brings back exactly the servers its owner had "
+"enabled. Its keys stop authenticating within 60 seconds on workers other "
+"than the one that acted. The last active admin cannot be disabled."
+msgstr ""
+"Whether the ship may produce work. A disabled ship still signs in and still"
+" manages its own servers, keys and profile — what it loses be routing: its "
+"servers be out of candidacy, its client keys be refused, it cannot create "
+"or enable anything new, and its administrative authority be suspended wi' "
+"it (#292). Nothing be written to its servers, so reactivating the ship "
+"brings back exactly the servers its owner had enabled. Its keys stop "
+"authenticating within 60 seconds on workers other than the one dat acted. "
+"The last active admin cannot be disabled, arrr."
+
+#: packages/router/src/llm_router/templates/users.html:105
+msgid ""
+"Toggle admin, and toggle active. Neither deletes anything: an account's "
+"servers, keys and request history survive a disable, and deletion is a "
+"separate action on the same row. Only an active admin holds the re-enable "
+"lever, which is why disabling can never strand the router. An account can "
+"also erase itself, from its own Profile page, where it has to re-enter its "
+"password (#294) — that is the privacy path, and a disabled account can "
+"reach it. Mint agent token hands out an admin API token that acts as this "
+"account (#347): its value prints once and nobody can read it back, and "
+"afterwards only that account sees the row (#206), while `created_by` "
+"records that you minted it (#60)."
+msgstr ""
+"Toggle admin, and toggle active. Neither deletes anything: an ship's "
+"servers, keys and request history survive a disable, and deletion be a "
+"separate action on the same row. On'y an active admin holds the re-enable "
+"lever, which be why disabling can ne'er strand the router. A ship can also "
+"erase itself, from its own Profile page, where it has to re-enter its "
+"password (#294) — dat be the privacy path, and a disabled ship can reach "
+"it. Mint agent token hands out an admin API token dat acts as this ship "
+"(#347): its value prints once and nobody can read it back, and afterwards "
+"on'y dat ship sees the row (#206), while `created_by` records dat ye minted"
+" it (#60), arrr."
+
+#: packages/router/src/llm_router/templates/users.html:129
+msgid ""
+"Their scripts and inference clients answer 401 until they mint new "
+"credentials. The rows are kept, so request history and per-key statistics "
+"still read."
+msgstr ""
+"Their scripts and inference clients answer 401 until they mint new "
+"credentials. The rows be kept, so request history and per-key statistics "
+"still read, arrr."
+
+#: packages/router/src/llm_router/templates/users.html:130
+msgid ""
+"Their servers are out of routing and their client keys are refused (#292), "
+"and they cannot create or enable anything new. Nothing was written to their"
+" servers, so reactivating brings back exactly what their owner had enabled."
+msgstr ""
+"Their servers be out of routing and their client keys be refused (#292), "
+"and they cannot create or enable anything new. Nothing was written to their"
+" servers, so reactivating brings back exactly what their owner had enabled,"
+" arrr."
+
+#: packages/router/src/llm_router/templates/users.html:131
+msgid ""
+"Their enabled servers and client keys work again (#292). Servers their "
+"owner switched off stay off, which is theirs to put back."
+msgstr ""
+"Their enabled servers and client keys work again (#292). Servers their "
+"owner switched off stay off, which be theirs to put back, arrr."
+
+#: packages/router/src/llm_router/templates/users.html:133
+#, python-format
+msgid "%(actor)s (an administrator) recorded %(kind)s on %(at)s: %(changes)s."
+msgstr "%(actor)s (a quartermaster) recorded %(kind)s on %(at)s: %(changes)s, arrr."
+
+#: packages/router/src/llm_router/templates/users.html:133
+msgid ""
+"The router did not record which act this row was — the column arrived with "
+"#292 — so it is named as recorded rather than guessed at."
+msgstr ""
+"The router did nay record which act this row was — the column arrived wi' "
+"#292 — so it be named as recorded rather than guessed at, arrr."
+
+#: packages/router/src/llm_router/templates/users.html:137
+#: packages/router/src/llm_router/templates/users.html:228
+msgid "yes"
+msgstr "yes, arrr"
+
+#: packages/router/src/llm_router/templates/users.html:137
+#: packages/router/src/llm_router/templates/users.html:228
+msgid "no"
+msgstr "no, arrr"
+
+#: packages/router/src/llm_router/templates/users.html:140
+msgid "disabled"
+msgstr "disabled, aye"
+
+#: packages/router/src/llm_router/templates/users.html:145
+msgid "revoke admin"
+msgstr "revoke admin, matey"
+
+#: packages/router/src/llm_router/templates/users.html:145
+msgid "make admin"
+msgstr "make admin, matey"
+
+#: packages/router/src/llm_router/templates/users.html:148
+#, python-format
+msgid ""
+"Disable %(name)s? Their servers leave routing and their client keys are "
+"refused, and they cannot create or enable anything new (#292). Nothing is "
+"written to their servers, so reactivating brings back exactly what they had"
+" enabled. They still sign in and manage what they own."
+msgstr ""
+"Disable %(name)s? Their servers leave routing and their client keys be "
+"refused, and they cannot create or enable anything new (#292). Nothing be "
+"written to their servers, so reactivating brings back exactly what they had"
+" enabled. They still board the ship and manage what they own, arrr."
+
+#: packages/router/src/llm_router/templates/users.html:151
+msgid "disable"
+msgstr "disable, matey"
+
+#: packages/router/src/llm_router/templates/users.html:151
+msgid "enable"
+msgstr "enable, matey"
+
+#: packages/router/src/llm_router/templates/users.html:159
+msgid ""
+"Mint an admin API token for this account (#347): the token acts as them, "
+"and only they can list the row afterwards (#206). An account marked "
+"disabled is refused (#292)."
+msgstr ""
+"Mint an admin API token fer this ship (#347): the token acts as them, and "
+"on'y they can list the row afterwards (#206). A ship marked disabled be "
+"refused (#292), arrr."
+
+#: packages/router/src/llm_router/templates/users.html:159
+msgid "agent token"
+msgstr "agent token, arrr"
+
+#: packages/router/src/llm_router/templates/users.html:161
+#, python-format
+msgid ""
+"Mint an agent token for %(name)s? Its value is shown once and cannot be "
+"read back. It acts as that account, with its rights over the servers and "
+"keys it owns."
+msgstr ""
+"Mint an agent token fer %(name)s? Its value be shown once and cannot be "
+"read back. It acts as dat ship, wi' its rights over the servers and keys it"
+" owns, arrr."
+
+#: packages/router/src/llm_router/templates/users.html:164
+msgid "Days"
+msgstr "Days, arrr"
+
+#: packages/router/src/llm_router/templates/users.html:167
+msgid "1 to 3650 days (#60); blank means no expiry"
+msgstr "1 to 3650 days (#60); blank means no expiry, arrr"
+
+#: packages/router/src/llm_router/templates/users.html:169
+msgid "Mint"
+msgstr "Mint, matey"
+
+#: packages/router/src/llm_router/templates/users.html:174
+#, python-format
+msgid ""
+"Delete %(name)s? Their keys are revoked, their servers and virtual profiles"
+" are tombstoned, and request history is kept. It cannot be restored (#294)."
+msgstr ""
+"Delete %(name)s? Their keys be revoked, their servers and virtual profiles "
+"be tombstoned, and request history be kept. It cannot be restored (#294), "
+"arrr."
+
+#: packages/router/src/llm_router/templates/users.html:176
+msgid "delete"
+msgstr "delete, matey"
+
+#: packages/router/src/llm_router/templates/users.html:185
+msgid "No active accounts."
+msgstr "No active accounts, arrr."
+
+#: packages/router/src/llm_router/templates/users.html:189
+msgid "Deleted accounts"
+msgstr "Deleted accounts, arrr"
+
+#: packages/router/src/llm_router/templates/users.html:190
+msgid ""
+"Deleted accounts are anonymized; their request history and server metrics "
+"are retained for analytics."
+msgstr ""
+"Deleted accounts be anonymized; their request history and server metrics be"
+" retained fer analytics, arrr."
+
+#: packages/router/src/llm_router/templates/users.html:194
+msgid ""
+"The account's id, unchanged by deletion — this is what makes a deleted "
+"account's old request rows traceable."
+msgstr ""
+"The ship's id, unchanged by deletion — this be what makes a deleted ship's "
+"old request rows traceable, arrr."
+
+#: packages/router/src/llm_router/templates/users.html:195
+msgid ""
+"A tombstone label built from the account's id plus random text — `deleted-"
+"ID-random` — not the name they signed up with: deletion replaces it, so the"
+" name is free for someone else to take and the id column beside it is the "
+"only reliable identifier."
+msgstr ""
+"A tombstone label built from the ship's id plus random text — `deleted-ID-"
+"random` — nay the name they signed up wi': deletion replaces it, so the "
+"name be free fer someone else to take and the id column beside it be the "
+"on'y reliable identifier, arrr."
+
+#: packages/router/src/llm_router/templates/users.html:196
+msgid ""
+"Always an em dash: deletion clears the stored address (#80), so nothing "
+"here can be used to contact or identify the account."
+msgstr ""
+"Always an em dash: deletion clears the stored address (#80), so nothing "
+"here can be used to contact or identify the ship, arrr."
+
+#: packages/router/src/llm_router/templates/users.html:197
+msgid ""
+"Always `no`: deletion clears admin as well, so a deleted account cannot "
+"have been an admin of anything after the fact. Kept for the same shape as "
+"the live table."
+msgstr ""
+"Always `no`: deletion clears admin as well, so a deleted ship cannot have "
+"been an admin of anything after the fact. Kept fer the same shape as the "
+"live table, arrr."
+
+#: packages/router/src/llm_router/templates/users.html:198
+msgid ""
+"Deleted: no sign-in, keys revoked, servers tombstoned, and its request "
+"history and server metrics retained for analytics (#80)."
+msgstr ""
+"Deleted: no sign-in, keys revoked, servers tombstoned, and its request "
+"history and server metrics retained fer analytics (#80), arrr."
+
+#: packages/router/src/llm_router/templates/users.html:221
+#, python-format
+msgid ""
+"%(actor)s recorded %(kind)s on %(at)s — this account erased itself, from "
+"its own Profile page and with its password (#294), so there is no "
+"administrator to contact: %(changes)s. Request history stays attributed to "
+"id %(uid)s."
+msgstr ""
+"%(actor)s recorded %(kind)s on %(at)s — this ship erased itself, from its "
+"own Profile page and wi' its password (#294), so there be no quartermaster "
+"to contact: %(changes)s. Request history stays attributed to id %(uid)s, "
+"arrr."
+
+#: packages/router/src/llm_router/templates/users.html:223
+#, python-format
+msgid ""
+"%(actor)s recorded %(kind)s on %(at)s: %(changes)s. Request history stays "
+"attributed to id %(uid)s."
+msgstr ""
+"%(actor)s recorded %(kind)s on %(at)s: %(changes)s. Request history stays "
+"attributed to id %(uid)s, arrr."
+
+#: packages/router/src/llm_router/templates/users.html:229
+#: packages/router/src/llm_router/templates/virtual.html:284
+msgid "deleted"
+msgstr "deleted, aye"
+
+#: packages/router/src/llm_router/templates/users.html:236
+msgid "Pending signup requests"
+msgstr "Pending signup requests, arrr"
+
+#: packages/router/src/llm_router/templates/users.html:241
+msgid ""
+"The name they asked for. It is not yet theirs: approving creates the "
+"account, and a name someone else took in the meantime makes approval fail "
+"rather than overwrite."
+msgstr ""
+"The name they asked fer. It be nay yet theirs: approving creates the ship, "
+"and a name someone else took in the meantime makes approval fail rather "
+"than overwrite, arrr."
+
+#: packages/router/src/llm_router/templates/users.html:242
+msgid ""
+"What they gave, if anything. The router sends no mail, so approving does "
+"not confirm an address — it only creates the account (#39). An em dash "
+"means none was given."
+msgstr ""
+"What they gave, if anything. The router sends no mail, so approving does "
+"nay confirm an address — it on'y creates the ship (#39). An em dash means "
+"none was given, arrr."
+
+#: packages/router/src/llm_router/templates/users.html:243
+msgid ""
+"When the request arrived, in UTC; your browser shows local time once "
+"JavaScript runs (#40)."
+msgstr ""
+"When the request arrived, in UTC; yer browser shows local time once "
+"JavaScript runs (#40), arrr."
+
+#: packages/router/src/llm_router/templates/users.html:243
+msgid "Requested"
+msgstr "Requested, arrr"
+
+#: packages/router/src/llm_router/templates/users.html:244
+msgid ""
+"Approve creates the account with the password they already chose — you "
+"never see it — as a non-admin. Deny drops the request; they can sign up "
+"again, and a code they were given would have skipped this queue entirely."
+msgstr ""
+"Approve creates the ship wi' the password they already chose — ye ne'er see"
+" it — as a non-admin. Deny drops the request; they can join the crew again,"
+" and a code they were given would have skipped this queue entirely, arrr."
+
+#: packages/router/src/llm_router/templates/users.html:256
+msgid "approve"
+msgstr "approve, matey"
+
+#: packages/router/src/llm_router/templates/users.html:260
+msgid "deny"
+msgstr "deny, matey"
+
+#: packages/router/src/llm_router/templates/users.html:268
+msgid "No pending requests."
+msgstr "No pending requests, arrr."
+
+#: packages/router/src/llm_router/templates/users.html:274
+msgid "Failed sign-ins"
+msgstr "Failed sign-ins, arrr"
+
+#: packages/router/src/llm_router/templates/users.html:282
+#, python-format
+msgid ""
+"%(failures)s failed sign-in attempt(s) in the last %(minutes)s minute(s). "
+"Past the threshold on the Settings page, each username is answered with a "
+"growing delay that caps out and ages out; a correct sign-in clears it, so "
+"no account is ever locked out. Clear a row to remove its penalty now."
+msgstr ""
+"%(failures)s failed sign-in attempt(s) in the last %(minutes)s minute(s). "
+"Past the threshold on the Settings page, each username be answered wi' a "
+"growing delay dat caps out and ages out; a correct sign-in clears it, so no"
+" ship be ever locked out. Clear a row to remove its penalty now, arrr."
+
+#: packages/router/src/llm_router/templates/users.html:287
+#, python-format
+msgid ""
+"%(failures)s failed sign-in attempt(s) in the last %(seconds)s second(s). "
+"Past the threshold on the Settings page, each username is answered with a "
+"growing delay that caps out and ages out; a correct sign-in clears it, so "
+"no account is ever locked out. Clear a row to remove its penalty now."
+msgstr ""
+"%(failures)s failed sign-in attempt(s) in the last %(seconds)s second(s). "
+"Past the threshold on the Settings page, each username be answered wi' a "
+"growing delay dat caps out and ages out; a correct sign-in clears it, so no"
+" ship be ever locked out. Clear a row to remove its penalty now, arrr."
+
+#: packages/router/src/llm_router/templates/users.html:296
+msgid ""
+"The name the failed attempts were aimed at, including names that do not "
+"exist — a guess is still a failed attempt. The address making them is "
+"deliberately not shown, so this panel cannot become a way to learn which "
+"usernames a guesser is probing."
+msgstr ""
+"The name the failed attempts were aimed at, including names dat do nay "
+"exist — a guess be still a failed attempt. The address making them be "
+"deliberately nay shown, so this panel cannot become a way to learn which "
+"usernames a guesser be probing, arrr."
+
+#: packages/router/src/llm_router/templates/users.html:297
+msgid ""
+"Failed sign-ins for this name inside the window set on the Settings page. A"
+" correct sign-in clears the row, so a genuine user who mistyped a password "
+"once is not held up afterwards."
+msgstr ""
+"Failed sign-ins fer this name inside the window set on the Settings page. A"
+" correct sign-in clears the row, so a genuine user who mistyped a password "
+"once be nay held up afterwards, arrr."
+
+#: packages/router/src/llm_router/templates/users.html:297
+msgid "Failed attempts"
+msgstr "Failed attempts, arrr"
+
+#: packages/router/src/llm_router/templates/users.html:298
+msgid ""
+"How long this name's next attempt is held before the password is checked. "
+"The delay doubles past the threshold, caps out, and ages out on its own; an"
+" em dash means the name is still under the threshold and its next attempt "
+"is checked immediately."
+msgstr ""
+"How long this name's next attempt be held before the password be checked. "
+"The delay doubles past the threshold, caps out, and ages out on its own; an"
+" em dash means the name be still under the threshold and its next attempt "
+"be checked immediately, arrr."
+
+#: packages/router/src/llm_router/templates/users.html:298
+msgid "Next attempt waits"
+msgstr "Next attempt waits, arrr"
+
+#: packages/router/src/llm_router/templates/users.html:299
+msgid ""
+"How long ago the oldest failure that still counts happened. A failure stops"
+" counting once it is older than the window, so this is how close the row is"
+" to emptying itself."
+msgstr ""
+"How long ago the oldest failure dat still counts happened. A failure stops "
+"counting once it be older than the window, so this be how close the row be "
+"to emptying itself, arrr."
+
+#: packages/router/src/llm_router/templates/users.html:299
+msgid "Oldest in window"
+msgstr "Oldest in window, arrr"
+
+#: packages/router/src/llm_router/templates/users.html:300
+msgid ""
+"Clear this name's penalty now: its next attempt is checked immediately, "
+"with no delay. Nothing about the account itself is changed."
+msgstr ""
+"Clear this name's penalty now: its next attempt be checked immediately, wi'"
+" no delay. Nothing about the ship itself be changed, arrr."
+
+#: packages/router/src/llm_router/templates/users.html:308
+#, python-format
+msgid "%(seconds)ss"
+msgstr "%(seconds)ss, arrr"
+
+#: packages/router/src/llm_router/templates/users.html:309
+#, python-format
+msgid "%(seconds)ss ago"
+msgstr "%(seconds)ss ago, arrr"
+
+#: packages/router/src/llm_router/templates/users.html:309
+#, python-format
+msgid "%(minutes)s min ago"
+msgstr "%(minutes)s min ago, arrr"
+
+#: packages/router/src/llm_router/templates/users.html:314
+msgid "clear"
+msgstr "clear, matey"
+
+#: packages/router/src/llm_router/templates/users.html:323
+msgid "clear all failed sign-ins"
+msgstr "clear all failed sign-ins, arrr"
+
+#: packages/router/src/llm_router/templates/users.html:326
+msgid "No failed sign-ins recorded in the current window."
+msgstr "No failed sign-ins recorded in the current window, arrr."
+
+#: packages/router/src/llm_router/templates/users.html:329
+msgid "Invite codes"
+msgstr "Invite codes, arrr"
+
+#: packages/router/src/llm_router/templates/users.html:331
+msgid ""
+"An invite code pre-approves sign-up: whoever enters a valid one gets an "
+"account immediately, with no admin review. Each code serves its configured "
+"number of uses until its expiry date, and works whether or not public sign-"
+"up is open. Used and expired codes stay listed, so a campaign's history is "
+"kept."
+msgstr ""
+"An invite code pre-approves sign-up: whoever enters a valid one gets a ship"
+" immediately, wi' no admin review. Each code serves its configured number "
+"of uses until its expiry date, and works whether or nay public sign-up be "
+"open. Used and expired codes stay listed, so a campaign's history be kept, "
+"arrr."
+
+#: packages/router/src/llm_router/templates/users.html:337
+msgid "Name (optional)"
+msgstr "Name (optional), arrr"
+
+#: packages/router/src/llm_router/templates/users.html:339
+msgid "A friendly label for a long-running or multi-use code."
+msgstr "A friendly label fer a long-running or multi-use code, arrr."
+
+#: packages/router/src/llm_router/templates/users.html:341
+msgid "Max uses"
+msgstr "Max uses, arrr"
+
+#: packages/router/src/llm_router/templates/users.html:347
+msgid "Create invite code"
+msgstr "Create invite code, arrr"
+
+#: packages/router/src/llm_router/templates/users.html:353
+msgid ""
+"The code's label if it has one, and the code itself underneath — the code "
+"is what you hand to someone, so it is always shown even when a name was "
+"given."
+msgstr ""
+"The code's label if it has one, and the code itself underneath — the code "
+"be what ye hand to someone, so it be always shown even when a name was "
+"given, arrr."
+
+#: packages/router/src/llm_router/templates/users.html:353
+msgid "Name / Code"
+msgstr "Name / Code, arrr"
+
+#: packages/router/src/llm_router/templates/users.html:354
+msgid ""
+"Read in that order: `used` once its uses are spent, `expired` once its date"
+" has passed, `active` otherwise. A code that ran out of uses before its "
+"date reads `used` rather than `expired` — spending the last use is what "
+"ended it."
+msgstr ""
+"Read in dat order: `used` once its uses be spent, `expired` once its date "
+"has passed, `active` otherwise. A code dat ran out of uses before its date "
+"reads `used` rather than `expired` — spending the last use be what ended "
+"it, arrr."
+
+#: packages/router/src/llm_router/templates/users.html:355
+msgid ""
+"Sign-ups taken against the code, out of how many it was allowed. The count "
+"only moves on a successful sign-up, so a rejected or duplicate attempt "
+"leaves it alone."
+msgstr ""
+"Sign-ups taken against the code, out of how many it was allowed. The count "
+"on'y moves on a successful sign-up, so a rejected or duplicate attempt "
+"leaves it alone, arrr."
+
+#: packages/router/src/llm_router/templates/users.html:355
+msgid "Uses"
+msgstr "Uses, arrr"
+
+#: packages/router/src/llm_router/templates/users.html:356
+msgid ""
+"The accounts that signed up with this code. An em dash means nobody has "
+"used it yet, which is not the same as it being spent or expired."
+msgstr ""
+"The accounts dat signed up wi' this code. An em dash means nobody has used "
+"it yet, which be nay the same as it being spent or expired, arrr."
+
+#: packages/router/src/llm_router/templates/users.html:356
+msgid "Signed up"
+msgstr "Signed up, arrr"
+
+#: packages/router/src/llm_router/templates/users.html:357
+msgid ""
+"When the code stops working, in UTC; your browser shows local time once "
+"JavaScript runs (#40). A code past this date is refused even if it still "
+"has uses left, and even when public sign-up is closed."
+msgstr ""
+"When the code stops working, in UTC; yer browser shows local time once "
+"JavaScript runs (#40). A code past this date be refused even if it still "
+"has uses left, and even when public sign-up be closed, arrr."
+
+#: packages/router/src/llm_router/templates/users.html:358
+msgid ""
+"End the code now, before its date: it stops accepting sign-ups immediately "
+"and stays listed with its history. Offered only while the code is still "
+"active — a spent or expired code has nothing left to end."
+msgstr ""
+"End the code now, before its date: it stops accepting sign-ups immediately "
+"and stays listed wi' its history. Offered on'y while the code be still "
+"active — a spent or expired code has nothing left to end, arrr."
+
+#: packages/router/src/llm_router/templates/users.html:367
+msgid "used"
+msgstr "used, aye"
+
+#: packages/router/src/llm_router/templates/users.html:383
+#, python-format
+msgid "Expire invite %(name)s now?"
+msgstr "Expire invite %(name)s now, matey?"
+
+#: packages/router/src/llm_router/templates/users.html:385
+msgid "expire now"
+msgstr "expire now, matey"
+
+#: packages/router/src/llm_router/templates/users.html:396
+msgid "No invite codes yet."
+msgstr "No invite codes yet, arrr."
 
 #: packages/router/src/llm_router/templates/virtual.html:19
 #: packages/router/src/llm_router/templates/virtual.html:21
@@ -3858,10 +4592,6 @@ msgstr "No virtual profiles yet. Create one above, arrr."
 #, python-format
 msgid "Deleted profiles (%(count)s)"
 msgstr "Deleted profiles (%(count)s), arrr"
-
-#: packages/router/src/llm_router/templates/virtual.html:284
-msgid "deleted"
-msgstr "deleted, aye"
 
 #: packages/router/src/llm_router/templates/virtual.html:287
 #, python-format
