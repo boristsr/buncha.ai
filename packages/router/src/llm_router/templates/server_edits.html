@@ -1,26 +1,19 @@
 {% extends "base.html" %}
-{% block title %}Edit history — {{ server.name }} — LLM Router{% endblock %}
+{% block title %}{% trans %}Edit history{% endtrans %} — {{ server.name }} — LLM Router{% endblock %}
 {% block content %}
-  <h1>Edit history — {{ server.display_name or server.name }}</h1>
+  <h1>{% trans %}Edit history{% endtrans %} — {{ server.display_name or server.name }}</h1>
   <p class="muted">
-    Every change this server received while its owner was not in the room (#243 D): who made it, which
-    surface they used, and what changed — in the same plain sentences the audit row stores, newest
-    first, up to {{ limit }} rows.
+    {% trans trimmed limit=limit %}Every change this server received while its owner was not in the room (#243 D): who made it, which surface they used, and what changed — in the same plain sentences the audit row stores, newest first, up to {{ limit }} rows.{% endtrans %}
   </p>
   <p class="muted">
-    Your own edits are not on this page. A change the owner made needs telling to nobody, so the
-    router writes no row for it — an empty trail means nobody else got at this machine, not that
-    nothing ever happened to it. One exception: a row named <strong>the router</strong> is the
-    router's own act, not a person's (#255). It changes one thing, single-model mode, when the
-    engine's fingerprint told it enough to decide, and its sentence names the evidence it used.
+    {% trans trimmed %}Your own edits are not on this page. A change the owner made needs telling to nobody, so the router writes no row for it — an empty trail means nobody else got at this machine, not that nothing ever happened to it. One exception: a row named <strong>the router</strong> is the router's own act, not a person's (#255). It changes one thing, single-model mode, when the engine's fingerprint told it enough to decide, and its sentence names the evidence it used.{% endtrans %}
   </p>
 
   {% if deleted %}
     {# #168: the rows outlive the server on purpose, so a deleted machine's history stays readable
        after the fact rather than going with the anonymization. #}
     <div class="flash flash-error">
-      This server is deleted. Its history is kept deliberately — who changed it, and when, is exactly
-      what has to stay readable after the fact (#168).
+      {% trans trimmed %}This server is deleted. Its history is kept deliberately — who changed it, and when, is exactly what has to stay readable after the fact (#168).{% endtrans %}
     </div>
   {% endif %}
 
@@ -29,10 +22,10 @@
     <table class="data edit-trail">
       <thead>
         <tr>
-          <th title="When the router recorded the change, in UTC — your browser rewrites it to local time once JavaScript runs (#40). The row is written at the moment the write is accepted, not when it is noticed.">When</th>
-          <th title="The account that made the change, named as it was spelled at that moment (#243 D). An account renamed or deleted afterwards does not rewrite this row — the point of the record is who did it then.">Who</th>
-          <th title="Which surface the write arrived on (#285): the REST API, this admin panel, a bulk config import, a config import its operator declared as a backup restore (#286), or the account cascade — this machine was tombstoned because its owner's account was deleted (#299), not edited through any of the others. A row written by discovery's fingerprint cycle says 'by engine inference' (#255): no surface, and no person behind it. The same verb can come from more than one of them, so this is the surface and the last column is the action — reading 'over the API' beside 'revoked its tunnel token' is what tells you how it was done. A restore is the one write that may cross the owner boundary, which is why it is said as its own surface rather than mixed in with an ordinary import. 'source not recorded' means the row predates #285 and the router never asked; it is not a guess.">How it arrived</th>
-          <th title="What changed, as sentences written for the server's owner rather than for a parser (#243 D): old → new for a setting, a named action for a revoke, a deletion or a forced re-probe, and the models that moved for a params apply.">What changed</th>
+          <th title="{{ _('When the router recorded the change, in UTC — your browser rewrites it to local time once JavaScript runs (#40). The row is written at the moment the write is accepted, not when it is noticed.') }}">{% trans %}When{% endtrans %}</th>
+          <th title="{{ _('The account that made the change, named as it was spelled at that moment (#243 D). An account renamed or deleted afterwards does not rewrite this row — the point of the record is who did it then.') }}">{% trans %}Who{% endtrans %}</th>
+          <th title="{{ _('Which surface the write arrived on (#285): the REST API, this admin panel, a bulk config import, a config import its operator declared as a backup restore (#286), or the account cascade — this machine was tombstoned because its owner\'s account was deleted (#299), not edited through any of the others. A row written by discovery\'s fingerprint cycle says \'by engine inference\' (#255): no surface, and no person behind it. The same verb can come from more than one of them, so this is the surface and the last column is the action — reading \'over the API\' beside \'revoked its tunnel token\' is what tells you how it was done. A restore is the one write that may cross the owner boundary, which is why it is said as its own surface rather than mixed in with an ordinary import. \'source not recorded\' means the row predates #285 and the router never asked; it is not a guess.') }}">{% trans %}How it arrived{% endtrans %}</th>
+          <th title="{{ _('What changed, as sentences written for the server\'s owner rather than for a parser (#243 D): old → new for a setting, a named action for a revoke, a deletion or a forced re-probe, and the models that moved for a params apply.') }}">{% trans %}What changed{% endtrans %}</th>
         </tr>
       </thead>
       <tbody>
@@ -48,19 +41,20 @@
     </table>
     </div>
   {% else %}
-    <p class="muted">No administrator has changed this server.</p>
+    <p class="muted">{% trans %}No administrator has changed this server.{% endtrans %}</p>
   {% endif %}
 
   {% if mine %}
     <p class="hint">
-      Every one of these is yours to undo (#243): only an owner re-enables a server, re-points its
-      engine, changes its engine credential, or mints its tunnel token. An administrator can only
-      reduce what the cluster asks of this machine.
+      {% trans trimmed %}Every one of these is yours to undo (#243): only an owner re-enables a server, re-points its engine, changes its engine credential, or mints its tunnel token. An administrator can only reduce what the cluster asks of this machine.{% endtrans %}
     </p>
   {% endif %}
 
   <p class="muted">
-    <a href="/servers">Back to servers</a> ·
-    the same rows as data for a script: <code>GET /admin/api/v1/servers/{{ server.id }}/edits</code>.
+    <a href="/servers">{% trans %}Back to servers{% endtrans %}</a> ·
+    {# #391: the sentence wraps, the endpoint does not. A literal API path is not copy — a locale
+       that "translated" `/servers/{id}/edits` would publish a URL that answers nothing — so the
+       path interpolates as a value and no word rule in `gen_pirate` can reach inside it. #}
+    {% trans id=server.id %}the same rows as data for a script: <code>GET /admin/api/v1/servers/{{ id }}/edits</code>.{% endtrans %}
   </p>
 {% endblock %}

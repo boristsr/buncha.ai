@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: llm-router 0.1.0\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-11-09 00:06+1100\n"
+"POT-Creation-Date: 2026-11-09 00:23+1100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: en\n"
@@ -1481,6 +1481,153 @@ msgstr "No failed requests %(period_in)s."
 #, python-format
 msgid "No requests %(period_in)s."
 msgstr "No requests %(period_in)s."
+
+#: packages/router/src/llm_router/templates/server_edits.html:2
+#: packages/router/src/llm_router/templates/server_edits.html:4
+msgid "Edit history"
+msgstr "Edit history"
+
+#: packages/router/src/llm_router/templates/server_edits.html:6
+#, python-format
+msgid ""
+"Every change this server received while its owner was not in the room (#243"
+" D): who made it, which surface they used, and what changed — in the same "
+"plain sentences the audit row stores, newest first, up to %(limit)s rows."
+msgstr ""
+"Every change this server received while its owner was not in the room (#243"
+" D): who made it, which surface they used, and what changed — in the same "
+"plain sentences the audit row stores, newest first, up to %(limit)s rows."
+
+#: packages/router/src/llm_router/templates/server_edits.html:9
+msgid ""
+"Your own edits are not on this page. A change the owner made needs telling "
+"to nobody, so the router writes no row for it — an empty trail means nobody"
+" else got at this machine, not that nothing ever happened to it. One "
+"exception: a row named <strong>the router</strong> is the router's own act,"
+" not a person's (#255). It changes one thing, single-model mode, when the "
+"engine's fingerprint told it enough to decide, and its sentence names the "
+"evidence it used."
+msgstr ""
+"Your own edits are not on this page. A change the owner made needs telling "
+"to nobody, so the router writes no row for it — an empty trail means nobody"
+" else got at this machine, not that nothing ever happened to it. One "
+"exception: a row named <strong>the router</strong> is the router's own act,"
+" not a person's (#255). It changes one thing, single-model mode, when the "
+"engine's fingerprint told it enough to decide, and its sentence names the "
+"evidence it used."
+
+#: packages/router/src/llm_router/templates/server_edits.html:16
+msgid ""
+"This server is deleted. Its history is kept deliberately — who changed it, "
+"and when, is exactly what has to stay readable after the fact (#168)."
+msgstr ""
+"This server is deleted. Its history is kept deliberately — who changed it, "
+"and when, is exactly what has to stay readable after the fact (#168)."
+
+#: packages/router/src/llm_router/templates/server_edits.html:25
+msgid ""
+"When the router recorded the change, in UTC — your browser rewrites it to "
+"local time once JavaScript runs (#40). The row is written at the moment the"
+" write is accepted, not when it is noticed."
+msgstr ""
+"When the router recorded the change, in UTC — your browser rewrites it to "
+"local time once JavaScript runs (#40). The row is written at the moment the"
+" write is accepted, not when it is noticed."
+
+#: packages/router/src/llm_router/templates/server_edits.html:25
+msgid "When"
+msgstr "When"
+
+#: packages/router/src/llm_router/templates/server_edits.html:26
+msgid ""
+"The account that made the change, named as it was spelled at that moment "
+"(#243 D). An account renamed or deleted afterwards does not rewrite this "
+"row — the point of the record is who did it then."
+msgstr ""
+"The account that made the change, named as it was spelled at that moment "
+"(#243 D). An account renamed or deleted afterwards does not rewrite this "
+"row — the point of the record is who did it then."
+
+#: packages/router/src/llm_router/templates/server_edits.html:26
+msgid "Who"
+msgstr "Who"
+
+#: packages/router/src/llm_router/templates/server_edits.html:27
+msgid ""
+"Which surface the write arrived on (#285): the REST API, this admin panel, "
+"a bulk config import, a config import its operator declared as a backup "
+"restore (#286), or the account cascade — this machine was tombstoned "
+"because its owner's account was deleted (#299), not edited through any of "
+"the others. A row written by discovery's fingerprint cycle says 'by engine "
+"inference' (#255): no surface, and no person behind it. The same verb can "
+"come from more than one of them, so this is the surface and the last column"
+" is the action — reading 'over the API' beside 'revoked its tunnel token' "
+"is what tells you how it was done. A restore is the one write that may "
+"cross the owner boundary, which is why it is said as its own surface rather"
+" than mixed in with an ordinary import. 'source not recorded' means the row"
+" predates #285 and the router never asked; it is not a guess."
+msgstr ""
+"Which surface the write arrived on (#285): the REST API, this admin panel, "
+"a bulk config import, a config import its operator declared as a backup "
+"restore (#286), or the account cascade — this machine was tombstoned "
+"because its owner's account was deleted (#299), not edited through any of "
+"the others. A row written by discovery's fingerprint cycle says 'by engine "
+"inference' (#255): no surface, and no person behind it. The same verb can "
+"come from more than one of them, so this is the surface and the last column"
+" is the action — reading 'over the API' beside 'revoked its tunnel token' "
+"is what tells you how it was done. A restore is the one write that may "
+"cross the owner boundary, which is why it is said as its own surface rather"
+" than mixed in with an ordinary import. 'source not recorded' means the row"
+" predates #285 and the router never asked; it is not a guess."
+
+#: packages/router/src/llm_router/templates/server_edits.html:27
+msgid "How it arrived"
+msgstr "How it arrived"
+
+#: packages/router/src/llm_router/templates/server_edits.html:28
+msgid ""
+"What changed, as sentences written for the server's owner rather than for a"
+" parser (#243 D): old → new for a setting, a named action for a revoke, a "
+"deletion or a forced re-probe, and the models that moved for a params "
+"apply."
+msgstr ""
+"What changed, as sentences written for the server's owner rather than for a"
+" parser (#243 D): old → new for a setting, a named action for a revoke, a "
+"deletion or a forced re-probe, and the models that moved for a params "
+"apply."
+
+#: packages/router/src/llm_router/templates/server_edits.html:28
+msgid "What changed"
+msgstr "What changed"
+
+#: packages/router/src/llm_router/templates/server_edits.html:44
+msgid "No administrator has changed this server."
+msgstr "No administrator has changed this server."
+
+#: packages/router/src/llm_router/templates/server_edits.html:49
+msgid ""
+"Every one of these is yours to undo (#243): only an owner re-enables a "
+"server, re-points its engine, changes its engine credential, or mints its "
+"tunnel token. An administrator can only reduce what the cluster asks of "
+"this machine."
+msgstr ""
+"Every one of these is yours to undo (#243): only an owner re-enables a "
+"server, re-points its engine, changes its engine credential, or mints its "
+"tunnel token. An administrator can only reduce what the cluster asks of "
+"this machine."
+
+#: packages/router/src/llm_router/templates/server_edits.html:54
+msgid "Back to servers"
+msgstr "Back to servers"
+
+#: packages/router/src/llm_router/templates/server_edits.html:58
+#, python-format
+msgid ""
+"the same rows as data for a script: <code>GET "
+"/admin/api/v1/servers/%(id)s/edits</code>."
+msgstr ""
+"the same rows as data for a script: <code>GET "
+"/admin/api/v1/servers/%(id)s/edits</code>."
 
 #: packages/router/src/llm_router/templates/signup.html:7
 msgid "Sign up with an invite code"

@@ -157,7 +157,7 @@ NAV_NOUNS: frozenset[str] = frozenset({
     # The request-log page's title and `<h1>`, both from `requests.html` (#391). Both spellings,
     # because the title block writes "Request Log" and the heading writes "Request log" — the page
     # already disagreed with itself, and a locale is not the place to quietly fix copy.
-    "Request Log", "Request log",
+    "Request Log", "Request log", "Edit history",
 })
 # Table headings, stat labels and units: the page is quoting a measurement, not speaking. These are
 # the thirteen tiles the maintainer screenshotted on #388, and the reason the old exemption was the
@@ -186,6 +186,14 @@ MEASURE_LABELS: frozenset[str] = frozenset({
     # them is what makes the next page's review a review rather than a coincidence.
     "Client IP", "Key", "User", "Wait (ms)", "Load wait (ms)", "TTFT (ms)", "Total (ms)",
     "Cached / Uncached in", "Prefill tok/s", "Decode tok/s", "Pin", "Pin flip", "Model state",
+    # The edit trail's four column headers (#391, `server_edits.html`). `When` and `Who` are the same
+    # kind of label as `Key` and `User` above — a column header naming what the column holds, which a
+    # person scans by — so they take the same decoration as their siblings on the neighbouring page
+    # rather than a rule of their own; and a single word is exactly what the prose fallback cannot
+    # serve, so they could not have arrived any other way. `How it arrived` and `What changed` *were*
+    # already coming out of the fallback with this decoration, and naming them here says so: the
+    # decoration is what a column header gets, not an accident of where the words fell.
+    "When", "Who", "How it arrived", "What changed",
 })
 # Filter chips and verbs that name a wire state (`active` / `revoked` are the ledger's own words, and
 # #353's follow-up gives them a message context before either of them is translated).
