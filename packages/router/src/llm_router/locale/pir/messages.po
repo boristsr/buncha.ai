@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: llm-router 0.1.0\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-11-09 01:06+1100\n"
+"POT-Creation-Date: 2026-11-09 01:27+1100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: pir\n"
@@ -285,6 +285,7 @@ msgstr ""
 
 #: packages/router/src/llm_router/templates/dashboard.html:141
 #: packages/router/src/llm_router/templates/dashboard.html:169
+#: packages/router/src/llm_router/templates/model_costs.html:91
 #: packages/router/src/llm_router/templates/requests.html:73
 msgid "Model"
 msgstr "Model, arrr"
@@ -421,10 +422,13 @@ msgid "Your keys"
 msgstr "Yer keys"
 
 #: packages/router/src/llm_router/templates/keys.html:58
+#: packages/router/src/llm_router/templates/model_costs.html:28
 msgid "Show:"
 msgstr "Show, matey:"
 
 #: packages/router/src/llm_router/templates/keys.html:59
+#: packages/router/src/llm_router/templates/model_costs.html:29
+#: packages/router/src/llm_router/templates/model_costs.html:33
 msgid "All"
 msgstr "All, aye"
 
@@ -870,6 +874,226 @@ msgstr ""
 "No ship? <a href=\"/signup\">Join the crew wi' an invite code</a> from an "
 "admin, arrr."
 
+#: packages/router/src/llm_router/templates/model_costs.html:2
+#: packages/router/src/llm_router/templates/model_costs.html:7
+msgid "Model Costs"
+msgstr "Model Plunder"
+
+#: packages/router/src/llm_router/templates/model_costs.html:9
+msgid ""
+"Optional per-model prices, USD per million tokens. The router does not bill"
+" with them — they are routing metadata, a tie-breaker between equally "
+"ranked candidates under the <code>any</code> and <code>fastest</code> "
+"virtual strategies, and that score sums input and output prices only. "
+"<em>Cost in</em> is what you charge for the whole prompt, <em>cost cached "
+"in</em> the discounted rate for cached prompt tokens, so the uncached "
+"premium is <code>in − cached in</code> (#162). Leave a field blank, or "
+"press <em>Clear</em>, to unprice a model."
+msgstr ""
+"Optional per-model prices, USD per million tokens. The router does nay bill"
+" wi' them — they be routing metadata, a tie-breaker between equally ranked "
+"candidates under the <code>any</code> and <code>fastest</code> virtual "
+"strategies, and dat score sums input and output prices on'y. <em>Plunder "
+"in</em> be what ye charge fer the whole prompt, <em>plunder cached in</em> "
+"the discounted rate fer cached prompt tokens, so the uncached premium be "
+"<code>in − cached in</code> (#162). Leave a field blank, or press "
+"<em>Clear</em>, to unprice a model, arrr."
+
+#: packages/router/src/llm_router/templates/model_costs.html:12
+msgid ""
+"Prices print as money, with the exact stored value on hover; an em dash "
+"means the model is unpriced, not free. Beside a cached price the row says "
+"what it saves, or 'no discount' when the two input prices match, and says "
+"nothing where no cached price is set. Press <em>Edit prices</em> to change "
+"a row: the field holds the stored value verbatim, so a sub-cent price stays"
+" exact (#217). Only the owner of a server may price the models on it "
+"(#243); an administrator reads every server's prices and edits the servers "
+"they own."
+msgstr ""
+"Prices print as doubloons, wi' the exact stored value on hover; an em dash "
+"means the model be unpriced, nay free. Beside a cached price the row says "
+"what it saves, or 'no discount' when the two input prices match, and says "
+"nothing where no cached price be set. Press <em>Edit yer prices</em> to "
+"change a row: the field holds the stored value verbatim, so a sub-cent "
+"price stays exact (#217). On'y the owner of a server may price the models "
+"on it (#243); a quartermaster reads every server's prices and edits the "
+"servers they own, arrr."
+
+#: packages/router/src/llm_router/templates/model_costs.html:30
+msgid "Priced"
+msgstr "Priced, aye"
+
+#: packages/router/src/llm_router/templates/model_costs.html:31
+msgid "Unpriced"
+msgstr "Unpriced, aye"
+
+#: packages/router/src/llm_router/templates/model_costs.html:32
+msgid "On server:"
+msgstr "On server, matey:"
+
+#: packages/router/src/llm_router/templates/model_costs.html:42
+#, python-format
+msgid "%(shown)s shown of %(total)s live · %(priced_total)s priced"
+msgstr "%(shown)s shown of %(total)s live · %(priced_total)s priced, arrr"
+
+#: packages/router/src/llm_router/templates/model_costs.html:53
+msgid "Search model or server"
+msgstr "Search yer model or server"
+
+#: packages/router/src/llm_router/templates/model_costs.html:56
+msgid "Search"
+msgstr "Search, matey"
+
+#: packages/router/src/llm_router/templates/model_costs.html:58
+msgid "clear search"
+msgstr "clear yer search"
+
+#: packages/router/src/llm_router/templates/model_costs.html:69
+#, python-format
+msgid "%(count)s model · %(priced)s priced"
+msgid_plural "%(count)s models · %(priced)s priced"
+msgstr[0] "%(count)s model · %(priced)s priced, arrr"
+msgstr[1] "%(count)s models · %(priced)s priced, arrr"
+
+#: packages/router/src/llm_router/templates/model_costs.html:75
+msgid ""
+"Read-only: this server belongs to another account, and only its owner sets "
+"its prices (#243). Disabling it or taking it out of rotation is still "
+"available to you."
+msgstr ""
+"Read-on'y: this server belongs to another ship, and on'y its owner sets its"
+" prices (#243). Disabling it or taking it out of rotation be still "
+"available to ye, arrr."
+
+#: packages/router/src/llm_router/templates/model_costs.html:91
+msgid ""
+"This server's model id as the engine advertises it, not a public id: the "
+"table sits under its server's heading, so a client addresses it as the "
+"server's name, a slash, then this id."
+msgstr ""
+"This server's model id as the engine advertises it, nay a public id: the "
+"table sits under its server's heading, so a client addresses it as the "
+"server's name, a slash, then this id, arrr."
+
+#: packages/router/src/llm_router/templates/model_costs.html:92
+msgid ""
+"Dollars per million prompt tokens for this model on this server. An unset "
+"price prints an em dash: cost analytics then report this model as unpriced "
+"rather than as free."
+msgstr ""
+"Doubloons per million prompt tokens fer this model on this server. An unset"
+" price prints an em dash: plunder analytics then report this model as "
+"unpriced rather than as free, arrr."
+
+#: packages/router/src/llm_router/templates/model_costs.html:92
+#: packages/router/src/llm_router/templates/model_costs.html:132
+msgid "Cost in ($/Mtok)"
+msgstr "Plunder in ($/Mtok)"
+
+#: packages/router/src/llm_router/templates/model_costs.html:93
+msgid ""
+"Dollars per million prompt tokens served from the engine's prompt cache "
+"(#66). Where the engine reports cached tokens, cost analytics price that "
+"slice here instead of at the full input rate; the hint beside the number is"
+" the saving against the input price."
+msgstr ""
+"Doubloons per million prompt tokens served from the engine's prompt cache "
+"(#66). Where the engine reports cached tokens, plunder analytics price dat "
+"slice here instead of at the full input rate; the hint beside the number be"
+" the saving against the input price, arrr."
+
+#: packages/router/src/llm_router/templates/model_costs.html:93
+#: packages/router/src/llm_router/templates/model_costs.html:136
+msgid "Cost cached in ($/Mtok)"
+msgstr "Plunder cached in ($/Mtok)"
+
+#: packages/router/src/llm_router/templates/model_costs.html:94
+msgid "Dollars per million completion tokens for this model on this server."
+msgstr "Doubloons per million completion tokens fer this model on this server, arrr."
+
+#: packages/router/src/llm_router/templates/model_costs.html:94
+#: packages/router/src/llm_router/templates/model_costs.html:140
+msgid "Cost out ($/Mtok)"
+msgstr "Plunder out ($/Mtok)"
+
+#: packages/router/src/llm_router/templates/model_costs.html:95
+msgid ""
+"Per-model price editing, behind a collapsed summary so the column reads as "
+"money rather than as 47 spinners. A closed box still submits, and whether "
+"each row is open is remembered per browser. It appears only on servers you "
+"own (#243): an administrator reads a foreign server's prices but cannot "
+"reprice them."
+msgstr ""
+"Per-model price editing, behind a collapsed summary so the column reads as "
+"doubloons rather than as 47 spinners. A closed box still submits, and "
+"whether each row be open be remembered per browser. It appears on'y on "
+"servers ye own (#243): a quartermaster reads a foreign server's prices but "
+"cannot reprice them, arrr."
+
+#: packages/router/src/llm_router/templates/model_costs.html:95
+msgid "Actions"
+msgstr "Actions, arrr"
+
+#: packages/router/src/llm_router/templates/model_costs.html:102
+msgid "priced"
+msgstr "priced, aye"
+
+#: packages/router/src/llm_router/templates/model_costs.html:106
+#: packages/router/src/llm_router/templates/model_costs.html:107
+#: packages/router/src/llm_router/templates/model_costs.html:113
+#, python-format
+msgid "Stored value: %(stored)s"
+msgstr "Stored value: %(stored)s, arrr"
+
+#: packages/router/src/llm_router/templates/model_costs.html:110
+#, python-format
+msgid "saves %(pct)s%%"
+msgstr "saves %(pct)s%%, arrr"
+
+#: packages/router/src/llm_router/templates/model_costs.html:110
+msgid "no discount"
+msgstr "no discount, arrr"
+
+#: packages/router/src/llm_router/templates/model_costs.html:120
+msgid "Edit prices"
+msgstr "Edit yer prices"
+
+#: packages/router/src/llm_router/templates/model_costs.html:134
+#: packages/router/src/llm_router/templates/model_costs.html:138
+#: packages/router/src/llm_router/templates/model_costs.html:142
+msgid "unset"
+msgstr "unset, aye"
+
+#: packages/router/src/llm_router/templates/model_costs.html:146
+#: packages/router/src/llm_router/templates/model_params.html:58
+msgid "Save"
+msgstr "Save, matey"
+
+#: packages/router/src/llm_router/templates/model_costs.html:147
+msgid "Clear"
+msgstr "Clear, matey"
+
+#: packages/router/src/llm_router/templates/model_costs.html:152
+msgid "Only this server's owner may set its prices (#243)."
+msgstr "On'y this server's owner may set its prices (#243), arrr."
+
+#: packages/router/src/llm_router/templates/model_costs.html:153
+msgid "owner only"
+msgstr "owner only, aye"
+
+#: packages/router/src/llm_router/templates/model_costs.html:164
+#, python-format
+msgid ""
+"No live model matches this filter — <a href=\"/model-costs\">show all "
+"%(total)s live models</a>."
+msgstr ""
+"No live model matches this filter — <a href=\"/model-costs\">show all "
+"%(total)s live models</a>, arrr."
+
+#: packages/router/src/llm_router/templates/model_costs.html:167
+msgid "No discovered models yet."
+msgstr "No discovered models yet, arrr."
+
 #: packages/router/src/llm_router/templates/model_params.html:2
 #: packages/router/src/llm_router/templates/model_params.html:4
 msgid "Model Params"
@@ -927,10 +1151,6 @@ msgstr "Ye Olde Custom fields"
 #: packages/router/src/llm_router/templates/model_params.html:53
 msgid "engine extras, JSON"
 msgstr "engine extras, JSON, arrr"
-
-#: packages/router/src/llm_router/templates/model_params.html:58
-msgid "Save"
-msgstr "Save, matey"
 
 #: packages/router/src/llm_router/templates/model_params.html:65
 #, python-format

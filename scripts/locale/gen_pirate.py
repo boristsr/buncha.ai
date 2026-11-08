@@ -102,6 +102,17 @@ PHRASES: tuple[tuple[str, str], ...] = (
     # matches every other place the operator reads it. "Mint a doubloon" would be the joke and the bug.
     ("Mint a token", "Mint a token, matey"),
     ("Mint token", "Mint it, matey"),
+    # The costs page's three control verbs (#391). Each is a verb a person acts on, so each keeps its
+    # verb and takes `yer` in place of the noun's article — the same shape `Update password` set.
+    #
+    # They have to be phrase rules rather than `CONTROL_VERBS` members because of the page's own copy:
+    # the intro says "Press <em>Edit prices</em> to change a row", so the same words appear inside a
+    # sentence as on the control. A whole-string group cannot reach copy inside a sentence, and it
+    # would leave the page naming a button that the page no longer prints — the `Default` problem on
+    # `model_params.html` in the opposite direction. A phrase rule keeps the two in step.
+    ("Edit prices", "Edit yer prices"),
+    ("Search model or server", "Search yer model or server"),
+    ("clear search", "clear yer search"),
     # "An administrator" → "A quartermaster": the article has to move with the noun, or the sentence
     # reads as a typo rather than as Pirate (`_match_case` cannot know that the vowel is gone).
     ("An administrator", "A quartermaster"),
@@ -214,6 +225,21 @@ MEASURE_LABELS: frozenset[str] = frozenset({
     # fallback: a measurement quoted inside a control is what this group decorates, and naming it is
     # what turns that coincidence into the rule.
     "%(size)s context",
+    # The costs page's two hints beside a cached price (#391). `saves %(pct)s%%` was already arriving at
+    # this decoration through the prose fallback, and `no discount` is what prints in the *same slot*
+    # when the two input prices match — so the pair must wear the same decoration, and naming both says
+    # that is the rule rather than two accidents landing on the same bytes.
+    #
+    # The doubled `%` is the id as the corpus really holds it, and the stale-id guard caught the first
+    # version of this line, which named `saves %(pct)s%`. A literal percent in a message id is written
+    # `%%` because a translated id is `%`-interpolated at render, so the escape has to survive into the
+    # catalog and back; a group entry written with a single `%` matches nothing and silently buys the
+    # entry nothing but a name — which is precisely the drift the guard is for.
+    "saves %(pct)s%%", "no discount",
+    # `Actions` is the last column's header, and the only one on the page that is a bare word: the
+    # price headers are renamed by the word rules (`cost` → `plunder`, the same word the nav's `Costs`
+    # link already uses), while this one has nothing for a rule to reach and would be refused.
+    "Actions",
     # `engine extras, JSON` is the parenthetical over `model_params.html`'s custom-fields box (#391,
     # #152): a caption naming what the JSON in that box is for. It was already arriving at this
     # decoration through the prose fallback, and naming it here says the decoration is what a caption
@@ -238,6 +264,16 @@ CONTROL_VERBS: frozenset[str] = frozenset({
     # above that cannot take a phrase rule — a `("Copy", …)` rule would reach into "Copy-paste configs
     # for common tools", the page's own intro sentence.
     "Copy", "Apply",
+    # `model_costs.html`'s two buttons (#391). `Clear` is the secondary action that unprices a row
+    # (#140's one-primary-one-secondary shape), and `Search` is the page's filter submit.
+    #
+    # `Search` is the clearest case yet for whole-string matching rather than a phrase rule: the page
+    # carries a **longer** label that starts with the same word — "Search model or server" above the
+    # input — and both need flavouring. A phrase rule for `Search` would fire inside that longer label
+    # on top of its own rule, the same collision `Save` makes with `Save language`. Listed here, the
+    # button is flavoured only when it is the whole label, and the longer string is reached by its own
+    # phrase rule instead. Two ids, one word, no interference.
+    "Clear", "Search",
 })
 # Filter chips and verbs that name a wire state (`active` / `revoked` are the ledger's own words, and
 # #353's follow-up gives them a message context before either of them is translated).
@@ -262,6 +298,23 @@ STATE_WORDS: frozenset[str] = frozenset({
     # the states here: a person reads them as *what condition this row is in*, not as prose. `Key` and
     # `User` name the column; these name the case.
     "anonymous", "router work",
+    # `keys_config.html`'s sibling, the costs page (#391). `priced` is the tag a row wears, and
+    # `Priced` / `Unpriced` are the two chips that filter on exactly that tag — so all three are the
+    # condition a row is in, named in both spellings because the tag is lowercase and the chips are
+    # not, and a locale must not be able to disagree between them. `no discount` is what the row
+    # prints beside a cached price when the two input prices match: it is not a sentence, it is the
+    # verdict on a pair of numbers, which is what this group is for.
+    "priced", "Priced", "Unpriced",
+    # `owner only` is the cell a foreign server's rows wear instead of an editor (#243). Left unnamed
+    # it arrived as "owner on'y" — a word rule reaching into the middle of a readout and rewording the
+    # half of it that carries the meaning. What a person reads there is *who may edit*, so the phrase
+    # keeps both its words and takes this decoration, like every other state a cell prints.
+    "owner only",
+    # The price fields' placeholder (#391, `model_costs.html`). `model_params.html` already decides
+    # this shape: `Default` is the placeholder there and sits here, because what a blank field reports
+    # is the condition the field is in. `unset` is the same message on this page, so it goes to the
+    # same group rather than inventing a second answer to the same question.
+    "unset",
 })
 # The language selector's own mode name (#353's follow-up): it is the name of an option, not copy the
 # page is speaking, and rendering it as pirate noise would make "no choice of mine" read as a language

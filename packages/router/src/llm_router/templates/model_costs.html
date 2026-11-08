@@ -1,25 +1,15 @@
 {% extends "base.html" %}
-{% block title %}Model Costs — LLM Router{% endblock %}
+{% block title %}{% trans %}Model Costs{% endtrans %} — LLM Router{% endblock %}
 {# #219: this page's content is a wide table, so it opts into the wider content column — see the
    `main.wide` rules in `static/style.css` and the `main_class` block in `base.html`. #}
 {% block main_class %}wide{% endblock %}
 {% block content %}
-  <h1>Model Costs</h1>
+  <h1>{% trans %}Model Costs{% endtrans %}</h1>
   <p class="muted">
-    Optional per-model prices, USD per million tokens. The router does not bill with them — they are
-    routing metadata, a tie-breaker between equally ranked candidates under the <code>any</code> and
-    <code>fastest</code> virtual strategies, and that score sums input and output prices only.
-    <em>Cost in</em> is what you charge for the whole prompt, <em>cost cached in</em> the discounted rate
-    for cached prompt tokens, so the uncached premium is <code>in − cached in</code> (#162). Leave a field
-    blank, or press <em>Clear</em>, to unprice a model.
+    {% trans trimmed %}Optional per-model prices, USD per million tokens. The router does not bill with them — they are routing metadata, a tie-breaker between equally ranked candidates under the <code>any</code> and <code>fastest</code> virtual strategies, and that score sums input and output prices only. <em>Cost in</em> is what you charge for the whole prompt, <em>cost cached in</em> the discounted rate for cached prompt tokens, so the uncached premium is <code>in − cached in</code> (#162). Leave a field blank, or press <em>Clear</em>, to unprice a model.{% endtrans %}
   </p>
   <p class="muted">
-    Prices print as money, with the exact stored value on hover; an em dash means the model is unpriced,
-    not free. Beside a cached price the row says what it saves, or 'no discount' when the two input prices
-    match, and says nothing where no cached price is set. Press <em>Edit prices</em> to change a row: the
-    field holds the stored value verbatim, so a sub-cent price stays exact (#217). Only the owner of a
-    server may price the models on it (#243); an administrator reads every server's prices and edits the
-    servers they own.
+    {% trans trimmed %}Prices print as money, with the exact stored value on hover; an em dash means the model is unpriced, not free. Beside a cached price the row says what it saves, or 'no discount' when the two input prices match, and says nothing where no cached price is set. Press <em>Edit prices</em> to change a row: the field holds the stored value verbatim, so a sub-cent price stays exact (#217). Only the owner of a server may price the models on it (#243); an administrator reads every server's prices and edits the servers they own.{% endtrans %}
   </p>
 
   {# #217: the wall becomes a workable list. One link builder so a filter never drops the other
@@ -31,16 +21,25 @@
     {%- if q %}&q={{ q | urlencode }}{% endif %}
   {%- endmacro %}
   <p class="filterbar">
-    Show:
-    <a class="chip {% if priced == 'all' %}chip-active{% endif %}" href="{{ href('all', server_filter) }}">All</a>
-    <a class="chip {% if priced == 'priced' %}chip-active{% endif %}" href="{{ href('priced', server_filter) }}">Priced</a>
-    <a class="chip {% if priced == 'unpriced' %}chip-active{% endif %}" href="{{ href('unpriced', server_filter) }}">Unpriced</a>
-    · On server:
-    <a class="chip {% if server_filter is none %}chip-active{% endif %}" href="{{ href(priced, None) }}">All</a>
+    {# #391: the two chip-group captions keep their trailing colon *inside* the message, which is what
+       makes them prose to the generator rather than a bare word: a colon-terminated id takes the
+       fallback's `", matey:"` flourish, while the same word alone would come back unchanged and be
+       refused. The `·` separator stays outside, as layout punctuation. #}
+    {% trans %}Show:{% endtrans %}
+    <a class="chip {% if priced == 'all' %}chip-active{% endif %}" href="{{ href('all', server_filter) }}">{% trans %}All{% endtrans %}</a>
+    <a class="chip {% if priced == 'priced' %}chip-active{% endif %}" href="{{ href('priced', server_filter) }}">{% trans %}Priced{% endtrans %}</a>
+    <a class="chip {% if priced == 'unpriced' %}chip-active{% endif %}" href="{{ href('unpriced', server_filter) }}">{% trans %}Unpriced{% endtrans %}</a>
+    · {% trans %}On server:{% endtrans %}
+    <a class="chip {% if server_filter is none %}chip-active{% endif %}" href="{{ href(priced, None) }}">{% trans %}All{% endtrans %}</a>
     {% for s in server_options %}
       <a class="chip {% if server_filter == s.id %}chip-active{% endif %}" href="{{ href(priced, s.id) }}">{{ s.name }}</a>
     {% endfor %}
-    <span class="muted">({{ shown }} shown of {{ total }} live · {{ priced_total }} priced)</span>
+    {# #391: the counter is one message rather than three fragments with a `·` between them, because a
+       fragment that ends in a bare word has no terminal punctuation to carry the flourish, and each
+       would then arrive wearing its own ", arrr". One message gets one flourish, and the `·` travelling
+       inside it is a separator inside a single clause — the same call the window line on
+       `requests.html` makes. #}
+    <span class="muted">({% trans shown=shown, total=total, priced_total=priced_total %}{{ shown }} shown of {{ total }} live · {{ priced_total }} priced{% endtrans %})</span>
   </p>
 
   {# Page-level GET form, never nested in a row's POST form (nested forms are invalid, #102).
@@ -51,27 +50,29 @@
     {% if server_filter is not none %}
       <input type="hidden" name="server" value="{{ server_filter }}">
     {% endif %}
-    <label>Search model or server
+    <label>{% trans %}Search model or server{% endtrans %}
       <input type="search" name="q" value="{{ q }}" placeholder="e.g. qwen or box-anon">
     </label>
-    <button type="submit">Search</button>
+    <button type="submit">{% trans %}Search{% endtrans %}</button>
     {% if q %}
-      <a href="{{ href(priced, server_filter) }}">clear search</a>
+      <a href="{{ href(priced, server_filter) }}">{% trans %}clear search{% endtrans %}</a>
     {% endif %}
   </form>
 
   {% if groups %}
     {% for group in groups %}
       <h3>{{ group.server.name }} <span class="muted">#{{ group.server.id }}</span>
-        <span class="muted substate">{{ group.models | length }} model{{ '' if group.models | length == 1 else 's' }}
-          · {{ group.priced }} priced</span></h3>
+        {# #391: the corpus's third hand-pluralised count — `model{{ '' if ... else 's' }}` is English's
+           one-form rule written in a template again, so it becomes `{% pluralize %}` like the two on
+           `requests.html` and `keys_config.html`. Both forms keep the `· N priced` clause, which is why
+           this stays one message: a locale that reorders the clause must do so with the plural. #}
+        <span class="muted substate">{% trans count=group.models | length, priced=group.priced %}{{ count }} model · {{ priced }} priced{% pluralize %}{{ count }} models · {{ priced }} priced{% endtrans %}</span></h3>
       {% if not group.editable %}
         {# #243: an administrator reads the whole fleet but may only price servers they own, so a
            foreign server's rows are shown read-only and the editor is not offered at all — a form
            that could only ever be refused would read as a broken button. #}
         <p class="muted hint">
-          Read-only: this server belongs to another account, and only its owner sets its prices (#243).
-          Disabling it or taking it out of rotation is still available to you.
+          {% trans trimmed %}Read-only: this server belongs to another account, and only its owner sets its prices (#243). Disabling it or taking it out of rotation is still available to you.{% endtrans %}
         </p>
       {% endif %}
       {# #203's shape is kept: one price per column under its own header, no merged cell, and the
@@ -81,36 +82,42 @@
         <table class="data cost-table">
           <thead>
             <tr>
-              <th title="This server's model id as the engine advertises it, not a public id: the table sits under its server's heading, so a client addresses it as the server's name, a slash, then this id.">Model</th>
-              <th class="num" title="Dollars per million prompt tokens for this model on this server. An unset price prints an em dash: cost analytics then report this model as unpriced rather than as free.">Cost in ($/Mtok)</th>
-              <th class="num" title="Dollars per million prompt tokens served from the engine's prompt cache (#66). Where the engine reports cached tokens, cost analytics price that slice here instead of at the full input rate; the hint beside the number is the saving against the input price.">Cost cached in ($/Mtok)</th>
-              <th class="num" title="Dollars per million completion tokens for this model on this server.">Cost out ($/Mtok)</th>
-              <th title="Per-model price editing, behind a collapsed summary so the column reads as money rather than as 47 spinners. A closed box still submits, and whether each row is open is remembered per browser. It appears only on servers you own (#243): an administrator reads a foreign server's prices but cannot reprice them.">Actions</th>
+              {# #391: the `title=` tooltips are user-visible copy (a person reads them to work out what
+                 the column means), and this corpus already translates them — `model_params.html` and
+                 `profile.html` both carry a `{% trans %}` inside an attribute — so wrapping them here
+                 follows precedent rather than inventing it. The header labels travel with them: `Model`
+                 is already a measure label, and the three price headers are named for what the word
+                 rules do to them (`cost` → `plunder`), which is the same word the nav link uses. #}
+              <th title="{% trans %}This server's model id as the engine advertises it, not a public id: the table sits under its server's heading, so a client addresses it as the server's name, a slash, then this id.{% endtrans %}">{% trans %}Model{% endtrans %}</th>
+              <th class="num" title="{% trans %}Dollars per million prompt tokens for this model on this server. An unset price prints an em dash: cost analytics then report this model as unpriced rather than as free.{% endtrans %}">{% trans %}Cost in ($/Mtok){% endtrans %}</th>
+              <th class="num" title="{% trans %}Dollars per million prompt tokens served from the engine's prompt cache (#66). Where the engine reports cached tokens, cost analytics price that slice here instead of at the full input rate; the hint beside the number is the saving against the input price.{% endtrans %}">{% trans %}Cost cached in ($/Mtok){% endtrans %}</th>
+              <th class="num" title="{% trans %}Dollars per million completion tokens for this model on this server.{% endtrans %}">{% trans %}Cost out ($/Mtok){% endtrans %}</th>
+              <th title="{% trans %}Per-model price editing, behind a collapsed summary so the column reads as money rather than as 47 spinners. A closed box still submits, and whether each row is open is remembered per browser. It appears only on servers you own (#243): an administrator reads a foreign server's prices but cannot reprice them.{% endtrans %}">{% trans %}Actions{% endtrans %}</th>
             </tr>
           </thead>
           <tbody>
             {% for m in group.models %}
               <tr>
                 <td>{{ m.row.model_id }} <span class="muted">#{{ m.row.id }}</span>
-                  {% if m.priced %}<span class="tag tag-priced">priced</span>{% endif %}
+                  {% if m.priced %}<span class="tag tag-priced">{% trans %}priced{% endtrans %}</span>{% endif %}
                 </td>
                 {# The cell prints money; the `title` keeps the exact stored value, because printing
                    $1,234.57 for a stored 1234.5678 is a display choice, not a repricing. #}
-                <td class="num money" title="Stored value: {{ m.stored.in or 'unset' }}">{{ m.money.in }}</td>
-                <td class="num money" title="Stored value: {{ m.stored.cached or 'unset' }}">
+                <td class="num money" title="{% trans stored=m.stored.in or 'unset' %}Stored value: {{ stored }}{% endtrans %}">{{ m.money.in }}</td>
+                <td class="num money" title="{% trans stored=m.stored.cached or 'unset' %}Stored value: {{ stored }}{% endtrans %}">
                   {{ m.money.cached }}
                   {% if m.discount is not none %}
-                    <span class="hint cost-discount">{% if m.discount %}saves {{ m.discount }}%{% else %}no discount{% endif %}</span>
+                    <span class="hint cost-discount">{% if m.discount %}{% trans pct=m.discount %}saves {{ pct }}%{% endtrans %}{% else %}{% trans %}no discount{% endtrans %}{% endif %}</span>
                   {% endif %}
                 </td>
-                <td class="num money" title="Stored value: {{ m.stored.out or 'unset' }}">{{ m.money.out }}</td>
+                <td class="num money" title="{% trans stored=m.stored.out or 'unset' %}Stored value: {{ stored }}{% endtrans %}">{{ m.money.out }}</td>
                 <td class="cost-actions">
                   {% if group.editable %}
                   {# Editing lives behind a summary so the price column can be read as money instead
                      of as 47 spinners. Fields inside a closed details still submit (ui.js notes the
                      same on the params page), and the row's state is remembered per browser. #}
                   <details class="cost-edit" data-section="costs-{{ m.row.id }}">
-                    <summary>Edit prices</summary>
+                    <summary>{% trans %}Edit prices{% endtrans %}</summary>
                     <form method="post" action="/model-costs/{{ m.row.id }}">
                       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                       {# #217: the row hands its own filter back, so Save lands on the same list
@@ -122,28 +129,28 @@
                       {% if q %}
                         <input type="hidden" name="back_q" value="{{ q }}">
                       {% endif %}
-                      <label>Cost in ($/Mtok)
+                      <label>{% trans %}Cost in ($/Mtok){% endtrans %}
                         <input type="text" name="cost_in" inputmode="decimal" pattern="[0-9]*\.?[0-9]+"
-                               class="num" autocomplete="off" placeholder="unset" value="{{ m.stored.in }}">
+                               class="num" autocomplete="off" placeholder="{{ _('unset') }}" value="{{ m.stored.in }}">
                       </label>
-                      <label>Cost cached in ($/Mtok)
+                      <label>{% trans %}Cost cached in ($/Mtok){% endtrans %}
                         <input type="text" name="cost_cached" inputmode="decimal" pattern="[0-9]*\.?[0-9]+"
-                               class="num" autocomplete="off" placeholder="unset" value="{{ m.stored.cached }}">
+                               class="num" autocomplete="off" placeholder="{{ _('unset') }}" value="{{ m.stored.cached }}">
                       </label>
-                      <label>Cost out ($/Mtok)
+                      <label>{% trans %}Cost out ($/Mtok){% endtrans %}
                         <input type="text" name="cost_out" inputmode="decimal" pattern="[0-9]*\.?[0-9]+"
-                               class="num" autocomplete="off" placeholder="unset" value="{{ m.stored.out }}">
+                               class="num" autocomplete="off" placeholder="{{ _('unset') }}" value="{{ m.stored.out }}">
                       </label>
                       {# #140 hierarchy: one primary action, secondary Clear separated from it. #}
                       <div class="form-actions">
-                        <button type="submit">Save</button>
-                        <button type="submit" name="clear" value="1" class="btn-secondary">Clear</button>
+                        <button type="submit">{% trans %}Save{% endtrans %}</button>
+                        <button type="submit" name="clear" value="1" class="btn-secondary">{% trans %}Clear{% endtrans %}</button>
                       </div>
                     </form>
                   </details>
                   {% else %}
-                    <span class="muted" title="Only this server's owner may set its prices (#243).">
-                      owner only</span>
+                    <span class="muted" title="{% trans %}Only this server's owner may set its prices (#243).{% endtrans %}">
+                      {% trans %}owner only{% endtrans %}</span>
                   {% endif %}
                 </td>
               </tr>
@@ -154,9 +161,9 @@
     {% endfor %}
   {% elif total %}
     <p class="muted">
-      No live model matches this filter — <a href="/model-costs">show all {{ total }} live models</a>.
+      {% trans trimmed total=total %}No live model matches this filter — <a href="/model-costs">show all {{ total }} live models</a>.{% endtrans %}
     </p>
   {% else %}
-    <p class="muted">No discovered models yet.</p>
+    <p class="muted">{% trans %}No discovered models yet.{% endtrans %}</p>
   {% endif %}
 {% endblock %}
