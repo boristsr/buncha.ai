@@ -958,9 +958,19 @@ def test_the_settings_page_offers_the_locale_and_the_reference_stays_english():
 
 
 def _branding_card(page: str) -> str:
-    """The Branding card's markup, so a page-wide assertion cannot pass on another card's control."""
-    start = page.index("<h2>Branding</h2>")
-    return page[start:page.index("<h2>Tunnel command", start)]
+    """The Branding card's markup, so a page-wide assertion cannot pass on another card's control.
+
+    #391 took the anchor off `<h2>Branding</h2>` and onto the `<section>` that carries the control.
+    The heading is a message id now, so under `pir` it renders `Ye Olde Branding` and the old anchor
+    raised `ValueError` on a page that is otherwise answering perfectly — the guard was steering by
+    copy, which is the one thing a locale is guaranteed to move. Every card on this page is one
+    `<section class="settings-section">`, and the control's own `id` is markup the sweep does not
+    touch, so bounding the slice by those two keeps the assertion card-local in any language.
+    """
+    control = page.index('id="ui_locale"')
+    start = page.rindex('<section class="settings-section">', 0, control)
+    end = page.find('<section class="settings-section">', control)
+    return page[start:end if end != -1 else len(page)]
 
 
 def test_the_default_language_is_a_choice_from_the_languages_this_build_ships():
