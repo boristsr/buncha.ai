@@ -1,19 +1,34 @@
 {% extends "base.html" %}
-{% block title %}Client Config — {{ key.name }} — LLM Router{% endblock %}
+{% block title %}{% trans %}Client Config{% endtrans %} — {{ key.name }} — LLM Router{% endblock %}
 {% block content %}
-  <h1>Client config — {{ key.name }}</h1>
+  <h1>{% trans %}Client config{% endtrans %} — {{ key.name }}</h1>
+  {# #391: this sentence branches twice (`model`, then `params_injected`), and a `trans` body cannot
+     hold an `{% if %}`, so the three shapes of the sentence are three whole messages rather than two
+     clause fragments bolted to one side of a stem. The repetition is the cost, and it is the same
+     trade `requests.html`'s window line makes: a locale may reorder or drop the clause, and only a
+     complete sentence lets it. Byte-identical English in all three branches. #}
+  {# #391: the tail sentence below is joined to the `{% endif %}` on one line with a literal space,
+     which is load-bearing and not tidiness. `trim_blocks` deletes the newline after a block tag and
+     `lstrip_blocks` deletes the indent before one, so two wrapped sentences on consecutive lines
+     render with nothing between them — `keys.html`'s #353 comment records that exact failure
+     ("…kept.A program…"), my first version of this paragraph reproduced it, and the seeded snapshot
+     comparison caught it. That is also why no note can sit between the two: Jinja trims newlines
+     around *block* tags, not around a comment, so the space would depend on which tag came next. #}
   <p class="muted">
-    Copy-paste configs for common tools, pointed at <code>{{ base_url }}/v1</code>{% if model %} using
-    model <code>{{ model }}</code>{% if params_injected %} and its pinned generation params{% endif %}
-    {% else %} with a model placeholder to replace{% endif %}. Every snippet reads its secret from
-    <code>LLM_ROUTER_API_KEY</code>, so paste the <code>export</code> line once with this key's value —
-    shown when the key was created and never retrievable afterward (prefix
-    <code>{{ key.key_prefix }}…</code>).
+    {% if model %}
+      {% if params_injected %}
+        {% trans base=base_url, model=model %}Copy-paste configs for common tools, pointed at <code>{{ base }}/v1</code> using model <code>{{ model }}</code> and its pinned generation params.{% endtrans %}
+      {% else %}
+        {% trans base=base_url, model=model %}Copy-paste configs for common tools, pointed at <code>{{ base }}/v1</code> using model <code>{{ model }}</code>.{% endtrans %}
+      {% endif %}
+    {% else %}
+      {% trans base=base_url %}Copy-paste configs for common tools, pointed at <code>{{ base }}/v1</code> with a model placeholder to replace.{% endtrans %}
+    {% endif %} {% trans prefix=key.key_prefix %}Every snippet reads its secret from <code>LLM_ROUTER_API_KEY</code>, so paste the <code>export</code> line once with this key's value — shown when the key was created and never retrievable afterward (prefix <code>{{ prefix }}…</code>).{% endtrans %}
   </p>
 
   {% if key.revoked_at %}
     <div class="flash flash-error">
-      This key is revoked — the snippets below will not authenticate. Create a new key first.
+      {% trans %}This key is revoked — the snippets below will not authenticate. Create a new key first.{% endtrans %}
     </div>
   {% endif %}
 
@@ -22,75 +37,69 @@
        swapped, because a snippet is only wrong once it is pasted and used. The notice says which
        key this page is generating for, so the mismatch is attributable. #}
     <div class="flash flash-warn" role="status">
-      <code>{{ model }}</code> is not a model this key can address — it is printed as you asked for,
-      and a request naming it gets this key's own refusal. Choose one from the list below.
+      {% trans model=model %}<code>{{ model }}</code> is not a model this key can address — it is printed as you asked for, and a request naming it gets this key's own refusal. Choose one from the list below.{% endtrans %}
     </div>
   {% endif %}
 
-  <h2>Snippets</h2>
+  <h2>{% trans %}Snippets{% endtrans %}</h2>
   {% for tool in tools %}
+    {# #391: `tool.label` and `tool.note` are authored in Python (`render_snippets`), and `babel.cfg`
+       lists templates only — so they are the same follow-up as a form field label, not copy this file
+       can extract. Only the button on this row is. #}
     <h3>{{ tool.label }}</h3>
     <p class="muted">{{ tool.note }}</p>
     <pre class="cmd" id="sn-{{ tool.id }}">{{ tool.snippet }}</pre>
-    <button type="button" class="link copy-btn" data-copy-target="sn-{{ tool.id }}">Copy</button>
+    <button type="button" class="link copy-btn" data-copy-target="sn-{{ tool.id }}">{% trans %}Copy{% endtrans %}</button>
   {% endfor %}
 
-  <h2>Options</h2>
+  <h2>{% trans %}Options{% endtrans %}</h2>
   <form method="get" class="card">
-    <label>Base URL override for this page
+    <label>{% trans %}Base URL override for this page{% endtrans %}
       <input name="base_url" placeholder="{{ base_url }}"
              value="{{ request.query_params.get('base_url') or '' }}">
     </label>
     {% if catalog %}
-      <label>Model to bake into the snippets
+      <label>{% trans %}Model to bake into the snippets{% endtrans %}
         <select name="model">
           {% for m in catalog %}
             <option value="{{ m.public_id }}"{% if m.public_id == model %} selected{% endif %}>
-              {{ m.public_id }}{% if m.name and m.name != m.public_id %} — {{ m.name }}{% endif %}{% if m.context %} · {{ m.context }} context{% endif %}
+              {# #391: the context figure wraps with its unit word, because "16k" alone would leave a
+                 locale no way to put the word first. The `·` separator stays outside the message: it is
+                 layout punctuation, not copy, and the same choice the back-link below makes with its
+                 arrow. #}
+              {{ m.public_id }}{% if m.name and m.name != m.public_id %} — {{ m.name }}{% endif %}{% if m.context %} · {% trans size=m.context %}{{ size }} context{% endtrans %}{% endif %}
             </option>
           {% endfor %}
         </select>
+        {# #391: the corpus's second hand-pluralised site — `model{{ 's' if ... }}` is English's rule
+           written in a template again, so this becomes `{% pluralize %}` like `requests.html`. The
+           endpoint interpolates as one value rather than sitting in the body as literal text, for the
+           reason `server_edits.html` records: a path a word rule could reach is a URL waiting to break. #}
         <small class="hint">
-          {{ catalog | length }} model{{ 's' if catalog | length != 1 else '' }} this key can route to —
-          the same list <code>GET {{ base_url }}/v1/models</code> answers for it, so an id here is an id
-          the key resolves rather than one it 404s on (#350). It is the key's set, not yours: viewing
-          someone else's key offers what <em>that</em> credential reaches.
+          {% trans trimmed count=catalog | length, endpoint=base_url ~ "/v1/models" %}{{ count }} model this key can route to — the same list <code>GET {{ endpoint }}</code> answers for it, so an id here is an id the key resolves rather than one it 404s on (#350). It is the key's set, not yours: viewing someone else's key offers what <em>that</em> credential reaches.{% pluralize %}{{ count }} models this key can route to — the same list <code>GET {{ endpoint }}</code> answers for it, so an id here is an id the key resolves rather than one it 404s on (#350). It is the key's set, not yours: viewing someone else's key offers what <em>that</em> credential reaches.{% endtrans %}
         </small>
       </label>
     {% else %}
       <p class="hint">
-        This key routes to no models right now, so the snippets print the <code>MODEL_ID</code>
-        placeholder. A key reaches what its owner owns or has been shared (#10.3); nothing live qualifies
-        for it at the moment.
+        {% trans trimmed %}This key routes to no models right now, so the snippets print the <code>MODEL_ID</code> placeholder. A key reaches what its owner owns or has been shared (#10.3); nothing live qualifies for it at the moment.{% endtrans %}
       </p>
     {% endif %}
     <label><input type="checkbox" name="include_models" value="1"
                   {% if include_models %}checked{% endif %}>
-      Write this key's model ids into OpenCode's <code>models</code> block</label>
+      {% trans %}Write this key's model ids into OpenCode's <code>models</code> block{% endtrans %}</label>
     <small class="hint">
-      OpenCode discovers nothing for a custom OpenAI-compatible provider, so that block is the only thing
-      its picker can offer — without it a pasted <code>opencode.json</code> connects but lists no models
-      (#350). Off by default: the snippets stay exactly as #123 wrote them until you ask for the list.
-      The flags come from the router's own capability verdict (#64), and a capability nobody reported is
-      left out rather than written <code>false</code>. The window size is deliberately omitted —
-      OpenCode's <code>limit</code> needs both a context and an output figure, and no engine reports its
-      maximum output, so a half-filled <code>limit</code> would drop the model from the picker entirely.
+      {% trans trimmed %}OpenCode discovers nothing for a custom OpenAI-compatible provider, so that block is the only thing its picker can offer — without it a pasted <code>opencode.json</code> connects but lists no models (#350). Off by default: the snippets stay exactly as #123 wrote them until you ask for the list. The flags come from the router's own capability verdict (#64), and a capability nobody reported is left out rather than written <code>false</code>. The window size is deliberately omitted — OpenCode's <code>limit</code> needs both a context and an output figure, and no engine reports its maximum output, so a half-filled <code>limit</code> would drop the model from the picker entirely.{% endtrans %}
     </small>
     <label><input type="checkbox" name="include_params" value="1"
                   {% if include_params %}checked{% endif %}>
-      Include this model's pinned generation params in snippets that support them</label>
-    <button type="submit">Apply</button>
+      {% trans %}Include this model's pinned generation params in snippets that support them{% endtrans %}</label>
+    <button type="submit">{% trans %}Apply{% endtrans %}</button>
   </form>
   <p class="muted">
-    Snippets use <code>{{ base_url }}</code> — the <code>public_url</code> setting when set, otherwise
-    the host you are browsing as, the same rule behind the tunnel agent's <code>ROUTER_URL</code>.
-    Pinned params are the per-model defaults kept on the <a href="/model-params">Params</a> page
-    (#150); injecting them writes into the snippet what the router would fill in anyway, so a client can
-    change it locally. Off by default, and a model with no pinned params renders identical snippets
-    either way — the router applies its defaults at request time regardless.
+    {% trans trimmed %}Snippets use <code>{{ base_url }}</code> — the <code>public_url</code> setting when set, otherwise the host you are browsing as, the same rule behind the tunnel agent's <code>ROUTER_URL</code>. Pinned params are the per-model defaults kept on the <a href="/model-params">Params</a> page (#150); injecting them writes into the snippet what the router would fill in anyway, so a client can change it locally. Off by default, and a model with no pinned params renders identical snippets either way — the router applies its defaults at request time regardless.{% endtrans %}
   </p>
 
-  <p><a href="/keys">&larr; Client Keys</a></p>
+  <p><a href="/keys">&larr; {% trans %}Client Keys{% endtrans %}</a></p>
 
   {# #281: the copy button is wired by /static/ui.js (#123), mounted for every page in base.html.
      This page used to carry its own copy of that script — the same clipboard-with-select-fallback

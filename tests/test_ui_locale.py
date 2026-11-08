@@ -826,7 +826,7 @@ def test_no_pirate_entry_is_silently_english(tmp_path):
         assert pairs[entry] == f"{entry}, arrr", entry
     for entry in gen_pirate.STATE_WORDS | gen_pirate.LANGUAGE_MODES:
         assert pairs[entry] == f"{entry}, aye", entry
-    for entry in gen_pirate.AUTH_FIELDS:
+    for entry in gen_pirate.FORM_LABELS:
         assert pairs[entry] == f"Yer {entry}", entry
     for entry in gen_pirate.CONTROL_VERBS:
         assert pairs[entry] == f"{entry}, matey", entry

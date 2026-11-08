@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: llm-router 0.1.0\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-11-09 00:43+1100\n"
+"POT-Creation-Date: 2026-11-09 01:06+1100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: pir\n"
@@ -353,6 +353,7 @@ msgstr "No requests logged in the ship's book, arrr."
 
 #: packages/router/src/llm_router/templates/keys.html:2
 #: packages/router/src/llm_router/templates/keys.html:7
+#: packages/router/src/llm_router/templates/keys_config.html:102
 msgid "Client Keys"
 msgstr "Ye Olde Client Keys"
 
@@ -496,6 +497,188 @@ msgid ""
 msgstr ""
 "Keys sent to the depths no longer authenticate requests; they be kept so "
 "request history stays attributed, arrr."
+
+#: packages/router/src/llm_router/templates/keys_config.html:2
+msgid "Client Config"
+msgstr "Ye Olde Client Config"
+
+#: packages/router/src/llm_router/templates/keys_config.html:4
+msgid "Client config"
+msgstr "Ye Olde Client config"
+
+#: packages/router/src/llm_router/templates/keys_config.html:20
+#, python-format
+msgid ""
+"Copy-paste configs for common tools, pointed at <code>%(base)s/v1</code> "
+"using model <code>%(model)s</code> and its pinned generation params."
+msgstr ""
+"Copy-paste configs fer common tools, pointed at <code>%(base)s/v1</code> "
+"using model <code>%(model)s</code> and its pinned generation params, arrr."
+
+#: packages/router/src/llm_router/templates/keys_config.html:22
+#, python-format
+msgid ""
+"Copy-paste configs for common tools, pointed at <code>%(base)s/v1</code> "
+"using model <code>%(model)s</code>."
+msgstr ""
+"Copy-paste configs fer common tools, pointed at <code>%(base)s/v1</code> "
+"using model <code>%(model)s</code>, arrr."
+
+#: packages/router/src/llm_router/templates/keys_config.html:25
+#, python-format
+msgid ""
+"Copy-paste configs for common tools, pointed at <code>%(base)s/v1</code> "
+"with a model placeholder to replace."
+msgstr ""
+"Copy-paste configs fer common tools, pointed at <code>%(base)s/v1</code> "
+"wi' a model placeholder to replace, arrr."
+
+#: packages/router/src/llm_router/templates/keys_config.html:26
+#, python-format
+msgid ""
+"Every snippet reads its secret from <code>LLM_ROUTER_API_KEY</code>, so "
+"paste the <code>export</code> line once with this key's value — shown when "
+"the key was created and never retrievable afterward (prefix "
+"<code>%(prefix)s…</code>)."
+msgstr ""
+"Every snippet reads its secret from <code>LLM_ROUTER_API_KEY</code>, so "
+"paste the <code>export</code> line once wi' this key's value — shown when "
+"the key was created and ne'er retrievable afterward (prefix "
+"<code>%(prefix)s…</code>), arrr."
+
+#: packages/router/src/llm_router/templates/keys_config.html:31
+msgid ""
+"This key is revoked — the snippets below will not authenticate. Create a "
+"new key first."
+msgstr ""
+"This key be revoked — the snippets below will nay authenticate. Create a "
+"new key first, arrr."
+
+#: packages/router/src/llm_router/templates/keys_config.html:40
+#, python-format
+msgid ""
+"<code>%(model)s</code> is not a model this key can address — it is printed "
+"as you asked for, and a request naming it gets this key's own refusal. "
+"Choose one from the list below."
+msgstr ""
+"<code>%(model)s</code> be nay a model this key can address — it be printed "
+"as ye asked fer, and a request naming it gets this key's own refusal. "
+"Choose one from the list below, arrr."
+
+#: packages/router/src/llm_router/templates/keys_config.html:44
+msgid "Snippets"
+msgstr "Ye Olde Snippets"
+
+#: packages/router/src/llm_router/templates/keys_config.html:52
+msgid "Copy"
+msgstr "Copy, matey"
+
+#: packages/router/src/llm_router/templates/keys_config.html:55
+msgid "Options"
+msgstr "Ye Olde Options"
+
+#: packages/router/src/llm_router/templates/keys_config.html:57
+msgid "Base URL override for this page"
+msgstr "Yer Base URL override for this page"
+
+#: packages/router/src/llm_router/templates/keys_config.html:62
+msgid "Model to bake into the snippets"
+msgstr "Yer Model to bake into the snippets"
+
+#: packages/router/src/llm_router/templates/keys_config.html:70
+#, python-format
+msgid "%(size)s context"
+msgstr "%(size)s context, arrr"
+
+#: packages/router/src/llm_router/templates/keys_config.html:79
+#, python-format
+msgid ""
+"%(count)s model this key can route to — the same list <code>GET "
+"%(endpoint)s</code> answers for it, so an id here is an id the key resolves"
+" rather than one it 404s on (#350). It is the key's set, not yours: viewing"
+" someone else's key offers what <em>that</em> credential reaches."
+msgid_plural ""
+"%(count)s models this key can route to — the same list <code>GET "
+"%(endpoint)s</code> answers for it, so an id here is an id the key resolves"
+" rather than one it 404s on (#350). It is the key's set, not yours: viewing"
+" someone else's key offers what <em>that</em> credential reaches."
+msgstr[0] ""
+"%(count)s model this key can route to — the same list <code>GET "
+"%(endpoint)s</code> answers fer it, so an id here be an id the key resolves"
+" rather than one it 404s on (#350). It be the key's set, nay yers: viewing "
+"someone else's key offers what <em>dat</em> credential reaches, arrr."
+msgstr[1] ""
+"%(count)s models this key can route to — the same list <code>GET "
+"%(endpoint)s</code> answers fer it, so an id here be an id the key resolves"
+" rather than one it 404s on (#350). It be the key's set, nay yers: viewing "
+"someone else's key offers what <em>dat</em> credential reaches, arrr."
+
+#: packages/router/src/llm_router/templates/keys_config.html:84
+msgid ""
+"This key routes to no models right now, so the snippets print the "
+"<code>MODEL_ID</code> placeholder. A key reaches what its owner owns or has"
+" been shared (#10.3); nothing live qualifies for it at the moment."
+msgstr ""
+"This key routes to no models right now, so the snippets print the "
+"<code>MODEL_ID</code> placeholder. A key reaches what its owner owns or has"
+" been shared (#10.3); nothing live qualifies fer it at the moment, arrr."
+
+#: packages/router/src/llm_router/templates/keys_config.html:89
+msgid "Write this key's model ids into OpenCode's <code>models</code> block"
+msgstr "Write this key's model ids into OpenCode's <code>models</code> block, arrr"
+
+#: packages/router/src/llm_router/templates/keys_config.html:91
+msgid ""
+"OpenCode discovers nothing for a custom OpenAI-compatible provider, so that"
+" block is the only thing its picker can offer — without it a pasted "
+"<code>opencode.json</code> connects but lists no models (#350). Off by "
+"default: the snippets stay exactly as #123 wrote them until you ask for the"
+" list. The flags come from the router's own capability verdict (#64), and a"
+" capability nobody reported is left out rather than written "
+"<code>false</code>. The window size is deliberately omitted — OpenCode's "
+"<code>limit</code> needs both a context and an output figure, and no engine"
+" reports its maximum output, so a half-filled <code>limit</code> would drop"
+" the model from the picker entirely."
+msgstr ""
+"OpenCode discovers nothing fer a custom OpenAI-compatible provider, so dat "
+"block be the on'y thing its picker can offer — wi'out it a pasted "
+"<code>opencode.json</code> connects but lists no models (#350). Off by "
+"default: the snippets stay exactly as #123 wrote them until ye ask fer the "
+"list. The flags come from the router's own capability verdict (#64), and a "
+"capability nobody reported be left out rather than written "
+"<code>false</code>. The window size be deliberately omitted — OpenCode's "
+"<code>limit</code> needs both a context and an output figure, and no engine"
+" reports its maximum output, so a half-filled <code>limit</code> would drop"
+" the model from the picker entirely, arrr."
+
+#: packages/router/src/llm_router/templates/keys_config.html:95
+msgid "Include this model's pinned generation params in snippets that support them"
+msgstr "Include this model's pinned generation params in snippets dat support them"
+
+#: packages/router/src/llm_router/templates/keys_config.html:96
+msgid "Apply"
+msgstr "Apply, matey"
+
+#: packages/router/src/llm_router/templates/keys_config.html:99
+#, python-format
+msgid ""
+"Snippets use <code>%(base_url)s</code> — the <code>public_url</code> "
+"setting when set, otherwise the host you are browsing as, the same rule "
+"behind the tunnel agent's <code>ROUTER_URL</code>. Pinned params are the "
+"per-model defaults kept on the <a href=\"/model-params\">Params</a> page "
+"(#150); injecting them writes into the snippet what the router would fill "
+"in anyway, so a client can change it locally. Off by default, and a model "
+"with no pinned params renders identical snippets either way — the router "
+"applies its defaults at request time regardless."
+msgstr ""
+"Snippets use <code>%(base_url)s</code> — the <code>public_url</code> "
+"setting when set, otherwise the host ye be browsing as, the same rule "
+"behind the tunnel agent's <code>ROUTER_URL</code>. Pinned params be the "
+"per-model defaults kept on the <a href=\"/model-params\">Params</a> page "
+"(#150); injecting them writes into the snippet what the router would fill "
+"in anyway, so a client can change it locally. Off by default, and a model "
+"wi' no pinned params renders identical snippets either way — the router "
+"applies its defaults at request time regardless, arrr."
 
 #: packages/router/src/llm_router/templates/landing.html:144
 msgid "One OpenAI-compatible endpoint in front of all your inference engines."

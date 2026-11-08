@@ -91,7 +91,7 @@ PHRASES: tuple[tuple[str, str], ...] = (
     # instead of "Log in, arrr" — a flourish on a button is noise where a renaming is information.
     ("Log in", "Board the ship"),
     # The password form's heading and submit button, both from `profile.html` (#391). Same reason as
-    # `Log in` above, and the reason `AUTH_FIELDS` could not carry them: a heading and a button are
+    # `Log in` above, and the reason `FORM_LABELS` could not carry them: a heading and a button are
     # labels you *act on*, not fields you type into, so they want the verb kept and the article moved,
     # not a prefix. Left to the prose fallback these came out "Update password, arrr".
     ("Change password", "Change yer password"),
@@ -163,6 +163,14 @@ NAV_NOUNS: frozenset[str] = frozenset({
     # steered by like a nav item rather than read like a sentence, and left unnamed it arrives as
     # "Custom fields, arrr" — noise on a control.
     "Model Params", "Custom fields",
+    # The key's client-config page's title and `<h1>` (#391, `keys_config.html`), again in both
+    # spellings it writes. Both were arriving as "Client Config, arrr" — the prose flourish on a page
+    # title, which is the same noise #388 was written against.
+    "Client Config", "Client config",
+    # The two `<h2>`s on that page. They are not measurements and not controls: each names a region of
+    # the page a person jumps to, which is how `keys_config.html` is navigated — the snippets you paste,
+    # then the options that change what they say. They keep the word for the same reason a nav item does.
+    "Snippets", "Options",
 })
 # Table headings, stat labels and units: the page is quoting a measurement, not speaking. These are
 # the thirteen tiles the maintainer screenshotted on #388, and the reason the old exemption was the
@@ -199,6 +207,13 @@ MEASURE_LABELS: frozenset[str] = frozenset({
     # already coming out of the fallback with this decoration, and naming them here says so: the
     # decoration is what a column header gets, not an accident of where the words fell.
     "When", "Who", "How it arrived", "What changed",
+    # The model `<select>`'s context figure on the key's client-config page (#391). It reaches here as
+    # the message `%(size)s context` rather than the bare word, because the unit has to travel with the
+    # number for a locale to reorder them — which is the same reason the request log wraps
+    # `Wait (ms)` whole. It *was* already coming out as "%(size)s context, arrr" from the prose
+    # fallback: a measurement quoted inside a control is what this group decorates, and naming it is
+    # what turns that coincidence into the rule.
+    "%(size)s context",
     # `engine extras, JSON` is the parenthetical over `model_params.html`'s custom-fields box (#391,
     # #152): a caption naming what the JSON in that box is for. It was already arriving at this
     # decoration through the prose fallback, and naming it here says the decoration is what a caption
@@ -218,6 +233,11 @@ MEASURE_LABELS: frozenset[str] = frozenset({
 # message id, so a control verb listed here is flavoured only when it is the entire label.
 CONTROL_VERBS: frozenset[str] = frozenset({
     "Save", "Copy from", "Apply to all on server",
+    # `keys_config.html`'s two buttons (#391): `Copy` copies a snippet to the clipboard, `Apply`
+    # re-renders the page with the options chosen. Both are single words, so both are exactly the case
+    # above that cannot take a phrase rule — a `("Copy", …)` rule would reach into "Copy-paste configs
+    # for common tools", the page's own intro sentence.
+    "Copy", "Apply",
 })
 # Filter chips and verbs that name a wire state (`active` / `revoked` are the ledger's own words, and
 # #353's follow-up gives them a message context before either of them is translated).
@@ -247,20 +267,26 @@ STATE_WORDS: frozenset[str] = frozenset({
 # page is speaking, and rendering it as pirate noise would make "no choice of mine" read as a language
 # nobody can pick.
 LANGUAGE_MODES: frozenset[str] = frozenset({"Automatic"})
-# The field labels of the sign-in and sign-up forms (#391: reached by wrapping those two pages). Same
-# argument as the navigation nouns — a field a person types into is still steerable by the word above
-# it, so the word survives and the pirate goes round it. They have their own group rather than riding
-# `NAV_NOUNS` because they are not clickable, and their own decoration so a form label does not read
-# like a page title in a language the reader is only half following.
+# The field labels of the forms a person types or picks in (#391: reached by wrapping the sign-in,
+# sign-up and profile pages, and now `keys_config.html`'s options form). Same argument as the
+# navigation nouns — a field is still steerable by the word above it, so the word survives and the
+# pirate goes round it. They have their own group rather than riding `NAV_NOUNS` because they are not
+# clickable, and their own decoration so a form label does not read like a page title in a language the
+# reader is only half following.
 #
 # `Current password` and its siblings arrived from `profile.html`, and the way they got there is the
 # point to keep: they first came out as "Current password, arrr", because the prose flourish below is
 # gated on *multi-word*, and a three-word field label is multi-word. A flourish on a field you are
 # about to type into is the noise #388 was written to prevent, so a wrapped page needs its field
-# labels named here, not left to the fallback.
-AUTH_FIELDS: frozenset[str] = frozenset({
+# labels named here, not left to the fallback. The group was called `AUTH_FIELDS` while only the auth
+# forms had been wrapped; the rule was never about authentication, and the name now says so.
+FORM_LABELS: frozenset[str] = frozenset({
     "Username", "Password", "Email", "Invite code", "Current password", "New password",
     "Confirm new password",
+    # `keys_config.html`'s options form (#123): the label above the base-URL box, and above the model
+    # `<select>` that picks which id the snippets bake. Both are picked or typed into, so both are
+    # steered by like the auth labels, and left unnamed both arrive as a flourish on a field label.
+    "Base URL override for this page", "Model to bake into the snippets",
 })
 
 # Each group's decoration, as (prefix, suffix), and deliberately different per group: a nav item, a
@@ -287,11 +313,11 @@ _KEEP_STYLE: dict[frozenset[str], tuple[str, str]] = {
     MEASURE_LABELS: ("", ", arrr"),
     STATE_WORDS: ("", ", aye"),
     LANGUAGE_MODES: ("", ", aye"),
-    AUTH_FIELDS: ("Yer ", ""),
+    FORM_LABELS: ("Yer ", ""),
     CONTROL_VERBS: ("", ", matey"),
 }
 KEEP_ENGLISH: frozenset[str] = (
-    NAV_NOUNS | MEASURE_LABELS | STATE_WORDS | LANGUAGE_MODES | AUTH_FIELDS | CONTROL_VERBS
+    NAV_NOUNS | MEASURE_LABELS | STATE_WORDS | LANGUAGE_MODES | FORM_LABELS | CONTROL_VERBS
 )
 
 # The two things in a message id that must come back byte-identical: gettext interpolation and HTML.
