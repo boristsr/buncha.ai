@@ -1,11 +1,11 @@
 {% extends "base.html" %}
 {% from "_server_stats.html" import speed_cell with context %}
-{% block title %}Model Browser — LLM Router{% endblock %}
+{% block title %}{% trans %}Model Browser{% endtrans %} — LLM Router{% endblock %}
 {# #219: this page's content is a wide table, so it opts into the wider content column — see the
    `main.wide` rules in `static/style.css` and the `main_class` block in `base.html`. #}
 {% block main_class %}wide{% endblock %}
 {% block content %}
-  <h1>Model Browser</h1>
+  <h1>{% trans %}Model Browser{% endtrans %}</h1>
   {# One link builder, so switching view or door keeps the identity and privacy filters, and every
      control here is a page-level GET — never nested in another form (#102). #}
   {% macro href(view_now, door_now) -%}
@@ -15,21 +15,27 @@
   {%- endmacro %}
 
   <p class="muted">
-    Two questions, one catalog (#238). <em>Requestable now</em> answers what a caller can paste into a
+    {% trans trimmed %}Two questions, one catalog (#238). <em>Requestable now</em> answers what a caller can paste into a
     client: it is the same read as <code>/v1/models</code> for the door and the account chosen below, so
     an id copied here is an id the router accepts. <em>All known rows</em> answers what the fleet holds —
     every model row this account can see, including the ones no request can reach, each labelled with the
-    reason rather than hidden.
+    reason rather than hidden.{% endtrans %}
   </p>
 
+  {# The filter bar's own labels. `Show:` / `Door:` name the two filter groups, and the counter after
+     them names the identity and key mode the page was rendered as. The counter is four whole messages,
+     one per combination of the two filters, so a locale can reorder each one without stitching
+     fragments together — and each arrives flavoured without help, `you` taking the word rule and the
+     interpolated name taking the prose flourish. Different rules, same slot; only the generator's hard
+     rule (nothing may render English) has to hold there. #}
   <p class="filterbar">
-    Show:
-    <a class="chip {% if view == 'key' %}chip-active{% endif %}" href="{{ href('key', protocol) }}">Requestable now</a>
-    <a class="chip {% if view == 'all' %}chip-active{% endif %}" href="{{ href('all', protocol) }}">All known rows</a>
-    · Door:
-    <a class="chip {% if protocol == 'openai' %}chip-active{% endif %}" href="{{ href(view, 'openai') }}">OpenAI /v1</a>
-    <a class="chip {% if protocol == 'anthropic' %}chip-active{% endif %}" href="{{ href(view, 'anthropic') }}">Anthropic Messages</a>
-    <span class="muted">({% if viewing_as_other %}as {{ identity_label }}{% else %}as you{% endif %}{% if privacy %}, as a privacy-mode key{% endif %})</span>
+    {% trans %}Show:{% endtrans %}
+    <a class="chip {% if view == 'key' %}chip-active{% endif %}" href="{{ href('key', protocol) }}">{% trans %}Requestable now{% endtrans %}</a>
+    <a class="chip {% if view == 'all' %}chip-active{% endif %}" href="{{ href('all', protocol) }}">{% trans %}All known rows{% endtrans %}</a>
+    · {% trans %}Door:{% endtrans %}
+    <a class="chip {% if protocol == 'openai' %}chip-active{% endif %}" href="{{ href(view, 'openai') }}">{% trans %}OpenAI /v1{% endtrans %}</a>
+    <a class="chip {% if protocol == 'anthropic' %}chip-active{% endif %}" href="{{ href(view, 'anthropic') }}">{% trans %}Anthropic Messages{% endtrans %}</a>
+    <span class="muted">({% if privacy %}{% if viewing_as_other %}{% trans name=identity_label %}as {{ name }}, as a privacy-mode key{% endtrans %}{% else %}{% trans %}as you, as a privacy-mode key{% endtrans %}{% endif %}{% else %}{% if viewing_as_other %}{% trans name=identity_label %}as {{ name }}{% endtrans %}{% else %}{% trans %}as you{% endtrans %}{% endif %}{% endif %})</span>
   </p>
 
   <form method="get" action="/models" class="cost-filter">
@@ -39,21 +45,24 @@
       {# An admin diagnostic: render another account's requestable list to answer "why can't this
          user request this id?". Read-only — it changes no share state (#141, #243) and shows no
          secret material. #241's rule: the picker names an account, it never lists anyone else's keys. #}
-      <label>View as
-        <input type="search" name="as_user" value="{{ as_user }}" placeholder="username, blank means you">
+      <label>{% trans %}View as{% endtrans %}
+        <input type="search" name="as_user" value="{{ as_user }}" placeholder="{% trans %}username, blank means you{% endtrans %}">
       </label>
     {% endif %}
-    <label title="Privacy mode is the only thing that ever distinguishes a key from the account that owns it: such a key routes only to servers its owner owns. Sharing and profile access are per account, never per key (#238).">
+    <label title="{% trans trimmed %}Privacy mode is the only thing that ever distinguishes a key from the account that owns it: such a key routes only to servers its owner owns. Sharing and profile access are per account, never per key (#238).{% endtrans %}">
       <input type="checkbox" name="privacy" value="on" {% if privacy %}checked{% endif %}>
-      As a privacy-mode key
+      {% trans %}As a privacy-mode key{% endtrans %}
     </label>
-    <button type="submit">Apply</button>
+    <button type="submit">{% trans %}Apply{% endtrans %}</button>
     {% if as_user or privacy %}
-      <a href="/models?view={{ view }}&protocol={{ protocol }}">reset filters</a>
+      <a href="/models?view={{ view }}&protocol={{ protocol }}">{% trans %}reset filters{% endtrans %}</a>
     {% endif %}
   </form>
 
   {% if notice %}
+    {# `notice` is Python-authored (#243's preview warning), so it stays outside the corpus: babel.cfg
+       extracts templates only, and a string named in a handler is a different decision from one the
+       page speaks. #}
     <p class="muted">{{ notice }}</p>
   {% endif %}
 
@@ -63,33 +72,31 @@
        here — the Servers page already shows both for a server the caller does not own (#141, which also
        lets an admin narrow it), so the preview stops reading like a sharing report. #}
     <p class="muted">
-      Previewing {{ identity_label }}'s access: every id below is marked requestable for that account
-      or not, and nothing here describes how those servers are shared. The sharing itself is on the
-      Servers page.
+      {% trans name=identity_label %}Previewing {{ name }}'s access: every id below is marked requestable for that account or not, and nothing here describes how those servers are shared. The sharing itself is on the Servers page.{% endtrans %}
     </p>
   {% endif %}
 
   {% if view == 'all' %}
-    <h2>All known model rows</h2>
+    <h2>{% trans %}All known model rows{% endtrans %}</h2>
     <p class="muted">
-      Every model row on the servers this account can see — offline and switched-off servers included,
+      {% trans trimmed %}Every model row on the servers this account can see — offline and switched-off servers included,
       and rows the engine has stopped advertising (#88). A row that cannot be requested at the selected
       door keeps its place and states the reason, because "why can't I request this one" is what this
-      view is for. Rows belonging to a removed server are not listed here; the Servers page keeps those.
+      view is for. Rows belonging to a removed server are not listed here; the Servers page keeps those.{% endtrans %}
     </p>
     {% if fleet %}
       <div class="table-scroll">
       <table class="data model-browser">
         <thead>
           <tr>
-            <th title="The public id a client would paste — the server's name, a slash, then the model. An id here that is not requestable is deliberately not a copy target: handing out an id that 404s is the bug (#238).">Model id</th>
-            <th title="Which server the row lives on. A row whose server has been removed is not listed here at all; the Servers page keeps that history.">Server</th>
-            <th title="The engine family detected at that server's address. An em dash means detection has not decided, so nothing engine-specific — context, capabilities, single-model gating — is assumed about it.">Engine</th>
-            <th title="How the engine reported this model's own state: `ready`, `loading`, or `unloaded`. That is warmth on that engine, not whether a request can reach the row — the next two columns answer that.">Row status</th>
-            <th title="Whether a request can reach this row at the door selected above (`/v1` or `/v1/messages`, #192). `not here` means it cannot, and the reason is the column beside it.">At this door</th>
-            <th title="Why a row cannot be requested here, stated rather than hidden — this view exists to answer that question (#238): the server is offline or switched off, the model availability control hides it (#99), the engine stopped advertising it (#88), the door does not speak it (#192), or a privacy rule excludes it. An em dash means the row is requestable at this door.">Why not</th>
-            <th title="What the engine itself says this model can do. An operator's declaration in the next column overrides it (#64), and an em dash means nothing was declared or observed yet.">Capabilities</th>
-            <th title="How this row answers a capability question (#64): what an operator declares here beats what a wire was observed doing, and both beat the engine's own answer in the Capabilities column beside it. An explicit no removes the model from a request that needs that capability; no answer yet only ranks it below one that says yes.">Declared / observed</th>
+            <th title="{% trans trimmed %}The public id a client would paste — the server's name, a slash, then the model. An id here that is not requestable is deliberately not a copy target: handing out an id that 404s is the bug (#238).{% endtrans %}">{% trans %}Model id{% endtrans %}</th>
+            <th title="{% trans trimmed %}Which server the row lives on. A row whose server has been removed is not listed here at all; the Servers page keeps that history.{% endtrans %}">{% trans %}Server{% endtrans %}</th>
+            <th title="{% trans trimmed %}The engine family detected at that server's address. An em dash means detection has not decided, so nothing engine-specific — context, capabilities, single-model gating — is assumed about it.{% endtrans %}">{% trans %}Engine{% endtrans %}</th>
+            <th title="{% trans trimmed %}How the engine reported this model's own state: `ready`, `loading`, or `unloaded`. That is warmth on that engine, not whether a request can reach the row — the next two columns answer that.{% endtrans %}">{% trans %}Row status{% endtrans %}</th>
+            <th title="{% trans trimmed %}Whether a request can reach this row at the door selected above (`/v1` or `/v1/messages`, #192). `not here` means it cannot, and the reason is the column beside it.{% endtrans %}">{% trans %}At this door{% endtrans %}</th>
+            <th title="{% trans trimmed %}Why a row cannot be requested here, stated rather than hidden — this view exists to answer that question (#238): the server is offline or switched off, the model availability control hides it (#99), the engine stopped advertising it (#88), the door does not speak it (#192), or a privacy rule excludes it. An em dash means the row is requestable at this door.{% endtrans %}">{% trans %}Why not{% endtrans %}</th>
+            <th title="{% trans trimmed %}What the engine itself says this model can do. An operator's declaration in the next column overrides it (#64), and an em dash means nothing was declared or observed yet.{% endtrans %}">{% trans %}Capabilities{% endtrans %}</th>
+            <th title="{% trans trimmed %}How this row answers a capability question (#64): what an operator declares here beats what a wire was observed doing, and both beat the engine's own answer in the Capabilities column beside it. An explicit no removes the model from a request that needs that capability; no answer yet only ranks it below one that says yes.{% endtrans %}">{% trans %}Declared / observed{% endtrans %}</th>
             <th></th>
           </tr>
         </thead>
@@ -101,49 +108,61 @@
               <td>{{ m.server }}</td>
               <td>{{ (m.engine_type | engine_label) or '—' }}</td>
               <td>{{ m.status }}</td>
-              <td>{% if m.requestable %}<span class="tag">requestable</span>{% else %}<span class="muted">not here</span>{% endif %}</td>
+              {# `not here` is left to the word rules rather than named in a group, deliberately: the
+                 `At this door` header's own tooltip quotes that phrase, and prose quotes the word rules,
+                 so naming the cell would leave the tooltip pointing at words the page no longer prints. #}
+              <td>{% if m.requestable %}<span class="tag">{% trans %}requestable{% endtrans %}</span>{% else %}<span class="muted">{% trans %}not here{% endtrans %}</span>{% endif %}</td>
               <td>{% if m.reasons %}{{ m.reasons | join('; ') }}{% else %}—{% endif %}</td>
               <td>{{ (m.capabilities_json | cap_list) or '—' }}</td>
               <td>{{ (m.capability_overlay_json | cap_overlay_notes) or '—' }}</td>
               {# Only a requestable id gets a copy control: handing out an id that 404s is the bug (#238). #}
-              <td>{% if m.requestable %}<button type="button" class="link copy-btn" data-copy="{{ m.public_id }}">Copy</button>{% endif %}</td>
+              <td>{% if m.requestable %}<button type="button" class="link copy-btn" data-copy="{{ m.public_id }}">{% trans %}Copy{% endtrans %}</button>{% endif %}</td>
             </tr>
           {% endfor %}
         </tbody>
       </table>
       </div>
     {% else %}
-      <p class="muted">No model rows are known on the servers this account can see.</p>
+      <p class="muted">{% trans %}No model rows are known on the servers this account can see.{% endtrans %}</p>
     {% endif %}
   {% else %}
-    <h2>Requestable now</h2>
+    <h2>{% trans %}Requestable now{% endtrans %}</h2>
     <p class="muted">
-      These ids are what <code>/v1/models</code> answers for the selected door and account, so a copied
+      {% trans trimmed %}These ids are what <code>/v1/models</code> answers for the selected door and account, so a copied
       id routes: a model the engine stopped advertising (#88), one the server's access control hides
       (#99), and one on a server that does not speak this door (#192) are absent here exactly as they are
-      absent from the wire. Look at <em>All known rows</em> for those.
+      absent from the wire. Look at <em>All known rows</em> for those.{% endtrans %}
     </p>
+    {# The speed hint's last clause names whose requests the figure was measured from, and the page
+       prints it only for a non-admin (#216). That makes it a clause *inside* a sentence, so it cannot
+       travel as a fragment of its own: a locale has to be able to move it, and the only unit a
+       translator can move is the whole message. Hence two whole messages, one per role, differing only
+       in that clause. #}
     <p class="muted">
-      <em>Tok/s avg</em> is this model's mean per-request rate on that server over the last
-      {{ speed_hours }} h, as prefill / decode / output{% if not user.is_admin %} — from your own
-      requests{% endif %}. <em>Cold</em> means fewer than {{ speed_min_samples }} served requests, so
+      {%- if user.is_admin %}
+      {% trans trimmed hours=speed_hours %}<em>Tok/s avg</em> is this model's mean per-request rate on that server over the last
+      {{ hours }} h, as prefill / decode / output.{% endtrans %}
+      {%- else %}
+      {% trans trimmed hours=speed_hours %}<em>Tok/s avg</em> is this model's mean per-request rate on that server over the last
+      {{ hours }} h, as prefill / decode / output — from your own requests.{% endtrans %}
+      {%- endif %} {% trans trimmed samples=speed_min_samples, tokens=speed_min_text_tokens %}<em>Cold</em> means fewer than {{ samples }} served requests, so
       a cold model is never ranked on one sample; <em>no text</em> means fewer than that many of its
-      replies generated at least {{ speed_min_text_tokens }} tokens, which measures scheduling rather
-      than generation (#216). Neither is a zero — a measured rate prints as a number.
+      replies generated at least {{ tokens }} tokens, which measures scheduling rather
+      than generation (#216). Neither is a zero — a measured rate prints as a number.{% endtrans %}
     </p>
     {% if concrete %}
       <div class="table-scroll">
       <table class="data model-browser">
         <thead>
           <tr>
-            <th title="The public id a client pastes — the server's name, a slash, then the model (#207). Every row here is an id `/v1/models` answers at the selected door and account, so copying it is safe (#238).">Model id</th>
-            <th title="Which engine serves it. The same model id on two servers is two rows here, because the two machines are measured separately.">Server</th>
-            <th title="The engine family detected at that server's address. An em dash means detection has not decided, so nothing engine-specific — context, capabilities, single-model gating — is assumed about it.">Engine</th>
-            <th title="How the engine reported this model's own state: `ready`, `loading` or `unloaded` — warmth on that engine, not whether a request can reach the row. A model the server hides (#99) or the engine stopped advertising (#88) is simply absent here; look for it under All known rows.">Status</th>
-            <th title="The context window the engine publishes for this model. An em dash means it published none, so the router cannot plan a request against a limit it does not know.">Context</th>
-            <th title="What the engine itself says this model can do (#64). An operator's declaration in the next column overrides it, and an em dash means nothing was declared or observed yet.">Capabilities</th>
-            <th title="How this row answers a capability question (#64): what an operator declares here beats what a wire was observed doing, and both beat the engine's own answer in the Capabilities column beside it. An explicit no removes the model from a request that needs that capability; no answer yet only ranks it below one that says yes.">Declared / observed</th>
-            <th class="num" title="The mean of each served request's own rate for this model on this server, written prefill / decode / output. `cold` means the sample gate is not met and `no text` that too few replies were long enough to measure generation (#216) — neither is a zero.">Tok/s avg ({{ speed_hours }} h)</th>
+            <th title="{% trans trimmed %}The public id a client pastes — the server's name, a slash, then the model (#207). Every row here is an id `/v1/models` answers at the selected door and account, so copying it is safe (#238).{% endtrans %}">{% trans %}Model id{% endtrans %}</th>
+            <th title="{% trans trimmed %}Which engine serves it. The same model id on two servers is two rows here, because the two machines are measured separately.{% endtrans %}">{% trans %}Server{% endtrans %}</th>
+            <th title="{% trans trimmed %}The engine family detected at that server's address. An em dash means detection has not decided, so nothing engine-specific — context, capabilities, single-model gating — is assumed about it.{% endtrans %}">{% trans %}Engine{% endtrans %}</th>
+            <th title="{% trans trimmed %}How the engine reported this model's own state: `ready`, `loading` or `unloaded` — warmth on that engine, not whether a request can reach the row. A model the server hides (#99) or the engine stopped advertising (#88) is simply absent here; look for it under All known rows.{% endtrans %}">{% trans %}Status{% endtrans %}</th>
+            <th title="{% trans trimmed %}The context window the engine publishes for this model. An em dash means it published none, so the router cannot plan a request against a limit it does not know.{% endtrans %}">{% trans %}Context{% endtrans %}</th>
+            <th title="{% trans trimmed %}What the engine itself says this model can do (#64). An operator's declaration in the next column overrides it, and an em dash means nothing was declared or observed yet.{% endtrans %}">{% trans %}Capabilities{% endtrans %}</th>
+            <th title="{% trans trimmed %}How this row answers a capability question (#64): what an operator declares here beats what a wire was observed doing, and both beat the engine's own answer in the Capabilities column beside it. An explicit no removes the model from a request that needs that capability; no answer yet only ranks it below one that says yes.{% endtrans %}">{% trans %}Declared / observed{% endtrans %}</th>
+            <th class="num" title="{% trans trimmed %}The mean of each served request's own rate for this model on this server, written prefill / decode / output. `cold` means the sample gate is not met and `no text` that too few replies were long enough to measure generation (#216) — neither is a zero.{% endtrans %}">{% trans hours=speed_hours %}Tok/s avg ({{ hours }} h){% endtrans %}</th>
             <th></th>
           </tr>
         </thead>
@@ -161,7 +180,7 @@
                  #216: with the missing gate named rather than three dashes. #}
               {% set sp = model_speeds.get((m.server_id, m.model_id)) %}
               <td class="num">{{ speed_cell(sp, speed_min_samples, speed_min_text_tokens, speed_hours) }}</td>
-              <td><button type="button" class="link copy-btn" data-copy="{{ m.public_id }}">Copy</button></td>
+              <td><button type="button" class="link copy-btn" data-copy="{{ m.public_id }}">{% trans %}Copy{% endtrans %}</button></td>
             </tr>
           {% endfor %}
         </tbody>
@@ -169,27 +188,27 @@
       </div>
     {% else %}
       <p class="muted">
-        Nothing is requestable on this door for this account. A server that is offline, switched off,
+        {% trans trimmed %}Nothing is requestable on this door for this account. A server that is offline, switched off,
         or missing from this account's access contributes nothing here — <em>All known rows</em> says
-        which of those it is.
+        which of those it is.{% endtrans %}
       </p>
     {% endif %}
 
-    <h2>Bare model ids</h2>
+    <h2>{% trans %}Bare model ids{% endtrans %}</h2>
     <p class="muted">
-      Each engine's own model id, without the <code>server/</code> prefix. One bare id hosted by several
+      {% trans trimmed hours=speed_hours %}Each engine's own model id, without the <code>server/</code> prefix. One bare id hosted by several
       servers becomes a single row, with every server offering it named under <em>Servers</em>. A bare id is
       requestable on its own: the router resolves it across the servers your key may use and picks one, so
       which machine answers is its choice. Virtual profiles are not listed here. <em>Tok/s avg</em> pools
-      every server offering that id (prefill / decode / output over the last {{ speed_hours }} h).
+      every server offering that id (prefill / decode / output over the last {{ hours }} h).{% endtrans %}
     </p>
     {% if bare %}
       <div class="table-scroll">
       <table class="data model-browser">
         <thead><tr>
-          <th title="The engine's own model id with no `server/` prefix. A client can request it as written, and the router resolves it across the servers that key may use — so which machine answers is the router's choice, not the client's.">Bare model id</th>
-          <th title="Every server that offers this id to the account you are viewing as. A server that is offline, switched off, or hides the model (#99) is not among them, which is why a bare id can be requestable on some machines and not others.">Servers offering it</th>
-          <th class="num" title="The same rate figure pooled across every server offering this bare id, written prefill / decode / output. Read it as a fleet average for the id, not as what any one machine does — the row above names the servers, and the same id on two machines has two different speeds. `cold` and `no text` are sample gates, not zeros (#216).">Tok/s avg ({{ speed_hours }} h)</th>
+          <th title="{% trans trimmed %}The engine's own model id with no `server/` prefix. A client can request it as written, and the router resolves it across the servers that key may use — so which machine answers is the router's choice, not the client's.{% endtrans %}">{% trans %}Bare model id{% endtrans %}</th>
+          <th title="{% trans trimmed %}Every server that offers this id to the account you are viewing as. A server that is offline, switched off, or hides the model (#99) is not among them, which is why a bare id can be requestable on some machines and not others.{% endtrans %}">{% trans %}Servers offering it{% endtrans %}</th>
+          <th class="num" title="{% trans trimmed %}The same rate figure pooled across every server offering this bare id, written prefill / decode / output. Read it as a fleet average for the id, not as what any one machine does — the row above names the servers, and the same id on two machines has two different speeds. `cold` and `no text` are sample gates, not zeros (#216).{% endtrans %}">{% trans hours=speed_hours %}Tok/s avg ({{ hours }} h){% endtrans %}</th>
           <th></th>
         </tr></thead>
         <tbody>
@@ -200,34 +219,38 @@
               {# #202: per-model averages across every authorized server hosting this id. #}
               {% set sp = model_speeds_bare.get(b.model_id) %}
               <td class="num">{{ speed_cell(sp, speed_min_samples, speed_min_text_tokens, speed_hours) }}</td>
-              <td><button type="button" class="link copy-btn" data-copy="{{ b.model_id }}">Copy</button></td>
+              <td><button type="button" class="link copy-btn" data-copy="{{ b.model_id }}">{% trans %}Copy{% endtrans %}</button></td>
             </tr>
           {% endfor %}
         </tbody>
       </table>
       </div>
     {% else %}
-      <p class="muted">No concrete models are advertised yet.</p>
+      <p class="muted">{% trans %}No concrete models are advertised yet.{% endtrans %}</p>
     {% endif %}
 
-    <h2>Virtual profiles</h2>
+    <h2>{% trans %}Virtual profiles{% endtrans %}</h2>
     {% if protocol == 'anthropic' %}
       <p class="muted">
-        The Anthropic Messages door lists concrete engine models only: a pool id is a router construct,
+        {% trans trimmed %}The Anthropic Messages door lists concrete engine models only: a pool id is a router construct,
         with no engine-side display name and no discovery date to list, so this view never presents one
         (#163). That is a gap in the listing, not in the wire — put the pool id in a Messages request's
         <code>model</code> field and it resolves through the same protocol-filtered path as any other id,
         the pool picks a concrete model behind it, and the reply echoes the pool id back. Switch the door
-        back to OpenAI to see the pool ids this account may request.
+        back to OpenAI to see the pool ids this account may request.{% endtrans %}
       </p>
     {% elif profiles %}
-      <p class="muted">Request these as <code>username/profile</code>; the router picks a concrete model from the pool.</p>
+      <p class="muted">{% trans %}Request these as <code>username/profile</code>; the router picks a concrete model from the pool.{% endtrans %}</p>
       <div class="table-scroll">
       <table class="data model-browser">
         <thead><tr>
-          <th title="A model id you invent rather than one an engine hosts: a client requests it and the router chooses among the concrete models behind the pool (§8). It is listed on the OpenAI door only, because a pool has no engine-side display name and no discovery date to list (#163) — the router answers it on either door, so naming it in a Messages request resolves too.">Profile id</th>
-          <th title="How the pool ranks its members before it dispatches: `any` prefers a model already loaded, then free capacity, then the cheapest; `fastest` prefers a loaded model, then the highest throughput, then cost; `best` and `custom` take the order you set in the pool itself, because there the list order is the ranking (§8).">Strategy</th>
-          <th title="Who created the pool, and so who may edit it. A pool shared with you can be requested but not changed (#141).">Owner</th>
+          <th title="{% trans trimmed %}A model id you invent rather than one an engine hosts: a client requests it and the router chooses among the concrete models behind the pool (§8). It is listed on the OpenAI door only, because a pool has no engine-side display name and no discovery date to list (#163) — the router answers it on either door, so naming it in a Messages request resolves too.{% endtrans %}">{% trans %}Profile id{% endtrans %}</th>
+          <th title="{% trans trimmed %}How the pool ranks its members before it dispatches: `any` prefers a model already loaded, then free capacity, then the cheapest; `fastest` prefers a loaded model, then the highest throughput, then cost; `best` and `custom` take the order you set in the pool itself, because there the list order is the ranking (§8).{% endtrans %}">{% trans %}Strategy{% endtrans %}</th>
+          {# `Owner` is a column header, so it keeps its word; `this account` is copy the page speaks in
+             the cell below it, so it takes the word rules and comes back as `this ship` — the same
+             substitution every other sentence on this page makes, which is what keeps one word for one
+             idea across the locale. #}
+          <th title="{% trans trimmed %}Who created the pool, and so who may edit it. A pool shared with you can be requested but not changed (#141).{% endtrans %}">{% trans %}Owner{% endtrans %}</th>
           <th></th>
         </tr></thead>
         <tbody>
@@ -235,15 +258,15 @@
             <tr>
               <td><code class="copyable">{{ p.public_id }}</code></td>
               <td>{{ p.strategy }}</td>
-              <td>{{ 'this account' if p.own else p.owner }}</td>
-              <td><button type="button" class="link copy-btn" data-copy="{{ p.public_id }}">Copy</button></td>
+              <td>{% if p.own %}{% trans %}this account{% endtrans %}{% else %}{{ p.owner }}{% endif %}</td>
+              <td><button type="button" class="link copy-btn" data-copy="{{ p.public_id }}">{% trans %}Copy{% endtrans %}</button></td>
             </tr>
           {% endfor %}
         </tbody>
       </table>
       </div>
     {% else %}
-      <p class="muted">No virtual profiles yet.</p>
+      <p class="muted">{% trans %}No virtual profiles yet.{% endtrans %}</p>
     {% endif %}
   {% endif %}
 

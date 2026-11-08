@@ -182,6 +182,11 @@ NAV_NOUNS: frozenset[str] = frozenset({
     # the page a person jumps to, which is how `keys_config.html` is navigated — the snippets you paste,
     # then the options that change what they say. They keep the word for the same reason a nav item does.
     "Snippets", "Options",
+    # The model browser's title and `<h1>` (#391, `models.html`), arriving from the title block and the
+    # heading as the same message id. Left unnamed it came as "Model Browser, arrr" — the prose
+    # flourish bolted onto a page title, which is the exact noise #388 opened, and the same reason
+    # `Client Config` and `Model Params` were named before it.
+    "Model Browser",
 })
 # Table headings, stat labels and units: the page is quoting a measurement, not speaking. These are
 # the thirteen tiles the maintainer screenshotted on #388, and the reason the old exemption was the
@@ -245,6 +250,26 @@ MEASURE_LABELS: frozenset[str] = frozenset({
     # decoration through the prose fallback, and naming it here says the decoration is what a caption
     # gets rather than where the words happened to fall.
     "engine extras, JSON",
+    # The model browser's column headers (#391). `Engine`, `Capabilities`, `Context`, `Strategy` and
+    # `Owner` are single words with no rule to reach them, so the run is *refused* until they are
+    # named here — that is `unhandled` doing its job. The rest (`Model id`, `Row status`, `At this
+    # door`, `Declared / observed`, `Tok/s avg (%(hours)s h)`, `Bare model id`, `Servers offering it`,
+    # `Profile id`) were already arriving at this decoration through the fallback: same bytes, arrived
+    # at by luck, and `Why not` was arriving as "Why nay" — a word rule reaching into a header and
+    # rewording the one word that tells you what the column answers. Naming the whole set says the
+    # column header is what this decoration is for, which is the reason the set is named together
+    # rather than one at a time as the refusals come in.
+    "Model id", "Engine", "Row status", "At this door", "Why not", "Capabilities",
+    "Declared / observed", "Context", "Tok/s avg (%(hours)s h)", "Bare model id",
+    "Servers offering it", "Profile id", "Strategy", "Owner",
+    # The model browser's four `<h2>`s. Each is the caption over a table rather than a heading that
+    # says something — `All known model rows` names the rows below it, exactly as `Expired tokens`
+    # names the tokens below its own caption — so all four take this decoration, and the two chips
+    # that switch between the first two of them (`Requestable now`, `All known rows`) take it with
+    # them, because a chip and the section it selects must not read as two different kinds of thing.
+    # `Bare model ids` and `Virtual profiles` were fallback arrivals.
+    "All known model rows", "Requestable now", "Bare model ids", "Virtual profiles",
+    "All known rows",
 })
 # The verbs on the page's own controls: what a person presses. `#388`'s lesson is that a flourish on a
 # control is noise — "Apply to all on server, arrr" makes the button harder to read, not easier — so
@@ -264,6 +289,12 @@ CONTROL_VERBS: frozenset[str] = frozenset({
     # above that cannot take a phrase rule — a `("Copy", …)` rule would reach into "Copy-paste configs
     # for common tools", the page's own intro sentence.
     "Copy", "Apply",
+    # `View as` is the label above `models.html`'s admin preview picker (#391), and it belongs here
+    # rather than among the field labels for two reasons that are really one: the label sits over the
+    # same form as `Apply`, so the two are read as one control being operated, and `Yer View as` — what
+    # `FORM_LABELS` would produce — is not an English phrase at all. This group's address keeps the
+    # instruction intact, which is exactly what the picker asks: *view as* somebody.
+    "View as",
     # `model_costs.html`'s two buttons (#391). `Clear` is the secondary action that unprices a row
     # (#140's one-primary-one-secondary shape), and `Search` is the page's filter submit.
     #
@@ -305,6 +336,13 @@ STATE_WORDS: frozenset[str] = frozenset({
     # prints beside a cached price when the two input prices match: it is not a sentence, it is the
     # verdict on a pair of numbers, which is what this group is for.
     "priced", "Priced", "Unpriced",
+    # `requestable` is the tag the model browser's `At this door` column wears (#391), the sibling of
+    # `priced` above: it is the condition the row is in at that door. Its opposite in the same cell is
+    # `not here`, which is deliberately **not** named here — the column header's own tooltip quotes
+    # that phrase, the tooltip is one message so the word rules reword it to "nay here", and naming the
+    # cell would have the page point at words it no longer prints. `requestable` appears in prose too,
+    # but only in sentences that use it as an adjective, which a whole-string group cannot reach.
+    "requestable",
     # `owner only` is the cell a foreign server's rows wear instead of an editor (#243). Left unnamed
     # it arrived as "owner on'y" — a word rule reaching into the middle of a readout and rewording the
     # half of it that carries the meaning. What a person reads there is *who may edit*, so the phrase

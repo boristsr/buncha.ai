@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: llm-router 0.1.0\n"
 "Report-Msgid-Bugs-To: EMAIL@ADDRESS\n"
-"POT-Creation-Date: 2026-11-09 01:27+1100\n"
+"POT-Creation-Date: 2026-11-09 02:19+1100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language: pir\n"
@@ -292,6 +292,8 @@ msgstr "Model, arrr"
 
 #: packages/router/src/llm_router/templates/dashboard.html:142
 #: packages/router/src/llm_router/templates/dashboard.html:170
+#: packages/router/src/llm_router/templates/models.html:93
+#: packages/router/src/llm_router/templates/models.html:159
 #: packages/router/src/llm_router/templates/requests.html:74
 msgid "Server"
 msgstr "Server, arrr"
@@ -324,6 +326,7 @@ msgstr "Time, arrr"
 #: packages/router/src/llm_router/templates/dashboard.html:171
 #: packages/router/src/llm_router/templates/keys.html:78
 #: packages/router/src/llm_router/templates/keys.html:127
+#: packages/router/src/llm_router/templates/models.html:161
 #: packages/router/src/llm_router/templates/requests.html:75
 #: packages/router/src/llm_router/templates/tokens.html:83
 #: packages/router/src/llm_router/templates/tokens.html:141
@@ -423,6 +426,7 @@ msgstr "Yer keys"
 
 #: packages/router/src/llm_router/templates/keys.html:58
 #: packages/router/src/llm_router/templates/model_costs.html:28
+#: packages/router/src/llm_router/templates/models.html:32
 msgid "Show:"
 msgstr "Show, matey:"
 
@@ -574,6 +578,10 @@ msgid "Snippets"
 msgstr "Ye Olde Snippets"
 
 #: packages/router/src/llm_router/templates/keys_config.html:52
+#: packages/router/src/llm_router/templates/models.html:119
+#: packages/router/src/llm_router/templates/models.html:183
+#: packages/router/src/llm_router/templates/models.html:222
+#: packages/router/src/llm_router/templates/models.html:262
 msgid "Copy"
 msgstr "Copy, matey"
 
@@ -660,6 +668,7 @@ msgid "Include this model's pinned generation params in snippets that support th
 msgstr "Include this model's pinned generation params in snippets dat support them"
 
 #: packages/router/src/llm_router/templates/keys_config.html:96
+#: packages/router/src/llm_router/templates/models.html:56
 msgid "Apply"
 msgstr "Apply, matey"
 
@@ -1182,6 +1191,546 @@ msgstr ""
 "No models yet. A model appears here once its server's first health check "
 "has listed it, and its row stays editable while dat server be offline, "
 "arrr."
+
+#: packages/router/src/llm_router/templates/models.html:3
+#: packages/router/src/llm_router/templates/models.html:8
+msgid "Model Browser"
+msgstr "Ye Olde Model Browser"
+
+#: packages/router/src/llm_router/templates/models.html:18
+msgid ""
+"Two questions, one catalog (#238). <em>Requestable now</em> answers what a "
+"caller can paste into a client: it is the same read as "
+"<code>/v1/models</code> for the door and the account chosen below, so an id"
+" copied here is an id the router accepts. <em>All known rows</em> answers "
+"what the fleet holds — every model row this account can see, including the "
+"ones no request can reach, each labelled with the reason rather than "
+"hidden."
+msgstr ""
+"Two questions, one catalog (#238). <em>Requestable now</em> answers what a "
+"caller can paste into a client: it be the same read as "
+"<code>/v1/models</code> fer the door and the ship chosen below, so an id "
+"copied here be an id the router accepts. <em>All known rows</em> answers "
+"what the fleet holds — every model row this ship can see, including the "
+"ones no request can reach, each labelled wi' the reason rather than hidden,"
+" arrr."
+
+#: packages/router/src/llm_router/templates/models.html:33
+#: packages/router/src/llm_router/templates/models.html:129
+msgid "Requestable now"
+msgstr "Requestable now, arrr"
+
+#: packages/router/src/llm_router/templates/models.html:34
+msgid "All known rows"
+msgstr "All known rows, arrr"
+
+#: packages/router/src/llm_router/templates/models.html:35
+msgid "Door:"
+msgstr "Door, matey:"
+
+#: packages/router/src/llm_router/templates/models.html:36
+msgid "OpenAI /v1"
+msgstr "OpenAI /v1, arrr"
+
+#: packages/router/src/llm_router/templates/models.html:37
+msgid "Anthropic Messages"
+msgstr "Anthropic Messages, arrr"
+
+#: packages/router/src/llm_router/templates/models.html:38
+#, python-format
+msgid "as %(name)s, as a privacy-mode key"
+msgstr "as %(name)s, as a privacy-mode key, arrr"
+
+#: packages/router/src/llm_router/templates/models.html:38
+msgid "as you, as a privacy-mode key"
+msgstr "as ye, as a privacy-mode key"
+
+#: packages/router/src/llm_router/templates/models.html:38
+#, python-format
+msgid "as %(name)s"
+msgstr "as %(name)s, arrr"
+
+#: packages/router/src/llm_router/templates/models.html:38
+msgid "as you"
+msgstr "as ye"
+
+#: packages/router/src/llm_router/templates/models.html:48
+msgid "View as"
+msgstr "View as, matey"
+
+#: packages/router/src/llm_router/templates/models.html:49
+msgid "username, blank means you"
+msgstr "username, blank means ye"
+
+#: packages/router/src/llm_router/templates/models.html:52
+msgid ""
+"Privacy mode is the only thing that ever distinguishes a key from the "
+"account that owns it: such a key routes only to servers its owner owns. "
+"Sharing and profile access are per account, never per key (#238)."
+msgstr ""
+"Privacy mode be the on'y thing dat ever distinguishes a key from the ship "
+"dat owns it: such a key routes on'y to servers its owner owns. Sharing and "
+"profile access be per ship, ne'er per key (#238), arrr."
+
+#: packages/router/src/llm_router/templates/models.html:54
+msgid "As a privacy-mode key"
+msgstr "As a privacy-mode key, arrr"
+
+#: packages/router/src/llm_router/templates/models.html:58
+msgid "reset filters"
+msgstr "reset filters, arrr"
+
+#: packages/router/src/llm_router/templates/models.html:75
+#, python-format
+msgid ""
+"Previewing %(name)s's access: every id below is marked requestable for that"
+" account or not, and nothing here describes how those servers are shared. "
+"The sharing itself is on the Servers page."
+msgstr ""
+"Previewing %(name)s's access: every id below be marked requestable fer dat "
+"ship or nay, and nothing here describes how those servers be shared. The "
+"sharing itself be on the Servers page, arrr."
+
+#: packages/router/src/llm_router/templates/models.html:80
+msgid "All known model rows"
+msgstr "All known model rows, arrr"
+
+#: packages/router/src/llm_router/templates/models.html:82
+msgid ""
+"Every model row on the servers this account can see — offline and switched-"
+"off servers included, and rows the engine has stopped advertising (#88). A "
+"row that cannot be requested at the selected door keeps its place and "
+"states the reason, because \"why can't I request this one\" is what this "
+"view is for. Rows belonging to a removed server are not listed here; the "
+"Servers page keeps those."
+msgstr ""
+"Every model row on the servers this ship can see — offline and switched-off"
+" servers included, and rows the engine has stopped advertising (#88). A row"
+" dat cannot be requested at the selected door keeps its place and states "
+"the reason, because \"why can't I request this one\" be what this view be "
+"fer. Rows belonging to a removed server be nay listed here; the Servers "
+"page keeps those, arrr."
+
+#: packages/router/src/llm_router/templates/models.html:92
+msgid ""
+"The public id a client would paste — the server's name, a slash, then the "
+"model. An id here that is not requestable is deliberately not a copy "
+"target: handing out an id that 404s is the bug (#238)."
+msgstr ""
+"The public id a client would paste — the server's name, a slash, then the "
+"model. An id here dat be nay requestable be deliberately nay a copy target:"
+" handing out an id dat 404s be the bug (#238), arrr."
+
+#: packages/router/src/llm_router/templates/models.html:92
+#: packages/router/src/llm_router/templates/models.html:158
+msgid "Model id"
+msgstr "Model id, arrr"
+
+#: packages/router/src/llm_router/templates/models.html:93
+msgid ""
+"Which server the row lives on. A row whose server has been removed is not "
+"listed here at all; the Servers page keeps that history."
+msgstr ""
+"Which server the row lives on. A row whose server has been removed be nay "
+"listed here at all; the Servers page keeps dat history, arrr."
+
+#: packages/router/src/llm_router/templates/models.html:94
+#: packages/router/src/llm_router/templates/models.html:160
+msgid ""
+"The engine family detected at that server's address. An em dash means "
+"detection has not decided, so nothing engine-specific — context, "
+"capabilities, single-model gating — is assumed about it."
+msgstr ""
+"The engine family detected at dat server's address. An em dash means "
+"detection has nay decided, so nothing engine-specific — context, "
+"capabilities, single-model gating — be assumed about it, arrr."
+
+#: packages/router/src/llm_router/templates/models.html:94
+#: packages/router/src/llm_router/templates/models.html:160
+msgid "Engine"
+msgstr "Engine, arrr"
+
+#: packages/router/src/llm_router/templates/models.html:95
+msgid ""
+"How the engine reported this model's own state: `ready`, `loading`, or "
+"`unloaded`. That is warmth on that engine, not whether a request can reach "
+"the row — the next two columns answer that."
+msgstr ""
+"How the engine reported this model's own state: `ready`, `loading`, or "
+"`unloaded`. Dat be warmth on dat engine, nay whether a request can reach "
+"the row — the next two columns answer dat, arrr."
+
+#: packages/router/src/llm_router/templates/models.html:95
+msgid "Row status"
+msgstr "Row status, arrr"
+
+#: packages/router/src/llm_router/templates/models.html:96
+msgid ""
+"Whether a request can reach this row at the door selected above (`/v1` or "
+"`/v1/messages`, #192). `not here` means it cannot, and the reason is the "
+"column beside it."
+msgstr ""
+"Whether a request can reach this row at the door selected above (`/v1` or "
+"`/v1/messages`, #192). `nay here` means it cannot, and the reason be the "
+"column beside it, arrr."
+
+#: packages/router/src/llm_router/templates/models.html:96
+msgid "At this door"
+msgstr "At this door, arrr"
+
+#: packages/router/src/llm_router/templates/models.html:97
+msgid ""
+"Why a row cannot be requested here, stated rather than hidden — this view "
+"exists to answer that question (#238): the server is offline or switched "
+"off, the model availability control hides it (#99), the engine stopped "
+"advertising it (#88), the door does not speak it (#192), or a privacy rule "
+"excludes it. An em dash means the row is requestable at this door."
+msgstr ""
+"Why a row cannot be requested here, stated rather than hidden — this view "
+"exists to answer dat question (#238): the server be offline or switched "
+"off, the model availability control hides it (#99), the engine stopped "
+"advertising it (#88), the door does nay speak it (#192), or a privacy rule "
+"excludes it. An em dash means the row be requestable at this door, arrr."
+
+#: packages/router/src/llm_router/templates/models.html:97
+msgid "Why not"
+msgstr "Why not, arrr"
+
+#: packages/router/src/llm_router/templates/models.html:98
+msgid ""
+"What the engine itself says this model can do. An operator's declaration in"
+" the next column overrides it (#64), and an em dash means nothing was "
+"declared or observed yet."
+msgstr ""
+"What the engine itself says this model can do. An operator's declaration in"
+" the next column overrides it (#64), and an em dash means nothing was "
+"declared or observed yet, arrr."
+
+#: packages/router/src/llm_router/templates/models.html:98
+#: packages/router/src/llm_router/templates/models.html:163
+msgid "Capabilities"
+msgstr "Capabilities, arrr"
+
+#: packages/router/src/llm_router/templates/models.html:99
+#: packages/router/src/llm_router/templates/models.html:164
+msgid ""
+"How this row answers a capability question (#64): what an operator declares"
+" here beats what a wire was observed doing, and both beat the engine's own "
+"answer in the Capabilities column beside it. An explicit no removes the "
+"model from a request that needs that capability; no answer yet only ranks "
+"it below one that says yes."
+msgstr ""
+"How this row answers a capability question (#64): what an operator declares"
+" here beats what a wire was observed doing, and both beat the engine's own "
+"answer in the Capabilities column beside it. An explicit no removes the "
+"model from a request dat needs dat capability; no answer yet on'y ranks it "
+"below one dat says yes, arrr."
+
+#: packages/router/src/llm_router/templates/models.html:99
+#: packages/router/src/llm_router/templates/models.html:164
+msgid "Declared / observed"
+msgstr "Declared / observed, arrr"
+
+#: packages/router/src/llm_router/templates/models.html:114
+msgid "requestable"
+msgstr "requestable, aye"
+
+#: packages/router/src/llm_router/templates/models.html:114
+msgid "not here"
+msgstr "nay here"
+
+#: packages/router/src/llm_router/templates/models.html:126
+msgid "No model rows are known on the servers this account can see."
+msgstr "No model rows be known on the servers this ship can see, arrr."
+
+#: packages/router/src/llm_router/templates/models.html:131
+msgid ""
+"These ids are what <code>/v1/models</code> answers for the selected door "
+"and account, so a copied id routes: a model the engine stopped advertising "
+"(#88), one the server's access control hides (#99), and one on a server "
+"that does not speak this door (#192) are absent here exactly as they are "
+"absent from the wire. Look at <em>All known rows</em> for those."
+msgstr ""
+"These ids be what <code>/v1/models</code> answers fer the selected door and"
+" ship, so a copied id routes: a model the engine stopped advertising (#88),"
+" one the server's access control hides (#99), and one on a server dat does "
+"nay speak this door (#192) be absent here exactly as they be absent from "
+"the wire. Look at <em>All known rows</em> fer those, arrr."
+
+#: packages/router/src/llm_router/templates/models.html:143
+#, python-format
+msgid ""
+"<em>Tok/s avg</em> is this model's mean per-request rate on that server "
+"over the last %(hours)s h, as prefill / decode / output."
+msgstr ""
+"<em>Tok/s avg</em> be this model's mean per-request rate on dat server over"
+" the last %(hours)s h, as prefill / decode / output, arrr."
+
+#: packages/router/src/llm_router/templates/models.html:146
+#, python-format
+msgid ""
+"<em>Tok/s avg</em> is this model's mean per-request rate on that server "
+"over the last %(hours)s h, as prefill / decode / output — from your own "
+"requests."
+msgstr ""
+"<em>Tok/s avg</em> be this model's mean per-request rate on dat server over"
+" the last %(hours)s h, as prefill / decode / output — from yer own "
+"requests, arrr."
+
+#: packages/router/src/llm_router/templates/models.html:148
+#, python-format
+msgid ""
+"<em>Cold</em> means fewer than %(samples)s served requests, so a cold model"
+" is never ranked on one sample; <em>no text</em> means fewer than that many"
+" of its replies generated at least %(tokens)s tokens, which measures "
+"scheduling rather than generation (#216). Neither is a zero — a measured "
+"rate prints as a number."
+msgstr ""
+"<em>Cold</em> means fewer than %(samples)s served requests, so a cold model"
+" be ne'er ranked on one sample; <em>no text</em> means fewer than dat many "
+"of its replies generated at least %(tokens)s tokens, which measures "
+"scheduling rather than generation (#216). Neither be a zero — a measured "
+"rate prints as a number, arrr."
+
+#: packages/router/src/llm_router/templates/models.html:158
+msgid ""
+"The public id a client pastes — the server's name, a slash, then the model "
+"(#207). Every row here is an id `/v1/models` answers at the selected door "
+"and account, so copying it is safe (#238)."
+msgstr ""
+"The public id a client pastes — the server's name, a slash, then the model "
+"(#207). Every row here be an id `/v1/models` answers at the selected door "
+"and ship, so copying it be safe (#238), arrr."
+
+#: packages/router/src/llm_router/templates/models.html:159
+msgid ""
+"Which engine serves it. The same model id on two servers is two rows here, "
+"because the two machines are measured separately."
+msgstr ""
+"Which engine serves it. The same model id on two servers be two rows here, "
+"because the two machines be measured separately, arrr."
+
+#: packages/router/src/llm_router/templates/models.html:161
+msgid ""
+"How the engine reported this model's own state: `ready`, `loading` or "
+"`unloaded` — warmth on that engine, not whether a request can reach the "
+"row. A model the server hides (#99) or the engine stopped advertising (#88)"
+" is simply absent here; look for it under All known rows."
+msgstr ""
+"How the engine reported this model's own state: `ready`, `loading` or "
+"`unloaded` — warmth on dat engine, nay whether a request can reach the row."
+" A model the server hides (#99) or the engine stopped advertising (#88) be "
+"simply absent here; look fer it under All known rows, arrr."
+
+#: packages/router/src/llm_router/templates/models.html:162
+msgid ""
+"The context window the engine publishes for this model. An em dash means it"
+" published none, so the router cannot plan a request against a limit it "
+"does not know."
+msgstr ""
+"The context window the engine publishes fer this model. An em dash means it"
+" published none, so the router cannot plan a request against a limit it "
+"does nay know, arrr."
+
+#: packages/router/src/llm_router/templates/models.html:162
+msgid "Context"
+msgstr "Context, arrr"
+
+#: packages/router/src/llm_router/templates/models.html:163
+msgid ""
+"What the engine itself says this model can do (#64). An operator's "
+"declaration in the next column overrides it, and an em dash means nothing "
+"was declared or observed yet."
+msgstr ""
+"What the engine itself says this model can do (#64). An operator's "
+"declaration in the next column overrides it, and an em dash means nothing "
+"was declared or observed yet, arrr."
+
+#: packages/router/src/llm_router/templates/models.html:165
+msgid ""
+"The mean of each served request's own rate for this model on this server, "
+"written prefill / decode / output. `cold` means the sample gate is not met "
+"and `no text` that too few replies were long enough to measure generation "
+"(#216) — neither is a zero."
+msgstr ""
+"The mean of each served request's own rate fer this model on this server, "
+"written prefill / decode / output. `cold` means the sample gate be nay met "
+"and `no text` dat too few replies were long enough to measure generation "
+"(#216) — neither be a zero, arrr."
+
+#: packages/router/src/llm_router/templates/models.html:165
+#: packages/router/src/llm_router/templates/models.html:211
+#, python-format
+msgid "Tok/s avg (%(hours)s h)"
+msgstr "Tok/s avg (%(hours)s h), arrr"
+
+#: packages/router/src/llm_router/templates/models.html:191
+msgid ""
+"Nothing is requestable on this door for this account. A server that is "
+"offline, switched off, or missing from this account's access contributes "
+"nothing here — <em>All known rows</em> says which of those it is."
+msgstr ""
+"Nothing be requestable on this door fer this ship. A server dat be offline,"
+" switched off, or missing from this ship's access contributes nothing here "
+"— <em>All known rows</em> says which of those it be, arrr."
+
+#: packages/router/src/llm_router/templates/models.html:197
+msgid "Bare model ids"
+msgstr "Bare model ids, arrr"
+
+#: packages/router/src/llm_router/templates/models.html:199
+#, python-format
+msgid ""
+"Each engine's own model id, without the <code>server/</code> prefix. One "
+"bare id hosted by several servers becomes a single row, with every server "
+"offering it named under <em>Servers</em>. A bare id is requestable on its "
+"own: the router resolves it across the servers your key may use and picks "
+"one, so which machine answers is its choice. Virtual profiles are not "
+"listed here. <em>Tok/s avg</em> pools every server offering that id "
+"(prefill / decode / output over the last %(hours)s h)."
+msgstr ""
+"Each engine's own model id, wi'out the <code>server/</code> prefix. One "
+"bare id hosted by several servers becomes a single row, wi' every server "
+"offering it named under <em>Servers</em>. A bare id be requestable on its "
+"own: the router resolves it across the servers yer key may use and picks "
+"one, so which machine answers be its choice. Virtual profiles be nay listed"
+" here. <em>Tok/s avg</em> pools every server offering dat id (prefill / "
+"decode / output over the last %(hours)s h), arrr."
+
+#: packages/router/src/llm_router/templates/models.html:209
+msgid ""
+"The engine's own model id with no `server/` prefix. A client can request it"
+" as written, and the router resolves it across the servers that key may use"
+" — so which machine answers is the router's choice, not the client's."
+msgstr ""
+"The engine's own model id wi' no `server/` prefix. A client can request it "
+"as written, and the router resolves it across the servers dat key may use —"
+" so which machine answers be the router's choice, nay the client's, arrr."
+
+#: packages/router/src/llm_router/templates/models.html:209
+msgid "Bare model id"
+msgstr "Bare model id, arrr"
+
+#: packages/router/src/llm_router/templates/models.html:210
+msgid ""
+"Every server that offers this id to the account you are viewing as. A "
+"server that is offline, switched off, or hides the model (#99) is not among"
+" them, which is why a bare id can be requestable on some machines and not "
+"others."
+msgstr ""
+"Every server dat offers this id to the ship ye be viewing as. A server dat "
+"be offline, switched off, or hides the model (#99) be nay among them, which"
+" be why a bare id can be requestable on some machines and nay others, arrr."
+
+#: packages/router/src/llm_router/templates/models.html:210
+msgid "Servers offering it"
+msgstr "Servers offering it, arrr"
+
+#: packages/router/src/llm_router/templates/models.html:211
+msgid ""
+"The same rate figure pooled across every server offering this bare id, "
+"written prefill / decode / output. Read it as a fleet average for the id, "
+"not as what any one machine does — the row above names the servers, and the"
+" same id on two machines has two different speeds. `cold` and `no text` are"
+" sample gates, not zeros (#216)."
+msgstr ""
+"The same rate figure pooled across every server offering this bare id, "
+"written prefill / decode / output. Read it as a fleet average fer the id, "
+"nay as what any one machine does — the row above names the servers, and the"
+" same id on two machines has two different speeds. `cold` and `no text` be "
+"sample gates, nay zeros (#216), arrr."
+
+#: packages/router/src/llm_router/templates/models.html:229
+msgid "No concrete models are advertised yet."
+msgstr "No concrete models be advertised yet, arrr."
+
+#: packages/router/src/llm_router/templates/models.html:232
+msgid "Virtual profiles"
+msgstr "Virtual profiles, arrr"
+
+#: packages/router/src/llm_router/templates/models.html:235
+msgid ""
+"The Anthropic Messages door lists concrete engine models only: a pool id is"
+" a router construct, with no engine-side display name and no discovery date"
+" to list, so this view never presents one (#163). That is a gap in the "
+"listing, not in the wire — put the pool id in a Messages request's "
+"<code>model</code> field and it resolves through the same protocol-filtered"
+" path as any other id, the pool picks a concrete model behind it, and the "
+"reply echoes the pool id back. Switch the door back to OpenAI to see the "
+"pool ids this account may request."
+msgstr ""
+"The Anthropic Messages door lists concrete engine models on'y: a pool id be"
+" a router construct, wi' no engine-side display name and no discovery date "
+"to list, so this view ne'er presents one (#163). Dat be a gap in the "
+"listing, nay in the wire — put the pool id in a Messages request's "
+"<code>model</code> field and it resolves through the same protocol-filtered"
+" path as any other id, the pool picks a concrete model behind it, and the "
+"reply echoes the pool id back. Switch the door back to OpenAI to see the "
+"pool ids this ship may request, arrr."
+
+#: packages/router/src/llm_router/templates/models.html:243
+msgid ""
+"Request these as <code>username/profile</code>; the router picks a concrete"
+" model from the pool."
+msgstr ""
+"Request these as <code>username/profile</code>; the router picks a concrete"
+" model from the pool, arrr."
+
+#: packages/router/src/llm_router/templates/models.html:247
+msgid ""
+"A model id you invent rather than one an engine hosts: a client requests it"
+" and the router chooses among the concrete models behind the pool (§8). It "
+"is listed on the OpenAI door only, because a pool has no engine-side "
+"display name and no discovery date to list (#163) — the router answers it "
+"on either door, so naming it in a Messages request resolves too."
+msgstr ""
+"A model id ye invent rather than one an engine hosts: a client requests it "
+"and the router chooses among the concrete models behind the pool (§8). It "
+"be listed on the OpenAI door on'y, because a pool has no engine-side "
+"display name and no discovery date to list (#163) — the router answers it "
+"on either door, so naming it in a Messages request resolves too, arrr."
+
+#: packages/router/src/llm_router/templates/models.html:247
+msgid "Profile id"
+msgstr "Profile id, arrr"
+
+#: packages/router/src/llm_router/templates/models.html:248
+msgid ""
+"How the pool ranks its members before it dispatches: `any` prefers a model "
+"already loaded, then free capacity, then the cheapest; `fastest` prefers a "
+"loaded model, then the highest throughput, then cost; `best` and `custom` "
+"take the order you set in the pool itself, because there the list order is "
+"the ranking (§8)."
+msgstr ""
+"How the pool ranks its members before it dispatches: `any` prefers a model "
+"already loaded, then free capacity, then the cheapest; `fastest` prefers a "
+"loaded model, then the highest throughput, then plunder; `best` and "
+"`custom` take the order ye set in the pool itself, because there the list "
+"order be the ranking (§8), arrr."
+
+#: packages/router/src/llm_router/templates/models.html:248
+msgid "Strategy"
+msgstr "Strategy, arrr"
+
+#: packages/router/src/llm_router/templates/models.html:253
+msgid ""
+"Who created the pool, and so who may edit it. A pool shared with you can be"
+" requested but not changed (#141)."
+msgstr ""
+"Who created the pool, and so who may edit it. A pool shared wi' ye can be "
+"requested but nay changed (#141), arrr."
+
+#: packages/router/src/llm_router/templates/models.html:253
+msgid "Owner"
+msgstr "Owner, arrr"
+
+#: packages/router/src/llm_router/templates/models.html:261
+msgid "this account"
+msgstr "this ship"
+
+#: packages/router/src/llm_router/templates/models.html:269
+msgid "No virtual profiles yet."
+msgstr "No virtual profiles yet, arrr."
 
 #: packages/router/src/llm_router/templates/profile.html:2
 #: packages/router/src/llm_router/templates/profile.html:4
